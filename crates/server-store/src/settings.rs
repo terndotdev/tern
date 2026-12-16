@@ -83,11 +83,10 @@ pub struct Settings {
     secrets_dir: PathBuf,
     defaults: Map<String, Value>,
     local_provider_defaults: bool,
-    /// The file as last read. `Err` holds why it could not be read, and
-    /// then the defaults are served and writes are refused, as upstream does.
-    file: Mutex<Result<Map<String, Value>, String>>,
-    /// The settings as last sent to subscribers.
-    last: Mutex<Value>,
+    /// Readers see only complete snapshots, even if a writer unwinds.
+    saved: tokio::sync::watch::Sender<Value>,
+    /// Serialize synchronous reloads with writes. Poison blocks any further commit.
+    commit: Mutex<()>,
     changes: broadcast::Sender<Value>,
     writing: tokio::sync::Mutex<()>,
 }
@@ -149,19 +148,23 @@ impl Settings {
         // thread's permissions, so only an explicit setting fixes the mode.
         defaults.remove("defaultRuntimeMode");
         let secrets_dir = secrets::dir(path.parent().unwrap_or(Path::new(".")));
-        let file = read(&path);
+        let mut file = read(&path);
         let settings = Arc::new(Self {
             path,
             secrets_dir,
             defaults,
             local_provider_defaults,
-            file: Mutex::new(file),
-            last: Mutex::new(Value::Null),
+            saved: tokio::sync::watch::channel(Value::Null).0,
+            commit: Mutex::new(()),
             changes: broadcast::channel(16).0,
             writing: tokio::sync::Mutex::new(()),
         });
-        settings.move_inline_secrets();
-        *settings.last.lock().expect("last lock") = settings.current();
+        if let Ok(stored) = &mut file {
+            settings.move_inline_secrets(stored);
+        }
+        settings
+            .saved
+            .send_replace(settings.effective(&file.unwrap_or_default()));
         settings
     }
 
@@ -182,21 +185,23 @@ impl Settings {
 
     /// Moves credentials the file holds inline to the secret store and writes the file without
     /// them, as upstream does when it reads the file. A value that cannot be stored stays.
-    fn move_inline_secrets(&self) {
-        let mut file = self.file.lock().expect("file lock");
-        let Ok(stored) = &*file else { return };
-        let secrets_dir = self.secrets_dir.clone();
+    fn move_inline_secrets(&self, stored: &mut Map<String, Value>) {
+        let mut changes = Vec::new();
         let moved =
             settings_secrets::move_inline(&Value::Object(stored.clone()), &mut |name, value| {
-                secrets::set(&secrets_dir, name, value.as_bytes()).is_ok()
+                changes.push(settings_secrets::Change::Write {
+                    name: name.into(),
+                    value: value.into(),
+                });
+                true
             });
         let Some(Value::Object(moved)) = moved else {
             return;
         };
-        match write(&self.path, &moved) {
-            Ok(()) => *file = Ok(moved),
-            Err(cause) => {
-                tracing::warn!(%cause, "cannot write settings without their inline secrets")
+        match self.save(&moved, &changes) {
+            Ok(()) => *stored = moved,
+            Err((operation, cause)) => {
+                tracing::warn!(operation,%cause,"cannot move inline settings secrets")
             }
         }
     }
@@ -229,19 +234,18 @@ impl Settings {
 
     /// The settings as clients see them.
     pub fn current(&self) -> Value {
-        let file = self.file.lock().expect("file lock");
+        self.saved.borrow().clone()
+    }
+
+    fn effective(&self, file: &Map<String, Value>) -> Value {
         let mut settings = Value::Object(self.defaults.clone());
-        if let Ok(file) = &*file {
-            merge(&mut settings, &Value::Object(file.clone()));
-        }
+        merge(&mut settings, &Value::Object(file.clone()));
         if let Some(Value::Object(instances)) = settings.get_mut("providerInstances") {
             for instance in instances.values_mut() {
                 fold_enabled(instance);
             }
         }
-        if let Ok(file) = &*file {
-            idle_compaction(file, &mut settings);
-        }
+        idle_compaction(file, &mut settings);
         source_control::normalize_writing(&mut settings);
         usage_prices::normalize(&mut settings);
         resolve_text_generation(&mut settings);
@@ -290,7 +294,8 @@ impl Settings {
         let patch = json!({"patch": {"sourceControlHosts": {"github": {
             "signIns": {"github.com": session.unwrap_or_default()}
         }}}});
-        let input = UpdateInput::deserialize(&patch).expect("a GitHub session is a settings patch");
+        let input = UpdateInput::deserialize(&patch)
+            .map_err(|cause| self.error("normalize", Some(cause.to_string()), None))?;
         self.update_inner(input, Some(expected))
             .await
             .map(|v| !v.is_null())
@@ -298,7 +303,10 @@ impl Settings {
 
     /// Reads just the server-owned GitHub App session from the existing secret store.
     pub fn github_session(&self) -> Option<String> {
-        let current = self.current();
+        self.session_from(&self.current())
+    }
+
+    fn session_from(&self, current: &Value) -> Option<String> {
         let saved = current["sourceControlHosts"]["github"]["signIns"]["github.com"]
             .as_str()
             .filter(|value| !value.is_empty())?;
@@ -315,9 +323,9 @@ impl Settings {
         github_session: Option<Option<&str>>,
     ) -> Result<Value, Value> {
         let _writing = self.writing.lock().await;
+        let _commit = self.lock_commit()?;
         // Read again first, so an edit made on disk since is kept.
         let file = read(&self.path);
-        *self.file.lock().expect("file lock") = file.clone();
         let mut file = file.map_err(|cause| self.error("read-file", Some(cause), None))?;
         if let Some(key) = input
             .patch
@@ -331,9 +339,9 @@ impl Settings {
                 None,
             ));
         }
-        let current = self.current();
+        let current = self.effective(&file);
         if let Some(expected) = github_session
-            && self.github_session().as_deref() != expected
+            && self.session_from(&current).as_deref() != expected
         {
             return Ok(Value::Null);
         }
@@ -447,15 +455,9 @@ impl Settings {
         let Value::Object(file) = stored else {
             unreachable!("settings stay an object")
         };
-        let undo = self
-            .apply_secret_changes(&changes)
+        let settings = self.effective(&file);
+        self.save(&file, &changes)
             .map_err(|(operation, cause)| self.error(operation, Some(cause), None))?;
-        if let Err(cause) = write(&self.path, &file) {
-            self.undo_secret_changes(undo);
-            return Err(self.error("write-file", Some(cause.to_string()), None));
-        }
-        *self.file.lock().expect("file lock") = Ok(file);
-        let settings = self.current();
         self.publish(settings.clone());
         Ok(settings)
     }
@@ -468,6 +470,10 @@ impl Settings {
     /// and the delete stands.
     pub async fn clear_project_overrides(&self, project_id: &str) {
         let _writing = self.writing.lock().await;
+        let Ok(_commit) = self.lock_commit() else {
+            tracing::error!("Cannot clear project overrides. Restart the server and retry.");
+            return;
+        };
         let mut file = match read(&self.path) {
             Ok(file) => file,
             Err(cause) => {
@@ -511,15 +517,40 @@ impl Settings {
             tracing::warn!(project_id, %cause, "cannot clear a deleted project's overrides");
             return;
         }
-        *self.file.lock().expect("file lock") = Ok(file);
-        self.publish(self.current());
+        self.publish(self.effective(&file));
     }
 
     /// Reads the file again after a change on disk, and tells subscribers
     /// when the settings changed.
     pub fn reload(&self) {
-        *self.file.lock().expect("file lock") = read(&self.path);
-        self.publish(self.current());
+        if let Err(error) = self.try_reload() {
+            tracing::warn!(operation = %error["operation"], "Cannot reload settings. Keeping the last saved settings. Check the file and restart the server.");
+        }
+    }
+
+    fn try_reload(&self) -> Result<(), Value> {
+        let _commit = self.lock_commit()?;
+        let file = read(&self.path).map_err(|cause| self.error("read-file", Some(cause), None))?;
+        self.publish(self.effective(&file));
+        Ok(())
+    }
+
+    fn lock_commit(&self) -> Result<std::sync::MutexGuard<'_, ()>, Value> {
+        self.commit.lock().map_err(|_| self.error("read-file", Some(
+            "Settings lock poisoned. Restart the server to reload the saved settings before retrying.".into()),None))
+    }
+
+    fn save(
+        &self,
+        file: &Map<String, Value>,
+        changes: &[settings_secrets::Change],
+    ) -> Result<(), (&'static str, String)> {
+        let undo = self.apply_secret_changes(changes)?;
+        if let Err(cause) = write(&self.path, file) {
+            self.undo_secret_changes(undo);
+            return Err(("write-file", cause.to_string()));
+        }
+        Ok(())
     }
 
     /// Follows changes other programs make to the file until the returned
@@ -624,9 +655,8 @@ impl Settings {
     }
 
     fn publish(&self, settings: Value) {
-        let mut last = self.last.lock().expect("last lock");
-        if *last != settings {
-            *last = settings.clone();
+        if *self.saved.borrow() != settings {
+            self.saved.send_replace(settings.clone());
             let _ = self.changes.send(settings);
         }
     }
@@ -917,17 +947,14 @@ fn write(path: &Path, file: &Map<String, Value>) -> std::io::Result<()> {
     use std::io::Write;
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
-    let mut text = serde_json::to_string_pretty(file).expect("settings serialize");
+    let mut text = serde_json::to_string_pretty(file)?;
     text.push('\n');
-    let temporary = dir.join(format!(
-        ".settings.json.{}.{}.tmp",
-        std::process::id(),
-        jiff::Timestamp::now().as_nanosecond()
-    ));
+    let temporary = dir.join(format!(".settings.json.{}.tmp", uuid::Uuid::new_v4()));
+    let mut handle = std::fs::File::create_new(&temporary)?;
     let result = (|| {
-        let mut handle = std::fs::File::create(&temporary)?;
         handle.write_all(text.as_bytes())?;
         handle.sync_all()?;
+        drop(handle);
         std::fs::rename(&temporary, path)
     })();
     if result.is_err() {
@@ -1604,3 +1631,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod failures;
