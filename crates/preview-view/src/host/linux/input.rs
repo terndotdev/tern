@@ -80,6 +80,10 @@ pub(super) fn element(
         })
         .on_scroll(move |event, _, cx| {
             if let Some(surface) = scroll.upgrade().filter(|surface| surface.visible()) {
+                let delta = event.delta.pixel_delta(px(20.));
+                if surface.shares_wheel.get() && delta.x.abs() <= delta.y.abs() {
+                    return;
+                }
                 let scroll = match event.delta {
                     ScrollDelta::Pixels(delta) => Scroll::Pixels(
                         -f64::from(f32::from(delta.x)),

@@ -154,7 +154,7 @@ impl Session {
                 self.sync_visible();
             }
             HostEvent::OpenElsewhere(url) => return Some(url),
-            HostEvent::Focused => {}
+            HostEvent::Focused | HostEvent::Wheel(_) => {}
             HostEvent::Found(found) => {
                 if self.find.open {
                     self.find.found = Some(found.unwrap_or_default());

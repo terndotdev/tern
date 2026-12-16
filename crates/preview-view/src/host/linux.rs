@@ -19,12 +19,16 @@ use tern_preview::address::Target;
 use tern_preview::automation::World;
 use tern_preview::failure::Failure;
 use tern_preview::find::{self, Find, Marks};
-use tern_preview::host::{Answer, Detail, Edit, Frame, HostEvent, HostEvents, WebView};
+use tern_preview::host::{Answer, Detail, Edit, Frame, HostEvent, HostEvents, Still, WebView};
 use tern_preview::navigation::PAGE_URL;
 use tern_protocol::preview_automation::Screenshot;
 use webkit6::prelude::WebViewExt;
 
-pub(crate) use page::Page;
+pub(crate) use page::{MAX_SIZE, Page};
+
+/// The script worlds tern runs in, which a page's own scripts cannot see.
+const TERN_WORLD: &str = "tern";
+const FIND_WORLD: &str = "tern-preview-find";
 
 thread_local! {
     static PUMP: RefCell<Weak<Task<()>>> = const { RefCell::new(Weak::new()) };
@@ -79,6 +83,19 @@ impl LinuxWebView {
         settings.set_hardware_acceleration_policy(webkit6::HardwareAccelerationPolicy::Never);
         settings.set_allow_file_access_from_file_urls(false);
         settings.set_allow_universal_access_from_file_urls(false);
+        // WebKit drops a world nothing holds, with all that its scripts left in
+        // the page. A script registered for it holds it as long as the view.
+        let scripts = view.user_content_manager()?;
+        for world in [TERN_WORLD, FIND_WORLD] {
+            scripts.add_script(&webkit6::UserScript::for_world(
+                "0",
+                webkit6::UserContentInjectedFrames::TopFrame,
+                webkit6::UserScriptInjectionTime::Start,
+                world,
+                &[],
+                &[],
+            ));
+        }
         let state = signals::State::connect(&view, &network, files, events);
         let (damage, invalidated) = tokio::sync::mpsc::channel(1);
         let surface = Rc::new(page::Surface::new(view, display, damage));
@@ -159,7 +176,7 @@ impl WebView for LinuxWebView {
         let state = Rc::downgrade(&self.state);
         self.surface.view.evaluate_javascript(
             &find::script(find, marks),
-            Some("tern-preview-find"),
+            Some(FIND_WORLD),
             None,
             gtk::gio::Cancellable::NONE,
             move |value| {
@@ -178,9 +195,13 @@ impl WebView for LinuxWebView {
         self.surface.view.set_zoom_level(scale);
     }
 
+    fn share_wheel(&mut self, share: bool) {
+        self.surface.shares_wheel.set(share);
+    }
+
     fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {
         let world = match world {
-            World::Tern => Some("tern"),
+            World::Tern => Some(TERN_WORLD),
             World::Page => None,
         };
         self.surface.view.call_async_javascript_function(
@@ -213,6 +234,9 @@ impl WebView for LinuxWebView {
             },
         );
     }
+
+    // tern paints this page itself, so nothing needs covering while it moves.
+    fn still(&mut self, _: Frame, _: Answer<Still>) {}
 
     fn answer_dialog(&mut self, accept: bool, text: Option<&str>) {
         self.state.answer_dialog(accept, text);
