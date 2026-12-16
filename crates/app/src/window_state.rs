@@ -233,23 +233,18 @@ mod tests {
     }
 
     #[test]
-    fn a_window_on_its_display_stays_put() {
-        let saved = rect(100., 80., 1200., 800.);
+    fn a_window_left_on_its_display_stays_put() {
         let display = rect(0., 0., DISPLAY.0, DISPLAY.1);
-        assert_eq!(
-            place(saved, Some(display), main_visible()),
-            (Screen::Saved, saved)
-        );
-    }
-
-    #[test]
-    fn a_window_half_off_its_display_stays_put() {
-        let saved = rect(-600., 200., 1200., 800.);
-        let display = rect(0., 0., DISPLAY.0, DISPLAY.1);
-        assert_eq!(
-            place(saved, Some(display), main_visible()),
-            (Screen::Saved, saved)
-        );
+        for (case, saved) in [
+            ("fully visible", rect(100., 80., 1200., 800.)),
+            ("half visible", rect(-600., 200., 1200., 800.)),
+        ] {
+            assert_eq!(
+                place(saved, Some(display), main_visible()),
+                (Screen::Saved, saved),
+                "{case}"
+            );
+        }
     }
 
     #[test]
