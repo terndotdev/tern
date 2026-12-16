@@ -1,0 +1,224 @@
+//! Messages sent to a thread whose queue holds automatic ones wait behind them, and the queue
+//! runs each in its turn (#958).
+
+use std::sync::Arc;
+
+use super::delegated_wait::turn;
+use super::interrupt::wait_run;
+use super::*;
+use tern_server_provider::event::{ContinuationGuard, Dispatch, OfferGuard};
+use tern_server_threads::threads::watches::{WakeDraft, WatchEntry, WatchSync, wake_message};
+use tern_server_threads::threads::{Command, Kind};
+
+const TARGET: &str = "target";
+
+/// An adapter's callbacks that hold its offer current.
+struct Current;
+
+impl ContinuationGuard for Current {
+    fn clear_if_current(&self) {}
+    fn dispatch_if_current(
+        &self,
+        dispatch: Dispatch,
+    ) -> futures_util::future::BoxFuture<'static, Option<Result<(), String>>> {
+        Box::pin(async move { Some(dispatch.await) })
+    }
+}
+
+fn record(own: &Own, sql: &str, id: &str) -> Value {
+    let payload: String = own
+        .db
+        .read(|tx| tx.query_row(sql, [id], |row| row.get(0)))
+        .unwrap();
+    serde_json::from_str(&payload).unwrap()
+}
+
+/// Watches a pull request from `TARGET` and queues the wake of its failed checks.
+async fn watch_wake(own: &Own, number: u64) {
+    let watched = own
+        .threads
+        .dispatch(&json!({
+            "type": "thread.pull-request.watch", "commandId": format!("watch-{number}"),
+            "threadId": TARGET, "host": "github.com", "repository": "example/fixture",
+            "number": number, "watching": true, "until": "merged",
+            "link": {
+                "url": format!("https://github.com/example/fixture/pull/{number}"),
+                "source": "agent",
+            },
+        }))
+        .await;
+    assert!(
+        matches!(watched, tern_server_wire::Answer::Exit(Ok(_))),
+        "{watched:?}"
+    );
+    let thread = record(
+        own,
+        "SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ?1",
+        TARGET,
+    );
+    let watch = thread["pullRequests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|link| link["number"] == number)
+        .unwrap()["watch"]
+        .clone();
+    let entries = vec![WatchEntry {
+        key: tern_server_vcs::pull_requests::normalize_key("github.com", "example/fixture", number),
+        started_at: watch["startedAt"].as_str().unwrap().to_owned(),
+        watch: Some(watch),
+        checks_pending_before: None,
+        ended_watch: None,
+        includes_remarks: false,
+    }];
+    let wake = wake_message(
+        &entries,
+        WakeDraft {
+            message_id: format!("watch-wake-{number}"),
+            text: "Checks failed".into(),
+            notification: json!({"outcome": "failed", "summary": "Checks failed"}),
+            sections: None,
+        },
+    );
+    own.threads.dispatch_internal(&Command {
+        command_id: format!("watch-sync-{number}"),
+        thread_id: TARGET.into(),
+        kind: Kind::PullRequestWatchSync(Box::new(WatchSync {
+            entries,
+            wake: Some(Box::new(wake)),
+        })),
+    });
+}
+
+/// Queues the wake of a background command that finished after its turn.
+fn background_wake(own: &Own) {
+    own.threads.offer_continuation(
+        &json!({
+            "threadId": TARGET, "providerThreadId": "fixture", "driver": "codex",
+            "messageId": "background-wake", "detail": "The build finished.",
+            "notification": {
+                "source": {"kind": "command"}, "outcome": "completed",
+                "summary": "The build finished",
+            },
+        }),
+        OfferGuard(Arc::new(Current)),
+    );
+}
+
+fn queue_message(number: usize) -> Value {
+    let mut message = replay::message(TARGET, number);
+    message["dispatchMode"] = json!({"type": "queue_after_active"});
+    message.as_object_mut().unwrap().remove("deliveryIntent");
+    message
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_behind_automatic_ones_run_in_the_order_they_were_sent() {
+    let base = tempfile::tempdir().unwrap();
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let mut turns = fake_provider::controlled(&own);
+    let mut socket = open(&address).await;
+    project(&mut socket, base.path(), "p-main", "Queue order").await;
+    for id in ["sender", TARGET] {
+        dispatch(&mut socket, thread(id, "p-main", id)).await;
+    }
+    dispatch(&mut socket, replay::message("sender", 0)).await;
+    let _sender = turn(&mut turns, "sender").await;
+    wait_run(&own, "sender", 1, "running").await;
+    dispatch(&mut socket, replay::message(TARGET, 0)).await;
+    let mut running = turn(&mut turns, TARGET).await;
+    wait_run(&own, TARGET, 1, "running").await;
+
+    watch_wake(&own, 12).await;
+    wait_run(&own, TARGET, 2, "queued").await;
+    dispatch(&mut socket, queue_message(1)).await;
+    wait_run(&own, TARGET, 3, "queued").await;
+    background_wake(&own);
+    wait_run(&own, TARGET, 4, "queued").await;
+    let mut scheduled = queue_message(2);
+    scheduled["scheduledTaskId"] = json!("nightly");
+    dispatch(&mut socket, scheduled).await;
+    wait_run(&own, TARGET, 5, "queued").await;
+    let (token, _) = own
+        .turns
+        .mcp
+        .issue("sender", fake_provider::INSTANCE, false, false, false);
+    let mut agent = McpClient::new(port(&address), &token);
+    agent.open().await;
+    let sent = agent
+        .invoke(
+            "tern_thread_send",
+            json!({"threadId": TARGET, "message": "The release is ready.", "mode": "queue"}),
+            &[],
+        )
+        .await;
+    success(&sent);
+    wait_run(&own, TARGET, 6, "queued").await;
+
+    // A wake stored with its notice starts in its turn too.
+    own.db
+        .write(|tx| {
+            tx.execute(
+                "UPDATE orchestration_v2_projection_messages SET payload_json = \
+                 json_set(payload_json, '$.notification', json(?1)) \
+                 WHERE message_id = 'background-wake'",
+                [json!({
+                    "source": {"kind": "background_command"}, "outcome": "completed",
+                    "summary": "The build finished",
+                })
+                .to_string()],
+            )
+        })
+        .unwrap();
+
+    for ordinal in 2..=6 {
+        running.finish("completed").await;
+        running = turn(&mut turns, TARGET).await;
+        let run = wait_run(&own, TARGET, ordinal, "running").await;
+        let message = record(
+            &own,
+            "SELECT payload_json FROM orchestration_v2_projection_messages WHERE message_id = ?1",
+            run["userMessageId"].as_str().unwrap(),
+        );
+        let id = message["id"].as_str().unwrap();
+        match ordinal {
+            2 => assert_eq!(id, "watch-wake-12"),
+            3 => assert_eq!(id, "m-target-1"),
+            4 => assert_eq!(id, "background-wake"),
+            5 => assert_eq!(id, "m-target-2"),
+            _ => assert_eq!(message["text"], "The release is ready."),
+        }
+        for later in ordinal + 1..=6 {
+            wait_run(&own, TARGET, later, "queued").await;
+        }
+    }
+    running.finish("completed").await;
+    wait_run(&own, TARGET, 6, "completed").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_after_stop_runs_though_a_watch_wake_was_held() {
+    let base = tempfile::tempdir().unwrap();
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let mut turns = fake_provider::controlled(&own);
+    let mut socket = open(&address).await;
+    project(&mut socket, base.path(), "p-main", "Stopped queue").await;
+    dispatch(&mut socket, thread(TARGET, "p-main", TARGET)).await;
+    dispatch(&mut socket, replay::message(TARGET, 0)).await;
+    let _stopped = turn(&mut turns, TARGET).await;
+    wait_run(&own, TARGET, 1, "running").await;
+    watch_wake(&own, 12).await;
+    wait_run(&own, TARGET, 2, "queued").await;
+    let stop = json!({"type": "thread.stop", "commandId": "stop", "threadId": TARGET});
+    dispatch(&mut socket, stop).await;
+    wait_run(&own, TARGET, 1, "interrupted").await;
+    assert_eq!(wait_run(&own, TARGET, 2, "queued").await["queueHeld"], true);
+
+    dispatch(&mut socket, replay::message(TARGET, 1)).await;
+    let sent = turn(&mut turns, TARGET).await;
+    let run = wait_run(&own, TARGET, 3, "running").await;
+    assert_eq!(run["userMessageId"], "m-target-1");
+    // Stop ended the watch, so the queue drops its wake instead of running it.
+    sent.finish("completed").await;
+    wait_run(&own, TARGET, 2, "cancelled").await;
+}
