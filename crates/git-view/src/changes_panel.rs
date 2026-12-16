@@ -669,7 +669,7 @@ impl Render for ChangesPanel {
                 cx,
             )
             .into_any_element(),
-            Load::Loading => changes_skeleton(cx).into_any_element(),
+            Load::Loading => changes_skeleton(t.loading_changes, cx).into_any_element(),
             Load::Failed(error) => {
                 self.render_note((t.could_not_load_changes)(error), theme.danger)
             }
@@ -706,7 +706,7 @@ impl Render for ChangesPanel {
     }
 }
 
-fn changes_skeleton(cx: &App) -> Div {
+fn changes_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
     use look::SkeletonShape::{Line, Pill};
 
     let border = cx.theme().border;
@@ -720,6 +720,9 @@ fn changes_skeleton(cx: &App) -> Div {
             .child(look::skeleton(Pill, cx).ml_auto().w_8().h_2())
     };
     v_flex()
+        .id("changes-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
         .size_full()
         .overflow_hidden()
         .child(

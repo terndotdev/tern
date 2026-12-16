@@ -332,7 +332,9 @@ impl DockerPanel {
         let t = t(cx);
         Some(match &self.status {
             CliStatus::Ready(_) => return None,
-            CliStatus::Looking => containers_skeleton(cx).into_any_element(),
+            CliStatus::Looking => {
+                containers_skeleton(t.docker_loading_containers, cx).into_any_element()
+            }
             CliStatus::NotFound => {
                 let buttons = vec![
                     Button::new("docker-choose-cli")
@@ -803,10 +805,13 @@ impl Render for DockerPanel {
     }
 }
 
-fn containers_skeleton(cx: &App) -> Div {
+fn containers_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
     use look::SkeletonShape::{Line, Pill};
 
     v_flex()
+        .id("docker-containers-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
         .size_full()
         .overflow_hidden()
         .p_2()
