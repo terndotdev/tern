@@ -1509,7 +1509,7 @@ impl GitCheckpointDriver {
             && self
                 .unflagged_indexes
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .map_err(|_| super::state_error(cwd))?
                 .get(cwd)
                 == Some(stat)
         {
@@ -1550,7 +1550,7 @@ impl GitCheckpointDriver {
         let mut cache = self
             .unflagged_indexes
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .map_err(|_| super::state_error(cwd))?;
         if flagged {
             cache.remove(cwd);
         } else if let Some(stat) = index_stat {
@@ -2161,7 +2161,7 @@ impl GitCheckpointDriver {
             return Ok(None);
         }
 
-        let remerge = self.supports_remerge_diff(cwd).await;
+        let remerge = self.supports_remerge_diff(cwd).await?;
 
         let recent_commits_fut = self.list_lines(
             operation,
@@ -2611,13 +2611,13 @@ impl GitCheckpointDriver {
             .collect())
     }
 
-    async fn supports_remerge_diff(&self, cwd: &str) -> bool {
+    async fn supports_remerge_diff(&self, cwd: &str) -> Result<bool, VcsError> {
         if let Some(cached) = *self
             .remerge_diff_supported
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .map_err(|_| super::state_error(cwd))?
         {
-            return cached;
+            return Ok(cached);
         }
         let Ok(out) = self
             .process
@@ -2628,14 +2628,14 @@ impl GitCheckpointDriver {
             ))
             .await
         else {
-            return false;
+            return Ok(false);
         };
         let supported = git_supports_remerge_diff(&out.stdout);
         *self
             .remerge_diff_supported
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(supported);
-        supported
+            .map_err(|_| super::state_error(cwd))? = Some(supported);
+        Ok(supported)
     }
 
     async fn resolve_turn_start(

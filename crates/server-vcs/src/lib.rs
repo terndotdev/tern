@@ -12,6 +12,8 @@
 //! [`SourceControl`] reads GitHub for branch status, checks, explicit pull request
 //! references and provider discovery.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod checkout;
 pub mod checkpoints;
 pub mod git;
