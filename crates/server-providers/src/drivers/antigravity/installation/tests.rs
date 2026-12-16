@@ -34,7 +34,7 @@ fn setup() -> (
     HashMap<String, String>,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let host = crate::testing::host(dir.path(), &json!({}));
+    let host = crate::testing::host(dir.path(), &json!({})).unwrap();
     let installation = Installation::new(dir.path(), host.manifest.clone());
     let bin = dir.path().join("bin");
     let env = HashMap::from([("PATH".to_owned(), bin.display().to_string())]);

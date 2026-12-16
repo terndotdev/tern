@@ -101,7 +101,7 @@ fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
 /// An installer on a scratch base folder whose check passes for any release that starts with
 /// `#!`, and the versions it checked.
 fn installer(dir: &Path, releases: Releases) -> (Arc<ManagedInstaller>, Arc<Mutex<Vec<String>>>) {
-    let host = crate::testing::host(dir, &json!({}));
+    let host = crate::testing::host(dir, &json!({})).unwrap();
     let installation = Installation::new(dir, host.manifest.clone());
     let checked: Arc<Mutex<Vec<String>>> = Arc::default();
     let seen = checked.clone();

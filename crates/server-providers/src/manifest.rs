@@ -28,12 +28,17 @@ const ON_DEMAND_TTL: Duration = Duration::from_secs(5 * 60);
 const RETRY: Duration = Duration::from_secs(5 * 60);
 /// How long a fetch may take.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+const BUNDLED_JSON: &str = include_str!("baseline/model-manifest.json");
 
 /// The manifest tern ships with, checked once.
 pub fn bundled() -> &'static Arc<Value> {
     static BUNDLED: OnceLock<Arc<Value>> = OnceLock::new();
     BUNDLED.get_or_init(|| {
-        let value: Value = serde_json::from_str(include_str!("baseline/model-manifest.json"))
+        #[expect(
+            clippy::expect_used,
+            reason = "the checked-in BUNDLED_JSON is parsed and schema-checked by bundled_manifest_matches_the_schema"
+        )]
+        let value: Value = serde_json::from_str(BUNDLED_JSON)
             .expect("the bundled model manifest is JSON");
         assert!(
             validate::manifest(&value),

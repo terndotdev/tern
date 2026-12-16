@@ -38,7 +38,10 @@ async fn the_last_status_stands_in_until_the_first_check() {
         ready("fake", id, "after")
     });
     drop(release);
-    let registry = Registry::new(host(dir.path(), &json!({})), vec![Arc::new(driver)]);
+    let registry = Registry::new(
+        host(dir.path(), &json!({})).unwrap(),
+        vec![Arc::new(driver)],
+    );
     registry.start().await;
     let list = until(&registry, |list| row(list, "fake").is_some()).await;
     let first = row(&list, "fake").unwrap()["checkedAt"].clone();
@@ -56,7 +59,7 @@ async fn an_instance_of_a_driver_tern_does_not_run_is_listed_unavailable() {
     let settings =
         json!({ "providerInstances": { "cursor": { "driver": "cursor", "enabled": true } } });
     let driver = FakeDriver::new("fake", |id, _| ready("fake", id, "t"));
-    let registry = Registry::new(host(dir.path(), &settings), vec![Arc::new(driver)]);
+    let registry = Registry::new(host(dir.path(), &settings).unwrap(), vec![Arc::new(driver)]);
     registry.start().await;
     let list = until(&registry, |list| row(list, "cursor").is_some()).await;
     let cursor = row(&list, "cursor").unwrap();
@@ -73,7 +76,7 @@ async fn a_rename_keeps_the_instance_and_a_new_config_builds_it_again() {
     let dir = tempfile::tempdir().unwrap();
     let settings =
         json!({ "providerInstances": { "fake": { "driver": "fake", "displayName": "One" } } });
-    let host = host(dir.path(), &settings);
+    let host = host(dir.path(), &settings).unwrap();
     let driver = Arc::new(FakeDriver::new("fake", |id, count| {
         ready("fake", id, &format!("t{count}"))
     }));
@@ -105,7 +108,7 @@ async fn a_refresh_checks_every_instance_and_answers_the_list_after() {
     let driver = Arc::new(FakeDriver::new("fake", |id, count| {
         ready("fake", id, &format!("t{count}"))
     }));
-    let registry = Registry::new(host(dir.path(), &settings), vec![driver.clone()]);
+    let registry = Registry::new(host(dir.path(), &settings).unwrap(), vec![driver.clone()]);
     registry.start().await;
     until(&registry, |list| {
         ["work", "fake"]
@@ -113,9 +116,9 @@ async fn a_refresh_checks_every_instance_and_answers_the_list_after() {
             .all(|id| row(list, id).is_some_and(|row| row["status"] == "ready"))
     })
     .await;
-    let before = driver.checks_of("work");
+    let before = driver.checks_of("work").unwrap();
     let list = registry.refresh_all().await;
-    assert_eq!(driver.checks_of("work"), before + 1);
+    assert_eq!(driver.checks_of("work").unwrap(), before + 1);
     assert_eq!(
         row(&list, "work").unwrap()["checkedAt"],
         format!("t{}", before + 1)
@@ -131,7 +134,10 @@ async fn each_row_is_rated_against_the_manifest() {
         row["version"] = json!("0.140.0");
         row
     });
-    let registry = Registry::new(host(dir.path(), &json!({})), vec![Arc::new(driver)]);
+    let registry = Registry::new(
+        host(dir.path(), &json!({})).unwrap(),
+        vec![Arc::new(driver)],
+    );
     registry.start().await;
     let list = until(&registry, |list| {
         row(list, "codex").is_some_and(|row| row["checkedAt"] == "t")

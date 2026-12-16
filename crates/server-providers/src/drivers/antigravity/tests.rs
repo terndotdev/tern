@@ -103,7 +103,7 @@ impl Fixture {
 
     fn with_settings(settings: &Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let host = crate::testing::host(dir.path(), settings);
+        let host = crate::testing::host(dir.path(), settings).unwrap();
         write_executable(&dir.path().join("bin/agy"), FAKE_AGY);
         let helper = dir.path().join("helper/browser");
         write_executable(&helper, FAKE_HELPER);

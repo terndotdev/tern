@@ -9,7 +9,7 @@ use tern_server_bridge::RpcError;
 use tern_server_codex::{Compatibility, PrepareExisting, PrepareManaged, ReleaseManaged};
 use tern_server_provider::AdapterError;
 
-use super::{CodexDriver, CodexInstance, KIND, codex_instance};
+use super::{CodexDriver, KIND, codex_instance};
 use crate::driver::Instance;
 use crate::manifest::compatibility;
 use crate::registry::Registry;
@@ -29,13 +29,16 @@ fn failed(detail: String) -> AdapterError {
     AdapterError::Failed(RpcError::new(RpcError::FAILED, detail))
 }
 
-/// The live Codex instance `id` of `registry`.
+fn no_instance() -> AdapterError {
+    failed("No Codex instance matches the request.".into())
+}
+
+/// The registry entry `id` of `registry`.
 fn instance(registry: &Weak<Registry>, id: &str) -> Result<Arc<dyn Instance>, AdapterError> {
     registry
         .upgrade()
         .and_then(|registry| registry.instance(id))
-        .filter(|instance| codex_instance(instance).is_some())
-        .ok_or_else(|| failed("No Codex instance matches the request.".into()))
+        .ok_or_else(no_instance)
 }
 
 /// [`instance`] once the registry has built its instances, for a launch that comes right after
@@ -50,10 +53,6 @@ async fn started_instance(
     instance(registry, id)
 }
 
-fn with_codex<T>(instance: &Arc<dyn Instance>, use_codex: impl FnOnce(&CodexInstance) -> T) -> T {
-    use_codex(codex_instance(instance).expect("checked to be a Codex instance"))
-}
-
 /// The hooks of the Codex instances `registry` runs.
 pub fn adapter_hooks(registry: Weak<Registry>) -> AdapterHooks {
     let existing = registry.clone();
@@ -64,7 +63,9 @@ pub fn adapter_hooks(registry: Weak<Registry>) -> AdapterHooks {
             let (registry, id) = (existing.clone(), id.to_owned());
             Box::pin(async move {
                 let instance = started_instance(&registry, &id).await?;
-                with_codex(&instance, CodexInstance::prepare_existing)
+                codex_instance(&instance)
+                    .ok_or_else(no_instance)?
+                    .prepare_existing()
                     .await
                     .map_err(failed)
             })
@@ -73,7 +74,9 @@ pub fn adapter_hooks(registry: Weak<Registry>) -> AdapterHooks {
             let (registry, id, lease) = (managed.clone(), id.to_owned(), lease.to_owned());
             Box::pin(async move {
                 let instance = started_instance(&registry, &id).await?;
-                with_codex(&instance, |codex| codex.prepare_managed(&lease))
+                codex_instance(&instance)
+                    .ok_or_else(no_instance)?
+                    .prepare_managed(&lease)
                     .await
                     .map_err(failed)
             })
@@ -83,17 +86,21 @@ pub fn adapter_hooks(registry: Weak<Registry>) -> AdapterHooks {
             let Some(registry) = released.upgrade() else {
                 return;
             };
-            let managed = registry.live().into_iter().find(|(_, entry, instance)| {
-                entry["driver"] == KIND
-                    && codex_instance(instance).is_some_and(CodexInstance::is_managed)
-            });
-            if let Some((_, _, instance)) = managed {
-                with_codex(&instance, |codex| codex.release_managed(&lease));
+            for (_, entry, instance) in registry.live() {
+                if entry["driver"] == KIND
+                    && let Some(codex) =
+                        codex_instance(&instance).filter(|codex| codex.is_managed())
+                {
+                    codex.release_managed(&lease);
+                    break;
+                }
             }
         }),
         publish_account: Arc::new(move |id, patch| {
-            if let Ok(instance) = instance(&registry, id) {
-                with_codex(&instance, |codex| codex.account_patch(&patch));
+            if let Ok(instance) = instance(&registry, id)
+                && let Some(codex) = codex_instance(&instance)
+            {
+                codex.account_patch(&patch);
             }
         }),
     }
@@ -105,8 +112,9 @@ impl CodexDriver {
     pub fn refusal(&self) -> Compatibility {
         let shared = Arc::downgrade(&self.shared);
         Arc::new(move |version| {
-            let host = shared.upgrade()?.host.get()?.clone();
-            let advisory = host.manifest.compatibility(KIND, Some(version));
+            let shared = shared.upgrade()?;
+            let initialized = shared.initialized.get()?;
+            let advisory = initialized.host.manifest.compatibility(KIND, Some(version));
             compatibility::broken_version_detail("Codex", version, advisory.as_ref(), None)
         })
     }

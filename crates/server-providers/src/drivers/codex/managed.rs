@@ -15,7 +15,7 @@ use tern_server_codex::provider::settings::{HomeLayout, Mode, Settings};
 use tern_server_codex::provider::status::{self, CheckInput, Identity};
 use tern_server_codex::provider::{launch, models};
 
-use super::Shared;
+use super::{Initialized, Shared};
 use crate::auth::AuthFlow;
 use crate::auth::flow::Stop;
 
@@ -39,6 +39,7 @@ pub(super) struct Managed {
     /// Its sign-in, which admits what runs on the connection.
     pub(super) flow: Arc<AuthFlow>,
     pub(super) shared: Arc<Shared>,
+    pub(super) initialized: Arc<Initialized>,
     /// Each session process's grant, by the lease id its adapter gave.
     pub(super) leases: Mutex<Leases>,
 }
@@ -148,14 +149,13 @@ impl Managed {
     /// sign-in change stops.
     async fn prepare(&self, stop: Stop) -> Result<Prepared, Failure> {
         let admission = self.admit(stop)?;
-        let installs = self.shared.installs();
-        self.shared
-            .runtime()
+        self.initialized
+            .runtime
             .prepare(
                 &self.id,
                 &self.settings,
                 &self.environment,
-                &installs,
+                &self.initialized.installs,
                 Box::pin(self.oauth.access(None)),
                 admission,
             )
@@ -180,7 +180,7 @@ impl Managed {
             }
             row
         };
-        let executable = match self.shared.installs().resolve().await {
+        let executable = match self.initialized.installs.resolve().await {
             Ok((executable, _)) => executable,
             Err(_) => {
                 return with(
@@ -275,7 +275,7 @@ impl Managed {
                 timeout,
                 skip_native_usage: true,
             },
-            &self.shared.host().server_version,
+            &self.initialized.host.server_version,
         )
         .await;
         let mut draft = status::check(
@@ -387,7 +387,7 @@ impl Managed {
                     environment: launch::probe_environment(&prepared.environment),
                     guard: Some(Box::new(prepared.grant)),
                 },
-                &this.shared.host().server_version,
+                &this.initialized.host.server_version,
             )
             .await
             .map_err(|_| failed())?;

@@ -10,6 +10,23 @@ fn windows(output: &Value) -> Vec<Value> {
 }
 
 #[test]
+fn fixed_period_patterns_distinguish_labels_from_bucket_ids() {
+    for (patterns, label, id) in [
+        (&*MONTHLY, "30 days", "claude_30d"),
+        (&*WEEKLY, "seven day", "claude_7d"),
+        (&*SESSION, "5 hours", "claude_five_hour"),
+    ] {
+        assert!(patterns[0].is_match(label));
+        assert!(patterns[1].is_match(id));
+        assert!(patterns.iter().all(|pattern| !pattern.is_match("unknown")));
+    }
+    assert!(period_only("Current 7-day quota", None));
+    assert!(!period_only("Gemini 7-day quota", None));
+    assert!(GENERIC_GROUP.is_match("All models"));
+    assert!(!GENERIC_GROUP.is_match("Gemini models"));
+}
+
+#[test]
 fn quota_buckets_read_as_windows_named_for_their_models() {
     let output = json!({ "status": "SUCCESS", "command": { "name": "usage", "data": json!({
         "groups": [

@@ -61,7 +61,7 @@ async fn service() -> (
         .with_auth("home", Arc::new(Waiting));
     let plain = FakeDriver::new("plain", |id, _| ready("plain", id, "t"));
     let registry = Registry::new(
-        host(dir.path(), &settings),
+        host(dir.path(), &settings).unwrap(),
         vec![Arc::new(codex), Arc::new(plain)],
     );
     registry.start().await;

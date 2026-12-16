@@ -220,9 +220,8 @@ impl Installer for CodexInstaller {
 impl CodexDriver {
     /// The installer of managed Codex, for the registry's `Installation`.
     pub fn installer(&self, host: &Arc<Host>) -> Arc<dyn Installer> {
-        self.shared.init(host);
         Arc::new(CodexInstaller {
-            installs: self.shared.installs(),
+            installs: self.shared.init(host).installs.clone(),
             local: Arc::default(),
         })
     }

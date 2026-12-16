@@ -2,6 +2,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::*;
 
+#[test]
+fn bundled_manifest_matches_the_schema() {
+    let value = serde_json::from_str(BUNDLED_JSON).unwrap();
+    assert!(validate::manifest(&value));
+    assert_eq!(bundled().as_ref(), &value);
+}
+
 /// A published manifest edited at `updated_at`, with one more Codex model than the bundled one.
 fn published(updated_at: &str) -> Value {
     let mut manifest = (**bundled()).clone();
