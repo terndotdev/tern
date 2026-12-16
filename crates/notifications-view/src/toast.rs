@@ -12,15 +12,21 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyWindowHandle, App, Context, FocusHandle, Global, SharedString, Window, deferred,
-    div, px,
+    Anchor, AnyWindowHandle, App, Context, FocusHandle, Global, SharedString, WeakEntity, Window,
+    deferred, div, px,
 };
 use tern_notifications::present::{DismissToasts, Focus, show_toast, toast_timeout};
 use tern_notifications::{Alert, AlertKind};
 use tern_protocol::ids::ThreadId;
 use tern_ui::look::{self, Lucide};
 
+use clearance::Kept;
+
 use crate::{mutes, notify, prefs, text};
+
+mod clearance;
+
+pub use clearance::keep_clear;
 
 struct Routing {
     main: Option<AnyWindowHandle>,
@@ -36,6 +42,7 @@ pub fn install(open_thread: fn(&str, &mut App), cx: &mut App) {
         focus: cx.focus_handle().tab_stop(true),
         toasts: ToastManager::new(ToastMotion::sonner()),
         ticking: false,
+        clear: Vec::new(),
     });
     cx.set_global(Routing {
         main: None,
@@ -146,6 +153,9 @@ struct ThreadToasts {
     focus: FocusHandle,
     toasts: ToastManager<SharedString, Alert>,
     ticking: bool,
+    /// What the window shows that the toasts stay off, such as an open find
+    /// bar.
+    clear: Vec<WeakEntity<Kept>>,
 }
 
 impl RootPlugin for ThreadToasts {}
@@ -231,6 +241,7 @@ impl ThreadToasts {
         let open = cx.global::<Routing>().open_thread;
 
         Toast::new("thread-alert")
+            .debug_selector(|| format!("toast-{key}"))
             .transition_status(status)
             .occlude()
             .relative()
@@ -303,13 +314,17 @@ impl Render for ThreadToasts {
             return layer;
         }
 
-        let size = window.viewport_size();
-        // Leave enough space for the stack to expand in small pop-out windows.
-        let limit = ((size.height - px(look::TOP_BAR_HEIGHT + 32.))
-            / px(102.).max(window.rem_size() * 6.5))
-        .floor()
-        .clamp(1., 5.) as usize;
-        let stack = self.toasts.visible(limit).fold(
+        let kept = self
+            .clear
+            .iter()
+            .filter_map(|kept| Some(kept.upgrade()?.read(cx).0))
+            .collect::<Vec<_>>();
+        let place = clearance::place(
+            window.viewport_size(),
+            px(102.).max(window.rem_size() * 6.5),
+            &kept,
+        );
+        let stack = self.toasts.visible(place.limit).fold(
             ToastStack::new("thread-alerts", self.stack.clone()),
             |stack, (key, alert, status)| {
                 stack.item(key.clone(), Self::card(key, alert, status, cx))
@@ -330,9 +345,9 @@ impl Render for ThreadToasts {
                         .focus_handle(self.focus.clone())
                         .placement(Anchor::TopRight)
                         .absolute()
-                        .top(px(look::TOP_BAR_HEIGHT + 16.))
-                        .right(px(16.))
-                        .w((size.width - px(32.)).clamp(px(0.), px(360.))),
+                        .top(place.top)
+                        .right(clearance::INSET)
+                        .w(place.width),
                 )
                 // Above window dialogs as well as page overlays.
                 .with_priority(100),

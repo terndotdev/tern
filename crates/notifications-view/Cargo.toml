@@ -20,6 +20,10 @@ tern-l10n.workspace = true
 tern-ui.workspace = true
 tokio.workspace = true
 
+[dev-dependencies]
+# The tests draw the toasts in a test window.
+gpui-kit = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true
 

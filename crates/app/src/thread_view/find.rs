@@ -19,6 +19,7 @@ use tern_conversation::markdown::composed_link_labels;
 use tern_conversation::timeline::Entry;
 use tern_conversation_view::code_block::CodeFind;
 use tern_conversation_view::find_marks::{self, Marks};
+use tern_notifications_view::toast;
 use tern_protocol::ids::MessageId;
 use tern_protocol::thread::TurnItemContent;
 
@@ -427,7 +428,11 @@ impl ThreadView {
     /// The bar over the top right of the conversation, as upstream's
     /// `ThreadFindBar`: the query, how many it found and which one is
     /// selected, the previous and next buttons, and close.
-    pub(super) fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_find_bar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let find = self.find.as_ref()?;
         let t = t(cx);
         let theme = cx.theme();
@@ -513,6 +518,7 @@ impl ThreadView {
                             ),
                         ),
                 )
+                .child(toast::keep_clear("find-bar-clear", window, cx))
                 .into_any_element(),
         )
     }
