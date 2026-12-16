@@ -3,9 +3,14 @@
 //! server's. Behind the `testing` feature, or in a debug build.
 
 use jiff::{Timestamp, ToSpan as _};
+#[cfg(test)]
 use serde_json::{Value, json};
-use tern_protocol::pull_request::PullRequestState;
+use tern_protocol::ids::{RunId, RuntimeRequestId};
+use tern_protocol::pull_request::{
+    ChecksState, PullRequestSnapshot, PullRequestState, ThreadPullRequestLink,
+};
 use tern_protocol::shell::ThreadShell;
+use tern_protocol::shell::{PendingRuntimeRequestSummary, ShellThreadStatus};
 use tern_protocol::work_board::{Issue, IssueLabel, IssuePullRequest, Milestone, WorkBoardIssues};
 
 /// The project the fake threads belong to.
@@ -14,101 +19,90 @@ pub const PROJECT: &str = "tern";
 /// A thread of [`PROJECT`] in each state the board shows, around `now`.
 pub fn threads(now: Timestamp) -> Vec<ThreadShell> {
     let iso = |minutes: i64| (now + minutes.minutes()).to_string();
-    let ran = |minutes: i64, extra: Value| {
-        let mut base = json!({
-            "status": "completed",
-            "latestRunId": "run-1",
-            "latestRunCompletedAt": iso(minutes),
-            "updatedAt": iso(minutes),
-        });
-        if let (Value::Object(base), Value::Object(extra)) = (&mut base, extra) {
-            base.extend(extra);
-        }
-        base
+    use ChecksState::{Failing, Passing, Pending};
+    use PullRequestState::{Merged, Open};
+    let ran = |id, title, minutes| ThreadShell {
+        status: ShellThreadStatus::Completed,
+        latest_run_id: Some(RunId("run-1".into())),
+        latest_run_completed_at: Some(iso(minutes)),
+        updated_at: iso(minutes),
+        ..tern_core::testing::thread(id, PROJECT, title, "2026-11-29T00:00:00.000Z")
     };
     vec![
-        thread(
-            "board-working",
-            PROJECT,
-            "Port the git service to Rust",
-            ran(
-                -2,
-                json!({"status": "running", "latestRunStartedAt": iso(-12)}),
-            ),
-        ),
-        thread(
-            "board-ci",
-            PROJECT,
-            "Show the work board in the sidebar",
-            ran(
-                -4,
-                json!({
-                    "branch": "feat/work-board",
-                    "worktreePath": "/Users/me/.t3/worktrees/tern/feat-work-board",
-                    "pullRequests": [pull_request(203, "open", Some("pending"))],
-                }),
-            ),
-        ),
-        thread(
-            "board-review",
-            PROJECT,
-            "Serve settings in own mode",
-            ran(
-                -9,
-                json!({"pullRequests": [pull_request(198, "open", Some("passing"))]}),
-            ),
-        ),
-        thread(
-            "board-merge",
-            PROJECT,
-            "Show pull requests waiting to merge",
-            ran(-7, json!({"pullRequests": [auto_merge_pull_request(204)]})),
-        ),
-        thread(
-            "board-limit",
-            PROJECT,
-            "Record new protocol fixtures",
-            ran(
-                -15,
-                json!({
-                    "status": "failed",
-                    "lastError": "You've hit your usage limit.",
-                    "lastErrorClass": "usage_limit",
-                    "branch": "feat/185-mcp-settings",
-                }),
-            ),
-        ),
-        thread(
-            "board-failed",
-            PROJECT,
-            "Fix the list's scroll jump",
-            ran(
-                -21,
-                json!({"pullRequests": [pull_request(196, "open", Some("failing"))]}),
-            ),
-        ),
-        thread(
-            "board-input",
-            PROJECT,
-            "Split the composer's menu",
-            ran(
-                -1,
-                json!({
-                    "status": "running",
-                    "pendingRuntimeRequest": {"id": "request-1", "kind": "user_input", "createdAt": iso(-1)},
-                }),
-            ),
-        ),
-        thread(
-            "board-done",
-            PROJECT,
-            "Verify upgrade credentials in Rust",
-            ran(
-                -40,
-                json!({"pullRequests": [pull_request(197, "merged", Some("passing"))]}),
-            ),
-        ),
+        ThreadShell {
+            status: ShellThreadStatus::Running,
+            latest_run_started_at: Some(iso(-12)),
+            ..ran("board-working", "Port the git service to Rust", -2)
+        },
+        ThreadShell {
+            branch: Some("feat/work-board".into()),
+            worktree_path: Some("/Users/me/.t3/worktrees/tern/feat-work-board".into()),
+            pull_requests: vec![link(203, Open, Pending, None)],
+            ..ran("board-ci", "Show the work board in the sidebar", -4)
+        },
+        ThreadShell {
+            pull_requests: vec![link(198, Open, Passing, None)],
+            ..ran("board-review", "Serve settings in own mode", -9)
+        },
+        ThreadShell {
+            pull_requests: vec![link(204, Open, Passing, Some(true))],
+            ..ran("board-merge", "Show pull requests waiting to merge", -7)
+        },
+        ThreadShell {
+            status: ShellThreadStatus::Failed,
+            last_error: Some("You've hit your usage limit.".into()),
+            last_error_class: Some("usage_limit".into()),
+            branch: Some("feat/185-mcp-settings".into()),
+            ..ran("board-limit", "Record new protocol fixtures", -15)
+        },
+        ThreadShell {
+            pull_requests: vec![link(196, Open, Failing, None)],
+            ..ran("board-failed", "Fix the list's scroll jump", -21)
+        },
+        ThreadShell {
+            status: ShellThreadStatus::Running,
+            pending_runtime_request: Some(PendingRuntimeRequestSummary {
+                id: RuntimeRequestId("request-1".into()),
+                kind: "user_input".into(),
+                created_at: iso(-1),
+            }),
+            ..ran("board-input", "Split the composer's menu", -1)
+        },
+        ThreadShell {
+            pull_requests: vec![link(197, Merged, Passing, None)],
+            ..ran("board-done", "Verify upgrade credentials in Rust", -40)
+        },
     ]
+}
+
+fn link(
+    number: u64,
+    state: PullRequestState,
+    checks: ChecksState,
+    auto_merge_enabled: Option<bool>,
+) -> ThreadPullRequestLink {
+    ThreadPullRequestLink {
+        host: "github.com".into(),
+        repository: "example/tern".into(),
+        number,
+        url: format!("https://github.com/example/tern/pull/{number}"),
+        source: "agent".into(),
+        linked_at: "2026-12-01T00:00:00.000Z".into(),
+        snapshot: Some(PullRequestSnapshot {
+            state,
+            title: "A pull request".into(),
+            head_branch: "feat/a".into(),
+            base_branch: "main".into(),
+            is_draft: false,
+            updated_at: Some("2026-12-01T00:00:00.000Z".into()),
+            checks_state: Some(checks),
+            auto_merge_enabled,
+            review_decision: None,
+            additions: None,
+            deletions: None,
+            changed_files: None,
+        }),
+    }
 }
 
 /// The open issues of [`PROJECT`]'s repository, in three groups, some
@@ -200,6 +194,7 @@ pub fn issues() -> WorkBoardIssues {
 
 /// A pull request link in `state` (`open`, `merged` or `closed`), its checks
 /// `checks` (`pending`, `passing` or `failing`) when given.
+#[cfg(test)]
 pub fn pull_request(number: u64, state: &str, checks: Option<&str>) -> Value {
     json!({
         "host": "github.com",
@@ -220,6 +215,7 @@ pub fn pull_request(number: u64, state: &str, checks: Option<&str>) -> Value {
     })
 }
 
+#[cfg(test)]
 pub(crate) fn auto_merge_pull_request(number: u64) -> Value {
     let mut link = pull_request(number, "open", Some("passing"));
     link["snapshot"]["autoMergeEnabled"] = json!(true);
@@ -227,6 +223,7 @@ pub(crate) fn auto_merge_pull_request(number: u64) -> Value {
 }
 
 /// A thread as the server sends it, with `extra`'s fields over the base.
+#[cfg(test)]
 pub fn thread(id: &str, project: &str, title: &str, extra: Value) -> ThreadShell {
     let mut base = json!({
         "id": id, "projectId": project, "title": title,
