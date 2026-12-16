@@ -1,0 +1,442 @@
+[
+  {
+    "name": "preview_status",
+    "title": "Get preview status",
+    "description": "Report the state of a browser tab in the panel beside this thread, which the user sees too: URL, title, loading, `loadError` and viewport. No tab (`tabId:null`): try `preview_open`. `tabs`: the thread's tabs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tabId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "annotations": {
+      "title": "Get preview status",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "preview_open",
+    "title": "Open browser preview",
+    "description": "Open a browser tab beside this thread, show it to the user and wait for the page to load. For a dev server, pass `target` instead of `url`. `open=false` keeps it in the background. Reuses your current tab, or the one the user has open, unless `tabId` or `reuseExistingTab=false` says otherwise. Parallel subagents in one session must each use `reuseExistingTab=false`, then their own returned `tabId`.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tabId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "First page URL. Absolute http(s) URL, or a bare host (https; http for loopback). Omit to open a blank tab."
+        },
+        "target": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "environment-port"
+              ]
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "Dev-server port here."
+            },
+            "protocol": {
+              "type": "string",
+              "enum": [
+                "http",
+                "https"
+              ],
+              "description": "Default http."
+            },
+            "path": {
+              "type": "string",
+              "description": "Path, query, and fragment, such as /settings?tab=account."
+            }
+          },
+          "required": [
+            "kind",
+            "port"
+          ],
+          "additionalProperties": false
+        },
+        "open": {
+          "type": "boolean",
+          "description": "Show the preview to the user. Default true. False for background only."
+        },
+        "show": {
+          "type": "boolean",
+          "description": "Old alias for `open`."
+        },
+        "reuseExistingTab": {
+          "type": "boolean",
+          "description": "Reuse `tabId`, or your current tab. Default true. False makes a new tab."
+        }
+      }
+    },
+    "annotations": {
+      "title": "Open browser preview",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "preview_navigate",
+    "title": "Navigate browser preview",
+    "description": "Navigate the chosen tab. Pass `url` for a website, or `target:{kind:'environment-port',port}` for a dev server. Exactly one of `url` and `target`. A page that does not load is an error.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tabId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "Website URL. Absolute http(s) URL, or a bare host (https; http for loopback). For public pages."
+        },
+        "target": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "url"
+                  ]
+                },
+                "url": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "Website URL. Absolute http(s) URL, or a bare host (https; http for loopback)."
+                }
+              },
+              "required": [
+                "kind",
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "environment-port"
+                  ]
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "description": "Dev-server port here."
+                },
+                "protocol": {
+                  "type": "string",
+                  "enum": [
+                    "http",
+                    "https"
+                  ],
+                  "description": "Default http."
+                },
+                "path": {
+                  "type": "string",
+                  "description": "Path, query, and fragment, such as /settings?tab=account."
+                }
+              },
+              "required": [
+                "kind",
+                "port"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "readiness": {
+          "type": "string",
+          "enum": [
+            "load",
+            "domContentLoaded",
+            "none"
+          ],
+          "description": "Default 'load'. 'none': return at once."
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000,
+          "description": "Default 15000."
+        }
+      }
+    },
+    "annotations": {
+      "title": "Navigate browser preview",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "preview_resize",
+    "title": "Resize browser viewport",
+    "description": "Resize the chosen tab: {mode:'fill'}, {mode:'freeform',width,height}, or {mode:'preset',preset,orientation}. Changes CSS size only, not the user agent.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tabId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "fill",
+            "freeform",
+            "preset"
+          ]
+        },
+        "preset": {
+          "type": "string",
+          "enum": [
+            "iphone-se",
+            "iphone-xr",
+            "iphone-12-pro",
+            "iphone-14-pro-max",
+            "pixel-7",
+            "samsung-galaxy-s8-plus",
+            "samsung-galaxy-s20-ultra",
+            "ipad-mini",
+            "ipad-air",
+            "ipad-pro",
+            "surface-pro-7",
+            "surface-duo",
+            "galaxy-z-fold-5",
+            "asus-zenbook-fold",
+            "samsung-galaxy-a51-71",
+            "nest-hub",
+            "nest-hub-max"
+          ]
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 240,
+          "maximum": 3840
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 240,
+          "maximum": 3840
+        },
+        "orientation": {
+          "type": "string",
+          "enum": [
+            "portrait",
+            "landscape"
+          ]
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000,
+          "description": "Default 15000."
+        }
+      },
+      "required": [
+        "mode"
+      ]
+    },
+    "annotations": {
+      "title": "Resize browser viewport",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "preview_set_appearance",
+    "title": "Set preview appearance",
+    "description": "Set `prefers-color-scheme` for the chosen tab: 'dark', 'light', or 'system' to clear the override.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tabId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "colorScheme": {
+          "type": "string",
+          "enum": [
+            "system",
+            "light",
+            "dark"
+          ]
+        }
+      },
+      "required": [
+        "colorScheme"
+      ]
+    },
+    "annotations": {
+      "title": "Set preview appearance",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "preview_snapshot",
+    "title": "Inspect browser page",
+    "description": "Use it only when the current request asks for browser work, including checking an edit in the browser. Never use it unasked to verify your own edit, or to repeat a snapshot from an earlier turn. Returns page state, visible text and elements. Target one element with `locator='aria-ref=<ref>'` from `accessibilityTree`. Refs die on navigation or a new snapshot. Text caps near 20 KB; `omitted` says what was cut. Frames from another site are not read. To show a screenshot when asked: `save=true`, then embed ![alt](screenshotPath).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tabId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "includeImage": {
+          "type": "boolean",
+          "description": "Default false. True only to see the page."
+        },
+        "save": {
+          "type": "boolean",
+          "description": "Write PNG, return `screenshotPath`."
+        }
+      }
+    },
+    "annotations": {
+      "title": "Inspect browser page",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "preview_wait_for",
+    "title": "Wait for preview page condition",
+    "description": "Wait until all given locator, selector, text, and URL conditions match in the chosen tab. A `locator` is `aria-ref=<ref>`, `text=<text>` or a CSS selector, and matches an element that shows.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tabId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "selector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "locator": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Case counts."
+        },
+        "urlIncludes": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000,
+          "description": "Default 15000."
+        }
+      }
+    },
+    "annotations": {
+      "title": "Wait for preview page condition",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "tern_preview_list",
+    "title": "List preview tabs",
+    "description": "List this thread's browser tabs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      }
+    },
+    "annotations": {
+      "title": "List preview tabs",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "tern_preview_close",
+    "title": "Close preview tab",
+    "description": "Close one browser tab of this thread. Use it on a tab you opened for your own check when you finish.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tabId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "tabId"
+      ]
+    },
+    "annotations": {
+      "title": "Close preview tab",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  }
+]

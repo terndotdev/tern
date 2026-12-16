@@ -1,0 +1,199 @@
+//! The preview browser tools end to end: an agent's MCP calls, and a fake tern app that follows
+//! the request stream, reports its tabs and answers. No web view runs and no page loads.
+use super::*;
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::Message;
+
+const THREAD: &str = "preview-thread";
+const STREAM: u64 = 1;
+/// The same in what the server sends.
+const STREAM_ID: &str = "1";
+/// The header of a PNG 1600 by 1200 pixels, in base64: all a tool reads of a picture.
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAABkAAAASw";
+
+/// The next request the fake app's stream sends, acknowledged.
+async fn next_request(app: &mut Socket) -> Value {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), app.next())
+            .await
+            .expect("a request in time")
+            .expect("the socket is open")
+            .unwrap();
+        let Message::Text(text) = message else {
+            continue;
+        };
+        let value: Value = serde_json::from_str(&text).unwrap();
+        for message in value.as_array().cloned().unwrap_or_else(|| vec![value]) {
+            if message["_tag"] == "Chunk" && message["requestId"] == STREAM_ID {
+                let ack = json!({ "_tag": "Ack", "requestId": STREAM_ID });
+                app.send(Message::text(ack.to_string())).await.unwrap();
+                return message["values"][0].clone();
+            }
+        }
+    }
+}
+
+/// A fake app that has `thread` on screen.
+async fn follow(address: &str, thread: &str) -> Socket {
+    let mut app = open(address).await;
+    start_stream(
+        &mut app,
+        STREAM,
+        "previewAutomation.subscribeRequests",
+        &json!({}),
+    )
+    .await;
+    assert_eq!(next_request(&mut app).await, json!({ "type": "ready" }));
+    let report = json!({ "active": true, "threadId": thread, "tabs": [] });
+    let reported = call(&mut app, 2, "previewAutomation.report", &report).await;
+    assert_eq!(reported["_tag"], "Success", "{reported}");
+    app
+}
+
+async fn answer(app: &mut Socket, request: &Value, result: Value) {
+    let answer = json!({ "requestId": request["requestId"], "result": result });
+    let answered = call(app, 3, "previewAutomation.respond", &answer).await;
+    assert_eq!(answered["_tag"], "Success", "{answered}");
+}
+
+fn status(tab: &str) -> Value {
+    json!({
+        "available": true, "visible": true, "tabId": tab, "url": "http://localhost:5173/",
+        "title": "App", "loading": false, "viewportSetting": { "_tag": "fill" },
+        "colorScheme": "system",
+        "tabs": [{ "tabId": tab, "url": "http://localhost:5173/", "title": "App", "visible": true }],
+    })
+}
+
+/// Calls a tool while the fake app waits to carry it out.
+fn invoke(
+    mut agent: McpClient,
+    name: &'static str,
+    arguments: Value,
+) -> tokio::task::JoinHandle<(McpClient, Value)> {
+    tokio::spawn(async move {
+        let response = agent.invoke(name, arguments, &[]).await;
+        (agent, response)
+    })
+}
+
+fn says(response: &Value) -> &str {
+    assert_eq!(response["result"]["isError"], true, "{response}");
+    response["result"]["content"][0]["text"].as_str().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() {
+    let base = tempfile::tempdir().unwrap();
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    fake_provider::attach_paused(&own);
+    let mut socket = open(&address).await;
+    project(&mut socket, base.path(), "p-preview", "Preview").await;
+    dispatch(&mut socket, thread(THREAD, "p-preview", "Preview")).await;
+    let (token, _) = own
+        .turns
+        .mcp
+        .issue(THREAD, fake_provider::INSTANCE, false, false, false);
+    let mut agent = McpClient::new(port(&address), &token);
+    agent.open().await;
+
+    // No app is connected any more: the failure says what to do.
+    drop(follow(&address, THREAD).await);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let alone = agent.invoke("preview_status", json!({}), &[]).await;
+            if says(&alone).contains("No tern app is connected") {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let mut elsewhere = follow(&address, "another-thread").await;
+    let mut app = follow(&address, THREAD).await;
+
+    // Opening a page needs a run of the thread under way.
+    let url = json!({ "url": "http://localhost:5173" });
+    let idle = agent.invoke("preview_open", url.clone(), &[]).await;
+    assert!(says(&idle).contains("no longer owns"), "{idle}");
+    let mut changes = own.db.changes();
+    dispatch(&mut socket, replay::message(THREAD, 1)).await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while own.shell.thread_shell(THREAD).unwrap()["activityRunStatus"] != "running" {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    // The run's session took a credential of its own in place of the first.
+    let (token, _) = own
+        .turns
+        .mcp
+        .issue(THREAD, fake_provider::INSTANCE, false, false, false);
+    let mut agent = McpClient::new(port(&address), &token);
+    agent.open().await;
+
+    // It goes to the app that shows the thread.
+    let opening = invoke(agent, "preview_open", url);
+    let request = next_request(&mut app).await;
+    assert_eq!(request["threadId"], THREAD);
+    assert_eq!(
+        request["operation"],
+        json!({
+            "kind": "open", "show": true, "reuse": true,
+            "address": { "type": "url", "url": "http://localhost:5173" },
+        })
+    );
+    // An app the request did not go to cannot answer it.
+    let forged = json!({ "requestId": request["requestId"], "result": status("forged") });
+    let refused = call(&mut elsewhere, 3, "previewAutomation.respond", &forged).await;
+    assert_eq!(refused["_tag"], "Failure", "{refused}");
+    answer(&mut app, &request, status("tab-1")).await;
+    let (agent, opened) = opening.await.unwrap();
+    assert_eq!(success(&opened)["tabId"], "tab-1");
+
+    // A saved snapshot is a file of the server's, and no picture unless asked for.
+    let snapping = invoke(agent, "preview_snapshot", json!({ "save": true }));
+    let request = next_request(&mut app).await;
+    assert_eq!(
+        request["operation"],
+        json!({ "kind": "snapshot", "picture": "full" })
+    );
+    let page = json!({
+        "tabId": "tab-1", "url": "http://localhost:5173/", "title": "App", "loading": false,
+        "visibleText": "Hello", "accessibilityTree": "- button \"Go\" [ref=e1]",
+        "screenshot": { "data": PNG, "width": 1600, "height": 1200 },
+    });
+    answer(&mut app, &request, page.clone()).await;
+    let (agent, snapped) = snapping.await.unwrap();
+    let saved = success(&snapped);
+    assert_eq!(saved["visibleText"], "Hello");
+    assert_eq!(saved["screenshot"]["width"], 1600);
+    let path = std::path::Path::new(saved["screenshotPath"].as_str().unwrap());
+    assert!(path.starts_with(base.path()) && path.is_file(), "{path:?}");
+    assert_eq!(snapped["result"]["content"].as_array().unwrap().len(), 1);
+
+    // A picture that is none fails the call.
+    let snapping = invoke(agent, "preview_snapshot", json!({ "includeImage": true }));
+    let request = next_request(&mut app).await;
+    let mut broken = page;
+    broken["screenshot"]["data"] = json!("bm90IGEgcG5n");
+    answer(&mut app, &request, broken).await;
+    let (agent, snapped) = snapping.await.unwrap();
+    assert!(says(&snapped).contains("PNG"), "{snapped}");
+
+    // The app closes before it answers.
+    let closing = invoke(agent, "tern_preview_close", json!({ "tabId": "tab-1" }));
+    next_request(&mut app).await;
+    drop(app);
+    let (_, gone) = closing.await.unwrap();
+    assert!(says(&gone).contains("disconnected"), "{gone}");
+
+    // Clients outside tern's threads do not see the tools.
+    let mut outside = read_only_client(&own, port(&address));
+    outside.open().await;
+    let hidden = outside.invoke("preview_status", json!({}), &[]).await;
+    assert_eq!(hidden["error"]["code"], -32602, "{hidden}");
+}

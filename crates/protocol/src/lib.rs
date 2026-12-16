@@ -20,6 +20,7 @@ pub mod issue_list;
 pub mod mac_app;
 pub mod mcp;
 pub mod preview;
+pub mod preview_automation;
 pub mod project;
 pub mod provider_setup;
 pub mod pull_request;

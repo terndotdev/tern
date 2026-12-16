@@ -702,7 +702,7 @@ Step 18j moved `/mcp` to the server's existing Hyper listener. `tern-server-mcp`
 - `task_cancel` disposes the task's delivery, then stops the child with its own delegates, cancels the child's queued turns for the task, and marks the run it stopped, so the task ends `interrupted` with what the child wrote and wakes no one. A finished task keeps its result. Stop on a parent stops its delegated tasks too (`delegated-tasks.stop`), and Stop, archive and delete dispose the deliveries the parent was owed.
 - `tern_thread_wait` with `untilDelegatedWorkSettled: true` also waits for the thread’s delegates, completion deliveries and awaited background work. It keeps the selected run’s status and reports the final answer’s run and status in `resultRun` once settled. A timeout omits `resultRun`.
 - Not ported yet: follow-up messages to a delegated child, which intake refuses; the mode check upstream runs on every thread a cancel stops (`assertStoppable`); cancelling a task whose child thread is gone; and tasks in a linked environment.
-- MCP OAuth, the additional forge tools, preview automation and the other toolkits remain outside the served catalog.
+- MCP OAuth, the additional forge tools and the other toolkits remain outside the served catalog.
 
 The `tools/list` catalog lives in `crates/server-agent-tools/fixtures`. The native `own_agent_tools` tests exercise the catalog, dispatch and caller restrictions with scratch data and fake agents.
 
@@ -711,6 +711,17 @@ The `tools/list` catalog lives in `crates/server-agent-tools/fixtures`. The nati
 `schedule_task` creates a task at the caller's modes or updates the supplied fields of an existing task. In its own project an agent defaults to binding the task to its thread. Unbound tasks ask for a worktree from the project's default branch. A fresh-session task keeps one thread and starts a fresh provider session each run. A creation retry with the same caller and `clientRequestId` returns the existing task without overwriting later edits.
 
 `list_scheduled_tasks` defaults to the calling thread's project, or all projects for an outside MCP client. It can filter by project and task ID, and never returns webhook URLs. Writes check the caller's credential and live run ownership. An update or deletion also checks the modes of the saved task and its bound thread at the write. `run_scheduled_task_now` requires full-access/default and returns the started thread and the scheduler's recorded status.
+
+#### The preview browser on `/mcp`
+
+Agents open and read the browser tabs of the panel beside their thread. The tabs are native web views of the tern app, so the server forwards each call to the app and answers what it reports (`crates/server-agent-tools/src/preview.rs`, `preview/bridge.rs`), tern's version of upstream's `PreviewAutomationBroker`.
+
+- **Tools.** `preview_status`, `preview_open`, `preview_navigate`, `preview_snapshot`, `preview_wait_for`, `preview_resize`, `preview_set_appearance`, `tern_preview_list` and `tern_preview_close`, with upstream's inputs less its browser profiles, in `fixtures/preview-tools.json`. They act as the calling thread, so outside MCP clients neither list nor call them. Until the app follows the stream below, agents are not offered them.
+- **The app's side** (`tern_protocol::preview_automation`). An app follows `previewAutomation.subscribeRequests`, says which tabs it has and which thread is on screen with `previewAutomation.report`, and answers each request with `previewAutomation.respond`. All three need `preview:operate`. Only the app a request went to may answer it, once.
+- **Which app.** A request goes to the app that has the tab it names, else the one the thread used last, else the one with the thread on screen, then one with a tab of the thread, then the window the user works in.
+- **Access.** Looking (`preview_status`, `preview_snapshot`, `preview_wait_for`, `tern_preview_list`) needs only the thread. Everything else needs an active run of the thread on the calling provider, as upstream's `actsAsCaller`. An address is an `http` or `https` URL or a port of the thread's machine, never a file.
+- **Failures.** A call waits for its own `timeoutMs` (15 seconds by default, 60 at most) and a second more. With no app connected, an app that leaves, an app that reports an error or an answer that cannot be read, the call fails and says why. A change that got no answer is reported as not known to have happened.
+- **Pictures.** `preview_snapshot` carries one only for `includeImage`. `save` writes it to `browser-artifacts/` in the server's state folder under a name of the server's choosing.
 
 #### GitHub issues on `/mcp`
 

@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 const ORCHESTRATION_READ: &str = "orchestration:read";
+const PREVIEW_OPERATE: &str = "preview:operate";
 const ORCHESTRATION_OPERATE: &str = "orchestration:operate";
 const SETTINGS_WRITE: &str = "settings:write";
 const PROVIDERS_MANAGE: &str = "providers:manage";
@@ -48,13 +49,17 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
 /// The scope of a method tern serves that upstream has not: the work board's
 /// issues read as a pull request reference does, and the Mac app tab's window is
 /// read as a device's state is and driven as a device is opened. Checking a Claude account
-/// starts Claude Code in its folder, which may renew its sign-in.
+/// starts Claude Code in its folder, which may renew its sign-in. An app that shows agents'
+/// pages needs what upstream asks of one that operates a preview.
 fn own(tag: &str) -> Option<&'static str> {
     match tag {
         "workBoard.issues" | "macApp.status" => Some(ORCHESTRATION_READ),
         "macApp.subscribeAgentRequests" | "macApp.share" | "macApp.respond" | "macApp.control" => {
             Some(ORCHESTRATION_OPERATE)
         }
+        "previewAutomation.subscribeRequests"
+        | "previewAutomation.report"
+        | "previewAutomation.respond" => Some(PREVIEW_OPERATE),
         "server.checkClaudeAccount" => Some(PROVIDERS_MANAGE),
         _ => None,
     }

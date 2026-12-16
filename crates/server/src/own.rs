@@ -115,6 +115,8 @@ pub struct Own {
     pub devices: Arc<tern_server_devices::DeviceService>,
     /// The Mac app tab's window, which the tern app on this Mac shares with agents.
     pub mac_app: Arc<tern_server_devices::mac_app::MacAppBridge>,
+    /// The browser tabs of the tern apps connected here, which agents drive.
+    pub previews: Arc<tern_server_agent_tools::preview::bridge::PreviewBridge>,
     device_hub: tern_server_devices::hub::HubProxy,
     pub scheduled_tasks: Arc<scheduled_tasks::ScheduledTasks>,
     /// Token usage read from the providers' transcripts (`server.getUsageSummary`).
@@ -314,6 +316,7 @@ impl Own {
             ports,
             devices,
             mac_app: Default::default(),
+            previews: Default::default(),
             device_hub: Default::default(),
             scheduled_tasks,
             usage,
