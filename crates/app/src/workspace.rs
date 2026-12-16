@@ -115,6 +115,7 @@ mod open_files;
 mod open_in_editor;
 mod own_panel;
 mod palette;
+mod preview_agents;
 mod previews;
 mod project_search;
 mod providers;
@@ -342,6 +343,9 @@ pub struct Workspace {
     docker: Option<Entity<tern_docker_view::docker_panel::DockerPanel>>,
     /// The number the last browser tab took.
     next_preview: u64,
+    previews_reported: preview_agents::Reported,
+    /// The window this is in.
+    window: AnyWindowHandle,
     /// The text search the server runs now, and the number the last one took.
     content_search: Option<project_search::Sent>,
     content_searches: u64,
@@ -637,6 +641,8 @@ impl Workspace {
             mac_app: None,
             docker: None,
             next_preview: 0,
+            previews_reported: Default::default(),
+            window: window.window_handle(),
             content_search: None,
             content_searches: 0,
             next_files: 0,
@@ -971,6 +977,7 @@ impl Workspace {
         self.follow_mac_app(&key, &backend, cx);
         tern_terminal::server::follow(&backend);
         tern_preview::discovery::follow(&backend);
+        tern_preview::automation::follow(&backend);
         let from = key.clone();
         let follow = cx.spawn(async move |this, cx| {
             // The events that wait together are applied in one update, and
@@ -1602,6 +1609,7 @@ impl Render for Workspace {
             .then(|| self.render_terminal_drawer(cx))
             .flatten();
         self.sync_previews(tools.is_some(), window, cx);
+        self.report_previews(window, cx);
         let layout = self.arrange_docks(tools.is_some(), drawer.is_some(), window, cx);
         let title_tabs = layout.title_tabs_width();
         let conversation_visible = layout.fill.is_none();

@@ -1,0 +1,409 @@
+//! What agents do in the browser tabs (`tern_preview::automation`). The server
+//! of the window's threads asks; the tab of the thread's own panel does it, in
+//! front of the user when that thread is on screen. A thread that is not stays
+//! off it: its tab opens in its panel, and shows once the user goes there.
+
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use tern_core::panel::{PanelTab, owners::Owner};
+use tern_preview::automation::{self, Ask};
+use tern_preview_view::panel::PreviewPanel;
+use tern_protocol::preview_automation::{
+    Operation, Readiness, ReportInput, ReportedTab, Request, RequestItem, Size, Status, Tab,
+};
+
+use super::*;
+
+const OTHER_SERVER: &str = "tern's window is on another server now, so this thread's browser tabs are closed. Ask the user to open the thread in tern.";
+const NO_THREAD: &str = "tern's window does not list this thread, so it has no panel to open a browser tab in. Ask the user to open the thread in tern.";
+const NO_TAB: &str = "This thread has no browser tab open. Open one with preview_open.";
+const UNSUPPORTED: &str =
+    "This platform has no web view tern can show, so there is no preview browser here.";
+
+/// The tabs last told to a server.
+#[derive(Default)]
+pub(super) struct Reported(Option<(ServerKey, ReportInput)>);
+
+/// What a request came to, before the tab's state is read for the answer.
+type Doing = Task<Result<Option<Value>, String>>;
+
+impl Workspace {
+    /// Applies what `from`'s server sent about its agents' browser tabs.
+    pub(super) fn receive_preview_request(
+        &mut self,
+        from: &ServerKey,
+        item: RequestItem,
+        cx: &mut Context<Self>,
+    ) {
+        let request = match item {
+            RequestItem::Ready => {
+                // The next frame tells the server of the tabs again.
+                if self.servers.is_active(from) {
+                    self.previews_reported = Reported::default();
+                    cx.notify();
+                }
+                return;
+            }
+            RequestItem::Request(request) => request,
+        };
+        let Some(backend) = self.servers.get(from).map(|server| server.backend.clone()) else {
+            return;
+        };
+        let (window, active) = (self.window, self.servers.is_active(from));
+        cx.spawn(async move |this, cx| {
+            let id = request.request_id.clone();
+            let outcome = if active {
+                carry_out(this, window, request, cx).await
+            } else {
+                Err(OTHER_SERVER.to_owned())
+            };
+            automation::respond(&backend, id, outcome).await;
+        })
+        .detach();
+    }
+
+    /// Tells the server on screen which browser tabs its threads have, when
+    /// that changed, so agents' requests come to the window that has them.
+    pub(super) fn report_previews(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let now = self.servers.active_key().cloned().map(|key| {
+            let tabs = self
+                .panels_by_owner()
+                .filter_map(|(owner, panel)| match owner {
+                    Owner::Thread(thread) => Some((thread, panel)),
+                    _ => None,
+                })
+                .flat_map(|(thread, panel)| {
+                    panel.previews.iter().map(|(id, ..)| ReportedTab {
+                        thread_id: thread.clone(),
+                        tab_id: self.preview_tab_id(*id),
+                    })
+                })
+                .collect();
+            let report = ReportInput {
+                active: window.is_window_active(),
+                thread_id: self.selected.clone(),
+                tabs,
+            };
+            (key, report)
+        });
+        if self.previews_reported.0 == now {
+            return;
+        }
+        let before = std::mem::replace(&mut self.previews_reported.0, now.clone());
+        // The server the window left has none of its tabs any more.
+        let left = before
+            .filter(|(key, _)| now.as_ref().is_none_or(|(now, _)| now != key))
+            .map(|(key, _)| (key, ReportInput::default()));
+        for (key, report) in left.into_iter().chain(now) {
+            if let Some(server) = self.servers.get(&key) {
+                let told = automation::report(&server.backend, report);
+                cx.background_spawn(told).detach();
+            }
+        }
+    }
+
+    /// The panel on screen and those put away, with whose each is.
+    fn panels_by_owner(&self) -> impl Iterator<Item = (&Owner, &own_panel::ThreadPanel)> {
+        std::iter::once((self.panels.on_screen(), &self.panel)).chain(self.panels.put_away())
+    }
+
+    fn panel_of(&self, owner: &Owner) -> Option<&own_panel::ThreadPanel> {
+        self.panels_by_owner()
+            .find(|(of, _)| *of == owner)
+            .map(|(_, panel)| panel)
+    }
+
+    /// What agents call browser tab `id`: its number, and which window it is in,
+    /// since two windows' tabs may have the same number.
+    fn preview_tab_id(&self, id: u64) -> String {
+        format!("preview-{:x}-{id}", self.window.window_id().as_u64() ^ *RUN)
+    }
+
+    /// The tab of `thread` that `asked` names, else the one its agent worked in
+    /// last, the one that shows in its panel, or the last it opened.
+    fn agents_tab(&self, thread: &ThreadId, asked: Option<&str>) -> Result<Option<u64>, String> {
+        let panel = self.panel_of(&Owner::Thread(thread.clone()));
+        let open = || panel.into_iter().flat_map(|panel| panel.previews.iter());
+        if let Some(asked) = asked {
+            return open()
+                .map(|(id, ..)| *id)
+                .find(|id| self.preview_tab_id(*id) == asked)
+                .map(Some)
+                .ok_or_else(|| {
+                    format!("This thread has no browser tab {asked}. Call preview_status to see its tabs.")
+                });
+        }
+        let Some(panel) = panel else {
+            return Ok(None);
+        };
+        let shown = match panel.tabs.active() {
+            Some(PanelTab::Preview(id)) => Some(*id),
+            _ => None,
+        };
+        let worked = panel
+            .agent_preview
+            .filter(|worked| open().any(|(id, ..)| id == worked));
+        Ok(worked
+            .or(shown)
+            .or_else(|| open().last().map(|(id, ..)| *id)))
+    }
+
+    fn thread_preview(&self, thread: &ThreadId, tab: u64) -> Option<Entity<PreviewPanel>> {
+        self.panel_of(&Owner::Thread(thread.clone()))?
+            .previews
+            .iter()
+            .find(|(id, ..)| *id == tab)
+            .map(|(_, panel, _)| panel.clone())
+    }
+
+    /// Starts `operation` on `thread`'s browser tab `asked`. Answers the tab it
+    /// is on, and the work, which answers something only for a snapshot.
+    fn start_preview_request(
+        &mut self,
+        thread: &ThreadId,
+        asked: Option<&str>,
+        operation: Operation,
+        deadline: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(Option<u64>, Doing), String> {
+        let found = self.agents_tab(thread, asked)?;
+        let done = || Task::ready(Ok(None));
+        let (address, readiness, tab) = match operation {
+            Operation::Status => return Ok((found, done())),
+            Operation::Open {
+                address,
+                show,
+                reuse,
+            } => {
+                // Nothing opens for an address that will not.
+                let address = address
+                    .map(|address| self.reachable(&address))
+                    .transpose()?;
+                let kept = found.filter(|_| reuse);
+                let tab = self.open_agents_preview(thread, kept, show, window, cx)?;
+                let Some(address) = address else {
+                    self.note_agents_tab(thread, Some(tab));
+                    return Ok((Some(tab), done()));
+                };
+                (address, Readiness::Load, tab)
+            }
+            Operation::Navigate { address, readiness } => {
+                let tab = found.ok_or(NO_TAB)?;
+                (self.reachable(&address)?, readiness, tab)
+            }
+            Operation::Close => {
+                let tab = found.ok_or(NO_TAB)?;
+                let closed = PanelTab::Preview(tab);
+                self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, cx| {
+                    this.close_panel_tab(&closed, cx);
+                });
+                cx.notify();
+                return Ok((None, done()));
+            }
+            operation => {
+                let tab = found.ok_or(NO_TAB)?;
+                self.note_agents_tab(thread, Some(tab));
+                let panel = self.thread_preview(thread, tab).ok_or(NO_TAB)?;
+                let doing = panel.update(cx, |panel, cx| in_tab(panel, operation, deadline, cx));
+                return Ok((Some(tab), doing));
+            }
+        };
+        self.note_agents_tab(thread, Some(tab));
+        let panel = self.thread_preview(thread, tab).ok_or(NO_TAB)?;
+        let loaded = panel.update(cx, |panel, cx| {
+            panel.agent_navigate(address, readiness, deadline, window, cx)
+        });
+        let doing = cx.background_spawn(async move { loaded.await.map(|()| None) });
+        Ok((Some(tab), doing))
+    }
+
+    /// What `address` opens here, for a thread of the server on screen.
+    fn reachable(
+        &self,
+        address: &tern_protocol::preview_automation::Address,
+    ) -> Result<tern_preview::address::Target, String> {
+        automation::target(address, self.preview_surroundings().server_host.as_deref())
+    }
+
+    fn note_agents_tab(&mut self, thread: &ThreadId, tab: Option<u64>) {
+        let owner = Owner::Thread(thread.clone());
+        if *self.panels.on_screen() == owner {
+            self.panel.agent_preview = tab;
+        } else if let Some(panel) = self.panels.put_away_mut(&owner) {
+            panel.agent_preview = tab;
+        }
+    }
+
+    /// Opens a browser tab in `thread`'s panel, or brings `kept` back, and shows
+    /// it there when `show` says so. The keys stay where the user has them.
+    fn open_agents_preview(
+        &mut self,
+        thread: &ThreadId,
+        kept: Option<u64>,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<u64, String> {
+        let mut opened = None;
+        self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, cx| {
+            let tab = kept.unwrap_or_else(|| this.add_preview(window, cx));
+            let in_panel = PanelTab::Preview(tab);
+            if show {
+                this.panel.tabs.open(in_panel, &prefs::get(cx).panel_tools);
+            } else {
+                this.panel.tabs.open_behind(in_panel);
+            }
+            opened = Some(tab);
+        });
+        cx.notify();
+        opened.ok_or_else(|| NO_THREAD.to_owned())
+    }
+
+    /// What `thread`'s tabs are now, about `tab`.
+    fn preview_status(&self, thread: &ThreadId, tab: Option<u64>, cx: &App) -> Status {
+        let owner = Owner::Thread(thread.clone());
+        let mut status = Status {
+            available: tern_preview_view::host::SUPPORTED,
+            ..Status::default()
+        };
+        let Some(panel) = self.panel_of(&owner) else {
+            return status;
+        };
+        for (id, preview, _) in &panel.previews {
+            let state = preview.read(cx).state();
+            let tab_id = self.preview_tab_id(*id);
+            status.tabs.push(Tab {
+                tab_id: tab_id.clone(),
+                url: state.url.clone(),
+                title: state.title.clone(),
+                visible: state.visible,
+            });
+            if Some(*id) == tab {
+                status.tab_id = Some(tab_id);
+                status.visible = state.visible;
+                status.url = state.url;
+                status.title = state.title;
+                status.loading = state.loading;
+                status.load_error = state.load_error;
+                status.viewport_setting = state.viewport;
+                status.color_scheme = state.color_scheme;
+            }
+        }
+        status
+    }
+}
+
+/// A number of this run's own, so a tab an agent remembers from before tern
+/// started again is not taken for another.
+static RUN: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+    use std::hash::{BuildHasher, Hasher};
+    std::hash::RandomState::new().build_hasher().finish() >> 32
+});
+
+/// Starts what an agent does in a tab that is open.
+fn in_tab(
+    panel: &mut PreviewPanel,
+    operation: Operation,
+    deadline: Instant,
+    cx: &mut Context<PreviewPanel>,
+) -> Doing {
+    let done = match operation {
+        Operation::Snapshot { picture } => {
+            let page = panel.agent_snapshot(picture, deadline, cx);
+            return cx.background_spawn(async move {
+                serde_json::to_value(page.await?)
+                    .map(Some)
+                    .map_err(|error| error.to_string())
+            });
+        }
+        Operation::WaitFor {
+            locator,
+            text,
+            url_includes,
+        } => {
+            let wanted = Ask::Matches {
+                locator,
+                text,
+                url_includes,
+            };
+            panel.agent_wait(wanted, deadline, cx)
+        }
+        Operation::Resize { viewport } => match viewport.check() {
+            Some(why) => Task::ready(Err(why)),
+            None => panel.agent_resize(viewport, deadline, cx),
+        },
+        Operation::SetColorScheme { color_scheme } => {
+            panel.set_color_scheme(color_scheme, cx);
+            Task::ready(Ok(()))
+        }
+        // The workspace does these itself.
+        Operation::Status
+        | Operation::Open { .. }
+        | Operation::Navigate { .. }
+        | Operation::Close => Task::ready(Ok(())),
+    };
+    cx.background_spawn(async move { done.await.map(|()| None) })
+}
+
+/// Does `request` and answers what the tabs are then, or the page it read.
+async fn carry_out(
+    this: WeakEntity<Workspace>,
+    window: AnyWindowHandle,
+    request: Request,
+    cx: &mut AsyncApp,
+) -> Result<Value, String> {
+    const GONE: &str = "tern's window closed before this finished.";
+    let Request {
+        thread_id: thread,
+        tab_id: asked,
+        operation,
+        timeout_ms,
+        ..
+    } = request;
+    if !tern_preview_view::host::SUPPORTED && operation != Operation::Status {
+        return Err(UNSUPPORTED.to_owned());
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let (tab, doing) = window
+        .update(cx, |_, window, cx| {
+            this.update(cx, |this, cx| {
+                this.start_preview_request(
+                    &thread,
+                    asked.as_deref(),
+                    operation,
+                    deadline,
+                    window,
+                    cx,
+                )
+            })
+        })
+        .and_then(|started| started)
+        .map_err(|_| GONE)??;
+    if let Some(mut page) = doing.await? {
+        let id = this
+            .update(cx, |this, _| tab.map(|tab| this.preview_tab_id(tab)))
+            .map_err(|_| GONE)?;
+        page["tabId"] = id.into();
+        return Ok(page);
+    }
+    let (tab, size) = this
+        .update(cx, |this, cx| {
+            // A close leaves the thread on another of its tabs.
+            let tab = tab.or_else(|| this.agents_tab(&thread, None).ok().flatten());
+            let panel = tab.and_then(|tab| this.thread_preview(&thread, tab));
+            let size = panel.map(|panel| panel.update(cx, |panel, cx| panel.agent_size(cx)));
+            (tab, size)
+        })
+        .map_err(|_| GONE)?;
+    let size = match size {
+        Some(size) => size.await,
+        None => None,
+    };
+    let mut status = this
+        .read_with(cx, |this, cx| this.preview_status(&thread, tab, cx))
+        .map_err(|_| GONE)?;
+    status.viewport = size.map(|(width, height)| Size { width, height });
+    serde_json::to_value(status).map_err(|error| error.to_string())
+}
