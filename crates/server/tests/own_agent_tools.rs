@@ -230,11 +230,12 @@ async fn recorded_tool_catalog() {
     let mut client = McpClient::new(port, token);
     client.open().await;
     let list = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" });
-    let recorded: Value = serde_json::from_str(include_str!(
-        "../../server-agent-tools/fixtures/tools-list.json"
-    ))
-    .unwrap();
-    let recorded = recorded.as_array().unwrap();
+    let recorded = [
+        include_str!("../../server-agent-tools/fixtures/tools-list.json"),
+        include_str!("../../server-agent-tools/fixtures/preview-tools.json"),
+    ]
+    .map(|tools| serde_json::from_str::<Vec<Value>>(tools).unwrap())
+    .concat();
     for (header, deferred) in [
         (vec![], false),
         (vec![("tern-tool-exposure", "deferred-proxy")], true),

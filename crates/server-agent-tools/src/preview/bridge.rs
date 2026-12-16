@@ -9,7 +9,6 @@
 //! answer. An app that goes away fails what it had not answered.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -97,7 +96,6 @@ impl Inner {
 #[derive(Default)]
 pub struct PreviewBridge {
     inner: Mutex<Inner>,
-    followed: AtomicBool,
 }
 
 /// An app's place on the request stream, until it drops as the stream ends.
@@ -141,16 +139,9 @@ impl PreviewBridge {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether an app has followed the stream since the server started. Agents
-    /// are offered the tools only then, since the tern app does not yet.
-    pub fn followed(&self) -> bool {
-        self.followed.load(Ordering::Relaxed)
-    }
-
     /// Starts sending requests to the app on socket `client`. The first item
     /// is [`RequestItem::Ready`], after which it reports its tabs.
     pub fn listen(self: &Arc<Self>, client: u64) -> Listener {
-        self.followed.store(true, Ordering::Relaxed);
         let (sender, requests) = mpsc::unbounded_channel();
         let _ = sender.send(RequestItem::Ready);
         let mut inner = self.inner();
