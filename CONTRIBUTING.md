@@ -71,7 +71,7 @@ An issue is the brief for the work it asks for, so write it to be done without f
 
 ### Size and stacks
 
-- **Size:** a pull request aims at 1,500 to 2,000 changed lines and stays under 3,000. `Cargo.lock` and recorded fixtures do not count. Every review round reads the whole diff, so size is what a review costs.
+- **Size:** a pull request aims at 1,500 to 2,000 changed lines and stays under 3,000. `Cargo.lock` and recorded fixtures do not count. Every review round reads the whole diff, so size is what a review costs. Keep an issue that fits under 3,000 changed lines in one pull request and split its steps as commits instead of opening many tiny per-file pull requests, unless the issue or user explicitly asks for separate pull requests.
 - **Stacking:** a larger change becomes a stack, each pull request based on the one below it.
   - Keep at most three unmerged pull requests of a stack open.
   - Open the next one when the bottom one merges.
