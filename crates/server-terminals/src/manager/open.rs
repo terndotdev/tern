@@ -211,16 +211,12 @@ impl TerminalManager {
             self.start_session(&key, &input.cwd, input.worktree_path, cols, rows, true)
                 .await;
 
-            let sessions = self.sessions.lock_unpoisoned();
-            return Ok(sessions
-                .get(&key)
-                .expect("inserted session exists")
-                .snapshot(supports_snapshot_sequence_state));
+            return self.open_snapshot(&key, supports_snapshot_sequence_state);
         }
 
         let (need_stop, need_start, target_cols, target_rows, next_worktree) = {
             let mut sessions = self.sessions.lock_unpoisoned();
-            let session = sessions.get_mut(&key).expect("session exists");
+            let session = sessions.get_mut(&key).ok_or_else(|| key.lookup_error())?;
             session.stop_on_settle = input.stop_on_settle;
             let target_cols = cols.unwrap_or(session.cols);
             let target_rows = rows.unwrap_or(session.rows);
@@ -291,10 +287,19 @@ impl TerminalManager {
             }
         }
 
-        let sessions = self.sessions.lock_unpoisoned();
-        Ok(sessions
-            .get(&key)
-            .expect("session exists")
-            .snapshot(supports_snapshot_sequence_state))
+        self.open_snapshot(&key, supports_snapshot_sequence_state)
+    }
+
+    // Another thread can evict an inactive session while open awaits startup or persistence.
+    pub(super) fn open_snapshot(
+        &self,
+        key: &SessionKey,
+        supports_snapshot_sequence_state: bool,
+    ) -> Result<Value, TerminalError> {
+        self.sessions
+            .lock_unpoisoned()
+            .get(key)
+            .map(|session| session.snapshot(supports_snapshot_sequence_state))
+            .ok_or_else(|| key.lookup_error())
     }
 }

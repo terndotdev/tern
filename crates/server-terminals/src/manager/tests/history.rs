@@ -217,3 +217,41 @@ async fn clear_publishes_cleared_event_before_flush_persist_and_subsequent_outpu
         .unwrap();
     manager.shutdown().await;
 }
+
+#[tokio::test]
+async fn eviction_during_startup_preserves_the_session_and_reports_later_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager_in(dir.path());
+    let input = || open_input("t", "term", dir.path());
+    let key = SessionKey::new("t", "term");
+    manager.open(input()).await.unwrap();
+    manager.stop_process(&key).await;
+    {
+        let mut sessions = manager.sessions.lock_unpoisoned();
+        let session = sessions.get_mut(&key).unwrap();
+        session.status = SessionStatus::Starting;
+        session.history.append("saved output");
+    }
+    manager.retain_inactive_sessions(0);
+    assert!(manager.open_snapshot(&key, false).is_ok());
+
+    manager
+        .sessions
+        .lock_unpoisoned()
+        .get_mut(&key)
+        .unwrap()
+        .status = SessionStatus::Exited;
+    manager.persist_now(&key);
+    manager.retain_inactive_sessions(0);
+    assert!(
+        matches!(manager.open_snapshot(&key, false), Err(TerminalError::SessionLookup { thread_id, terminal_id }) if thread_id == "t" && terminal_id == "term")
+    );
+    let reopened = manager.open(input()).await.unwrap();
+    assert!(
+        reopened["history"]
+            .as_str()
+            .unwrap()
+            .contains("saved output")
+    );
+    manager.shutdown().await;
+}

@@ -488,3 +488,27 @@ async fn paste_start_waiting_on_a_closed_process_does_not_take_its_slot() {
     assert!(slot.lock().await.is_none());
     manager.shutdown().await;
 }
+
+#[tokio::test]
+async fn missing_viewer_does_not_reserve_the_paste_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager_in(dir.path());
+    manager
+        .open(open_input("t", "term", dir.path()))
+        .await
+        .unwrap();
+    let start = || split_write("t", "term", "hello", WritePhase::Start);
+    assert!(matches!(
+        manager.write(start(), None).await,
+        Err(TerminalError::Write { .. })
+    ));
+    manager.write(start(), Some("viewer")).await.unwrap();
+    manager
+        .write(
+            split_write("t", "term", "", WritePhase::End),
+            Some("viewer"),
+        )
+        .await
+        .unwrap();
+    manager.shutdown().await;
+}
