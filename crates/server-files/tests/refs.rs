@@ -51,6 +51,10 @@ fn ref_listings_answer_as_upstream() {
             serde_json::from_str(&frame).unwrap()
         })
         .collect();
+    assert!(
+        !frames.is_empty(),
+        "vcs-list-refs.jsonl holds no recorded calls"
+    );
     let reads = Reads::with_paths("/HOME", None);
     for pair in frames.chunks(2) {
         let payload = &pair[0]["payload"];
