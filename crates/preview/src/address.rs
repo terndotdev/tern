@@ -122,6 +122,24 @@ pub fn open_file(path: &Path, place: Place<'_>) -> Result<Target, AddressError> 
     Ok(Target::File { path, root })
 }
 
+/// The web page `input` names for an agent: a URL or a bare host. What the
+/// address bar also takes from the user, a file or words to search for, is
+/// refused.
+pub fn web(input: &str) -> Result<String, AddressError> {
+    let local = input.starts_with(['/', '\\', '~', '.']);
+    if input.is_empty() || local || input.chars().any(char::is_whitespace) {
+        return Err(AddressError::Unsupported(String::new()));
+    }
+    if let Some(scheme) = scheme(input)
+        && scheme != "http"
+        && scheme != "https"
+        && (has_authority(input) || !is_bare_host_port(input))
+    {
+        return Err(AddressError::Unsupported(scheme));
+    }
+    normalize(input)
+}
+
 /// The path `input` names, if it names a file: an absolute path, one from
 /// the home folder, or a `file://` URL.
 fn file_path(input: &str) -> Option<PathBuf> {
@@ -295,6 +313,11 @@ pub fn is_loopback(host: &Host<&str>) -> bool {
         Host::Ipv4(ip) => ip.is_loopback() || ip.is_unspecified(),
         Host::Ipv6(ip) => ip.is_loopback() || ip.is_unspecified(),
     }
+}
+
+/// `url` is on this machine.
+pub fn is_loopback_url(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| url.host().is_some_and(|host| is_loopback(&host)))
 }
 
 #[cfg(test)]

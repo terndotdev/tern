@@ -112,6 +112,16 @@ impl<P: Keep> Panels<P> {
         self.away.values()
     }
 
+    /// The panels put away, with whose each is.
+    pub fn put_away(&self) -> impl Iterator<Item = (&Owner, &P)> {
+        self.away.iter()
+    }
+
+    /// `owner`'s panel, if it is put away.
+    pub fn put_away_mut(&mut self, owner: &Owner) -> Option<&mut P> {
+        self.away.get_mut(owner)
+    }
+
     pub fn away_mut(&mut self) -> impl Iterator<Item = &mut P> {
         self.away.values_mut()
     }

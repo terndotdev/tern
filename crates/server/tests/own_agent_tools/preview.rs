@@ -97,18 +97,9 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() {
     let mut agent = McpClient::new(port(&address), &token);
     agent.open().await;
 
-    // No app is connected any more: the failure says what to do.
-    drop(follow(&address, THREAD).await);
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let alone = agent.invoke("preview_status", json!({}), &[]).await;
-            if says(&alone).contains("No tern app is connected") {
-                return;
-            }
-        }
-    })
-    .await
-    .unwrap();
+    // No app is connected: the failure says what to do.
+    let alone = agent.invoke("preview_status", json!({}), &[]).await;
+    assert!(says(&alone).contains("No tern app is connected"), "{alone}");
 
     let mut elsewhere = follow(&address, "another-thread").await;
     let mut app = follow(&address, THREAD).await;

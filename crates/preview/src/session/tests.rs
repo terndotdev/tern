@@ -210,3 +210,59 @@ fn editing_keys_reach_only_a_loaded_page() {
     session.edit(Edit::Undo);
     assert_eq!(taken(&calls), ["edit Undo"]);
 }
+
+#[test]
+fn a_load_is_done_only_once_its_own_page_came() {
+    let (mut session, _) = session();
+    session.apply(HostEvent::Ready, &marks());
+    session.load(web("http://localhost:1/"));
+    session.apply(at("http://localhost:1/", true), &marks());
+    session.apply(HostEvent::Committed, &marks());
+    assert_eq!(session.progress(), Progress::Committed);
+    session.apply(at("http://localhost:1/", false), &marks());
+    assert_eq!(session.progress(), Progress::Loaded);
+
+    // The page before is still there, and is not taken for the next one.
+    session.load(web("http://localhost:2/"));
+    assert_eq!(session.progress(), Progress::Idle);
+    session.apply(at("http://localhost:1/", true), &marks());
+    assert_eq!(session.progress(), Progress::Loading);
+}
+
+#[test]
+fn a_page_gets_its_size_once_the_web_view_is_up() {
+    let (mut session, calls) = session();
+    let phone = Some((390, 844));
+    session.set_viewport(phone, 0.5);
+    assert!(taken(&calls).is_empty());
+    session.apply(HostEvent::Ready, &marks());
+    taken(&calls);
+
+    // Each frame says the size again.
+    session.set_viewport(phone, 0.5);
+    session.set_viewport(phone, 0.5);
+    session.set_viewport(None, 1.);
+    assert_eq!(
+        taken(&calls),
+        ["viewport Some((390, 844)) 0.5", "viewport None 1"]
+    );
+}
+
+#[test]
+fn only_a_fragment_of_the_page_that_is_there_moves_within_it() {
+    let (mut session, _) = session();
+    session.apply(HostEvent::Ready, &marks());
+    let (page, part) = (web("http://localhost:1/a"), web("http://localhost:1/a#b"));
+    // The address it was asked for is no page yet.
+    session.load(page.clone());
+    assert!(!session.moves_within(&part));
+    assert_eq!(session.page_url(), None);
+
+    session.apply(at("http://localhost:1/a", true), &marks());
+    session.apply(HostEvent::Committed, &marks());
+    session.apply(at("http://localhost:1/a", false), &marks());
+    assert!(session.moves_within(&part));
+    // The same address loads again, and may be a download now.
+    assert!(!session.moves_within(&page));
+    assert!(!session.moves_within(&web("http://localhost:1/c#b")));
+}

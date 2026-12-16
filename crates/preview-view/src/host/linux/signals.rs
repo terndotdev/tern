@@ -44,6 +44,9 @@ impl State {
                 load.next_find();
             }
             load.report(view);
+            if change == LoadEvent::Committed {
+                let _ = load.events.send(HostEvent::Committed);
+            }
         });
         let observed = ["uri", "title", "is-loading", "estimated-load-progress"];
         for property in observed {

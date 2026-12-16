@@ -5,16 +5,23 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::address::Target;
+use crate::automation::World;
 use crate::find::{Find, Marks};
-use crate::host::{Edit, Frame, WebView};
+use crate::host::{Answer, Edit, Frame, WebView};
+use tern_protocol::preview_automation::Screenshot;
 
 /// The calls a [`FakeWebView`] took, in order, in words.
 pub type Calls = Rc<RefCell<Vec<String>>>;
 
-/// Records every call into a shared list.
+/// The page of a [`FakeWebView`]: what it answers to a script.
+pub type Page = Box<dyn FnMut(&str, World) -> Result<String, String>>;
+
+/// Records every call into a shared list. A script runs in `page`, and is not
+/// recorded, since a wait runs it many times.
 #[derive(Default)]
 pub struct FakeWebView {
     pub calls: Calls,
+    pub page: Option<Page>,
 }
 
 impl FakeWebView {
@@ -24,6 +31,7 @@ impl FakeWebView {
         (
             Self {
                 calls: calls.clone(),
+                page: None,
             },
             calls,
         )
@@ -80,6 +88,23 @@ impl WebView for FakeWebView {
 
     fn blur(&mut self) {
         self.record("blur".into());
+    }
+
+    fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64) {
+        self.record(format!("viewport {size:?} {scale}"));
+    }
+
+    fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {
+        let said = match &mut self.page {
+            Some(page) => page(script, world),
+            None => Err("no page".into()),
+        };
+        let _ = answer.send(said);
+    }
+
+    fn picture(&mut self, full: bool, answer: Answer<Screenshot>) {
+        self.record(format!("picture {full}"));
+        let _ = answer.send(Err("no page".into()));
     }
 
     fn edit(&mut self, edit: Edit) {

@@ -32,6 +32,22 @@ impl Workspace {
     /// Opens a new browser tab and shows it, as upstream's "Browser" in the
     /// launcher does. Returns its tab.
     pub(super) fn open_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> PanelTab {
+        let id = self.add_preview(window, cx);
+        let tab = PanelTab::Preview(id);
+        self.panel
+            .tabs
+            .open(tab.clone(), &prefs::get(cx).panel_tools);
+        self.sync_previews(true, window, cx);
+        // The address bar takes the keys, as a new browser tab's does.
+        if let Some(panel) = self.preview(&tab) {
+            panel.update(cx, |panel, cx| panel.focus_address_bar(window, cx));
+        }
+        cx.notify();
+        tab
+    }
+
+    /// Makes a browser tab in the panel on screen, for the caller to show.
+    pub(super) fn add_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> u64 {
         self.next_preview += 1;
         let id = self.next_preview;
         let panel = cx.new(|cx| PreviewPanel::new(window, cx));
@@ -39,16 +55,8 @@ impl Workspace {
             // The tab's name in the strip follows the page.
             PreviewPanelEvent::Renamed => cx.notify(),
         });
-        self.panel.previews.push((id, panel.clone(), events));
-        let tab = PanelTab::Preview(id);
-        self.panel
-            .tabs
-            .open(tab.clone(), &prefs::get(cx).panel_tools);
-        self.sync_previews(true, window, cx);
-        // The address bar takes the keys, as a new browser tab's does.
-        panel.update(cx, |panel, cx| panel.focus_address_bar(window, cx));
-        cx.notify();
-        tab
+        self.panel.previews.push((id, panel, events));
+        id
     }
 
     /// Opens `target`, such as an HTML file from the Files tab, in a new
@@ -122,7 +130,7 @@ impl Workspace {
 
     /// Where the browser tabs are: the server, whether it runs on this Mac,
     /// and the thread on screen with its folder.
-    fn preview_surroundings(&self) -> Surroundings {
+    pub(super) fn preview_surroundings(&self) -> Surroundings {
         let this_mac = self.on_this_mac();
         let server = self.servers.active_key().map(|key| key.origin().to_owned());
         let server_host = server

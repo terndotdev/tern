@@ -215,7 +215,7 @@ impl AgentTools<'_> {
         }
         // `hiddenFromOutsideClients`: these act as the calling thread.
         if preview::is_tool(name) {
-            return self.caller.thread_id().is_some() && self.previews.followed();
+            return self.caller.thread_id().is_some();
         }
         if matches!(
             name,

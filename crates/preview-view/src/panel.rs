@@ -11,13 +11,15 @@
 //! something is open over it ([`PreviewPanel::set_shown`]) and the page
 //! hides until it closes.
 
+mod automation;
 mod chrome;
 mod find_bar;
 mod servers;
 mod surface;
 mod unreachable;
+mod viewport;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -35,10 +37,13 @@ use tern_preview::session::{Readiness, Session};
 use tern_preview::{discovery, servers as listing};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::preview::DiscoveredLocalServer;
+use tern_protocol::preview_automation::{ColorScheme, Viewport};
 use tern_ui::look::{self, Lucide};
 use tern_ui::text;
 
 use crate::text::t;
+
+pub use automation::TabState;
 
 /// The key context of a browser tab, which keeps Cmd-F, Cmd-L, Cmd-R and
 /// Cmd-[ and Cmd-] for its page.
@@ -140,6 +145,11 @@ pub struct PreviewPanel {
     /// The tab shows, with nothing of tern's over it.
     shown: bool,
     dark: Option<bool>,
+    /// The size and appearance an agent gave the page.
+    viewport: Viewport,
+    color_scheme: ColorScheme,
+    /// The room the page had when it was last drawn at a size of its own.
+    pane: Rc<Cell<gpui_kit::Size<Pixels>>>,
     locale: Locale,
     _events: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -228,6 +238,9 @@ impl PreviewPanel {
             raster: None,
             shown: false,
             dark: None,
+            viewport: Viewport::default(),
+            color_scheme: ColorScheme::default(),
+            pane: Rc::default(),
             locale,
             _events: events,
             _subscriptions: subscriptions,
@@ -561,6 +574,26 @@ impl PreviewPanel {
         });
     }
 
+    /// Gives the page the appearance an agent chose for it, else tern's own.
+    /// Drawing the tab does, and so does all that reads the page, since a tab
+    /// that does not show is not drawn.
+    fn sync_appearance(&mut self, cx: &mut Context<Self>) {
+        let dark = match self.color_scheme {
+            ColorScheme::System => cx.theme().mode.is_dark(),
+            ColorScheme::Light => false,
+            ColorScheme::Dark => true,
+        };
+        if self.dark == Some(dark) {
+            return;
+        }
+        self.dark = Some(dark);
+        self.session.borrow_mut().set_dark(dark);
+        // What shows where the page has not caught up with a resize yet.
+        if let Some(page) = &self.page {
+            page.set_background(cx.theme().background, cx);
+        }
+    }
+
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = t(cx);
         let session = self.session.borrow();
@@ -585,9 +618,13 @@ impl PreviewPanel {
         drop(session);
         #[cfg(target_os = "linux")]
         if let Some((page, focus, _)) = &self.raster {
-            return page.element(self.session.clone(), focus.clone());
+            let page = page.element(self.session.clone(), focus.clone());
+            return self.framed(page, cx);
         }
-        surface::surface(self.session.clone(), self.page.clone())
+        self.framed(
+            surface::surface(self.session.clone(), self.page.clone()),
+            cx,
+        )
     }
 }
 
@@ -602,19 +639,12 @@ impl Drop for PreviewPanel {
 impl Render for PreviewPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.relocalize(window, cx);
-        let dark = cx.theme().mode.is_dark();
-        if self.dark != Some(dark) {
-            self.dark = Some(dark);
-            self.session.borrow_mut().set_dark(dark);
-            // What shows where the page has not caught up with a resize yet.
-            if let Some(page) = &self.page {
-                page.set_background(cx.theme().background, cx);
-            }
-        }
+        self.sync_appearance(cx);
         let find_open = self.session.borrow().find().open;
         let chrome = self.render_chrome(window, cx);
         let find_bar = find_open.then(|| self.render_find_bar(cx)).flatten();
         let floating_find_bar = find_open.then(|| self.floating_find_bar(cx)).flatten();
+        let overrides = self.render_overrides(cx);
         let body = self.render_body(cx);
         v_flex()
             .id("preview-panel")
@@ -639,6 +669,7 @@ impl Render for PreviewPanel {
             .on_action(cx.listener(|this, _: &PagePaste, _, _| this.edit(Edit::Paste)))
             .on_action(cx.listener(|this, _: &PageSelectAll, _, _| this.edit(Edit::SelectAll)))
             .child(chrome)
+            .children(overrides)
             .children(find_bar)
             .child(
                 div()

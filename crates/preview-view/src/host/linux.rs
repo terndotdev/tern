@@ -16,9 +16,11 @@ use std::time::Duration;
 use gpui_kit::{App, Task};
 use gtk::glib;
 use tern_preview::address::Target;
+use tern_preview::automation::World;
 use tern_preview::failure::Failure;
 use tern_preview::find::{self, Find, Marks};
-use tern_preview::host::{Edit, Frame, HostEvent, HostEvents, WebView};
+use tern_preview::host::{Answer, Edit, Frame, HostEvent, HostEvents, WebView};
+use tern_protocol::preview_automation::Screenshot;
 use webkit6::prelude::WebViewExt;
 
 pub(crate) use page::Page;
@@ -160,6 +162,47 @@ impl WebView for LinuxWebView {
                     let found = value.ok().and_then(|value| find::parse(&value.to_string()));
                     let _ = state.events.send(HostEvent::Found(found));
                 }
+            },
+        );
+    }
+
+    // The tab gives the page its room, so the zoom alone makes it the size.
+    fn set_viewport(&mut self, _: Option<(u32, u32)>, scale: f64) {
+        self.surface.view.set_zoom_level(scale);
+    }
+
+    fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {
+        let world = match world {
+            World::Tern => Some("tern"),
+            World::Page => None,
+        };
+        self.surface.view.call_async_javascript_function(
+            script,
+            None,
+            world,
+            None,
+            gtk::gio::Cancellable::NONE,
+            move |value| {
+                let _ = answer.send(match value {
+                    Ok(value) if value.is_string() => Ok(value.to_string()),
+                    Ok(_) => Err("The page answered nothing.".to_owned()),
+                    Err(error) => Err(error.message().to_owned()),
+                });
+            },
+        );
+    }
+
+    fn picture(&mut self, full: bool, answer: Answer<Screenshot>) {
+        self.surface.view.snapshot(
+            webkit6::SnapshotRegion::Visible,
+            webkit6::SnapshotOptions::NONE,
+            gtk::gio::Cancellable::NONE,
+            move |taken| {
+                let _ = answer.send(match taken {
+                    Ok(texture) => page::png(&texture, full)
+                        .ok_or_else(|| "The picture could not be read.".to_owned()),
+                    Err(error) => Err(error.message().to_owned()),
+                });
             },
         );
     }
