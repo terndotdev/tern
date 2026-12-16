@@ -7,6 +7,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -92,6 +93,7 @@ struct Call {
     exit: Value,
 }
 
+/// The recorded calls of the fixture `name`, at least one.
 fn recorded(name: &str, world: &World) -> std::io::Result<Vec<Call>> {
     let path: PathBuf = [
         env!("CARGO_MANIFEST_DIR"),
@@ -111,6 +113,11 @@ fn recorded(name: &str, world: &World) -> std::io::Result<Vec<Call>> {
             Ok(serde_json::from_str::<Value>(&world.fill(frame)?)?)
         })
         .collect::<std::io::Result<Vec<_>>>()?;
+    if frames.is_empty() {
+        return Err(std::io::Error::other(format!(
+            "{name} holds no recorded calls"
+        )));
+    }
     frames
         .chunks(2)
         .map(|pair| {
@@ -189,11 +196,26 @@ fn host_resources_carry_upstreams_fields() {
             .collect()
     };
     assert_eq!(shape(&actual), shape(&expected));
-    let utilization = actual["cpuUtilization"].as_f64().unwrap();
-    assert!((0.0..=1.0).contains(&utilization));
+    let bytes = |field: &str| {
+        actual[field]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{field} is no byte count: {}", actual[field]))
+    };
+    // A host whose CPU times cannot be read reports no utilization.
+    let utilization = &actual["cpuUtilization"];
+    assert!(
+        utilization.is_null()
+            || utilization
+                .as_f64()
+                .is_some_and(|share| (0.0..=1.0).contains(&share)),
+        "cpuUtilization is {utilization}"
+    );
     assert!(actual["cpuCount"].as_u64().unwrap() > 0);
-    assert!(actual["availableMemoryBytes"].as_u64() <= actual["totalMemoryBytes"].as_u64());
-    assert!(actual["diskFreeBytes"].as_u64() <= actual["diskTotalBytes"].as_u64());
+    assert!(bytes("availableMemoryBytes") <= bytes("totalMemoryBytes"));
+    // A disk that cannot be measured reports neither count.
+    if !(actual["diskFreeBytes"].is_null() && actual["diskTotalBytes"].is_null()) {
+        assert!(bytes("diskFreeBytes") <= bytes("diskTotalBytes"));
+    }
 }
 
 #[test]
@@ -233,8 +255,9 @@ fn content_searches_answer_as_upstream_once_indexed() {
     let world = World::new().unwrap();
     let calls = recorded("reads-search-contents.jsonl", &world).unwrap();
     // The recording warmed the content index first, so fff answered.
+    let cwd = world.seed.clone() + "/demo";
     let warm = serde_json::json!({
-        "cwd": world.seed.clone() + "/demo",
+        "cwd": cwd,
         "query": "warm",
         "limit": 50,
         "caseSensitive": false,
@@ -242,7 +265,14 @@ fn content_searches_answer_as_upstream_once_indexed() {
         "useRegex": false,
     });
     world.answer(Read::SearchContents, &warm).unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(3));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !world.reads.content_index_ready(&cwd).unwrap() {
+        assert!(
+            Instant::now() < deadline,
+            "the content index of {cwd} did not finish scanning and warming up in time"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     for call in calls {
         let actual = world
             .answer(read_of(&call.method).unwrap(), &call.payload)

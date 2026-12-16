@@ -127,11 +127,14 @@ mod tests {
 
     #[test]
     fn reads_a_thread_on_the_same_server() {
-        assert_eq!(parse("tern-thread://v1/thread-1"), link(None, "thread-1"));
-        assert_eq!(
-            parse(" tern-thread://v1/thread-1/ "),
-            link(None, "thread-1")
-        );
+        for (href, thread) in [
+            ("tern-thread://v1/thread-1", "thread-1"),
+            (" tern-thread://v1/thread-1/ ", "thread-1"),
+            ("tern-thread://v1/a%20b%3Cc%3E", "a b<c>"),
+            ("tern-thread://v1/thread-1?x=1#y", "thread-1"),
+        ] {
+            assert_eq!(parse(href), link(None, thread), "{href:?}");
+        }
     }
 
     #[test]
@@ -148,15 +151,6 @@ mod tests {
         assert_eq!(
             parse("T3-Thread://v2/env-9/thread-1"),
             link(Some("env-9"), "thread-1")
-        );
-    }
-
-    #[test]
-    fn decodes_an_escaped_thread_id() {
-        assert_eq!(parse("tern-thread://v1/a%20b%3Cc%3E"), link(None, "a b<c>"));
-        assert_eq!(
-            parse("tern-thread://v1/thread-1?x=1#y"),
-            link(None, "thread-1")
         );
     }
 
