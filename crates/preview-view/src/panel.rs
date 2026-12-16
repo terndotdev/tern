@@ -624,7 +624,9 @@ impl PreviewPanel {
         drop(session);
         #[cfg(target_os = "linux")]
         if let Some((page, focus, _)) = &self.raster {
-            let page = page.element(self.session.clone(), focus.clone());
+            let session = self.session.clone();
+            let place = move |frame| session.borrow_mut().set_frame(Some(frame));
+            let page = page.element(place, focus.clone());
             return self.framed(page, cx);
         }
         self.framed(

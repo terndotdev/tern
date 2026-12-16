@@ -29,6 +29,29 @@ const WATCH: &str = include_str!("page/watch.js");
 /// for [`crate::automation::parse`] to read.
 pub const LOOK: &str = include_str!("page/look.js");
 
+/// The body of a function that answers the [`News`] of a page on screen since
+/// the last call, once there is some. It runs in tern's own world.
+pub const LIVE: &str = include_str!("page/live.js");
+
+/// What happens in a page the reader sees.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum News {
+    /// How tall the page is now, in CSS pixels.
+    Height(f32),
+    /// The reader clicked a link to this address.
+    Open(String),
+    /// The pointer came over the page, or left it.
+    Over(bool),
+}
+
+/// The address to open outside tern for a link the reader clicked, or none for
+/// one no browser or mail app takes.
+pub fn link(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    matches!(url.scheme(), "http" | "https" | "mailto").then(|| url.into())
+}
+
 /// What [`LOOK`] saw of a page.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,7 +63,27 @@ pub struct Look {
 
 /// `html` to draw out of sight for [`LOOK`].
 pub fn to_look_at(html: &str, theme: &Theme) -> String {
-    let head = format!("<style>{}</style><script>{WATCH}</script>", sheet(theme));
+    with_head(html, theme, &format!("<script>{WATCH}</script>"))
+}
+
+/// `html` to show the reader.
+pub fn to_show(html: &str, theme: &Theme) -> String {
+    with_head(html, theme, "")
+}
+
+/// The body of a function that gives a page on screen another theme.
+pub fn restyle(theme: &Theme) -> String {
+    let sheet = serde_json::Value::from(sheet(theme));
+    format!(
+        "const sheet = document.getElementById(\"{SHEET}\"); if (sheet) sheet.textContent = {sheet}; return \"\";"
+    )
+}
+
+/// The id of tern's style sheet in a page.
+const SHEET: &str = "tern-theme";
+
+fn with_head(html: &str, theme: &Theme, script: &str) -> String {
+    let head = format!("<style id=\"{SHEET}\">{}</style>{script}", sheet(theme));
     match doctype_end(html) {
         Some(end) => format!("{}{head}{}", &html[..end], &html[end..]),
         None => format!("<!doctype html>{head}{html}"),
@@ -87,7 +130,9 @@ mod tests {
         };
         let kept = |html: &str, before: &str| {
             let page = to_look_at(html, &theme);
-            let (start, after) = page.split_once("<style>").expect("a style sheet");
+            let (start, after) = page
+                .split_once("<style id=\"tern-theme\">")
+                .expect("a style sheet");
             assert_eq!(start, before);
             assert!(after.starts_with(":root{color-scheme:dark;--font-sans:a/stylescript;}"));
             let body = html.strip_prefix(before).unwrap_or(html);
@@ -102,5 +147,22 @@ mod tests {
         kept("", "<!doctype html>");
         kept("<!-- never closed", "<!doctype html>");
         kept("<!doctyp\u{e9}", "<!doctype html>");
+    }
+
+    #[test]
+    fn a_link_opens_only_where_a_browser_or_mail_app_takes_it() {
+        assert_eq!(
+            link("https://example.com/a").as_deref(),
+            Some("https://example.com/a")
+        );
+        assert_eq!(link("mailto:a@b.c").as_deref(), Some("mailto:a@b.c"));
+        for refused in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ssh://host",
+            "a",
+        ] {
+            assert_eq!(link(refused), None, "{refused}");
+        }
     }
 }

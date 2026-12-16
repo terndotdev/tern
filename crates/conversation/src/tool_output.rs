@@ -355,6 +355,40 @@ pub fn mcp_app(tool_name: Option<&str>, output: Option<&Value>) -> Option<McpApp
     })
 }
 
+/// A page an agent showed in the conversation with `html_render`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HtmlPage<'a> {
+    /// The attachment that holds the page.
+    pub attachment: &'a str,
+    pub title: &'a str,
+    /// How tall the agent found it, in CSS pixels, until it is measured.
+    pub height: f32,
+}
+
+/// The least and the most a page is given until it is measured.
+const PAGE_HEIGHTS: (f64, f64) = (80., 2_000.);
+
+/// The page a finished call to `html_render` showed. The stream sends what
+/// names the page with the call, so nothing is fetched for it.
+pub fn html_page<'a>(tool_name: Option<&str>, output: Option<&'a Value>) -> Option<HtmlPage<'a>> {
+    if crate::own_tools::tool(tool_name?) != Some("html_render") {
+        return None;
+    }
+    let output = output?;
+    if output.get("isError") == Some(&Value::Bool(true)) {
+        return None;
+    }
+    let page = output.get("htmlRender")?;
+    let attachment = page.get("attachmentId")?.as_str()?;
+    let title = page.get("title")?.as_str()?.trim();
+    let height = page.get("height")?.as_f64()?;
+    (!attachment.is_empty() && attachment.len() <= 256).then_some(HtmlPage {
+        attachment,
+        title,
+        height: height.clamp(PAGE_HEIGHTS.0, PAGE_HEIGHTS.1) as f32,
+    })
+}
+
 /// How much of an output reading it may parse.
 struct Budget {
     bytes: usize,
@@ -445,6 +479,27 @@ struct Read<'a> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_a_page_tern_showed_is_one() {
+        let shown = json!({ "htmlRender": { "attachmentId": "a-html", "title": " Chart ", "height": 9000 } });
+        let page = html_page(Some("mcp__tern__html_render"), Some(&shown)).unwrap();
+        assert_eq!((page.title, page.height), ("Chart", 2_000.));
+        assert_eq!(
+            html_page(Some("mcp__other__html_render"), Some(&shown)),
+            None
+        );
+        assert_eq!(
+            html_page(Some("mcp__tern__html_preview"), Some(&shown)),
+            None
+        );
+        let mut failed = shown;
+        failed["isError"] = json!(true);
+        assert_eq!(
+            html_page(Some("mcp__tern__html_render"), Some(&failed)),
+            None
+        );
+    }
 
     #[test]
     fn lists_an_object_input_field_by_field() {

@@ -78,6 +78,7 @@ impl Fixture {
             mac_app: &self.own.mac_app,
             previews: &self.own.previews,
             paths: &self.own.server_paths(),
+            attachments_dir: self.own.assets.attachments_dir(),
             browser_artifacts: self.base.path(),
             scheduled_tasks: &self.own.scheduled_tasks,
             exposure: &self.exposure,

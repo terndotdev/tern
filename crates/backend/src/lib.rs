@@ -103,8 +103,9 @@ const HISTORY_TIMEOUT: Duration = Duration::from_secs(6);
 /// 1 MiB of rows, which decode larger without the compact encodings.
 const HISTORY_LIMIT: u64 = 32 * 1024 * 1024;
 /// The most bytes of a stored attachment fetched to show it: a little over
-/// the largest image a message takes.
-const ATTACHMENT_LIMIT: u64 = 16 * 1024 * 1024;
+/// the largest page an agent shows, which is larger than any image a message
+/// takes.
+const ATTACHMENT_LIMIT: u64 = 26 * 1024 * 1024;
 
 /// The largest media file read from the server for the image viewer, so a
 /// huge one cannot fill memory.

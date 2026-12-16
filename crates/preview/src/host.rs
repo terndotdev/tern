@@ -83,12 +83,19 @@ pub trait WebView {
     /// Lays the page out at `size` in CSS pixels, drawn `scale` times as large
     /// so it fits where the tab has less room, or at the tab's own size.
     fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64);
+    /// Hands the wheel over the page to what the page is in, but for a push to
+    /// the side, which the page keeps. A web view that takes the wheel from the
+    /// system reports it as [`HostEvent::Wheel`].
+    fn share_wheel(&mut self, share: bool);
     /// Runs the function with body `script` in the page and answers the text it
     /// returns, once any promise in it settles. A page that could not run it
     /// answers why.
     fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>);
     /// Takes a picture of what shows of the page.
     fn picture(&mut self, detail: Detail, answer: Answer<Screenshot>);
+    /// Reads the pixels of `part` of the page, in points from its top left, as
+    /// many as the screen has for it.
+    fn still(&mut self, part: Frame, answer: Answer<Still>);
     /// Answers the dialog the page waits on, the last [`HostEvent::Dialog`], if
     /// it still does. `text` is what a prompt gets.
     fn answer_dialog(&mut self, accept: bool, text: Option<&str>);
@@ -100,6 +107,14 @@ pub trait WebView {
 /// Where a web view sends what a call came to. The tab gives up on one that
 /// takes too long.
 pub type Answer<T> = tokio::sync::oneshot::Sender<Result<T, String>>;
+
+/// The pixels of a part of a page: rows of blue, green, red and alpha bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Still {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
 
 /// How many pixels a picture has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +148,9 @@ pub enum HostEvent {
     /// The page asked for a link only another app opens, such as
     /// `mailto:`, which the tab hands to the desktop.
     OpenElsewhere(String),
+    /// The wheel turned this far over a page that shares it, in points, down the
+    /// page when negative.
+    Wheel(f32),
     /// What a find answered. A page that could not run it answers nothing.
     Found(Option<Found>),
     /// The page took the keyboard, as when it is clicked. The tab takes

@@ -611,13 +611,16 @@ impl ThreadView {
         }
     }
 
-    /// Takes the bytes of a sent image, or why they did not load.
+    /// Takes the bytes of a sent image or a page, or why they did not load.
     pub fn attachment_bytes(
         &mut self,
         id: String,
         result: Result<Vec<u8>, String>,
         cx: &mut Context<Self>,
     ) {
+        let Some(result) = self.page_bytes(&id, result, cx) else {
+            return;
+        };
         let image = result
             .ok()
             .and_then(|bytes| Some(SentImage::Ready(preview(&bytes)?, ratio(&bytes))))

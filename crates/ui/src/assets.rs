@@ -68,6 +68,7 @@ gpui_kit::assets::icon_assets!(
         List,
         ListPlus,
         ListTodo,
+        Maximize2,
         Menu,
         MessageCircle,
         MessageCircleQuestionMark,

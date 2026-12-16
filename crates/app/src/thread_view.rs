@@ -68,6 +68,7 @@ mod find;
 mod image_host;
 mod limit_recovery;
 mod menus;
+mod pages;
 mod queue;
 mod rail;
 mod requests;
@@ -122,6 +123,15 @@ enum Row {
     Plan {
         id: SharedString,
         markdown: SharedString,
+    },
+    /// A page the agent shows.
+    Page {
+        id: SharedString,
+        /// The attachment that holds it.
+        attachment: SharedString,
+        title: SharedString,
+        /// How tall it is until it is measured.
+        height: f32,
     },
     /// A finished turn's work, folded under one line that says how long it
     /// took.
@@ -275,6 +285,7 @@ impl Row {
         match self {
             Self::Message { id, .. }
             | Self::Plan { id, .. }
+            | Self::Page { id, .. }
             | Self::Changes { id, .. }
             | Self::Approval { id, .. }
             | Self::Turn { id, .. } => id,
@@ -411,6 +422,8 @@ pub struct ThreadView {
     drafts: Drafts<Place, Staged<attach::Preview>>,
     /// The images sent messages carry, as fetched.
     sent_images: attach::SentImages,
+    /// The pages agents show in the conversation.
+    pages: pages::Pages,
     /// The messages sent that the server has not echoed yet, of any thread.
     outbox: tern_conversation::outbox::Outbox<sending::Restore>,
     /// The new thread the draft on screen sent its first message to.
@@ -618,6 +631,7 @@ impl EventEmitter<ThreadViewEvent> for ThreadView {}
 /// viewer.
 pub fn init(cx: &mut App) {
     viewer::init(cx);
+    tern_preview_view::frame::viewer::init(cx);
 }
 
 impl ThreadView {
@@ -738,6 +752,7 @@ impl ThreadView {
             queue_notice: None,
             attachments: attach::Attachments::default(),
             sent_images: attach::SentImages::default(),
+            pages: pages::Pages::default(),
             outbox: Default::default(),
             launching: None,
             question_attachments: HashMap::new(),
@@ -1108,6 +1123,11 @@ impl Render for ThreadView {
                 self.viewer
                     .as_ref()
                     .map(|(viewer, _, _)| deferred(viewer.clone()).with_priority(viewer::PRIORITY)),
+            )
+            .children(
+                self.pages
+                    .viewer()
+                    .map(|viewer| deferred(viewer).with_priority(viewer::PRIORITY)),
             )
             .children(self.render_menu())
     }

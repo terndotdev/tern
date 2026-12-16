@@ -9,7 +9,6 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_kit::*;
 use gtk::prelude::*;
 use tern_preview::host::{Detail, Frame, PICTURE};
-use tern_preview::session::Session;
 use tern_protocol::preview_automation::Screenshot;
 use tokio::sync::mpsc::{Receiver, Sender};
 
@@ -17,7 +16,8 @@ use super::display::{Command, Display};
 use super::input;
 use super::options::Options;
 
-const MAX_SIZE: i32 = 4096;
+/// The longest side a page is drawn at.
+pub(crate) const MAX_SIZE: i32 = 4096;
 
 pub(super) struct Surface {
     pub view: webkit6::WebView,
@@ -32,6 +32,8 @@ pub(super) struct Surface {
     window_visible: Cell<bool>,
     focused: Cell<bool>,
     pub pressed_button: Cell<Option<MouseButton>>,
+    /// A wheel up or down goes to what the page is in.
+    pub shares_wheel: Cell<bool>,
 }
 
 impl Surface {
@@ -65,6 +67,7 @@ impl Surface {
             window_visible: Cell::default(),
             focused: Cell::default(),
             pressed_button: Cell::default(),
+            shares_wheel: Cell::default(),
         }
     }
 
@@ -306,24 +309,29 @@ impl Page {
             .is_some_and(|surface| surface.options.is_shown())
     }
 
-    pub(crate) fn element(&self, session: Rc<RefCell<Session>>, focus: FocusHandle) -> AnyElement {
+    /// The page, which tells `place` where it is each time it is laid out.
+    pub(crate) fn element(
+        &self,
+        place: impl Fn(Frame) + 'static,
+        focus: FocusHandle,
+    ) -> AnyElement {
         let bounds = Rc::new(Cell::new(Bounds::default()));
-        let place = bounds.clone();
+        let placed = bounds.clone();
         let image = self.image.clone();
         let surface = self.surface.clone();
         let page = canvas(
             move |rect, window, _| {
-                place.set(rect);
+                placed.set(rect);
                 if let Some(surface) = surface.upgrade() {
                     surface.set_scale(window.scale_factor());
                 }
                 let clip = rect.intersect(&window.content_mask().bounds);
-                session.borrow_mut().set_frame(Some(Frame {
+                place(Frame {
                     x: f32::from(rect.origin.x),
                     y: f32::from(rect.origin.y),
                     width: f32::from(rect.size.width),
                     height: f32::from(rect.size.height),
-                }));
+                });
                 clip
             },
             move |rect, clip, window, _| {

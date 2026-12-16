@@ -4,6 +4,7 @@
 
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+pub mod frame;
 pub mod host;
 pub mod panel;
 pub mod render;

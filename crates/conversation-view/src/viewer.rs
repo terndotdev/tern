@@ -13,7 +13,6 @@
 use std::collections::HashMap;
 
 use gpui_kit::component::TITLE_BAR_HEIGHT;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -23,7 +22,7 @@ use tern_conversation::image_viewer::{
 
 use crate::text::t;
 use tern_core::label_text::composed;
-use tern_ui::look::{Lucide, Spinner};
+use tern_ui::look::{Lucide, Spinner, VIEWER_BUTTON, viewer_button};
 
 use crate::images::{self, FrameBounds, ImageHost, Items, Loaded, SentImages};
 
@@ -37,8 +36,6 @@ pub const PRIORITY: usize = 8;
 /// The space around the viewer's box: upstream's `pt-6`, `pb-6` and `px-4`.
 const EDGE: f32 = 24.;
 const SIDE: f32 = 16.;
-/// The close button and the arrows, upstream's `size="icon"`.
-const CONTROL: f32 = 32.;
 
 actions!(
     image_viewer,
@@ -404,7 +401,7 @@ impl<V: ImageHost> ImageViewer<V> {
                 .into_any_element(),
             _ => div()
                 .flex()
-                .size(px(CONTROL))
+                .size(px(VIEWER_BUTTON))
                 .items_center()
                 .justify_center()
                 .rounded(px(8.))
@@ -440,41 +437,6 @@ impl<V: ImageHost> ImageViewer<V> {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
-}
-
-/// One of the viewer's controls, on its own surface so it can be read over
-/// any dialog backdrop. It takes its own presses and shows a tooltip.
-fn control(
-    id: &'static str,
-    icon: Lucide,
-    label: &'static str,
-    close: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> Stateful<Div> {
-    let theme = cx.theme();
-    let hover = theme.popover.blend(theme.accent);
-    let hover_foreground = theme.accent_foreground;
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .size(px(CONTROL))
-        .items_center()
-        .justify_center()
-        .rounded(px(8.))
-        .cursor_pointer()
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
-        .border_1()
-        .border_color(theme.border)
-        .shadow_sm()
-        .hover(move |style| style.bg(hover).text_color(hover_foreground))
-        .child(Icon::new(icon).size(if close { px(16.) } else { px(20.) }))
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(on_click)
 }
 
 impl<V: ImageHost> Render for ImageViewer<V> {
@@ -513,11 +475,10 @@ impl<V: ImageHost> Render for ImageViewer<V> {
             .h(px(box_height))
             .px(px(SIDE))
             .child(content)
-            .child(div().absolute().top_0().right_0().child(control(
+            .child(div().absolute().top_0().right_0().child(viewer_button(
                 "image-viewer-close",
                 Lucide::X,
                 t.image_close,
-                true,
                 move |_, _, cx| {
                     let _ = on_close.update(cx, |this, cx| this.close(cx));
                 },
@@ -528,12 +489,11 @@ impl<V: ImageHost> Render for ImageViewer<V> {
                     div()
                         .absolute()
                         .left_0()
-                        .top(px((box_height - CONTROL) / 2.))
-                        .child(control(
+                        .top(px((box_height - VIEWER_BUTTON) / 2.))
+                        .child(viewer_button(
                             "image-viewer-previous",
                             Lucide::ChevronLeft,
                             t.image_previous,
-                            false,
                             move |_, _, cx| {
                                 let _ = on_previous.update(cx, |this, cx| this.step(false, cx));
                             },
@@ -544,12 +504,11 @@ impl<V: ImageHost> Render for ImageViewer<V> {
                     div()
                         .absolute()
                         .right_0()
-                        .top(px((box_height - CONTROL) / 2.))
-                        .child(control(
+                        .top(px((box_height - VIEWER_BUTTON) / 2.))
+                        .child(viewer_button(
                             "image-viewer-next",
                             Lucide::ChevronRight,
                             t.image_next,
-                            false,
                             move |_, _, cx| {
                                 let _ = on_next.update(cx, |this, cx| this.step(true, cx));
                             },

@@ -26,7 +26,10 @@ use gpui_kit::{App, NativeView, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
+use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSImage};
+use objc2_core_graphics::{
+    CGBitmapContextCreate, CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
+};
 use objc2_foundation::{
     NSBundle, NSDictionary, NSError, NSKeyValueObservingOptions, NSNumber,
     NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
@@ -41,7 +44,7 @@ use tern_preview::automation::World;
 use tern_preview::failure::Failure;
 use tern_preview::find::{self, Find, Marks};
 use tern_preview::host::{
-    Answer, Detail, Edit, Frame, HostEvent, HostEvents, Navigation, PICTURE, WebView,
+    Answer, Detail, Edit, Frame, HostEvent, HostEvents, Navigation, PICTURE, Still, WebView,
 };
 use tern_preview::navigation::{Decision, PAGE_URL, decide, decide_staying};
 use tern_protocol::preview_automation::{Dialog, DialogKind, Screenshot};
@@ -73,6 +76,9 @@ const UNPLACED: NSRect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(1280., 80
 pub struct MacWebView {
     view: Retained<PageView>,
     delegate: Retained<Delegate>,
+    /// [`World::Tern`]. WebKit drops a world nothing holds, with all that its
+    /// scripts left in the page.
+    world: Retained<WKContentWorld>,
 }
 
 struct State {
@@ -272,6 +278,8 @@ define_class!(
 struct Placement {
     placed: Cell<Option<NSRect>>,
     size: Cell<Option<NSSize>>,
+    /// Where the wheel goes, when the page shares it.
+    wheel: RefCell<Option<HostEvents>>,
 }
 
 define_class!(
@@ -293,6 +301,22 @@ define_class!(
         fn set_frame(&self, frame: NSRect) {
             self.ivars().placed.set(Some(frame));
             self.lay_out(frame);
+        }
+
+        // SAFETY: the signature is NSResponder's.
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            let (x, y) = (event.scrollingDeltaX(), event.scrollingDeltaY());
+            if let Some(events) = &*self.ivars().wheel.borrow()
+                && x.abs() <= y.abs()
+            {
+                // A wheel with steps counts lines, which GPUI takes as 20 points.
+                let line = if event.hasPreciseScrollingDeltas() { 1. } else { 20. };
+                let _ = events.send(HostEvent::Wheel((y * line) as f32));
+                return;
+            }
+            // SAFETY: `scrollWheel:` is a WKWebView method, on the main thread.
+            unsafe { msg_send![super(self), scrollWheel: event] }
         }
     }
 );
@@ -462,8 +486,17 @@ impl MacWebView {
                 );
             }
         }
+        // SAFETY: a WKContentWorld class method, on the main thread.
+        let world = unsafe { WKContentWorld::worldWithName(&NSString::from_str("tern"), mtm) };
         let _ = events.send(HostEvent::Ready);
-        Some((Self { view, delegate }, page))
+        Some((
+            Self {
+                view,
+                delegate,
+                world,
+            },
+            page,
+        ))
     }
 }
 
@@ -592,15 +625,16 @@ impl WebView for MacWebView {
         self.view.set_size(size);
     }
 
+    fn share_wheel(&mut self, share: bool) {
+        let events = self.delegate.ivars().events.clone();
+        *self.view.ivars().wheel.borrow_mut() = share.then_some(events);
+    }
+
     fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {
-        // SAFETY: WKContentWorld class methods, on the main thread.
-        let world = unsafe {
-            match world {
-                World::Page => WKContentWorld::pageWorld(self.delegate.mtm()),
-                World::Tern => {
-                    WKContentWorld::worldWithName(&NSString::from_str("tern"), self.delegate.mtm())
-                }
-            }
+        let world = match world {
+            // SAFETY: a WKContentWorld class method, on the main thread.
+            World::Page => unsafe { WKContentWorld::pageWorld(self.delegate.mtm()) },
+            World::Tern => self.world.clone(),
         };
         let answer = Cell::new(Some(answer));
         let answered = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
@@ -676,6 +710,40 @@ impl WebView for MacWebView {
                 (_, Some(error)) => Err(error.localizedDescription().to_string()),
                 (None, None) => Err("The page gave no picture.".to_owned()),
             });
+        });
+        // SAFETY: a WKWebView method taking a configuration and a block WebKit
+        // copies, on the main thread.
+        unsafe {
+            self.view
+                .takeSnapshotWithConfiguration_completionHandler(Some(&configuration), &taken);
+        }
+    }
+
+    fn still(&mut self, part: Frame, answer: Answer<Still>) {
+        // SAFETY: WKSnapshotConfiguration's initializer and properties, on the
+        // main thread.
+        let configuration = unsafe {
+            let configuration = WKSnapshotConfiguration::new(self.delegate.mtm());
+            configuration.setRect(NSRect::new(
+                NSPoint::new(part.x.into(), part.y.into()),
+                NSSize::new(part.width.into(), part.height.into()),
+            ));
+            // What shows already, rather than what the page draws next.
+            configuration.setAfterScreenUpdates(false);
+            configuration
+        };
+        let answer = Cell::new(Some(answer));
+        let taken = RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
+            let Some(answer) = answer.take() else {
+                return;
+            };
+            // SAFETY: WebKit passes the picture or nil, alive for the call.
+            let image = unsafe { image.as_ref() };
+            let _ = answer.send(
+                image
+                    .and_then(pixels)
+                    .ok_or_else(|| "The page gave no picture.".to_owned()),
+            );
         });
         // SAFETY: a WKWebView method taking a configuration and a block WebKit
         // copies, on the main thread.
@@ -763,6 +831,40 @@ fn png(image: &NSImage) -> Option<Screenshot> {
         data: STANDARD.encode(png.to_vec()),
         width: u32::try_from(bitmap.pixelsWide()).ok()?,
         height: u32::try_from(bitmap.pixelsHigh()).ok()?,
+    })
+}
+
+/// The pixels of `image`, in the order GPUI's images have them.
+fn pixels(image: &NSImage) -> Option<Still> {
+    // SAFETY: an NSImage method that takes no rect, context or hints.
+    let image =
+        unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
+    let (width, height) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
+    let mut pixels = vec![0u8; width * height * 4];
+    let space = CGImage::color_space(Some(&image))?;
+    let info = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
+    // SAFETY: `pixels` holds `height` rows of `width * 4` bytes and outlives
+    // the context, which is dropped at the end of this block.
+    unsafe {
+        let context = CGBitmapContextCreate(
+            pixels.as_mut_ptr().cast(),
+            width,
+            height,
+            8,
+            width * 4,
+            Some(&space),
+            info,
+        )?;
+        let whole = NSRect::new(
+            NSPoint::new(0., 0.),
+            NSSize::new(width as f64, height as f64),
+        );
+        CGContext::draw_image(Some(&context), whole, Some(&image));
+    }
+    Some(Still {
+        width: u32::try_from(width).ok()?,
+        height: u32::try_from(height).ok()?,
+        pixels,
     })
 }
 

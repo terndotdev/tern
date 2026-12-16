@@ -16,6 +16,7 @@ use tern_protocol::thread::{Run, RunStatus};
 
 use crate::thread::{Author, Message};
 use crate::timeline::{Detail, Entry, Work, WorkStatus};
+use crate::tool_output::HtmlPage;
 use tern_l10n::Locale;
 
 /// What a step did, which decides how a group counts it and its icon.
@@ -62,6 +63,11 @@ pub enum Row<'a> {
     Plan {
         id: &'a TurnItemId,
         markdown: &'a str,
+    },
+    /// A page the agent shows, which never folds with its turn.
+    Page {
+        id: &'a TurnItemId,
+        page: HtmlPage<'a>,
     },
     /// A finished turn's work, folded under one line: "1분 4초 동안 작업함".
     Turn(Turn<'a>),
@@ -177,6 +183,7 @@ pub fn rows<'a>(entries: Vec<Entry<'a>>, context: Context<'a>) -> Vec<Row<'a>> {
         match entry {
             Entry::Message(message) => rows.push(Row::Message(message)),
             Entry::Plan { id, markdown } => rows.push(Row::Plan { id, markdown }),
+            Entry::Page { id, page, .. } => rows.push(Row::Page { id, page }),
             Entry::Work(steps) => {
                 let in_live_turn = live.is_some_and(|live| index >= live.start);
                 if let Some(group) = group(steps, in_live_turn && Some(index) == tail, context) {
@@ -304,6 +311,7 @@ fn entry_run<'a>(entry: &Entry<'a>) -> Option<&'a RunId> {
     match entry {
         Entry::Message(message) => message.run,
         Entry::Plan { .. } => None,
+        Entry::Page { run, .. } => *run,
         Entry::Work(steps) => steps.iter().find_map(|step| step.run),
     }
 }
@@ -347,6 +355,8 @@ fn fold<'a>(
             continue;
         }
         let keep = match entry {
+            // What the agent shows is part of its answer.
+            Entry::Page { .. } => true,
             // A notice from the server, such as why the turn was cancelled,
             // stays in view, before the answer or after it, as upstream never
             // folds a `system_notice`; so does one that asks for something.
@@ -381,7 +391,7 @@ fn fold<'a>(
                 .iter()
                 .filter_map(|step| step.updated_at)
                 .max_by_key(|at| parse(at)),
-            Entry::Plan { .. } => None,
+            Entry::Plan { .. } | Entry::Page { .. } => None,
         })
         .max_by_key(|at| parse(at));
     let elapsed = match run {
@@ -425,7 +435,7 @@ fn fold<'a>(
 pub fn entry_ids<'a>(entry: &Entry<'a>) -> Vec<&'a TurnItemId> {
     match entry {
         Entry::Message(message) => vec![message.id],
-        Entry::Plan { id, .. } => vec![*id],
+        Entry::Plan { id, .. } | Entry::Page { id, .. } => vec![*id],
         Entry::Work(steps) => steps.iter().map(|step| step.id).collect(),
     }
 }
@@ -1104,6 +1114,7 @@ mod tests {
             .map(|row| match row {
                 Row::Message(message) => format!("{:?}", message.author),
                 Row::Plan { .. } => "Plan".into(),
+                Row::Page { page, .. } => format!("Page({})", page.title),
                 Row::Turn(turn) => format!("Turn({})", turn.label),
                 Row::Work(group) => match &group.shape {
                     Shape::Single => format!("Step({})", group.steps[0].label),
@@ -1146,6 +1157,38 @@ mod tests {
         };
         assert_eq!(turn.key, "r1");
         assert_eq!(turn.hidden.len(), 5);
+    }
+
+    #[test]
+    fn a_folded_turn_keeps_the_page_it_shows_in_view() {
+        let runs = finished_run(
+            "2026-12-01T09:00:00Z",
+            "2026-12-01T09:01:04Z",
+            RunStatus::Completed,
+        );
+        let mut entries = long_turn();
+        let page = HtmlPage {
+            attachment: "t1-page-html",
+            title: "Chart",
+            height: 320.,
+        };
+        entries.insert(
+            entries.len() - 1,
+            Entry::Page {
+                id: id("p1"),
+                run: Some(run("r1")),
+                page,
+            },
+        );
+        assert_eq!(
+            shape(&rows(entries, context(runs, false))),
+            [
+                "User",
+                "Turn(1분 4초 동안 작업함)",
+                "Page(Chart)",
+                "Assistant"
+            ]
+        );
     }
 
     #[test]

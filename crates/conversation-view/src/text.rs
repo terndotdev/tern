@@ -153,6 +153,9 @@ pub struct Text {
     pub image_save: &'static str,
     pub image_copy_address: &'static str,
     pub image_open_in_preview: &'static str,
+    /// A page an agent shows that did not load, with its `{title}`.
+    pub page_failed: &'static str,
+    pub page_again: &'static str,
     /// The image viewer's controls.
     pub image_close: &'static str,
     pub image_previous: &'static str,
@@ -372,6 +375,8 @@ pub static EN: Text = Text {
     image_save: "Save Image…",
     image_copy_address: "Copy Image Address",
     image_open_in_preview: "Open in Preview",
+    page_failed: "Unable to load {title}",
+    page_again: "Try again",
     image_close: "Close",
     image_previous: "Previous Image",
     image_next: "Next Image",
@@ -580,6 +585,8 @@ pub static KO: Text = Text {
     image_save: "이미지 저장…",
     image_copy_address: "이미지 주소 복사",
     image_open_in_preview: "미리보기에서 열기",
+    page_failed: "{title} 페이지를 불러오지 못했어요",
+    page_again: "다시 시도",
     image_close: "닫기",
     image_previous: "이전 이미지",
     image_next: "다음 이미지",

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::address::Target;
 use crate::automation::World;
 use crate::find::{Find, Marks};
-use crate::host::{Answer, Detail, Edit, Frame, WebView};
+use crate::host::{Answer, Detail, Edit, Frame, Still, WebView};
 use tern_protocol::preview_automation::Screenshot;
 
 /// The calls a [`FakeWebView`] took, in order, in words.
@@ -98,12 +98,20 @@ impl WebView for FakeWebView {
         self.record(format!("viewport {size:?} {scale}"));
     }
 
+    fn share_wheel(&mut self, share: bool) {
+        self.record(format!("share wheel {share}"));
+    }
+
     fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {
         let said = match &mut self.page {
             Some(page) => page(script, world),
             None => Err("no page".into()),
         };
         let _ = answer.send(said);
+    }
+
+    fn still(&mut self, part: Frame, _: Answer<Still>) {
+        self.record(format!("still {part:?}"));
     }
 
     fn picture(&mut self, detail: Detail, answer: Answer<Screenshot>) {
