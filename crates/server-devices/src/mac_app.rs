@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -61,43 +61,75 @@ pub struct Listener {
     client: u64,
     /// Its own end of the stream, so a stream the socket opened after it is
     /// left alone when it drops.
-    sender: mpsc::UnboundedSender<AgentRequestItem>,
+    sender: mpsc::WeakUnboundedSender<AgentRequestItem>,
     pub requests: mpsc::UnboundedReceiver<AgentRequestItem>,
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        let mut inner = self.bridge.inner();
-        if inner
-            .apps
-            .get(&self.client)
-            .is_some_and(|sender| sender.same_channel(&self.sender))
-        {
+        let Ok(mut inner) = self.bridge.inner() else {
+            return;
+        };
+        if inner.apps.get(&self.client).is_some_and(|sender| {
+            self.sender
+                .upgrade()
+                .is_some_and(|own| sender.same_channel(&own))
+        }) {
             inner.apps.remove(&self.client);
             forget(&mut inner, self.client);
         }
     }
 }
 
+// Discard the entire transient stream on unwind, before the mutex is
+// poisoned. Dropping the senders wakes every waiter, even if nobody calls again.
+struct StreamGuard<'a>(MutexGuard<'a, Inner>);
+
+impl std::ops::Deref for StreamGuard<'_> {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for StreamGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Inner {
+        &mut self.0
+    }
+}
+
+impl Drop for StreamGuard<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            *self.0 = Inner::default();
+        }
+    }
+}
+
 impl MacAppBridge {
-    fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    fn inner(&self) -> Result<StreamGuard<'_>, String> {
+        self.inner.lock().map(StreamGuard).map_err(|mut poison| {
+            **poison.get_mut() = Inner::default();
+            self.inner.clear_poison();
+            "The Mac app stream stopped. Reconnect tern and share the window again.".into()
+        })
     }
 
     /// Starts sending requests to the app on socket `client`. The first item
     /// is [`AgentRequestItem::Ready`], after which it shares its window.
     pub fn listen(self: &Arc<Self>, client: u64) -> Listener {
         let (sender, requests) = mpsc::unbounded_channel();
-        let _ = sender.send(AgentRequestItem::Ready);
-        let mut inner = self.inner();
-        // A socket that opens the stream again starts over.
-        if inner.apps.insert(client, sender.clone()).is_some() {
-            forget(&mut inner, client);
+        if let Ok(mut inner) = self.inner() {
+            let _ = sender.send(AgentRequestItem::Ready);
+            // A socket that opens the stream again starts over.
+            if inner.apps.insert(client, sender.clone()).is_some() {
+                forget(&mut inner, client);
+            }
         }
         Listener {
             bridge: self.clone(),
             client,
-            sender,
+            sender: sender.downgrade(),
             requests,
         }
     }
@@ -105,7 +137,7 @@ impl MacAppBridge {
     /// Records the window the app on socket `client` mirrors now, or that it
     /// mirrors none. Only an app that follows the stream may share.
     pub fn share(&self, client: u64, window: Option<SharedWindow>) -> Result<(), String> {
-        let mut inner = self.inner();
+        let mut inner = self.inner()?;
         if !inner.apps.contains_key(&client) {
             return Err(format!(
                 "Follow {} before sharing a window.",
@@ -140,7 +172,7 @@ impl MacAppBridge {
     /// Hands the app's answer to the request waiting for it. An answer from
     /// another socket, or for a request that gave up, is refused.
     pub fn respond(&self, client: u64, answer: RespondInput) -> Result<(), String> {
-        let mut inner = self.inner();
+        let mut inner = self.inner()?;
         let Some((to, _)) = inner.pending.get(&answer.request_id) else {
             return Err(format!(
                 "Request {} is not waiting for an answer.",
@@ -156,7 +188,7 @@ impl MacAppBridge {
         let (_, waiting) = inner
             .pending
             .remove(&answer.request_id)
-            .expect("the request was found");
+            .ok_or_else(|| GONE.to_owned())?;
         let outcome = match (answer.result, answer.error) {
             (_, Some(error)) => Err(if error.trim().is_empty() {
                 "The tern app could not do it.".to_owned()
@@ -172,7 +204,13 @@ impl MacAppBridge {
 
     /// What agents and clients can reach now.
     pub fn status(&self, settings: &Value) -> MacAppStatus {
-        let inner = self.inner();
+        let Ok(inner) = self.inner() else {
+            return MacAppStatus {
+                enabled: enabled(settings),
+                connected: false,
+                window: None,
+            };
+        };
         MacAppStatus {
             enabled: enabled(settings),
             connected: !inner.apps.is_empty(),
@@ -202,7 +240,7 @@ impl MacAppBridge {
         }
         let request_id = format!("mac-app:{}", self.next.fetch_add(1, Ordering::Relaxed));
         let answer = {
-            let mut inner = self.inner();
+            let mut inner = self.inner()?;
             if inner.apps.is_empty() {
                 return Err(NOT_CONNECTED.to_owned());
             }
@@ -237,7 +275,7 @@ impl MacAppBridge {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => Err(GONE.to_owned()),
             Err(_) => {
-                self.inner().pending.remove(&request_id);
+                self.inner()?.pending.remove(&request_id);
                 Err(format!(
                     "The tern app did not answer within {} seconds, so it is not known whether the action happened. Take a screenshot before trying again.",
                     wait.as_secs()
@@ -477,5 +515,74 @@ mod tests {
         let status = bridge.status(&on());
         assert!(!status.connected);
         assert_eq!(status.window, None);
+    }
+
+    #[tokio::test]
+    async fn interrupted_bridge_fails_every_waiter_and_requires_a_fresh_share() {
+        let bridge = Arc::new(MacAppBridge::default());
+        let mut listener = bridge.listen(1);
+        listener.requests.recv().await.unwrap();
+        bridge.share(1, Some(window(9))).unwrap();
+        let mut pending = Vec::new();
+        for _ in 0..2 {
+            let worker = bridge.clone();
+            pending.push(tokio::spawn(async move {
+                worker.control(&on(), click(1., 1.)).await
+            }));
+            next_request(&mut listener).await;
+        }
+        let worker = bridge.clone();
+        assert!(
+            tokio::spawn(async move {
+                let _guard = worker.inner().unwrap();
+                panic!("interrupted window update");
+            })
+            .await
+            .unwrap_err()
+            .is_panic()
+        );
+        for task in pending {
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), task)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_err()
+            );
+        }
+        assert!(bridge.share(1, Some(window(10))).is_err());
+        assert!(!bridge.status(&on()).connected);
+        let mut fresh = bridge.listen(2);
+        fresh.requests.recv().await.unwrap();
+        bridge.share(2, Some(window(11))).unwrap();
+        let worker = bridge.clone();
+        let control = tokio::spawn(async move { worker.control(&on(), click(1., 1.)).await });
+        let (id, window_id, _) = next_request(&mut fresh).await;
+        assert_eq!(window_id, 11);
+        bridge
+            .respond(
+                2,
+                RespondInput {
+                    request_id: id,
+                    result: None,
+                    error: None,
+                },
+            )
+            .unwrap();
+        assert!(control.await.unwrap().is_err());
+        let worker = bridge.clone();
+        let control = tokio::spawn(async move { worker.control(&on(), click(1., 1.)).await });
+        let (id, _, _) = next_request(&mut fresh).await;
+        bridge
+            .respond(
+                2,
+                RespondInput {
+                    request_id: id,
+                    result: Some(json!({"fresh":true})),
+                    error: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(control.await.unwrap(), Ok(json!({"fresh":true})));
     }
 }
