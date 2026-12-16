@@ -7,25 +7,29 @@ use serde_json::Value;
 
 /// Parses JSON with comments and trailing commas, as upstream's `fromLenientJson` does.
 pub fn parse_lenient(text: &str) -> Option<Value> {
-    static COMMENTS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"("(?:[^"\\]|\\.)*")|//[^\r\n]*|/\*[\s\S]*?\*/"#).expect("the pattern builds")
-    });
-    static TRAILING_COMMAS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"("(?:[^"\\]|\\.)*")|,(\s*[}\]])"#).expect("the pattern builds")
-    });
-    let stripped = COMMENTS.replace_all(text, |captures: &regex::Captures<'_>| {
-        captures
-            .get(1)
-            .map_or_else(|| " ".to_owned(), |string| string.as_str().to_owned())
-    });
-    let stripped =
-        TRAILING_COMMAS.replace_all(&stripped, |captures: &regex::Captures<'_>| {
-            match (captures.get(1), captures.get(2)) {
-                (Some(string), _) => string.as_str().to_owned(),
-                (None, Some(bracket)) => bracket.as_str().to_owned(),
-                (None, None) => String::new(),
-            }
+    static COMMENTS: LazyLock<Result<Regex, regex::Error>> =
+        LazyLock::new(|| Regex::new(r#"("(?:[^"\\]|\\.)*")|//[^\r\n]*|/\*[\s\S]*?\*/"#));
+    static TRAILING_COMMAS: LazyLock<Result<Regex, regex::Error>> =
+        LazyLock::new(|| Regex::new(r#"("(?:[^"\\]|\\.)*")|,(\s*[}\]])"#));
+    let stripped = COMMENTS
+        .as_ref()
+        .ok()?
+        .replace_all(text, |captures: &regex::Captures<'_>| {
+            captures
+                .get(1)
+                .map_or_else(|| " ".to_owned(), |string| string.as_str().to_owned())
         });
+    let stripped =
+        TRAILING_COMMAS
+            .as_ref()
+            .ok()?
+            .replace_all(&stripped, |captures: &regex::Captures<'_>| {
+                match (captures.get(1), captures.get(2)) {
+                    (Some(string), _) => string.as_str().to_owned(),
+                    (None, Some(bracket)) => bracket.as_str().to_owned(),
+                    (None, None) => String::new(),
+                }
+            });
     serde_json::from_str(&stripped).ok()
 }
 
