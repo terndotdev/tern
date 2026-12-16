@@ -4,7 +4,9 @@
 
 use gpui_kit::App;
 use tern_composer::attachments::AttachError;
+use tern_core::command::Attempt;
 use tern_l10n::Locale;
+use tern_protocol::command::BACKGROUND_WORK_REFUSAL;
 
 const SEND_MODIFIER: &str = if cfg!(target_os = "linux") {
     "Ctrl"
@@ -57,7 +59,12 @@ pub struct Text {
     pub stop: &'static str,
     /// The conversation shows this word too, from `tern_conversation_view::text`.
     pub stopping: &'static str,
+    /// What failed, by what it was meant to do. The sidebar says it too.
     pub could_not_send: fn(&str) -> String,
+    pub could_not_change: fn(&str) -> String,
+    pub could_not_do_that: fn(&str) -> String,
+    /// What the server's `BACKGROUND_WORK_REFUSAL` says.
+    pub background_work_refusal: &'static str,
     pub attach_error: fn(&AttachError) -> String,
     /// Why a file was turned away while a question that takes only its
     /// options waits, as upstream says it.
@@ -114,6 +121,28 @@ pub struct Text {
     pub follow_up_steer: &'static str,
 }
 
+impl Text {
+    /// What did not happen when `attempt` failed, and why.
+    pub fn failed(&self, attempt: Attempt, reason: &str) -> String {
+        let heading = match attempt {
+            Attempt::Message => self.could_not_send,
+            Attempt::Change => self.could_not_change,
+            Attempt::Action => self.could_not_do_that,
+        };
+        heading(self.reason(reason))
+    }
+
+    /// `reason` as the server gave it, or in the user's language when it is
+    /// one the app knows.
+    fn reason<'a>(&self, reason: &'a str) -> &'a str {
+        if reason.ends_with(BACKGROUND_WORK_REFUSAL) {
+            self.background_work_refusal
+        } else {
+            reason
+        }
+    }
+}
+
 static EN: Text = Text {
     composer_placeholder: "Ask anything. @ to mention a file, $ to use a skill, / to run a command.",
     decline_and_redirect: "Send a message to decline and redirect the agent",
@@ -139,6 +168,9 @@ static EN: Text = Text {
     stop: "Stop",
     stopping: "Stopping…",
     could_not_send: |reason| format!("Could not send: {reason}"),
+    could_not_change: |reason| format!("Could not make the change: {reason}"),
+    could_not_do_that: |reason| format!("Could not do that: {reason}"),
+    background_work_refusal: "Background work is still running in this thread, and this change would end it. Wait for it to finish or stop it, then try again.",
     attach_error: AttachError::to_string,
     question_takes_no_files: "This question cannot accept attachments.",
     click_to_steer: |shortcut| match shortcut {
@@ -228,6 +260,9 @@ static KO: Text = Text {
     stop: "중지",
     stopping: "중지하는 중…",
     could_not_send: |reason| format!("보내지 못했어요: {reason}"),
+    could_not_change: |reason| format!("변경하지 못했어요: {reason}"),
+    could_not_do_that: |reason| format!("실행하지 못했어요: {reason}"),
+    background_work_refusal: "이 스레드에서 백그라운드 작업이 실행 중이에요. 지금 변경하면 작업이 중단돼요. 작업이 끝나길 기다리거나 중지한 뒤 다시 시도하세요.",
     question_takes_no_files: "이 질문에는 파일을 첨부할 수 없어요.",
     attach_error: |error| match error {
         AttachError::TooLarge(name) => {
@@ -313,3 +348,45 @@ static KO: Text = Text {
     follow_up_queue: "끝나면 보내기",
     follow_up_steer: "지금 보내기",
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_says_what_did_not_happen() {
+        let failed = |locale, attempt| text(locale).failed(attempt, "why");
+        for (attempt, english, korean) in [
+            (
+                Attempt::Message,
+                "Could not send: why",
+                "보내지 못했어요: why",
+            ),
+            (
+                Attempt::Change,
+                "Could not make the change: why",
+                "변경하지 못했어요: why",
+            ),
+            (
+                Attempt::Action,
+                "Could not do that: why",
+                "실행하지 못했어요: why",
+            ),
+        ] {
+            assert_eq!(failed(Locale::English, attempt), english);
+            assert_eq!(failed(Locale::Korean, attempt), korean);
+        }
+    }
+
+    #[test]
+    fn a_change_background_work_holds_up_says_why_in_the_users_language() {
+        let refused = format!("the server rejected the request: {BACKGROUND_WORK_REFUSAL}");
+        for locale in [Locale::English, Locale::Korean] {
+            let text = text(locale);
+            assert_eq!(
+                text.failed(Attempt::Change, &refused),
+                (text.could_not_change)(text.background_work_refusal)
+            );
+        }
+    }
+}

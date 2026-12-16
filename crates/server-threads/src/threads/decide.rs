@@ -19,6 +19,7 @@ use super::opens::record_open;
 use super::records::{self, Work};
 use super::thread::{self, Thread, Unreadable, iso, parse_millis};
 use crate::turns::selection::Transition;
+use tern_protocol::command::BACKGROUND_WORK_REFUSAL;
 use tern_server_projection::shell::rows::{Filter, Location};
 use tern_server_projection::shell::schemas::{LIMIT_RECOVERY, MODEL_SELECTION, PULL_REQUEST_LINK};
 use tern_server_store::Snapshot;
@@ -533,10 +534,7 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
         }
         match &plan.transition {
             Transition::Reject(reason) => {
-                return Ok(Err(not_applied(
-                    &format!("a model change the provider refuses: {reason}"),
-                    "the provider switch errors are not ported",
-                )));
+                return dispatch(reason.clone());
             }
             // No adapter plans this for its own instance today.
             Transition::CreateWithHandoff if plan.has_current && !plan.instance_changed => {
@@ -580,17 +578,17 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
     .into_iter()
     .filter(|session| session.status != "stopped" && session.status != "error")
     .collect();
-    // Upstream asks the live session whether background work would end; own mode reads the
-    // projection's, which the bridge's sessions report.
+    // Upstream asks each live session whether background work would end with it; own mode reads
+    // the projection's, which the sessions report.
     if matches!(
         kind,
         Kind::RuntimeModeSet { .. } | Kind::ModelSelectionSet { .. }
-    ) && !detached.is_empty()
-        && work.background_work
-    {
-        return Ok(Err(not_applied_yet(
-            "detaching a session that runs background work",
-        )));
+    ) && records::ends_background_work(
+        transaction,
+        id,
+        detached.iter().map(|session| &*session.id),
+    )? {
+        return dispatch(BACKGROUND_WORK_REFUSAL.to_owned());
     }
     let now_iso = iso(now);
     let mut snoozed_until = None;
@@ -1407,3 +1405,6 @@ pub fn plan_deletion(
         ..Plan::default()
     }))
 }
+
+#[cfg(test)]
+mod tests;

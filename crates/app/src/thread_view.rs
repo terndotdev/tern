@@ -24,7 +24,7 @@ use tern_conversation::timeline::{Detail, Tone, Work, WorkStatus};
 use tern_conversation::user_message::{self, Attribution, Fold, SteerMark};
 use tern_conversation::work_log::{self, Action};
 use tern_conversation::{Author, Thread};
-use tern_core::command;
+use tern_core::command::{self, Attempt};
 use tern_core::outgoing::Outgoing;
 use tern_core::timestamps;
 use tern_git::changes::{self, TurnChanges};
@@ -392,8 +392,9 @@ pub struct ThreadView {
     shell_thread: Option<tern_protocol::shell::ThreadShell>,
     /// Redraws the usage-limit notice when its reset or resume time comes.
     _limit_tick: Option<Task<()>>,
-    /// Why the last command failed, until the next one goes out.
-    command_error: Option<SharedString>,
+    /// What the last command that failed was meant to do, and why it failed,
+    /// until the next one goes out.
+    command_error: Option<(Attempt, SharedString)>,
     /// Why the last attachment was turned away, until the next comes in.
     attach_error: Option<SharedString>,
     /// The queued message the composer holds for editing.
@@ -838,9 +839,9 @@ impl ThreadView {
         self.thread.provider_session_id().map(str::to_owned)
     }
 
-    /// Shows why the server refused the last command.
-    pub fn command_failed(&mut self, reason: String, cx: &mut Context<Self>) {
-        self.command_error = Some(reason.into());
+    /// Shows why the server refused the last command, `attempt`.
+    pub fn command_failed(&mut self, attempt: Attempt, reason: String, cx: &mut Context<Self>) {
+        self.command_error = Some((attempt, reason.into()));
         self.stopping = false;
         if self.retrying.take().is_some() {
             self.set_rows(cx);

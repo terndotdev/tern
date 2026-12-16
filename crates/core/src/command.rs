@@ -13,6 +13,39 @@ use tern_protocol::ids::{CommandId, MessageId, RunId, RuntimeRequestId, ThreadId
 use tern_protocol::thread::ApprovalDecision;
 use uuid::Uuid;
 
+/// What a request that failed was meant to do, which says how its failure
+/// shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attempt {
+    /// Send a message.
+    Message,
+    /// Change a setting or a name, which stays as it was.
+    Change,
+    /// Anything else, such as stopping a run.
+    Action,
+}
+
+impl Attempt {
+    pub fn of(command: &Command) -> Self {
+        match command {
+            // Resume and Retry go as messages, but the user wrote none.
+            Command::MessageDispatch {
+                manual_continuation_of_run_id: None,
+                restart_continuation_of_run_id: None,
+                ..
+            } => Self::Message,
+            Command::ThreadModelSet { .. }
+            | Command::ThreadRuntimeModeSet { .. }
+            | Command::ThreadInteractionModeSet { .. }
+            | Command::ThreadRename { .. }
+            | Command::ThreadRegenerateTitle { .. }
+            | Command::ThreadMetadataUpdate { .. }
+            | Command::QueuedRunEdit { .. } => Self::Change,
+            _ => Self::Action,
+        }
+    }
+}
+
 /// The command that resumes `run` of `thread`, which a usage limit stopped,
 /// as upstream's Resume does: the server sends its own prompt to go on, so
 /// the run picks up where it stopped, on whatever account is signed in now.
@@ -152,6 +185,42 @@ mod tests {
 
     fn thread() -> ThreadId {
         ThreadId("thread".into())
+    }
+
+    #[test]
+    fn only_a_written_message_that_fails_was_not_sent() {
+        let mut message = continue_run(thread(), RunId("r1".into()));
+        assert_eq!(Attempt::of(&message), Attempt::Action);
+        if let Command::MessageDispatch {
+            text,
+            manual_continuation_of_run_id,
+            ..
+        } = &mut message
+        {
+            *text = "Hi".into();
+            *manual_continuation_of_run_id = None;
+        }
+        assert_eq!(Attempt::of(&message), Attempt::Message);
+        let mode = Command::ThreadRuntimeModeSet {
+            command_id: new_id(),
+            thread_id: thread(),
+            runtime_mode: "full-access".into(),
+        };
+        assert_eq!(Attempt::of(&mode), Attempt::Change);
+        let model = Command::ThreadModelSet {
+            command_id: new_id(),
+            thread_id: thread(),
+            model_selection: serde_json::from_value(
+                serde_json::json!({ "instanceId": "codex", "model": "gpt-5" }),
+            )
+            .expect("a selection decodes"),
+        };
+        assert_eq!(Attempt::of(&model), Attempt::Change);
+        let stop = Command::ThreadStop {
+            command_id: new_id(),
+            thread_id: thread(),
+        };
+        assert_eq!(Attempt::of(&stop), Attempt::Action);
     }
 
     #[test]

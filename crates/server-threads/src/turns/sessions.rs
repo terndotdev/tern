@@ -19,14 +19,14 @@
 //!
 //! - **Background work.** When a session's background tasks and tool calls end with its process
 //!   (`backgroundTasksEndWithProcess`, as Claude and Codex report), its release clears the task
-//!   list of each provider thread it held and interrupts the tool calls they left open.
+//!   list of each provider thread it held and interrupts the tool calls and native subagents they
+//!   left open.
 //!
-//! What the release leaves out: native subagents a release cuts off (`writeReleasedSubagentEvents`)
-//! and the pin that keeps an idle session with pending background work, which own mode does not
+//! What the release leaves out: the pin that keeps an idle session with pending background work, which own mode does not
 //! need, since a run keeps reading a session's events, and so keeps it busy, while its provider
 //! thread reports background work.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -39,6 +39,7 @@ use tokio::sync::watch;
 use super::batch::Batch;
 use super::schemas;
 use super::start::write_events;
+use super::subagents::{self, Dying};
 use super::write::{Domain, Writer};
 use super::{Session, Turns};
 use crate::threads::thread::iso;
@@ -722,10 +723,11 @@ fn expire_requests(
     write_events(transaction, batch, &mut events, &writers)
 }
 
-/// `readReleasedProviderThreads`, `writeReleasedRosterEvents` and
-/// `writeReleasedToolCallEvents`: when a session's background tasks and tool calls end with its
+/// `readReleasedProviderThreads`, `writeReleasedRosterEvents`, `writeReleasedToolCallEvents` and
+/// `writeReleasedSubagentEvents`: when a session's background tasks and tool calls end with its
 /// process (`backgroundTasksEndWithProcess`), its release clears the task list of each provider
-/// thread it held and interrupts the tool calls they left open, started before `released_at`.
+/// thread it held and interrupts the tool calls and native subagents they left open, started
+/// before `released_at`. App-owned delegated tasks run in their own thread and go on.
 fn end_released_work(
     transaction: &rusqlite::Transaction<'_>,
     batch: &mut Batch,
@@ -753,6 +755,7 @@ fn end_released_work(
         .collect();
     let released = released_at.parse::<jiff::Timestamp>().ok();
     let mut events = Vec::new();
+    let mut dying = Vec::new();
     for provider_thread in &provider_threads {
         let id = provider_thread["id"].as_str().unwrap_or_default();
         let driver = provider_thread["driver"].as_str().map(str::to_owned);
@@ -784,7 +787,9 @@ fn end_released_work(
             .prepare_cached(
                 "SELECT payload_json FROM orchestration_v2_projection_turn_items \
                  WHERE thread_id = ?1 AND provider_thread_id = ?2 \
-                   AND type IN ('command_execution', 'dynamic_tool') \
+                   AND (type IN ('command_execution', 'dynamic_tool') \
+                     OR (type = 'subagent' \
+                       AND json_extract(payload_json, '$.origin') = 'provider_native')) \
                    AND status IN ('pending', 'running', 'waiting') \
                  ORDER BY ordinal ASC, turn_item_id ASC",
             )?
@@ -806,6 +811,10 @@ fn end_released_work(
             })
             .collect();
         for mut item in items {
+            if item["type"] == "subagent" {
+                dying.push(Dying::of_item(&item));
+                continue;
+            }
             let now = iso(Timestamp::now().as_millisecond());
             let node: Option<Map<String, Value>> = match item["nodeId"].as_str() {
                 Some(node_id) => transaction
@@ -853,6 +862,15 @@ fn end_released_work(
             });
         }
     }
+    let mut ended = Vec::new();
+    subagents::end_trees(
+        transaction,
+        dying,
+        &mut HashSet::new(),
+        &iso(Timestamp::now().as_millisecond()),
+        &mut ended,
+    )?;
+    events.extend(ended.iter().map(|event| event.domain()));
     if events.is_empty() {
         return Ok(());
     }
@@ -1046,19 +1064,8 @@ mod tests {
         assert!(provider.writer.load(Ordering::SeqCst));
     }
 
-    #[test]
-    fn a_released_session_is_stopped_without_its_startup_phase() {
-        let opened = json!({
-            "id": "s",
-            "status": "ready",
-            "capabilities": {},
-            "extensionStatuses": [{ "id": "x" }],
-            "startupPhase": "ready",
-            "startupPhaseThreadId": "t",
-            "updatedAt": "2026-12-01T00:00:00.000Z",
-            "lastError": "old",
-        });
-        let session = Session {
+    fn held(opened: Value, ends_work_with_process: bool) -> Session {
+        Session {
             id: "s".into(),
             thread_id: "t".into(),
             instance_id: "replay".into(),
@@ -1073,9 +1080,24 @@ mod tests {
             gone: Default::default(),
             lost: Default::default(),
             mcp_credential: Default::default(),
-            ends_work_with_process: false,
+            ends_work_with_process,
             _agent_guard: None,
-        };
+        }
+    }
+
+    #[test]
+    fn a_released_session_is_stopped_without_its_startup_phase() {
+        let opened = json!({
+            "id": "s",
+            "status": "ready",
+            "capabilities": {},
+            "extensionStatuses": [{ "id": "x" }],
+            "startupPhase": "ready",
+            "startupPhaseThreadId": "t",
+            "updatedAt": "2026-12-01T00:00:00.000Z",
+            "lastError": "old",
+        });
+        let session = held(opened, false);
         let payload = released(&session, "2026-12-03T00:00:00.000Z");
         assert_eq!(
             Value::Object(payload).to_string(),
@@ -1088,6 +1110,85 @@ mod tests {
                 "lastError": null,
             })
             .to_string()
+        );
+    }
+
+    /// A change of model or runtime mode waits for a session's background work, so work a
+    /// released session cannot report on must not stay open (#809).
+    #[test]
+    fn a_release_ends_the_native_subagents_it_cuts_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open(dir.path()).unwrap();
+        let session = held(json!({}), true);
+        db.write(|tx| {
+            tx.execute_batch(
+                r#"INSERT INTO orchestration_v2_projection_provider_threads
+                     (provider_thread_id, thread_id, provider, provider_session_id, status,
+                      updated_at, payload_json)
+                   VALUES ('pt', 't', 'claudeAgent', 's', 'idle', '',
+                     '{"id":"pt","driver":"claudeAgent","providerSessionId":"s"}');"#,
+            )?;
+            for (id, origin, started) in [
+                ("native", "provider_native", "2026-12-01T00:00:00.000Z"),
+                ("delegated", "app_owned", "2026-12-01T00:00:00.000Z"),
+                ("later", "provider_native", "2026-12-03T00:00:00.000Z"),
+            ] {
+                let subagent = json!({
+                    "id": id, "threadId": "t", "runId": "r", "parentNodeId": "n", "origin": origin,
+                    "driver": "claudeAgent", "providerInstanceId": "claude",
+                    "childThreadId": null, "status": "running", "startedAt": started,
+                    "updatedAt": started,
+                });
+                tx.execute(
+                    "INSERT INTO orchestration_v2_projection_subagents (subagent_id, thread_id, \
+                     run_id, parent_node_id, provider, origin, status, updated_at, payload_json) \
+                     VALUES (?1, 't', 'r', 'n', 'claudeAgent', ?2, 'running', ?3, ?4)",
+                    rusqlite::params![id, origin, started, subagent.to_string()],
+                )?;
+                let mut item = subagent;
+                item["id"] = json!(format!("item-{id}"));
+                item["subagentId"] = json!(id);
+                item["type"] = json!("subagent");
+                item["nodeId"] = json!(id);
+                item["providerThreadId"] = json!("pt");
+                item["ordinal"] = json!(1);
+                tx.execute(
+                    "INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, \
+                     thread_id, run_id, node_id, provider_thread_id, type, status, ordinal, \
+                     updated_at, payload_json) \
+                     VALUES (?1, 't', 'r', ?2, 'pt', 'subagent', 'running', 1, ?3, ?4)",
+                    rusqlite::params![format!("item-{id}"), id, started, item.to_string()],
+                )?;
+            }
+            let mut batch = Batch::default();
+            end_released_work(tx, &mut batch, "t", &session, "2026-12-02T00:00:00.000Z")?;
+            batch.finish(tx)
+        })
+        .unwrap();
+        let statuses = |table: &str, id: &str| -> Vec<(String, String)> {
+            db.read(|tx| {
+                tx.prepare(&format!("SELECT {id}, status FROM {table} ORDER BY {id}"))?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()
+            })
+            .unwrap()
+        };
+        let row = |id: &str, status: &str| (id.to_owned(), status.to_owned());
+        assert_eq!(
+            statuses("orchestration_v2_projection_subagents", "subagent_id"),
+            [
+                row("delegated", "running"),
+                row("later", "running"),
+                row("native", "interrupted"),
+            ]
+        );
+        assert_eq!(
+            statuses("orchestration_v2_projection_turn_items", "turn_item_id"),
+            [
+                row("item-delegated", "running"),
+                row("item-later", "running"),
+                row("item-native", "interrupted"),
+            ]
         );
     }
 }

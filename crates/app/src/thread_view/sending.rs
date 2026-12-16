@@ -163,7 +163,7 @@ impl ThreadView {
             .is_some_and(|run| *message == command::restart_continuation_message(run))
         {
             self.retrying = None;
-            self.command_error = Some(reason.into());
+            self.command_error = Some((Attempt::Action, reason.into()));
             self.set_rows(cx);
             cx.notify();
             return true;
@@ -180,7 +180,7 @@ impl ThreadView {
         if self.launching.as_ref() == Some(&sent.thread) {
             self.launching = None;
         }
-        self.command_error = Some(reason.into());
+        self.command_error = Some((Attempt::Message, reason.into()));
         let Restore { place, draft } = sent.restore;
         self.give_back(place, draft, cx);
         self.set_rows(cx);
