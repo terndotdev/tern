@@ -34,6 +34,16 @@ fn steer_statuses(events: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// The tokens the turn ended with, which tell the results that ended it apart.
+fn final_usage(events: &[Value]) -> (Option<u64>, Option<u64>) {
+    let turns = of_type(events, "provider_turn.updated");
+    let usage = &turns.last().expect("the turn's end")["providerTurn"]["turnTokenUsage"];
+    (
+        usage["inputTokens"].as_u64(),
+        usage["outputTokens"].as_u64(),
+    )
+}
+
 #[tokio::test]
 async fn a_steer_read_after_a_result_continues_the_turn_to_its_own_result() {
     let mut harness = harness();
@@ -66,7 +76,8 @@ async fn a_steer_read_after_a_result_continues_the_turn_to_its_own_result() {
     query.emit(result("r2", &[&steer_uuid], 7));
     let events = until_terminal(&mut harness.events).await;
     assert_eq!(steer_statuses(&events), ["pending", "completed"]);
-    assert_eq!(of_type(&events, "turn.terminal").len(), 1);
+    // Both results count, so the turn did not end on the first one.
+    assert_eq!(final_usage(&events), (Some(2), Some(12)));
     assert_eq!(events.last().unwrap()["status"], "completed");
 }
 
@@ -90,10 +101,12 @@ async fn a_result_for_another_turn_does_not_end_this_one() {
         "uuid": "r-wake",
         "num_turns": 1,
         "user_message_uuids": ["someone-else"],
+        "usage": { "input_tokens": 20, "output_tokens": 30 },
     }));
     query.emit(result("r1", &[&prompt_uuid], 3));
     let events = until_terminal(&mut harness.events).await;
-    assert_eq!(of_type(&events, "turn.terminal").len(), 1);
+    // The prompt's own result ended the turn, not the wake's.
+    assert_eq!(final_usage(&events), (Some(1), Some(3)));
     let messages = of_type(&events, "message.updated");
     assert!(
         messages

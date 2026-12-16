@@ -184,6 +184,7 @@ async fn batch_entries_commit_with_first_messages_and_retry_in_order() {
     let left = success(&left)["threads"].as_array().unwrap();
     let right = success(&right)["threads"].as_array().unwrap();
     assert_eq!(left.len(), 3);
+    assert_eq!(right.len(), 3);
     for (index, (reply, retry)) in left.iter().zip(right).enumerate() {
         let id = reply["threadId"].as_str().unwrap();
         assert_eq!(retry["threadId"], id);
