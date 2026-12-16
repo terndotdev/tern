@@ -19,6 +19,13 @@ pub(super) struct History {
 }
 
 impl ThreadView {
+    /// Whether the composer holds a recalled message as it was sent.
+    pub(super) fn browsing_history(&self) -> bool {
+        self.composer_history
+            .as_ref()
+            .is_some_and(|history| !history.edited)
+    }
+
     pub(super) fn recall_message(
         &mut self,
         down: bool,
@@ -97,7 +104,7 @@ impl ThreadView {
         } else {
             self.with_staged_chips(history.draft, &history.draft_chips)
         };
-        let caret = if down { text.len() } else { 0 };
+        let caret = text.len();
         self.composer.update(cx, |composer, cx| {
             composer.set_value(
                 tern_composer_view::chips::with_mention_chips(text),
