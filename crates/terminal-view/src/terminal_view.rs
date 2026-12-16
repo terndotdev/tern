@@ -143,6 +143,12 @@ pub struct TerminalView {
     /// Whether tern follows the terminal on the server yet. It does once
     /// the view knows its size, so the shell starts at that size.
     attached: bool,
+    /// The grid that fits the view, as the server was last told. The PTY can
+    /// be smaller, while someone else has the terminal open in less space.
+    fitted: Option<GridSize>,
+    /// Whether the server says what size the PTY has. The screen then keeps
+    /// that size, since what the shell prints is laid out for it.
+    sized_by_server: bool,
     layout: Option<Layout>,
     /// Text the input method is composing, drawn at the cursor until it is
     /// typed.
@@ -191,6 +197,8 @@ impl TerminalView {
             focus: cx.focus_handle(),
             status: Status::Starting,
             attached: false,
+            fitted: None,
+            sized_by_server: false,
             layout: None,
             marked: None,
             selecting: false,
@@ -301,9 +309,7 @@ impl TerminalView {
             AttachEvent::Cleared => self.emulator.reset(),
             AttachEvent::Activity { cols, rows, .. } => {
                 // The PTY takes the smallest size of everyone who has it open.
-                if let (Some(cols), Some(rows)) = (cols, rows) {
-                    self.emulator.resize(GridSize { cols, rows });
-                }
+                self.follow_pty_size(cols, rows);
             }
             AttachEvent::Other => return,
         }
@@ -313,8 +319,12 @@ impl TerminalView {
     /// Shows a snapshot: the screen starts over from the server's history.
     fn start_over(&mut self, snapshot: SessionSnapshot, cx: &mut Context<Self>) {
         self.emulator.reset();
-        if let (Some(cols), Some(rows)) = (snapshot.cols, snapshot.rows) {
-            self.emulator.resize(GridSize { cols, rows });
+        self.sized_by_server = false;
+        self.follow_pty_size(snapshot.cols, snapshot.rows);
+        // A size told before the server had the terminal is lost, so the next
+        // layout tells it again.
+        if self.fitted != Some(self.emulator.size()) {
+            self.fitted = None;
         }
         self.emulator.replay(&snapshot.history);
         self.status = match snapshot.status {
@@ -330,6 +340,14 @@ impl TerminalView {
             }
             _ => Status::Running,
         };
+    }
+
+    /// Gives the screen the size the server says the PTY has, if it says one.
+    fn follow_pty_size(&mut self, cols: Option<u16>, rows: Option<u16>) {
+        if let (Some(cols), Some(rows)) = (cols, rows) {
+            self.sized_by_server = true;
+            self.emulator.resize(GridSize { cols, rows });
+        }
     }
 
     /// Sends what the user typed or pasted, and brings the live screen back.
@@ -369,8 +387,12 @@ impl TerminalView {
         }
     }
 
-    /// Fits the grid to the space it is drawn in, telling the server the
-    /// new size, and follows the terminal once its size is known.
+    /// Tells the server the grid that fits the space the terminal is drawn
+    /// in, and follows the terminal once that is known.
+    ///
+    /// The screen changes size when the server says the PTY did. A screen
+    /// wider than the PTY would not wrap where the shell expects, and the
+    /// shell's next redraw would erase its own prompt.
     fn fit(&mut self, size: GridSize, layout: Layout) {
         self.layout = Some(layout);
         self.emulator.set_cell_pixels(
@@ -379,6 +401,7 @@ impl TerminalView {
         );
         if !self.attached {
             self.attached = true;
+            self.fitted = Some(size);
             self.emulator.resize(size);
             tern_terminal::server::attach(
                 &self.backend,
@@ -396,8 +419,11 @@ impl TerminalView {
             );
             return;
         }
-        if size != self.emulator.size() {
-            self.emulator.resize(size);
+        if self.fitted != Some(size) {
+            self.fitted = Some(size);
+            if !self.sized_by_server {
+                self.emulator.resize(size);
+            }
             tern_terminal::server::resize(
                 &self.backend,
                 ResizeInput {
@@ -1088,6 +1114,7 @@ mod tests {
     use tern_backend::Backend;
     use tern_protocol::ids::ThreadId;
     use tern_protocol::terminal::AttachEvent;
+    use tern_terminal::grid::GridSize;
     use tern_ui::text;
 
     use super::TerminalView;
@@ -1224,5 +1251,96 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         view.read_with(cx, |view, _| assert!(view.find.is_some()));
+    }
+
+    /// Tells the view the PTY has `size`, as the server does.
+    fn pty_resized(view: &Entity<TerminalView>, size: GridSize, cx: &mut VisualTestContext) {
+        view.update(cx, |view, cx| {
+            let event = AttachEvent::Activity {
+                has_running_subprocess: false,
+                label: String::new(),
+                cols: Some(size.cols),
+                rows: Some(size.rows),
+            };
+            view.receive(event, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn screen_size(view: &Entity<TerminalView>, cx: &mut VisualTestContext) -> GridSize {
+        view.read_with(cx, |view, _| view.emulator.size())
+    }
+
+    /// What zsh printed with zsh-autosuggestions on a PTY 57 columns wide,
+    /// recorded as `b` was typed (#936). The suggestion ends in the last
+    /// column, so zsh moves to the next line, clears it and comes back up.
+    #[gpui_kit::test]
+    fn the_prompt_stays_when_the_pty_is_narrower_than_the_view(cx: &mut TestAppContext) {
+        const PROMPT: &str = "\x1b[01;32m➜  \x1b[36mtern\x1b[00m \
+            \x1b[01;34mgit:(\x1b[31mmain\x1b[34m)\x1b[00m \x1b[K";
+        const TYPED: &str = "b\x08b\x1b[90mrew upgrade --cask claude-code@latest\
+            \x1b[39m \r\x1b[K\x1b[A\x1b[20C";
+        let (host, cx) = host(cx);
+        let view = host.read_with(cx, |host, _| host.view.clone());
+        // Someone else has the terminal open in a narrower window.
+        let pty = GridSize { cols: 57, rows: 8 };
+        assert!(
+            screen_size(&view, cx).cols > pty.cols,
+            "the view has room for more"
+        );
+        pty_resized(&view, pty, cx);
+        assert_eq!(screen_size(&view, cx), pty);
+
+        view.update(cx, |view, cx| {
+            view.receive(AttachEvent::Cleared, cx);
+            for data in [PROMPT, TYPED] {
+                let data = data.to_owned();
+                view.receive(AttachEvent::Output { data }, cx);
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(cx, |view, _| {
+            view.emulator.select_all();
+            let text = view.emulator.selected_text().unwrap_or_default();
+            assert_eq!(
+                text.trim_end(),
+                "➜  tern git:(main) brew upgrade --cask claude-code@latest"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_screen_changes_size_when_the_pty_does(cx: &mut TestAppContext) {
+        let (host, cx) = host(cx);
+        let view = host.read_with(cx, |host, _| host.view.clone());
+        let drawer = screen_size(&view, cx);
+        pty_resized(&view, drawer, cx);
+
+        move_to_panel(&host, cx);
+        let panel = view
+            .read_with(cx, |view, _| view.fitted)
+            .expect("the panel's size goes to the server");
+        assert_ne!(panel, drawer);
+        // What the shell prints until the PTY changes is for the old size.
+        assert_eq!(screen_size(&view, cx), drawer);
+        pty_resized(&view, panel, cx);
+        assert_eq!(screen_size(&view, cx), panel);
+    }
+
+    #[gpui_kit::test]
+    fn a_snapshot_of_another_size_tells_the_server_the_views_again(cx: &mut TestAppContext) {
+        let (host, cx) = host(cx);
+        let view = host.read_with(cx, |host, _| host.view.clone());
+        let fits = screen_size(&view, cx);
+        view.update(cx, |view, cx| {
+            assert_eq!(view.fitted, Some(fits));
+            let mut snapshot = tern_terminal::testing::snapshot(view.thread.clone(), "term-1");
+            (snapshot.cols, snapshot.rows) = (Some(57), Some(8));
+            view.receive(AttachEvent::Snapshot { snapshot }, cx);
+            assert_eq!(view.fitted, None, "the next layout tells it again");
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.read_with(cx, |view, _| assert_eq!(view.fitted, Some(fits)));
+        assert_eq!(screen_size(&view, cx), GridSize { cols: 57, rows: 8 });
     }
 }
