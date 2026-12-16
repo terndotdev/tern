@@ -9,6 +9,21 @@ pub struct GridSize {
     pub rows: u16,
 }
 
+/// The fewest columns a terminal is drawn with. A wide character, such as
+/// Hangul or an emoji, has no place in one column: the emulator would wrap it
+/// to the next line without end, until the app runs out of memory.
+pub const MIN_COLS: u16 = 2;
+
+impl GridSize {
+    /// This size, made as large as the emulator needs.
+    pub fn drawable(self) -> Self {
+        Self {
+            cols: self.cols.max(MIN_COLS),
+            rows: self.rows.max(1),
+        }
+    }
+}
+
 /// The grid that fits `width` by `height` pixels of cells `cell_width` by
 /// `cell_height`, within the sizes the server takes. `None` until the space
 /// and the font are known, so nothing is sent for a view not laid out yet.
@@ -17,14 +32,14 @@ pub fn fit(width: f32, height: f32, cell_width: f32, cell_height: f32) -> Option
     if !(valid(width) && valid(height) && valid(cell_width) && valid(cell_height)) {
         return None;
     }
-    let count = |space: f32, cell: f32, max: u16| {
+    let count = |space: f32, cell: f32, min: u16, max: u16| {
         // A cell that fits to within a rounding error still fits.
         let cells = ((space + 0.01) / cell).floor();
-        (cells as u16).clamp(1, max)
+        (cells as u16).clamp(min, max)
     };
     Some(GridSize {
-        cols: count(width, cell_width, MAX_COLS),
-        rows: count(height, cell_height, MAX_ROWS),
+        cols: count(width, cell_width, MIN_COLS, MAX_COLS),
+        rows: count(height, cell_height, 1, MAX_ROWS),
     })
 }
 
@@ -83,7 +98,10 @@ mod tests {
     fn a_tiny_or_huge_view_stays_within_what_the_server_takes() {
         assert_eq!(
             fit(3.0, 3.0, 8.0, 15.0),
-            Some(GridSize { cols: 1, rows: 1 })
+            Some(GridSize {
+                cols: MIN_COLS,
+                rows: 1
+            })
         );
         assert_eq!(
             fit(100_000.0, 100_000.0, 8.0, 15.0),

@@ -152,6 +152,7 @@ pub struct Emulator {
 impl Emulator {
     pub fn new(size: GridSize, palette: Palette) -> Self {
         let events = Listener::default();
+        let size = size.drawable();
         Self {
             term: new_term(size, events.clone()),
             parser: Processor::new(),
@@ -182,6 +183,9 @@ impl Emulator {
             return;
         }
         self.parser.advance(&mut self.term, data.as_bytes());
+        // Output that scrolls below fixed lines moves a view scrolled back
+        // past the oldest line there is. Scrolling by nothing brings it back.
+        self.term.scroll_display(Scroll::Delta(0));
         self.frame = None;
         self.collect_events();
     }
@@ -208,7 +212,9 @@ impl Emulator {
         self.size
     }
 
+    /// Takes at least [`MIN_COLS`] columns, whatever `size` says.
     pub fn resize(&mut self, size: GridSize) {
+        let size = size.drawable();
         if size == self.size {
             return;
         }
@@ -455,12 +461,16 @@ impl Emulator {
     }
 
     fn build_frame(&self) -> Frame {
-        let content = self.term.renderable_content();
-        let offset = content.display_offset;
-        let selection = content.selection;
+        let grid = self.term.grid();
+        let offset = grid.display_offset();
+        let selection = self
+            .term
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.to_range(&self.term));
         let background = self.color_at(NamedColor::Background as usize);
         let mut rows: Vec<Vec<Span>> = vec![Vec::new(); usize::from(self.size.rows)];
-        for indexed in content.display_iter {
+        for indexed in grid.display_iter() {
             let cell = indexed.cell;
             if cell
                 .flags
@@ -525,7 +535,7 @@ impl Emulator {
             }
             spans.push(span);
         }
-        let cursor = self.cursor(&content.cursor, offset);
+        let cursor = self.cursor(offset);
         Frame {
             size: self.size,
             rows,
@@ -534,30 +544,39 @@ impl Emulator {
         }
     }
 
-    fn cursor(
-        &self,
-        cursor: &alacritty_terminal::term::RenderableCursor,
-        offset: usize,
-    ) -> Option<Cursor> {
-        let shape = match cursor.shape {
+    /// The cursor, on the first column of the character it is in.
+    ///
+    /// `Term::renderable_content` finds it too, but panics when a program
+    /// deleted the first half of a wide character from the first column and
+    /// left the cursor on the other half.
+    fn cursor(&self, offset: usize) -> Option<Cursor> {
+        if !self.mode().contains(TermMode::SHOW_CURSOR) {
+            return None;
+        }
+        let shape = match self.term.cursor_style().shape {
             AnsiCursorShape::Block => CursorShape::Block,
             AnsiCursorShape::Underline => CursorShape::Underline,
             AnsiCursorShape::Beam => CursorShape::Beam,
             AnsiCursorShape::HollowBlock => CursorShape::HollowBlock,
             AnsiCursorShape::Hidden => return None,
         };
-        let row = usize::try_from(cursor.point.line.0 + offset as i32).ok()?;
+        let grid = self.term.grid();
+        let mut point = grid.cursor.point;
+        if grid[point].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            point.column.0 = point.column.0.saturating_sub(1);
+        }
+        let row = usize::try_from(point.line.0 + offset as i32).ok()?;
         if row >= usize::from(self.size.rows) {
             return None;
         }
-        let cell = &self.term.grid()[cursor.point];
+        let cell = &grid[point];
         let wide = cell.flags.contains(Flags::WIDE_CHAR);
         let mut fg = self.resolve(cell.fg);
         if cell.flags.contains(Flags::INVERSE) {
             fg = self.resolve(cell.bg);
         }
         Some(Cursor {
-            col: cursor.point.column.0 as u16,
+            col: point.column.0 as u16,
             row: row as u16,
             shape,
             cells: if wide { 2 } else { 1 },
@@ -722,6 +741,46 @@ mod tests {
             .map(|span| (span.col, span.cells, span.text.as_str()))
             .collect();
         assert_eq!(spans, [(0, 1, "a"), (1, 2, "한"), (3, 1, "b")]);
+    }
+
+    /// In one column the emulator wrapped a wide character without end.
+    #[test]
+    fn a_terminal_squeezed_to_one_column_still_holds_wide_characters() {
+        let mut terminal = emulator(20, 3);
+        terminal.feed("한글 🙂");
+        terminal.resize(GridSize { cols: 1, rows: 3 });
+        terminal.feed("한글 🙂");
+        assert_eq!(terminal.size().cols, 2);
+        terminal.resize(GridSize { cols: 20, rows: 3 });
+        assert!(
+            terminal
+                .frame()
+                .rows
+                .iter()
+                .flatten()
+                .any(|span| span.text == "한")
+        );
+        assert_eq!(emulator(1, 0).size(), GridSize { cols: 2, rows: 1 });
+    }
+
+    #[test]
+    fn the_cursor_stays_on_the_screen_when_half_a_wide_character_is_deleted() {
+        let mut terminal = emulator(20, 2);
+        // Deleting two cells from the first takes "a" and half of "가".
+        terminal.feed("a가\x1b[H\x1b[2P");
+        let cursor = terminal.frame().cursor.clone().unwrap();
+        assert_eq!((cursor.col, cursor.row), (0, 0));
+    }
+
+    #[test]
+    fn output_below_fixed_lines_keeps_a_scrolled_view_in_the_history() {
+        let mut terminal = emulator(20, 4);
+        terminal.feed("1\r\n2\r\n3\r\n4\r\n5\r\n");
+        terminal.scroll(100);
+        terminal.feed("\x1b[2;4r\x1b[4;1H\n\n\n\n");
+        let frame = terminal.frame();
+        assert_eq!(frame.rows.len(), 4);
+        assert!(frame.scrolled);
     }
 
     #[test]
