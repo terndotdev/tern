@@ -89,6 +89,8 @@ pub struct AgentTools<'a> {
     pub previews: &'a Arc<preview::bridge::PreviewBridge>,
     /// The server's own folders, whose secrets no page gets.
     pub paths: &'a tern_server_files::ServerPaths,
+    /// Where a thread's files are, such as a page its agent shows.
+    pub attachments_dir: &'a str,
     /// Where a snapshot's picture is saved.
     pub browser_artifacts: &'a std::path::Path,
     pub scheduled_tasks: &'a Arc<tern_server_scheduled::ScheduledTasks>,
@@ -352,7 +354,7 @@ impl AgentTools<'_> {
             return Ok(self.preview(name, input).await);
         }
         if html::is_tool(name) {
-            return Ok(self.html(input).await);
+            return Ok(self.html(name, input).await);
         }
         if name.starts_with("mac_app_") {
             let result = self.mac_app(name, input).await;

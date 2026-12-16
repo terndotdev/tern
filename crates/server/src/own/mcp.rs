@@ -86,6 +86,7 @@ pub async fn route(request: Request<Incoming>, own: Arc<super::Own>) -> Response
         mac_app: &own.mac_app,
         previews: &own.previews,
         paths: &paths,
+        attachments_dir: own.assets.attachments_dir(),
         browser_artifacts: &browser_artifacts,
         scheduled_tasks: &own.scheduled_tasks,
         exposure: &own.mcp_exposure,

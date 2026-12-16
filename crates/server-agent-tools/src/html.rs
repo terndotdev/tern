@@ -1,9 +1,11 @@
-//! `html_preview`: a page an agent wrote, as it looks. This side reads and
-//! checks the page and puts its images in it, so nothing it names points at a
-//! file any more; the tern app draws it out of sight
-//! ([`Operation::Render`]). The input and answer are upstream's `html`
-//! toolkit's (`apps/server/src/mcp/toolkits/html`), which draws in a headless
-//! Chrome.
+//! A page an agent wrote: `html_preview` answers how it looks, and
+//! `html_render` shows it to the reader in the conversation. This side reads
+//! and checks the page and puts its images in it, so nothing it names points
+//! at a file any more. The tern app draws a preview out of sight
+//! ([`Operation::Render`]); a page to show is kept as an attachment of its
+//! thread, which the conversation loads. The inputs and answers are upstream's
+//! `html` toolkit's (`apps/server/src/mcp/toolkits/html`), which draws in a
+//! headless Chrome.
 
 mod scan;
 
@@ -16,6 +18,7 @@ use std::time::Duration;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use tern_protocol::preview_automation::{ColorScheme, Operation, Rendered};
+use tern_server_assets::names;
 use tern_server_files::ServerPaths;
 
 use super::{AgentTools, ToolResult, text};
@@ -29,9 +32,16 @@ const MIN_WIDTH: u64 = 240;
 const MAX_WIDTH: u64 = 1_600;
 const WIDTH: u64 = 728;
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// How tall a page may ask to be until it is measured, in CSS pixels.
+const MIN_HEIGHT: i64 = 80;
+const MAX_HEIGHT: i64 = 2_000;
+/// In characters.
+const MAX_TITLE: usize = 200;
+/// What the agent reads once its page shows.
+const SHOWN: &str = "Shown to the reader above your reply. Don't mention or describe the page; reply with only what it doesn't already say.";
 
 pub(crate) fn is_tool(name: &str) -> bool {
-    name == "html_preview"
+    matches!(name, "html_preview" | "html_render")
 }
 
 /// A page ready to be drawn.
@@ -51,21 +61,71 @@ struct Files {
 
 impl AgentTools<'_> {
     /// The tool's whole MCP result, with the picture beside what is said of it.
-    pub(crate) async fn html(&self, input: &Value) -> Value {
+    pub(crate) async fn html(&self, name: &str, input: &Value) -> Value {
+        if name == "html_render" {
+            return super::tool_result(self.html_render(input).await);
+        }
         match self.html_preview(input).await {
             Ok(result) => result,
             Err(message) => super::tool_result(Err(message)),
         }
     }
 
-    async fn html_preview(&self, input: &Value) -> ToolResult {
+    /// Keeps the page with its thread. The conversation shows it from the
+    /// tool's answer.
+    async fn html_render(&self, input: &Value) -> ToolResult {
         let Some(thread) = self.caller.thread_id() else {
-            return Err("Only a tern thread's agent can preview a page.".to_owned());
+            return Err("Only a tern thread's agent can show a page.".to_owned());
         };
-        let shell = self.caller_shell(false).await?;
+        let shell = self.caller_shell(true).await?;
+        let title = input["title"].as_str().unwrap_or_default().trim();
+        if title.is_empty() || title.chars().count() > MAX_TITLE {
+            return Err(format!(
+                "Pass title: what the page shows, at most {MAX_TITLE} characters."
+            ));
+        }
+        let Some(height) = input["height"].as_i64() else {
+            return Err("Pass height: the contentHeight html_preview answered.".to_owned());
+        };
+        let prepared = self.prepared(input, &shell).await?;
+        if !prepared.missing.is_empty() {
+            return Err(format!(
+                "These images could not be put in the page: {}. Use absolute paths of images this thread may read, or take them out.",
+                prepared.missing.join(", ")
+            ));
+        }
+        // The id's ending has the asset route serve the file as a page.
+        let saved = names::thread_id_for(thread, Some("html")).and_then(|id| {
+            let file = names::resolve_relative(self.attachments_dir, &format!("{id}.html"))?;
+            Some((id, PathBuf::from(file)))
+        });
+        let Some((id, file)) = saved else {
+            return Err("This thread cannot keep a page.".to_owned());
+        };
+        tokio::task::spawn_blocking(move || {
+            let unfinished = Unfinished(Some(file));
+            unfinished.write(prepared.html.as_bytes())?;
+            Ok::<_, std::io::Error>(unfinished)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("The page could not be saved: {error}"))?
+        .keep();
+        Ok(json!({
+            "htmlRender": {
+                "attachmentId": id,
+                "title": title,
+                "height": height.clamp(MIN_HEIGHT, MAX_HEIGHT),
+            },
+            "message": SHOWN,
+        }))
+    }
+
+    /// The page `input` passes, checked and with its images in it.
+    async fn prepared(&self, input: &Value, shell: &Value) -> Result<Prepared, String> {
         let (html, path) = (input["html"].as_str(), input["path"].as_str());
         let files = Files {
-            within: self.thread_folder(&shell).await?,
+            within: self.thread_folder(shell).await?,
             server: self.paths.clone(),
         };
         let page = match (html, path) {
@@ -82,13 +142,20 @@ impl AgentTools<'_> {
             }
             _ => return Err("Pass exactly one of html or path.".to_owned()),
         };
-        let prepared = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let html = page.or_else(|path| files.page(&path))?;
             prepare(&html, &files)
         })
         .await
-        .map_err(|error| error.to_string())??;
+        .map_err(|error| error.to_string())?
+    }
 
+    async fn html_preview(&self, input: &Value) -> ToolResult {
+        let Some(thread) = self.caller.thread_id() else {
+            return Err("Only a tern thread's agent can preview a page.".to_owned());
+        };
+        let shell = self.caller_shell(false).await?;
+        let prepared = self.prepared(input, &shell).await?;
         let width = input["width"]
             .as_u64()
             .unwrap_or(WIDTH)
@@ -119,6 +186,31 @@ impl AgentTools<'_> {
             said["missingImages"] = prepared.missing.into();
         }
         Ok(super::preview::with_picture(said, &png))
+    }
+}
+
+/// The file of a page being saved, which goes again unless it is kept: a call
+/// that fails or is given up leaves nothing behind.
+struct Unfinished(Option<PathBuf>);
+
+impl Unfinished {
+    fn write(&self, html: &[u8]) -> std::io::Result<()> {
+        match &self.0 {
+            Some(file) => std::fs::write(file, html),
+            None => Ok(()),
+        }
+    }
+
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if let Some(file) = &self.0 {
+            let _ = std::fs::remove_file(file);
+        }
     }
 }
 
@@ -377,6 +469,23 @@ mod tests {
         assert!(files.page(&link.to_string_lossy()).is_err());
         std::fs::hard_link(&page, place.folder.join("hard.html")).unwrap();
         assert!(files.page(&page).is_err());
+    }
+
+    #[test]
+    fn a_page_not_kept_leaves_no_file() {
+        let place = place();
+        let file = place.root.join("page.html");
+        for kept in [false, true] {
+            let unfinished = Unfinished(Some(file.clone()));
+            unfinished.write(b"<p>").unwrap();
+            assert!(file.exists());
+            if kept {
+                unfinished.keep();
+            } else {
+                drop(unfinished);
+            }
+            assert_eq!(file.exists(), kept);
+        }
     }
 
     #[test]

@@ -205,6 +205,33 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() {
     let denied = agent.invoke("html_preview", page, &[]).await;
     assert!(says(&denied).contains("full-access"), "{denied}");
 
+    // A page to show is kept with its thread, its images in it. One that misses an image
+    // is not.
+    let kept = || {
+        let dir = std::fs::read_dir(own.assets.attachments_dir());
+        dir.map_or(0, Iterator::count)
+    };
+    let before = kept();
+    let page = json!({ "html": html, "title": "Cat", "height": 5000 });
+    let missed = agent.invoke("html_render", page, &[]).await;
+    assert!(says(&missed).contains("/nowhere.png"), "{missed}");
+    assert_eq!(kept(), before);
+    let page = json!({
+        "html": format!("<img src='{}'>", image.display()), "title": " Cat ", "height": 5000,
+    });
+    let rendered = agent.invoke("html_render", page, &[]).await;
+    let shown = &success(&rendered)["htmlRender"];
+    assert_eq!(
+        (&shown["title"], &shown["height"]),
+        (&json!("Cat"), &json!(2000))
+    );
+    let id = shown["attachmentId"].as_str().unwrap();
+    let file = std::path::Path::new(own.assets.attachments_dir()).join(format!("{id}.html"));
+    assert_eq!(
+        std::fs::read_to_string(file).unwrap(),
+        "<img src='data:image/png;base64,R0lGODlh'>"
+    );
+
     // The app closes before it answers.
     let closing = invoke(agent, "tern_preview_close", json!({ "tabId": "tab-1" }));
     next_request(&mut app).await;
