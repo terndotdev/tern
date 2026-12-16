@@ -817,6 +817,7 @@ pub struct AccountStrings {
     pub error_in_use: &'static str,
     pub error_still_running: &'static str,
     pub error_default: &'static str,
+    pub error_save_interrupted: &'static str,
     pub error_no_server: &'static str,
     pub error_logout: fn(&str) -> String,
     pub error_failed: fn(&str) -> String,
@@ -919,6 +920,7 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
     error_in_use: "Claude is using this account. Switch to another one first.",
     error_still_running: "A Claude turn is still finishing on this account. Remove the account once it ends.",
     error_default: "This account is in Claude Code's own folder. Sign out of it with Claude Code instead.",
+    error_save_interrupted: "Could not save Claude accounts. Restart tern to reload the saved list, then try again.",
     error_no_server: "No server on this Mac is connected to switch. Try again once it connects.",
     error_logout: |error| {
         format!("Claude Code couldn't sign the account's folder out, so tern kept it. {error}")
@@ -1023,6 +1025,7 @@ static KO_ACCOUNTS: AccountStrings = AccountStrings {
     error_in_use: "지금 쓰고 있는 계정이에요. 먼저 다른 계정으로 전환하세요.",
     error_still_running: "이 계정으로 시작한 Claude 실행이 아직 끝나지 않았어요. 끝난 뒤 다시 삭제하세요.",
     error_default: "Claude Code 기본 폴더의 계정이에요. Claude Code에서 로그아웃하세요.",
+    error_save_interrupted: "Claude 계정을 저장하지 못했어요. tern을 다시 열어 저장된 목록을 불러온 뒤 다시 시도하세요.",
     error_no_server: "전환할 이 Mac의 서버가 연결되어 있지 않아요. 연결된 뒤 다시 시도하세요.",
     error_logout: |error| {
         format!("Claude Code가 계정 폴더에서 로그아웃하지 못해서 계정을 남겨 두었어요. {error}")

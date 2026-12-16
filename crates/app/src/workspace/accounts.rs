@@ -685,6 +685,9 @@ impl Workspace {
                 claude._resume = None;
             }
             claude.watched = true;
+            if matches!(claude.error, Some(AccountError::SaveInterrupted)) {
+                claude.error = None;
+            }
             claude.signed_in = account;
             self.record_shown_limits(cx);
             self.show_accounts(cx);
@@ -1598,6 +1601,30 @@ impl Workspace {
         }
     }
 
+    /// A delayed write must not put an error on the next account's screen.
+    fn save_account_update(
+        signed_in: Option<String>,
+        save: impl FnOnce() -> Result<(), AccountError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let saving = cx.background_spawn(async move { save() });
+        cx.spawn(async move |this, cx| {
+            let failed = saving.await.is_err();
+            let _ = this.update(cx, |this, cx| {
+                if this.claude.busy || this.claude.signed_in != signed_in {
+                    return;
+                }
+                match (&this.claude.error, failed) {
+                    (None, true) => this.claude.error = Some(AccountError::SaveInterrupted),
+                    (Some(AccountError::SaveInterrupted), false) => this.claude.error = None,
+                    _ => return,
+                }
+                this.show_accounts(cx);
+            });
+        })
+        .detach();
+    }
+
     /// Takes in one account's check: records its limits, or notes why it
     /// failed, which leaves its last reading showing as old.
     fn claude_account_checked(
@@ -1625,10 +1652,11 @@ impl Workspace {
                 let failure = (!measured).then_some(CheckFailure::Unavailable);
                 claude.checks.finished(id, list.get(id), failure);
                 if changed && let Some(reading) = list.get(id).cloned() {
-                    cx.background_spawn(async move {
-                        let _ = store::save_usage(&reading);
-                    })
-                    .detach();
+                    Self::save_account_update(
+                        claude.signed_in.clone(),
+                        move || store::save_usage(&reading),
+                        cx,
+                    );
                 }
             }
             // It became the one in use, which the server reads.
@@ -1688,10 +1716,11 @@ impl Workspace {
             && list.note_plan(id, plan.as_deref())
         {
             let list = list.clone();
-            cx.background_spawn(async move {
-                let _ = store::save(&list);
-            })
-            .detach();
+            Self::save_account_update(
+                self.claude.signed_in.clone(),
+                move || store::save(&list),
+                cx,
+            );
         }
         if fresh.is_empty() {
             return;
@@ -1707,10 +1736,11 @@ impl Workspace {
                 changed |= list.record_comparison(&id, &comparison);
             }
             if changed && let Some(reading) = list.get(&id).cloned() {
-                cx.background_spawn(async move {
-                    let _ = store::save_usage(&reading);
-                })
-                .detach();
+                Self::save_account_update(
+                    self.claude.signed_in.clone(),
+                    move || store::save_usage(&reading),
+                    cx,
+                );
                 self.show_accounts(cx);
             }
         }

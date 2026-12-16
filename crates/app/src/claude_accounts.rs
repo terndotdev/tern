@@ -26,6 +26,10 @@ fn list_path() -> Option<PathBuf> {
 
 static ACCOUNT_WRITES: Mutex<()> = Mutex::new(());
 
+fn begin_write(lock: &Mutex<()>) -> Result<std::sync::MutexGuard<'_, ()>, AccountError> {
+    lock.lock().map_err(|_| AccountError::SaveInterrupted)
+}
+
 fn read_accounts(path: &Path) -> Option<Accounts> {
     serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }
@@ -39,7 +43,7 @@ pub fn load() -> Accounts {
 
 pub fn save(accounts: &Accounts) -> Result<(), AccountError> {
     let path = list_path().ok_or_else(|| AccountError::Failed("HOME is not set".to_owned()))?;
-    let _write = ACCOUNT_WRITES.lock().unwrap_or_else(|err| err.into_inner());
+    let _write = begin_write(&ACCOUNT_WRITES)?;
     let mut accounts = accounts.clone();
     if let Some(saved) = read_accounts(&path) {
         for account in &mut accounts.accounts {
@@ -114,7 +118,7 @@ fn drop_from(
 /// Merges a background reading into the saved account as it is now.
 pub fn save_usage(reading: &Account) -> Result<(), AccountError> {
     let path = list_path().ok_or_else(|| AccountError::Failed("HOME is not set".to_owned()))?;
-    let _write = ACCOUNT_WRITES.lock().unwrap_or_else(|err| err.into_inner());
+    let _write = begin_write(&ACCOUNT_WRITES)?;
     let Some(mut accounts) = read_accounts(&path) else {
         return Ok(());
     };
@@ -143,7 +147,7 @@ pub fn save_usage(reading: &Account) -> Result<(), AccountError> {
 fn write_accounts(path: &Path, accounts: &Accounts) -> Result<(), AccountError> {
     let text =
         serde_json::to_string_pretty(accounts).map_err(|e| AccountError::Failed(e.to_string()))?;
-    let dir = path.parent().expect("the accounts file has a parent");
+    let dir = path.parent().ok_or(AccountError::SaveInterrupted)?;
     fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(text.as_bytes())?;
@@ -254,6 +258,28 @@ mod tests {
     use tern_providers::claude_accounts::Home;
 
     use super::*;
+
+    #[test]
+    fn interrupted_writes_stay_blocked() {
+        let lock = Mutex::new(());
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = begin_write(&lock).unwrap();
+            panic!("interrupted write");
+        });
+        assert!(matches!(
+            begin_write(&lock),
+            Err(AccountError::SaveInterrupted)
+        ));
+        assert!(lock.is_poisoned());
+    }
+
+    #[test]
+    fn a_missing_parent_stops_the_write() {
+        assert!(matches!(
+            write_accounts(Path::new(""), &Accounts::default()),
+            Err(AccountError::SaveInterrupted)
+        ));
+    }
 
     /// A store of old sign-ins by account, which can refuse a deletion.
     struct Store {
