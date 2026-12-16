@@ -4,6 +4,8 @@
 //! `issues`), how a read lands (`read`), and the threads working on a pull
 //! request or an issue (`links`). It knows nothing about the UI.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 pub mod issues;
 pub mod links;
 pub mod pulls;
