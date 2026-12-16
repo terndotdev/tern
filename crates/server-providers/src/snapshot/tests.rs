@@ -17,7 +17,7 @@ async fn instance(driver: &FakeDriver, dir: &std::path::Path) -> Arc<dyn crate::
             enabled: true,
             usage_access: Default::default(),
             config: json!({}),
-            host: host(dir, &json!({})),
+            host: host(dir, &json!({})).unwrap(),
         })
         .await
         .unwrap()
@@ -85,7 +85,7 @@ fn a_check_without_limits_keeps_the_ones_a_session_pushed_while_it_ran() {
 fn a_session_report_merges_and_names_the_plan() {
     let dir = tempfile::tempdir().unwrap();
     let check = Arc::new(Plain);
-    let snapshot = ManagedSnapshot::new("fake", check, host(dir.path(), &json!({})));
+    let snapshot = ManagedSnapshot::new("fake", check, host(dir.path(), &json!({})).unwrap());
     snapshot.apply_usage_limits(&Report {
         windows: vec![
             json!({ "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 40 }),

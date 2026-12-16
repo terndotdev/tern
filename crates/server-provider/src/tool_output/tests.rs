@@ -452,3 +452,23 @@ fn omits_image_data_and_keeps_everything_else() {
         json!({ "type": "image", "mimeType": "image/png" })
     );
 }
+
+#[test]
+fn malformed_content_keeps_the_existing_output_precedence() {
+    let malformed = json!({ "content": { "type": "image", "mimeType": "image/png" } });
+    let structured = json!({ "answer": "ready" });
+    assert!(tool_output_images(&malformed).is_empty());
+    assert_eq!(omit_tool_output_image_data(&malformed), malformed);
+    assert_eq!(
+        mcp_tool_result_output(Some(&malformed), Some(&structured)),
+        Some(structured.clone())
+    );
+    assert_eq!(
+        mcp_tool_result_output(None, Some(&structured)),
+        Some(structured)
+    );
+    assert_eq!(
+        mcp_tool_result_output(Some(&malformed), Some(&Value::Null)),
+        Some(malformed)
+    );
+}

@@ -22,6 +22,8 @@
 //! - [`registry`]: which adapter runs each instance, and the one that refuses a driver tern does
 //!   not run.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 pub mod adapter;
 pub mod adapter_error;
 pub mod attachment_prompt;

@@ -32,7 +32,13 @@ pub enum Outcome {
 pub fn parse_version(output: &str) -> Option<String> {
     static PATTERN: OnceLock<regex::Regex> = OnceLock::new();
     let pattern = PATTERN.get_or_init(|| {
-        regex::Regex::new(r"(?-u:\b)v?(\d+\.\d+\.\d+)(?-u:\b)").expect("the version pattern")
+        #[expect(
+            clippy::expect_used,
+            reason = "the fixed expression uses ASCII word boundaries and three digit runs separated by escaped dots"
+        )]
+        let compiled =
+            regex::Regex::new(r"(?-u:\b)v?(\d+\.\d+\.\d+)(?-u:\b)").expect("the version pattern");
+        compiled
     });
     pattern
         .captures(output)
@@ -109,4 +115,18 @@ fn command_not_found(code: i32, stderr: &str) -> bool {
 #[cfg(not(windows))]
 fn command_not_found(_code: i32, _stderr: &str) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_version;
+
+    #[test]
+    fn extracts_a_version_only_at_word_boundaries() {
+        assert_eq!(
+            parse_version("Claude Code v1.2.3\n").as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(parse_version("x1.2.3y and 1x2x3"), None);
+    }
 }

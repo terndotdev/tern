@@ -8,7 +8,12 @@ use regex::{Captures, Regex};
 use crate::js::{SPACE_CLASS, js_trim, utf16_len, utf16_prefix};
 
 fn regex(pattern: &str) -> Regex {
-    Regex::new(&pattern.replace("{s}", SPACE_CLASS)).expect("the pattern compiles")
+    #[expect(
+        clippy::expect_used,
+        reason = "all callers use the fixed redaction expressions above or below, with SPACE_CLASS inserted only inside character classes and CREDENTIAL_WORD as a fixed alternation"
+    )]
+    let compiled = Regex::new(&pattern.replace("{s}", SPACE_CLASS)).expect("the pattern compiles");
+    compiled
 }
 
 // The patterns carry JavaScript's `iu` flags: Unicode simple case folding, as `(?i)` folds, and
@@ -91,6 +96,10 @@ fn replace_assignments(text: &str, pattern: &Regex) -> String {
         let Some(captures) = pattern.captures_at(text, at) else {
             break;
         };
+        #[expect(
+            clippy::expect_used,
+            reason = "a successful regex capture always has group zero, the entire match"
+        )]
         let whole = captures.get(0).expect("the whole match");
         let preceded = text[..whole.start()]
             .chars()

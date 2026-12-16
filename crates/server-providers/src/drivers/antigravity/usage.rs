@@ -38,8 +38,13 @@ const STRIPPED_MANAGED_KEYS: [&str; 9] = [
     "AGY_CLI_DISABLE_AUTO_UPDATE",
 ];
 
-fn pattern(source: &str) -> Regex {
-    Regex::new(source).expect("the pattern compiles")
+fn pattern(source: &'static str) -> Regex {
+    #[expect(
+        clippy::expect_used,
+        reason = "the eight fixed period and group expressions use balanced literal alternatives, valid whitespace classes and scoped ASCII boundaries"
+    )]
+    let compiled = Regex::new(source).expect("the pattern compiles");
+    compiled
 }
 
 /// JavaScript's `\b` is ASCII; Rust's is Unicode unless turned off.

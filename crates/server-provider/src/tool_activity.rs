@@ -32,7 +32,12 @@ fn js_regex(pattern: &str) -> Regex {
     let pattern = pattern
         .replace("{s}", &format!("[{JS_SPACE_SET}]"))
         .replace("{S}", &format!("[^{JS_SPACE_SET}]"));
-    Regex::new(&pattern).expect("a valid pattern")
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed tool activity expressions substitute complete whitespace classes only at standalone placeholders"
+    )]
+    let compiled = Regex::new(&pattern).expect("a valid pattern");
+    compiled
 }
 
 /// `asRecord`: an object, not an array or `null`.

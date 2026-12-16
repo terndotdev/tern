@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -81,8 +82,11 @@ impl FakeDriver {
     }
 
     /// How many checks instance `id` ran.
-    pub fn checks_of(&self, id: &str) -> usize {
-        self.checks.lock().unwrap().get(id).copied().unwrap_or(0)
+    pub fn checks_of(&self, id: &str) -> io::Result<usize> {
+        let checks = self.checks.lock().map_err(|_| {
+            io::Error::other("Fixture check counts are poisoned. Recreate the fixture.")
+        })?;
+        Ok(checks.get(id).copied().unwrap_or(0))
     }
 }
 
@@ -118,11 +122,14 @@ impl Check for FakeCheck {
     }
 
     fn check(&self, _defer_failure: bool) -> BoxFuture<'static, Value> {
-        let count = {
-            let mut checks = self.checks.lock().unwrap();
+        let count = if let Ok(mut checks) = self.checks.lock() {
             let count = checks.entry(self.id.clone()).or_default();
             *count += 1;
             *count
+        } else {
+            let mut failure = self.initial();
+            failure["message"] = json!("Fixture check counts are poisoned. Recreate the fixture.");
+            return Box::pin(async move { failure });
         };
         let answer = (self.script)(&self.id, count);
         Box::pin(async move { answer })
@@ -212,11 +219,11 @@ impl Driver for FakeDriver {
 }
 
 /// A host on `dir`, with `settings` written as the settings file.
-pub fn host(dir: &Path, settings: &Value) -> Arc<Host> {
+pub fn host(dir: &Path, settings: &Value) -> io::Result<Arc<Host>> {
     let state = dir.join("userdata");
-    std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(state.join("settings.json"), settings.to_string()).unwrap();
-    Arc::new(Host {
+    std::fs::create_dir_all(&state)?;
+    std::fs::write(state.join("settings.json"), settings.to_string())?;
+    Ok(Arc::new(Host {
         base_dir: dir.to_owned(),
         state_dir: state.clone(),
         settings: Settings::open(state.join("settings.json")),
@@ -228,5 +235,16 @@ pub fn host(dir: &Path, settings: &Value) -> Arc<Host> {
             Arc::new(|| Box::pin(async { None })),
             Arc::new(|| false),
         ),
-    })
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_reports_a_directory_creation_failure() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert!(host(file.path(), &json!({})).is_err());
+    }
 }

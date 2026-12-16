@@ -37,6 +37,10 @@ fn strip_trailing_exit_code(value: Option<&str>) -> Option<String> {
     (!output.is_empty()).then(|| output.to_owned())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression matches literal backticks around one nonempty negated character class"
+)]
 static BACKTICKED: LazyLock<Regex> = LazyLock::new(|| Regex::new("`([^`]+)`").expect("valid"));
 
 /// `extractCommandFromTitle`: the first backticked span of a title.

@@ -110,7 +110,7 @@ fn the_auth_label_names_the_way_in_and_the_plan() {
 #[test]
 fn models_follow_the_cli_version_its_reports_and_its_effort_caps() {
     let dir = tempfile::tempdir().unwrap();
-    let host = crate::testing::host(dir.path(), &json!({}));
+    let host = crate::testing::host(dir.path(), &json!({})).unwrap();
     let catalog = models::resolve(&host.manifest);
     assert!(catalog.models_for_version(None).iter().all(|model| {
         let slug = model["slug"].as_str().unwrap();
@@ -196,7 +196,7 @@ pub(super) fn scratch() -> Scratch {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let base = Arc::into_inner(crate::testing::host(dir.path(), &json!({}))).unwrap();
+    let base = Arc::into_inner(crate::testing::host(dir.path(), &json!({})).unwrap()).unwrap();
     let home = home.display().to_string();
     let host = Arc::new(Host {
         environment: Arc::new(move || {

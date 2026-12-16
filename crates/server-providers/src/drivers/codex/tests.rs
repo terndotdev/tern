@@ -62,7 +62,7 @@ impl Fixture {
         }
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let base = crate::testing::host(&root.join("base"), &json!({}));
+        let base = crate::testing::host(&root.join("base"), &json!({})).unwrap();
         let environment = HashMap::from([
             (
                 "PATH".to_owned(),
@@ -565,4 +565,35 @@ async fn managed_installation_belongs_to_managed_instances() {
     assert_eq!(started["phase"], "succeeded");
     assert_eq!(started["installedVersion"], "0.166.0");
     assert_eq!(installer.state()["source"], "local");
+}
+
+#[test]
+fn installer_publishes_coupled_services_only_after_initialization() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut fixture = Fixture::new();
+    let driver = fixture.driver("http://127.0.0.1:1/models");
+    assert!(driver.installs().is_none());
+
+    let host = Arc::get_mut(&mut fixture.host).unwrap();
+    let environment = host.environment.clone();
+    let weak = Arc::downgrade(&driver);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let environment_reads = reads.clone();
+    host.environment = Arc::new(move || {
+        environment_reads.fetch_add(1, Ordering::Relaxed);
+        assert!(
+            weak.upgrade().unwrap().installs().is_none(),
+            "installs became visible before the managed runtime was initialized"
+        );
+        environment()
+    });
+
+    driver.installer(&fixture.host);
+    let first = driver.installs().unwrap();
+    assert!(reads.load(Ordering::Relaxed) > 0);
+    let initialized_reads = reads.load(Ordering::Relaxed);
+    driver.installer(&fixture.host);
+    assert!(Arc::ptr_eq(&first, &driver.installs().unwrap()));
+    assert_eq!(reads.load(Ordering::Relaxed), initialized_reads);
 }

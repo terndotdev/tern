@@ -92,7 +92,7 @@ async fn installation(
     let refreshes = agy.model_refreshes.clone();
     let plain = FakeDriver::new("plain", |id, _| ready("plain", id, "t"));
     let registry = Registry::new(
-        host(dir.path(), &settings),
+        host(dir.path(), &settings).unwrap(),
         vec![Arc::new(agy), Arc::new(plain)],
     );
     registry.start().await;

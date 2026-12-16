@@ -65,9 +65,7 @@ pub type StopProcesses = Arc<dyn Fn(String) -> BoxFuture<'static, ()> + Send + S
 pub(crate) struct Shared {
     services: Services,
     me: Weak<Shared>,
-    host: OnceLock<Arc<Host>>,
-    installs: OnceLock<Arc<Installs>>,
-    runtime: OnceLock<Arc<ManagedRuntime>>,
+    initialized: OnceLock<Arc<Initialized>>,
     managed: Mutex<HashMap<String, Weak<managed::Managed>>>,
     /// The instance each session lease's launch belongs to.
     lease_owners: Mutex<HashMap<String, String>>,
@@ -75,45 +73,27 @@ pub(crate) struct Shared {
     stop_processes: OnceLock<StopProcesses>,
 }
 
+/// Services built together from the first registry host.
+struct Initialized {
+    host: Arc<Host>,
+    installs: Arc<Installs>,
+    runtime: ManagedRuntime,
+}
+
 impl Shared {
-    fn host(&self) -> Arc<Host> {
-        self.host
-            .get()
-            .cloned()
-            .expect("the host is set at the first create")
-    }
-
-    fn installs(&self) -> Arc<Installs> {
-        self.installs
-            .get()
-            .cloned()
-            .expect("set at the first create")
-    }
-
-    fn runtime(&self) -> Arc<ManagedRuntime> {
-        self.runtime
-            .get()
-            .cloned()
-            .expect("set at the first create")
-    }
-
-    /// Sets up what needs the registry's host, once.
-    fn init(&self, host: &Arc<Host>) {
-        let _ = self.host.set(host.clone());
-        self.installs.get_or_init(|| {
+    fn init(&self, host: &Arc<Host>) -> &Arc<Initialized> {
+        self.initialized.get_or_init(|| {
             let manifest = host.manifest.clone();
             let supported = Arc::new(move |version: &str| {
                 manifest
                     .compatibility(KIND, Some(version))
                     .is_some_and(|rating| rating["status"] == "supported")
             });
-            Arc::new(Installs::new(
+            let installs = Arc::new(Installs::new(
                 &host.base_dir,
                 &(host.environment)(),
                 supported,
-            ))
-        });
-        self.runtime.get_or_init(|| {
+            ));
             let environment = (host.environment)();
             let home_dir = environment
                 .get("HOME")
@@ -134,15 +114,20 @@ impl Shared {
                     managed_token::Token::new(token)
                 })
             });
-            Arc::new(ManagedRuntime::new(
+            let runtime = ManagedRuntime::new(
                 std::path::absolute(&host.state_dir).unwrap_or_else(|_| host.state_dir.clone()),
                 home_dir,
                 self.services.cwd.clone(),
                 self.services.program.clone(),
                 self.services.environment_id.clone(),
                 access,
-            ))
-        });
+            );
+            Arc::new(Initialized {
+                host: host.clone(),
+                installs,
+                runtime,
+            })
+        })
     }
 
     fn own_lease(&self, lease: &str, instance_id: &str) {
@@ -188,9 +173,7 @@ impl CodexDriver {
             shared: Arc::new_cyclic(|me| Shared {
                 services,
                 me: me.clone(),
-                host: OnceLock::new(),
-                installs: OnceLock::new(),
-                runtime: OnceLock::new(),
+                initialized: OnceLock::new(),
                 managed: Mutex::default(),
                 lease_owners: Mutex::default(),
                 stop_processes: OnceLock::new(),
@@ -200,7 +183,10 @@ impl CodexDriver {
 
     /// The installs managed instances run, once an instance was built.
     pub fn installs(&self) -> Option<Arc<Installs>> {
-        self.shared.installs.get().cloned()
+        self.shared
+            .initialized
+            .get()
+            .map(|initialized| initialized.installs.clone())
     }
 
     /// Gives what stops a managed instance's app-servers when its sign-in changes, so no
@@ -481,7 +467,7 @@ impl Driver for CodexDriver {
     fn create(&self, input: CreateInput) -> BoxFuture<'static, Result<Arc<dyn Instance>, String>> {
         let shared = self.shared.clone();
         Box::pin(async move {
-            shared.init(&input.host);
+            let initialized = shared.init(&input.host);
             let settings = Settings::decode(&input.config)?;
             let host = input.host.clone();
             let cwd = shared.services.cwd.clone();
@@ -529,6 +515,7 @@ impl Driver for CodexDriver {
                     oauth,
                     flow: flow.clone(),
                     shared: shared.clone(),
+                    initialized: initialized.clone(),
                     leases: Default::default(),
                 });
                 shared
