@@ -11,10 +11,10 @@
 
 #![allow(dead_code)]
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
+use std::{fs, io};
 
 /// Text files, by path under the seed folder.
 const TEXT: &[(&str, &str)] = &[
@@ -73,27 +73,27 @@ const PNG: &[u8] =
     b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89";
 
 /// Builds the workspace under `root` and returns the `demo` folder.
-pub fn seed(root: &Path) -> PathBuf {
+pub fn seed(root: &Path) -> io::Result<PathBuf> {
     for (path, contents) in TEXT {
-        write(root, path, contents.as_bytes());
+        write(root, path, contents.as_bytes())?;
     }
-    write(root, "demo/assets/logo.png", PNG);
-    write(root, "demo/noext", PNG);
-    write(root, "demo/binary.bin", b"hello\0world\n");
-    write(root, "demo/latin1.txt", b"caf\xe9 hello\n");
+    write(root, "demo/assets/logo.png", PNG)?;
+    write(root, "demo/noext", PNG)?;
+    write(root, "demo/binary.bin", b"hello\0world\n")?;
+    write(root, "demo/latin1.txt", b"caf\xe9 hello\n")?;
     // Larger than the 1 MiB a read returns, with a multi-byte character
     // across the cut.
     let mut big = "hello big line\n".repeat(69_905).into_bytes();
     big.truncate(1024 * 1024 - 1);
     big.extend_from_slice("é and the rest\n".repeat(1_000).as_bytes());
-    write(root, "demo/big.txt", &big);
+    write(root, "demo/big.txt", &big)?;
     let demo = root.join("demo");
-    link("src", &demo.join("link-src"));
-    link("README.md", &demo.join("link-readme"));
-    link("../outside", &demo.join("link-out"));
-    link("missing-target", &demo.join("link-dangling"));
-    git(&demo, &["init", "-q", "-b", "main"]);
-    git(&demo, &["add", "-A", "--", ".", ":!untracked.txt"]);
+    link("src", &demo.join("link-src"))?;
+    link("README.md", &demo.join("link-readme"))?;
+    link("../outside", &demo.join("link-out"))?;
+    link("missing-target", &demo.join("link-dangling"))?;
+    git(&demo, &["init", "-q", "-b", "main"])?;
+    git(&demo, &["add", "-A", "--", ".", ":!untracked.txt"])?;
     git(
         &demo,
         &[
@@ -106,7 +106,7 @@ pub fn seed(root: &Path) -> PathBuf {
             "-m",
             "seed",
         ],
-    );
+    )?;
     // A worktree in an ignored folder, as agents make them.
     git(
         &demo,
@@ -118,13 +118,13 @@ pub fn seed(root: &Path) -> PathBuf {
             "feature",
             ".worktrees/feature",
         ],
-    );
+    )?;
     write(
         root,
         "demo/.worktrees/feature/only-here/notes.md",
         b"hello\n",
-    );
-    demo
+    )?;
+    Ok(demo)
 }
 
 /// When every seeded file was last modified. fff ranks files that score alike newest first, so
@@ -132,23 +132,26 @@ pub fn seed(root: &Path) -> PathBuf {
 /// ahead of the order upstream recorded.
 const MODIFIED: Duration = Duration::from_secs(1_796_083_200); // 2026-12-01T00:00:00Z
 
-fn write(root: &Path, path: &str, contents: &[u8]) {
+fn write(root: &Path, path: &str, contents: &[u8]) -> io::Result<()> {
     let path = root.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, contents).unwrap();
+    fs::create_dir_all(
+        path.parent()
+            .ok_or_else(|| io::Error::other("missing seed parent"))?,
+    )?;
+    fs::write(&path, contents)?;
     fs::File::options()
         .write(true)
-        .open(&path)
-        .unwrap()
-        .set_modified(SystemTime::UNIX_EPOCH + MODIFIED)
-        .unwrap();
+        .open(&path)?
+        .set_modified(SystemTime::UNIX_EPOCH + MODIFIED)?;
+    Ok(())
 }
 
-fn link(target: &str, at: &Path) {
-    std::os::unix::fs::symlink(target, at).unwrap();
+fn link(target: &str, at: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, at)?;
+    Ok(())
 }
 
-fn git(cwd: &Path, args: &[&str]) {
+fn git(cwd: &Path, args: &[&str]) -> io::Result<()> {
     let status = Command::new("git")
         .args(args)
         .current_dir(cwd)
@@ -156,9 +159,9 @@ fn git(cwd: &Path, args: &[&str]) {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_AUTHOR_DATE", "2026-12-01T00:00:00Z")
         .env("GIT_COMMITTER_DATE", "2026-12-01T00:00:00Z")
-        .status()
-        .unwrap();
+        .status()?;
     assert!(status.success(), "git {args:?} failed");
+    Ok(())
 }
 
 /// Builds the repositories the recorded `vcs.listRefs` fixture was taken
@@ -170,30 +173,32 @@ fn git(cwd: &Path, args: &[&str]) {
 /// - `solo/` has no `origin`, only an `upstream` remote whose `HEAD` names
 ///   the default branch;
 /// - `empty/` is a repository with no commit yet, `plain/` is no repository.
-pub fn seed_refs(root: &Path) {
+pub fn seed_refs(root: &Path) -> io::Result<()> {
     let origin = root.join("origin.git");
-    fs::create_dir_all(&origin).unwrap();
-    git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+    fs::create_dir_all(&origin)?;
+    git(&origin, &["init", "-q", "--bare", "-b", "main"])?;
 
     let app = root.join("app");
-    write(root, "app/src/lib.rs", b"pub fn one() {}\n");
-    git(&app, &["init", "-q", "-b", "main"]);
-    git(&app, &["add", "-A"]);
-    commit_at(&app, "2026-11-01T00:00:00Z", "one");
+    write(root, "app/src/lib.rs", b"pub fn one() {}\n")?;
+    git(&app, &["init", "-q", "-b", "main"])?;
+    git(&app, &["add", "-A"])?;
+    commit_at(&app, "2026-11-01T00:00:00Z", "one")?;
     for branch in ["alpha", "Zeta", "beta_2", "Beta-1"] {
-        git(&app, &["branch", branch]);
+        git(&app, &["branch", branch])?;
     }
-    git(&app, &["checkout", "-q", "-b", "feature/login"]);
-    commit_at(&app, "2026-11-05T00:00:00Z", "login");
-    git(&app, &["checkout", "-q", "-b", "fix-typo", "main"]);
-    commit_at(&app, "2026-11-10T00:00:00Z", "typo");
-    git(&app, &["checkout", "-q", "-b", "remote-only", "main"]);
-    commit_at(&app, "2026-11-15T00:00:00Z", "remote");
-    git(&app, &["checkout", "-q", "main"]);
-    commit_at(&app, "2026-11-20T00:00:00Z", "two");
+    git(&app, &["checkout", "-q", "-b", "feature/login"])?;
+    commit_at(&app, "2026-11-05T00:00:00Z", "login")?;
+    git(&app, &["checkout", "-q", "-b", "fix-typo", "main"])?;
+    commit_at(&app, "2026-11-10T00:00:00Z", "typo")?;
+    git(&app, &["checkout", "-q", "-b", "remote-only", "main"])?;
+    commit_at(&app, "2026-11-15T00:00:00Z", "remote")?;
+    git(&app, &["checkout", "-q", "main"])?;
+    commit_at(&app, "2026-11-20T00:00:00Z", "two")?;
 
-    let origin_url = origin.to_str().unwrap();
-    git(&app, &["remote", "add", "origin", origin_url]);
+    let origin_url = origin
+        .to_str()
+        .ok_or_else(|| io::Error::other("non-UTF-8 origin"))?;
+    git(&app, &["remote", "add", "origin", origin_url])?;
     git(
         &app,
         &[
@@ -204,33 +209,34 @@ pub fn seed_refs(root: &Path) {
             "feature/login",
             "remote-only",
         ],
-    );
-    git(&app, &["branch", "-q", "-D", "remote-only"]);
-    git(&app, &["remote", "add", "fork", origin_url]);
-    git(&app, &["fetch", "-q", "origin"]);
-    git(&app, &["fetch", "-q", "fork"]);
-    git(&app, &["remote", "set-head", "origin", "main"]);
-    git(&app, &["branch", "-q", "-u", "origin/main", "main"]);
-    git(&app, &["worktree", "add", "-q", "../app-wt", "fix-typo"]);
-    git(&app, &["worktree", "add", "-q", "../gone", "Zeta"]);
-    fs::remove_dir_all(root.join("gone")).unwrap();
+    )?;
+    git(&app, &["branch", "-q", "-D", "remote-only"])?;
+    git(&app, &["remote", "add", "fork", origin_url])?;
+    git(&app, &["fetch", "-q", "origin"])?;
+    git(&app, &["fetch", "-q", "fork"])?;
+    git(&app, &["remote", "set-head", "origin", "main"])?;
+    git(&app, &["branch", "-q", "-u", "origin/main", "main"])?;
+    git(&app, &["worktree", "add", "-q", "../app-wt", "fix-typo"])?;
+    git(&app, &["worktree", "add", "-q", "../gone", "Zeta"])?;
+    fs::remove_dir_all(root.join("gone"))?;
 
     let solo = root.join("solo");
-    write(root, "solo/README.md", b"solo\n");
-    git(&solo, &["init", "-q", "-b", "trunk"]);
-    git(&solo, &["add", "-A"]);
-    commit_at(&solo, "2026-11-02T00:00:00Z", "solo");
-    git(&solo, &["remote", "add", "upstream", origin_url]);
-    git(&solo, &["fetch", "-q", "upstream"]);
-    git(&solo, &["remote", "set-head", "upstream", "main"]);
+    write(root, "solo/README.md", b"solo\n")?;
+    git(&solo, &["init", "-q", "-b", "trunk"])?;
+    git(&solo, &["add", "-A"])?;
+    commit_at(&solo, "2026-11-02T00:00:00Z", "solo")?;
+    git(&solo, &["remote", "add", "upstream", origin_url])?;
+    git(&solo, &["fetch", "-q", "upstream"])?;
+    git(&solo, &["remote", "set-head", "upstream", "main"])?;
 
     let empty = root.join("empty");
-    fs::create_dir_all(&empty).unwrap();
-    git(&empty, &["init", "-q", "-b", "trunk"]);
-    write(root, "plain/notes.txt", b"not a repository\n");
+    fs::create_dir_all(&empty)?;
+    git(&empty, &["init", "-q", "-b", "trunk"])?;
+    write(root, "plain/notes.txt", b"not a repository\n")?;
+    Ok(())
 }
 
-fn commit_at(cwd: &Path, date: &str, message: &str) {
+fn commit_at(cwd: &Path, date: &str, message: &str) -> io::Result<()> {
     let status = Command::new("git")
         .args([
             "-c",
@@ -248,7 +254,7 @@ fn commit_at(cwd: &Path, date: &str, message: &str) {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_AUTHOR_DATE", date)
         .env("GIT_COMMITTER_DATE", date)
-        .status()
-        .unwrap();
+        .status()?;
     assert!(status.success(), "commit {message} failed");
+    Ok(())
 }
