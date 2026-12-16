@@ -220,6 +220,27 @@ impl Thread {
             .unwrap();
     }
 
+    /// Queues an automatic message as run `ordinal`, on `model`, with the `fields` its kind
+    /// stores.
+    pub(crate) fn queued_automatic(&self, ordinal: i64, model: &str, fields: &Value) {
+        self.queued(ordinal, None, false);
+        self.db
+            .write(|tx| {
+                tx.execute(
+                    "UPDATE orchestration_v2_projection_messages \
+                     SET payload_json = json_patch(payload_json, ?1) WHERE message_id = ?2",
+                    rusqlite::params![fields.to_string(), format!("m{ordinal}")],
+                )?;
+                tx.execute(
+                    "UPDATE orchestration_v2_projection_runs \
+                     SET payload_json = json_set(payload_json, '$.modelSelection.model', ?1) \
+                     WHERE run_id = ?2",
+                    rusqlite::params![model, format!("r{ordinal}")],
+                )
+            })
+            .unwrap();
+    }
+
     /// Stop asked the run to end (`run_interrupt_request`).
     fn stopping(&self) {
         let item = json!({
@@ -241,16 +262,19 @@ impl Thread {
             .unwrap();
     }
 
+    /// What `send` is decided to do.
+    fn plan(&self, send: &Value) -> Result<Plan, Refusal> {
+        let message = decode_message(send.as_object().unwrap())
+            .unwrap_or_else(|why| panic!("the send does not decode: {why:?}"));
+        self.db
+            .read(|tx| super::message(tx, COORDINATOR, "c", &message, &Claude, 0))
+            .unwrap()
+    }
+
     /// How `send` joins the thread: `steered` into `r1`'s turn, `queued` behind it (`held` when
     /// it waits for a person), or `parked` until the turn runs.
     fn delivery(&self, send: &Value) -> &'static str {
-        let message = decode_message(send.as_object().unwrap())
-            .unwrap_or_else(|why| panic!("the send does not decode: {why:?}"));
-        let plan = self
-            .db
-            .read(|tx| super::message(tx, COORDINATOR, "c", &message, &Claude, 0))
-            .unwrap();
-        let plan = match plan {
+        let plan = match self.plan(send) {
             Ok(plan) => plan,
             Err(Refusal::Dispatch(why) | Refusal::NotApplied(why)) => panic!("refused: {why}"),
             Err(_) => panic!("refused"),
@@ -403,4 +427,106 @@ fn only_another_agents_report_skips_the_queue() {
     object.insert("createdBy".into(), json!("user"));
     object.insert("creationSource".into(), json!("web"));
     assert_eq!(thread.delivery(&person), "queued");
+}
+
+/// The automatic messages a queue can hold, as they are stored.
+pub(crate) fn automatic_messages() -> [(&'static str, Value); 4] {
+    [
+        (
+            "a pull request watch's wake",
+            json!({
+                "createdBy": "agent", "creationSource": "server",
+                "notification": {
+                    "source": { "kind": "monitor" }, "outcome": "failed", "summary": "Checks failed",
+                },
+            }),
+        ),
+        (
+            "a background task's wake",
+            json!({
+                "createdBy": "agent", "creationSource": "provider", "followsThreadSelection": true,
+                "notification": {
+                    "source": { "kind": "background_command" }, "outcome": "completed",
+                    "summary": "The build finished",
+                },
+            }),
+        ),
+        (
+            "a scheduled task's prompt",
+            json!({ "scheduledTaskId": "task", "followsThreadSelection": true }),
+        ),
+        (
+            "a delegated task's wake",
+            json!({
+                "createdBy": "agent", "creationSource": "server",
+                "delegatedCompletion": { "parentRunId": "r1", "generation": 1, "taskIds": ["t"] },
+            }),
+        ),
+    ]
+}
+
+/// What the composer's queue sends.
+fn person_queues(id: &str) -> Value {
+    json!({
+        "type": "message.dispatch", "commandId": format!("command:{id}"),
+        "threadId": COORDINATOR, "messageId": id, "text": "Then update the docs.",
+        "attachments": [], "createdBy": "user", "creationSource": "web",
+        "dispatchMode": { "type": "queue_after_active" },
+    })
+}
+
+#[test]
+fn a_message_queues_last_behind_an_automatic_one() {
+    for (kind, fields) in automatic_messages() {
+        let thread = coordinator(restarts(), "running", "running");
+        // The thread moved to another model since: the automatic message follows it.
+        thread.queued_automatic(2, "claude-sonnet", &fields);
+        for send in [person_queues("m9"), agent_send("queue", WORKER, "m9")] {
+            let plan = thread
+                .plan(&send)
+                .unwrap_or_else(|why| panic!("{kind}: {why:?}"));
+            let run = &plan
+                .events
+                .iter()
+                .find(|event| event.kind == "run.created")
+                .unwrap_or_else(|| panic!("{kind}: the message did not queue"))
+                .payload;
+            assert_eq!(run["status"], "queued", "{kind}");
+            assert_eq!(run["queuePosition"], 3, "{kind}");
+            assert_eq!(run["modelSelection"]["model"], "claude-opus", "{kind}");
+        }
+    }
+}
+
+#[test]
+fn a_queue_that_ends_on_another_model_still_refuses_a_message() {
+    let thread = coordinator(steers(), "running", "running");
+    let [(_, wake), ..] = automatic_messages();
+    // Someone chose this message's model, which the wake behind it does not undo.
+    thread.queued_automatic(2, "claude-sonnet", &json!({}));
+    thread.queued_automatic(3, "claude-opus", &wake);
+    let Err(Refusal::NotApplied(why)) = thread.plan(&person_queues("m9")) else {
+        panic!("a message queued behind another model");
+    };
+    assert!(why.contains("behind a run on another model"), "{why}");
+}
+
+#[test]
+fn a_steer_reaches_the_turn_and_leaves_a_queued_automatic_message_alone() {
+    for (kind, fields) in automatic_messages() {
+        let thread = coordinator(steers(), "running", "running");
+        thread.queued_automatic(2, "claude-opus", &fields);
+        let mut steer = person_queues("m9");
+        steer["dispatchMode"] = json!({ "type": "steer_active", "targetRunId": "r1" });
+        steer["deliveryIntent"] = json!("steer");
+        assert_eq!(thread.delivery(&steer), "steered", "{kind}");
+        let plan = thread.plan(&steer).unwrap();
+        assert!(
+            plan.events.iter().all(|event| {
+                event.run_id.as_deref() != Some("r2")
+                    && event.payload.get("id") != Some(&json!("m2"))
+            }),
+            "{kind}: the steer changed the queued message"
+        );
+    }
 }
