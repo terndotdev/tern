@@ -7,7 +7,7 @@
 //! failure in its place. The empty tab, a failure and the platform's want
 //! of a web view are drawn by the tab itself.
 
-use tern_protocol::preview_automation::Screenshot;
+use tern_protocol::preview_automation::{Dialog, Screenshot};
 use tokio::sync::oneshot;
 
 use crate::address::Target;
@@ -69,6 +69,8 @@ pub struct Session {
     /// The size the page has of its own, and how large it is drawn.
     viewport: (Option<(u32, u32)>, f64),
     failure: Option<(String, Failure)>,
+    /// What the page waits on, and runs no script until it is answered.
+    dialog: Option<Dialog>,
     find: FindBar,
     /// The page moved on since the find bar searched it, so it searches
     /// again once the page loads.
@@ -91,6 +93,7 @@ impl Session {
             document: false,
             viewport: (None, 1.),
             failure: None,
+            dialog: None,
             find: FindBar::default(),
             search_again: false,
         }
@@ -138,11 +141,13 @@ impl Session {
                 }
                 self.sync_visible();
             }
+            HostEvent::Dialog(dialog) => self.dialog = Some(dialog),
             HostEvent::Committed => {
                 self.committed = true;
                 self.document = true;
             }
             HostEvent::Failed { url, failure } => {
+                self.answer_dialog(false, None);
                 self.failure = Some((url, failure));
                 self.document = false;
                 self.navigation.loading = false;
@@ -231,6 +236,19 @@ impl Session {
             let _ = answer.send(Err("The tab is still starting.".to_owned()));
         }
         answered
+    }
+
+    pub fn dialog(&self) -> Option<&Dialog> {
+        self.dialog.as_ref()
+    }
+
+    /// Answers the dialog the page waits on, if any. Says whether one was.
+    pub fn answer_dialog(&mut self, accept: bool, text: Option<&str>) -> bool {
+        let waited = self.dialog.take().is_some();
+        if waited {
+            self.view.answer_dialog(accept, text);
+        }
+        waited
     }
 
     /// Gives the page a size of its own ([`WebView::set_viewport`]).
@@ -430,6 +448,10 @@ impl Session {
     }
 
     fn call(&mut self, call: Call) {
+        if !matches!(call, Call::Find(..) | Call::Focus) {
+            // A page that waits for an answer cannot be left.
+            self.answer_dialog(false, None);
+        }
         match self.readiness {
             Readiness::Ready => self.run(call),
             Readiness::Starting => {

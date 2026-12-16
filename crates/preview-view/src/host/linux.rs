@@ -207,6 +207,10 @@ impl WebView for LinuxWebView {
         );
     }
 
+    fn answer_dialog(&mut self, accept: bool, text: Option<&str>) {
+        self.state.answer_dialog(accept, text);
+    }
+
     fn focus(&mut self) {
         self.surface.focus(true);
     }

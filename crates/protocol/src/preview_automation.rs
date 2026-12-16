@@ -117,6 +117,110 @@ pub enum Operation {
     SetColorScheme { color_scheme: ColorScheme },
     /// Closes the tab the request names. Answers a [`Status`] of those left.
     Close,
+    /// Waits until what it names can take it, then does it as the user would.
+    /// Answers a [`Status`], with what is selected after a [`Action::Select`].
+    Act { action: Action },
+    /// Runs a script in the page, among the page's own. Answers its value as
+    /// `{ value }`.
+    #[serde(rename_all = "camelCase")]
+    Evaluate {
+        expression: String,
+        await_promise: bool,
+    },
+    /// Answers the dialog the page waits on. Answers a [`Status`].
+    Dialog {
+        accept: bool,
+        /// What a prompt gets.
+        text: Option<String>,
+    },
+}
+
+/// Something done in a page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum Action {
+    Click {
+        target: Target,
+        button: Button,
+        /// 1 to 3.
+        count: u32,
+    },
+    /// Types into `locator`, or what has the page's focus.
+    Type {
+        locator: Option<String>,
+        text: String,
+        /// In place of what is there.
+        clear: bool,
+    },
+    Hover {
+        target: Target,
+    },
+    /// Selects `values` in a `<select>`, by value or label, and nothing else.
+    Select {
+        locator: String,
+        values: Vec<String>,
+    },
+    Drag {
+        source: String,
+        target: String,
+    },
+    /// Gives an `<input type=file>` files the server read.
+    Upload {
+        locator: String,
+        files: Vec<File>,
+    },
+    Press {
+        key: String,
+        modifiers: Vec<Modifier>,
+    },
+    /// Scrolls the page, or what `locator` is in.
+    #[serde(rename_all = "camelCase")]
+    Scroll {
+        locator: Option<String>,
+        delta_x: f64,
+        delta_y: f64,
+    },
+}
+
+/// Where in the page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Target {
+    Locator {
+        locator: String,
+    },
+    /// CSS pixels from the top left of what shows.
+    Point {
+        x: f64,
+        y: f64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Button {
+    #[default]
+    Left,
+    Right,
+    Middle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Modifier {
+    Alt,
+    Control,
+    Meta,
+    Shift,
+}
+
+/// A file for the page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    pub name: String,
+    /// Its MIME type, empty when its name does not tell.
+    pub mime: String,
+    /// In base64.
+    pub data: String,
 }
 
 impl Operation {
@@ -313,7 +417,32 @@ pub struct Status {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport: Option<Size>,
     pub color_scheme: ColorScheme,
+    /// The page waits on it, and does nothing else until it is answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<Dialog>,
+    /// The values selected, after an [`Action::Select`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<Vec<String>>,
     pub tabs: Vec<Tab>,
+}
+
+/// What a page asks with `alert`, `confirm` or `prompt`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dialog {
+    #[serde(rename = "type")]
+    pub kind: DialogKind,
+    pub message: String,
+    /// What a prompt starts with.
+    pub default_value: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DialogKind {
+    Alert,
+    Confirm,
+    Prompt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -266,3 +266,33 @@ fn only_a_fragment_of_the_page_that_is_there_moves_within_it() {
     assert!(!session.moves_within(&page));
     assert!(!session.moves_within(&web("http://localhost:1/c#b")));
 }
+
+#[test]
+fn a_page_is_answered_once_and_never_left_waiting() {
+    use tern_protocol::preview_automation::{Dialog, DialogKind};
+    let asks = || {
+        HostEvent::Dialog(Dialog {
+            kind: DialogKind::Prompt,
+            message: "Your name?".into(),
+            default_value: String::new(),
+        })
+    };
+    let (mut session, calls) = session();
+    session.apply(HostEvent::Ready, &marks());
+    session.load(web("http://localhost:1/"));
+    taken(&calls);
+
+    session.apply(asks(), &marks());
+    assert!(session.answer_dialog(true, Some("Ann")));
+    assert!(!session.answer_dialog(true, Some("Bob")));
+    assert_eq!(taken(&calls), ["dialog true Some(\"Ann\")"]);
+
+    // Leaving the page turns its question down first.
+    session.apply(asks(), &marks());
+    session.load(web("http://localhost:2/"));
+    assert_eq!(
+        taken(&calls),
+        ["dialog false None", "load http://localhost:2/"]
+    );
+    assert_eq!(session.dialog(), None);
+}

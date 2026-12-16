@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tern_core::panel::{PanelTab, owners::Owner};
 use tern_preview::automation::{self, Ask};
 use tern_preview_view::panel::PreviewPanel;
@@ -26,7 +26,18 @@ const UNSUPPORTED: &str =
 pub(super) struct Reported(Option<(ServerKey, ReportInput)>);
 
 /// What a request came to, before the tab's state is read for the answer.
-type Doing = Task<Result<Option<Value>, String>>;
+enum Done {
+    /// The tab's state says it all.
+    Seen,
+    /// What is selected now, beside the state.
+    Selected(Vec<String>),
+    /// The page as it was read, to name the tab in.
+    Page(Value),
+    /// The whole answer.
+    Value(Value),
+}
+
+type Doing = Task<Result<Done, String>>;
 
 impl Workspace {
     /// Applies what `from`'s server sent about its agents' browser tabs.
@@ -169,7 +180,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(Option<u64>, Doing), String> {
         let found = self.agents_tab(thread, asked)?;
-        let done = || Task::ready(Ok(None));
+        let done = || Task::ready(Ok(Done::Seen));
         let (address, readiness, tab) = match operation {
             Operation::Status => return Ok((found, done())),
             Operation::Open {
@@ -215,7 +226,7 @@ impl Workspace {
         let loaded = panel.update(cx, |panel, cx| {
             panel.agent_navigate(address, readiness, deadline, window, cx)
         });
-        let doing = cx.background_spawn(async move { loaded.await.map(|()| None) });
+        let doing = cx.background_spawn(async move { loaded.await.map(|()| Done::Seen) });
         Ok((Some(tab), doing))
     }
 
@@ -289,6 +300,7 @@ impl Workspace {
                 status.load_error = state.load_error;
                 status.viewport_setting = state.viewport;
                 status.color_scheme = state.color_scheme;
+                status.dialog = state.dialog;
             }
         }
         status
@@ -314,7 +326,7 @@ fn in_tab(
             let page = panel.agent_snapshot(picture, deadline, cx);
             return cx.background_spawn(async move {
                 serde_json::to_value(page.await?)
-                    .map(Some)
+                    .map(Done::Page)
                     .map_err(|error| error.to_string())
             });
         }
@@ -337,13 +349,34 @@ fn in_tab(
         Operation::SetColorScheme { color_scheme } => {
             Task::ready(panel.agent_set_color_scheme(color_scheme, cx))
         }
+        Operation::Act { action } => {
+            let acted = panel.agent_act(action, deadline, cx);
+            return cx.background_spawn(async move {
+                Ok(acted.await?.map_or(Done::Seen, Done::Selected))
+            });
+        }
+        Operation::Evaluate {
+            expression,
+            await_promise,
+        } => {
+            let value = panel.agent_evaluate(expression, await_promise, deadline, cx);
+            return cx.background_spawn(async move {
+                Ok(Done::Value(json!({ "value": value.await? })))
+            });
+        }
+        Operation::Dialog { accept, text } => Task::ready(
+            panel
+                .answer_dialog(accept, text, cx)
+                .then_some(())
+                .ok_or_else(|| "The page has no dialog open.".to_owned()),
+        ),
         // The workspace does these itself.
         Operation::Status
         | Operation::Open { .. }
         | Operation::Navigate { .. }
         | Operation::Close => Task::ready(Ok(())),
     };
-    cx.background_spawn(async move { done.await.map(|()| None) })
+    cx.background_spawn(async move { done.await.map(|()| Done::Seen) })
 }
 
 /// Does `request` and answers what the tabs are then, or the page it read.
@@ -380,13 +413,18 @@ async fn carry_out(
         })
         .and_then(|started| started)
         .map_err(|_| GONE)??;
-    if let Some(mut page) = doing.await? {
-        let id = this
-            .update(cx, |this, _| tab.map(|tab| this.preview_tab_id(tab)))
-            .map_err(|_| GONE)?;
-        page["tabId"] = id.into();
-        return Ok(page);
-    }
+    let selected = match doing.await? {
+        Done::Seen => None,
+        Done::Selected(selected) => Some(selected),
+        Done::Value(value) => return Ok(value),
+        Done::Page(mut page) => {
+            let id = this
+                .update(cx, |this, _| tab.map(|tab| this.preview_tab_id(tab)))
+                .map_err(|_| GONE)?;
+            page["tabId"] = id.into();
+            return Ok(page);
+        }
+    };
     let (tab, size) = this
         .update(cx, |this, cx| {
             // A close leaves the thread on another of its tabs.
@@ -403,6 +441,7 @@ async fn carry_out(
     let mut status = this
         .read_with(cx, |this, cx| this.preview_status(&thread, tab, cx))
         .map_err(|_| GONE)?;
+    status.selected = selected;
     status.viewport = size.map(|(width, height)| Size { width, height });
     serde_json::to_value(status).map_err(|error| error.to_string())
 }

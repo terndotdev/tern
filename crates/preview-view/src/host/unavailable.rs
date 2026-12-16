@@ -32,6 +32,7 @@ impl WebView for Unavailable {
     // Dropping the answer ends what waits for it.
     fn evaluate(&mut self, _: &str, _: World, _: Answer<String>) {}
     fn picture(&mut self, _: bool, _: Answer<Screenshot>) {}
+    fn answer_dialog(&mut self, _: bool, _: Option<&str>) {}
     fn focus(&mut self) {}
     fn blur(&mut self) {}
     fn edit(&mut self, _: Edit) {}

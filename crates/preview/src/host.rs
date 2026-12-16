@@ -17,7 +17,7 @@ use crate::address::Target;
 use crate::automation::World;
 use crate::failure::Failure;
 use crate::find::{Find, Found, Marks};
-use tern_protocol::preview_automation::Screenshot;
+use tern_protocol::preview_automation::{Dialog, Screenshot};
 
 /// Where the page is drawn, in the window's points from its top left.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -87,6 +87,9 @@ pub trait WebView {
     /// Takes a picture of what shows of the page: every pixel when `full`,
     /// else at most [`PICTURE`] on a side.
     fn picture(&mut self, full: bool, answer: Answer<Screenshot>);
+    /// Answers the dialog the page waits on, the last [`HostEvent::Dialog`], if
+    /// it still does. `text` is what a prompt gets.
+    fn answer_dialog(&mut self, accept: bool, text: Option<&str>);
     /// Runs `edit` in the page, for a key such as Cmd-C that the page saw
     /// first and left, as a browser does next.
     fn edit(&mut self, edit: Edit);
@@ -108,6 +111,8 @@ pub enum HostEvent {
     Unavailable,
     /// What it shows changed: its address, title, load or history.
     Navigation(Navigation),
+    /// The page waits for an answer ([`WebView::answer_dialog`]).
+    Dialog(Dialog),
     /// The page a load asked for came in place of the one before it.
     Committed,
     /// A page did not load. A load that another replaced is no failure.

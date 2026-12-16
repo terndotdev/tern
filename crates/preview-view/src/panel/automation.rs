@@ -7,16 +7,21 @@
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use tern_preview::automation::{Ask, POLL, Page, PageState, START, World, parse};
+use tern_preview::automation::{
+    Acted, Ask, POLL, Page, PageState, START, World, evaluation, parse, parse_value,
+};
 use tern_preview::session::Progress;
 use tern_protocol::preview_automation::{
-    ColorScheme, LoadError, Picture, Readiness as Until, Snapshot, Viewport,
+    Action, ColorScheme, Dialog, LoadError, Picture, Readiness as Until, Snapshot, Viewport,
 };
 
 use super::viewport::fit;
 use super::*;
 
 const CLOSED: &str = "The tab was closed before this finished.";
+const DIALOG: &str = "The page has a dialog open and does nothing until it is answered. Read it with preview_status and answer it with preview_dialog.";
+/// A page busy in a script of its own may not answer at all.
+const BUSY: &str = "The page did not answer in time.";
 const BLANK: &str = "The tab has no page yet. Open one with preview_navigate.";
 
 /// How far the tab's state was looked at: what a status says of it.
@@ -28,6 +33,7 @@ pub struct TabState {
     pub load_error: Option<LoadError>,
     pub viewport: Viewport,
     pub color_scheme: ColorScheme,
+    pub dialog: Option<Dialog>,
     pub visible: bool,
 }
 
@@ -48,6 +54,7 @@ impl PreviewPanel {
             load_error,
             viewport: self.viewport.clone(),
             color_scheme: self.color_scheme,
+            dialog: session.dialog().cloned(),
         }
     }
 
@@ -175,6 +182,69 @@ impl PreviewPanel {
         })
     }
 
+    /// Does `action` once the page can take it. Answers what is selected after
+    /// a select.
+    pub fn agent_act(
+        &mut self,
+        action: Action,
+        deadline: Instant,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<Vec<String>>, String>> {
+        if let Err(why) = self.has_page() {
+            return Task::ready(Err(why));
+        }
+        cx.spawn(async move |this, cx| {
+            let action = Ask::Act(action);
+            loop {
+                let why = match read(&this, &action, deadline, cx).await {
+                    Ok(answer) => match parse::<Acted>(&answer)? {
+                        Acted::Done { selected } => {
+                            // What it set off, such as a load, shows in the status.
+                            cx.background_executor().timer(POLL).await;
+                            return Ok(selected);
+                        }
+                        Acted::Wait(why) => why,
+                    },
+                    Err(_) if asks(&this, cx)? => return Ok(None),
+                    Err(why) => {
+                        return Err(format!(
+                            "{why} It is not known whether this happened. Look at the page with preview_snapshot before trying again."
+                        ));
+                    }
+                };
+                if Instant::now() + POLL >= deadline {
+                    return Err(format!("{why} Nothing was done."));
+                }
+                cx.background_executor().timer(POLL).await;
+                this.update(cx, |this, _| this.has_page())
+                    .map_err(|_| CLOSED)??;
+            }
+        })
+    }
+
+    /// Runs `expression` in the page and answers its value.
+    pub fn agent_evaluate(
+        &mut self,
+        expression: String,
+        await_promise: bool,
+        deadline: Instant,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<serde_json::Value, String>> {
+        if let Err(why) = self.has_page() {
+            return Task::ready(Err(why));
+        }
+        cx.spawn(async move |this, cx| {
+            for as_expression in [false, true] {
+                let script = evaluation(&expression, await_promise, as_expression);
+                let answer = run(&this, &script, World::Page, deadline, cx).await?;
+                if let Some(value) = parse_value(&answer)? {
+                    return Ok(value);
+                }
+            }
+            Err("This page does not allow scripts.".to_owned())
+        })
+    }
+
     /// The page's size in CSS pixels, none when it does not say at once.
     pub fn agent_size(&self, cx: &mut Context<Self>) -> Task<Option<(u32, u32)>> {
         if self.has_page().is_err() {
@@ -231,6 +301,9 @@ impl PreviewPanel {
         if session.is_blank() {
             return Err(BLANK.to_owned());
         }
+        if session.dialog().is_some() {
+            return Err(DIALOG.to_owned());
+        }
         Ok(())
     }
 }
@@ -257,6 +330,12 @@ async fn load(
                 (this.session.borrow().progress(), this.has_page().err())
             })
             .map_err(|_| CLOSED)?;
+        let came = within || matches!(progress, Progress::Committed | Progress::Loaded);
+        if came && asks(this, cx)? {
+            // The page came, and its status says what it asks. A question of
+            // the page before it is no sign of that.
+            return Ok(());
+        }
         if let Some(why) = failure {
             return Err(why);
         }
@@ -311,13 +390,42 @@ async fn read(
     deadline: Instant,
     cx: &mut AsyncApp,
 ) -> Result<String, String> {
-    let script = ask.script();
-    let answer = this
+    run(this, &ask.script(), World::Tern, deadline, cx).await
+}
+
+async fn run(
+    this: &Panel,
+    script: &str,
+    world: World,
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Result<String, String> {
+    let mut answer = this
         .update(cx, |this, _| {
-            this.session.borrow_mut().evaluate(&script, World::Tern)
+            this.session.borrow_mut().evaluate(script, world)
         })
         .map_err(|_| CLOSED)?;
-    answered(answer, deadline, cx).await?
+    loop {
+        let look = cx.background_executor().timer(POLL);
+        tokio::select! {
+            biased;
+            answer = &mut answer => return answer.map_err(|_| CLOSED.to_owned())?,
+            () = look => {}
+        }
+        // A page that waits for an answer runs nothing else.
+        if asks(this, cx)? {
+            return Err(DIALOG.to_owned());
+        }
+        if Instant::now() >= deadline {
+            return Err(BUSY.to_owned());
+        }
+    }
+}
+
+/// Whether the page waits on a dialog.
+fn asks(this: &Panel, cx: &mut AsyncApp) -> Result<bool, String> {
+    this.update(cx, |this, _| this.session.borrow().dialog().is_some())
+        .map_err(|_| CLOSED.to_owned())
 }
 
 /// What the web view answers by `deadline`. A page busy in a script of its own
@@ -331,6 +439,6 @@ async fn answered<T>(
     let timer = cx.background_executor().timer(left);
     tokio::select! {
         answer = answer => answer.map_err(|_| CLOSED.to_owned()),
-        () = timer => Err("The page did not answer in time.".to_owned()),
+        () = timer => Err(BUSY.to_owned()),
     }
 }
