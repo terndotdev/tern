@@ -30,7 +30,7 @@ const TABLES: &[&str] = &[
 /// The folders the scripts make projects of. `alpha` holds repositories a
 /// project finds and ones it must not; `container` only holds a bare
 /// repository and its worktree, which upstream refuses as a project.
-fn build_workspace(root: &Path) {
+fn build_workspace(root: &Path) -> std::io::Result<()> {
     let alpha = root.join("alpha");
     repository(&alpha.join("a-repo"));
     repository(&alpha.join("pkg/nested"));
@@ -41,42 +41,40 @@ fn build_workspace(root: &Path) {
     std::fs::write(
         alpha.join("tern.json"),
         r#"{ "ignoreRepositories": ["skip"] }"#,
-    )
-    .unwrap();
+    )?;
     std::fs::write(
         alpha.join(".gitmodules"),
         "[submodule \"sub\"]\n\tpath = sub\n",
-    )
-    .unwrap();
+    )?;
     std::fs::write(
         alpha.join("alpha.code-workspace"),
         "{ // folders\n  \"folders\": [\n    { \"path\": \"a-repo\", \"name\": \"Listed A\" },\n    { \"path\": \"../outside\" },\n  ],\n}\n",
-    )
-    .unwrap();
+    )?;
     repository(&root.join("outside-repo"));
-    std::os::unix::fs::symlink(root.join("outside-repo"), alpha.join("linked")).unwrap();
-    std::fs::create_dir_all(root.join("outside")).unwrap();
+    std::os::unix::fs::symlink(root.join("outside-repo"), alpha.join("linked"))?;
+    std::fs::create_dir_all(root.join("outside"))?;
     for plain in ["beta", "gamma", "delta"] {
-        std::fs::create_dir_all(root.join(plain)).unwrap();
+        std::fs::create_dir_all(root.join(plain))?;
     }
-    std::fs::write(root.join("file.txt"), "not a folder\n").unwrap();
+    std::fs::write(root.join("file.txt"), "not a folder\n")?;
 
     let origin = root.join("origin");
     repository(&origin);
-    std::fs::write(origin.join("README"), "origin\n").unwrap();
+    std::fs::write(origin.join("README"), "origin\n")?;
     git(&origin, &["add", "README"]);
     git(&origin, &["commit", "-q", "-m", "first"]);
     let container = root.join("container");
-    std::fs::create_dir_all(&container).unwrap();
+    std::fs::create_dir_all(&container)?;
     git(
         root,
         &["clone", "-q", "--bare", "origin", "container/.bare"],
     );
-    std::fs::write(container.join(".git"), "gitdir: ./.bare\n").unwrap();
+    std::fs::write(container.join(".git"), "gitdir: ./.bare\n")?;
     git(
         &container,
         &["--git-dir=.bare", "worktree", "add", "-q", "main"],
     );
+    Ok(())
 }
 
 fn step(command: &str, mutation: Value) -> (String, Value) {
@@ -163,28 +161,31 @@ async fn run(socket: &mut Socket, steps: &[(String, Value)]) -> Vec<Value> {
 // ---- The recorded comparison ----
 
 #[tokio::test(flavor = "multi_thread")]
-async fn own_mode_matches_the_recorded_upstream() {
-    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE).unwrap()).unwrap();
-    let dir = tempfile::tempdir().unwrap();
+async fn own_mode_matches_the_recorded_upstream() -> TestResult {
+    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?;
+    let dir = tempfile::tempdir()?;
     let root = dir.path().join("workspace");
-    build_workspace(&root);
+    build_workspace(&root)?;
     let base = dir.path().join("own");
     let (own, address) = start_own(&base).await;
     let mut socket = open(&address).await;
     let replies = run(&mut socket, &script(&root)).await;
-    let tables = dump(own.db.path(), &root, Some(TABLES));
+    let tables = dump(own.db.path(), &root, Some(TABLES))?;
     let recorded_tables: BTreeMap<String, Vec<String>> =
-        serde_json::from_value(recorded["tables"].clone()).unwrap();
+        serde_json::from_value(recorded["tables"].clone())?;
     let mut differences = table_differences(&recorded_tables, &tables);
     let replies: Vec<Value> = replies
         .iter()
         .map(|reply| normalize_value(reply, &root))
-        .collect();
-    let recorded_replies = recorded["replies"].as_array().unwrap();
+        .collect::<serde_json::Result<_>>()?;
+    let recorded_replies = recorded["replies"]
+        .as_array()
+        .ok_or("missing recorded replies")?;
     differences.extend(reply_differences(recorded_replies, &replies));
     assert!(
         differences.is_empty(),
         "own mode differs from the recording:\n{}",
         differences.join("\n")
     );
+    Ok(())
 }

@@ -32,6 +32,8 @@ pub const ROOT: &str = "/W";
 /// touches: sessions and pairing links for its clients.
 pub const RUNTIME_TABLES: &[&str] = &["auth_sessions", "auth_pairing_links"];
 
+pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Git in a scratch repository, bounded so a stalled process fails the test instead of
@@ -206,14 +208,47 @@ pub async fn open(address_and_token: &str) -> Socket {
     connect(address, token).await
 }
 
-pub static TIME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?").unwrap());
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed date pattern has bounded digit counts, balanced groups and an escaped decimal point"
+)]
+pub static TIME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?")
+        .expect("valid fixed time pattern")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed UUID pattern repeats valid hexadecimal classes with small constant counts"
+)]
 pub static UUID: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").unwrap()
+    Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        .expect("valid fixed uuid pattern")
 });
 
 /// Times in epoch milliseconds, as a thread's opens keep them.
-pub static MILLIS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b1[789]\d{11}\b").unwrap());
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed milliseconds pattern uses word boundaries, a digit class and eleven digits"
+)]
+pub static MILLIS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b1[789]\d{11}\b").expect("valid fixed millis pattern"));
+
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed trace pattern repeats one valid hexadecimal class between literal quotes"
+)]
+pub static TRACE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""traceId":"[0-9a-f]+""#).expect("valid fixed trace pattern"));
+
+pub fn recorded_endpoint(address: &str) -> TestResult<(u16, &str)> {
+    let (url, token) = address.split_once('#').ok_or("missing test session")?;
+    let port = url
+        .strip_prefix("ws://127.0.0.1:")
+        .and_then(|rest| rest.split('/').next())
+        .ok_or("expected a loopback test server")?
+        .parse()?;
+    Ok((port, token))
+}
 
 /// Text with the workspace root, times and random ids taken out.
 pub fn normalize(text: &str, root: &Path) -> String {
@@ -223,31 +258,30 @@ pub fn normalize(text: &str, root: &Path) -> String {
     UUID.replace_all(&text, "<uuid>").into_owned()
 }
 
-pub fn normalize_value(value: &Value, root: &Path) -> Value {
-    serde_json::from_str(&normalize(&value.to_string(), root)).unwrap()
+pub fn normalize_value(value: &Value, root: &Path) -> serde_json::Result<Value> {
+    serde_json::from_str(&normalize(&value.to_string(), root))
 }
 
 /// Every table's rows as normalized JSON lines, sorted.
-pub fn dump(db: &Path, root: &Path, only: Option<&[&str]>) -> BTreeMap<String, Vec<String>> {
-    let connection = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+pub fn dump(
+    db: &Path,
+    root: &Path,
+    only: Option<&[&str]>,
+) -> rusqlite::Result<BTreeMap<String, Vec<String>>> {
+    let connection = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let tables: Vec<String> = connection
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
              AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' ORDER BY name",
-        )
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap();
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     let mut dumped = BTreeMap::new();
     for table in tables {
         if only.is_some_and(|only| !only.contains(&table.as_str())) {
             continue;
         }
-        let mut statement = connection
-            .prepare(&format!("SELECT * FROM \"{table}\""))
-            .unwrap();
+        let mut statement = connection.prepare(&format!("SELECT * FROM \"{table}\""))?;
         let columns: Vec<String> = statement.column_names().map(ToOwned::to_owned).collect();
         let mut objects: Vec<serde_json::Map<String, Value>> = statement
             .query_map([], |row| {
@@ -263,10 +297,8 @@ pub fn dump(db: &Path, root: &Path, only: Option<&[&str]>) -> BTreeMap<String, V
                     object.insert(column.clone(), value);
                 }
                 Ok(object)
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
+            })?
+            .collect::<rusqlite::Result<_>>()?;
         if table == "orchestration_events" {
             order_delivered_handoffs(&mut objects);
         }
@@ -292,7 +324,7 @@ pub fn dump(db: &Path, root: &Path, only: Option<&[&str]>) -> BTreeMap<String, V
         rows.sort();
         dumped.insert(table, rows);
     }
-    dumped
+    Ok(dumped)
 }
 
 /// Compare the run shape upstream recorded. Own mode's additional failure field is tested in
@@ -408,7 +440,12 @@ pub fn table_differences(
 /// Whether two values print the same. `Value`'s own equality ignores the order of an object's
 /// keys, which upstream's answers keep.
 pub fn same_text(left: &Value, right: &Value) -> bool {
-    serde_json::to_string(left).unwrap() == serde_json::to_string(right).unwrap()
+    #[expect(
+        clippy::expect_used,
+        reason = "Value contains only JSON data with string keys and the in-memory writer cannot fail"
+    )]
+    let encoded = |value: &Value| serde_json::to_vec(value).expect("JSON value encodes");
+    encoded(left) == encoded(right)
 }
 
 pub fn reply_differences(upstream: &[Value], own: &[Value]) -> Vec<String> {
@@ -571,46 +608,52 @@ pub async fn http_get(port: u16, path: &str, headers: &[(&str, &str)]) -> (u16, 
 // ---- Recording ----
 
 /// Loads recorded rows into a database, the workspace root put back.
-pub fn load_rows(db: &Path, root: &Path, tables: &BTreeMap<String, Vec<Value>>) {
-    let mut connection = Connection::open(db).unwrap();
-    let transaction = connection.transaction().unwrap();
+pub fn load_rows(db: &Path, root: &Path, tables: &BTreeMap<String, Vec<Value>>) -> TestResult {
+    let mut connection = Connection::open(db)?;
+    let transaction = connection.transaction()?;
     for (table, rows) in tables {
-        transaction
-            .execute(&format!("DELETE FROM \"{table}\""), [])
-            .unwrap();
+        transaction.execute(&format!("DELETE FROM \"{table}\""), [])?;
         for row in rows {
-            let object = row.as_object().unwrap();
+            let object = row
+                .as_object()
+                .ok_or_else(|| format!("expected a row object in {table}"))?;
             let columns: Vec<String> = object.keys().map(|key| format!("\"{key}\"")).collect();
             let marks: Vec<String> = (1..=object.len())
                 .map(|index| format!("?{index}"))
                 .collect();
-            let values: Vec<rusqlite::types::Value> = object
+            use rusqlite::types::Value as SqlValue;
+            let values = object
                 .values()
-                .map(|value| match value {
-                    Value::Null => rusqlite::types::Value::Null,
-                    Value::Number(number) if number.is_i64() => {
-                        rusqlite::types::Value::Integer(number.as_i64().unwrap())
-                    }
-                    Value::Number(number) => rusqlite::types::Value::Real(number.as_f64().unwrap()),
-                    Value::String(text) => {
-                        rusqlite::types::Value::Text(text.replace(ROOT, &root.to_string_lossy()))
-                    }
-                    other => panic!("{table} holds {other}"),
+                .map(|value| {
+                    Ok(match value {
+                        Value::Null => SqlValue::Null,
+                        Value::Number(number) => match number.as_i64() {
+                            Some(integer) => SqlValue::Integer(integer),
+                            None => SqlValue::Real(
+                                number
+                                    .as_f64()
+                                    .ok_or_else(|| format!("invalid number in {table}"))?,
+                            ),
+                        },
+                        Value::String(text) => {
+                            SqlValue::Text(text.replace(ROOT, &root.to_string_lossy()))
+                        }
+                        _ => return Err(format!("unsupported SQLite value in {table}").into()),
+                    })
                 })
-                .collect();
-            transaction
-                .execute(
-                    &format!(
-                        "INSERT INTO \"{table}\" ({}) VALUES ({})",
-                        columns.join(", "),
-                        marks.join(", ")
-                    ),
-                    rusqlite::params_from_iter(values),
-                )
-                .unwrap();
+                .collect::<TestResult<Vec<_>>>()?;
+            transaction.execute(
+                &format!(
+                    "INSERT INTO \"{table}\" ({}) VALUES ({})",
+                    columns.join(", "),
+                    marks.join(", ")
+                ),
+                rusqlite::params_from_iter(values),
+            )?;
         }
     }
-    transaction.commit().unwrap();
+    transaction.commit()?;
+    Ok(())
 }
 
 /// FNV-1a over a text, with its length: what a recording keeps of an answer or a table.

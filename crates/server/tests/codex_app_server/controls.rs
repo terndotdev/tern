@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) async fn run() {
+pub(super) async fn run() -> rusqlite::Result<()> {
     let node = node();
     let (_scratch, scratch) = scratch();
     let workspace = scratch.join("workspace");
@@ -262,11 +262,12 @@ pub(super) async fn run() {
         })
         .unwrap();
     assert_eq!(statuses, ("rolled_back".into(), "consumed".into()));
-    let rows = dump(own.db.path(), &scratch, Some(TABLES));
+    let rows = dump(own.db.path(), &scratch, Some(TABLES))?;
     for value in ["Context compacted", forked] {
         assert!(
             rows.values().flatten().any(|row| row.contains(value)),
             "{rows:#?}"
         );
     }
+    Ok(())
 }

@@ -323,14 +323,14 @@ fn calls(root: &Path) -> Vec<(String, &'static str, Value)> {
     calls
 }
 
-async fn answers(address: &str, root: &Path) -> Vec<Value> {
+async fn answers(address: &str, root: &Path) -> serde_json::Result<Vec<Value>> {
     let mut socket = open(address).await;
     let mut answers = Vec::new();
     for (id, (label, method, payload)) in calls(root).into_iter().enumerate() {
         let exit = call(&mut socket, id as u64 + 1, method, &payload).await;
-        answers.push(json!({ "call": label, "exit": normalize_value(&exit, root) }));
+        answers.push(json!({ "call": label, "exit": normalize_value(&exit, root)? }));
     }
-    answers
+    Ok(answers)
 }
 
 /// Upstream's answer without what own mode leaves out: the Changes totals and the refs digest
@@ -383,16 +383,15 @@ fn differences(upstream: &[Value], own: &[Value]) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn own_mode_matches_the_recorded_upstream() {
-    let recorded: Vec<Value> =
-        serde_json::from_str(&std::fs::read_to_string(FIXTURE).unwrap()).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let dir = std::fs::canonicalize(dir.path()).unwrap();
+async fn own_mode_matches_the_recorded_upstream() -> TestResult {
+    let recorded: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?;
+    let dir = tempfile::tempdir()?;
+    let dir = std::fs::canonicalize(dir.path())?;
     let root = dir.join("workspace");
     build(&root);
     let (_own, address) = start_own(&dir.join("own")).await;
     let own: Vec<Value> = answers(&address, &root)
-        .await
+        .await?
         .iter()
         .map(|answer| without_lengths(&comparable(answer)))
         .collect();
@@ -403,6 +402,7 @@ async fn own_mode_matches_the_recorded_upstream() {
         "own mode differs from the recording:\n{}",
         differences.join("\n")
     );
+    Ok(())
 }
 
 /// A project rooted at `root` and a thread in it whose run is `status`.

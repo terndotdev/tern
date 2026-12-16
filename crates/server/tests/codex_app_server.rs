@@ -550,7 +550,7 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
 async fn controls() {
-    controls::run().await;
+    controls::run().await.unwrap();
 }
 
 /// Full access answers Codex's commands and MCP tool calls itself and shows a person the rest; the

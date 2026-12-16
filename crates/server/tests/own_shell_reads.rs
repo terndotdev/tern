@@ -60,15 +60,16 @@ fn thread_command(id: &str, kind: &str, thread: &str) -> Value {
 }
 
 /// The project folders, as Git repositories with their remotes.
-fn make_folders(root: &Path) {
+fn make_folders(root: &Path) -> std::io::Result<()> {
     for (_, folder, remote) in PROJECTS {
         let path = root.join(folder);
-        std::fs::create_dir_all(&path).unwrap();
+        std::fs::create_dir_all(&path)?;
         if let Some(remote) = remote {
             git(&path, &["init", "-q"]);
             git(&path, &["remote", "add", "origin", remote]);
         }
     }
+    Ok(())
 }
 
 // ---- The reads ----
@@ -182,12 +183,14 @@ async fn fresh(address: &str) {
 }
 
 /// The shell from the start and resumed from a few cursors; returns the latest sequence.
-async fn shells(address: &str, round: &str, also: &[i64]) -> (Vec<Observation>, i64) {
+async fn shells(address: &str, round: &str, also: &[i64]) -> TestResult<(Vec<Observation>, i64)> {
     fresh(address).await;
     let (_, opened) = shell_stream(address, &json!({ "requestCompletionMarker": true })).await;
-    let high = opened.items[0]["snapshot"]["snapshotSequence"]
-        .as_i64()
-        .expect("the stream opens with a snapshot");
+    let high = opened
+        .items
+        .first()
+        .and_then(|item| item["snapshot"]["snapshotSequence"].as_i64())
+        .ok_or("the stream must open with a snapshot")?;
     let mut observations = vec![(format!("{round}: shell"), observed(&opened))];
     let mut cursors = vec![high - 40, high - 3, high];
     cursors.extend(also);
@@ -196,12 +199,16 @@ async fn shells(address: &str, round: &str, also: &[i64]) -> (Vec<Observation>, 
         let (_, resumed) = shell_stream(address, &payload).await;
         observations.push((format!("{round}: shell after {after}"), observed(&resumed)));
     }
-    (observations, high)
+    Ok((observations, high))
 }
 
 /// Every read, then the same reads after commands change threads and projects, which a shell
 /// stream watches.
-async fn reads(address: &str, root: &Path, items: &[(String, String, bool)]) -> Vec<Observation> {
+async fn reads(
+    address: &str,
+    root: &Path,
+    items: &[(String, String, bool)],
+) -> TestResult<Vec<Observation>> {
     let mut socket = open(address).await;
     warm(&mut socket, "p-main").await;
     let mut observations = Vec::new();
@@ -222,7 +229,7 @@ async fn reads(address: &str, root: &Path, items: &[(String, String, bool)]) -> 
             observations.push((format!("{round}: search {query}"), exit));
         }
         if round == "after commands" {
-            let (shells, _) = shells(address, round, &[seeded_high]).await;
+            let (shells, _) = shells(address, round, &[seeded_high]).await?;
             observations.extend(shells);
             break;
         }
@@ -250,7 +257,7 @@ async fn reads(address: &str, root: &Path, items: &[(String, String, bool)]) -> 
             observations.push((format!("turn item: {name}"), exit));
         }
         // The whole history, half of it, and a cursor past the end, which gets a snapshot.
-        let (shells, high) = shells(address, round, &[0, 200, 100_000]).await;
+        let (shells, high) = shells(address, round, &[0, 200, 100_000]).await?;
         observations.extend(shells);
         seeded_high = high;
         for payload in creates(root) {
@@ -287,13 +294,13 @@ async fn reads(address: &str, root: &Path, items: &[(String, String, bool)]) -> 
             observations.push((format!("command {}", payload["commandId"]), exit));
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        let watched = watching.await.unwrap();
+        let watched = watching.await?;
         observations.push((
             "live shell after commands".to_owned(),
             json!({ "items": watched.items[opened..], "exit": watched.exit }),
         ));
     }
-    observations
+    Ok(observations)
 }
 
 /// The projects made before a stream watches the other commands: a project's first item races
@@ -359,12 +366,16 @@ fn first_difference(left: &Value, right: &Value) -> String {
     format!("…{}… ({} bytes)", &left[start..end], left.len())
 }
 
-fn normalized(observations: Vec<Observation>, root: &Path, home: &Path) -> Vec<Observation> {
+fn normalized(
+    observations: Vec<Observation>,
+    root: &Path,
+    home: &Path,
+) -> serde_json::Result<Vec<Observation>> {
     observations
         .into_iter()
         .map(|(name, value)| {
             let text = value.to_string().replace(&*home.to_string_lossy(), "/HOME");
-            (name, serde_json::from_str(&normalize(&text, root)).unwrap())
+            Ok((name, serde_json::from_str(&normalize(&text, root))?))
         })
         .collect()
 }
@@ -379,33 +390,31 @@ fn digests(observations: &[Observation]) -> Vec<Observation> {
 // ---- The recorded comparison ----
 
 #[tokio::test(flavor = "multi_thread")]
-async fn own_mode_matches_the_recorded_upstream() {
-    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE).unwrap()).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let dir = std::fs::canonicalize(dir.path()).unwrap();
+async fn own_mode_matches_the_recorded_upstream() -> TestResult {
+    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?;
+    let dir = tempfile::tempdir()?;
+    let dir = std::fs::canonicalize(dir.path())?;
     let root = dir.join("workspace");
     let home = dir.join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    make_folders(&root);
+    std::fs::create_dir_all(&home)?;
+    make_folders(&root)?;
     let base = dir.join("own");
     {
-        let db = own::db::Database::open(&base.join("userdata")).unwrap();
+        let db = own::db::Database::open(&base.join("userdata"))?;
         let path = db.path().to_owned();
         drop(db);
-        let seed: BTreeMap<String, Vec<Value>> =
-            serde_json::from_value(recorded["seed"].clone()).unwrap();
-        load_rows(&path, &root, &seed);
+        let seed: BTreeMap<String, Vec<Value>> = serde_json::from_value(recorded["seed"].clone())?;
+        load_rows(&path, &root, &seed)?;
     }
-    let items: Vec<(String, String, bool)> =
-        serde_json::from_value(recorded["items"].clone()).unwrap();
+    let items: Vec<(String, String, bool)> = serde_json::from_value(recorded["items"].clone())?;
     let (_own, address) = start_own_with(&base, scratch_tools(&home)).await;
-    let observations = normalized(reads(&address, &root, &items).await, &root, &home);
-    let recorded: Vec<Observation> =
-        serde_json::from_value(recorded["observations"].clone()).unwrap();
+    let observations = normalized(reads(&address, &root, &items).await?, &root, &home)?;
+    let recorded: Vec<Observation> = serde_json::from_value(recorded["observations"].clone())?;
     let differences = differences(&recorded, &digests(&observations));
     assert!(
         differences.is_empty(),
         "own mode differs from the recording:\n{}",
         differences.join("\n")
     );
+    Ok(())
 }

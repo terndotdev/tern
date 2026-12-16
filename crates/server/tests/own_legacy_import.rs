@@ -122,7 +122,7 @@ struct Target<'a> {
     token: &'a str,
 }
 
-async fn run(target: &Target<'_>, steps: &[Step]) -> Vec<(String, Value)> {
+async fn run(target: &Target<'_>, steps: &[Step]) -> TestResult<Vec<(String, Value)>> {
     let mut socket = open(target.address).await;
     let bearer = format!("Bearer {}", target.token);
     let mut observations = Vec::new();
@@ -147,19 +147,21 @@ async fn run(target: &Target<'_>, steps: &[Step]) -> Vec<(String, Value)> {
                         .send(tokio_tungstenite::tungstenite::Message::text(
                             interrupt.to_string(),
                         ))
-                        .await
-                        .unwrap();
+                        .await?;
                 }
                 json!({ "items": streamed.items, "exit": streamed.exit })
             }
             HISTORY => {
                 let cursor: String = url::form_urlencoded::byte_serialize(
-                    payload["cursor"].as_str().unwrap().as_bytes(),
+                    payload["cursor"]
+                        .as_str()
+                        .ok_or("missing history cursor")?
+                        .as_bytes(),
                 )
                 .collect();
                 let path = format!(
                     "/api/orchestration/threads/{}/history?cursor={cursor}",
-                    payload["thread"].as_str().unwrap()
+                    payload["thread"].as_str().ok_or("missing history thread")?
                 );
                 let (status, body) =
                     http_get(target.port, &path, &[("authorization", &bearer), PROTOCOL]).await;
@@ -170,16 +172,19 @@ async fn run(target: &Target<'_>, steps: &[Step]) -> Vec<(String, Value)> {
         };
         observations.push((name.clone(), observed));
     }
-    observations
+    Ok(observations)
 }
 
-static TRACE: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r#""traceId":"[0-9a-f]+""#).unwrap());
 /// A visit's time in epoch milliseconds, which `normalize` would leave as bare text.
-static OPENED: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r#""openedAt":\d+"#).unwrap());
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed openedAt pattern consists of literal punctuation and letters followed by digits"
+)]
+static OPENED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r#""openedAt":\d+"#).expect("valid fixed opened pattern")
+});
 
-fn normalized(observations: Vec<(String, Value)>, root: &Path) -> Vec<(String, Value)> {
+fn normalized(observations: Vec<(String, Value)>, root: &Path) -> TestResult<Vec<(String, Value)>> {
     observations
         .into_iter()
         .map(|(name, value)| {
@@ -188,8 +193,8 @@ fn normalized(observations: Vec<(String, Value)>, root: &Path) -> Vec<(String, V
             let text = OPENED.replace_all(&text, r#""openedAt":0"#);
             let text = normalize(&text, root);
             let value = serde_json::from_str(&text)
-                .unwrap_or_else(|error| panic!("{error} in {name}: {text}"));
-            (name, value)
+                .map_err(|error| format!("invalid normalized observation {name}: {error}"))?;
+            Ok((name, value))
         })
         .collect()
 }
@@ -208,23 +213,21 @@ fn observation_differences(left: &[(String, Value)], right: &[(String, Value)]) 
 }
 
 /// Waits until no V1 transcript is pending and no effect waits.
-async fn settled(db: &Path) {
+async fn settled(db: &Path) -> rusqlite::Result<()> {
     let started = Instant::now();
     loop {
         let connection =
-            Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        let waiting: i64 = connection
-            .query_row(
-                "SELECT (SELECT COUNT(*) FROM orchestration_v2_legacy_imports \
+            Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let waiting: i64 = connection.query_row(
+            "SELECT (SELECT COUNT(*) FROM orchestration_v2_legacy_imports \
                  WHERE transcript_imported_at IS NULL) + \
                  (SELECT COUNT(*) FROM orchestration_v2_effect_outbox \
                  WHERE status IN ('pending', 'running'))",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+            [],
+            |row| row.get(0),
+        )?;
         if waiting == 0 {
-            return;
+            return Ok(());
         }
         assert!(
             started.elapsed() < Duration::from_secs(60),
@@ -242,60 +245,45 @@ fn table_digests(dump: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, Value
         .collect()
 }
 
-fn own_port(address: &str) -> u16 {
-    address
-        .strip_prefix("ws://127.0.0.1:")
-        .and_then(|rest| rest.split('/').next())
-        .and_then(|port| port.parse().ok())
-        .unwrap()
-}
-
-fn own_token(address: &str) -> &str {
-    address.split_once('#').unwrap().1
-}
-
-fn own_target(address: &str) -> Target<'_> {
-    Target {
-        address,
-        port: own_port(address),
-        token: own_token(address),
-    }
-}
-
 // ---- The recorded comparison ----
 
 #[tokio::test(flavor = "multi_thread")]
-async fn own_mode_matches_the_recorded_upstream() {
-    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE).unwrap()).unwrap();
-    let dir = tempfile::tempdir().unwrap();
+async fn own_mode_matches_the_recorded_upstream() -> TestResult {
+    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?;
+    let dir = tempfile::tempdir()?;
     let root = dir.path().join("workspace");
     for folder in ["main", "two"] {
-        std::fs::create_dir_all(root.join(folder)).unwrap();
+        std::fs::create_dir_all(root.join(folder))?;
     }
     let base = dir.path().join("own");
     let db_path = {
-        let db = own::db::Database::open(&base.join("userdata")).unwrap();
+        let db = own::db::Database::open(&base.join("userdata"))?;
         let path = db.path().to_owned();
         drop(db);
-        let seed: BTreeMap<String, Vec<Value>> =
-            serde_json::from_value(recorded["seed"].clone()).unwrap();
-        load_rows(&path, &root, &seed);
+        let seed: BTreeMap<String, Vec<Value>> = serde_json::from_value(recorded["seed"].clone())?;
+        load_rows(&path, &root, &seed)?;
         path
     };
     let (_own, address) = start_own(&base).await;
-    let cursor = recorded["cursor"].as_str().unwrap();
-    let observations = normalized(run(&own_target(&address), &script(cursor)).await, &root);
-    settled(&db_path).await;
+    let (port, token) = recorded_endpoint(&address)?;
+    let cursor = recorded["cursor"]
+        .as_str()
+        .ok_or("missing recorded cursor")?;
+    let target = Target {
+        address: &address,
+        port,
+        token,
+    };
+    let observations = normalized(run(&target, &script(cursor)).await?, &root)?;
+    settled(&db_path).await?;
     let digests: Vec<(String, Value)> = observations
         .iter()
         .map(|(name, value)| (name.clone(), digest(&value.to_string())))
         .collect();
-    let expected: Vec<(String, Value)> =
-        serde_json::from_value(recorded["observations"].clone()).unwrap();
+    let expected: Vec<(String, Value)> = serde_json::from_value(recorded["observations"].clone())?;
     let mut differences = observation_differences(&expected, &digests);
-    let tables: BTreeMap<String, Value> =
-        serde_json::from_value(recorded["tables"].clone()).unwrap();
-    let own_tables = table_digests(&dump(&db_path, &root, None));
+    let tables: BTreeMap<String, Value> = serde_json::from_value(recorded["tables"].clone())?;
+    let own_tables = table_digests(&dump(&db_path, &root, None)?);
     for (table, expected) in &tables {
         if own_tables.get(table) != Some(expected) {
             differences.push(format!("table {table} differs"));
@@ -306,4 +294,5 @@ async fn own_mode_matches_the_recorded_upstream() {
         "own mode differs from the recording:\n{}",
         differences.join("\n")
     );
+    Ok(())
 }
