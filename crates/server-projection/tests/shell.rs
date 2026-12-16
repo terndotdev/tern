@@ -282,7 +282,7 @@ fn answers_the_archived_shell_as_upstream_sent_it() {
     let store = upstream.store();
     let (request, exit) = recorded();
     let recorded = recorded_value(&exit);
-    let enrichment = Enrichment::new(Recorded::from(&recorded));
+    let enrichment = Enrichment::new(Recorded::from(&recorded)).unwrap();
     warm(&enrichment, &roots(&recorded));
     let messages = envelope::read_frame(&request).unwrap();
     let id = messages[0].id.clone().unwrap();
@@ -295,7 +295,7 @@ fn before_any_lookup_finishes_every_identity_is_null() {
     let upstream = Upstream::new();
     let store = upstream.store();
     let mut expected = recorded_value(&recorded().1);
-    let enrichment = Enrichment::new(Recorded::from(&expected));
+    let enrichment = Enrichment::new(Recorded::from(&expected)).unwrap();
     for project in expected["projects"].as_array_mut().unwrap() {
         project["repositoryIdentity"] = Value::Null;
     }
@@ -322,7 +322,7 @@ fn an_identity_upstream_could_refine_is_not_answered() {
     let upstream = Upstream::new();
     let store = upstream.store();
     let recorded = recorded_value(&recorded().1);
-    let enrichment = Enrichment::new(Unsure);
+    let enrichment = Enrichment::new(Unsure).unwrap();
     warm(&enrichment, &roots(&recorded));
     assert_eq!(answer(store, &enrichment), Err(Unanswered::Enrichment));
 }
@@ -373,7 +373,7 @@ fn rows_rust_does_not_port_are_not_answered() {
         let upstream = Upstream::new();
         edit(&upstream);
         let store = upstream.store();
-        let enrichment = Enrichment::new(Unsure);
+        let enrichment = Enrichment::new(Unsure).unwrap();
         assert_eq!(answer(store, &enrichment), Err(Unanswered::Row), "{case}");
     }
 }
@@ -381,7 +381,7 @@ fn rows_rust_does_not_port_are_not_answered() {
 /// The archived shells Rust answers, by thread id.
 fn archived_shells(upstream: &Upstream) -> HashMap<String, Value> {
     let recorded = recorded_value(&recorded().1);
-    let enrichment = Enrichment::new(Recorded::from(&recorded));
+    let enrichment = Enrichment::new(Recorded::from(&recorded)).unwrap();
     warm(&enrichment, &roots(&recorded));
     let answer = answer(upstream.store(), &enrichment).expect("Rust answers");
     answer["threads"]
@@ -533,7 +533,7 @@ fn rows_of_active_and_deleted_threads_do_not_matter() {
         .unwrap();
     let store = upstream.store();
     let expected = recorded_value(&recorded().1);
-    let enrichment = Enrichment::new(Recorded::from(&expected));
+    let enrichment = Enrichment::new(Recorded::from(&expected)).unwrap();
     warm(&enrichment, &roots(&expected));
     assert_eq!(answer(store, &enrichment).unwrap(), expected);
 }
@@ -564,7 +564,7 @@ fn recorded_streams() -> Vec<(String, Vec<String>)> {
 /// An enrichment holding the identities upstream had when it recorded.
 fn warmed() -> Enrichment {
     let recorded = recorded_value(&recorded().1);
-    let enrichment = Enrichment::new(Recorded::from(&recorded));
+    let enrichment = Enrichment::new(Recorded::from(&recorded)).unwrap();
     warm(&enrichment, &roots(&recorded));
     enrichment
 }
@@ -869,7 +869,7 @@ fn rows_rust_does_not_port_stop_the_stream() {
         start(store, &warmed(), serde_json::json!({})),
         Err(stream::Stop::Row(_))
     ));
-    let enrichment = Enrichment::new(Unsure);
+    let enrichment = Enrichment::new(Unsure).unwrap();
     warm(&enrichment, &roots(&recorded_value(&recorded().1)));
     let upstream = Upstream::new();
     assert!(matches!(
@@ -993,7 +993,7 @@ async fn a_resume_rust_cannot_replay_asks_for_the_http_snapshot_and_ends() {
         Link(link),
         ack_received,
         store,
-        Enrichment::new(Unsure),
+        Enrichment::new(Unsure).unwrap(),
         payload,
     ));
     assert_eq!(
@@ -1012,7 +1012,7 @@ async fn a_resume_rust_cannot_replay_asks_for_the_http_snapshot_and_ends() {
         Link(link),
         ack_received,
         store,
-        Enrichment::new(Unsure),
+        Enrichment::new(Unsure).unwrap(),
         payload,
     ));
     assert_eq!(sent(&mut received).await, Sent::Stop { streaming: false });

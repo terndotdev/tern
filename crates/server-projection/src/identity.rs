@@ -380,11 +380,19 @@ fn resolve(tools: &Tools, root: &Root) -> Result<Option<RepositoryIdentity>, Uns
         run::run(&tools.git, &all, &env, run::GIT)
     };
     let (remote, config) = std::thread::scope(|scope| {
-        let config =
-            scope.spawn(|| git(&["config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$"]));
+        let config = std::thread::Builder::new()
+            .spawn_scoped(scope, || git(&["config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$"]))
+            .map_err(|error| {
+                tracing::warn!(%error, "Could not start Git configuration lookup. Retry the repository lookup.");
+                Unsure
+            })?;
         let remote = git(&["remote", "-v"]);
-        (remote, config.join().ok().flatten())
-    });
+        let config = config.join().map_err(|_| {
+            tracing::warn!("Git configuration lookup interrupted. Retry the repository lookup.");
+            Unsure
+        })?;
+        Ok((remote, config))
+    })?;
     let Some(remote) = remote.filter(|remote| remote.code == Some(0)) else {
         return Ok(None);
     };

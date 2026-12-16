@@ -63,16 +63,30 @@ pub fn run(
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
-    let stdout = child.stdout.take()?;
-    let stderr = child.stderr.take()?;
+    let stop = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        stop(&mut child);
+        return None;
+    };
     let (sender, receiver) = mpsc::channel();
     let stdout_sender = sender.clone();
-    std::thread::spawn(move || {
-        let _ = stdout_sender.send((true, collect(stdout, limits)));
-    });
-    std::thread::spawn(move || {
-        let _ = sender.send((false, collect(stderr, limits)));
-    });
+    let readers = std::thread::Builder::new()
+        .spawn(move || {
+            let _ = stdout_sender.send((true, collect(stdout, limits)));
+        })
+        .and_then(|_| {
+            std::thread::Builder::new().spawn(move || {
+                let _ = sender.send((false, collect(stderr, limits)));
+            })
+        });
+    if let Err(error) = readers {
+        stop(&mut child);
+        tracing::warn!(%error, "Could not start an output reader. Retry the repository lookup.");
+        return None;
+    }
 
     let timed_out = Some(Ran {
         code: None,
@@ -83,27 +97,29 @@ pub fn run(
     while out.is_none() || !err_done {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match receiver.recv_timeout(remaining) {
-            Ok((_, None)) => {
-                let _ = child.kill();
-                let _ = child.wait();
+            Ok((_, None)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                stop(&mut child);
                 return None;
             }
             Ok((true, Some(bytes))) => out = Some(bytes),
             Ok((false, Some(_))) => err_done = true,
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop(&mut child);
                 return timed_out;
             }
         }
     }
     let status = loop {
-        if let Some(status) = child.try_wait().ok()? {
-            break status;
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(_) => {
+                stop(&mut child);
+                return None;
+            }
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop(&mut child);
             return timed_out;
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -111,7 +127,7 @@ pub fn run(
     let code = status.code()?;
     Some(Ran {
         code: Some(code),
-        stdout: String::from_utf8_lossy(&out.unwrap_or_default()).into_owned(),
+        stdout: String::from_utf8_lossy(&out?).into_owned(),
     })
 }
 

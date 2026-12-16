@@ -249,62 +249,78 @@ struct Shared {
 }
 
 impl Shared {
-    fn lock(&self) -> MutexGuard<'_, Caches> {
-        self.caches
-            .lock()
-            .expect("the enrichment lock is not poisoned")
+    fn poisoned(&self) {
+        self.stop.store(true, Ordering::Release);
+        self.queued.notify_all();
+        tracing::error!("Repository enrichment stopped. Restart tern-server to rebuild its cache.");
+    }
+
+    fn lock(&self) -> Option<MutexGuard<'_, Caches>> {
+        self.caches.lock().map_err(|_| self.poisoned()).ok()
     }
 
     /// One lookup through the resolver's caches, as `resolveRepositoryIdentity` runs it.
-    fn look_up(&self, workspace_root: &str) -> Identity {
-        let cached = self.lock().cached_root(workspace_root, Instant::now());
+    fn look_up(&self, workspace_root: &str) -> Option<Identity> {
+        let cached = self.lock()?.cached_root(workspace_root, Instant::now());
         let root = match cached {
             Some(root) => root,
             None => {
                 let root = self.resolve.root(workspace_root);
-                self.lock()
+                self.lock()?
                     .keep_root(workspace_root, root.clone(), Instant::now());
                 root
             }
         };
         let Some(root) = root else {
-            return Identity::None;
+            return Some(Identity::None);
         };
-        let cached = self.lock().cached_identity(&root, Instant::now());
-        match cached {
+        let cached = self.lock()?.cached_identity(&root, Instant::now());
+        Some(match cached {
             Some(identity) => identity,
             None => {
                 let identity = self.resolve.identity(&root);
-                self.lock()
+                self.lock()?
                     .keep_identity(root, identity.clone(), Instant::now());
                 identity
             }
-        }
+        })
     }
 
-    fn work(self: Arc<Self>) {
+    fn work(&self) -> Option<()> {
         loop {
             let workspace_root = {
-                let mut caches = self.lock();
+                let mut caches = self.lock()?;
                 loop {
                     if self.stop.load(Ordering::Acquire) {
-                        return;
+                        return Some(());
                     }
                     if let Some(root) = caches.queue.pop_front() {
                         break root;
                     }
-                    caches = self
-                        .queued
-                        .wait(caches)
-                        .expect("the enrichment lock is not poisoned");
+                    caches = self.queued.wait(caches).map_err(|_| self.poisoned()).ok()?;
                 }
             };
-            let identity = self.look_up(&workspace_root);
-            let change = self
-                .lock()
-                .finish(&workspace_root, identity, Instant::now());
-            let _ = self.changes.send(change);
+            self.resolve_one(&workspace_root)?;
         }
+    }
+
+    // A resolver runs outside the lock. If interrupted, release its reservation so the
+    // next read can retry without publishing or remembering a false negative.
+    fn resolve_one(&self, root: &str) -> Option<()> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.look_up(root))) {
+            Ok(identity) => {
+                let identity = identity?;
+                let change = self.lock()?.finish(root, identity, Instant::now());
+                let _ = self.changes.send(change);
+            }
+            Err(_) => {
+                let mut caches = self.lock()?;
+                caches.pending.remove(root);
+                caches.stale.remove(root);
+                tracing::warn!("Repository lookup interrupted. The next read will retry.");
+            }
+        }
+        Some(())
     }
 }
 
@@ -324,7 +340,7 @@ impl Drop for Handle {
 }
 
 impl Enrichment {
-    pub fn new(resolve: impl Resolve) -> Self {
+    pub fn new(resolve: impl Resolve) -> std::io::Result<Self> {
         let (changes, _) = broadcast::channel(256);
         let shared = Arc::new(Shared {
             resolve: Box::new(resolve),
@@ -333,21 +349,24 @@ impl Enrichment {
             queued: Condvar::new(),
             changes,
         });
+        // Dropping this handle on a partial startup wakes and stops workers already started.
+        let handle = Self(Arc::new(Handle(shared.clone())));
         for index in 0..WORKERS {
             let shared = shared.clone();
             thread::Builder::new()
                 .name(format!("tern-enrich-{index}"))
-                .spawn(move || shared.work())
-                .expect("an enrichment worker starts");
+                .spawn(move || shared.work())?;
         }
-        Self(Arc::new(Handle(shared)))
+        Ok(handle)
     }
 
     /// `getAvailable`: what a read sends for `workspace_root` now, after which a lookup runs
     /// unless one is fresh or already asked for.
     pub fn get_available(&self, workspace_root: &str) -> Available {
         let shared = &self.0.0;
-        let mut caches = shared.lock();
+        let Some(mut caches) = shared.lock() else {
+            return Available::Unsure;
+        };
         let queued = caches.queue.len();
         let available = caches.get_available(workspace_root, Instant::now());
         if caches.queue.len() > queued {
@@ -358,12 +377,16 @@ impl Enrichment {
 
     /// `peek`: what a read sends for `workspace_root` now, without asking for a lookup.
     pub fn peek(&self, workspace_root: &str) -> Available {
-        self.0.0.lock().peek(workspace_root, Instant::now())
+        self.0.0.lock().map_or(Available::Unsure, |caches| {
+            caches.peek(workspace_root, Instant::now())
+        })
     }
 
     /// `invalidate`: the roots read as `null` until a lookup asked for after this finishes.
     pub fn invalidate<'a>(&self, workspace_roots: impl IntoIterator<Item = &'a str>) {
-        let mut caches = self.0.0.lock();
+        let Some(mut caches) = self.0.0.lock() else {
+            return;
+        };
         for root in workspace_roots {
             caches.invalidate(root);
         }
@@ -530,8 +553,63 @@ mod tests {
     }
 
     #[test]
+    fn poisoned_cache_is_never_read_or_updated_even_during_shutdown() {
+        let service = Enrichment::new(Fake).unwrap();
+        let shared = &service.0.0;
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut cache = shared.caches.lock().unwrap();
+            cache.finish("/w", found("partial"), Instant::now());
+            panic!("interrupted cache update");
+        }));
+        assert_eq!(service.peek("/w"), Available::Unsure);
+        assert_eq!(service.get_available("/w"), Available::Unsure);
+        service.invalidate(["/w"]);
+        assert!(shared.stop.load(Ordering::Acquire));
+        drop(service);
+    }
+
+    #[test]
+    fn interrupted_lookup_releases_its_reservation_for_retry() {
+        struct Interrupted(AtomicBool);
+        impl Resolve for Interrupted {
+            fn root(&self, cwd: &str) -> Option<Root> {
+                assert!(
+                    self.0.swap(true, Ordering::SeqCst),
+                    "interrupt first lookup"
+                );
+                Fake.root(cwd)
+            }
+            fn identity(&self, root: &Root) -> Identity {
+                Fake.identity(root)
+            }
+        }
+        let service = Enrichment::new(Interrupted(AtomicBool::new(false))).unwrap();
+        let shared = &service.0.0;
+        {
+            let mut cache = shared.lock().unwrap();
+            cache.pending.insert("/w".into());
+            cache.invalidate("/w");
+        }
+        let mut changes = service.changes();
+        shared.resolve_one("/w").unwrap();
+        assert!(matches!(
+            changes.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+        let cache = shared.lock().unwrap();
+        assert!(cache.pending.is_empty() && cache.stale.is_empty() && cache.fresh.is_empty());
+        drop(cache);
+        service.get_available("/w");
+        assert_eq!(changes.blocking_recv().unwrap().workspace_root, "/w");
+        assert!(matches!(
+            service.peek("/w"),
+            Available::Known { resolved: true, .. }
+        ));
+    }
+
+    #[test]
     fn lookups_run_in_the_background_and_are_published() {
-        let enrichment = Enrichment::new(Fake);
+        let enrichment = Enrichment::new(Fake).unwrap();
         let mut changes = enrichment.changes();
         assert!(matches!(
             enrichment.get_available("/w"),
