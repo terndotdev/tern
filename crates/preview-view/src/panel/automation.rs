@@ -61,6 +61,7 @@ impl PreviewPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
+        self.sync_appearance(cx);
         let asked = target.address();
         self.open(target, window, cx);
         if until == Until::None {
@@ -76,6 +77,7 @@ impl PreviewPanel {
         deadline: Instant,
         cx: &mut Context<Self>,
     ) -> Task<Result<Snapshot, String>> {
+        self.sync_appearance(cx);
         if let Err(why) = self.has_page() {
             return Task::ready(Err(why));
         }
@@ -180,8 +182,7 @@ impl PreviewPanel {
 
     pub fn set_color_scheme(&mut self, scheme: ColorScheme, cx: &mut Context<Self>) {
         self.color_scheme = scheme;
-        // The next frame tells the page.
-        self.dark = None;
+        self.sync_appearance(cx);
         cx.notify();
     }
 

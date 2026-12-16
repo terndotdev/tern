@@ -574,6 +574,26 @@ impl PreviewPanel {
         });
     }
 
+    /// Gives the page the appearance an agent chose for it, else tern's own.
+    /// Drawing the tab does, and so does all that reads the page, since a tab
+    /// that does not show is not drawn.
+    fn sync_appearance(&mut self, cx: &mut Context<Self>) {
+        let dark = match self.color_scheme {
+            ColorScheme::System => cx.theme().mode.is_dark(),
+            ColorScheme::Light => false,
+            ColorScheme::Dark => true,
+        };
+        if self.dark == Some(dark) {
+            return;
+        }
+        self.dark = Some(dark);
+        self.session.borrow_mut().set_dark(dark);
+        // What shows where the page has not caught up with a resize yet.
+        if let Some(page) = &self.page {
+            page.set_background(cx.theme().background, cx);
+        }
+    }
+
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = t(cx);
         let session = self.session.borrow();
@@ -619,19 +639,7 @@ impl Drop for PreviewPanel {
 impl Render for PreviewPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.relocalize(window, cx);
-        let dark = match self.color_scheme {
-            ColorScheme::System => cx.theme().mode.is_dark(),
-            ColorScheme::Light => false,
-            ColorScheme::Dark => true,
-        };
-        if self.dark != Some(dark) {
-            self.dark = Some(dark);
-            self.session.borrow_mut().set_dark(dark);
-            // What shows where the page has not caught up with a resize yet.
-            if let Some(page) = &self.page {
-                page.set_background(cx.theme().background, cx);
-            }
-        }
+        self.sync_appearance(cx);
         let find_open = self.session.borrow().find().open;
         let chrome = self.render_chrome(window, cx);
         let find_bar = find_open.then(|| self.render_find_bar(cx)).flatten();
