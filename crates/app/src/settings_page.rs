@@ -1638,6 +1638,10 @@ impl SettingsPage {
                 return div().into_any_element();
             }
         };
+        if let Some(help) = follow_up_help(item, help, cx) {
+            // The shortcut can contain a literal backtick.
+            return row_with_help(label, Some(StyledText::new(help)), control, cx);
+        }
         row(label, Some(help), control, cx)
     }
 
@@ -2004,6 +2008,20 @@ fn row(
     control: AnyElement,
     cx: &App,
 ) -> AnyElement {
+    row_with_help(
+        label,
+        help.map(|help| tern_ui::look::with_code(help, cx)),
+        control,
+        cx,
+    )
+}
+
+fn row_with_help(
+    label: &'static str,
+    help: Option<StyledText>,
+    control: AnyElement,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     // As Orca's settings rows: the label and help on the left, the control
     // against the right edge, a line under each.
@@ -2028,11 +2046,20 @@ fn row(
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(tern_ui::look::with_code(help, cx))
+                        .child(help)
                 })),
         )
         .child(div().flex_none().child(control))
         .into_any_element()
+}
+
+fn follow_up_help(item: Item, help: &str, cx: &App) -> Option<String> {
+    if !cfg!(target_os = "linux") || item != Item::FollowUp {
+        return None;
+    }
+    let shortcut = crate::keymap::symbols_for("composer.sendAlternate", cx)?;
+    let shortcut_help = (composer_text(cx).setting_follow_up_shortcut_help)(&shortcut);
+    Some(format!("{help} {shortcut_help}"))
 }
 
 /// What settings call a row layout's item.
@@ -2258,6 +2285,50 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui_kit::test]
+    fn follow_up_help_shows_the_effective_shortcut(cx: &mut TestAppContext) {
+        use crate::keybindings::Overrides;
+        use crate::prefs::Prefs;
+        use serde_json::json;
+        use tern_l10n::Locale;
+        use tern_ui::text::ChosenLocale;
+
+        cx.update(|cx| {
+            for (locale, default, override_text) in [
+                (
+                    Locale::English,
+                    "You can also press Ctrl+Enter.",
+                    "You can also press Super+`.",
+                ),
+                (
+                    Locale::Korean,
+                    "Ctrl+Enter 키를 눌러도 돼요.",
+                    "Super+` 키를 눌러도 돼요.",
+                ),
+            ] {
+                cx.set_global(ChosenLocale(Some(locale)));
+                let [_, help, _] = super::item_texts(Item::FollowUp, cx);
+                assert!(help.contains("Ctrl"));
+                for (saved, suffix) in [
+                    (json!({}), Some(default)),
+                    (
+                        json!({"composer.sendAlternate": "cmd-`"}),
+                        Some(override_text),
+                    ),
+                    (json!({"composer.sendAlternate": null}), None),
+                ] {
+                    cx.set_global(Prefs {
+                        keybindings: Overrides::read(Some(&saved), crate::keymap::commands()),
+                        ..Prefs::default()
+                    });
+                    let rendered = super::follow_up_help(Item::FollowUp, help, cx);
+                    assert_eq!(rendered, suffix.map(|suffix| format!("{help} {suffix}")));
+                }
+            }
+        });
     }
 
     #[test]

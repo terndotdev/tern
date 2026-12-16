@@ -115,6 +115,7 @@ pub struct Text {
     pub setting_skills_in_slash_menu_keywords: &'static str,
     pub setting_follow_up: &'static str,
     pub setting_follow_up_help: &'static str,
+    pub setting_follow_up_shortcut_help: fn(&str) -> String,
     pub setting_follow_up_keywords: &'static str,
     /// The two choices of what a message sent during a run does.
     pub follow_up_queue: &'static str,
@@ -230,6 +231,7 @@ static EN: Text = Text {
     } else {
         "What a message sent while a run goes does: wait for the run to end, or go into it now. Hold ⌘ while you click the send button, or press ⌘ + Enter, to do the other for one message."
     },
+    setting_follow_up_shortcut_help: |shortcut| format!("You can also press {shortcut}."),
     setting_follow_up_keywords: "follow-up queue steer send run composer",
     follow_up_queue: "Queue",
     follow_up_steer: "Steer",
@@ -344,6 +346,7 @@ static KO: Text = Text {
     } else {
         "실행 중에 보낸 메시지를 실행이 끝난 뒤 보낼지, 지금 실행에 보낼지 정해요. ⌘ 키를 누른 채 보내기 버튼을 누르거나 ⌘ + Enter를 누르면 그 메시지만 반대로 보내요."
     },
+    setting_follow_up_shortcut_help: |shortcut| format!("{shortcut} 키를 눌러도 돼요."),
     setting_follow_up_keywords: "follow-up queue steer 대기 지금 보내기 실행 입력창",
     follow_up_queue: "끝나면 보내기",
     follow_up_steer: "지금 보내기",
