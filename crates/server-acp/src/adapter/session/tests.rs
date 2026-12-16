@@ -20,7 +20,7 @@ use crate::testing::FakeAgent;
 pub(super) fn host() -> Arc<AcpHost> {
     Arc::new(AcpHost {
         instance: Arc::new(|_| None),
-        environment: HashMap::new(),
+        environment: Arc::new(HashMap::new),
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),

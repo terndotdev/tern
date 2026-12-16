@@ -4,24 +4,25 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::component::Root;
-use gpui_kit::{AppContext as _, Context, TestAppContext};
+use gpui_kit::{AppContext as _, Context, TestAppContext, px, size};
 use serde_json::json;
 use tern_backend::{Backend, Recorded};
 use tern_connections::servers::ServerKey;
 use tern_connections::{local_server, saved};
 use tern_core::Shell;
 use tern_protocol::command::Command;
-use tern_protocol::ids::RunId;
+use tern_protocol::ids::{RunId, ThreadId};
 use tern_protocol::server::ServerConfig;
 use tern_protocol::shell::ShellThreadStatus;
 use tern_protocol::shell::ThreadShell;
+use tern_protocol::terminal::AttachEvent;
 use tern_protocol::usage_limits::{CheckClaudeAccountInput, CheckedClaudeAccount};
 use tern_providers::claude_usage::CheckFailure;
 use tokio::sync::oneshot;
 
 use super::{
-    AccountError, Accounts, CLAUDE, Home, check_claude_accounts, logic, profiles, store,
-    switch_claude_account,
+    AccountError, Accounts, CLAUDE, Choice, Home, Phase, add, add_claude_account,
+    check_claude_accounts, finish_adding_claude, logic, profiles, store, switch_claude_account,
 };
 use crate::prefs;
 use crate::workspace::{Links, Server, Workspace, test_support};
@@ -639,5 +640,117 @@ fn refresh_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         let claude = &workspace.read(cx).claude;
         assert_eq!(claude.signed_in.as_deref(), Some("free"));
+    });
+}
+
+#[test]
+fn the_first_claude_account_signs_in_from_the_settings() {
+    crate::workspace::test_support::run_in_scratch(concat!(
+        module_path!(),
+        "::first_sign_in_in_scratch"
+    ));
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn first_sign_in_in_scratch(cx: &mut TestAppContext) {
+    let scratch = PathBuf::from(std::env::var_os("TERN_TEST_CLAUDE_FILES").unwrap());
+    assert_eq!(std::env::var_os("HOME").unwrap(), scratch.join("home"));
+    assert_eq!(std::env::var("TERN_KEYCHAIN").unwrap(), "off");
+    // A fresh Mac: nothing in the default home, and no account kept.
+    let default_home = scratch.join("claude");
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        prefs::install(
+            prefs::Prefs {
+                dismissed_local: [local_server::home_origin(local_server::DEFAULT_PORT)].into(),
+                ..Default::default()
+            },
+            cx,
+        );
+        crate::workspace::install_providers(cx);
+    });
+    let mut workspace = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
+        cx.set_global(Links(view.downgrade()));
+        workspace = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let workspace = workspace.unwrap();
+    cx.run_until_parked();
+    let local = ServerKey("ws://127.0.0.1:3774".into());
+    let _requests = cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let (mut server, requests) = fake_server(Vec::new(), cx);
+            server.config = Some(config());
+            this.servers.insert(local.clone(), server);
+            this.servers.activate(&local);
+            this.show_providers(cx);
+            this.open_claude_accounts(window, cx);
+            requests
+        })
+    });
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    draw(cx);
+    cx.update(|_, cx| add_claude_account(cx));
+    draw(cx);
+    let (folder, terminal, id) = cx.update(|_, cx| {
+        let adding = workspace.read(cx).claude.adding.as_ref().unwrap();
+        let terminal = adding.terminal.as_ref().unwrap();
+        (
+            adding.flow.folder().unwrap().to_owned(),
+            terminal.view.clone(),
+            terminal.id.clone(),
+        )
+    });
+    let thread = ThreadId(add::TERMINAL_THREAD.to_owned());
+    let receive = |event, cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|_, cx| {
+            workspace.update(cx, |this, cx| {
+                this.receive_terminal(&local, thread.clone(), id.clone(), event, cx)
+            })
+        });
+    };
+    let snapshot = tern_terminal::testing::snapshot(thread.clone(), &id);
+    receive(AttachEvent::Snapshot { snapshot }, cx);
+    cx.update(|window, cx| terminal.update(cx, |view, cx| view.focus(window, cx)));
+    draw(cx);
+    // A window narrowed to where the terminal has room for one column, with
+    // Hangul on its screen, must not take the app down.
+    let prompt = "~/문서 > claude auth login\r\n".to_owned();
+    receive(AttachEvent::Output { data: prompt }, cx);
+    for width in [400., 1200.] {
+        cx.simulate_resize(size(px(width), px(800.)));
+        draw(cx);
+    }
+    let path = profiles::profile_path(&folder).unwrap();
+    assert!(default_home.join("projects").is_dir());
+    fs::write(path.join(".claude.json"), account("first")).unwrap();
+    for _ in 0..8 {
+        cx.background_executor
+            .advance_clock(tern_providers::claude_sign_in::POLL);
+        draw(cx);
+    }
+    cx.update(|_, cx| {
+        let claude = &workspace.read(cx).claude;
+        assert_eq!(
+            claude.adding.as_ref().unwrap().flow.phase(),
+            &Phase::Finished {
+                added: "first".into()
+            }
+        );
+    });
+    cx.update(|_, cx| finish_adding_claude(Choice::Switch, cx));
+    draw(cx);
+    cx.update(|_, cx| {
+        let claude = &workspace.read(cx).claude;
+        assert!(claude.adding.is_none());
+        assert_eq!(claude.signed_in.as_deref(), Some("first"));
+        assert_eq!(claude.error, None);
     });
 }

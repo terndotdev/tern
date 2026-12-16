@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tern_server_bridge::codec::RpcError;
 use tern_server_provider::adapter::{Answer, Opened, SessionRuntime};
+use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_provider::{AdapterError, EventSink, ProviderAdapter};
 use tokio::process::Command;
 use tokio::sync::{Mutex, broadcast};
@@ -41,7 +42,8 @@ pub type Compatibility = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 pub struct CodexHost {
     pub instance: Instance,
-    pub environment: Environment,
+    /// The environment an app-server's starts from.
+    pub environment: HostEnvironment,
     pub version: String,
     pub prepare_existing: PrepareExisting,
     pub resolve_attachment: ResolveAttachment,
@@ -289,13 +291,13 @@ impl Adapter {
             let (binary, args, home) = (self.host.prepare_managed)(id, &lease.id)
                 .await?
                 .into_command()?;
-            (binary, args, home, self.host.environment.clone())
+            (binary, args, home, (self.host.environment)())
         } else {
             let launch = (self.host.prepare_existing)(id).await?;
             let environment =
                 tern_server_provider::instance_environment::merge_instance_environment(
                     &instance["environment"],
-                    &self.host.environment,
+                    &(self.host.environment)(),
                 );
             if launch.command.is_empty()
                 || launch.args.first().is_none_or(|arg| arg != "app-server")

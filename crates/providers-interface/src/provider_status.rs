@@ -51,6 +51,21 @@ pub fn lacks_claude_sdk(provider: &ServerProvider) -> bool {
             .is_some_and(|message| message.trim_start().starts_with(CLAUDE_SDK_MISSING))
 }
 
+/// How the server's message for a Claude instance whose Claude Code CLI it
+/// cannot find starts (`version_failure` in `tern-server-providers`).
+pub const CLAUDE_CLI_MISSING: &str = "Claude Agent CLI (`claude`) was not found";
+
+/// Whether `provider` is a Claude instance whose server looked for Claude
+/// Code's CLI and did not find it. The Claude Agent SDK does not bring it.
+pub fn lacks_claude_cli(provider: &ServerProvider) -> bool {
+    provider.status == ProviderStatus::Error
+        && !provider.installed
+        && provider
+            .message
+            .as_deref()
+            .is_some_and(|message| message.trim_start().starts_with(CLAUDE_CLI_MISSING))
+}
+
 /// How ready `provider` is, or `None` when the user turned it off, so the
 /// app neither offers it nor speaks of it.
 pub fn readiness(provider: &ServerProvider) -> Option<Readiness> {

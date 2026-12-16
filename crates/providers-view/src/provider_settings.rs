@@ -674,7 +674,17 @@ impl ProvidersView {
                     )
             })
             .and_then(|provider| provider.message.as_deref())
-            .map(|message| server_text(message, cx))
+            .map(|message| {
+                match (
+                    settings::known_message(message),
+                    settings::binary_path(saved),
+                ) {
+                    (Some(KnownMessage::ClaudeCliMissing), Some(path)) => {
+                        (pt.claude_cli_missing_at)(&path)
+                    }
+                    _ => server_text(message, cx),
+                }
+            })
             .or_else(|| {
                 // Upstream's words when the server gives none.
                 let fallback = match status {
@@ -1368,6 +1378,10 @@ impl ProvidersView {
                     settings::login_command(service, saved_binary.as_deref()).unwrap_or_default();
                 help_text(&(pt.sign_in_with_cli)(&command), cx)
             }
+            AccountLine::NeedsClaudeCode if saved_binary.is_some() => {
+                help_text(pt.claude_cli_fix_path, cx)
+            }
+            AccountLine::NeedsClaudeCode => help_text(pt.claude_cli_install, cx),
             AccountLine::Unknown => help_text(pt.sign_in_unknown, cx),
             AccountLine::ExternalSetup => help_text(pt.external_setup, cx),
         };
@@ -1962,6 +1976,7 @@ pub fn server_text(message: &str, cx: &App) -> String {
         Some(KnownMessage::GoogleSignInExpired) => pt.google_sign_in_expired.to_owned(),
         Some(KnownMessage::GoogleSignInFailed) => pt.google_sign_in_failed.to_owned(),
         Some(KnownMessage::GoogleSignInCancelled) => pt.google_sign_in_cancelled.to_owned(),
+        Some(KnownMessage::ClaudeCliMissing) => pt.claude_cli_missing.to_owned(),
         Some(KnownMessage::ClaudeSdkMissing) => pt.claude_sdk_missing.to_owned(),
         Some(KnownMessage::ClaudeSdkUnreachable) => pt.claude_sdk_unreachable.to_owned(),
         Some(KnownMessage::ClaudeSdkChecksum) => pt.claude_sdk_checksum.to_owned(),

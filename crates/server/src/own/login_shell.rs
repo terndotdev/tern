@@ -1,4 +1,5 @@
-//! The environment the user's login shell sets, read once as own mode starts: upstream's server
+//! The environment the user's login shell sets, read as own mode starts, and again when a provider's
+//! CLI is missing and the user may have installed it since ([`reread`]): upstream's server
 //! runs `fixPath` (`apps/server/src/os-jank.ts`) at start, so the agents it starts find the CLIs
 //! the user's shell finds even when tern starts from Finder, whose `PATH` is only
 //! `/usr/bin:/bin:/usr/sbin:/sbin`. The Rust adapters take this environment for the agents they
@@ -12,7 +13,7 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 /// What the login shell is asked for (`LOGIN_SHELL_ENV_NAMES`, without upstream's feature flags).
@@ -35,35 +36,66 @@ const LAUNCHCTL_TIMEOUT: Duration = Duration::from_secs(2);
 /// A profile that prints more than this is not read further.
 const MAX_OUTPUT: u64 = 1 << 20;
 
-static HYDRATED: OnceLock<HashMap<String, String>> = OnceLock::new();
+static HYDRATED: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
 
 /// Reads the login shell once, before own mode starts its runtime. A shell that cannot be read
 /// leaves the environment as it is, as upstream's does, with a warning.
 pub fn hydrate() {
-    let _ = HYDRATED.get_or_init(|| {
+    if current().is_some() {
+        return;
+    }
+    let mut environment: HashMap<String, String> = std::env::vars().collect();
+    hydrate_home(&mut environment);
+    hydrate_path(&mut environment, read_login_shell, read_launchctl_path);
+    keep(environment);
+}
+
+/// Reads the login shell again, since an installer such as Homebrew adds its folder to the
+/// shell's profile while tern runs. A shell that does not answer now leaves what was read
+/// before. Does nothing before [`hydrate`], as in tests that never start own mode.
+pub async fn reread() {
+    let Some(before) = current() else {
+        return;
+    };
+    let read = tokio::task::spawn_blocking(move || {
         let mut environment: HashMap<String, String> = std::env::vars().collect();
         hydrate_home(&mut environment);
-        hydrate_path(&mut environment, read_login_shell, read_launchctl_path);
-        tracing::info!(
-            path = environment.get("PATH").map_or("", String::as_str),
-            "the agents' PATH"
-        );
-        environment
+        // launchd's PATH only stands in for a shell that never answered.
+        hydrate_path(&mut environment, read_login_shell, || None)
+            .then_some(environment)
+            .filter(|environment| *environment != before)
     });
+    match read.await {
+        Ok(Some(environment)) => keep(environment),
+        Ok(None) => {}
+        Err(error) => tracing::warn!(%error, "could not read the login shell again"),
+    }
+}
+
+fn current() -> Option<HashMap<String, String>> {
+    HYDRATED
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+fn keep(environment: HashMap<String, String>) {
+    tracing::info!(
+        path = environment.get("PATH").map_or("", String::as_str),
+        "the agents' PATH"
+    );
+    *HYDRATED.write().unwrap_or_else(PoisonError::into_inner) = Some(environment);
 }
 
 /// tern-server's environment with what the login shell set, once [`hydrate`] ran; its own
 /// environment before then, as in tests that never start own mode.
 pub fn process_environment() -> HashMap<String, String> {
-    HYDRATED
-        .get()
-        .cloned()
-        .unwrap_or_else(|| std::env::vars().collect())
+    current().unwrap_or_else(|| std::env::vars().collect())
 }
 
 /// What [`hydrate`] read, to lay over tern-server's own environment; nothing before then.
 pub fn hydrated() -> HashMap<String, String> {
-    HYDRATED.get().cloned().unwrap_or_default()
+    current().unwrap_or_default()
 }
 
 /// `hydratePosixHome`: `HOME` from the user's account when it is unset.
@@ -88,12 +120,12 @@ fn account() -> Option<nix::unistd::User> {
 }
 
 /// `hydratePosixPath`: the first login shell that answers, else (on macOS) launchd's `PATH`,
-/// applied as `applyLoginShellEnvironment` does.
+/// applied as `applyLoginShellEnvironment` does. Whether a shell gave its `PATH`.
 fn hydrate_path(
     environment: &mut HashMap<String, String>,
     read_shell: impl Fn(&str, &HashMap<String, String>) -> Result<HashMap<String, String>, String>,
     read_launchctl: impl Fn() -> Option<String>,
-) {
+) -> bool {
     let user_shell = account().map(|user| user.shell.display().to_string());
     let mut shell_environment = HashMap::new();
     for shell in shell_candidates(environment.get("SHELL").map(String::as_str), user_shell) {
@@ -113,7 +145,9 @@ fn hydrate_path(
     } else {
         None
     };
+    let answered = shell_path.is_some();
     apply(environment, &shell_environment, fallback);
+    answered
 }
 
 /// `applyLoginShellEnvironment`: the shell's `PATH` entries first, then the ones tern-server
@@ -435,11 +469,13 @@ mod tests {
     #[test]
     fn a_shell_that_cannot_be_read_leaves_the_path_or_takes_launchds() {
         let mut env = environment("/usr/bin:/bin");
-        hydrate_path(
+        // Reading it again then keeps what an earlier read found.
+        let answered = hydrate_path(
             &mut env,
             |_, _| Err("no answer".into()),
             || Some("/usr/local/bin:/usr/bin".to_owned()),
         );
+        assert!(!answered);
         let expected = if cfg!(target_os = "macos") {
             "/usr/local/bin:/usr/bin:/bin"
         } else {

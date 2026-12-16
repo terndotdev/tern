@@ -11,6 +11,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_server_provider::adapter::{Operation, ProviderAdapter, SessionRuntime};
+use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_provider::instructions::PULL_REQUEST_LINKING_INSTRUCTIONS;
 use tern_server_provider::mcp_sessions::NoMcpSessions;
 use tern_server_provider::{AdapterError, EventSink};
@@ -47,6 +48,10 @@ fn entry(dir: &Path, mode: &str) -> Value {
             { "name": "chrome_crashpad_pipe_name", "value": "pipe" },
         ],
     })
+}
+
+fn fixed(environment: HashMap<String, String>) -> HostEnvironment {
+    Arc::new(move || environment.clone())
 }
 
 fn server_environment(dir: &Path) -> HashMap<String, String> {
@@ -147,7 +152,7 @@ fn each_driver_runs_with_its_own_flavor_and_a_registry_agent_does_not_run() {
     let dir = agy_folder();
     let host = AcpHost {
         instance: Arc::new(|_| None),
-        environment: server_environment(dir.path()),
+        environment: fixed(server_environment(dir.path())),
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
@@ -403,7 +408,7 @@ async fn the_users_agy_starts_with_its_environment_and_a_sign_in_link_on_stderr_
     let instances = HashMap::from([("agy".to_owned(), entry(dir.path(), "existing"))]);
     let host = AcpHost {
         instance: Arc::new(move |id| instances.get(id).cloned()),
-        environment: server_environment(dir.path()),
+        environment: fixed(server_environment(dir.path())),
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
@@ -788,7 +793,10 @@ async fn an_agent_that_speaks_acp_v2_fails_to_open_with_why() {
     });
     let host = AcpHost {
         instance: Arc::new(move |_| Some(entry.clone())),
-        environment: HashMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]),
+        environment: fixed(HashMap::from([(
+            "PATH".to_owned(),
+            "/usr/bin:/bin".to_owned(),
+        )])),
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),

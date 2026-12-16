@@ -20,8 +20,8 @@ const PATH_TTL: Duration = Duration::from_secs(10);
 pub(super) struct Passes {
     all: Mutex<Option<Pass>>,
     usage: Mutex<Option<Pass>>,
-    /// The `PATH` providers were last built with, and when it was read.
-    path: Mutex<Option<(Instant, Option<String>)>>,
+    /// When the login shell was last read again.
+    path_read: tokio::sync::Mutex<Option<Instant>>,
 }
 
 /// The pass in `slot`, or a new one running `work` until it ends.
@@ -45,37 +45,38 @@ fn join(slot: &'static str, passes: &Mutex<Option<Pass>>, work: BoxFuture<'stati
 }
 
 impl Registry {
-    /// `refreshHostPath`: when the login shell's `PATH` changed since the last look, every
-    /// enabled instance that found no CLI is built again, since a driver reads the environment
-    /// it was built with.
+    /// `refreshHostPath`: while an enabled instance finds no CLI, the login shell is read again,
+    /// and when its `PATH` changed every such instance is built again, since a driver reads the
+    /// environment it was built with.
     async fn refresh_host_path(&self) {
-        let path = {
-            let mut last = lock(&self.refresh.path);
-            if last
-                .as_ref()
-                .is_some_and(|(read, _)| read.elapsed() < PATH_TTL)
-            {
-                return;
-            }
-            let path = (self.host.environment)().get("PATH").cloned();
-            let changed = last.as_ref().is_some_and(|(_, before)| *before != path);
-            *last = Some((Instant::now(), path));
-            changed
-        };
-        if !path {
+        // Held over the read and the builds, so a request that comes meanwhile checks the
+        // instances built for the new `PATH`.
+        let mut last = self.refresh.path_read.lock().await;
+        if last.is_some_and(|read| read.elapsed() < PATH_TTL) || self.without_cli().is_empty() {
             return;
         }
-        let missing: Vec<String> = self
-            .current()
+        let path = || (self.host.environment)().get("PATH").cloned();
+        let before = path();
+        (self.host.reread_environment)().await;
+        *last = Some(Instant::now());
+        if path() == before {
+            return;
+        }
+        let missing = self.without_cli();
+        if !missing.is_empty() {
+            self.rebuild(&missing).await;
+        }
+    }
+
+    /// The enabled instances whose CLI the last check did not find.
+    fn without_cli(&self) -> Vec<String> {
+        self.current()
             .as_array()
             .into_iter()
             .flatten()
             .filter(|row| row["enabled"] == true && row["installed"] == false)
             .filter_map(|row| row["instanceId"].as_str().map(str::to_owned))
-            .collect();
-        if !missing.is_empty() {
-            self.rebuild(&missing).await;
-        }
+            .collect()
     }
 
     /// `refreshOneSource`: a full check of `instance`, listed unless it was replaced meanwhile.

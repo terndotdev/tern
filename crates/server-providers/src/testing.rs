@@ -229,6 +229,7 @@ pub fn host(dir: &Path, settings: &Value) -> io::Result<Arc<Host>> {
         settings: Settings::open(state.join("settings.json")),
         background: Arc::new(Background::default()),
         environment: Arc::new(HashMap::new),
+        reread_environment: Arc::new(|| Box::pin(async {})),
         server_version: "0.1.13".into(),
         manifest: Manifest::new(
             state,

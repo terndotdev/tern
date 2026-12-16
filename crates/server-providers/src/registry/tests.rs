@@ -148,3 +148,51 @@ async fn each_row_is_rated_against_the_manifest() {
     assert_eq!(advisory["recommendedRange"], ">=0.159.0");
     registry.close();
 }
+
+/// Homebrew adds its folder to the shell's profile while tern runs.
+#[tokio::test]
+async fn a_refresh_finds_a_cli_installed_where_the_login_shell_now_looks() {
+    let dir = tempfile::tempdir().unwrap();
+    let shell = Arc::new(Mutex::new("/usr/bin"));
+    let seen = Arc::new(Mutex::new("/usr/bin"));
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let base = Arc::into_inner(host(dir.path(), &json!({})).unwrap()).unwrap();
+    let host = Arc::new(Host {
+        environment: {
+            let seen = seen.clone();
+            Arc::new(move || [("PATH".to_owned(), lock(&seen).to_string())].into())
+        },
+        reread_environment: {
+            let (shell, seen, reads) = (shell.clone(), seen.clone(), reads.clone());
+            Arc::new(move || {
+                reads.fetch_add(1, Ordering::SeqCst);
+                *lock(&seen) = *lock(&shell);
+                Box::pin(async {})
+            })
+        },
+        ..base
+    });
+    let found = seen.clone();
+    let driver = Arc::new(FakeDriver::new("fake", move |id, _| {
+        let mut row = ready("fake", id, "t");
+        row["installed"] = json!(*lock(&found) == "/opt/homebrew/bin");
+        row
+    }));
+    let registry = Registry::new(host, vec![driver.clone()]);
+    registry.start().await;
+    until(&registry, |list| {
+        row(list, "fake").is_some_and(|row| row["checkedAt"] == "t")
+    })
+    .await;
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+
+    *lock(&shell) = "/opt/homebrew/bin";
+    let list = registry.refresh_instance("fake").await;
+    assert_eq!(row(&list, "fake").unwrap()["installed"], true);
+    assert_eq!(driver.created.load(Ordering::SeqCst), 2);
+
+    // Nothing is missing any more, so the shell is left alone.
+    registry.refresh_all().await;
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    registry.close();
+}

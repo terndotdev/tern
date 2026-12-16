@@ -15,7 +15,9 @@ use serde_json::{Map, Value, json};
 use tern_protocol::provider_setup::{AuthInteraction, AuthMethod, AuthState, InstallState};
 use tern_protocol::server::{AuthStatus, ProviderStatus, ServerProvider};
 use tern_protocol::usage_limits::RefreshProvidersInput;
-use tern_providers_interface::provider_status::{CLAUDE_SDK_MISSING, lacks_claude_sdk};
+use tern_providers_interface::provider_status::{
+    CLAUDE_CLI_MISSING, CLAUDE_SDK_MISSING, lacks_claude_cli, lacks_claude_sdk,
+};
 
 /// A card of the section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -573,6 +575,8 @@ pub enum AccountLine {
     EnterCredentials,
     /// Sign in through the server.
     SignIn,
+    /// Claude Code's CLI, which signs in, is not on the server's computer.
+    NeedsClaudeCode,
     /// The service's CLI keeps its own sign-in, and is signed out.
     SignInWithCli,
     /// The server does not know whether it is signed in.
@@ -615,6 +619,16 @@ pub struct Account {
     /// The step the sign-in waits on that the card shows under the row: a
     /// terminal's output, or the fields to fill in.
     pub step: Option<AuthInteraction>,
+}
+
+/// How to install Claude Code, on every system it runs on.
+pub const CLAUDE_CODE_SETUP: &str = "https://code.claude.com/docs/en/setup";
+
+/// Whether Claude accounts can sign in on a server that lists `providers`:
+/// Claude Code's CLI runs the sign-in, so not while the server cannot find
+/// it.
+pub fn can_add_claude_accounts(providers: &[ServerProvider]) -> bool {
+    !provider(providers, Service::Claude.default_instance()).is_some_and(lacks_claude_cli)
 }
 
 /// Whether the server signs `provider` in itself.
@@ -664,6 +678,14 @@ pub fn account(
     enabled: bool,
     cli_login: bool,
 ) -> Account {
+    if service == Service::Claude && enabled && lacks_claude_cli(provider) {
+        return Account {
+            line: AccountLine::NeedsClaudeCode,
+            actions: vec![AccountAction::OpenDocs(CLAUDE_CODE_SETUP.to_owned())],
+            failure: None,
+            step: None,
+        };
+    }
     let provider_auth = provider.auth.as_ref();
     let email = provider_auth
         .and_then(|auth| auth.email.as_deref())
@@ -1154,6 +1176,8 @@ pub fn probe(path: &Path) -> PathKind {
 /// language: those of Google's ACP runtime and sign-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KnownMessage {
+    /// The server cannot find Claude Code's CLI, `claude`.
+    ClaudeCliMissing,
     /// The Claude Agent SDK is not installed (`SDK_MISSING_MESSAGE` in
     /// `tern-server-claude`).
     ClaudeSdkMissing,
@@ -1179,7 +1203,9 @@ pub enum KnownMessage {
 /// Which [`KnownMessage`] the server's `message` is, if any.
 pub fn known_message(message: &str) -> Option<KnownMessage> {
     let message = message.trim();
-    if message.starts_with(CLAUDE_SDK_MISSING) {
+    if message.starts_with(CLAUDE_CLI_MISSING) {
+        Some(KnownMessage::ClaudeCliMissing)
+    } else if message.starts_with(CLAUDE_SDK_MISSING) {
         Some(KnownMessage::ClaudeSdkMissing)
     } else if message.starts_with("Could not download the Claude Agent SDK from the npm registry.")
     {
@@ -2156,6 +2182,37 @@ mod tests {
             GoogleMode::Existing,
             &older
         ));
+    }
+
+    /// Installing the SDK does not bring `claude`, which signs in.
+    #[test]
+    fn a_missing_claude_code_is_told_apart_from_the_sdk_and_asks_to_be_installed() {
+        let message = "Claude Agent CLI (`claude`) was not found on PATH.";
+        assert_eq!(known_message(message), Some(KnownMessage::ClaudeCliMissing));
+        let claude = |fields| provider("claudeAgent", "claudeAgent", fields);
+        let missing = claude(json!({
+            "installed": false, "status": "error", "message": message,
+            "auth": { "status": "unknown" },
+        }));
+        let row = account(Service::Claude, &missing, None, true, true);
+        assert_eq!(row.line, AccountLine::NeedsClaudeCode);
+        assert_eq!(
+            row.actions,
+            vec![AccountAction::OpenDocs(CLAUDE_CODE_SETUP.to_owned())]
+        );
+        assert!(!can_add_claude_accounts(&[missing]));
+
+        // Before the first check nothing is known to be missing.
+        let unchecked = claude(json!({
+            "installed": false, "status": "warning",
+            "message": "Claude provider status has not been checked in this session yet.",
+        }));
+        assert!(can_add_claude_accounts(&[unchecked]));
+        // Without the SDK, `claude` still signs in.
+        let without_sdk = claude(json!({
+            "installed": true, "status": "error", "message": CLAUDE_SDK_MISSING,
+        }));
+        assert!(can_add_claude_accounts(&[without_sdk]));
     }
 
     #[test]
