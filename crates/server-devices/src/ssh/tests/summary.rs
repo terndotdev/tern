@@ -111,10 +111,10 @@ async fn failed_summary_blocks_agent_and_inventory_and_survives_reconciliation()
         let settings = Settings::open(&path);
         let mut service = DeviceService::new(settings.clone(), []);
         service.registry = Some(Registry::new(fixture.base(), fixture.processes.clone()));
-        service.sync_config().await;
+        service.sync_config().await.unwrap();
         let registry = service.registry.as_ref().unwrap();
-        let host = registry.ssh("remote").unwrap();
-        service.inspect().await;
+        let host = registry.ssh("remote").unwrap().unwrap();
+        service.inspect().await.unwrap();
         let healthy = host.summary();
         assert!(healthy.hub_installed);
         service.state.publish(|state| {
@@ -147,7 +147,7 @@ async fn failed_summary_blocks_agent_and_inventory_and_survives_reconciliation()
         assert_eq!(state.devices.len(), 1);
         let before = fixture.records().len();
         unavailable(service.agent_ready("remote").await.unwrap_err());
-        service.inspect().await;
+        service.inspect().await.unwrap();
         assert_eq!(fixture.records().len(), before);
         assert_eq!(
             service.state.snapshot().hosts[0]
@@ -167,7 +167,7 @@ async fn failed_summary_blocks_agent_and_inventory_and_survives_reconciliation()
             .push(json!({"id":"other","target":"other","label":"Other"}));
         std::fs::write(&path, config.to_string()).unwrap();
         settings.reload();
-        service.sync_config().await;
+        service.sync_config().await.unwrap();
         let state = service.state.snapshot();
         assert!(state.host_statuses["remote"].status == HostStatus::Failed);
         assert_eq!(

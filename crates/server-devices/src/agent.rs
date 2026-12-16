@@ -280,7 +280,7 @@ impl DeviceService {
 
     pub async fn agent_ready(&self, host_id: &str) -> HostResult<bool> {
         let _lifecycle = self.lifecycle.lock().await;
-        self.sync_config().await;
+        self.sync_config().await?;
         self.check_agent_access()?;
         let (summary, _) = self.host(host_id)?;
         if summary.kind == crate::HostKind::Local && !summary.platforms.iter().any(|p| p.available)
@@ -300,7 +300,7 @@ impl DeviceService {
         device_id: &str,
     ) -> HostResult<Option<PathBuf>> {
         let _lifecycle = self.lifecycle.lock().await;
-        self.sync_config().await;
+        self.sync_config().await?;
         self.check_agent_access()?;
         let Some(claim) = self.state.snapshot().sessions.into_iter().find(|claim| {
             claim.thread_id == thread_id && claim.host_id == host_id && claim.device_id == device_id
@@ -328,7 +328,7 @@ impl DeviceService {
         device_id: &str,
     ) -> HostResult<AgentTarget> {
         let _lifecycle = self.lifecycle.lock().await;
-        self.sync_config().await;
+        self.sync_config().await?;
         let (summary, host) = self.host(host_id)?;
         self.check_agent_access()?;
         let claim = self

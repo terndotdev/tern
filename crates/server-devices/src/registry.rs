@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::agent::Cli;
 use crate::cloud::{eas, simlock};
-use crate::host::DeviceHost;
+use crate::host::{DeviceHost, HostResult};
 use crate::process::Processes;
 use crate::ssh::command::{Config as SshConfig, Ssh};
 use crate::ssh::{SshHost, local_target};
@@ -117,6 +117,10 @@ impl Config {
     }
 }
 
+fn unavailable(id: &str) -> Value {
+    serde_json::json!({"_tag":"DeviceHostUnavailableError","hostId":id,"reason":"The remote host registry was interrupted. Restart tern and retry."})
+}
+
 impl Registry {
     pub fn new(base: &Path, processes: Processes) -> Self {
         let base = std::path::absolute(base).unwrap_or_else(|_| base.to_owned());
@@ -129,31 +133,40 @@ impl Registry {
         }
     }
 
-    pub fn entries(&self) -> Vec<HostEntry> {
-        self.hosts
+    pub fn entries(&self) -> HostResult<Vec<HostEntry>> {
+        Ok(self
+            .hosts
             .read()
-            .expect("remote host registry")
+            .map_err(|_| unavailable(crate::LOCAL_HOST_ID))?
             .live
             .iter()
             .map(|entry| entry.host.entry())
-            .collect()
+            .collect())
     }
 
-    fn remote(&self, id: &str) -> Option<Remote> {
-        let hosts = self.hosts.read().expect("remote host registry");
-        let entry = hosts.live.iter().find(|entry| entry.config.id() == id)?;
-        Some(entry.host.clone())
+    fn remote(&self, id: &str) -> HostResult<Option<Remote>> {
+        let hosts = self.hosts.read().map_err(|_| unavailable(id))?;
+        Ok(hosts
+            .live
+            .iter()
+            .find(|entry| entry.config.id() == id)
+            .map(|entry| entry.host.clone()))
     }
 
-    pub fn ssh(&self, id: &str) -> Option<Arc<SshHost>> {
-        self.remote(id)?.ssh().cloned()
+    pub fn ssh(&self, id: &str) -> HostResult<Option<Arc<SshHost>>> {
+        Ok(self.remote(id)?.and_then(|host| host.ssh().cloned()))
     }
 
-    pub fn get(&self, id: &str) -> Option<HostEntry> {
-        Some(self.remote(id)?.entry())
+    pub fn get(&self, id: &str) -> HostResult<Option<HostEntry>> {
+        Ok(self.remote(id)?.map(|host| host.entry()))
     }
 
-    pub async fn reconcile(&self, state: &Arc<StateFeed>, settings: &Value, fixed: &[HostEntry]) {
+    pub async fn reconcile(
+        &self,
+        state: &Arc<StateFeed>,
+        settings: &Value,
+        fixed: &[HostEntry],
+    ) -> HostResult<()> {
         let mut used: BTreeSet<_> = fixed
             .iter()
             .map(|(summary, _)| summary.id.clone())
@@ -163,9 +176,12 @@ impl Registry {
             .collect();
 
         let existing = {
-            let hosts = self.hosts.read().expect("remote host registry");
+            let hosts = self
+                .hosts
+                .read()
+                .map_err(|_| unavailable(crate::LOCAL_HOST_ID))?;
             if hosts.configured == configured {
-                return;
+                return Ok(());
             }
             hosts.live.clone()
         };
@@ -244,7 +260,7 @@ impl Registry {
                 {
                     return Some(old.config.id().to_owned());
                 }
-                old.present.store(false, Ordering::Release);
+
                 removed.push(old);
                 None
             })
@@ -261,7 +277,16 @@ impl Registry {
                 }
             }))
             .collect::<Vec<_>>();
-        *self.hosts.write().expect("remote host registry") = Hosts { configured, live };
+        {
+            let mut hosts = self
+                .hosts
+                .write()
+                .map_err(|_| unavailable(crate::LOCAL_HOST_ID))?;
+            for old in &removed {
+                old.present.store(false, Ordering::Release);
+            }
+            *hosts = Hosts { configured, live };
+        }
 
         state.publish(|state| {
             let known =
@@ -296,6 +321,7 @@ impl Registry {
         stream::iter(removed)
             .for_each_concurrent(4, |entry| async move { entry.host.device().stop().await })
             .await;
+        Ok(())
     }
 }
 
@@ -313,4 +339,51 @@ fn owner(state_dir: &Path, id: &str) -> String {
         let _ = write!(value, "{byte:02x}");
     }
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DeviceService, Request, Settings};
+    use tern_server_wire::Answer;
+
+    #[tokio::test]
+    async fn interrupted_registry_fails_queued_callers_without_publishing() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut service =
+            DeviceService::new(Settings::open(&temp.path().join("settings.json")), []);
+        service.registry = Some(Registry::new(temp.path(), Processes::new(temp.path())));
+        let service = Arc::new(service);
+        let before = service.state.wire();
+        let guard = service.lifecycle.lock().await;
+        let mut calls = Vec::new();
+        for _ in 0..2 {
+            let service = service.clone();
+            calls.push(tokio::spawn(async move {
+                service
+                    .call(
+                        Request::decode("device.list", Some(serde_json::json!({}))).unwrap(),
+                        None,
+                    )
+                    .await
+            }));
+        }
+        let registry = service.registry.as_ref().unwrap();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _hosts = registry.hosts.write().unwrap();
+            panic!("interrupted reconciliation");
+        }));
+        drop(guard);
+        for task in calls {
+            let answer = tokio::time::timeout(std::time::Duration::from_secs(1), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(answer,Answer::Exit(Err(ref error)) if error["reason"].as_str().unwrap().contains("Restart"))
+            );
+        }
+        assert!(service.host("remote").is_err());
+        assert_eq!(service.state.wire(), before);
+    }
 }

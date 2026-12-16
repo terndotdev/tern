@@ -213,9 +213,7 @@ impl Subscription {
                 }
                 Err(broadcast::error::RecvError::Closed) => return None,
             };
-            let revision = item["revision"]
-                .as_u64()
-                .expect("every state has a revision");
+            let revision = item["revision"].as_u64()?;
             if revision > self.revision {
                 self.revision = revision;
                 return Some(item);
