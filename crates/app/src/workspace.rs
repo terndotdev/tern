@@ -713,6 +713,12 @@ impl Workspace {
         for endpoint in saved.endpoints {
             this.follow(endpoint, cx);
         }
+        // A later server may have started after the first one failed.
+        if !this.servers.is_empty()
+            && let Some(error) = this.connect_form.error.take()
+        {
+            this.notice = Some(error);
+        }
         let active = saved
             .active
             .map(ServerKey)
@@ -724,12 +730,7 @@ impl Workspace {
         if let Some(error) = saved.error {
             let error =
                 (tern_connections_view::text::text(locale).session_unreadable)(&error.0).into();
-            // With no server to show, the connect form says it.
-            if this.servers.is_empty() {
-                this.connect_form.error = Some(error);
-            } else {
-                this.notice = Some(error);
-            }
+            this.connection_error(error);
         }
         add_local_on_launch(&mut this, cx);
         this.load_claude_accounts(cx);
@@ -916,22 +917,55 @@ impl Workspace {
     /// Starts following `endpoint`'s server beside the others, and makes it
     /// the active one.
     fn connect(&mut self, endpoint: Endpoint, cx: &mut Context<Self>) {
-        let key = self.follow(endpoint, cx);
-        self.switch_to(&key, cx);
+        if let Some(key) = self.follow(endpoint, cx) {
+            self.switch_to(&key, cx);
+        }
+    }
+
+    fn connection_error(&mut self, error: SharedString) {
+        let message = if self.servers.is_empty() {
+            &mut self.connect_form.error
+        } else {
+            &mut self.notice
+        };
+        if let Some(previous) = message
+            && previous != &error
+        {
+            *previous = format!("{previous} {error}").into();
+        } else {
+            *message = Some(error);
+        }
     }
 
     /// Starts following `endpoint`'s server beside the others, in place of
     /// one at the same origin.
-    fn follow(&mut self, endpoint: Endpoint, cx: &mut Context<Self>) -> ServerKey {
+    fn follow(&mut self, endpoint: Endpoint, cx: &mut Context<Self>) -> Option<ServerKey> {
         let key = ServerKey(endpoint.origin.clone());
+        let token = endpoint.bearer_token.clone();
+        let started = Backend::start(
+            endpoint,
+            || tern_connections_view::front::route(key.origin(), cx),
+            self.presence.presence.subscribe(),
+        );
+        self.finish_start(key, token, started, cx)
+    }
+
+    fn finish_start(
+        &mut self,
+        key: ServerKey,
+        token: String,
+        started: std::io::Result<(Backend, tokio::sync::mpsc::UnboundedReceiver<Event>)>,
+        cx: &mut Context<Self>,
+    ) -> Option<ServerKey> {
+        let Ok((backend, mut events)) = started else {
+            self.connection_error(l10n::strings(self.locale).backend_failed.into());
+            cx.notify();
+            return None;
+        };
         if self.servers.is_active(&key) {
             // Paired again: what the old session showed goes with it.
             self.leave_server(cx);
         }
-        let token = endpoint.bearer_token.clone();
-        let route = tern_connections_view::front::route(&endpoint.origin, cx);
-        let (backend, mut events) =
-            Backend::start(endpoint, route, self.presence.presence.subscribe());
         tern_devices::server::follow_state(&backend);
         #[cfg(target_os = "macos")]
         self.follow_mac_app(&key, &backend, cx);
@@ -987,7 +1021,7 @@ impl Workspace {
             },
         );
         cx.notify();
-        key
+        Some(key)
     }
 
     /// Makes `key` the server the window works on.

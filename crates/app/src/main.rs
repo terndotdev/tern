@@ -1,3 +1,5 @@
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod app_nap;
 mod claude_accounts;
 mod claude_profiles;
@@ -438,7 +440,9 @@ fn open_toast_thread(key: &str, cx: &mut App) {
 #[cfg(target_os = "linux")]
 const LINUX_APP_ID: &str = "io.github.terndotdev.tern";
 
-fn main() {
+fn main() -> std::process::ExitCode {
+    let status = std::rc::Rc::new(std::cell::Cell::new(std::process::ExitCode::SUCCESS));
+    let launch = status.clone();
     perf::init();
     let servers = servers();
     gpui_kit::application()
@@ -573,7 +577,7 @@ fn main() {
                 }),
                 ..gpui_kit::component::TitleBar::window_options()
             };
-            let (main_window, _) = gpui_kit::open_window(options, cx, |window, cx| {
+            let opened = gpui_kit::open_window(options, cx, |window, cx| {
                 prefs::apply_appearance(Some(window), cx);
                 // Follows macOS when it turns light or dark, if set to.
                 window
@@ -589,10 +593,16 @@ fn main() {
                 workspace.update(cx, |_, cx| window_state::track(window, cx));
                 cx.set_global(workspace::Links(workspace.downgrade()));
                 workspace
-            })
-            .expect("failed to open the main window");
+            });
+            let Ok((main_window, _)) = opened else {
+                eprintln!("{}", l10n::t(cx).window_failed);
+                launch.set(std::process::ExitCode::FAILURE);
+                cx.quit();
+                return;
+            };
             cx.set_global(MainWindow(main_window));
             tern_notifications_view::toast::set_main_window(main_window, cx);
             cx.activate(true);
         });
+    status.get()
 }
