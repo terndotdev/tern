@@ -34,6 +34,8 @@ tern does not ship `@anthropic-ai/claude-agent-sdk`. Claude Code's adapter finds
 
 With neither, Claude Code still shows as usable. The SDK's row on its card in the settings offers the install, and the first message to Claude asks for it in a dialog. The install downloads the version `bridge/package-lock.json` pins from `https://registry.npmjs.org` and checks it against the lockfile before unpacking. It needs no npm of its own, only the network. The person cannot choose another version or path, because the adapter is checked against the pinned one ([server orchestration](server-orchestration.md#where-it-lives-and-how-it-ships)).
 
+The SDK does not bring Claude Code's CLI, `claude`, which the adapter runs and which signs accounts in. The user installs it, and tern-server looks for it at the path set for Claude Code, else on the login shell's `PATH`. While it is missing, the Claude Code card says so apart from the SDK's row, links to Anthropic's setup guide and does not start a sign-in. A refresh reads the login shell again, so a CLI installed while tern runs is found without a restart ([The login shell's `PATH`](server-orchestration.md#providers-in-own-mode)).
+
 ## GitHub App sign-in
 
 Set `TERN_GITHUB_APP_CLIENT_ID` in the environment that starts `tern-server` to the public

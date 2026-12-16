@@ -22,7 +22,7 @@ use tern_providers::claude_accounts::{Account, AccountError, Home};
 use tern_providers::claude_add::{Choice, Phase};
 use tern_providers::claude_switch::{Mode, Reason};
 use tern_providers::claude_usage::CheckFailure;
-use tern_providers::provider_settings::{mask_email, mask_email_in};
+use tern_providers::provider_settings::{can_add_claude_accounts, mask_email, mask_email_in};
 use tern_providers::usage_limits;
 
 use crate::email;
@@ -33,6 +33,17 @@ use tern_ui::look::{self, Lucide};
 
 fn at(cx: &App) -> &'static AccountStrings {
     t(cx).accounts
+}
+
+/// Whether Claude Code can sign an account in on the server: it is
+/// connected, and has `claude`.
+fn can_add_accounts(cx: &App) -> bool {
+    cx.try_global::<ProvidersShown>()
+        .and_then(|shown| shown.0.as_ref())
+        .is_some_and(|state| {
+            state.connected
+                && can_add_claude_accounts(state.providers.as_deref().unwrap_or_default())
+        })
 }
 
 /// What an account step's failure says.
@@ -476,10 +487,7 @@ impl ClaudeAccountsView {
             .children(current)
             .into_any_element();
         let adding = host::claude_add_shown(cx);
-        let connected = cx
-            .try_global::<ProvidersShown>()
-            .and_then(|shown| shown.0.as_ref())
-            .is_some_and(|state| state.connected);
+        let can_add = can_add_accounts(cx);
         let add = Button::new("add-claude-account")
             .outline()
             .small()
@@ -490,7 +498,7 @@ impl ClaudeAccountsView {
                 adding.as_ref().map(|adding| &adding.phase),
                 Some(Phase::Preparing)
             ))
-            .disabled(!shown.local || !connected || shown.loading || shown.busy || adding.is_some())
+            .disabled(!shown.local || !can_add || shown.loading || shown.busy || adding.is_some())
             .on_click(|_, _, cx| host::add_claude_account(cx));
         let under = v_flex()
             .gap_2()
@@ -529,6 +537,7 @@ impl ClaudeAccountsView {
 
         let id = account.id.clone();
         let adding = host::claude_add_shown(cx).is_some();
+        let can_add = can_add_accounts(cx);
         let switch = (!active).then(|| {
             let id = id.clone();
             if account.signed_in() {
@@ -552,7 +561,7 @@ impl ClaudeAccountsView {
                         &(at.sign_in_to)(account.name()),
                         account.email_name(),
                     ))
-                    .disabled(!shown.local || shown.busy || adding)
+                    .disabled(!shown.local || shown.busy || adding || !can_add)
                     .on_click(move |_, _, cx| host::sign_in_claude_again(id.clone(), cx))
             }
         });

@@ -126,6 +126,11 @@ pub struct ProviderStrings {
     pub remove_runtime: &'static str,
     pub remove_runtime_title: &'static str,
     pub remove_runtime_body: &'static str,
+    pub claude_cli_missing: &'static str,
+    /// With the path the user set.
+    pub claude_cli_missing_at: fn(&str) -> String,
+    pub claude_cli_install: &'static str,
+    pub claude_cli_fix_path: &'static str,
     pub claude_sdk: &'static str,
     pub claude_sdk_help: &'static str,
     pub claude_sdk_checking: &'static str,
@@ -333,8 +338,16 @@ static EN: Text = Text {
         remove_runtime: "Remove Downloaded Runtime",
         remove_runtime_title: "Remove the downloaded runtime?",
         remove_runtime_body: "Sign-ins and thread history are kept.",
+        claude_cli_missing: "Claude Code (`claude`) was not found. The Claude Agent SDK does not include it. Install it on the server's computer, then refresh, or set its path below.",
+        claude_cli_missing_at: |path| {
+            format!(
+                "Claude Code was not found at `{path}`. Correct the path below, or clear it to use the `claude` on PATH."
+            )
+        },
+        claude_cli_install: "Claude Code signs in, so install it first. With Homebrew, run `brew install --cask claude-code`.",
+        claude_cli_fix_path: "Claude Code signs in, so correct its path first.",
         claude_sdk: "Claude Agent SDK",
-        claude_sdk_help: "Anthropic's SDK that tern runs Claude Code with. The server installs it when you need it.",
+        claude_sdk_help: "Anthropic's SDK that tern runs Claude Code with. The server installs it when you need it. Install Claude Code (`claude`) separately.",
         claude_sdk_checking: "Checking the SDK…",
         claude_sdk_local: |version| match version {
             Some(version) => format!("Uses the SDK in the Claude adapter's folder. {version}"),
@@ -599,8 +612,16 @@ static KO: Text = Text {
         remove_runtime: "다운받은 런타임 삭제",
         remove_runtime_title: "다운받은 런타임을 삭제할까요?",
         remove_runtime_body: "로그인과 스레드 기록은 남아요.",
+        claude_cli_missing: "Claude Code(`claude`)를 찾지 못했어요. Claude Agent SDK에는 들어 있지 않아요. 서버 컴퓨터에 설치한 뒤 새로고침하거나 아래에서 경로를 정하세요.",
+        claude_cli_missing_at: |path| {
+            format!(
+                "`{path}`에서 Claude Code를 찾지 못했어요. 아래에서 경로를 고치거나, 경로를 지워 PATH에 있는 `claude`를 쓰세요."
+            )
+        },
+        claude_cli_install: "로그인하려면 먼저 Claude Code를 설치하세요. Homebrew에서는 `brew install --cask claude-code`를 실행하세요.",
+        claude_cli_fix_path: "로그인하려면 먼저 Claude Code 경로를 고치세요.",
         claude_sdk: "Claude Agent SDK",
-        claude_sdk_help: "tern이 Claude Code를 실행할 때 쓰는 Anthropic의 SDK예요. 필요할 때 서버가 설치해요.",
+        claude_sdk_help: "tern이 Claude Code를 실행할 때 쓰는 Anthropic의 SDK예요. 필요할 때 서버가 설치해요. Claude Code(`claude`)는 따로 설치하세요.",
         claude_sdk_checking: "SDK를 확인하는 중…",
         claude_sdk_local: |version| match version {
             Some(version) => format!("Claude 어댑터 폴더에 있는 SDK를 써요. {version}"),
