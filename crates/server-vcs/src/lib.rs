@@ -137,12 +137,12 @@ impl Vcs {
             return Err(Fail::Unported("a folder Git could not inspect".to_owned()));
         };
         let Some(layout) = detected else {
-            self.forget(cwd);
+            self.forget(cwd)?;
             return Ok(status::merge(&status::Local::not_a_repository(), None));
         };
         if local_only {
             let local = self.local(cwd)?;
-            let remotes = self.remotes.lock().unwrap_or_else(|e| e.into_inner());
+            let remotes = self.remotes.lock().map_err(|_| status_unavailable(cwd))?;
             let remote = remotes
                 .get(cwd)
                 .filter(|(branch, _)| *branch == local.ref_name)
@@ -156,17 +156,22 @@ impl Vcs {
         let fetched = self.fetched.clone();
         let remote = status::remote(cwd, |_, remote| {
             if let (true, Some(common_dir)) = (fetch_enabled, common_dir.as_deref()) {
-                fetch_for_status(&fetched, common_dir, remote);
+                fetch_for_status(&fetched, common_dir, remote)?;
             }
+            Ok(())
         })?;
         let local = self.local(cwd)?;
         if !remote.is_repo {
-            self.forget(cwd);
+            self.forget(cwd)?;
             return Ok(status::merge(&local, None));
         }
-        let remote = match self.source_control.remote_status(cwd, remote.details) {
+        let remote = match self
+            .source_control
+            .remote_status(cwd, remote.details)
+            .map_err(|_| status_unavailable(cwd))?
+        {
             Some(value) if value.is_null() => {
-                self.forget(cwd);
+                self.forget(cwd)?;
                 return Ok(status::merge(&local, None));
             }
             Some(value) => status::Remote::from_wire(&value).unwrap_or(remote.remote),
@@ -175,7 +180,7 @@ impl Vcs {
         let value = status::merge(&local, Some(&remote));
         self.remotes
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .map_err(|_| status_unavailable(cwd))?
             .insert(cwd.to_owned(), (local.ref_name.clone(), remote));
         Ok(value)
     }
@@ -393,11 +398,12 @@ impl Vcs {
         }
     }
 
-    fn forget(&self, cwd: &str) {
+    fn forget(&self, cwd: &str) -> git::Result<()> {
         self.remotes
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .map_err(|_| status_unavailable(cwd))?
             .remove(cwd);
+        Ok(())
     }
 
     /// The resolved `automaticGitFetchInterval`, as `resolveServerBackgroundActivitySettings`
@@ -451,8 +457,24 @@ impl Vcs {
     /// A checkout moved the branch, so the remote part read for the old one no longer holds.
     fn after_checkout(&self, cwd: &str) {
         let cwd = real_path(cwd).unwrap_or_else(|_| cwd.to_owned());
-        self.forget(&cwd);
+        if self.forget(&cwd).is_err() {
+            tracing::warn!(
+                "Could not invalidate Git status after checkout. Restart the server before refreshing status."
+            );
+        }
     }
+}
+
+fn status_unavailable(cwd: &str) -> Fail {
+    Fail::Git(git::error(
+        "GitWorkflowService.localStatus",
+        "git",
+        cwd,
+        &[(
+            "detail",
+            "Git status is unavailable. Restart the server and refresh status.".into(),
+        )],
+    ))
 }
 
 /// `ensureGitCommand`: the folder must be in a Git repository.
@@ -523,48 +545,64 @@ fn fetch_for_status(
     fetched: &Arc<Mutex<HashMap<(String, String), Instant>>>,
     common_dir: &str,
     remote: &str,
-) {
+) -> git::Result<()> {
     let key = (common_dir.to_owned(), remote.to_owned());
     {
-        let mut fetched = fetched.lock().unwrap_or_else(|e| e.into_inner());
+        let mut fetched = fetched.lock().map_err(|_| status_unavailable(common_dir))?;
         if fetched
             .get(&key)
             .is_some_and(|at| at.elapsed() < FETCH_FRESH)
         {
-            return;
+            return Ok(());
         }
         fetched.insert(key, Instant::now());
     }
+    let fetch_worker_error = || {
+        Fail::Git(git::error(
+            "GitVcsDriver.fetchRemoteForStatus.fetch",
+            "git",
+            common_dir,
+            &[(
+                "detail",
+                "The background Git worker stopped. Refresh Git status and retry.".into(),
+            )],
+        ))
+    };
     let common_dir = common_dir.to_owned();
     let remote = remote.to_owned();
     let (done, wait) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let cwd = if node::basename(&common_dir) == ".git" {
-            node::dirname(&common_dir)
-        } else {
-            common_dir.clone()
-        };
-        let _ = git::Call::new(
-            "GitVcsDriver.fetchRemoteForStatus.fetch",
-            &cwd,
-            &[
-                "--git-dir",
-                &common_dir,
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                // FETCH_HEAD is written without a lock; a user's `git pull` would fail on it.
-                "--no-write-fetch-head",
-                "--",
-                &remote,
-            ],
-        )
-        .env(FETCH_ENV)
-        .timeout(FETCH_TIMEOUT)
-        .run();
-        let _ = done.send(());
-    });
-    let _ = wait.recv_timeout(FETCH_WAIT);
+    std::thread::Builder::new()
+        .spawn(move || {
+            let cwd = if node::basename(&common_dir) == ".git" {
+                node::dirname(&common_dir)
+            } else {
+                common_dir.clone()
+            };
+            let _ = git::Call::new(
+                "GitVcsDriver.fetchRemoteForStatus.fetch",
+                &cwd,
+                &[
+                    "--git-dir",
+                    &common_dir,
+                    "fetch",
+                    "--quiet",
+                    "--no-tags",
+                    // FETCH_HEAD is written without a lock; a user's `git pull` would fail on it.
+                    "--no-write-fetch-head",
+                    "--",
+                    &remote,
+                ],
+            )
+            .env(FETCH_ENV)
+            .timeout(FETCH_TIMEOUT)
+            .run();
+            let _ = done.send(());
+        })
+        .map_err(|_| fetch_worker_error())?;
+    match wait.recv_timeout(FETCH_WAIT) {
+        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(()),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(fetch_worker_error()),
+    }
 }
 
 /// The background fetch interval in milliseconds: the `backgroundActivity` profile's, with a

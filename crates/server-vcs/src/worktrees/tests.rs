@@ -381,3 +381,21 @@ async fn a_failed_task_checkout_rolls_back_the_project_and_earlier_repositories(
         0
     );
 }
+
+#[tokio::test]
+async fn poisoned_config_table_stops_before_branch_deletion() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = repository(scratch.path(), "repo");
+    let trees = worktrees(scratch.path());
+    git(Path::new(&root), &["branch", "keep"]);
+    let _ = std::panic::catch_unwind(|| {
+        let _guard = trees.config_locks.lock().unwrap();
+        panic!("stopped writer");
+    });
+    let error = trees.delete_branch(&root, "keep", true).await.unwrap_err();
+    assert!(error.message.contains("Restart the server"));
+    assert_eq!(
+        git(Path::new(&root), &["rev-parse", "keep"]),
+        git(Path::new(&root), &["rev-parse", "HEAD"])
+    );
+}

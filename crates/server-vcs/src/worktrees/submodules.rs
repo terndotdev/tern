@@ -46,7 +46,7 @@ impl Worktrees {
         let recursive = mode == "recursive";
         let initialized = async {
             {
-                let _guard = self.config_lock(path).await;
+                let _guard = self.config_lock(path).await?;
                 self.git(Call::new(
                     "GitVcsDriver.createWorktree.initSubmodules",
                     path,

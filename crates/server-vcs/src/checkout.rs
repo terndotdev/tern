@@ -119,14 +119,22 @@ fn busy_checkout(titles: &[String]) -> String {
 }
 
 fn exists(operation: &str, cwd: &str, reference: &str) -> Result<bool> {
-    Call::new(
-        operation,
-        cwd,
-        &["show-ref", "--verify", "--quiet", reference],
-    )
-    .timeout(SHORT_TIMEOUT)
-    .run()
-    .map(|out| out.exit_code == 0)
+    let args = ["show-ref", "--verify", "--quiet", reference];
+    let out = Call::new(operation, cwd, &args)
+        .timeout(SHORT_TIMEOUT)
+        .run()?;
+    match out.exit_code {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => Err(Fail::Git(git::exit_error(
+            operation,
+            cwd,
+            args.len(),
+            git::classify_failure(&out.stderr),
+            "Could not verify the Git ref. Check the repository and retry.",
+            &out,
+        ))),
+    }
 }
 
 /// `parseRemoteNames`: longest first, so a remote whose name holds a slash matches before a
@@ -218,24 +226,17 @@ fn switch_ref_with_remote(
             ],
         )
         .timeout(SHORT_TIMEOUT)
+        .checked()
         .run()?;
-        if out.exit_code == 0 {
-            tracking_branch(&out.stdout, &remote_ref)
-        } else {
-            None
-        }
+        tracking_branch(&out.stdout, &remote_ref)
     } else {
         None
     };
     let candidate = if remote_exists && !local_exists && tracking.is_none() {
         let out = Call::new("GitVcsDriver.switchRef.remoteNames", cwd, &["remote"])
             .timeout(SHORT_TIMEOUT)
-            .run()?;
-        let remotes = if out.exit_code == 0 {
-            remote_names_longest_first(&out.stdout)
-        } else {
-            Vec::new()
-        };
+            .stdout()?;
+        let remotes = remote_names_longest_first(&out);
         branch_of_remote_ref(ref_name, &remotes).or_else(|| local_name_of_remote_ref(ref_name))
     } else {
         None
@@ -442,6 +443,42 @@ mod tests {
         assert_eq!(
             error["operation"],
             "GitVcsDriver.switchRef.localInputExists"
+        );
+    }
+
+    #[test]
+    fn broken_ref_lookup_preserves_exit_status_and_checkout() {
+        let repo = tempfile::tempdir().unwrap();
+        let cwd = repo.path().to_str().unwrap();
+        git(cwd, &["init", "-b", "main"]);
+        git(
+            cwd,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+        );
+        git(cwd, &["branch", "topic"]);
+        let broken = repo.path().join(".git/refs/remotes/origin");
+        std::fs::create_dir_all(&broken).unwrap();
+        let reference = broken.join("topic");
+        std::fs::write(&reference, format!("{}\n", "a".repeat(40))).unwrap();
+        let Err(Fail::Git(error)) = switch_ref(cwd, "origin/topic") else {
+            panic!("expected a broken ref error")
+        };
+        assert_eq!(error["operation"], REMOTE_EXISTS);
+        assert_eq!(error["exitCode"], 128);
+        assert_eq!(git(cwd, &["branch", "--show-current"]).trim(), "main");
+        std::fs::remove_file(reference).unwrap();
+        assert_eq!(
+            switch_ref(cwd, "topic").unwrap(),
+            json!({"refName":"topic"})
         );
     }
 

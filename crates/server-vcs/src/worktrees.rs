@@ -117,16 +117,26 @@ impl Worktrees {
     }
 
     /// The shared config lock of `cwd`'s repository, or `None` outside one.
-    async fn config_lock(&self, cwd: &str) -> Option<OwnedMutexGuard<()>> {
-        let common_dir = self.common_dir(cwd).await.ok().flatten()?;
+    async fn config_lock(&self, cwd: &str) -> run::Result<Option<OwnedMutexGuard<()>>> {
+        let Some(common_dir) = self.common_dir(cwd).await? else {
+            return Ok(None);
+        };
         let lock = self
             .config_locks
             .lock()
-            .expect("the lock table is never poisoned")
+            .map_err(|_| {
+                Error::git(
+                    "GitVcsDriver.sharedConfigLock",
+                    "git",
+                    cwd,
+                    "Git configuration locks are unavailable. Restart the server and retry.",
+                    &[],
+                )
+            })?
             .entry(common_dir)
             .or_default()
             .clone();
-        Some(lock.lock_owned().await)
+        Ok(Some(lock.lock_owned().await))
     }
 }
 

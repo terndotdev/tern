@@ -82,23 +82,26 @@ impl Error {
     /// The error itself with its tag and message, as an agent's launch answers a refused
     /// check (`{_tag, ...fields, message}`).
     pub fn tagged(&self) -> Value {
+        Value::Object(self.fields_with_tag())
+    }
+
+    fn fields_with_tag(&self) -> Map<String, Value> {
         let mut object = Map::new();
         object.insert("_tag".into(), json!(self.tag));
         for (key, value) in &self.fields {
             object.insert((*key).into(), value.clone());
         }
         object.insert("message".into(), json!(self.message));
-        Value::Object(object)
+        object
     }
 
     /// The error as a failed step describes it: its fields, its name and its message.
     pub fn describe(&self) -> Value {
-        let mut value = self.tagged();
-        let object = value.as_object_mut().expect("an object");
+        let mut object = self.fields_with_tag();
         let message = object.remove("message").unwrap_or_default();
         object.insert("name".into(), json!(self.tag));
         object.insert("message".into(), message);
-        value
+        Value::Object(object)
     }
 
     /// The error as `Schema.Defect` encodes it, the cause a launch error carries.
@@ -353,7 +356,7 @@ impl Worktrees {
         let mut retries = 0;
         loop {
             let result = {
-                let _guard = self.config_lock(cwd).await;
+                let _guard = self.config_lock(cwd).await?;
                 self.git(call()).await
             };
             match result {
@@ -424,7 +427,7 @@ impl Worktrees {
     /// `deleteLocalBranch`.
     pub(super) async fn delete_branch(&self, cwd: &str, branch: &str, force: bool) -> Result<()> {
         let flag = if force { "-D" } else { "-d" };
-        let _guard = self.config_lock(cwd).await;
+        let _guard = self.config_lock(cwd).await?;
         self.git(
             Call::new(
                 "GitVcsDriver.deleteLocalBranch",

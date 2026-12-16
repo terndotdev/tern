@@ -58,7 +58,7 @@ impl Worktrees {
         }
         // Parallel launches often generate the same name; choosing it under the lock that
         // serializes the renames keeps a second launch from taking the name the first is about to.
-        let _guard = self.config_lock(cwd).await;
+        let _guard = self.config_lock(cwd).await?;
         let target = match exact {
             true => new.to_owned(),
             false => {
