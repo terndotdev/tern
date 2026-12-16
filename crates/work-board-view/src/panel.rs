@@ -329,7 +329,9 @@ impl WorkBoardPanel {
             cx,
         ));
         if section.first_read {
-            return body.child(issue_skeleton(cx)).into_any_element();
+            return body
+                .child(issue_skeleton(text.loading_issues, cx))
+                .into_any_element();
         }
         if let Some(problem) = section.problem {
             let words = match problem {
@@ -519,10 +521,13 @@ impl WorkBoardPanel {
     }
 }
 
-fn issue_skeleton(cx: &App) -> Div {
+fn issue_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
     use look::SkeletonShape::{Line, Pill};
 
     v_flex()
+        .id("work-board-issues-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
         .w_full()
         .pt_2()
         .gap_0p5()

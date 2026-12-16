@@ -493,6 +493,9 @@ impl FilePanel {
             match drawn {
                 Some(Ok(drawn)) => picture_view(drawn),
                 _ => div()
+                    .id("svg-preview-loading")
+                    .role(Role::ProgressIndicator)
+                    .aria_label(t.rendering_preview)
                     .size_full()
                     .flex()
                     .items_center()
