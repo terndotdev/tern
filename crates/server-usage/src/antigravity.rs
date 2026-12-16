@@ -90,22 +90,69 @@ fn known_model(id: u64) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
-fn regex(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("a valid pattern")
-}
-
+#[expect(
+    clippy::expect_used,
+    reason = "fixed pattern with a balanced group of literal alternatives"
+)]
 static VARIANT: LazyLock<Regex> = LazyLock::new(|| {
-    regex("-(?:extra-low|low|medium|high|tiered|control|thinking|agent|orchestrator|trial|n|r)$")
+    Regex::new(
+        "-(?:extra-low|low|medium|high|tiered|control|thinking|agent|orchestrator|trial|n|r)$",
+    )
+    .expect("valid model pattern")
 });
-static ROUTER: LazyLock<Regex> =
-    LazyLock::new(|| regex("^gemini-3-flash-(?:agent(?:-[ab])?|[ab])$"));
-static CONCRETE: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"^(?:gemini-\d|claude-(?:sonnet|opus|haiku)-\d|gpt-)"));
-static PARENTHESIZED: LazyLock<Regex> = LazyLock::new(|| regex(r"\s*\(([^)]*)\)\s*$"));
-static SPACES: LazyLock<Regex> = LazyLock::new(|| regex(r"\s+"));
-static CLAUDE_VERSION_FIRST: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"^claude-(\d+(?:\.\d+)?)-(sonnet|opus|haiku)"));
-static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| regex("^model[_-]"));
+#[expect(
+    clippy::expect_used,
+    reason = "fixed pattern with balanced optional groups and an ordered a-b range"
+)]
+static ROUTER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("^gemini-3-flash-(?:agent(?:-[ab])?|[ab])$").expect("valid model pattern")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "fixed pattern with balanced groups and single digit classes"
+)]
+static CONCRETE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:gemini-\d|claude-(?:sonnet|opus|haiku)-\d|gpt-)").expect("valid model pattern")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "fixed pattern with escaped parentheses, a closed negated class and simple repetitions"
+)]
+static PARENTHESIZED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\s*\(([^)]*)\)\s*$").expect("valid model pattern"));
+#[expect(
+    clippy::expect_used,
+    reason = "fixed pattern with a single whitespace class with one quantifier"
+)]
+static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("valid model pattern"));
+#[expect(
+    clippy::expect_used,
+    reason = "fixed pattern with balanced capture groups and an escaped decimal point"
+)]
+static CLAUDE_VERSION_FIRST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^claude-(\d+(?:\.\d+)?)-(sonnet|opus|haiku)").expect("valid model pattern")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "fixed pattern with a closed class with a trailing literal hyphen"
+)]
+static PLACEHOLDER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("^model[_-]").expect("valid model pattern"));
+
+#[test]
+fn model_patterns_compile() {
+    for pattern in [
+        &VARIANT,
+        &ROUTER,
+        &CONCRETE,
+        &PARENTHESIZED,
+        &SPACES,
+        &CLAUDE_VERSION_FIRST,
+        &PLACEHOLDER,
+    ] {
+        LazyLock::force(pattern);
+    }
+}
 
 /// `antigravityRateModel`: effort and routing variants price as their base model, so two
 /// names that price alike are the same model for an id.

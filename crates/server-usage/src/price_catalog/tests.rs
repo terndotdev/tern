@@ -119,3 +119,9 @@ async fn provisional_pricing_does_not_wait_for_a_download_or_use_another_servers
         baseline::SOURCE
     );
 }
+
+#[test]
+fn price_cache_needs_a_parent_directory() {
+    let error = write_saved(Path::new(""), &saved(0)).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+}

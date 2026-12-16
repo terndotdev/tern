@@ -116,11 +116,22 @@ impl Coverage {
     }
 
     fn save(&self, path: &Path) -> std::io::Result<()> {
-        let dir = path.parent().expect("coverage is in the cache directory");
+        let dir = path.parent().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "missing coverage directory",
+            )
+        })?;
         std::fs::create_dir_all(dir)?;
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         std::io::Write::write_all(&mut temp, &serde_json::to_vec(self)?)?;
         temp.persist(path).map_err(|error| error.error)?;
         Ok(())
     }
+}
+
+#[test]
+fn coverage_needs_a_parent_directory() {
+    let error = Coverage::default().save(Path::new("")).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 }

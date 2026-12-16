@@ -211,7 +211,12 @@ fn read_saved(path: &Path) -> Option<Entry> {
 }
 
 fn write_saved(path: &Path, saved: &Saved) -> std::io::Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().expect("price cache parent"))?;
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "missing price cache directory",
+        )
+    })?)?;
     serde_json::to_writer(file.as_file_mut(), saved)?;
     file.flush()?;
     file.persist(path)?;
