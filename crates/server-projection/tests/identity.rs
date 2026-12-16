@@ -1,3 +1,5 @@
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 //! Rust's repository identities, checked byte for byte against what
 //! upstream's own `RepositoryIdentityResolver` gave the same folders
 //! (`fixtures/record-repository-identities.ts`).

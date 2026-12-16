@@ -1,3 +1,5 @@
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 //! Rust's answers to `orchestration.getTurnItem`, checked byte for byte
 //! against frames a scratch upstream server sent for the same rows
 //! (`fixtures/record-turn-items.ts`), read from own mode's database

@@ -135,7 +135,7 @@ pub fn identities_digest(projects: &[ProjectShell]) -> String {
     let mut bytes = Vec::new();
     for project in projects {
         let pair = json!([project.shell["id"], project.shell["repositoryIdentity"]]);
-        bytes.extend(serde_json::to_vec(&pair).expect("JSON encodes"));
+        bytes.extend_from_slice(pair.to_string().as_bytes());
     }
     tern_server_wire::encoding::sha256_base64url(&bytes)
 }

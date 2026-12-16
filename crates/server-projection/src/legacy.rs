@@ -376,6 +376,10 @@ fn build(thread_id: &str, row: &Row) -> Result<Built, ImportError> {
 /// back to another time when it does not; own mode takes the ISO times upstream writes.
 fn time(text: &str) -> Option<String> {
     static ISO: LazyLock<Regex> = LazyLock::new(|| {
+        #[expect(
+            clippy::expect_used,
+            reason = "The ISO timestamp pattern is a fixed literal"
+        )]
         Regex::new(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$").expect("a valid regex")
     });
     if !ISO.is_match(text) {
@@ -551,6 +555,7 @@ pub fn readable_search_text(text: &str) -> Option<String> {
     // `LINK_LABEL`, with JavaScript's `\s`.
     static LINK_LABEL: LazyLock<Regex> = LazyLock::new(|| {
         const WS: &str = r"\t\n\x0B\x0C\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
+        #[expect(clippy::expect_used, reason = "The link label pattern interpolates only the fixed WS class")]
         Regex::new(&format!(
             r"(!?\[)((?:[^\[\]\n]|\[[^\[\]\n]*\])*)(\]\((?:\\[^{WS}]|[^(){WS}\\]|\([^(){WS}]*\))*\))"
         ))

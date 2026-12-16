@@ -1,3 +1,5 @@
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 //! Rust's answers to `orchestration.getArchivedShellSnapshot` and `orchestration.subscribeShell`,
 //! checked byte for byte against the frames a scratch upstream sent for the same rows
 //! (`fixtures/record-shell.ts`), on a database built from the schema recorded at the baseline,
@@ -1064,22 +1066,23 @@ async fn a_resume_rust_cannot_replay_asks_for_the_http_snapshot_and_ends() -> Fi
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn interrupted_tail_read_stops_the_stream_after_the_snapshot() -> Fixture<()> {
+async fn interrupted_snapshot_tail_and_refresh_reads_stop_the_stream() -> Fixture<()> {
     use std::sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicUsize, Ordering},
     };
 
     #[derive(Clone)]
-    struct Interrupted(Live, Arc<AtomicBool>);
+    struct Interrupted(Live, Arc<AtomicUsize>, usize);
     impl Source for Interrupted {
         fn view<T>(
             &self,
             read: impl FnOnce(&Snapshot<'_>) -> rusqlite::Result<T>,
         ) -> Result<T, tern_server_store::ReadError> {
-            assert!(
-                !self.1.swap(true, Ordering::SeqCst),
-                "interrupt the tail reader"
+            assert_ne!(
+                self.1.fetch_add(1, Ordering::SeqCst),
+                self.2,
+                "interrupt shell reader"
             );
             self.0.view(read)
         }
@@ -1091,21 +1094,35 @@ async fn interrupted_tail_read_stops_the_stream_after_the_snapshot() -> Fixture<
         }
     }
 
-    let upstream = Upstream::new()?;
-    let store = Interrupted(upstream.live.clone(), Arc::default());
-    let enrichment = tokio::task::spawn_blocking(warmed).await??;
-    let (link, mut received) = tokio::sync::mpsc::unbounded_channel();
-    let (acks, ack_received) = tokio::sync::mpsc::unbounded_channel();
-    let task = tokio::spawn(stream::run(
-        Link(link),
-        ack_received,
-        store,
-        enrichment,
-        json!({}),
-    ));
-    assert!(matches!(sent(&mut received).await?, Sent::Chunk(_)));
-    acks.send(()).unwrap();
-    assert_eq!(sent(&mut received).await?, Sent::Stop { streaming: true });
-    task.await.unwrap();
+    // The snapshot and first tail page are unconditional. A fresh lookup then
+    // triggers the refresh read without any database commits.
+    for interrupt in 0..=2 {
+        let upstream = Upstream::new()?;
+        let store = Interrupted(upstream.live.clone(), Arc::default(), interrupt);
+        let enrichment = tokio::task::spawn_blocking(warmed).await??;
+        let (link, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let (acks, ack_received) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(stream::run(
+            Link(link),
+            ack_received,
+            store,
+            enrichment.clone(),
+            json!({}),
+        ));
+        if interrupt != 0 {
+            assert!(matches!(sent(&mut received).await?, Sent::Chunk(_)));
+            acks.send(()).unwrap();
+            if interrupt == 2 {
+                enrichment.get_available("/new-root");
+            }
+        }
+        assert_eq!(
+            sent(&mut received).await?,
+            Sent::Stop {
+                streaming: interrupt != 0
+            }
+        );
+        task.await?;
+    }
     Ok(())
 }

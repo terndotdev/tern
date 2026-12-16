@@ -336,14 +336,12 @@ pub fn project_turn_item(mut item: Map<String, Value>) -> Map<String, Value> {
             item.shift_remove("newStr");
             let failed = item.get("status").and_then(Value::as_str) == Some("failed");
             if failed
-                && diff
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .is_some_and(|diff| !js_trim(diff).is_empty())
+                && let Some(diff) = diff.as_ref().and_then(Value::as_str)
+                && !js_trim(diff).is_empty()
             {
                 item.insert(
                     "diffStr".to_owned(),
-                    truncate_detail(diff.as_ref()).expect("checked above"),
+                    Value::String(truncate(diff, MAX_DETAIL_STRING_BYTES)),
                 );
             }
         }

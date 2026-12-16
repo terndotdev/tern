@@ -210,6 +210,10 @@ fn git_config_env(
         None | Some("") => 0,
         Some(text) => {
             static COUNT: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+                #[expect(
+                    clippy::expect_used,
+                    reason = "The Git count pattern is a fixed ASCII literal"
+                )]
                 Regex::new(r"^[ \t\r\n\x0B\x0C]*(?:\+?[0-9]+|-0+)").expect("valid pattern")
             });
             if COUNT.find(text).map(|found| found.as_str()) != Some(text) {

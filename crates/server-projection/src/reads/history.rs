@@ -419,6 +419,10 @@ pub fn page(
     let subagents: Vec<Value> = if subagent_ids.is_empty() {
         Vec::new()
     } else {
+        #[expect(
+            clippy::expect_used,
+            reason = "Only a vector of string references is encoded into memory"
+        )]
         let ids = serde_json::to_string(&subagent_ids).expect("strings encode");
         let mut statement = transaction.prepare_cached(
             "SELECT payload_json FROM orchestration_v2_projection_subagents
@@ -499,7 +503,7 @@ fn materialize<'a>(
             AND item.turn_item_id = json_extract(wanted.value, '$.id')",
     )?;
     let mut payloads: HashMap<(String, String), String> = HashMap::new();
-    let mut found = statement.query([serde_json::to_string(&sources).expect("sources encode")])?;
+    let mut found = statement.query([Value::Array(sources).to_string()])?;
     while let Some(row) = found.next()? {
         payloads.insert((row.get(0)?, row.get(1)?), row.get(2)?);
     }

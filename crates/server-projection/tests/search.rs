@@ -1,3 +1,5 @@
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 //! Rust's answers to `orchestration.searchThreads`, checked byte for byte against frames
 //! a scratch upstream sent for the same rows (`fixtures/record-search.ts`), with its search
 //! index and without it, on a database built from the schema recorded at the baseline, and the

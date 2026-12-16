@@ -48,6 +48,10 @@ const DOT: &str = r"[^\n\r\x{2028}\x{2029}]";
 
 /// A pattern with `{ws}` for JavaScript's `\s` class and `{dot}` for its `.`.
 fn js_regex(pattern: &str) -> Regex {
+    #[expect(
+        clippy::expect_used,
+        reason = "pattern! builds each static regex solely from literals and the PATH, WS and DOT constants"
+    )]
     Regex::new(&pattern.replace("{ws}", WS).replace("{dot}", DOT))
         .expect("a pattern written in this module compiles")
 }

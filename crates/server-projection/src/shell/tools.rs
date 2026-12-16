@@ -147,6 +147,10 @@ const DOT: &str = r"[^\n\r\x{2028}\x{2029}]";
 const SPACE: &str = r"[\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]";
 
 fn pattern(source: &str) -> Regex {
+    #[expect(
+        clippy::expect_used,
+        reason = "Only the five literals below with fixed DOT and SPACE substitutions are compiled"
+    )]
     Regex::new(&source.replace("DOT", DOT).replace("SPACE", SPACE)).expect("a valid pattern")
 }
 

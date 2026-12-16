@@ -1034,6 +1034,10 @@ fn read_window_records(
             .iter()
             .filter_map(|item| string_field(item, key))
             .collect();
+        #[expect(
+            clippy::expect_used,
+            reason = "Only a vector of strings is encoded into memory"
+        )]
         serde_json::to_string(&ids).expect("strings encode")
     };
     let run_ids = cohort("runId");
@@ -1096,6 +1100,10 @@ fn read_window_records(
                 ),
             ],
         )?;
+        #[expect(
+            clippy::expect_used,
+            reason = "Only a vector of strings is encoded into memory"
+        )]
         serde_json::to_string(&nodes).expect("strings encode")
     };
     let latest_todo_list: Option<(String, String, Option<String>, String)> = {

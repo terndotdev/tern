@@ -36,13 +36,25 @@ pub fn to_wire(value: &mut Value) {
 /// `JSON.stringify(value)`: keys set to `undefined` left out, `undefined` in an array as `null`.
 pub fn stringify(value: &Value) -> String {
     let mut out = Vec::new();
+    #[expect(
+        clippy::expect_used,
+        reason = "Vec accepts every byte and only JSON scalars and string keys go through serde"
+    )]
     write(&mut out, value).expect("writing to memory cannot fail");
+    #[expect(
+        clippy::expect_used,
+        reason = "The writer emits only ASCII delimiters and UTF-8 JSON"
+    )]
     String::from_utf8(out).expect("JSON is UTF-8")
 }
 
 /// `Buffer.byteLength(JSON.stringify(value), "utf8")`.
 pub fn json_bytes(value: &Value) -> usize {
     let mut counter = Counter(0);
+    #[expect(
+        clippy::expect_used,
+        reason = "Counter accepts every byte and serde writes only JSON scalars and string keys"
+    )]
     write(&mut counter, value).expect("counting cannot fail");
     counter.0
 }
@@ -50,6 +62,10 @@ pub fn json_bytes(value: &Value) -> usize {
 /// The same for an object built in place.
 pub fn object_bytes(object: &Map<String, Value>) -> usize {
     let mut counter = Counter(0);
+    #[expect(
+        clippy::expect_used,
+        reason = "Counter accepts every byte and serde writes only JSON scalars and string keys"
+    )]
     write_object(&mut counter, object).expect("counting cannot fail");
     counter.0
 }
