@@ -41,19 +41,34 @@ pub fn random(bytes: usize) -> io::Result<Vec<u8>> {
 
 /// `create`: publishes `value` as secret `name`, failing with `AlreadyExists` when it exists.
 pub fn create(secrets_dir: &Path, name: &str, value: &[u8]) -> io::Result<()> {
+    publish(secrets_dir, name, value, |temp, target| {
+        std::fs::hard_link(temp, target)
+    })
+}
+
+// Finish every fallible write and permission change before publishing.
+// A failure must never mean the new credential is already installed.
+fn publish(
+    secrets_dir: &Path,
+    name: &str,
+    value: &[u8],
+    install: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    checked(name)?;
     prepare(secrets_dir)?;
     let target = path(secrets_dir, name);
     let temp = secrets_dir.join(format!("{name}.bin.{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?;
     let published = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
         file.write_all(value)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         file.sync_all()?;
-        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))?;
-        std::fs::hard_link(&temp, &target)
+        drop(file);
+        install(&temp, &target)
     })();
     let _ = std::fs::remove_file(&temp);
     published
@@ -99,20 +114,9 @@ pub fn get(secrets_dir: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
 /// `set`: writes `value` as secret `name`, replacing what was there, through a temporary file
 /// renamed into place.
 pub fn set(secrets_dir: &Path, name: &str, value: &[u8]) -> io::Result<()> {
-    checked(name)?;
-    prepare(secrets_dir)?;
-    let target = path(secrets_dir, name);
-    let temp = secrets_dir.join(format!("{name}.bin.{}.tmp", uuid::Uuid::new_v4()));
-    let written = (|| {
-        std::fs::write(&temp, value)?;
-        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))?;
-        std::fs::rename(&temp, &target)?;
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    written
+    publish(secrets_dir, name, value, |temp, target| {
+        std::fs::rename(temp, target)
+    })
 }
 
 /// `remove`: deletes secret `name`; one that is not stored is already gone.
@@ -135,4 +139,25 @@ pub fn credential_name(namespace: &str, binding_id: &str) -> String {
         "provider-auth-{}",
         tern_server_wire::encoding::sha256_hex(tuple.as_bytes())
     )
+}
+
+#[test]
+fn failed_publication_preserves_the_saved_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    set(dir.path(), "sample", b"fake-first").unwrap();
+    let error = create(dir.path(), "sample", b"fake-second").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(
+        get(dir.path(), "sample").unwrap(),
+        Some(b"fake-first".to_vec())
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_eq!(
+        std::fs::metadata(path(dir.path(), "sample"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
 }
