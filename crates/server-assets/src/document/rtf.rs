@@ -476,8 +476,10 @@ pub fn extract_rtf(
                 && rest[1].is_ascii_hexdigit()
                 && rest[2].is_ascii_hexdigit()
             {
-                let hex_str = std::str::from_utf8(&rest[1..3]).unwrap();
-                let byte = u8::from_str_radix(hex_str, 16).unwrap();
+                let byte = std::str::from_utf8(&rest[1..3])
+                    .ok()
+                    .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                    .ok_or_else(|| ExtractError::Message("Invalid RTF hex escape".into()))?;
                 if fallback > 0 {
                     fallback -= 1;
                 } else if !state.hidden() {
@@ -488,7 +490,8 @@ pub fn extract_rtf(
             }
             let alpha_len = rest.iter().take_while(|c| c.is_ascii_alphabetic()).count();
             if alpha_len > 0 {
-                let control = std::str::from_utf8(&rest[..alpha_len]).unwrap();
+                let control = std::str::from_utf8(&rest[..alpha_len])
+                    .map_err(|_| ExtractError::Message("Invalid RTF control word".into()))?;
                 let mut consumed = alpha_len;
                 let param = parse_signed_digits(&rest[consumed..]);
                 let value = param.map(|(v, len)| {
@@ -657,4 +660,15 @@ pub fn extract_rtf(
     flush_bytes(&mut encoded, &state, &fonts, &mut emitter)?;
     emitter.flush_surrogate()?;
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn invalid_binary_length_does_not_affect_the_next_rtf() {
+    let mut sink = Sink::new(".rtf");
+    let cancelled = AtomicBool::new(false);
+    assert!(extract_rtf(br"{\rtf1\bin-1", &mut sink, &cancelled).is_err());
+    let mut sink = Sink::new(".rtf");
+    extract_rtf(br"{\rtf1 A\'42}", &mut sink, &cancelled).unwrap();
+    assert_eq!(sink.finish(false).unwrap(), "AB");
 }

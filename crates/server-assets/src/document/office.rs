@@ -142,7 +142,11 @@ pub fn decode_xstring(value: &str) -> String {
     };
 
     for caps in XSTRING_ESCAPE.captures_iter(value) {
-        let m = caps.get(0).unwrap();
+        #[expect(
+            clippy::expect_used,
+            reason = "captures_iter only yields matches and group zero is the whole match"
+        )]
+        let m = caps.get(0).expect("whole XString escape");
         if m.start() > last {
             flush_high(&mut out, &mut pending_high);
             out.push_str(&value[last..m.start()]);
@@ -753,7 +757,7 @@ fn emit_epub_table(node: &XmlNode, sink: &mut Sink) -> Result<(), ExtractError> 
                     if !in_bounds && has_cell_text(cell) {
                         return Err(ExtractError::Truncation("Column limit"));
                     }
-                    if row_span != 1 {
+                    if in_bounds && row_span != 1 {
                         let end_row = if row_span == 0 {
                             u32::MAX
                         } else {
@@ -1386,7 +1390,7 @@ fn extract_xlsx(parts: &mut ArchiveParts<'_>, sink: &mut Sink) -> Result<(), Ext
                             .saturating_sub(1)
                     })
                     .unwrap_or(next_column);
-                next_column = column + 1;
+                next_column = column.saturating_add(1);
 
                 let is_populated = {
                     let value = find_first(cell, &["v"], &[]);
@@ -1672,4 +1676,17 @@ fn extract_epub(parts: &mut ArchiveParts<'_>, sink: &mut Sink) -> Result<bool, E
         emit_paragraphs(&chapter, sink)?;
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_spans_past_the_column_limit_leave_the_next_row_readable() {
+        let root = parse_xml(r#"<table><tr><td colspan="999">A</td><td rowspan="2"/></tr><tr><td>B</td></tr></table>"#, ".epub", None, None, &AtomicBool::new(false)).unwrap();
+        let mut sink = Sink::new(".epub");
+        emit_epub_table(root.child_nodes().next().unwrap(), &mut sink).unwrap();
+        assert_eq!(sink.finish(false).unwrap(), "A\nB");
+    }
 }

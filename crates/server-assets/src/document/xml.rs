@@ -631,7 +631,9 @@ fn has_important_display_none(style: &str) -> bool {
             }
             declarations.push_str("\"\"");
         } else {
-            let ch = style[i..].chars().next().unwrap();
+            let Some(ch) = style.get(i..).and_then(|rest| rest.chars().next()) else {
+                return false;
+            };
             declarations.push(ch);
             i += ch.len_utf8();
         }
@@ -1143,10 +1145,10 @@ fn handle_close(
     word_styles: &mut Option<WordStylesMode<'_>>,
     odf_text_styles: &mut Option<&mut OdfTextStyles>,
 ) -> Result<(), ExtractError> {
-    if stack.len() <= 1 {
-        return Err(ExtractError::Message("Unexpected closing tag".into()));
-    }
-    let frame = stack.pop().unwrap();
+    let frame = stack
+        .pop()
+        .filter(|_| !stack.is_empty())
+        .ok_or_else(|| ExtractError::Message("Unexpected closing tag".into()))?;
     let mut node = frame.node;
     let raw_name = frame.raw_name;
     let raw_attrs = frame.raw_attrs;
@@ -1706,10 +1708,13 @@ pub fn parse_xml(
         }
     }
 
-    if stack.len() != 1 {
+    if stack.len() > 1 {
         return Err(ExtractError::Message("Unclosed XML tag".into()));
     }
-    Ok(stack.pop().unwrap().node)
+    stack
+        .pop()
+        .map(|frame| frame.node)
+        .ok_or_else(|| ExtractError::Message("Missing XML root".into()))
 }
 
 fn decode_xml_bytes(data: &[u8]) -> String {
@@ -1812,4 +1817,22 @@ pub fn read_archive(
         }
     }
     Ok(files)
+}
+
+#[cfg(test)]
+#[test]
+fn truncated_xml_does_not_affect_the_next_document() {
+    let cancelled = AtomicBool::new(false);
+    let parse = |text| parse_xml(text, ".docx", None, None, &cancelled);
+    assert!(parse("<p><t>partial").is_err());
+    assert!(parse("</p>").is_err());
+    assert_eq!(
+        parse("<p>한글</p>")
+            .unwrap()
+            .child_nodes()
+            .next()
+            .unwrap()
+            .name,
+        "p"
+    );
 }
