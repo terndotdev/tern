@@ -36,5 +36,8 @@ url.workspace = true
 uuid.workspace = true
 webpki-roots = "1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = "0.3"
+
 [lints]
 workspace = true

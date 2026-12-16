@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::AGENT_THREAD_ENV;
+use super::locale::names_locale;
 use super::shell::normalize_lexical;
 
 /// The default instances of the built-in drivers tern runs (upstream's, without the drivers
@@ -117,12 +118,15 @@ fn strip_appimage_runtime_env(env: &mut BTreeMap<String, String>) {
     }
 }
 
+/// `utf8_locale` is the `LANG` of a terminal whose environment names no
+/// locale.
 pub fn create_spawn_env(
     base_env: &BTreeMap<String, String>,
     runtime_env: Option<&BTreeMap<String, String>>,
     home: &Path,
     thread_id: &str,
     app_version: &str,
+    utf8_locale: &str,
 ) -> Vec<(OsString, OsString)> {
     let mut spawn_env = BTreeMap::new();
     for (key, value) in base_env {
@@ -143,6 +147,9 @@ pub fn create_spawn_env(
     let runtime_overrode_colorterm = runtime_env.is_some_and(|env| env.contains_key("COLORTERM"));
     if colorterm_unset && !runtime_overrode_colorterm {
         spawn_env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
+    }
+    if !names_locale(&spawn_env) {
+        spawn_env.insert("LANG".to_owned(), utf8_locale.to_owned());
     }
     let fish_features = spawn_env.get("fish_features").cloned();
     if !fish_features

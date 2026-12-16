@@ -9066,6 +9066,7 @@ dependencies = [
  "hyper-util",
  "jiff",
  "nix 0.32.0",
+ "objc2-core-foundation",
  "portable-pty",
  "regex",
  "rustls",
