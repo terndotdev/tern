@@ -793,7 +793,13 @@ struct TextGenerationTable {
 
 fn text_generation_table() -> &'static TextGenerationTable {
     static TABLE: std::sync::OnceLock<TextGenerationTable> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| serde_json::from_str(TEXT_GENERATION).expect("the recorded table reads"))
+    #[expect(
+        clippy::expect_used,
+        reason = "bundled_text_generation_decode checks this exact included JSON against the same type"
+    )]
+    let table = TABLE
+        .get_or_init(|| serde_json::from_str(TEXT_GENERATION).expect("the recorded table reads"));
+    table
 }
 
 /// `resolveProviderInstanceEnabled`.
@@ -1634,3 +1640,8 @@ mod tests {
 
 #[cfg(test)]
 mod failures;
+
+#[test]
+fn bundled_text_generation_decode() {
+    serde_json::from_str::<TextGenerationTable>(TEXT_GENERATION).unwrap();
+}

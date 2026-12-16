@@ -328,7 +328,8 @@ fn delete_sequences(transaction: &Transaction<'_>, sequences: &[i64]) -> rusqlit
     }
     transaction.execute(
         "DELETE FROM orchestration_events WHERE sequence IN (SELECT value FROM json_each(?1))",
-        [serde_json::to_string(sequences).expect("numbers encode")],
+        [serde_json::to_string(sequences)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?],
     )
 }
 
@@ -406,7 +407,8 @@ fn prune_imported_legacy_history(
                 transaction.execute(
                     "DELETE FROM orchestration_command_receipts \
                      WHERE command_id IN (SELECT value FROM json_each(?1))",
-                    [serde_json::to_string(&obsolete).expect("strings encode")],
+                    [serde_json::to_string(&obsolete)
+                        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?],
                 )
             })?;
         }

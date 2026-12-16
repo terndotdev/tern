@@ -47,7 +47,13 @@ struct Table {
 
 fn table() -> &'static Table {
     static TABLE_ONCE: OnceLock<Table> = OnceLock::new();
-    TABLE_ONCE.get_or_init(|| serde_json::from_str(TABLE).expect("the recorded secret fields read"))
+    #[expect(
+        clippy::expect_used,
+        reason = "bundled_secret_fields_decode checks this exact included JSON against the same type"
+    )]
+    let table = TABLE_ONCE
+        .get_or_init(|| serde_json::from_str(TABLE).expect("the recorded secret fields read"));
+    table
 }
 
 fn encode(text: &str) -> String {
@@ -1011,4 +1017,9 @@ mod tests {
         // Only `cliproxy` sources reach a client that does not read HTTP ones.
         assert_eq!(client["usageLimitSources"], json!({}));
     }
+}
+
+#[test]
+fn bundled_secret_fields_decode() {
+    serde_json::from_str::<Table>(TABLE).unwrap();
 }
