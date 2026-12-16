@@ -31,6 +31,13 @@ pub const LISTEN: &str = "127.0.0.1:0";
 const LISTENING: &str = "tern-server listening on http://";
 /// What the server prints before tern's session, which is never logged.
 const SESSION: &str = "tern-server session ";
+/// Has macOS's allocator give empty pages back as they empty. By default it
+/// keeps the pages a burst of reads freed, so a server that ran for hours held
+/// several times the memory it used (#615). The allocator reads it once, as the
+/// process starts, so the server cannot set it for itself; `tern-server` drops
+/// it at start, so what the server runs does not take it on. Apple does not
+/// document it, and an allocator that does not know it ignores it.
+const SPACE_EFFICIENT: (&str, &str) = ("MallocSpaceEfficient", "1");
 /// How long the server may take to listen. It opens its database and may
 /// bring an old one up to date first.
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -152,6 +159,9 @@ impl Front {
         )];
         if let Some(bridge) = &own.bridge {
             env.push(("TERN_BRIDGE".into(), bridge.clone().into_os_string()));
+        }
+        if cfg!(target_os = "macos") {
+            env.push((SPACE_EFFICIENT.0.into(), SPACE_EFFICIENT.1.into()));
         }
         let launch = Launch {
             args: own_args(&own.base_dir),
@@ -506,6 +516,21 @@ mod tests {
         assert!(exited.recv_timeout(Duration::from_millis(200)).is_err());
         let logged = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(!logged.contains("secret.token"), "{logged}");
+        let _ = std::fs::remove_dir_all(binary.parent().unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_servers_allocator_gives_empty_pages_back() {
+        let (binary, log) = stand_in(
+            "allocator",
+            "echo \"allocator $MallocSpaceEfficient\"; echo 'tern-server session t'; \
+             echo 'tern-server listening on http://127.0.0.1:54321'; cat > /dev/null",
+        );
+        let (front, _, _) = Front::start(&binary, &own(), &log, |_| {}).unwrap();
+        front.stop();
+        let logged = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(logged.contains("allocator 1\n"), "{logged}");
         let _ = std::fs::remove_dir_all(binary.parent().unwrap());
     }
 
