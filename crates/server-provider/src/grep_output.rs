@@ -25,13 +25,18 @@ const PREVIEW_BUDGET_CHARS: usize = 8_000;
 const NOTE_MAX_CHARS: usize = 500;
 
 fn regex(pattern: &str) -> Regex {
-    Regex::new(
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed grep expressions substitute complete whitespace and line-terminator classes at standalone placeholders"
+    )]
+    let compiled = Regex::new(
         &pattern
             .replace("{s}", &space())
             .replace("{S}", &non_space())
             .replace("{dot}", DOT),
     )
-    .expect("the pattern compiles")
+    .expect("the pattern compiles");
+    compiled
 }
 
 static SUMMARY_LINE: LazyLock<Regex> =

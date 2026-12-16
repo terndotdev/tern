@@ -33,7 +33,13 @@ pub fn normalize_mcp_http_url(value: Option<&Value>) -> Option<String> {
 }
 
 static QUALIFIED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"^(?i-u:mcp)__({DOT}+?)__({DOT}+)$")).expect("the pattern compiles")
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed MCP name expression repeats DOT, a complete negated line-terminator class, in two captures"
+    )]
+    let compiled =
+        Regex::new(&format!(r"^(?i-u:mcp)__({DOT}+?)__({DOT}+)$")).expect("the pattern compiles");
+    compiled
 });
 
 /// `[_-]+` as one space.

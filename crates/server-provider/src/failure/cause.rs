@@ -47,26 +47,46 @@ fn reason_of(reason: &str) -> Option<&'static str> {
 }
 
 // macOS privacy protection (TCC) refuses a CLI the project folder with EPERM.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression uses literal alternatives and ASCII word boundaries"
+)]
 static PERMISSION_DENIED_OUTPUT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?-u:\b)EPERM(?-u:\b)|Operation not permitted").expect("the pattern compiles")
 });
 // codex_protocol::protocol::validate_thread_goal_objective
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression uses anchored literal alternatives and a bounded ASCII digit class"
+)]
 static CODEX_GOAL_VALIDATION_MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^goal objective must (?:not be empty|be at most [0-9]{1,6} characters)$")
         .expect("the pattern compiles")
 });
 // OpenCode's /goal command rejecting an objective longer than it accepts.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression uses anchored literals, escaped parentheses and bounded ASCII digit classes"
+)]
 static OPENCODE_GOAL_LENGTH_REJECTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^A goal objective is limited to [0-9]{1,6} characters \(got [0-9]{1,9}\)\.$")
         .expect("the pattern compiles")
 });
 // codex_config::ConstraintError::InvalidValue for a managed requirements.toml or cloud policy.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression captures two literal keys and an ASCII letter class with a bounded repeat"
+)]
 static CODEX_ACCESS_REQUIREMENT_REJECTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"invalid value for `(approval_policy|sandbox_mode)`: `([A-Za-z]{1,32})` is not in the allowed set ",
     )
     .expect("the pattern compiles")
 });
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression anchors the literal SIG and a bounded ASCII alphanumeric class"
+)]
 static SIGNAL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^SIG[A-Z0-9]{1,16}$").expect("the pattern compiles"));
 

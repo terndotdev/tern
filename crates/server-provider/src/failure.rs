@@ -51,12 +51,20 @@ pub const PROVIDER_RETRY_BUDGET_MS: u64 = 10 * 60 * 1000;
 
 // Gateways answer an oversized body with a 413 page; resending the same history fails
 // identically.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed 413 expression uses a checked-in whitespace class, literal alternatives and an ASCII word boundary"
+)]
 static REQUEST_TOO_LARGE_STATUS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"(?i)^[{SPACE_CLASS}]*(?:(?:API Error|Error|HTTP|status)(?:[{SPACE_CLASS}]*:)?[{SPACE_CLASS}]*)?413(?-u:\b)"
     ))
     .expect("the pattern compiles")
 });
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression uses literal error phrases and ASCII word boundaries"
+)]
 static REQUEST_TOO_LARGE_REASON: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?-u:\b)(?:Request Entity|Payload|Content) Too Large(?-u:\b)")
         .expect("the pattern compiles")
@@ -64,6 +72,10 @@ static REQUEST_TOO_LARGE_REASON: LazyLock<Regex> = LazyLock::new(|| {
 const REQUEST_TOO_LARGE_MESSAGE: &str = "This thread's request is too large for the provider (HTTP 413), so retrying fails the same way. Start a fresh session with /clear, or continue in a new thread.";
 
 // `GoogleAccountVerificationUrl`: `^https://accounts\.google\.com/(?:v3/)?signin/continue\?[^\s\p{Cc}\\#]+$`.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed Google URL expression uses escaped URL punctuation and excludes the checked-in whitespace class and control characters"
+)]
 static GOOGLE_ACCOUNT_VERIFICATION_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"^https://accounts\.google\.com/(?:v3/)?signin/continue\?[^{SPACE_CLASS}\p{{Cc}}\\#]+$"

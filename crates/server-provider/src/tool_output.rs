@@ -420,28 +420,56 @@ pub fn mcp_app_from_tool_item(tool_name: Option<&str>, output: Option<&Value>) -
         .then(|| app.clone())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression consists of literal alternatives with ASCII case folding"
+)]
 static FAILURE_HINT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i-u)enoent|no such|no files found|not found|commandnotfound|not recognized|cannot (?:find path|be found)|exit",
     )
     .expect("the pattern compiles")
 });
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression consists of literal alternatives with ASCII case folding"
+)]
 static FAILURE_NEEDLES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i-u)file not found|no files found|enoent|no such file|commandnotfoundexception|command not found|is not recognized as the name of a cmdlet|a parameter cannot be found that matches parameter name",
     )
     .expect("the pattern compiles")
 });
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression is a literal phrase with ASCII case folding"
+)]
 static CANNOT_FIND_PATH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i-u)cannot find path").expect("the pattern compiles"));
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression is a literal phrase with ASCII case folding"
+)]
 static DOES_NOT_EXIST: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i-u)because it does not exist").expect("the pattern compiles"));
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression is a literal phrase with ASCII case folding"
+)]
 static NOT_RECOGNIZED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i-u)is not recognized").expect("the pattern compiles"));
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression is a literal phrase with ASCII case folding"
+)]
 static THE_TERM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i-u)the term '").expect("the pattern compiles"));
 // JavaScript's `\s` holds its Unicode white space; `\d`, `\b` and case folding without the `u`
 // flag are ASCII.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression uses the checked-in whitespace class outside other classes, then a positive ASCII exit code"
+)]
 static EXITED_WITH_CODE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"(?i-u:exit(?:ed)? with exit code){}+(?-u:[1-9][0-9]*)",
@@ -449,6 +477,10 @@ static EXITED_WITH_CODE: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("the pattern compiles")
 });
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed expression uses the checked-in whitespace class outside other classes, then a positive ASCII exit code and word boundary"
+)]
 static EXIT_CODE: LazyLock<Regex> = LazyLock::new(|| {
     let s = space();
     Regex::new(&format!(

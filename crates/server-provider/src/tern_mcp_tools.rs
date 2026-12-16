@@ -322,7 +322,13 @@ const SPACE: &str =
 const ANY: &str = r"[^\n\r\x{2028}\x{2029}]";
 
 fn regex(pattern: &str) -> Regex {
-    Regex::new(&pattern.replace("{s}", SPACE).replace("{any}", ANY)).expect("a valid pattern")
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed tool-name expressions substitute complete whitespace and line-terminator classes at standalone placeholders"
+    )]
+    let compiled =
+        Regex::new(&pattern.replace("{s}", SPACE).replace("{any}", ANY)).expect("a valid pattern");
+    compiled
 }
 
 static COMPLETION_SUFFIX: LazyLock<Regex> =

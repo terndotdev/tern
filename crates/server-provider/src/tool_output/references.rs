@@ -99,6 +99,10 @@ pub fn read_html_render_reference(value: &Value) -> Option<Value> {
 
 /// `DOMAIN_PATTERN`: a scheme-qualified origin, with an optional `*.` subdomain wildcard.
 fn is_domain(domain: &str) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed expression uses literal schemes, escaped dots and a wildcard, and ASCII classes for hosts and bounded ports"
+    )]
     static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?i-u)^(?:https?|wss?)://(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::[0-9]{1,5})?$",

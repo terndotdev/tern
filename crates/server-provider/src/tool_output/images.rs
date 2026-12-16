@@ -97,13 +97,10 @@ pub fn mcp_tool_result_output(
         _ => true,
     });
     if let Some(structured) = structured_content.filter(|value| !value.is_null())
-        && content.is_some_and(|content| !tool_output_images(content).is_empty())
+        && let Some(content) = content.filter(|content| !tool_output_images(content).is_empty())
     {
         let mut output = Map::new();
-        output.insert(
-            "content".to_owned(),
-            content.cloned().expect("checked above"),
-        );
+        output.insert("content".to_owned(), content.clone());
         output.insert("structuredContent".to_owned(), structured.clone());
         return Some(Value::Object(output));
     }
@@ -124,10 +121,12 @@ pub fn omit_tool_output_image_data(value: &Value) -> Value {
     };
     match value {
         Value::Array(blocks) => Value::Array(blocks.iter().map(omit).collect()),
-        Value::Object(object) if object.get("content").is_some_and(Value::is_array) => {
+        Value::Object(object) => {
+            let Some(Value::Array(blocks)) = object.get("content") else {
+                return omit(value);
+            };
+            let content = Value::Array(blocks.iter().map(omit).collect());
             let mut object = object.clone();
-            let content = object["content"].as_array().expect("checked above");
-            let content = Value::Array(content.iter().map(omit).collect());
             // `{ ...value, content }` keeps `content` where it was.
             object.insert("content".to_owned(), content);
             Value::Object(object)
