@@ -390,7 +390,7 @@ pub fn frame_point(degrees: i32, x: f32, y: f32) -> (f32, f32) {
 
 /// The way each screen was last drawn, so each stream's frames turn by their
 /// own screen while the hub's reports move to another after a fold.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Turns {
     shown: Vec<(Feed, Orientation)>,
 }
@@ -415,6 +415,61 @@ impl Turns {
             .map(|(_, shown)| *shown)
             .unwrap_or_default();
         rotation(shown, width, height)
+    }
+}
+
+/// The helper is the sole writer. Publish the chosen feed together with
+/// the last orientation reported for each screen, even across reconnects.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+pub(crate) struct Screens(tokio::sync::watch::Sender<ScreenState>);
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct ScreenState {
+    shown: Option<Feed>,
+    turns: Turns,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl ScreenState {
+    fn rotation(&self, feed: Feed, (width, height): (f32, f32)) -> Option<i32> {
+        (self.shown.unwrap_or(Feed::Main) == feed).then(|| self.turns.rotation(feed, width, height))
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Screens {
+    pub(crate) fn record(&self, screen: &ScreenConfig) {
+        let mut turns = self.0.borrow().turns.clone();
+        turns.record(screen);
+        self.0.send_replace(ScreenState {
+            shown: Some(screen.feed()),
+            turns,
+        });
+    }
+
+    /// Rotate without holding a read guard. A fold or a change of orientation
+    /// during that work can make the frame obsolete. Keep the final read
+    /// guard until the event is queued so a new report cannot overtake it.
+    pub(crate) fn show_frame<T>(
+        &self,
+        feed: Feed,
+        size: (f32, f32),
+        rotate: impl FnOnce(i32) -> Option<T>,
+        stopped: impl FnOnce() -> bool,
+        enqueue: impl FnOnce(T),
+    ) {
+        let Some(degrees) = self.0.borrow().rotation(feed, size) else {
+            return;
+        };
+        let Some(frame) = rotate(degrees) else {
+            return;
+        };
+        let current = self.0.borrow();
+        if !stopped() && current.rotation(feed, size) == Some(degrees) {
+            enqueue(frame);
+        }
     }
 }
 
@@ -1247,6 +1302,52 @@ mod tests {
         assert_eq!(turns.rotation(Feed::Screen(COVER_SCREEN), 1398., 2034.), 0);
         // A screen never reported is drawn upright.
         assert_eq!(turns.rotation(Feed::Main, 1206., 2622.), 0);
+    }
+
+    #[test]
+    fn only_frames_still_current_after_rotation_are_queued() {
+        let screens = Screens::default();
+        let inner = ScreenConfig {
+            screen_orientation: Some(Orientation::LandscapeLeft),
+            ..duo(180., INNER_SCREEN)
+        };
+        let cover = duo(0., COVER_SCREEN);
+        let mut queued = Vec::new();
+        let mut frame = |feed, during: Option<&ScreenConfig>, stopped| {
+            screens.show_frame(
+                feed,
+                (1206., 2622.),
+                |degrees| {
+                    if let Some(report) = during {
+                        screens.record(report);
+                    }
+                    Some(degrees)
+                },
+                || stopped,
+                |degrees| queued.push((feed, degrees)),
+            );
+        };
+        frame(Feed::Main, None, false);
+        screens.record(&inner);
+        frame(Feed::Main, None, false);
+        frame(inner.feed(), Some(&cover), false);
+        frame(cover.feed(), None, false);
+        // Unfold before the hub catches up. Keep the inner screen's rotation.
+        let lagging = duo(180., COVER_SCREEN);
+        screens.record(&lagging);
+        frame(inner.feed(), Some(&lagging), false);
+        frame(inner.feed(), Some(&duo(180., INNER_SCREEN)), false);
+        frame(inner.feed(), None, true);
+        frame(inner.feed(), None, false);
+        assert_eq!(
+            queued,
+            [
+                (Feed::Main, 0),
+                (cover.feed(), 0),
+                (inner.feed(), 90),
+                (inner.feed(), 0)
+            ]
+        );
     }
 
     #[test]
