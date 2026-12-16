@@ -44,7 +44,7 @@ async fn open_routes_preview_and_releases_the_agent_session_and_billing() {
                     assert_eq!(value["params"]["command"], "close");
                     assert_eq!(value["params"]["session"], value["id"]);
                     assert!(value["id"].as_str().unwrap().starts_with("tern-"));
-                    json!({"error":{"data":{"code":"SESSION_NOT_FOUND"}}})
+                    json!({"jsonrpc":"2.0","id":value["id"],"error":{"data":{"code":"SESSION_NOT_FOUND"}}})
                 }
                 "/graphql" => {
                     assert_eq!(auth, "Bearer fake-account-token");
@@ -201,4 +201,55 @@ async fn poisoned_sessions_never_clear_the_ledger_or_confirm_a_stop() {
     assert!(host.agent_binding("missing").await.is_err());
     host.stop().await;
     assert_eq!(std::fs::read(host.ledger).unwrap(), b"saved");
+}
+
+#[tokio::test]
+async fn release_rejects_malformed_and_unrelated_agent_replies_before_retry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let step = AtomicUsize::new(0);
+    let fake = Fake::start(
+        move |_, _, _, _, request| match step.fetch_add(1, Ordering::Relaxed) {
+            0 => (StatusCode::OK, Bytes::from_static(b"{")),
+            1 => json_response(json!({"jsonrpc":"2.0","id":"wrong","result":{"ok":true}})),
+            2 => json_response(
+                json!({"jsonrpc":"2.0","id":request["id"],"result":{"ok":true},"error":{"code":1}}),
+            ),
+            _ => json_response(json!({"jsonrpc":"2.0","id":request["id"],"result":{"ok":true}})),
+        },
+    )
+    .await;
+    let endpoint = Endpoint::new(&fake.origin, "fake-token", false).unwrap();
+    let http = Http::default();
+    let session = Session {
+        thread_id: "thread".into(),
+        host_id: "fake".into(),
+        device_id: "phone".into(),
+        platform: DevicePlatform::Android,
+        opened_at: String::new(),
+    };
+    for _ in 0..3 {
+        assert!(release(&http, &endpoint, &session).await.is_err());
+    }
+    release(&http, &endpoint, &session).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let disconnected = Endpoint::new(
+        &format!("http://{}", listener.local_addr().unwrap()),
+        "fake-token",
+        false,
+    )
+    .unwrap();
+    let worker = tokio::spawn(async move {
+        drop(listener.accept().await.unwrap());
+    });
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            release(&http, &disconnected, &session)
+        )
+        .await
+        .unwrap()
+        .is_err()
+    );
+    worker.await.unwrap();
+    release(&http, &endpoint, &session).await.unwrap();
 }

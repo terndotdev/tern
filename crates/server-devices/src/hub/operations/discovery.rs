@@ -275,25 +275,31 @@ fn error_head(text: &str) -> String {
 }
 
 fn report_warning(error: &HubWarning, android: bool, avds: bool) -> bool {
-    static MISSING_PLIST: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"/CoreSimulator/Devices/[^/]+/device\.plist:$").unwrap());
-    static ENOENT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?:^Error:\s*ENOENT:|\bcode:\s*['"]ENOENT['"])"#).unwrap());
+    static MISSING_PLIST: LazyLock<Result<Regex, regex::Error>> =
+        LazyLock::new(|| Regex::new(r"/CoreSimulator/Devices/[^/]+/device\.plist:$"));
+    static ENOENT: LazyLock<Result<Regex, regex::Error>> =
+        LazyLock::new(|| Regex::new(r#"(?:^Error:\s*ENOENT:|\bcode:\s*['"]ENOENT['"])"#));
     let message = &error.message;
     let expected_android = !android && message.starts_with("[android-utils] ")
         || !avds && message.starts_with(AVDS_FAILED);
     let deleted_simulator = message
         .starts_with("[apple-utils] Failed to read CoreSimulator plist at ")
-        && MISSING_PLIST.is_match(message)
-        && ENOENT.is_match(error.error.as_deref().unwrap_or(""));
+        && MISSING_PLIST
+            .as_ref()
+            .is_ok_and(|pattern| pattern.is_match(message))
+        && ENOENT
+            .as_ref()
+            .is_ok_and(|pattern| pattern.is_match(error.error.as_deref().unwrap_or("")));
     !(expected_android || deleted_simulator)
 }
 
 fn ios_listing_failed(message: &str) -> bool {
-    static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
+    static FAILURE: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
         Regex::new(
-        r"^\[apple-utils\] (?:Failed to (?:run `xcrun simctl list devices|parse JSON output:|list devices:)|`xcrun simctl list devices --json` did not respond within )"
-    ).unwrap()
+            r"^\[apple-utils\] (?:Failed to (?:run `xcrun simctl list devices|parse JSON output:|list devices:)|`xcrun simctl list devices --json` did not respond within )",
+        )
     });
-    FAILURE.is_match(message)
+    FAILURE
+        .as_ref()
+        .is_ok_and(|pattern| pattern.is_match(message))
 }

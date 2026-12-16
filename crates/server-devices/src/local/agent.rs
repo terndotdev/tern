@@ -87,7 +87,7 @@ impl Agent {
             endpoint = Some(registered);
         }
         if endpoint.is_none() {
-            let _ = run_cli(
+            run_cli(
                 &processes,
                 &node,
                 &[
@@ -97,7 +97,8 @@ impl Agent {
                 ],
                 Duration::from_secs(30),
             )
-            .await;
+            .await
+            .map_err(|_| error())?;
             if let Some((registered, version)) = self.registration()
                 && version
                     .as_deref()

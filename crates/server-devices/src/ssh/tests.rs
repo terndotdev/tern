@@ -102,6 +102,11 @@ if 'exec node' in command:
             serveSimAxSettings='/remote/serve-sim/simax/serve-sim-ax-settings',
             serveSimCli='/remote/serve-sim/serve-sim.js'))
     if mode == 'agent-start':
+        if os.path.isfile(name + '.exit'):
+            sys.exit(255)
+        if os.path.isfile(name + '.malformed'):
+            print('{"daemonPort":false,"token":"fake-invalid"}')
+            sys.exit(0)
         result.update(daemonPort=45679, token='fake-agent-token')
     if mode not in ('stop', 'stop-agent'):
         print(json.dumps(result))
@@ -586,6 +591,26 @@ async fn agent_daemon_gets_a_separate_forward_and_can_stop_independently() {
             .any(|entry| entry["mode"] == "stop-agent")
     );
     host.stop().await;
+}
+
+#[tokio::test]
+async fn failed_agent_starts_leave_no_forward_and_a_retry_discovers_a_new_endpoint() {
+    let fixture = Fixture::new();
+    let host = SshHost::new(fixture.connection("remote"), Arc::new(|_, _| {}));
+    for failure in ["exit", "malformed"] {
+        let marker = fixture.log.with_extension(format!("log.{failure}"));
+        fs::write(&marker, "").unwrap();
+        let (a, b) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(host.agent_binding("one"), host.agent_binding("two"))
+        })
+        .await
+        .unwrap();
+        assert!(a.is_err() && b.is_err());
+        assert!(host.inner.agent.lock().await.is_none());
+        fs::remove_file(marker).unwrap();
+    }
+    assert!(host.agent_binding("fresh").await.unwrap().is_some());
+    host.stop_agent().await;
 }
 
 mod summary;

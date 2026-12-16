@@ -139,8 +139,10 @@ impl AndroidSdk {
     }
 
     pub async fn hub_env(&self, base: &Processes) -> Processes {
-        static EMULATED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bemulated\b").unwrap());
-        static IMAGEFILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bimagefile\b").unwrap());
+        static EMULATED: LazyLock<Result<Regex, regex::Error>> =
+            LazyLock::new(|| Regex::new(r"\bemulated\b"));
+        static IMAGEFILE: LazyLock<Result<Regex, regex::Error>> =
+            LazyLock::new(|| Regex::new(r"\bimagefile\b"));
         let mut processes = self.process_env(base);
         processes.env.insert("FORCE_COLOR".into(), "0".into());
         processes.env.insert("NO_COLOR".into(), "1".into());
@@ -158,7 +160,14 @@ impl AndroidSdk {
                     .await;
                 if let Ok(output) = output {
                     let text = format!("{}\n{}", output.stdout, output.stderr);
-                    if output.code == 0 && EMULATED.is_match(&text) && !IMAGEFILE.is_match(&text) {
+                    if output.code == 0
+                        && EMULATED
+                            .as_ref()
+                            .is_ok_and(|pattern| pattern.is_match(&text))
+                        && IMAGEFILE
+                            .as_ref()
+                            .is_ok_and(|pattern| !pattern.is_match(&text))
+                    {
                         overrides.push(format!("-camera-{facing} emulated"));
                     }
                 }
@@ -229,8 +238,8 @@ impl LocalPlatform for Android {
             if device.physical {
                 return Ok(());
             }
-            static ENCODER: LazyLock<Regex> =
-                LazyLock::new(|| Regex::new(r"(?m)^\s*V\S*[ \t]+libx264(?:[ \t]|$)").unwrap());
+            static ENCODER: LazyLock<Result<Regex, regex::Error>> =
+                LazyLock::new(|| Regex::new(r"(?m)^\s*V\S*[ \t]+libx264(?:[ \t]|$)"));
             let executable = commands
                 .get("SERVE_EMU_FFMPEG")
                 .and_then(OsStr::to_str)
@@ -242,7 +251,12 @@ impl LocalPlatform for Android {
                 .await;
             if encoders.is_ok_and(|output| {
                 output.code == 0
-                    && (ENCODER.is_match(&output.stdout) || ENCODER.is_match(&output.stderr))
+                    && (ENCODER
+                        .as_ref()
+                        .is_ok_and(|pattern| pattern.is_match(&output.stdout))
+                        || ENCODER
+                            .as_ref()
+                            .is_ok_and(|pattern| pattern.is_match(&output.stderr)))
             }) {
                 return Ok(());
             }
@@ -316,9 +330,8 @@ const TEXT_SCALES: [(&str, &str); 4] = [
     ("large", "1.15"),
     ("extra-large", "1.3"),
 ];
-static FOCUS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"m(?:CurrentFocus|FocusedApp)=\w+\{[^ ]+ u\d+ ([^/ ]+)/").unwrap()
-});
+static FOCUS: LazyLock<Result<Regex, regex::Error>> =
+    LazyLock::new(|| Regex::new(r"m(?:CurrentFocus|FocusedApp)=\w+\{[^ ]+ u\d+ ([^/ ]+)/"));
 
 pub(crate) async fn read_detail(commands: &dyn HubCommands, serial: &str) -> Detail {
     let (night, font, animator, wifi, focused) = tokio::join!(
@@ -384,6 +397,8 @@ pub(crate) async fn read_detail(commands: &dyn HubCommands, serial: &str) -> Det
         .ok()
         .and_then(|focus| {
             FOCUS
+                .as_ref()
+                .ok()?
                 .captures(&focus)
                 .map(|match_| json!({ "id": &match_[1] }))
         })
@@ -515,13 +530,18 @@ pub(crate) async fn action(
 }
 
 async fn orientation(commands: &dyn HubCommands, serial: &str, value: &str) -> HostResult<()> {
-    static SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"size: (\d+)x(\d+)").unwrap());
+    static SIZE: LazyLock<Result<Regex, regex::Error>> =
+        LazyLock::new(|| Regex::new(r"size: (\d+)x(\d+)"));
     let size = shell(commands, serial, &["wm", "size"], "orientation")
         .await
         .unwrap_or_default();
-    let landscape = SIZE.captures_iter(&size).last().is_some_and(|size| {
-        size[1].parse::<u32>().unwrap_or(0) > size[2].parse::<u32>().unwrap_or(0)
-    });
+    let landscape = SIZE
+        .as_ref()
+        .ok()
+        .and_then(|pattern| pattern.captures_iter(&size).last())
+        .is_some_and(|size| {
+            size[1].parse::<u32>().unwrap_or(0) > size[2].parse::<u32>().unwrap_or(0)
+        });
     let index = match value {
         "landscape_left" => 1,
         "portrait_upside_down" => 2,

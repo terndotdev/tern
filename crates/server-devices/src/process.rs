@@ -113,8 +113,14 @@ impl Processes {
         let mut child = command.spawn()?;
         #[cfg(unix)]
         let mut group = ProcessGroup(child.id());
-        let stdout = child.stdout.take().expect("stdout is piped");
-        let stderr = child.stderr.take().expect("stderr is piped");
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("Missing device command stdout."))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| io::Error::other("Missing device command stderr."))?;
         let (status, stdout, stderr) = tokio::time::timeout(limits.timeout, async {
             let stdin = child.stdin.take();
             let send = async move {

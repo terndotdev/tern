@@ -219,6 +219,12 @@ pub(crate) async fn release(http: &Http, endpoint: &Endpoint, claim: &Session) -
         .await
         .map_err(|_| error())?;
     let value: Value = serde_json::from_slice(&data).map_err(|_| error())?;
+    if value["jsonrpc"] != "2.0"
+        || value["id"] != session
+        || value.get("result").is_some() == value.get("error").is_some()
+    {
+        return Err(error());
+    }
     if (status.is_success() && value["result"]["ok"] == true)
         || ((status.is_success() || status == StatusCode::NOT_FOUND)
             && value["error"]["data"]["code"] == "SESSION_NOT_FOUND")

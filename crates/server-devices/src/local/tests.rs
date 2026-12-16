@@ -417,3 +417,35 @@ async fn process_runner_caps_output_and_wait_time() {
         .await;
     assert!(matches!(slow, Err(error) if error.kind() == std::io::ErrorKind::TimedOut));
 }
+
+#[tokio::test]
+async fn closed_hub_pipes_fail_waiters_before_the_startup_timeout_and_allow_retry() {
+    let fixture = Fixture::new();
+    let host = fixture.host();
+    let marker = fixture.base().join("fail");
+    fs::write(&marker, "").unwrap();
+    fs::write(
+        fixture.base().join("hub-fixture"),
+        format!(
+            r#"import os, time
+if os.path.isfile(os.path.join(os.environ["HOME"],"fail")):
+    os.close(1)
+    os.close(2)
+    time.sleep(30)
+{FAKE_HUB}"#
+        ),
+    )
+    .unwrap();
+    let (a, b) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(host.ensure_ready(&|_, _| {}), host.ensure_ready(&|_, _| {}))
+    })
+    .await
+    .unwrap();
+    assert!(a.is_err() && b.is_err());
+    assert!(host.hub_ready().await.is_none());
+    fs::remove_file(marker).unwrap();
+    host.ensure_ready(&|_, _| {}).await.unwrap();
+    let devices = host.list().await.unwrap().devices;
+    assert!(devices.iter().any(|device| device.id == "Pixel_API_36"));
+    host.stop().await;
+}

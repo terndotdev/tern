@@ -510,15 +510,20 @@ fn bound(text: &str) -> String {
 }
 
 fn boot_reason(diagnostics: &str) -> &'static str {
-    static DISK: LazyLock<Regex> = LazyLock::new(|| {
+    static DISK: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
         Regex::new(r"(?i)insufficient.*(?:disk|space)|not enough.*(?:disk|space)|no space left")
-            .unwrap()
     });
-    static TIMEOUT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)timed? out|timeout").unwrap());
-    if DISK.is_match(diagnostics) {
+    static TIMEOUT: LazyLock<Result<Regex, regex::Error>> =
+        LazyLock::new(|| Regex::new(r"(?i)timed? out|timeout"));
+    if DISK
+        .as_ref()
+        .is_ok_and(|pattern| pattern.is_match(diagnostics))
+    {
         "disk_space"
-    } else if TIMEOUT.is_match(diagnostics) {
+    } else if TIMEOUT
+        .as_ref()
+        .is_ok_and(|pattern| pattern.is_match(diagnostics))
+    {
         "timeout"
     } else {
         "launch_failed"

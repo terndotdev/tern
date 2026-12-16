@@ -35,7 +35,10 @@ impl Tracker {
             if self.remaining.is_none() && !self.read_header(&mut chunk) {
                 return;
             }
-            let left = self.remaining.as_mut().expect("a part has a length");
+            let Some(left) = self.remaining.as_mut() else {
+                self.disabled = true;
+                return;
+            };
             let take = (*left).min(chunk.len());
             if take > 0 {
                 self.pieces.push(chunk.split_to(take));

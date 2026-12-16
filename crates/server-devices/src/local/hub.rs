@@ -256,27 +256,33 @@ impl Hub {
         let mut process = processes.start(node.as_os_str(), &args)?;
         self.record_process(&process, port, entry);
         let (tell, mut token) = watch::channel(None);
+        let stdout = process
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("Missing hub stdout."))?;
+        let stderr = process
+            .stderr
+            .take()
+            .ok_or_else(|| io::Error::other("Missing hub stderr."))?;
         let readers = OutputReaders([
-            tokio::spawn(read_output(
-                process.stdout.take().expect("hub stdout is piped"),
-                tell.clone(),
-            )),
-            tokio::spawn(read_output(
-                process.stderr.take().expect("hub stderr is piped"),
-                tell,
-            )),
+            tokio::spawn(read_output(stdout, tell.clone())),
+            tokio::spawn(read_output(stderr, tell)),
         ]);
         let base = format!("http://127.0.0.1:{port}");
         let ready = format!("{base}/readyz")
             .parse::<Uri>()
-            .expect("the loopback URI is valid");
+            .map_err(io::Error::other)?;
         let client = Client::builder(TokioExecutor::new()).build_http::<Empty<bytes::Bytes>>();
         let first = tokio::time::timeout(READY_TIMEOUT, async {
             loop {
                 if process.try_wait()?.is_some() {
                     return Err(io::Error::other("device hub exited"));
                 }
+                let closed = token.has_changed().is_err();
                 let announced = token.borrow_and_update().clone();
+                if announced.is_none() && closed {
+                    return Err(io::Error::other("Device hub output ended before startup."));
+                }
                 if let Some(announced) = announced
                     && tokio::time::timeout(
                         Duration::from_secs(1),
@@ -284,12 +290,15 @@ impl Hub {
                             Request::builder()
                                 .uri(ready.clone())
                                 .body(Empty::new())
-                                .expect("a readiness request builds"),
+                                .map_err(io::Error::other)?,
                         ),
                     )
                     .await
                     .is_ok_and(|result| result.is_ok_and(|response| response.status().is_success()))
                 {
+                    if process.try_wait()?.is_some() {
+                        return Err(io::Error::other("Device hub exited during startup."));
+                    }
                     return Ok(announced);
                 }
                 tokio::time::sleep(POLL).await;
@@ -297,10 +306,9 @@ impl Hub {
         })
         .await;
         let result = match first {
-            Ok(Ok(token)) => HubEndpoint::new(
-                Url::parse(&base).expect("the loopback URL is valid"),
-                Some(&token),
-            ),
+            Ok(Ok(token)) => {
+                HubEndpoint::new(Url::parse(&base).map_err(io::Error::other)?, Some(&token))
+            }
             _ => None,
         };
         let Some(endpoint) = result else {
@@ -400,7 +408,7 @@ impl Hub {
             return;
         };
         let path = self.record_path();
-        let parent = path.parent().expect("the hub record has a parent");
+        let Some(parent) = path.parent() else { return };
         let _ = (|| -> io::Result<()> {
             private_dir(parent)?;
             let temp = tempfile::NamedTempFile::new_in(parent)?;
@@ -485,7 +493,9 @@ fn emulator_stamp(sdk: &AndroidSdk) -> Option<SystemTime> {
 }
 
 async fn read_output(mut input: impl AsyncRead + Unpin, token: watch::Sender<Option<String>>) {
-    static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\btoken=([\w.~-]+)").unwrap());
+    static TOKEN: LazyLock<Result<Regex, regex::Error>> =
+        LazyLock::new(|| Regex::new(r"\btoken=([\w.~-]+)"));
+    let Ok(pattern) = TOKEN.as_ref() else { return };
     let mut line = Vec::new();
     let mut chunk = [0; 4096];
     while let Ok(read) = input.read(&mut chunk).await {
@@ -497,7 +507,7 @@ async fn read_output(mut input: impl AsyncRead + Unpin, token: watch::Sender<Opt
                 line.extend_from_slice(piece);
             }
             if piece.ends_with(b"\n") {
-                if let Some(found) = TOKEN
+                if let Some(found) = pattern
                     .captures(&line)
                     .and_then(|found| std::str::from_utf8(found.get(1)?.as_bytes()).ok())
                 {
