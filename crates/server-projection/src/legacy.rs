@@ -95,16 +95,12 @@ impl Legacy {
         {
             return Ok(());
         }
-        loop {
-            let step = self.db.write(|transaction| {
-                Ok::<_, rusqlite::Error>(step(transaction, thread_id, BATCH))
-            })?;
-            match step {
-                Ok(Step::Done) => return Ok(()),
-                Ok(Step::More) => {}
-                Err(error) => return Err(error),
-            }
-        }
+        // Propagate failures through write so it rolls back even if the last update fails.
+        while let Step::More = self
+            .db
+            .write(|transaction| step(transaction, thread_id, BATCH))?
+        {}
+        Ok(())
     }
 
     /// `importPendingTranscripts`, which upstream runs in the background once it starts: every
@@ -380,6 +376,10 @@ fn build(thread_id: &str, row: &Row) -> Result<Built, ImportError> {
 /// back to another time when it does not; own mode takes the ISO times upstream writes.
 fn time(text: &str) -> Option<String> {
     static ISO: LazyLock<Regex> = LazyLock::new(|| {
+        #[expect(
+            clippy::expect_used,
+            reason = "The ISO timestamp pattern is a fixed literal"
+        )]
         Regex::new(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$").expect("a valid regex")
     });
     if !ISO.is_match(text) {
@@ -555,6 +555,7 @@ pub fn readable_search_text(text: &str) -> Option<String> {
     // `LINK_LABEL`, with JavaScript's `\s`.
     static LINK_LABEL: LazyLock<Regex> = LazyLock::new(|| {
         const WS: &str = r"\t\n\x0B\x0C\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
+        #[expect(clippy::expect_used, reason = "The link label pattern interpolates only the fixed WS class")]
         Regex::new(&format!(
             r"(!?\[)((?:[^\[\]\n]|\[[^\[\]\n]*\])*)(\]\((?:\\[^{WS}]|[^(){WS}\\]|\([^(){WS}]*\))*\))"
         ))
@@ -776,6 +777,41 @@ mod tests {
             })
         })
         .unwrap()
+    }
+
+    #[test]
+    fn failed_completion_rolls_back_the_entire_batch_and_can_be_retried() {
+        let (_dir, db) = database();
+        let db = Arc::new(db);
+        let legacy = Legacy::new(db.clone());
+        db.write(|tx| tx.execute_batch(
+            "CREATE TRIGGER interrupt_import BEFORE UPDATE OF transcript_imported_at
+             ON orchestration_v2_legacy_imports BEGIN SELECT RAISE(ABORT, 'completion failed'); END;"
+        )).unwrap();
+        let error = legacy.ensure("t").unwrap_err();
+        assert!(matches!(error, ImportError::Sqlite(_)));
+        assert_eq!(error.to_string(), "completion failed");
+        assert_eq!(events(&db), 0);
+        assert!(db.read(|tx| pending(tx, "t")).unwrap());
+        for table in [
+            "orchestration_v2_projection_messages",
+            "orchestration_v2_projection_turn_items",
+            "orchestration_v2_turn_item_positions",
+        ] {
+            let count: i64 = db
+                .read(|tx| {
+                    tx.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                        row.get(0)
+                    })
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        db.write(|tx| tx.execute_batch("DROP TRIGGER interrupt_import"))
+            .unwrap();
+        legacy.ensure("t").unwrap();
+        assert_eq!(events(&db), 4);
+        assert!(!db.read(|tx| pending(tx, "t")).unwrap());
     }
 
     #[test]

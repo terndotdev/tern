@@ -74,11 +74,11 @@ fn read_result(value: Option<&Value>, budget: &mut Budget, depth: usize) -> Enve
             for block in blocks {
                 let text = block.as_object().and_then(|block| block.get("text"));
                 let text = match text {
-                    Some(Value::Object(inner)) => Some(
+                    Some(outer @ Value::Object(inner)) => Some(
                         inner
                             .get("text")
                             .filter(|text| !text.is_null())
-                            .unwrap_or_else(|| text.expect("matched above")),
+                            .unwrap_or(outer),
                     ),
                     other => other,
                 };
@@ -367,40 +367,43 @@ fn html_render_reference(value: &Value) -> Option<Value> {
     Some(Value::Object(render))
 }
 
+fn failure_pattern(source: &str) -> Regex {
+    #[expect(
+        clippy::expect_used,
+        reason = "The eight command patterns below are literals or interpolate only the fixed JS_SPACE class"
+    )]
+    Regex::new(source).expect("the pattern compiles")
+}
+
 static FAILURE_HINT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
+    failure_pattern(
         r"(?i-u)enoent|no such|no files found|not found|commandnotfound|not recognized|cannot (?:find path|be found)|exit",
     )
-    .expect("the pattern compiles")
 });
 static FAILURE_NEEDLES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
+    failure_pattern(
         r"(?i-u)file not found|no files found|enoent|no such file|commandnotfoundexception|command not found|is not recognized as the name of a cmdlet|a parameter cannot be found that matches parameter name",
     )
-    .expect("the pattern compiles")
 });
 static CANNOT_FIND_PATH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i-u)cannot find path").expect("the pattern compiles"));
+    LazyLock::new(|| failure_pattern(r"(?i-u)cannot find path"));
 static DOES_NOT_EXIST: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i-u)because it does not exist").expect("the pattern compiles"));
+    LazyLock::new(|| failure_pattern(r"(?i-u)because it does not exist"));
 static NOT_RECOGNIZED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i-u)is not recognized").expect("the pattern compiles"));
-static THE_TERM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i-u)the term '").expect("the pattern compiles"));
+    LazyLock::new(|| failure_pattern(r"(?i-u)is not recognized"));
+static THE_TERM: LazyLock<Regex> = LazyLock::new(|| failure_pattern(r"(?i-u)the term '"));
 // JavaScript's `\s` holds its Unicode white space; `\d`, `\b` and case folding without the
 // `u` flag are ASCII.
 const JS_SPACE: &str = r"[\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]";
 static EXITED_WITH_CODE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
+    failure_pattern(&format!(
         r"(?i-u:exit(?:ed)? with exit code){JS_SPACE}+(?-u:[1-9][0-9]*)"
     ))
-    .expect("the pattern compiles")
 });
 static EXIT_CODE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
+    failure_pattern(&format!(
         r"(?i-u:exit code){JS_SPACE}*(?::|{JS_SPACE}){JS_SPACE}*(?-u:[1-9][0-9]*\b)"
     ))
-    .expect("the pattern compiles")
 });
 
 /// `toolOutputIndicatesFailure`.

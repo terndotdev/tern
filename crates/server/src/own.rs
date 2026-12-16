@@ -134,6 +134,7 @@ pub enum OpenError {
     Lock(lock::LockError),
     Database(db::OpenError),
     Terminals(String),
+    Enrichment(std::io::Error),
 }
 
 impl std::fmt::Display for OpenError {
@@ -142,6 +143,10 @@ impl std::fmt::Display for OpenError {
             Self::Lock(error) => error.fmt(f),
             Self::Database(error) => error.fmt(f),
             Self::Terminals(error) => f.write_str(error),
+            Self::Enrichment(error) => write!(
+                f,
+                "Could not start repository workers. Restart tern-server and retry. {error}"
+            ),
         }
     }
 }
@@ -267,7 +272,8 @@ impl Own {
             let source_control = source_control.clone();
             Arc::new(move |identity: &Value| source_control.refine_identity(identity))
         };
-        let enrichment = Enrichment::new(enrich::Settled(tools, Some(refine)));
+        let enrichment =
+            Enrichment::new(enrich::Settled(tools, Some(refine))).map_err(OpenError::Enrichment)?;
         let projects = projects::Projects::new(
             db.clone(),
             settings.clone(),

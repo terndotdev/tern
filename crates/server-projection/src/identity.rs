@@ -48,6 +48,10 @@ const DOT: &str = r"[^\n\r\x{2028}\x{2029}]";
 
 /// A pattern with `{ws}` for JavaScript's `\s` class and `{dot}` for its `.`.
 fn js_regex(pattern: &str) -> Regex {
+    #[expect(
+        clippy::expect_used,
+        reason = "pattern! builds each static regex solely from literals and the PATH, WS and DOT constants"
+    )]
     Regex::new(&pattern.replace("{ws}", WS).replace("{dot}", DOT))
         .expect("a pattern written in this module compiles")
 }
@@ -380,11 +384,19 @@ fn resolve(tools: &Tools, root: &Root) -> Result<Option<RepositoryIdentity>, Uns
         run::run(&tools.git, &all, &env, run::GIT)
     };
     let (remote, config) = std::thread::scope(|scope| {
-        let config =
-            scope.spawn(|| git(&["config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$"]));
+        let config = std::thread::Builder::new()
+            .spawn_scoped(scope, || git(&["config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$"]))
+            .map_err(|error| {
+                tracing::warn!(%error, "Could not start Git configuration lookup. Retry the repository lookup.");
+                Unsure
+            })?;
         let remote = git(&["remote", "-v"]);
-        (remote, config.join().ok().flatten())
-    });
+        let config = config.join().map_err(|_| {
+            tracing::warn!("Git configuration lookup interrupted. Retry the repository lookup.");
+            Unsure
+        })?;
+        Ok((remote, config))
+    })?;
     let Some(remote) = remote.filter(|remote| remote.code == Some(0)) else {
         return Ok(None);
     };

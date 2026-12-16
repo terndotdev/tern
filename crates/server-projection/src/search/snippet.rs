@@ -20,6 +20,7 @@ const SPACE: &str = r"\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2
 fn markdown_link() -> &'static Regex {
     static LINK: OnceLock<Regex> = OnceLock::new();
     LINK.get_or_init(|| {
+#[expect(clippy::expect_used, reason = "The pattern interpolates only the fixed SPACE class")]
         Regex::new(&format!(
             r"!?\[((?:[^\[\]\n]|\[[^\[\]\n]*\])*)\]\((?:\\[^{SPACE}]|[^(){SPACE}\\]|\([^(){SPACE}]*\))*\)"
         ))
@@ -31,6 +32,10 @@ fn markdown_link() -> &'static Regex {
 fn webhook_url_token() -> &'static Regex {
     static TOKEN: OnceLock<Regex> = OnceLock::new();
     TOKEN.get_or_init(|| {
+        #[expect(
+            clippy::expect_used,
+            reason = "The pattern interpolates only the fixed SPACE class"
+        )]
         Regex::new(&format!(
             r#"(/(?:v1/hooks/[0-9a-f]{{16}}|api/hooks)/[^/{SPACE}"'\\]+/)[A-Za-z0-9_-]+"#
         ))

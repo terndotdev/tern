@@ -1369,7 +1369,8 @@ mod tests {
         let enrichment = Enrichment::new(tern_server_projection::enrich::Settled(
             tern_server_projection::identity::Tools::system(),
             None,
-        ));
+        ))
+        .unwrap();
         (dir, Projects::new(db, settings, threads, enrichment))
     }
 

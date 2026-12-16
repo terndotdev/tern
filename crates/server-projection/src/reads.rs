@@ -106,34 +106,37 @@ pub struct Viewing {
 }
 
 impl Viewers {
-    pub fn view(self: &Arc<Self>, thread_id: &str) -> Viewing {
-        *self
-            .0
+    // Viewer priority is optional. Disable it on poison, without disturbing subscriptions.
+    fn counts(&self) -> Option<std::sync::MutexGuard<'_, HashMap<String, usize>>> {
+        self.0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(thread_id.to_owned())
-            .or_default() += 1;
-        Viewing {
+            .map_err(|_| {
+                tracing::error!(
+                    "Thread viewer tracking failed. Restart tern-server to restore priority."
+                );
+            })
+            .ok()
+    }
+
+    pub fn view(self: &Arc<Self>, thread_id: &str) -> Option<Viewing> {
+        *self.counts()?.entry(thread_id.to_owned()).or_default() += 1;
+        Some(Viewing {
             viewers: self.clone(),
             thread_id: thread_id.to_owned(),
-        }
+        })
     }
 
     pub fn is_viewed(&self, thread_id: &str) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(thread_id)
+        self.counts()
+            .is_some_and(|viewers| viewers.contains_key(thread_id))
     }
 }
 
 impl Drop for Viewing {
     fn drop(&mut self) {
-        let mut viewers = self
-            .viewers
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut viewers) = self.viewers.counts() else {
+            return;
+        };
         if let Some(count) = viewers.get_mut(&self.thread_id) {
             *count -= 1;
             if *count == 0 {
@@ -510,4 +513,18 @@ fn resume(
         items: replay.into_iter().map(wire_item).collect(),
         cursor: high_water,
     }))
+}
+
+#[test]
+fn poisoned_viewer_counts_disable_priority_and_can_be_dropped() {
+    let viewers = Arc::new(Viewers::default());
+    let first = viewers.view("t").unwrap();
+    assert!(viewers.is_viewed("t"));
+    let _ = std::panic::catch_unwind(|| {
+        let _guard = viewers.0.lock().unwrap();
+        panic!("interrupted update");
+    });
+    assert!(viewers.view("t").is_none());
+    assert!(!viewers.is_viewed("t"));
+    drop(first);
 }

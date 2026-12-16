@@ -1,3 +1,5 @@
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 //! The read model: the orchestration reads ported from upstream, which own mode serves over its
 //! database: the shell stream and its thread and project rows (`shell`), thread search
 //! (`search`), turn items (`turn_item`), repository identities and the project enrichment that

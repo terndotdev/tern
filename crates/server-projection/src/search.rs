@@ -143,6 +143,10 @@ fn message_matches<S: Source>(
     use_picks: bool,
 ) -> Result<Vec<Value>, Refusal> {
     let matcher = Matcher::new(&input.query)?;
+    #[expect(
+        clippy::expect_used,
+        reason = "Only a slice of string references is encoded into memory"
+    )]
     let excluded = serde_json::to_string(excluded).expect("strings encode");
     let rows = store.view(|snapshot| hits(snapshot, input, &excluded))??;
     let best = best_per_thread(rows, &matcher)?;
@@ -415,10 +419,13 @@ fn hits(
     else {
         return Ok(Ok(Vec::new()));
     };
-    let project_ids = input
-        .project_ids
-        .as_ref()
-        .map(|ids| serde_json::to_string(ids).expect("strings encode"));
+    let project_ids = input.project_ids.as_ref().map(|ids| {
+        #[expect(
+            clippy::expect_used,
+            reason = "Project IDs are a vector of strings encoded into memory"
+        )]
+        serde_json::to_string(ids).expect("strings encode")
+    });
     static INDEXED: OnceLock<String> = OnceLock::new();
     static SCAN: OnceLock<String> = OnceLock::new();
     let sql = if fts.is_some() {
@@ -585,6 +592,10 @@ fn subjects(
     connection: &Connection,
     thread_ids: &[&str],
 ) -> rusqlite::Result<Result<HashMap<String, Subject>, Refusal>> {
+    #[expect(
+        clippy::expect_used,
+        reason = "Only a slice of string references is encoded into memory"
+    )]
     let ids = serde_json::to_string(thread_ids).expect("strings encode");
     let mut statement = connection.prepare_cached(
         "

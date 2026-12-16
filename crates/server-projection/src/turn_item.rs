@@ -354,7 +354,7 @@ pub fn truncate(text: &str, max_bytes: usize) -> String {
 /// `JSON.stringify(value)`. The stored text passed the round trip in
 /// `detail`, so serde writes what JavaScript wrote.
 fn json(value: &Value) -> String {
-    serde_json::to_string(value).expect("a JSON value serializes")
+    value.to_string()
 }
 
 /// `boundDynamicValue`: a string is cut, and any other value too large for
@@ -488,9 +488,11 @@ pub(crate) fn omit_image_data(value: &Value) -> Value {
     };
     match value {
         Value::Array(blocks) => Value::Array(blocks.iter().map(omit).collect()),
-        Value::Object(object) if object.get("content").is_some_and(Value::is_array) => {
+        Value::Object(object) => {
+            let Some(Value::Array(content)) = object.get("content") else {
+                return omit(value);
+            };
             let mut object = object.clone();
-            let content = object["content"].as_array().expect("checked above");
             let content = Value::Array(content.iter().map(omit).collect());
             object.insert("content".to_owned(), content);
             Value::Object(object)
@@ -580,6 +582,7 @@ pub(crate) fn mcp_app_reference(value: &Value) -> Option<Map<String, Value>> {
 /// `DOMAIN_PATTERN`: a scheme-qualified origin, with an optional `*.`.
 fn is_domain(domain: &str) -> bool {
     static PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        #[expect(clippy::expect_used, reason = "The domain pattern is a fixed literal")]
         regex::Regex::new(
             r"(?i-u)^(?:https?|wss?)://(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::[0-9]{1,5})?$",
         )
