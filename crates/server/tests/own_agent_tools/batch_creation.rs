@@ -77,6 +77,7 @@ impl Fixture {
             devices: &self.own.devices,
             mac_app: &self.own.mac_app,
             previews: &self.own.previews,
+            paths: &self.own.server_paths(),
             browser_artifacts: self.base.path(),
             scheduled_tasks: &self.own.scheduled_tasks,
             exposure: &self.exposure,

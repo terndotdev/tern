@@ -23,6 +23,8 @@ tern-server-threads.workspace = true
 tern-server-wire.workspace = true
 tern-server-vcs.workspace = true
 url.workspace = true
+quick-xml.workspace = true
+rustix = { version = "1", features = ["fs"] }
 jiff.workspace = true
 tokio.workspace = true
 tracing.workspace = true

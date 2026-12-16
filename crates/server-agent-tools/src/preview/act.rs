@@ -161,21 +161,26 @@ impl AgentTools<'_> {
         if paths.len() > MAX_FILES {
             return Err(format!("Upload at most {MAX_FILES} files at once."));
         }
-        let within = if text(shell, "runtimeMode") == "full-access" {
-            None
-        } else {
-            let root = match shell["worktreePath"].as_str() {
-                Some(root) => root.to_owned(),
-                None => {
-                    let project = self.project(text(shell, "projectId")).await?;
-                    text(&project, "workspaceRoot").to_owned()
-                }
-            };
-            Some(PathBuf::from(root))
-        };
+        let within = self.thread_folder(shell).await?;
         tokio::task::spawn_blocking(move || read(&paths, within.as_deref()))
             .await
             .map_err(|error| error.to_string())?
+    }
+
+    /// The only folder an agent of the thread `shell` has this server read files
+    /// from for a page, or none when it has full access.
+    pub(crate) async fn thread_folder(&self, shell: &Value) -> Result<Option<PathBuf>, String> {
+        if text(shell, "runtimeMode") == "full-access" {
+            return Ok(None);
+        }
+        let root = match shell["worktreePath"].as_str() {
+            Some(root) => root.to_owned(),
+            None => {
+                let project = self.project(text(shell, "projectId")).await?;
+                text(&project, "workspaceRoot").to_owned()
+            }
+        };
+        Ok(Some(PathBuf::from(root)))
     }
 }
 
