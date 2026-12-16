@@ -10,30 +10,12 @@ use crate::common::*;
 /// How long a stream may stay quiet before a wait gives up.
 pub const QUIET: Duration = Duration::from_secs(10);
 
-const PROFILES: &[&str] = &[
-    ".zshenv",
-    ".zprofile",
-    ".zshrc",
-    ".zlogin",
-    ".bash_profile",
-    ".profile",
-    ".bashrc",
-];
-
-/// Writes shell profiles into `home` that pin `PATH`, so both servers' shells see the same tools.
-pub fn pinned_home(home: &Path, path: &str) {
-    std::fs::create_dir_all(home).unwrap();
-    for profile in PROFILES {
-        std::fs::write(home.join(profile), format!("export PATH='{path}'\n")).unwrap();
-    }
-}
-
 /// A repository at `root/main` with one commit, and a worktree of it at `root/wt` on `wt-branch`.
-pub fn prepare_workspace(root: &Path) {
+pub fn prepare_workspace(root: &Path) -> std::io::Result<()> {
     let main_dir = root.join("main");
     let wt_dir = root.join("wt");
     repository(&main_dir);
-    std::fs::write(main_dir.join("README.md"), "main\n").unwrap();
+    std::fs::write(main_dir.join("README.md"), "main\n")?;
     git(&main_dir, &["add", "README.md"]);
     git(
         &main_dir,
@@ -60,6 +42,7 @@ pub fn prepare_workspace(root: &Path) {
             "main",
         ],
     );
+    Ok(())
 }
 
 /// One stream and the socket it runs on, which also carries the requests sent beside it.

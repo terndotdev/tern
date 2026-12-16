@@ -35,15 +35,20 @@ pub struct Summary {
 }
 
 /// Runs the scenario against the server at `address`, in `workspace` from `prepare_workspace`.
-pub async fn run(address: &str, workspace: &Path, node: &Path, logs_dir: &Path) -> Summary {
-    let mut scenario = Scenario::start(address, workspace, node).await;
-    scenario.open_terminal().await;
+pub async fn run(
+    address: &str,
+    workspace: &Path,
+    node: &Path,
+    logs_dir: &Path,
+) -> TestResult<Summary> {
+    let mut scenario = Scenario::start(address, workspace, node).await?;
+    scenario.open_terminal().await?;
     scenario.drive_terminal().await;
-    scenario.reattach().await;
+    scenario.reattach().await?;
     scenario.close_terminal().await;
-    scenario.local_server(node).await;
+    scenario.local_server(node).await?;
     scenario.settle_and_delete(logs_dir).await;
-    scenario.summary
+    Ok(scenario.summary)
 }
 
 /// What the steps share: the main socket, which carries the metadata stream, and the terminals'
@@ -61,12 +66,12 @@ struct Scenario<'a> {
 impl<'a> Scenario<'a> {
     /// A project and two threads, one plain and one on a git worktree for settlement and
     /// cleanup, then the metadata subscription.
-    async fn start(address: &'a str, workspace: &'a Path, node: &Path) -> Self {
+    async fn start(address: &'a str, workspace: &'a Path, node: &Path) -> TestResult<Self> {
         let mut socket = open(address).await;
         let cwd = workspace.join("main").to_string_lossy().into_owned();
         let wt = workspace.join("wt").to_string_lossy().into_owned();
         let env = json!({
-            "PATH": format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", node.parent().unwrap().display()),
+            "PATH": format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", node.parent().ok_or("missing Node directory")?.display()),
             "TERM": "xterm-256color",
         });
 
@@ -101,7 +106,7 @@ impl<'a> Scenario<'a> {
         meta.until_snapshot().await;
         assert_eq!(meta.items()[0]["type"], "snapshot");
 
-        Self {
+        Ok(Self {
             address,
             workspace,
             cwd,
@@ -109,11 +114,11 @@ impl<'a> Scenario<'a> {
             env,
             meta,
             summary: Summary::default(),
-        }
+        })
     }
 
     /// Step 2: `terminal.open` on a missing cwd fails, then a valid one opens `term-1`.
-    async fn open_terminal(&mut self) {
+    async fn open_terminal(&mut self) -> TestResult {
         let missing = self
             .meta
             .call(
@@ -147,9 +152,13 @@ impl<'a> Scenario<'a> {
             )
             .await;
         let open_val = &opened["value"];
-        self.summary.open_status = open_val["status"].as_str().unwrap().to_owned();
-        self.summary.open_cols = open_val["cols"].as_u64().unwrap();
-        self.summary.open_rows = open_val["rows"].as_u64().unwrap();
+        self.summary.open_status = open_val["status"]
+            .as_str()
+            .ok_or("invalid terminal status")?
+            .to_owned();
+        self.summary.open_cols = open_val["cols"].as_u64().ok_or("invalid terminal cols")?;
+        self.summary.open_rows = open_val["rows"].as_u64().ok_or("invalid terminal rows")?;
+        Ok(())
     }
 
     /// Step 3: Attach, observe, write, resize and clear on `term-1`, then output to keep in history
@@ -239,7 +248,7 @@ impl<'a> Scenario<'a> {
 
     /// Step 4: Resuming keeps the exited state and history, and `restartIfNotRunning` restarts
     /// the shell.
-    async fn reattach(&mut self) {
+    async fn reattach(&mut self) -> TestResult {
         let mut resumed = Stream::open(
             self.address,
             "terminal.attach",
@@ -253,9 +262,11 @@ impl<'a> Scenario<'a> {
         )
         .await;
         resumed.until_snapshot().await;
-        self.summary.resumed_status = resumed.items()[0]["snapshot"]["status"]
-            .as_str()
-            .unwrap()
+        self.summary.resumed_status = resumed
+            .items()
+            .first()
+            .and_then(|item| item["snapshot"]["status"].as_str())
+            .ok_or("missing resumed terminal status")?
             .to_owned();
         self.summary.reattach_history_kept =
             output_text(resumed.items()).contains("KEEP_IN_HISTORY");
@@ -292,6 +303,7 @@ impl<'a> Scenario<'a> {
             .await;
         restarted.until_output("AFTER_RESTART").await;
         self.summary.restart_saw_write = output_text(restarted.items()).contains("AFTER_RESTART");
+        Ok(())
     }
 
     /// Step 5: Closing one terminal sends its metadata removal.
@@ -312,7 +324,7 @@ impl<'a> Scenario<'a> {
 
     /// Step 6: A server a terminal starts is discovered as that terminal's, and
     /// `preview.stopLocalServer` stops it.
-    async fn local_server(&mut self, node: &Path) {
+    async fn local_server(&mut self, node: &Path) -> TestResult {
         let mut port_terminal = Stream::open(
             self.address,
             "terminal.attach",
@@ -339,7 +351,7 @@ impl<'a> Scenario<'a> {
             )
             .await;
         let discovered_port = parse_port_marker(&output_text(port_terminal.items()))
-            .expect("listening node server printed TERN_PORT=");
+            .ok_or("listening node server did not print TERN_PORT=")?;
 
         // Wait until the subprocess poll registers the listening node process with port discovery.
         self.meta
@@ -381,13 +393,14 @@ impl<'a> Scenario<'a> {
             .call(
                 3,
                 "preview.stopLocalServer",
-                &json!({ "pid": 999_999_u32, "port": free_port() }),
+                &json!({ "pid": 999_999_u32, "port": free_port()? }),
             )
             .await;
         self.summary.stop_missing_tag =
             failure_reason(&stop_missing).unwrap_or_default().to_owned();
         drop(servers);
         drop(port_terminal);
+        Ok(())
     }
 
     /// Step 7: Settlement (`stopOnSettle`), then deleting a thread cleans up its terminals and

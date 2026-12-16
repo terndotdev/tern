@@ -462,12 +462,10 @@ pub fn reply_differences(upstream: &[Value], own: &[Value]) -> Vec<String> {
         .collect()
 }
 
-pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+pub fn free_port() -> std::io::Result<u16> {
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port())
 }
 
 /// The Claude adapter run from source with `node`, as own mode runs it in development. Fails
@@ -677,11 +675,12 @@ const PROFILES: &[&str] = &[
 
 /// A scratch home whose shell profiles pin `PATH`, so a server that reads its login shell's
 /// `PATH` gets `path`, not the developer's.
-pub fn pinned_home(home: &Path, path: &str) {
-    std::fs::create_dir_all(home).unwrap();
+pub fn pinned_home(home: &Path, path: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(home)?;
     for profile in PROFILES {
-        std::fs::write(home.join(profile), format!("export PATH='{path}'\n")).unwrap();
+        std::fs::write(home.join(profile), format!("export PATH='{path}'\n"))?;
     }
+    Ok(())
 }
 
 /// Sends one streaming request and returns its items and its exit, acknowledging each chunk.
