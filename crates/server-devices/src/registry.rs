@@ -350,8 +350,7 @@ mod tests {
     #[tokio::test]
     async fn interrupted_registry_fails_queued_callers_without_publishing() {
         let temp = tempfile::tempdir().unwrap();
-        let mut service =
-            DeviceService::new(Settings::open(&temp.path().join("settings.json")), []);
+        let mut service = DeviceService::new(Settings::open(temp.path().join("settings.json")), []);
         service.registry = Some(Registry::new(temp.path(), Processes::new(temp.path())));
         let service = Arc::new(service);
         let before = service.state.wire();

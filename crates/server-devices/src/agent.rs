@@ -536,7 +536,9 @@ mod tests {
         let script = target.launcher.with_file_name("agent-device-launcher.mjs");
         let source = std::fs::read_to_string(&script).unwrap();
         assert!(
-            bound_args(&source).ends_with(r#""--platform","android","--serial","emulator-5554"]"#)
+            bound_args(&source)
+                .unwrap()
+                .ends_with(r#""--platform","android","--serial","emulator-5554"]"#)
         );
         assert!(!source.contains("fake-private-token"));
         assert_eq!(
@@ -577,12 +579,11 @@ printf '%s\n' "$0" "$@"
     }
 
     /// The launcher's own `const bound = [...]` line, apart from the flags the script refuses.
-    fn bound_args(source: &str) -> &str {
+    fn bound_args(source: &str) -> Option<&str> {
         source
             .lines()
             .find_map(|line| line.strip_prefix("const bound = "))
-            .unwrap()
-            .trim_end_matches(';')
+            .map(|args| args.trim_end_matches(';'))
     }
 
     /// agent-device refused every command on an Android launcher that named its emulator with
@@ -620,7 +621,7 @@ printf '%s\n' "$0" "$@"
                 .unwrap();
             let script = target.launcher.with_file_name("agent-device-launcher.mjs");
             let source = std::fs::read_to_string(script).unwrap();
-            assert!(bound_args(&source).ends_with(expected), "{source}");
+            assert!(bound_args(&source).unwrap().ends_with(expected), "{source}");
         }
     }
 }

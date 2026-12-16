@@ -152,10 +152,9 @@ impl DeviceService {
         if !self
             .shutting_down
             .load(std::sync::atomic::Ordering::Acquire)
+            && let Err(error) = self.sync_config().await
         {
-            if let Err(error) = self.sync_config().await {
-                return Answer::Exit(Err(error));
-            }
+            return Answer::Exit(Err(error));
         }
         if agent
             && matches!(request.method, Method::Open)
