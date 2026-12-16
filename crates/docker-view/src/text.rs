@@ -31,6 +31,7 @@ pub struct Text {
     pub docker_not_running_body: &'static str,
     /// The local server's setup shows this word too, from `tern_connections_view::text`.
     pub docker_retry: &'static str,
+    pub docker_loading_containers: &'static str,
     pub docker_no_containers: &'static str,
     pub docker_no_containers_body: &'static str,
     pub docker_other_containers: &'static str,
@@ -92,6 +93,7 @@ static EN: Text = Text {
     docker_not_running: "Docker is not running",
     docker_not_running_body: "Start Docker Desktop, Colima or OrbStack, then retry.",
     docker_retry: "Retry",
+    docker_loading_containers: "Loading containers…",
     docker_no_containers: "No containers",
     docker_no_containers_body: "Containers started with docker run or docker compose show here.",
     docker_other_containers: "Other containers",
@@ -172,6 +174,7 @@ static KO: Text = Text {
     docker_not_running: "Docker가 실행 중이 아니에요",
     docker_not_running_body: "Docker Desktop, Colima 또는 OrbStack을 실행한 뒤 다시 시도하세요.",
     docker_retry: "다시 시도",
+    docker_loading_containers: "컨테이너 불러오는 중…",
     docker_no_containers: "컨테이너가 없어요",
     docker_no_containers_body: "docker run이나 docker compose로 시작한 컨테이너가 여기에 나와요.",
     docker_other_containers: "다른 컨테이너",
