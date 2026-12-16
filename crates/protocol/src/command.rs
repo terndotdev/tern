@@ -16,6 +16,11 @@ use crate::thread::ApprovalDecision;
 /// Takes a [`Command`] and returns a [`DispatchResult`].
 pub const DISPATCH_COMMAND: &str = "orchestration.dispatchCommand";
 
+/// Why the server refuses a change to a thread, such as its model or runtime
+/// mode, that would end the background work its session runs. In upstream's
+/// words, and here so the app can say it in the user's language.
+pub const BACKGROUND_WORK_REFUSAL: &str = "The current session is still running background agents or commands, and this change would end them. Wait for them to finish, or press Stop, then try again.";
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type")]
 pub enum Command {

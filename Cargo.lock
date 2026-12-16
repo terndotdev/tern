@@ -9111,6 +9111,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tempfile",
+ "tern-protocol",
  "tern-server-assets",
  "tern-server-bridge",
  "tern-server-devices",

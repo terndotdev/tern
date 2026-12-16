@@ -1436,8 +1436,11 @@ pub fn message(
         Some(_) => ("", Some(super::manual::notification())),
         None => (text, message.notification.clone()),
     };
-    if text.encode_utf16().count() > MAX_INPUT_CHARS {
-        return Ok(Err(not_applied("a message longer than a turn takes")));
+    let length = text.encode_utf16().count();
+    if length > MAX_INPUT_CHARS {
+        return Ok(Err(Refusal::Dispatch(format!(
+            "The message is {length} characters long, and a message holds at most {MAX_INPUT_CHARS}. Shorten it, then send it again."
+        ))));
     }
 
     let runs = control::runs(transaction, thread_id)?;
@@ -2620,9 +2623,11 @@ pub fn message(
                     released.push(session);
                 }
             }
-            if !released.is_empty()
-                && crate::threads::records::read(transaction, thread_id)?.background_work
-            {
+            if crate::threads::records::ends_background_work(
+                transaction,
+                thread_id,
+                released.iter().map(|session| &*session.id),
+            )? {
                 // A schedule has nobody to wait or press Stop, so it leaves the session running.
                 if message.scheduled_task_id.is_some() {
                     released.clear();

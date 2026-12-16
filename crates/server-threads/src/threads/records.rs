@@ -137,6 +137,43 @@ pub fn read(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Result<
     })
 }
 
+/// Whether detaching `sessions` would end background work of the thread, as
+/// `sessionHasBackgroundWork` asks each session. Work whose session is not recorded counts, since
+/// nothing confirms it survives. App-owned delegated tasks run in their own thread and do.
+pub fn ends_background_work<'a>(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    sessions: impl Iterator<Item = &'a str>,
+) -> rusqlite::Result<bool> {
+    let sessions: Vec<&str> = sessions.collect();
+    if sessions.is_empty() {
+        return Ok(false);
+    }
+    let running = transaction
+        .prepare_cached(
+            "SELECT provider_thread.provider_session_id \
+             FROM orchestration_v2_projection_turn_items AS item \
+             LEFT JOIN orchestration_v2_projection_provider_threads AS provider_thread \
+               ON provider_thread.provider_thread_id = item.provider_thread_id \
+             WHERE item.thread_id = ?1 \
+               AND item.type IN ('command_execution', 'dynamic_tool', 'subagent') \
+               AND item.status IN ('pending', 'running', 'waiting') \
+               AND NOT (item.type = 'subagent' \
+                 AND json_extract(item.payload_json, '$.origin') IS 'app_owned') \
+             UNION SELECT provider_session_id \
+             FROM orchestration_v2_projection_provider_threads \
+             WHERE thread_id = ?1 \
+               AND json_array_length(payload_json, '$.pendingBackgroundTasks') > 0",
+        )?
+        .query_map([thread_id], |row| row.get::<_, Option<String>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(running.iter().any(|session| {
+        session
+            .as_deref()
+            .is_none_or(|session| sessions.contains(&session))
+    }))
+}
+
 /// The settle check's `awaitedSessionWork`: whether the background work
 /// `derivePendingBackgroundWork` finds holds completion (`backgroundWorkHoldsCompletion`), the
 /// work a settle would end. Subagents and other background tasks hold; commands and monitors
