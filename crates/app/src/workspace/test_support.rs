@@ -5,13 +5,22 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use gpui_kit::Context;
+use gpui_kit::component::Root;
+use gpui_kit::{AppContext as _, Context, Entity, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
+use serde_json::json;
 use tern_backend::{Backend, ConnectionStatus};
+use tern_connections::servers::ServerKey;
+use tern_connections::{local_server, saved};
 use tern_core::Shell;
+use tern_protocol::shell::ThreadShell;
 use tern_scheduled_view::host::ScheduledState;
 
 use super::{Server, Workspace};
+use crate::prefs;
+
+pub(super) const SERVER: &str = "wss://fake.invalid";
+pub(super) const FOLDER: &str = "/project";
 
 struct Scratch(PathBuf);
 
@@ -102,4 +111,58 @@ pub(super) fn fake_server(backend: Backend, shell: Shell, cx: &mut Context<Works
         _reset_timer: None,
         _follow: cx.spawn(async |_, _| {}),
     }
+}
+
+/// An idle thread of the project.
+pub(super) fn thread(id: &str) -> ThreadShell {
+    serde_json::from_value(json!({
+        "id": id, "projectId": "project", "title": id,
+        "modelSelection": { "instanceId": "codex", "model": "fake-model" },
+        "runtimeMode": "full-access", "interactionMode": "default",
+        "lineage": { "relationshipToParent": null }, "status": "idle",
+        "createdAt": "2026-12-01T12:00:00Z", "updatedAt": "2026-12-01T12:00:00Z"
+    }))
+    .unwrap()
+}
+
+/// A window on a server with a project and the threads `a` and `b`.
+pub(super) fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        prefs::install(
+            prefs::Prefs {
+                dismissed_local: [local_server::home_origin(local_server::DEFAULT_PORT)].into(),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    let mut made = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
+        made = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let workspace = made.unwrap();
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            let shell = Shell {
+                projects: vec![
+                    serde_json::from_value(json!({
+                        "id": "project", "title": "Project", "workspaceRoot": FOLDER,
+                        "createdAt": "2026-12-01T12:00:00Z",
+                        "updatedAt": "2026-12-01T12:00:00Z"
+                    }))
+                    .unwrap(),
+                ],
+                threads: vec![thread("a"), thread("b")],
+                synchronized: true,
+                ..Default::default()
+            };
+            let (backend, _) = Backend::record_requests();
+            let server = fake_server(backend, shell, cx);
+            this.servers.insert(ServerKey(SERVER.into()), server);
+        })
+    });
+    (workspace, cx)
 }

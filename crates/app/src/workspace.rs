@@ -69,7 +69,6 @@ use crate::{
 };
 use tern_backend::{Backend, ConnectionStatus, Event};
 use tern_conversation_view::file_panel::{self, FilePanel};
-use tern_devices_view::SetUpDevices;
 use tern_devices_view::device_panel::{DeviceInput, DevicePanel};
 use tern_git_view::changes_panel::{ChangesEvent, ChangesPanel};
 use tern_git_view::text::t as git_text;
@@ -1692,8 +1691,8 @@ impl Render for Workspace {
                 }),
             )
             .on_action(
-                cx.listener(|this, _: &file_panel::ToggleFilePreview, _, cx| {
-                    this.toggle_file_preview(cx)
+                cx.listener(|this, _: &file_panel::ToggleFilePreview, window, cx| {
+                    this.toggle_file_preview(window, cx)
                 }),
             )
             .on_action(
@@ -1747,11 +1746,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleDocker, _, cx| this.toggle_docker(cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleDevices, window, cx| this.toggle_devices(window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &SetUpDevices, window, cx| {
-                    this.open_device_setup(window, cx)
-                }),
             )
             .on_action(
                 cx.listener(|this, _: &ToggleTerminal, window, cx| {

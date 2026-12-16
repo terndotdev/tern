@@ -19,11 +19,3 @@ pub mod pop_out;
 pub mod prefs;
 pub mod text;
 pub mod xcode;
-
-gpui_kit::actions!(
-    tern,
-    [
-        /// Opens the setup of the server's devices.
-        SetUpDevices,
-    ]
-);

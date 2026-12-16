@@ -1,6 +1,8 @@
 //! The device tab and its setup: listing the server's devices, opening one
 //! for the thread on screen, and closing what the user opened.
 
+use std::rc::Rc;
+
 use tern_core::panel::owners::Owner;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::server::{self as device_server, DeviceCall, DeviceEvent, Watch};
@@ -8,7 +10,7 @@ use tern_devices::{self as devices, DeviceKey};
 use tern_protocol::device::{DeviceCloseInput, DeviceServiceState};
 
 use super::*;
-use tern_devices_view::device_list::{DeviceList, DeviceListEvent};
+use tern_devices_view::device_list::{DeviceList, DeviceListEvent, SetUpDevices};
 use tern_devices_view::device_panel::{CloseDevicePanel, PanelDevice, PowerOffDevice, ShowDevices};
 use tern_devices_view::device_setup::{DeviceSetup, SetupDone};
 
@@ -88,7 +90,12 @@ impl Workspace {
     /// Opens the device tab on the list, or on the device the thread shows.
     pub(super) fn show_devices(&mut self, cx: &mut Context<Self>) {
         if self.panel.devices.is_none() {
-            let list = cx.new(|_| DeviceList::new());
+            let this = cx.weak_entity();
+            let set_up: SetUpDevices = Rc::new(move |window, cx| {
+                // Once the workspace is gone there is nothing to set up.
+                let _ = this.update(cx, |this, cx| this.open_device_setup(window, cx));
+            });
+            let list = cx.new(|_| DeviceList::new(set_up));
             let events = cx.subscribe(&list, |this, _, event, cx| match event {
                 DeviceListEvent::Opened(thread, device) => {
                     this.user_devices

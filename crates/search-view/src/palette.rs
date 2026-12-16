@@ -219,7 +219,13 @@ impl<H: Host> CommandPalette<H> {
                 let Some(command) = workspace.palette_commands(cx).into_iter().nth(index) else {
                     return;
                 };
-                // Focus is back where it was, so the workspace hears it.
+                // Focus is back where it was. When that was nowhere, or on
+                // what is no longer drawn, the workspace takes it to hear the
+                // command.
+                let host = workspace.palette_focus();
+                if !host.contains_focused(window, cx) {
+                    window.focus(host, cx);
+                }
                 window.dispatch_action(command.action, cx);
             }
             Key::Thread(thread) => workspace.open_picked_thread(thread, &query, cx),

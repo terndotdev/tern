@@ -105,12 +105,17 @@ impl Workspace {
         }
     }
 
-    /// Switches the SVG in the tab that shows between its picture and its
-    /// code.
-    pub(super) fn toggle_file_preview(&mut self, cx: &mut Context<Self>) {
+    /// Switches the SVG or markdown in the tab that shows between how it
+    /// looks and its code. Focus in the file stays in it: the editor that
+    /// has it may go, and the shortcuts would have nowhere to start from.
+    pub(super) fn toggle_file_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_focus = self.file_focus.contains_focused(window, cx);
         if let Some(file) = self.active_file_mut() {
             if let Some(rendered) = file.toggle_preview() {
                 prefs::set_render_markdown(rendered, cx);
+            }
+            if had_focus {
+                window.focus(&self.file_focus, cx);
             }
             cx.notify();
         }
@@ -358,7 +363,11 @@ impl Workspace {
         let content = match &active {
             PanelTab::File(path) => {
                 let menu = self.file_menu(cx);
-                let file = self.panel.files.get_mut(path)?.render(menu, window, cx);
+                let file =
+                    self.panel
+                        .files
+                        .get_mut(path)?
+                        .render(menu, &self.file_focus, window, cx);
                 div()
                     .key_context(file_panel::CONTEXT)
                     .track_focus(&self.file_focus)
