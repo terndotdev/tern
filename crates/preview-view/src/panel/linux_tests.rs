@@ -89,14 +89,15 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                         .contains(&[0, 0, 209, 255])
                         .then(|| image.size(0))
                 })
-                .await;
+                .await
+                .unwrap();
                 window
                     .handle
                     .update(cx, |_, window, _| {
                         eprintln!("Preview smoke scale factor: {}", window.scale_factor());
                     })
                     .unwrap();
-                window.click_painted(cx, [170, 241, 2, 255]).await;
+                window.click_painted(cx, [170, 241, 2, 255]).await.unwrap();
                 wait_for(
                     &window,
                     cx,
@@ -105,42 +106,48 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                         (panel.title_for_test().as_deref() == Some("Aligned click")).then_some(())
                     },
                 )
-                .await;
+                .await
+                .unwrap();
                 let header = tern_ui::look::PANEL_HEADER_HEIGHT;
-                window.click(cx, point(px(40.), px(header + 30.)));
+                window.click(cx, point(px(40.), px(header + 30.))).unwrap();
                 wait_for(&window, cx, "focus the form control", |panel| {
                     (panel.title_for_test().as_deref() == Some("Form focused")).then_some(())
                 })
-                .await;
-                window.key(cx, "a", Some("a"));
-                window.key(cx, "shift-b", Some("B"));
+                .await
+                .unwrap();
+                window.key(cx, "a", Some("a")).unwrap();
+                window.key(cx, "shift-b", Some("B")).unwrap();
                 wait_for(
                     &window,
                     cx,
                     "type lowercase and uppercase letters in the page",
                     |panel| (panel.title_for_test().as_deref() == Some("Typed: aB")).then_some(()),
                 )
-                .await;
-                window.key(cx, "backspace", None);
+                .await
+                .unwrap();
+                window.key(cx, "backspace", None).unwrap();
                 wait_for(&window, cx, "edit form text using Backspace", |panel| {
                     (panel.title_for_test().as_deref() == Some("Typed: a")).then_some(())
                 })
-                .await;
-                window.key(cx, "a", Some("한"));
+                .await
+                .unwrap();
+                window.key(cx, "a", Some("한")).unwrap();
                 wait_for(&window, cx, "commit translated keyboard text", |panel| {
                     (panel.title_for_test().as_deref() == Some("Typed: a한")).then_some(())
                 })
-                .await;
-                window.click_painted(cx, [10, 187, 246, 255]).await;
+                .await
+                .unwrap();
+                window.click_painted(cx, [10, 187, 246, 255]).await.unwrap();
                 wait_for(
                     &window,
                     cx,
                     "open the select menu inside the tab",
                     |panel| panel.raster.as_ref()?.0.test_options_shown().then_some(()),
                 )
-                .await;
-                window.key(cx, "down", None);
-                window.key(cx, "enter", None);
+                .await
+                .unwrap();
+                window.key(cx, "down", None).unwrap();
+                window.key(cx, "enter", None).unwrap();
                 wait_for(
                     &window,
                     cx,
@@ -150,17 +157,24 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                             .then_some(())
                     },
                 )
-                .await;
-                window.scroll(cx, ScrollDelta::Lines(point(0., -3.)));
+                .await
+                .unwrap();
+                window
+                    .scroll(cx, ScrollDelta::Lines(point(0., -3.)))
+                    .unwrap();
                 wait_for(&window, cx, "scroll the page with a wheel", |panel| {
                     (panel.title_for_test().as_deref() == Some("Scrolled")).then_some(())
                 })
-                .await;
-                window.scroll(cx, ScrollDelta::Pixels(point(px(0.), px(720.))));
+                .await
+                .unwrap();
+                window
+                    .scroll(cx, ScrollDelta::Pixels(point(px(0.), px(720.))))
+                    .unwrap();
                 wait_for(&window, cx, "scroll back with a precise delta", |panel| {
                     (panel.title_for_test().as_deref() == Some("Scroll reset")).then_some(())
                 })
-                .await;
+                .await
+                .unwrap();
                 window.update(cx, |panel, _, cx| panel.reload(cx)).unwrap();
                 wait_for(&window, cx, "reload the artifact", |panel| {
                     let session = panel.session.borrow();
@@ -168,7 +182,8 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                         && session.title().as_deref() == Some("Preview fixture"))
                     .then_some(())
                 })
-                .await;
+                .await
+                .unwrap();
                 window
                     .update(cx, |panel, window, cx| {
                         panel.focus_page(window, cx);
@@ -183,7 +198,8 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                 wait_for(&window, cx, "open find from the focused page", |panel| {
                     panel.session.borrow().find().open.then_some(())
                 })
-                .await;
+                .await
+                .unwrap();
                 window
                     .update(cx, |panel, window, cx| {
                         panel.find_input.update(cx, |input, cx| {
@@ -195,7 +211,8 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                     let session = panel.session.borrow();
                     (session.find().label().as_deref() == Some("1/2")).then_some(())
                 })
-                .await;
+                .await
+                .unwrap();
 
                 window
                     .update(cx, |panel, window, cx| {
@@ -207,7 +224,8 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                     let next = panel.raster.as_ref()?.0.test_image()?.size(0);
                     (next.width > first.width && next.height > first.height).then_some(next)
                 })
-                .await;
+                .await
+                .unwrap();
 
                 window
                     .update(cx, |panel, _, cx| panel.set_shown(false, cx))
@@ -221,7 +239,8 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                         .is_none()
                         .then_some(())
                 })
-                .await;
+                .await
+                .unwrap();
                 window
                     .update(cx, |panel, _, cx| panel.set_shown(true, cx))
                     .unwrap();
@@ -231,7 +250,8 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                         && panel.session.borrow().address().starts_with("file:"))
                     .then_some(())
                 })
-                .await;
+                .await
+                .unwrap();
                 if let Ok(url) = std::env::var("TERN_PREVIEW_SMOKE_WEB") {
                     window
                         .update(cx, |panel, window, cx| panel.open_address(&url, window, cx))
@@ -241,7 +261,8 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                             && panel.session.borrow().navigation().can_go_back)
                             .then_some(())
                     })
-                    .await;
+                    .await
+                    .unwrap();
                     window
                         .update(cx, |panel, _, _| panel.session.borrow_mut().go_back())
                         .unwrap();
@@ -252,7 +273,8 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                             && !session.navigation().loading)
                             .then_some(())
                     })
-                    .await;
+                    .await
+                    .unwrap();
                     window
                         .update(cx, |panel, _, _| panel.session.borrow_mut().go_forward())
                         .unwrap();
@@ -260,7 +282,8 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                         (panel.title_for_test().as_deref() == Some("Local HTTP fixture"))
                             .then_some(())
                     })
-                    .await;
+                    .await
+                    .unwrap();
                     window.update(cx, |panel, _, cx| panel.reload(cx)).unwrap();
                     wait_for(&window, cx, "reload the local server", |panel| {
                         let session = panel.session.borrow();
@@ -268,7 +291,8 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                             && !session.navigation().loading)
                             .then_some(())
                     })
-                    .await;
+                    .await
+                    .unwrap();
                 }
                 if std::env::var_os("TERN_PREVIEW_SMOKE_MINIMIZE").is_some() {
                     eprintln!("Preview smoke ready to minimize");
@@ -281,12 +305,14 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                             .is_none()
                             .then_some(())
                     })
-                    .await;
+                    .await
+                    .unwrap();
                     eprintln!("Preview smoke window minimized");
                     wait_for(&window, cx, "restore the window", |panel| {
                         panel.raster.as_ref()?.0.test_image().map(|_| ())
                     })
-                    .await;
+                    .await
+                    .unwrap();
                 }
                 window
                     .update(cx, |_, window, _| window.remove_window())
@@ -303,7 +329,7 @@ struct PreviewWindow {
 }
 
 impl PreviewWindow {
-    async fn click_painted(&self, cx: &mut AsyncApp, color: [u8; 4]) {
+    async fn click_painted(&self, cx: &mut AsyncApp, color: [u8; 4]) -> Result<(), String> {
         // CSS pixels can differ from GPUI's logical pixels on X11 with
         // desktop text scaling. Click the center of the painted control.
         let marker = wait_for(self, cx, "paint the control", |panel| {
@@ -319,19 +345,19 @@ impl PreviewWindow {
                 center(first / width, last / width),
             ))
         })
-        .await;
+        .await?;
         let scale = self
             .handle
             .update(cx, |_, window, _| window.scale_factor())
-            .unwrap();
+            .map_err(|error| error.to_string())?;
         let header = tern_ui::look::PANEL_HEADER_HEIGHT;
         self.click(
             cx,
             point(px(marker.x / scale), px(header + marker.y / scale)),
-        );
+        )
     }
 
-    fn scroll(&self, cx: &mut AsyncApp, delta: ScrollDelta) {
+    fn scroll(&self, cx: &mut AsyncApp, delta: ScrollDelta) -> Result<(), String> {
         self.handle
             .update(cx, |_, window, cx| {
                 window.dispatch_event(
@@ -343,10 +369,10 @@ impl PreviewWindow {
                     cx,
                 );
             })
-            .unwrap();
+            .map_err(|error| error.to_string())
     }
 
-    fn click(&self, cx: &mut AsyncApp, position: Point<Pixels>) {
+    fn click(&self, cx: &mut AsyncApp, position: Point<Pixels>) -> Result<(), String> {
         self.handle
             .update(cx, |_, window, cx| {
                 window.dispatch_event(
@@ -368,18 +394,18 @@ impl PreviewWindow {
                     cx,
                 );
             })
-            .unwrap();
+            .map_err(|error| error.to_string())
     }
 
-    fn key(&self, cx: &mut AsyncApp, name: &'static str, text: Option<&str>) {
-        let mut keystroke = Keystroke::parse(name).unwrap();
+    fn key(&self, cx: &mut AsyncApp, name: &'static str, text: Option<&str>) -> Result<(), String> {
+        let mut keystroke = Keystroke::parse(name).map_err(|error| error.to_string())?;
         keystroke.key_char = text.map(str::to_owned);
         self.handle
             .update(cx, |_, window, cx| {
                 window.dispatch_keystroke(keystroke.clone(), cx);
                 window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
             })
-            .unwrap();
+            .map_err(|error| error.to_string())
     }
 
     fn update<T>(
@@ -403,22 +429,24 @@ async fn wait_for<T>(
     cx: &mut AsyncApp,
     expected: &str,
     read: impl Fn(&PreviewPanel) -> Option<T>,
-) -> T {
+) -> Result<T, String> {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        if let Some(observed) = window.update(cx, |panel, _, _| read(panel)).unwrap() {
-            return observed;
+        if let Some(observed) = window
+            .update(cx, |panel, _, _| read(panel))
+            .ok_or_else(|| format!("preview closed before {expected}"))?
+        {
+            return Ok(observed);
         }
         if Instant::now() >= deadline {
-            window.update(cx, |panel, window, _| {
+            return Err(window.update(cx, |panel, window, _| {
                 let session = panel.session.borrow();
-                panic!(
+                format!(
                     "{expected}: address {}, title {:?}, find {:?}, failure {:?}, shown {}, window visible {}, image size {:?}",
                     session.address(), session.title(), session.find(), session.failure(), panel.shown,
                     window.is_visible(), panel.raster.as_ref().and_then(|(page, _, _)| page.test_image().map(|i| i.size(0)))
-                );
-            });
-            unreachable!("the preview window closed before {expected}");
+                )
+            }).unwrap_or_else(|| format!("the preview window closed before {expected}")));
         }
         cx.background_executor()
             .timer(Duration::from_millis(20))

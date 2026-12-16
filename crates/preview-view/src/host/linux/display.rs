@@ -440,6 +440,10 @@ impl CompositorHandler for Compositor {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        #[expect(
+            clippy::expect_used,
+            reason = "the private display only inserts clients with PreviewClient data"
+        )]
         &client
             .get_data::<PreviewClient>()
             .expect("private GTK client")

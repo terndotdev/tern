@@ -198,26 +198,34 @@ impl Drop for Surface {
 pub(crate) struct Page {
     surface: Weak<Surface>,
     image: Rc<RefCell<Option<Arc<RenderImage>>>>,
-    invalidated: Option<Receiver<()>>,
 }
 
-impl Page {
+/// Consumed when the panel starts listening for damage.
+pub(crate) struct PendingPage {
+    surface: Weak<Surface>,
+    invalidated: Receiver<()>,
+}
+
+impl PendingPage {
     pub(super) fn new(surface: Weak<Surface>, invalidated: Receiver<()>) -> Self {
         Self {
             surface,
-            image: Rc::default(),
-            invalidated: Some(invalidated),
+            invalidated,
         }
     }
 
     pub(crate) fn attach<T: 'static>(
-        &mut self,
+        self,
         window: &mut Window,
         cx: &mut Context<T>,
-    ) -> (Task<()>, [Subscription; 3]) {
-        let mut invalidated = self.invalidated.take().expect("one surface per tab");
-        let surface = self.surface.clone();
-        let image = self.image.clone();
+    ) -> (Page, Task<()>, [Subscription; 3]) {
+        let mut invalidated = self.invalidated;
+        let page = Page {
+            surface: self.surface,
+            image: Rc::default(),
+        };
+        let surface = page.surface.clone();
+        let image = page.image.clone();
         let damage = cx.spawn_in(window, async move |this, cx| {
             while invalidated.recv().await.is_some() {
                 let result = this.update_in(cx, |_, window, cx| {
@@ -232,17 +240,17 @@ impl Page {
                 }
             }
         });
-        let surface = self.surface.clone();
+        let surface = page.surface.clone();
         let visibility = window.observe_window_visibility(move |visibility, _, _| {
             if let Some(surface) = surface.upgrade() {
                 surface.window_visible.set(visibility.is_visible());
                 surface.sync_window();
             }
         });
-        if let Some(surface) = self.surface.upgrade() {
+        if let Some(surface) = page.surface.upgrade() {
             surface.window_visible.set(window.is_visible());
         }
-        let surface = self.surface.clone();
+        let surface = page.surface.clone();
         let activation = cx.observe_window_activation(window, move |_, window, _| {
             if !window.is_window_active()
                 && let Some(surface) = surface.upgrade()
@@ -250,15 +258,17 @@ impl Page {
                 surface.focus(false);
             }
         });
-        let image = self.image.clone();
+        let image = page.image.clone();
         let release = cx.on_release(move |_, cx| {
             if let Some(old) = image.take() {
                 cx.drop_image(old, None);
             }
         });
-        (damage, [visibility, activation, release])
+        (page, damage, [visibility, activation, release])
     }
+}
 
+impl Page {
     #[cfg(test)]
     pub(crate) fn test_image(&self) -> Option<Arc<RenderImage>> {
         self.image.borrow().clone()
