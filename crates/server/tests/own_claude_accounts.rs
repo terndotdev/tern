@@ -22,34 +22,34 @@ const FAKE_CLAUDE: &str = concat!(
 );
 
 /// A Claude home signed in to `email`, `used` percent into its session window.
-fn signed_in(home: &Path, email: &str, used: f64) {
-    fs::create_dir_all(home).unwrap();
+fn signed_in(home: &Path, email: &str, used: f64) -> std::io::Result<()> {
+    fs::create_dir_all(home)?;
     let usage = json!({
         "email": email,
         "delayMs": 300,
         "rateLimits": { "five_hour": { "utilization": used, "resets_at": "2099-01-01T00:00:00Z" } },
     });
-    fs::write(home.join("fake-usage.json"), usage.to_string()).unwrap();
+    fs::write(home.join("fake-usage.json"), usage.to_string())
 }
 
-fn log(home: &Path) -> String {
-    fs::read_to_string(home.join("fake-log")).unwrap()
+fn log(home: &Path) -> std::io::Result<String> {
+    fs::read_to_string(home.join("fake-log"))
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
 async fn each_accounts_limits_are_read_in_its_own_folder() {
-    let node = node();
-    let (_scratch, root) = scratch();
+    let node = node().unwrap();
+    let (_scratch, root) = scratch().unwrap();
     let home = root.join("home");
     let base = root.join("tern/server");
     let profiles = root.join("tern/claude-profiles");
     let work: PathBuf = profiles.join("work");
     let personal: PathBuf = profiles.join("personal");
-    signed_in(&home.join(".claude"), "default@example.invalid", 10.);
-    signed_in(&work, "work@example.invalid", 20.);
-    signed_in(&personal, "personal@example.invalid", 30.);
-    signed_in(&root.join("elsewhere"), "stranger@example.invalid", 40.);
+    signed_in(&home.join(".claude"), "default@example.invalid", 10.).unwrap();
+    signed_in(&work, "work@example.invalid", 20.).unwrap();
+    signed_in(&personal, "personal@example.invalid", 30.).unwrap();
+    signed_in(&root.join("elsewhere"), "stranger@example.invalid", 40.).unwrap();
 
     let claude = root.join("claude");
     let script = format!(
@@ -71,6 +71,7 @@ async fn each_accounts_limits_are_read_in_its_own_folder() {
 
     let (own, address) = common::start_own_with(&base, scratch_tools(&home)).await;
     let mut bridge = source_bridge(&node)
+        .unwrap()
         .env("HOME", &home)
         .env("PATH", "/usr/bin:/bin")
         .env("TERN_KEYCHAIN", "off");
@@ -100,10 +101,13 @@ async fn each_accounts_limits_are_read_in_its_own_folder() {
         assert_eq!(window["usedPercent"].as_f64(), Some(used));
     }
     assert_eq!(
-        log(&personal),
+        log(&personal).unwrap(),
         "start\nanswered\nend\nstart\nanswered\nend\n"
     );
-    assert_eq!(log(&home.join(".claude")), "start\nanswered\nend\n");
+    assert_eq!(
+        log(&home.join(".claude")).unwrap(),
+        "start\nanswered\nend\n"
+    );
 
     let stranger = root.join("elsewhere");
     let refused = check(json!(stranger)).await;

@@ -45,11 +45,17 @@ struct Allow {
 
 impl QueryCallbacks for Allow {
     fn spawned(&self, pid: u32) -> CallbackAnswer<()> {
-        self.pids.lock().unwrap().push(pid);
+        let Ok(mut recorded) = self.pids.lock() else {
+            return Box::pin(async { Err(CallbackError("recording lock poisoned".into())) });
+        };
+        recorded.push(pid);
         Box::pin(async { Ok(()) })
     }
     fn can_use_tool(&self, request: Value) -> CallbackAnswer {
-        self.asked.lock().unwrap().push(request.clone());
+        let Ok(mut recorded) = self.asked.lock() else {
+            return Box::pin(async { Err(CallbackError("recording lock poisoned".into())) });
+        };
+        recorded.push(request.clone());
         Box::pin(
             async move { Ok(json!({ "behavior": "allow", "updatedInput": request["input"] })) },
         )
@@ -65,20 +71,20 @@ impl QueryCallbacks for Allow {
     }
 }
 
-fn options(node: &Path, scratch: &Path) -> Map<String, Value> {
+fn options(node: &Path, scratch: &Path) -> TestResult<Map<String, Value>> {
     let Value::Object(options) = json!({
         "pathToClaudeCodeExecutable": FAKE_CLAUDE,
         "executable": "node",
         "cwd": scratch,
         "permissionMode": "default",
         "env": {
-            "PATH": node.parent().unwrap(),
+            "PATH": node.parent().ok_or("missing Node directory")?,
             "HOME": scratch,
         },
     }) else {
         unreachable!()
     };
-    options
+    Ok(options)
 }
 
 /// A query through the pipe: the account the adapter reads, a tool the fake asks to use and the
@@ -86,9 +92,9 @@ fn options(node: &Path, scratch: &Path) -> Map<String, Value> {
 #[tokio::test]
 #[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
 async fn node_pipe() {
-    let node = node();
-    let (_scratch, scratch) = scratch();
-    let mut command = source_bridge(&node).arg("claude-adapter");
+    let node = node().unwrap();
+    let (_scratch, scratch) = scratch().unwrap();
+    let mut command = source_bridge(&node).unwrap().arg("claude-adapter");
     command.env.push(("HOME".into(), scratch.clone().into()));
     let pipe = NodePipe::spawn(command);
 
@@ -96,7 +102,7 @@ async fn node_pipe() {
     let mut query = pipe
         .start(
             QueryStart {
-                options: options(&node, &scratch),
+                options: options(&node, &scratch).unwrap(),
                 callbacks: Callbacks {
                     can_use_tool: true,
                     ..Callbacks::default()
@@ -155,23 +161,23 @@ async fn node_pipe() {
 }
 
 /// The SDK's package as npm installed it in `bridge/`, packed as the registry serves it.
-fn packed_sdk() -> (String, Vec<u8>) {
+fn packed_sdk() -> TestResult<(String, Vec<u8>)> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../bridge/node_modules")
         .join(sdk::PACKAGE);
-    let version = sdk::version_in(&folder).expect("the SDK is installed in bridge/");
+    let version = sdk::version_in(&folder).ok_or("install the SDK in bridge/")?;
     let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
         Vec::new(),
         flate2::Compression::fast(),
     ));
-    builder.append_dir_all("package", &folder).unwrap();
-    (version, builder.into_inner().unwrap().finish().unwrap())
+    builder.append_dir_all("package", &folder)?;
+    Ok((version, builder.into_inner()?.finish()?))
 }
 
 /// A registry on 127.0.0.1 that serves `tarball` at `path`.
-fn serve(path: String, tarball: Vec<u8>) -> Registry {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+fn serve(path: String, tarball: Vec<u8>) -> std::io::Result<Registry> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}", listener.local_addr()?);
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);
@@ -193,19 +199,19 @@ fn serve(path: String, tarball: Vec<u8>) -> Registry {
             let _ = reader.into_inner().write_all(&response);
         }
     });
-    Registry {
+    Ok(Registry {
         url,
         https_only: false,
-    }
+    })
 }
 
 /// The adapter from source, told the server's SDK is in `folder`.
-fn adapter(node: &Path, home: &Path, folder: &Path) -> NodePipe {
-    let mut command = source_bridge(node)
+fn adapter(node: &Path, home: &Path, folder: &Path) -> TestResult<NodePipe> {
+    let mut command = source_bridge(node)?
         .env(sdk::FOLDER_VARIABLE, folder)
         .arg("claude-adapter");
     command.env.push(("HOME".into(), home.to_owned().into()));
-    NodePipe::spawn(command)
+    Ok(NodePipe::spawn(command))
 }
 
 /// The server installs the SDK from a registry, and the adapter runs that copy rather than the
@@ -213,18 +219,18 @@ fn adapter(node: &Path, home: &Path, folder: &Path) -> NodePipe {
 #[tokio::test]
 #[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
 async fn the_adapter_runs_the_sdk_the_server_installed() {
-    let node = node();
-    let (_scratch, scratch) = scratch();
+    let node = node().unwrap();
+    let (_scratch, scratch) = scratch().unwrap();
     let base = scratch.join("base");
-    let (version, tarball) = packed_sdk();
+    let (version, tarball) = packed_sdk().unwrap();
     let pin = Pin {
         version: version.clone(),
         sha512: Sha512::digest(&tarball).to_vec(),
     };
-    let registry = serve(pin.tarball_url(""), tarball);
+    let registry = serve(pin.tarball_url(""), tarball).unwrap();
     let folder: PathBuf = sdk::root(&base).join(&version);
 
-    let before = Arc::new(adapter(&node, &scratch, &folder));
+    let before = Arc::new(adapter(&node, &scratch, &folder).unwrap());
     let installer = SdkInstaller::with_pin(&base, pin, registry, before.clone());
     let mut changes = installer.changes();
     let state = changes.next().await.unwrap();
@@ -255,13 +261,13 @@ async fn the_adapter_runs_the_sdk_the_server_installed() {
         (&json!(version), &Value::Null)
     );
 
-    let after = adapter(&node, &scratch, &folder);
+    let after = adapter(&node, &scratch, &folder).unwrap();
     let info = after.sdk().await.unwrap();
     assert_eq!(info.version.as_deref(), Some(version.as_str()));
     assert_eq!(info.source.as_deref(), Some("installed"));
     let answer = after
         .probe(Probe {
-            options: options(&node, &scratch),
+            options: options(&node, &scratch).unwrap(),
             usage: false,
             settings: false,
             finish: false,

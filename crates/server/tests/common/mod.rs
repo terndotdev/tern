@@ -472,31 +472,31 @@ pub fn free_port() -> u16 {
 
 /// The Claude adapter run from source with `node`, as own mode runs it in development. Fails
 /// saying what to run when its packages are not installed in `bridge/`.
-pub fn source_bridge(node: &Path) -> tern_server::bridge::Command {
+pub fn source_bridge(node: &Path) -> TestResult<tern_server::bridge::Command> {
     if let Some(missing) = own::source_bridge_missing() {
-        panic!("{missing}");
+        return Err(missing.into());
     }
-    own::source_bridge(node)
+    Ok(own::source_bridge(node))
 }
 
 /// An empty scratch folder for one test, removed when the guard drops, and its canonical path.
-pub fn scratch() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().canonicalize().unwrap();
-    (dir, path)
+pub fn scratch() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().canonicalize()?;
+    Ok((dir, path))
 }
 
 /// The Node a test runs: `TERN_NODE`, or the first `node` on `PATH`.
-pub fn node() -> PathBuf {
+pub fn node() -> TestResult<PathBuf> {
     if let Some(node) = std::env::var_os("TERN_NODE") {
-        return PathBuf::from(node);
+        return Ok(PathBuf::from(node));
     }
     std::env::var_os("PATH")
         .into_iter()
         .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
         .map(|dir| dir.join("node"))
         .find(|node| node.is_file())
-        .expect("Node is on PATH, or TERN_NODE names it")
+        .ok_or_else(|| "install Node on PATH or set TERN_NODE".into())
 }
 
 /// What a stream sent: its items in order, and its exit once it ended.

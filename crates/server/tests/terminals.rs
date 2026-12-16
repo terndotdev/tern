@@ -20,8 +20,8 @@ use support::{pinned_home, prepare_workspace};
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Node; see the file's comment"]
 async fn terminals() {
-    let node = node();
-    let (_scratch, scratch) = scratch();
+    let node = node().unwrap();
+    let (_scratch, scratch) = scratch().unwrap();
     let path = format!(
         "{}:/usr/bin:/bin:/usr/sbin:/sbin",
         node.parent().unwrap().display()

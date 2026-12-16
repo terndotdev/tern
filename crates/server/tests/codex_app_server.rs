@@ -54,12 +54,12 @@ impl Replay {
         node: &Path,
         workspace: &Path,
         transcript: &str,
-    ) -> Self {
+    ) -> std::io::Result<Self> {
         let base = scratch.join(side);
         let home = base.join("codex-home");
         let userdata = base.join("userdata");
-        fs::create_dir_all(&home).unwrap();
-        fs::create_dir_all(&userdata).unwrap();
+        fs::create_dir_all(&home)?;
+        fs::create_dir_all(&userdata)?;
         let binary = base.join("codex");
         let log = base.join("codex-replay.jsonl");
         let fixtures = Path::new(FIXTURES);
@@ -72,8 +72,8 @@ impl Replay {
         ]
         .map(|path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''")))
         .join(" ");
-        fs::write(&binary, format!("#!/bin/sh\nexec {args} \"$@\"\n")).unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&binary, format!("#!/bin/sh\nexec {args} \"$@\"\n"))?;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
         let settings = json!({
             "providerInstances": {
                 INSTANCE: {
@@ -88,11 +88,11 @@ impl Replay {
                 },
             },
         });
-        fs::write(userdata.join("settings.json"), settings.to_string()).unwrap();
-        Self { base, log, binary }
+        fs::write(userdata.join("settings.json"), settings.to_string())?;
+        Ok(Self { base, log, binary })
     }
 
-    async fn run(&self, address: &str, db: &Path, workspace: &Path) {
+    async fn run(&self, address: &str, db: &Path, workspace: &Path) -> TestResult {
         let mut socket = open(address).await;
         let project = json!({
             "type": "project.create", "commandId": "s-p-main", "projectId": "p-main",
@@ -114,29 +114,30 @@ impl Replay {
         let settled = async {
             replay::settle(db, THREAD, 1).await;
             replay::effects_done(db, THREAD).await;
-            self.assert_replay_complete().await;
+            self.assert_replay_complete().await
         };
-        assert!(
-            // Own mode's start takes over 10 seconds while macOS is slow to stop its file watches.
-            tokio::time::timeout(Duration::from_secs(60), settled)
-                .await
-                .is_ok(),
-            "Codex did not settle and finish replay ({})",
-            self.base.display()
-        );
+        // Own mode's start takes over 10 seconds while macOS is slow to stop its file watches.
+        tokio::time::timeout(Duration::from_secs(60), settled)
+            .await
+            .map_err(|_| {
+                format!(
+                    "Codex did not settle and finish replay ({})",
+                    self.base.display()
+                )
+            })?
     }
 
-    async fn assert_replay_complete(&self) {
+    async fn assert_replay_complete(&self) -> TestResult {
         // The fake app-server writes this marker after sending its final frame.
         loop {
             let events = match fs::read_to_string(&self.log) {
                 Ok(events) => events,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-                Err(error) => panic!("read {}: {error}", self.log.display()),
+                Err(error) => return Err(format!("read {}: {error}", self.log.display()).into()),
             };
             assert!(!events.contains("replay-error"), "{events}");
             if events.contains("replay-complete") {
-                return;
+                return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -144,17 +145,19 @@ impl Replay {
 }
 
 /// The commands are transcript data. The fake app-server never executes them.
-fn tool_transcript(scratch: &Path) -> PathBuf {
+fn tool_transcript(scratch: &Path) -> TestResult<PathBuf> {
     let mut transcript: Value =
-        serde_json::from_str(include_str!("fixtures/codex-turn-replay.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/codex-turn-replay.json"))?;
     transcript["metadata"]["verifyInstanceLaunch"] = json!(true);
-    let entries = transcript["entries"].as_array_mut().unwrap();
+    let entries = transcript["entries"]
+        .as_array_mut()
+        .ok_or("missing replay entries")?;
     let start = entries
         .iter_mut()
         .find(|entry| {
             entry["type"] == "expect_outbound" && entry["frame"]["method"] == "thread/start"
         })
-        .unwrap();
+        .ok_or("missing thread/start")?;
     start["frame"]["params"]["config"] = json!({
         "shell_environment_policy.set.TERN_THREAD_ID": THREAD,
         "tools.update_plan.enabled": true,
@@ -163,7 +166,7 @@ fn tool_transcript(scratch: &Path) -> PathBuf {
     let answer = entries
         .iter()
         .position(|entry| entry["frame"]["params"]["item"]["type"] == "agentMessage")
-        .unwrap();
+        .ok_or("missing agent message")?;
     let item = |method, item: Value| {
         json!({
             "type": "emit_inbound",
@@ -197,8 +200,8 @@ fn tool_transcript(scratch: &Path) -> PathBuf {
             "action": {"type": "search", "query": "scratch"}})),
     ]);
     let path = scratch.join("tool-replay.json");
-    fs::write(&path, transcript.to_string()).unwrap();
-    path
+    fs::write(&path, transcript.to_string())?;
+    Ok(path)
 }
 
 /// Own mode runs a turn on the Codex instance, launched with its arguments and environment
@@ -206,30 +209,35 @@ fn tool_transcript(scratch: &Path) -> PathBuf {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
 async fn tool_turn() {
-    let node = node();
-    let (_scratch, scratch) = scratch();
+    let node = node().unwrap();
+    let (_scratch, scratch) = scratch().unwrap();
     let workspace = scratch.join("workspace");
     fs::create_dir(&workspace).unwrap();
     let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
-    let transcript = tool_transcript(&scratch);
+    let transcript = tool_transcript(&scratch).unwrap();
     let replay = Replay::setup_with(
         &scratch,
         "own",
         &node,
         &workspace,
         transcript.to_str().unwrap(),
-    );
+    )
+    .unwrap();
     let bridge_home = scratch.join("bridge-home");
     fs::create_dir(&bridge_home).unwrap();
     let (own, address) = start_own_with(&replay.base, scratch_tools(&bridge_home)).await;
     let mut command = source_bridge(&node)
+        .unwrap()
         .env("HOME", &bridge_home)
         .env("PATH", path)
         .env("TMPDIR", &scratch)
         .env("npm_config_offline", "true");
     command.clear_env = true;
     own.attach_bridge(command);
-    replay.run(&address, own.db.path(), &workspace).await;
+    replay
+        .run(&address, own.db.path(), &workspace)
+        .await
+        .unwrap();
 
     let connection = rusqlite::Connection::open_with_flags(
         own.db.path(),
@@ -276,8 +284,8 @@ async fn client() {
     use tern_server_codex::turns::{Access, Turn, TurnContext};
     use tern_server_codex::{Client, Event};
 
-    let node = node();
-    let (_scratch, scratch) = scratch();
+    let node = node().unwrap();
+    let (_scratch, scratch) = scratch().unwrap();
     let workspace = scratch.join("workspace");
     fs::create_dir(&workspace).unwrap();
     let replay = Replay::setup_with(
@@ -286,7 +294,8 @@ async fn client() {
         &node,
         &workspace,
         "codex-turn-replay.json",
-    );
+    )
+    .unwrap();
     let mut command = tokio::process::Command::new(&replay.binary);
     command
         .arg("app-server")
@@ -376,7 +385,7 @@ async fn client() {
             event["type"] == "message.updated" && event["message"]["text"] == ANSWER
         }));
         assert_eq!(reports.last().unwrap()["type"], "turn.terminal");
-        replay.assert_replay_complete().await;
+        replay.assert_replay_complete().await.unwrap();
     };
     tokio::time::timeout(Duration::from_secs(5), collect)
         .await
@@ -390,8 +399,8 @@ async fn client() {
 async fn sessions() {
     use CloseCase::*;
 
-    let node = node();
-    let (_scratch, scratch) = scratch();
+    let node = node().unwrap();
+    let (_scratch, scratch) = scratch().unwrap();
     for (name, case) in [
         ("normal-close", Normal),
         ("cancelled-close", Cancelled),
@@ -399,7 +408,9 @@ async fn sessions() {
         ("late-rejection", LateRejection),
         ("late-not-loaded", LateNotLoaded),
     ] {
-        exercise_session(&scratch.join(name), &node, case).await;
+        exercise_session(&scratch.join(name), &node, case)
+            .await
+            .unwrap();
     }
 }
 
@@ -412,22 +423,24 @@ enum CloseCase {
     LateNotLoaded,
 }
 
-async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
+async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) -> TestResult {
     use tern_server_codex::methods::{Capabilities, ClientInfo, Initialize};
     use tern_server_codex::{Error, Event, Session};
 
     let workspace = scratch.join("workspace");
-    fs::create_dir_all(&workspace).unwrap();
+    fs::create_dir_all(&workspace)?;
     let hold_reply = !matches!(case, CloseCase::Normal);
     let has_close_notification = matches!(case, CloseCase::Normal | CloseCase::Cancelled);
     let transcript = if hold_reply {
         let mut replay: Value =
-            serde_json::from_str(include_str!("fixtures/codex-session-replay.json")).unwrap();
-        let entries = replay["entries"].as_array_mut().unwrap();
+            serde_json::from_str(include_str!("fixtures/codex-session-replay.json"))?;
+        let entries = replay["entries"]
+            .as_array_mut()
+            .ok_or("missing session entries")?;
         let before_reply = entries
             .iter()
             .position(|entry| entry["label"] == "unsubscribe response")
-            .unwrap();
+            .ok_or("missing unsubscribe response")?;
         let id = entries[before_reply]["frame"]["id"].clone();
         match case {
             CloseCase::Rejected | CloseCase::LateRejection => {
@@ -450,7 +463,7 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
             json!({"type": "expect_outbound", "label": "release the native close", "frame": {"method": "test/releaseClose"}}),
         ]);
         let path = scratch.join("cancelled-close.json");
-        fs::write(&path, replay.to_string()).unwrap();
+        fs::write(&path, replay.to_string())?;
         path
     } else {
         PathBuf::from("codex-session-replay.json")
@@ -460,8 +473,8 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
         "session",
         node,
         &workspace,
-        transcript.to_str().unwrap(),
-    );
+        transcript.to_str().ok_or("invalid transcript path")?,
+    )?;
     let mut command = tokio::process::Command::new(&replay.binary);
     command
         .arg("app-server")
@@ -482,15 +495,14 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
             },
         },
     )
-    .await
-    .unwrap();
+    .await?;
     let cwd = workspace.to_string_lossy().into_owned();
-    let thread = session.start_thread(cwd.clone()).await.unwrap();
+    let thread = session.start_thread(cwd.clone()).await?;
     if hold_reply {
         let mut close = Box::pin(session.close_thread(&thread.id));
         let notification = tokio::select! {
-            result = &mut close => panic!("close finished before the fake replied: {result:?}"),
-            event = tokio::time::timeout(Duration::from_secs(5), events.recv()) => event.unwrap().unwrap(),
+            result = &mut close => return Err(format!("close finished before the fake replied: {result:?}").into()),
+            event = tokio::time::timeout(Duration::from_secs(5), events.recv()) => event?.ok_or("session ended before unsubscribe notification")?,
         };
         assert!(
             matches!(notification, Event::Notification { method, .. } if method == "test/unsubscribeReceived")
@@ -504,45 +516,37 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
             drop(close);
         }
     } else {
-        session.close_thread(&thread.id).await.unwrap();
+        session.close_thread(&thread.id).await?;
     }
     let mut resume = Box::pin(session.resume_thread(&thread.id, cwd));
     if hold_reply {
         // The fake expects the release before it will accept thread/resume.
         tokio::select! {
             biased;
-            result = resume.as_mut() => panic!("resume finished before the native close: {result:?}"),
+            result = resume.as_mut() => return Err(format!("resume finished before the native close: {result:?}").into()),
             () = std::future::ready(()) => {}
         }
         session
             .client()
             .notify("test/releaseClose", Value::Null)
-            .await
-            .unwrap();
+            .await?;
     }
-    let resumed = tokio::time::timeout(Duration::from_secs(5), resume)
-        .await
-        .unwrap()
-        .unwrap();
+    let resumed = tokio::time::timeout(Duration::from_secs(5), resume).await??;
     assert_eq!(resumed.id, thread.id);
     if has_close_notification {
         let closed = tokio::time::timeout(Duration::from_secs(5), events.recv())
-            .await
-            .unwrap()
-            .unwrap();
+            .await?
+            .ok_or("session ended before thread/closed")?;
         assert!(matches!(closed, Event::Notification { method, params }
             if method == "thread/closed" && params["threadId"] == thread.id));
     }
     // The fake records replay completion after writing the resume reply. A
     // subsequent housekeeping reply confirms that it has written the log.
-    session
-        .client()
-        .request("config/read", Value::Null)
-        .await
-        .unwrap();
-    let events = fs::read_to_string(&replay.log).unwrap();
+    session.client().request("config/read", Value::Null).await?;
+    let events = fs::read_to_string(&replay.log)?;
     assert!(events.contains("replay-complete"), "{events}");
     assert!(!events.contains("replay-error"), "{events}");
+    Ok(())
 }
 
 /// Codex's native controls through own mode: compaction, a fork, steering and stopping it,
@@ -558,7 +562,7 @@ async fn controls() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
 async fn approvals() {
-    approvals::run().await;
+    approvals::run().await.unwrap();
 }
 
 /// A turn stopped by the usage limit leaves its thread limited, with the reset however Codex
@@ -566,5 +570,5 @@ async fn approvals() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
 async fn limited_turns() {
-    limits::run().await;
+    limits::run().await.unwrap();
 }
