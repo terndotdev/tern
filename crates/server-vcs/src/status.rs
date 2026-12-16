@@ -141,25 +141,38 @@ pub fn merge(local: &Local, remote: Option<&Remote>) -> Value {
 /// `statusDetailsLocal` with `includeDivergence: false`, and the hosting provider
 /// `GitManager.readLocalStatus` adds.
 pub fn local(cwd: &str) -> Result<Local> {
+    local_with_numstat(cwd, read_numstat)
+}
+
+fn local_with_numstat(
+    cwd: &str,
+    read: impl FnOnce(&str) -> Result<Vec<NumstatEntry>> + Send,
+) -> Result<Local> {
     let hidden = git::config_value(cwd, "status.showUntrackedFiles")
         .ok()
         .flatten()
         .is_some_and(|value| untracked_files_hidden(&value));
-    let paths = Call::new(
-        "GitVcsDriver.statusDetails.indexPath",
-        cwd,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-path",
-            "index",
-            "--git-common-dir",
-            "--show-toplevel",
-        ],
-    )
-    .run()?;
+    let args = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "index",
+        "--git-common-dir",
+        "--show-toplevel",
+    ];
+    let paths = Call::new("GitVcsDriver.statusDetails.indexPath", cwd, &args).run()?;
     if paths.exit_code != 0 && git::is_non_repository_stderr(&paths.stderr) {
         return Ok(Local::not_a_repository());
+    }
+    if paths.exit_code != 0 {
+        return Err(Fail::Git(git::exit_error(
+            "GitVcsDriver.statusDetails.indexPath",
+            cwd,
+            args.len(),
+            git::classify_failure(&paths.stderr),
+            "Could not read repository paths. Check the repository and retry.",
+            &paths,
+        )));
     }
     let printed = paths.stdout.strip_suffix('\n').unwrap_or(&paths.stdout);
     let fields: Vec<&str> = printed.split('\n').collect();
@@ -168,7 +181,7 @@ pub fn local(cwd: &str) -> Result<Local> {
             "a repository whose paths Git prints apart".to_owned(),
         ));
     };
-    if paths.exit_code != 0 || !fields.iter().all(|field| node::is_absolute(field)) {
+    if !fields.iter().all(|field| node::is_absolute(field)) {
         return Err(Fail::Unported(
             "a repository whose paths Git prints apart".to_owned(),
         ));
@@ -194,9 +207,9 @@ pub fn local(cwd: &str) -> Result<Local> {
         args.push("--untracked-files=normal");
     }
     args.push("--no-ahead-behind");
-    let (status, numstat, (has_remote, default_branch)) = std::thread::scope(|scope| {
-        let numstat = scope.spawn(|| read_numstat(cwd));
-        let remote = scope.spawn(|| {
+    let (status, numstat, remote) = std::thread::scope(|scope| {
+        let numstat = std::thread::Builder::new().spawn_scoped(scope, || read(cwd));
+        let remote = std::thread::Builder::new().spawn_scoped(scope, || {
             let has_remote = primary_remote_exists(common_dir);
             let default_branch = if has_remote {
                 primary_default_branch(cwd).ok().flatten()
@@ -210,8 +223,8 @@ pub fn local(cwd: &str) -> Result<Local> {
             .run();
         (
             status,
-            numstat.join().expect("numstat reader"),
-            remote.join().expect("remote reader"),
+            reader_result(cwd, "file changes", numstat),
+            reader_result(cwd, "remote information", remote),
         )
     });
     let status = status?;
@@ -228,7 +241,8 @@ pub fn local(cwd: &str) -> Result<Local> {
             &status,
         )));
     }
-    let numstat = numstat?;
+    let numstat = numstat??;
+    let (has_remote, default_branch) = remote?;
 
     let mut ref_name: Option<String> = None;
     let mut has_working_tree_changes = false;
@@ -318,6 +332,27 @@ pub fn local(cwd: &str) -> Result<Local> {
         insertions,
         deletions,
     })
+}
+
+fn reader_result<T>(
+    cwd: &str,
+    what: &str,
+    worker: std::io::Result<std::thread::ScopedJoinHandle<'_, T>>,
+) -> Result<T> {
+    worker
+        .ok()
+        .and_then(|worker| worker.join().ok())
+        .ok_or_else(|| {
+            Fail::Git(git::error(
+                "GitVcsDriver.statusDetails.status",
+                "git",
+                cwd,
+                &[(
+                    "detail",
+                    format!("Could not read {what}. Refresh Git status and try again.").into(),
+                )],
+            ))
+        })
 }
 
 /// `untrackedFilesHiddenByConfig`.
@@ -542,7 +577,7 @@ pub struct RemoteDetails {
 
 /// `statusDetailsRemote` with `includeAheadOfDefault`, after `fetch` brought the branch's
 /// upstream up to date when the setting asks for it.
-pub fn remote(cwd: &str, fetch: impl FnOnce(&str, &str)) -> Result<RemoteDetails> {
+pub fn remote(cwd: &str, fetch: impl FnOnce(&str, &str) -> Result<()>) -> Result<RemoteDetails> {
     let not_a_repository = RemoteDetails {
         is_repo: false,
         remote: Remote::EMPTY,
@@ -583,7 +618,7 @@ pub fn remote(cwd: &str, fetch: impl FnOnce(&str, &str)) -> Result<RemoteDetails
         None
     };
     if let Some(remote) = upstream_remote.as_deref().filter(|remote| *remote != ".") {
-        fetch(cwd, remote);
+        fetch(cwd, remote)?;
     }
     let upstream_ref = if upstream_remote.as_deref() == Some("") {
         None
@@ -736,13 +771,13 @@ fn comparison_base(cwd: &str, base_ref: &str) -> Result<Option<Base>> {
         } else {
             return Ok(None);
         };
-    let out = Call::new(
+    let exists = git::ref_exists(
         "GitVcsDriver.resolveComparisonBaseRef",
         cwd,
-        &["show-ref", "--verify", "--quiet", &comparison_ref],
-    )
-    .run()?;
-    Ok((out.exit_code == 0).then_some(Base { comparison_ref }))
+        &comparison_ref,
+        git::DEFAULT_TIMEOUT,
+    )?;
+    Ok(exists.then_some(Base { comparison_ref }))
 }
 
 /// `resolveTrackedRemoteBaseRef`.
@@ -765,13 +800,12 @@ fn tracked_remote_base(cwd: &str, branch: &str) -> Result<Option<Base>> {
 
 fn remote_branch_exists(cwd: &str, remote: &str, branch: &str) -> Result<bool> {
     let reference = format!("refs/remotes/{remote}/{branch}");
-    Call::new(
+    git::ref_exists(
         "GitVcsDriver.remoteBranchExists",
         cwd,
-        &["show-ref", "--verify", "--quiet", &reference],
+        &reference,
+        git::DEFAULT_TIMEOUT,
     )
-    .run()
-    .map(|out| out.exit_code == 0)
 }
 
 /// `readBranchBase`.
@@ -861,6 +895,45 @@ fn base_for_no_upstream(cwd: &str, branch: &str) -> Result<Option<Base>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_repository_paths_stop_status_before_readers_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("two\nlines");
+        std::fs::create_dir(&repo).unwrap();
+        let cwd = repo.to_str().unwrap();
+        Call::new("test", cwd, &["init", "-b", "main"])
+            .stdout()
+            .unwrap();
+        let note = repo.join("note");
+        std::fs::write(&note, "local edit").unwrap();
+        let result = local_with_numstat(cwd, |_| panic!("unexpected status worker"));
+        assert!(matches!(result, Err(Fail::Unported(_))));
+        assert_eq!(std::fs::read_to_string(note).unwrap(), "local edit");
+        let moved = dir.path().join("repo");
+        std::fs::rename(repo, &moved).unwrap();
+        assert!(local(moved.to_str().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn stopped_reader_fails_status_without_changing_the_worktree() {
+        let repo = tempfile::tempdir().unwrap();
+        let cwd = repo.path().to_str().unwrap();
+        Call::new("test", cwd, &["init", "-b", "main"])
+            .stdout()
+            .unwrap();
+        let path = repo.path().join("note");
+        std::fs::write(&path, "edit").unwrap();
+        let Err(Fail::Git(error)) = local_with_numstat(cwd, |_| panic!("private payload")) else {
+            panic!("reader failure was lost")
+        };
+        assert_eq!(
+            error["detail"],
+            "Could not read file changes. Refresh Git status and try again."
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "edit");
+        assert!(local(cwd).is_ok());
+    }
 
     #[test]
     fn reads_porcelain_paths_with_spaces() {

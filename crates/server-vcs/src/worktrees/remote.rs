@@ -38,10 +38,6 @@ pub struct FetchedBase {
     pub remote_ref_name: String,
 }
 
-fn regex(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("a valid pattern")
-}
-
 /// `parseRemoteRefWithRemoteNames`: the first remote in `remote_names` that prefixes `reference`.
 pub(super) fn split_remote_ref(reference: &str, remote_names: &[String]) -> Option<RemoteBranch> {
     let reference = trim(reference);
@@ -67,39 +63,65 @@ fn longest_first(mut names: Vec<String>) -> Vec<String> {
 /// Whether a name can be a branch on a remote: not its `HEAD` pointer, not an option, not a
 /// revision expression.
 fn is_branch_name(name: &str) -> bool {
-    static EXPRESSION: LazyLock<Regex> =
-        LazyLock::new(|| regex(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{"));
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed ref character class escapes the bracket and backslash"
+    )]
+    static EXPRESSION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{").expect("a valid pattern")
+    });
     name != "HEAD" && !name.starts_with('-') && !EXPRESSION.is_match(name)
 }
 
 /// `isRefLockFailure`: another fetch won the race for a tracking ref.
 fn is_ref_lock_failure(stderr: &str) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed lock diagnostic uses balanced groups and escaped punctuation"
+    )]
     static LOCK: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
+        Regex::new(
             r#"(?i)^(?:(?:error|fatal): cannot lock ref\b|fatal: Unable to create ['"].+\.lock['"]:|error: fetching ref \S+ failed: (?:incorrect old value provided|reference already exists)$)"#,
-        )
+        ).expect("a valid pattern")
     });
     stderr.split('\n').any(|line| LOCK.is_match(trim(line)))
 }
 
 /// `fetchFailureDetail`: what a person can do about a failed fetch, never Git's own words.
 fn fetch_failure_detail(stderr: &str) -> Option<&'static str> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed authentication alternatives escape the literal opening parenthesis"
+    )]
     static AUTH: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
+        Regex::new(
             r"(?i)^(?:fatal: (?:Authentication failed|could not read (?:Username|Password))\b|\S+: Permission denied \(publickey)",
-        )
+        ).expect("a valid pattern")
     });
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed host and connection alternatives use balanced groups and valid flags"
+    )]
     static UNREACHABLE: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
+        Regex::new(
             r"(?i)^(?:(?:fatal: |ssh: )?Could not resolve host(?:name)?\b|fatal: unable to access .+: (?:Could not resolve host|Failed to connect)\b|ssh: connect to host \S+ port \d+: (?:Connection timed out|Connection refused|Network is unreachable)\b)",
-        )
+        ).expect("a valid pattern")
     });
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed repository alternatives use balanced groups and escaped dots"
+    )]
     static MISSING: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
+        Regex::new(
             r"(?i)^(?:remote: Repository not found\.?$|fatal: repository .+ not found$|fatal: .+ does not appear to be a git repository$)",
-        )
+        ).expect("a valid pattern")
     });
-    static BAD_REF: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)^fatal: bad object refs/"));
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed ref prefix uses only a case flag, anchor and literal text"
+    )]
+    static BAD_REF: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^fatal: bad object refs/").expect("a valid pattern"));
     let lines: Vec<&str> = stderr
         .split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line).trim())
@@ -169,17 +191,12 @@ impl Worktrees {
         ref_name: &str,
     ) -> Result<bool> {
         let reference = format!("refs/remotes/{remote_name}/{ref_name}");
-        let out = self
-            .git(
-                Call::new(
-                    "GitVcsDriver.remoteBranchExists",
-                    cwd,
-                    &["show-ref", "--verify", "--quiet", &reference],
-                )
-                .lenient(),
-            )
-            .await?;
-        Ok(out.exit_code == 0)
+        self.verify_ref(Call::new(
+            "GitVcsDriver.remoteBranchExists",
+            cwd,
+            &["show-ref", "--verify", "--quiet", &reference],
+        ))
+        .await
     }
 
     /// `resolveDefaultBranchName`: the branch `refs/remotes/<remote>/HEAD` points at, unless

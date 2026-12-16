@@ -337,7 +337,7 @@ impl<'a> Stage<'a> {
     async fn reject_conflict_markers(&self, actions: &GitActions, env: &Env) -> Result<()> {
         let unmerged = self.unmerged_paths(actions, env).await?;
         let mut conflicted = Vec::new();
-        let mut empty_tree = None;
+        let mut empty_tree: Option<String> = None;
         for path in unmerged.split_terminator('\0') {
             let pathspec = format!(":(top,literal){path}");
             let mut input = command(
@@ -367,18 +367,30 @@ impl<'a> Stage<'a> {
             if reported.is_empty() {
                 continue;
             }
-            if empty_tree.is_none() {
-                let mut input = command(
-                    "GitVcsDriver.emptyTree",
-                    self.cwd,
-                    &["hash-object", "-t", "tree", "--stdin"],
-                );
-                input.stdin = Some(Vec::new());
-                empty_tree = Some(actions.run_git(input).await?.stdout);
-            }
+            let hash = match &empty_tree {
+                Some(hash) => hash,
+                None => {
+                    let mut input = command(
+                        "GitVcsDriver.emptyTree",
+                        self.cwd,
+                        &["hash-object", "-t", "tree", "--stdin"],
+                    );
+                    input.stdin = Some(Vec::new());
+                    empty_tree.insert(actions.run_git(input).await?.stdout)
+                }
+            };
             // Match the lines as Git's diff sees them after filters and working-tree encoding.
             // A lone ======= is valid content and does not indicate an unresolved conflict.
-            let empty_tree = wire::js_trim(empty_tree.as_deref().expect("the empty tree hash"));
+            let empty_tree = wire::js_trim(hash);
+            if !matches!(empty_tree.len(), 40 | 64)
+                || !empty_tree.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(Failure::git(
+                    "GitVcsDriver.emptyTree",
+                    self.cwd,
+                    "Git returned an invalid empty tree hash. Check the repository and retry.",
+                ));
+            }
             let diff = self
                 .scratch_git(
                     actions,

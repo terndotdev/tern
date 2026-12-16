@@ -138,40 +138,38 @@ impl Default for Checkpoints {
     }
 }
 
+const STATE_ERROR: &str = "Checkpoint state is unavailable. Restart the server before retrying.";
+const WORKER_ERROR: &str = "A checkpoint worker stopped. Restart the server and retry.";
+
+fn state<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, &'static str> {
+    mutex.lock().map_err(|_| STATE_ERROR)
+}
+
+fn state_error(cwd: &str) -> VcsError {
+    VcsError::Storage {
+        operation: "GitVcsDriver.checkpoints".into(),
+        cwd: cwd.into(),
+        stage: "lock",
+        detail: STATE_ERROR.into(),
+    }
+}
+
 impl Checkpoints {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
-    fn workspace_lock(&self, cwd: &str) -> Arc<AsyncMutex<()>> {
-        let mut locks = self
-            .workspace_locks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        locks
+    fn workspace_lock(&self, cwd: &str) -> Result<Arc<AsyncMutex<()>>, &'static str> {
+        Ok(state(&self.workspace_locks)?
             .entry(cwd.to_owned())
-            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
-            .clone()
+            .or_default()
+            .clone())
     }
 
-    fn captures_so_far(&self, cwd: &str) -> u64 {
-        self.last_captures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+    fn captures_so_far(&self, cwd: &str) -> Result<u64, &'static str> {
+        Ok(state(&self.last_captures)?
             .get(cwd)
-            .map_or(0, |entry| entry.count)
-    }
-
-    fn note_capture(&self, cwd: &str, timed_out: bool) {
-        let mut captures = self.last_captures.lock().unwrap_or_else(|e| e.into_inner());
-        let next = captures.get(cwd).map_or(0, |entry| entry.count) + 1;
-        captures.insert(
-            cwd.to_owned(),
-            LastCapture {
-                count: next,
-                timed_out,
-            },
-        );
+            .map_or(0, |entry| entry.count))
     }
 
     fn record_capture_outcome(
@@ -179,65 +177,55 @@ impl Checkpoints {
         cwd: &str,
         result: &Result<Option<CheckpointRange>, CaptureError>,
         baseline: bool,
-    ) {
-        match result {
-            Ok(_) => {
-                self.capture_timeouts
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(cwd);
-                self.note_capture(cwd, false);
+    ) -> Result<(), &'static str> {
+        let timed_out = result.as_ref().is_err_and(CaptureError::is_timeout);
+        let mut timeouts = state(&self.capture_timeouts)?;
+        let mut captures = state(&self.last_captures)?;
+        if timed_out {
+            if timeouts.len() >= CAPTURE_TIMEOUTS_CAPACITY
+                && !timeouts.contains_key(cwd)
+                && let Some(key) = timeouts.keys().next().cloned()
+            {
+                timeouts.remove(&key);
             }
-            Err(error) if error.is_timeout() => {
-                let mut timeouts = self
-                    .capture_timeouts
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                if timeouts.len() >= CAPTURE_TIMEOUTS_CAPACITY
-                    && !timeouts.contains_key(cwd)
-                    && let Some(key) = timeouts.keys().next().cloned()
-                {
-                    timeouts.remove(&key);
-                }
-                *timeouts.entry(cwd.to_owned()).or_insert(0) += 1;
-                drop(timeouts);
-                self.note_capture(cwd, !baseline);
-            }
-            Err(_) => {
-                self.capture_timeouts
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(cwd);
-                self.note_capture(cwd, false);
-            }
+            let streak = timeouts.entry(cwd.to_owned()).or_default();
+            *streak = streak.saturating_add(1);
+        } else {
+            timeouts.remove(cwd);
         }
-    }
-
-    fn timeout_streak(&self, cwd: &str) -> u32 {
-        self.capture_timeouts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let count = captures
             .get(cwd)
-            .copied()
-            .unwrap_or(0)
+            .map_or(0, |entry| entry.count)
+            .saturating_add(1);
+        captures.insert(
+            cwd.to_owned(),
+            LastCapture {
+                count,
+                timed_out: timed_out && !baseline,
+            },
+        );
+        Ok(())
     }
 
-    fn note_repository_state(&self, scope_id: &str, ordinal: i64, clean_head: Option<String>) {
+    fn note_repository_state(
+        &self,
+        scope_id: &str,
+        ordinal: i64,
+        clean_head: Option<String>,
+    ) -> Result<(), &'static str> {
         let seen_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        self.repository_states
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                scope_id.to_owned(),
-                RepositoryState {
-                    ordinal,
-                    clean_head,
-                    seen_at,
-                },
-            );
+        state(&self.repository_states)?.insert(
+            scope_id.to_owned(),
+            RepositoryState {
+                ordinal,
+                clean_head,
+                seen_at,
+            },
+        );
+        Ok(())
     }
 
     /// `checkpoints.threadWorkspace`: the tracked folders the thread reaches, or `None` when
@@ -362,7 +350,7 @@ impl Checkpoints {
     ) -> Result<(), String> {
         let scope_id = text(scope, "id");
         let cwd = text(scope, "cwd");
-        let lock = self.workspace_lock(cwd);
+        let lock = self.workspace_lock(cwd)?;
         let _guard = lock.lock().await;
 
         let is_repo =
@@ -399,7 +387,12 @@ impl Checkpoints {
             }
         }
 
-        if self.timeout_streak(cwd) >= 2 {
+        if state(&self.capture_timeouts)?
+            .get(cwd)
+            .copied()
+            .unwrap_or_default()
+            >= 2
+        {
             tracing::warn!(
                 scope_id,
                 ordinal_within_scope,
@@ -460,7 +453,11 @@ impl Checkpoints {
                     }
                 });
             }
-            while set.join_next().await.is_some() {}
+            while let Some(result) = set.join_next().await {
+                if result.is_err() {
+                    tracing::warn!("{WORKER_ERROR}");
+                }
+            }
         };
         if tokio::time::timeout(BASELINE_CAPTURE_BUDGET, fut)
             .await
@@ -481,13 +478,11 @@ impl Checkpoints {
     ) -> Result<(), VcsError> {
         let scope_id = text(scope, "id");
         let cwd = text(scope, "cwd");
-        let lock = self.workspace_lock(cwd);
+        let lock = self.workspace_lock(cwd).map_err(|_| state_error(cwd))?;
         let _guard = lock.lock().await;
 
-        if self
-            .repository_states
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        if state(&self.repository_states)
+            .map_err(|_| state_error(cwd))?
             .get(scope_id)
             .is_some_and(|state| state.ordinal == ordinal_within_scope)
         {
@@ -507,7 +502,8 @@ impl Checkpoints {
                     .await?;
             }
         }
-        self.note_repository_state(scope_id, ordinal_within_scope, clean_head);
+        self.note_repository_state(scope_id, ordinal_within_scope, clean_head)
+            .map_err(|_| state_error(cwd))?;
         Ok(())
     }
 
@@ -534,7 +530,8 @@ impl Checkpoints {
                 .await
                 .map_err(CaptureError::Vcs)
         };
-        self.record_capture_outcome(cwd, &result, baseline);
+        self.record_capture_outcome(cwd, &result, baseline)
+            .map_err(|_| CaptureError::Vcs(state_error(cwd)))?;
         result
     }
 
@@ -561,10 +558,10 @@ impl Checkpoints {
         node_id: &str,
         captured_at: &Value,
         force_missing: bool,
-    ) -> Map<String, Value> {
+    ) -> Result<Map<String, Value>, &'static str> {
         let cwd = text(scope, "cwd");
         let scope_id = text(scope, "id");
-        let lock = self.workspace_lock(cwd);
+        let lock = self.workspace_lock(cwd)?;
         let _guard = lock.lock().await;
 
         let mut checkpoint_ref = ids::checkpoint_ref(scope_id, ordinal_within_scope);
@@ -594,7 +591,7 @@ impl Checkpoints {
         } else {
             repository
         };
-        make_checkpoint(
+        Ok(make_checkpoint(
             &checkpoint_id,
             scope,
             None,
@@ -606,7 +603,7 @@ impl Checkpoints {
             status,
             Vec::new(),
             captured_at,
-        )
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -619,14 +616,13 @@ impl Checkpoints {
         app_run_ordinal: Option<i64>,
         captured_at: &Value,
         exclude_paths: Option<&[String]>,
-        captures_before_lock: Option<u64>,
+        captures_before_lock: u64,
         clean_head: Option<&str>,
         force_missing: bool,
-    ) -> (Map<String, Value>, bool) {
+    ) -> Result<(Map<String, Value>, bool), &'static str> {
         let cwd = text(scope, "cwd");
         let scope_id = text(scope, "id");
-        let before_lock = captures_before_lock.unwrap_or_else(|| self.captures_so_far(cwd));
-        let lock = self.workspace_lock(cwd);
+        let lock = self.workspace_lock(cwd)?;
         let _guard = lock.lock().await;
 
         let checkpoint_id = ids::checkpoint(scope_id, ordinal_within_scope);
@@ -642,7 +638,7 @@ impl Checkpoints {
             self.probe_repository(scope).await
         };
         if repository != "repository" {
-            return (
+            return Ok((
                 make_checkpoint(
                     &checkpoint_id,
                     scope,
@@ -657,7 +653,7 @@ impl Checkpoints {
                     captured_at,
                 ),
                 false,
-            );
+            ));
         }
         // The turn before this one may have been captured before #910.
         let previous_checkpoint_ref = self
@@ -666,12 +662,9 @@ impl Checkpoints {
             .await;
 
         let timed_out_while_waiting = clean_head.is_none()
-            && self
-                .last_captures
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+            && state(&self.last_captures)?
                 .get(cwd)
-                .is_some_and(|last| last.timed_out && last.count > before_lock);
+                .is_some_and(|last| last.timed_out && last.count > captures_before_lock);
 
         enum SnapshotResult {
             Ready(Option<Option<CheckpointRange>>), // Some(range) when capture_workspace ran, None when capture_head ran
@@ -735,7 +728,7 @@ impl Checkpoints {
 
         let range_known = match captured {
             SnapshotResult::Status(status) => {
-                return (
+                return Ok((
                     make_checkpoint(
                         &checkpoint_id,
                         scope,
@@ -750,7 +743,7 @@ impl Checkpoints {
                         captured_at,
                     ),
                     false,
-                );
+                ));
             }
             SnapshotResult::Ready(range_known) => range_known,
         };
@@ -848,7 +841,7 @@ impl Checkpoints {
             };
 
         let summary_failed = files.is_none();
-        (
+        Ok((
             make_checkpoint(
                 &checkpoint_id,
                 scope,
@@ -863,7 +856,7 @@ impl Checkpoints {
                 captured_at,
             ),
             summary_failed,
-        )
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -877,22 +870,17 @@ impl Checkpoints {
         baseline_captured_at: &Value,
         baseline_recorded: bool,
         exclude_paths: Option<&[String]>,
-    ) -> Option<(Option<Map<String, Value>>, Map<String, Value>)> {
+    ) -> Result<Option<(Option<Map<String, Value>>, Map<String, Value>)>, &'static str> {
         let cwd = text(scope, "cwd");
         let scope_id = text(scope, "id");
         let baseline_ordinal = ordinal_within_scope - 1;
-        let captures_before_lock = self.captures_so_far(cwd);
+        let captures_before_lock = self.captures_so_far(cwd)?;
 
         let (changed, clean_head) = {
-            let lock = self.workspace_lock(cwd);
+            let lock = self.workspace_lock(cwd)?;
             let _guard = lock.lock().await;
             let clean_head = self.driver.resolve_clean_head(cwd).await.ok().flatten();
-            let stored = self
-                .repository_states
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(scope_id)
-                .cloned();
+            let stored = state(&self.repository_states)?.get(scope_id).cloned();
             let known = stored.filter(|state| state.ordinal == baseline_ordinal);
             let clean_at_start = known.as_ref().and_then(|s| s.clean_head.as_deref());
             if let (Some(ch), Some(start)) = (clean_head.as_deref(), clean_at_start)
@@ -930,8 +918,8 @@ impl Checkpoints {
         };
 
         if !changed {
-            self.note_repository_state(scope_id, ordinal_within_scope, clean_head);
-            return None;
+            self.note_repository_state(scope_id, ordinal_within_scope, clean_head)?;
+            return Ok(None);
         }
 
         let baseline = if baseline_recorded {
@@ -945,7 +933,7 @@ impl Checkpoints {
                     baseline_captured_at,
                     false,
                 )
-                .await,
+                .await?,
             )
         };
 
@@ -958,21 +946,18 @@ impl Checkpoints {
                 None,
                 captured_at,
                 exclude_paths,
-                Some(captures_before_lock),
+                captures_before_lock,
                 clean_head.as_deref(),
                 false,
             )
-            .await;
+            .await?;
 
         if text(&checkpoint, "status") != "ready" {
-            self.repository_states
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(scope_id);
-            return Some((baseline, checkpoint));
+            state(&self.repository_states)?.remove(scope_id);
+            return Ok(Some((baseline, checkpoint)));
         }
 
-        self.note_repository_state(scope_id, ordinal_within_scope, clean_head);
+        self.note_repository_state(scope_id, ordinal_within_scope, clean_head)?;
 
         let files_empty = checkpoint
             .get("files")
@@ -981,11 +966,11 @@ impl Checkpoints {
         let baseline_ok = baseline
             .as_ref()
             .is_none_or(|b| text(b, "status") == "ready");
-        if !summary_failed && files_empty && baseline_ok {
+        Ok(if !summary_failed && files_empty && baseline_ok {
             None
         } else {
             Some((baseline, checkpoint))
-        }
+        })
     }
 
     /// `checkpoints.capture`: captures the root scope (threadStart, baseline, run checkpoint) and
@@ -1007,7 +992,7 @@ impl Checkpoints {
         let root_exclude = nested.get(text(&scope, "id")).cloned();
         let root_fut = async {
             let cwd = text(&scope, "cwd");
-            let captures_before_lock = self.captures_so_far(cwd);
+            let captures_before_lock = self.captures_so_far(cwd)?;
             let thread_start = if baseline_ordinal == 0 || input.preserved.contains(&0) {
                 None
             } else {
@@ -1019,7 +1004,7 @@ impl Checkpoints {
                         &input.requested_at,
                         input.force_missing,
                     )
-                    .await,
+                    .await?,
                 )
             };
             let baseline = if input.preserved.contains(&baseline_ordinal) {
@@ -1033,7 +1018,7 @@ impl Checkpoints {
                         &input.requested_at,
                         input.force_missing,
                     )
-                    .await,
+                    .await?,
                 )
             };
             let (checkpoint, _) = self
@@ -1045,12 +1030,12 @@ impl Checkpoints {
                     Some(input.ordinal),
                     &input.captured_at,
                     root_exclude.as_deref(),
-                    Some(captures_before_lock),
+                    captures_before_lock,
                     None,
                     input.force_missing,
                 )
-                .await;
-            (thread_start, baseline, checkpoint)
+                .await?;
+            Ok::<_, &'static str>((thread_start, baseline, checkpoint))
         };
 
         let recorded_scopes: HashMap<String, Map<String, Value>> = input
@@ -1103,9 +1088,8 @@ impl Checkpoints {
                 let requested_at = input.requested_at.clone();
 
                 set.spawn(async move {
-                    let Ok(_permit) = sem.acquire_owned().await else {
-                        return None;
-                    };
+                    let _permit = sem.acquire_owned().await.map_err(|_| WORKER_ERROR)?;
+
                     let captured = this
                         .capture_repository(
                             &target,
@@ -1118,28 +1102,39 @@ impl Checkpoints {
                             exclude.as_deref(),
                         )
                         .await?;
-                    Some((
-                        order,
-                        RepositoryCapture {
-                            scope: changed.then_some(target),
-                            baseline: captured.0,
-                            checkpoint: captured.1,
-                        },
-                    ))
+                    Ok::<_, &'static str>(captured.map(|(baseline, checkpoint)| {
+                        (
+                            order,
+                            RepositoryCapture {
+                                scope: changed.then_some(target),
+                                baseline,
+                                checkpoint,
+                            },
+                        )
+                    }))
                 });
             }
             let mut results = Vec::new();
+            let mut failure = None;
             while let Some(res) = set.join_next().await {
-                if let Ok(Some(item)) = res {
-                    results.push(item);
+                match res.unwrap_or(Err(WORKER_ERROR)) {
+                    Ok(Some(item)) => results.push(item),
+                    Ok(None) => {}
+                    Err(error) => failure = Some(error),
                 }
             }
+            if let Some(error) = failure {
+                return Err(error);
+            }
+
             results.sort_by_key(|(order, _)| *order);
-            results.into_iter().map(|(_, cap)| cap).collect::<Vec<_>>()
+            Ok(results.into_iter().map(|(_, cap)| cap).collect::<Vec<_>>())
         };
 
-        let ((thread_start, baseline, checkpoint), repositories) =
-            tokio::join!(root_fut, repos_fut);
+        let (root, repositories) = tokio::join!(root_fut, repos_fut);
+        let (thread_start, baseline, checkpoint) = root?;
+        let repositories = repositories?;
+
         Ok(CapturedCheckpoints {
             repositories,
             thread_start,
@@ -1219,10 +1214,13 @@ impl Checkpoints {
             let cwd = text(&target.scope, "cwd");
             let exclude_paths = nested.get(scope_id).cloned();
             let pre_rewind_ref = ids::checkpoint_scope_ref(scope_id, "pre-rewind");
-            let lock = self.workspace_lock(cwd);
-            let _guard = lock.lock().await;
-
             let step: Result<(), RestoreFailure> = async {
+                let lock = self.workspace_lock(cwd).map_err(RestoreFailure::state)?;
+                let _guard = lock.lock().await;
+                state(&self.repository_states)
+                    .map_err(RestoreFailure::state)?
+                    .remove(scope_id);
+
                 let kept = self
                     .driver
                     .has_checkpoint_ref(cwd, &pre_rewind_ref)
@@ -1244,10 +1242,7 @@ impl Checkpoints {
                     checkpoint_ref: pre_rewind_ref,
                     exclude_paths: exclude_paths.clone(),
                 });
-                self.repository_states
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(scope_id);
+
                 let restored = self
                     .driver
                     .restore_checkpoint(
@@ -1276,9 +1271,16 @@ impl Checkpoints {
 
         if failure.is_some() {
             for snapshot in snapshots.iter().rev() {
-                let lock = self.workspace_lock(&snapshot.cwd);
+                let Ok(lock) = self.workspace_lock(&snapshot.cwd) else {
+                    unrecovered.insert(snapshot.checkpoint_ref.clone());
+                    tracing::warn!(
+                        pre_rewind_ref = snapshot.checkpoint_ref,
+                        "Cannot lock folder for rollback. Kept the pre-rewind snapshot."
+                    );
+                    continue;
+                };
                 let _guard = lock.lock().await;
-                if let Err(error) = self
+                let restored = self
                     .driver
                     .restore_checkpoint(
                         &snapshot.cwd,
@@ -1286,13 +1288,14 @@ impl Checkpoints {
                         false,
                         snapshot.exclude_paths.as_deref(),
                     )
-                    .await
-                {
+                    .await;
+                if !matches!(restored, Ok(true)) {
                     unrecovered.insert(snapshot.checkpoint_ref.clone());
+
                     tracing::warn!(
                         cwd = snapshot.cwd,
                         pre_rewind_ref = snapshot.checkpoint_ref,
-                        %error,
+                        error = %restored.err().map(|error|error.to_string()).unwrap_or_else(||"Snapshot unavailable".into()),
                         "a failed rewind left a folder partly restored"
                     );
                 }
@@ -1328,7 +1331,7 @@ impl Checkpoints {
             .iter()
             .map(|cp| text(cp, "ref").to_owned())
             .collect();
-        let lock = self.workspace_lock(cwd);
+        let lock = self.workspace_lock(cwd)?;
         let _guard = lock.lock().await;
         self.driver
             .delete_checkpoint_refs(cwd, &refs)
@@ -1365,12 +1368,19 @@ impl Checkpoints {
                 };
                 let scope_id = text(&scope, "id");
                 let cwd = text(&scope, "cwd");
-                let lock = this.workspace_lock(cwd);
+                let Ok(lock) = this.workspace_lock(cwd) else {
+                    tracing::warn!("{STATE_ERROR}");
+                    return;
+                };
                 let _guard = lock.lock().await;
-                this.repository_states
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(scope_id);
+                if state(&this.repository_states)
+                    .map(|mut states| states.remove(scope_id))
+                    .is_err()
+                {
+                    tracing::warn!("{STATE_ERROR}");
+                    return;
+                }
+
                 let refs: Vec<String> = ordinals
                     .iter()
                     .map(|ordinal| ids::checkpoint_ref(scope_id, *ordinal))
@@ -1384,7 +1394,11 @@ impl Checkpoints {
                 }
             });
         }
-        while set.join_next().await.is_some() {}
+        while let Some(result) = set.join_next().await {
+            if result.is_err() {
+                tracing::warn!("{WORKER_ERROR}");
+            }
+        }
     }
 
     /// `checkpoints.turnDiff` (`orchestration.getTurnDiff` & `orchestration.getFullThreadDiff`).
@@ -1482,6 +1496,12 @@ struct RestoreFailure {
 }
 
 impl RestoreFailure {
+    fn state(cause: &str) -> Self {
+        Self {
+            index_locked: None,
+            cause: cause.into(),
+        }
+    }
     fn from_vcs(error: VcsError) -> Self {
         Self {
             index_locked: error.index_locked_detail(),
@@ -1736,6 +1756,54 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(refs().await, "");
+    }
+
+    #[tokio::test]
+    async fn poisoned_checkpoint_state_keeps_edits_and_saved_refs() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"]).await;
+        let file = repo.join("a.txt");
+        std::fs::write(&file, "saved").unwrap();
+        git(repo, &["add", "-A"]).await;
+        git(repo, &["commit", "-qm", "initial"]).await;
+        let checkpoints = Checkpoints::new();
+        let scope = root_scope("lock", repo);
+        let reference = ids::checkpoint_ref(text(&scope, "id"), 0);
+        git(repo, &["update-ref", &reference, "HEAD"]).await;
+        std::fs::write(&file, "local edit").unwrap();
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = checkpoints.repository_states.lock().unwrap();
+            panic!("stopped writer");
+        });
+        let checkpoint = Map::from_iter([
+            ("status".into(), json!("ready")),
+            ("ref".into(), json!(reference)),
+        ]);
+        let outcome = checkpoints
+            .restore(
+                &[RestoreTarget {
+                    scope: scope.clone(),
+                    checkpoint: checkpoint.clone(),
+                }],
+                std::slice::from_ref(&scope),
+            )
+            .await;
+        assert!(!outcome.restored);
+        assert_eq!(outcome.cause.as_deref(), Some(STATE_ERROR));
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = checkpoints.workspace_locks.lock().unwrap();
+            panic!("stopped lock owner");
+        });
+        assert_eq!(
+            checkpoints.delete_stale_refs(&scope, &[&checkpoint]).await,
+            Err(STATE_ERROR.into())
+        );
+        assert_eq!(
+            git(repo, &["rev-parse", &reference]).await,
+            git(repo, &["rev-parse", "HEAD"]).await
+        );
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "local edit");
     }
 
     #[tokio::test]

@@ -294,9 +294,9 @@ impl Reads {
         })
     }
 
-    pub(super) async fn remote_status(&self, cwd: &str, details: Value) -> Value {
+    pub(super) async fn remote_status(&self, cwd: &str, details: Value) -> Result<Value, ()> {
         if details["isRepo"] != true {
-            return Value::Null;
+            return Ok(Value::Null);
         }
         let mut pr = Value::Null;
         if details["hasPrimaryRemote"] == true
@@ -304,10 +304,7 @@ impl Reads {
         {
             let started = Instant::now();
             let read = self.read_head(&key.target, &key.head_branch, false).await;
-            let mut cache = self
-                .last_status
-                .lock()
-                .unwrap_or_else(|err| err.into_inner());
+            let mut cache = self.last_status.lock().map_err(|_| ())?;
             pr = match read {
                 Ok(records) => {
                     let mut matches: Vec<_> = records
@@ -370,13 +367,13 @@ impl Reads {
         } else {
             false
         };
-        json!({
+        Ok(json!({
             "hasUpstream": details["hasUpstream"],
             "aheadCount": if landed_on_default && details["hasUpstream"] != true { json!(0) } else { details["aheadCount"].clone() },
             "behindCount": details["behindCount"],
             "aheadOfDefaultCount": if landed_on_default { json!(0) } else { details["aheadOfDefaultCount"].clone() },
             "pr": status_pr(&pr),
-        })
+        }))
     }
 
     pub(super) async fn read_head(

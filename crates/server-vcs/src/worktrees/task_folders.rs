@@ -104,6 +104,10 @@ fn absolute(path: &str) -> Option<String> {
 fn is_submodule(path: &Path) -> bool {
     for parent in path.ancestors().skip(1) {
         if parent.join(".git").exists() {
+            #[expect(
+                clippy::expect_used,
+                reason = "parent came from this same path’s ancestors"
+            )]
             let relative = path.strip_prefix(parent).expect("an ancestor");
             let modules = std::fs::read_to_string(parent.join(".gitmodules")).unwrap_or_default();
             return parse_gitmodules_paths(&modules)
@@ -359,8 +363,13 @@ impl Worktrees {
         let parent = worktrees_directory(settings["worktreesDirectory"].as_str().unwrap_or_default(),
             &self.worktrees_dir, &self.home).ok_or_else(|| failure("create",
             "The worktree location must be an absolute folder on this machine, not a drive root. Change it in Settings → Worktrees."))?;
+        let relative = layout::relative_to_anchor(&plan.anchor, &plan.project_root)?;
         let root = layout::allocate(&parent, project.id, plan, &branch).await?;
-        let project_path = layout::mapped(&root, &plan.anchor, &plan.project_root);
+        let project_path = if relative.as_os_str().is_empty() {
+            root.clone()
+        } else {
+            root.join(relative)
+        };
         let mut created = CreatedTaskFolder {
             record: TaskFolderRecord {
                 root: root.to_string_lossy().into_owned(),
@@ -422,7 +431,11 @@ impl Worktrees {
             layout::link_project(task, &plan.tracked).await?;
         }
         for repo in &plan.selected {
-            let target = layout::mapped(Path::new(&task.root), &plan.anchor, Path::new(&repo.path))
+            let target = Path::new(&task.root)
+                .join(layout::relative_to_anchor(
+                    &plan.anchor,
+                    Path::new(&repo.path),
+                )?)
                 .to_string_lossy()
                 .into_owned();
             if !layout::checkout_destination(&task.root, &target).await? {

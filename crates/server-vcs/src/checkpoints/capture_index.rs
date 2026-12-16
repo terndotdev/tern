@@ -104,12 +104,25 @@ pub fn last_config_value<'a>(stdout: &'a str, key: &str) -> Option<Option<&'a st
 /// Git's boolean rules: a valueless key is true, an empty value false, and an integer true unless
 /// zero. Integers parse as strtoimax base 0, then an optional k/m/g unit.
 pub fn git_bool(value: Option<&str>) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed boolean alternatives are literal words in a balanced group"
+    )]
     static TRUE_WORD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)^(?:true|yes|on)$").unwrap());
+        LazyLock::new(|| Regex::new(r"(?i)^(?:true|yes|on)$").expect("valid regex"));
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed numeric alternatives use ordered digit ranges and balanced groups"
+    )]
     static INTEGER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^\s*[+-]?(?:0x([\da-f]+)|([1-9]\d*|0[0-7]*))[kmg]?$").unwrap()
+        Regex::new(r"(?i)^\s*[+-]?(?:0x([\da-f]+)|([1-9]\d*|0[0-7]*))[kmg]?$").expect("valid regex")
     });
-    static NON_ZERO_HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[1-9a-f]").unwrap());
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed case-insensitive hex class has ordered ranges"
+    )]
+    static NON_ZERO_HEX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)[1-9a-f]").expect("valid regex"));
     let Some(value) = value else {
         return true;
     };

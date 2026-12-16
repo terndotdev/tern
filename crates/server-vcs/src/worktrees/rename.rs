@@ -58,7 +58,7 @@ impl Worktrees {
         }
         // Parallel launches often generate the same name; choosing it under the lock that
         // serializes the renames keeps a second launch from taking the name the first is about to.
-        let _guard = self.config_lock(cwd).await;
+        let _guard = self.config_lock(cwd).await?;
         let target = match exact {
             true => new.to_owned(),
             false => {
@@ -114,18 +114,15 @@ impl Worktrees {
     /// `branchExists`.
     async fn branch_exists(&self, cwd: &str, name: &str) -> Result<bool> {
         let reference = format!("refs/heads/{name}");
-        let out = self
-            .git(
-                Call::new(
-                    "GitVcsDriver.branchExists",
-                    cwd,
-                    &["show-ref", "--verify", "--quiet", &reference],
-                )
-                .lenient()
-                .timeout(Duration::from_secs(5)),
+        self.verify_ref(
+            Call::new(
+                "GitVcsDriver.branchExists",
+                cwd,
+                &["show-ref", "--verify", "--quiet", &reference],
             )
-            .await?;
-        Ok(out.exit_code == 0)
+            .timeout(Duration::from_secs(5)),
+        )
+        .await
     }
 }
 

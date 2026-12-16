@@ -18,7 +18,14 @@ fn io_error(operation: &'static str, path: &Path, error: io::Error) -> super::Er
 async fn physical_parent(path: &Path) -> Result<PathBuf> {
     for ancestor in path.ancestors() {
         match tokio::fs::canonicalize(ancestor).await {
-            Ok(real) => return Ok(real.join(path.strip_prefix(ancestor).expect("an ancestor"))),
+            Ok(real) => {
+                #[expect(
+                    clippy::expect_used,
+                    reason = "ancestor came directly from path.ancestors()"
+                )]
+                let relative = path.strip_prefix(ancestor).expect("an ancestor");
+                return Ok(real.join(relative));
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(io_error("create", ancestor, error)),
         }
@@ -74,15 +81,14 @@ pub(super) async fn allocate(
     Err(failure("create", "Could not claim a free task folder."))
 }
 
-pub(super) fn mapped(root: &Path, anchor: &Path, source: &Path) -> PathBuf {
-    let relative = source
-        .strip_prefix(anchor)
-        .expect("the source is under the anchor");
-    if relative.as_os_str().is_empty() {
-        root.to_owned()
-    } else {
-        root.join(relative)
-    }
+pub(super) fn relative_to_anchor<'a>(anchor: &Path, source: &'a Path) -> Result<&'a Path> {
+    let relative = source.strip_prefix(anchor).map_err(|_| {
+        failure(
+            "create",
+            "The source is outside the task folder anchor. Check the project folders and retry.",
+        )
+    })?;
+    Ok(relative)
 }
 
 async fn ensure_real_directory(path: &Path, operation: &'static str) -> Result<()> {

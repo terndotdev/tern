@@ -268,6 +268,10 @@ pub struct Report {
 
 /// `workflowRunOf`: a GitHub Actions job's URL extends its workflow run's URL.
 fn workflow_run_of(url: Option<&str>) -> Option<String> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed workflow path has literal separators and a digit repetition"
+    )]
     static RUN: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^.*/actions/runs/\d+").expect("a valid regex"));
     RUN.find(url?).map(|found| found.as_str().to_owned())
@@ -279,6 +283,10 @@ fn approval_key(check: &Check) -> String {
 
 /// `isReviewAcknowledgement`: CodeRabbit's reply that it started a review asks nothing.
 fn is_review_acknowledgement(remark: &Remark) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed acknowledgement pattern uses balanced groups and a supported Unicode letter class"
+    )]
     static ACKNOWLEDGED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"<!-- This is an auto-generated reply by CodeRabbit -->[\s\S]*?<summary>[^\p{L}<]*Actions? performed</summary>\s*(?:<dl>\s*<dd>\s*<br>\s*)?(?:Full review|Review) triggered\.",

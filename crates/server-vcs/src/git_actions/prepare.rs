@@ -47,7 +47,10 @@ impl GitActions {
                     cwd,
                 )))
             })?;
-        let _checkout = self.checkout(&root).await;
+        let _checkout = self
+            .checkout(&root)
+            .await
+            .map_err(|error| Answer::Exit(Err(error.data)))?;
         let head = source
             .pull_head(cwd, reference)
             .await
@@ -158,10 +161,15 @@ impl GitActions {
                 "The fetched ref does not match the pull request head.",
             ));
         }
-        let exists = self
-            .read(cwd, &["show-ref", "--verify", &branch_ref])
-            .await
-            .is_some();
+        let args = ["show-ref", "--verify", "--quiet", &branch_ref];
+        let mut input = super::command(OP, cwd, &args);
+        input.allow_non_zero_exit = true;
+        let out = self.run_git(input).await?;
+        let exists = match out.exit_code {
+            0 => true,
+            1 => false,
+            _ => return Err(Failure::command(OP, cwd, args.len(), &out)),
+        };
         if !exists {
             self.git(OP, cwd, &["branch", "--no-track", "--", &branch, &head.oid])
                 .await?;
@@ -245,7 +253,7 @@ impl GitActions {
         }
         let base = format!("fork-{owner}");
         let name = std::iter::once(base.clone())
-            .chain((2..).map(|suffix| format!("{base}-{suffix}")))
+            .chain((2..=usize::MAX).map(|suffix| format!("{base}-{suffix}")))
             .find(|name| !remotes.stdout.lines().any(|remote| remote == name))?;
         self.git(OP, cwd, &["remote", "add", "--", &name, url])
             .await
@@ -344,9 +352,15 @@ impl GitActions {
             return Ok(hierarchical);
         }
         let flat = format!("tern-pr-{number}-{flat_head}");
-        Ok(std::iter::once(flat.clone())
-            .chain((2..).map(|suffix| format!("{flat}-{suffix}")))
+        std::iter::once(flat.clone())
+            .chain((2..=usize::MAX).map(|suffix| format!("{flat}-{suffix}")))
             .find(|name| fits(name))
-            .expect("a finite ref list cannot block every suffix"))
+            .ok_or_else(|| {
+                Failure::manager(
+                    OP,
+                    cwd,
+                    "No pull request branch name is free. Remove an unused branch and retry.",
+                )
+            })
     }
 }

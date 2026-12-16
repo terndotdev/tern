@@ -380,8 +380,13 @@ impl GitCheckpointDriver {
                     );
                     help_input.allow_non_zero_exit = true;
                     let help = self.process.run_git(help_input).await?;
-                    static SPARSE_FLAG: LazyLock<Regex> =
-                        LazyLock::new(|| Regex::new(r"--(?:\[no-\])?sparse\b").unwrap());
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "the fixed flag pattern escapes the literal brackets around no-"
+                    )]
+                    static SPARSE_FLAG: LazyLock<Regex> = LazyLock::new(|| {
+                        Regex::new(r"--(?:\[no-\])?sparse\b").expect("valid regex")
+                    });
                     sparse_checkout =
                         SPARSE_FLAG.is_match(&format!("{}{}", help.stdout, help.stderr));
                 }
@@ -530,8 +535,13 @@ impl GitCheckpointDriver {
                     add_input.output_mode = OutputMode::Error;
                     let additions = self.process.run_git(add_input).await?;
                     if !additions.stdout.is_empty() {
+                        #[expect(
+                            clippy::expect_used,
+                            reason = "the fixed raw mode and object captures use ordered ranges and a bounded mode width"
+                        )]
                         static RAW_ADD: LazyLock<Regex> = LazyLock::new(|| {
-                            Regex::new(r"(?m)^:000000 ([0-7]{6}) 0+ ([0-9a-f]+) A\t").unwrap()
+                            Regex::new(r"(?m)^:000000 ([0-7]{6}) 0+ ([0-9a-f]+) A\t")
+                                .expect("valid regex")
                         });
                         let stdin = RAW_ADD.replace_all(&additions.stdout, "$1 $2\t");
                         let mut args: Vec<String> =
@@ -1218,30 +1228,9 @@ impl GitCheckpointDriver {
         commit_env: &[(String, Option<String>)],
         durable: &[String],
     ) -> Result<Option<TurnStart>, VcsError> {
-        static TRAILER: LazyLock<Regex> =
-            // A checkpoint from before #910 has the second.
-            LazyLock::new(|| {
-                Regex::new(r"(?m)^(?:Tern|T3)-Head-Moved-At: (\d+) (\d+)$").unwrap()
-            });
-        let Some(captures) = TRAILER.captures(&previous.message) else {
+        let Some(since) = marked_move(&previous.message, head_moves) else {
             return Ok(None);
         };
-        let marked_at = captures.get(1).map_or("", |m| m.as_str());
-        let marked_count: isize = captures
-            .get(2)
-            .and_then(|m| m.as_str().parse().ok())
-            .unwrap_or(0);
-        let Some(oldest_marked) = head_moves.iter().rposition(|m| m.at == marked_at) else {
-            return Ok(None);
-        };
-        if oldest_marked == HEAD_MOVES_SCAN_LIMIT - 1 {
-            return Ok(None);
-        }
-        let since = oldest_marked as isize - marked_count + 1;
-        if since < 0 || since as usize >= head_moves.len() {
-            return Ok(None);
-        }
-        let since = since as usize;
         if head_moves[since].to != previous.head {
             return Ok(None);
         }
@@ -1272,10 +1261,18 @@ impl GitCheckpointDriver {
         rt_input.env = commit_env.to_vec();
         self.process.run_git(rt_input).await?;
 
+        #[expect(
+            clippy::expect_used,
+            reason = "the fixed mode alternatives use a six-digit octal class and balanced groups"
+        )]
         static SUBMODULE_LINE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^:(?:160000 |[0-7]{6} 160000 )").unwrap());
+            LazyLock::new(|| Regex::new(r"^:(?:160000 |[0-7]{6} 160000 )").expect("valid regex"));
+        #[expect(
+            clippy::expect_used,
+            reason = "the fixed mode and object captures use ordered octal and hex ranges"
+        )]
         static DIFF_LINE: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^:[0-7]{6} ([0-7]{6}) [0-9a-f]+ ([0-9a-f]+) [A-Z]\t").unwrap()
+            Regex::new(r"^:[0-7]{6} ([0-7]{6}) [0-9a-f]+ ([0-9a-f]+) [A-Z]\t").expect("valid regex")
         });
 
         for (from, to) in switches {
@@ -1512,7 +1509,7 @@ impl GitCheckpointDriver {
             && self
                 .unflagged_indexes
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .map_err(|_| super::state_error(cwd))?
                 .get(cwd)
                 == Some(stat)
         {
@@ -1553,7 +1550,7 @@ impl GitCheckpointDriver {
         let mut cache = self
             .unflagged_indexes
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .map_err(|_| super::state_error(cwd))?;
         if flagged {
             cache.remove(cwd);
         } else if let Some(stat) = index_stat {
@@ -1796,12 +1793,25 @@ impl GitCheckpointDriver {
             }
 
             recreate_workspace()?;
+            #[expect(
+                clippy::expect_used,
+                reason = "the multiline anchor is followed only by literal text"
+            )]
             static REMOVING: LazyLock<Regex> =
-                LazyLock::new(|| Regex::new(r"(?m)^Removing ").unwrap());
+                LazyLock::new(|| Regex::new(r"(?m)^Removing ").expect("valid regex"));
+            #[expect(
+                clippy::expect_used,
+                reason = "the multiline anchor is followed only by literal text"
+            )]
             static WOULD_REMOVE: LazyLock<Regex> =
-                LazyLock::new(|| Regex::new(r"(?m)^Would remove ").unwrap());
-            static FAILED_REMOVE_DOT: LazyLock<Regex> =
-                LazyLock::new(|| Regex::new(r"^warning: failed to remove \./: [^\n]+$").unwrap());
+                LazyLock::new(|| Regex::new(r"(?m)^Would remove ").expect("valid regex"));
+            #[expect(
+                clippy::expect_used,
+                reason = "the fixed warning escapes the dot and uses a valid newline exclusion"
+            )]
+            static FAILED_REMOVE_DOT: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(r"^warning: failed to remove \./: [^\n]+$").expect("valid regex")
+            });
 
             let run_clean = || async {
                 let mut clean_args = long_paths.clone();
@@ -2151,7 +2161,7 @@ impl GitCheckpointDriver {
             return Ok(None);
         }
 
-        let remerge = self.supports_remerge_diff(cwd).await;
+        let remerge = self.supports_remerge_diff(cwd).await?;
 
         let recent_commits_fut = self.list_lines(
             operation,
@@ -2601,13 +2611,13 @@ impl GitCheckpointDriver {
             .collect())
     }
 
-    async fn supports_remerge_diff(&self, cwd: &str) -> bool {
+    async fn supports_remerge_diff(&self, cwd: &str) -> Result<bool, VcsError> {
         if let Some(cached) = *self
             .remerge_diff_supported
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .map_err(|_| super::state_error(cwd))?
         {
-            return cached;
+            return Ok(cached);
         }
         let Ok(out) = self
             .process
@@ -2618,14 +2628,14 @@ impl GitCheckpointDriver {
             ))
             .await
         else {
-            return false;
+            return Ok(false);
         };
         let supported = git_supports_remerge_diff(&out.stdout);
         *self
             .remerge_diff_supported
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(supported);
-        supported
+            .map_err(|_| super::state_error(cwd))? = Some(supported);
+        Ok(supported)
     }
 
     async fn resolve_turn_start(
@@ -2880,8 +2890,13 @@ impl GitCheckpointDriver {
         if result.exit_code != 0 {
             return Vec::new();
         }
-        static LINE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^([0-9a-f]+) HEAD@\{(\d+)\} (.*)$").unwrap());
+        #[expect(
+            clippy::expect_used,
+            reason = "the fixed reflog selector escapes its braces and balances all three captures"
+        )]
+        static LINE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^([0-9a-f]+) HEAD@\{(\d+)\} (.*)$").expect("valid regex")
+        });
         result
             .stdout
             .split('\n')
@@ -3045,30 +3060,53 @@ fn parse_checkpoint_reflog_entry(line: &str) -> ReflogEntry {
 }
 
 fn is_local_reflog_creation(entry: &ReflogEntry) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed reflog alternatives balance groups and escape literal parentheses"
+    )]
     static REF_MOVE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?i)^(?:$|(?:checkout|reset|branch|clone|fetch)\b|[^:]*\((?:start|finish|abort|reset)\): |(?:merge|pull|rebase|cherry-pick)\b[^()]*: fast-forward$)",
         )
-        .unwrap()
+        .expect("valid regex")
     });
     !entry.fetched && !REF_MOVE.is_match(&entry.subject)
 }
 
+fn marked_move(message: &str, head_moves: &[HeadMove]) -> Option<usize> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed trailer alternatives and both digit captures are balanced"
+    )]
+    static TRAILER: LazyLock<Regex> =
+        // A checkpoint from before #910 has the second.
+        LazyLock::new(|| {
+            Regex::new(r"(?m)^(?:Tern|T3)-Head-Moved-At: (\d+) (\d+)$").expect("valid regex")
+        });
+    let captures = TRAILER.captures(message)?;
+    let at = captures.get(1)?.as_str();
+    let count = captures.get(2)?.as_str().parse::<usize>().ok()?;
+    let oldest = head_moves.iter().rposition(|m| m.at == at)?;
+    // The scan may have stopped in the middle of the marked second.
+    if oldest == HEAD_MOVES_SCAN_LIMIT - 1 {
+        return None;
+    }
+    let index = (oldest + 1).checked_sub(count)?;
+    head_moves.get(index).filter(|m| m.at == at).map(|_| index)
+}
+
 fn git_supports_remerge_diff(version_output: &str) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the two fixed digit captures are separated by an escaped dot"
+    )]
     static VERSION: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^git version (\d+)\.(\d+)").unwrap());
+        LazyLock::new(|| Regex::new(r"^git version (\d+)\.(\d+)").expect("valid regex"));
     let Some(caps) = VERSION.captures(version_output) else {
         return false;
     };
-    let major: u32 = caps
-        .get(1)
-        .and_then(|m| m.as_str().parse().ok())
-        .unwrap_or(0);
-    let minor: u32 = caps
-        .get(2)
-        .and_then(|m| m.as_str().parse().ok())
-        .unwrap_or(0);
-    major > 2 || (major == 2 && minor >= 36)
+    let number = |index| caps.get(index)?.as_str().parse::<u32>().ok();
+    matches!((number(1), number(2)), (Some(major), Some(minor)) if (major, minor) >= (2, 36))
 }
 
 fn has_stderr_line(stderr: &str, prefixes: &[&str]) -> bool {
@@ -3121,8 +3159,13 @@ fn chunk_paths_for_git_check_ignore(relative_paths: &[String]) -> Vec<Vec<String
 }
 
 fn collect_lfs_objects(root: &str, dir: &str, out: &mut Vec<String>) -> std::io::Result<()> {
-    static LFS_PATH: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^[0-9a-f]{2}[\\/][0-9a-f]{2}[\\/][0-9a-f]{64}$").unwrap());
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed path uses bounded hex repetitions and escaped separators"
+    )]
+    static LFS_PATH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[0-9a-f]{2}[\\/][0-9a-f]{2}[\\/][0-9a-f]{64}$").expect("valid regex")
+    });
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -3151,11 +3194,25 @@ fn publish_git_objects(
         stage: "publish",
         detail: error.to_string(),
     };
-    static FANOUT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{2}$").unwrap());
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed directory pattern repeats an ordered hex class twice"
+    )]
+    static FANOUT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[0-9a-f]{2}$").expect("valid regex"));
+    #[expect(
+        clippy::expect_used,
+        reason = "the two fixed hex alternatives have bounded widths of 38 and 62"
+    )]
     static LOOSE_NAME: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(?:[0-9a-f]{38}|[0-9a-f]{62})$").unwrap());
-    static PACK_NAME: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^pack-(?:[0-9a-f]{40}|[0-9a-f]{64})\.pack$").unwrap());
+        LazyLock::new(|| Regex::new(r"^(?:[0-9a-f]{38}|[0-9a-f]{62})$").expect("valid regex"));
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed hex alternatives have bounded widths and the extension dot is escaped"
+    )]
+    static PACK_NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^pack-(?:[0-9a-f]{40}|[0-9a-f]{64})\.pack$").expect("valid regex")
+    });
 
     for entry in std::fs::read_dir(private_objects).map_err(map_err)? {
         let entry = entry.map_err(map_err)?;
@@ -3284,7 +3341,27 @@ mod tests {
     }
 
     #[test]
+    fn only_complete_head_marks_select_a_move() {
+        let moves = ["3", "2", "2", "1"].map(|at| HeadMove {
+            at: at.into(),
+            to: String::new(),
+            reason: String::new(),
+        });
+        assert_eq!(marked_move("Tern-Head-Moved-At: 2 1", &moves), Some(2));
+        assert_eq!(marked_move("T3-Head-Moved-At: 2 2", &moves), Some(1));
+        for count in ["0", "3", "bad", "18446744073709551616"] {
+            assert_eq!(
+                marked_move(&format!("Tern-Head-Moved-At: 2 {count}"), &moves),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn detects_git_remerge_version() {
+        assert!(!git_supports_remerge_diff(
+            "git version 3.99999999999999999999"
+        ));
         assert!(git_supports_remerge_diff("git version 2.36.0"));
         assert!(git_supports_remerge_diff("git version 2.45.1.windows.1"));
         assert!(git_supports_remerge_diff("git version 3.0.0"));

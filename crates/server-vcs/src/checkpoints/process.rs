@@ -104,6 +104,15 @@ pub enum VcsError {
 }
 
 impl VcsError {
+    fn unavailable(input: &GitInput<'_>, detail: &str) -> Self {
+        Self::Spawn {
+            operation: input.operation.into(),
+            cwd: input.cwd.into(),
+            detail: detail.into(),
+            missing_executable: false,
+        }
+    }
+
     pub fn is_timeout(&self) -> bool {
         matches!(self, Self::Timeout { .. })
     }
@@ -273,11 +282,12 @@ impl VcsProcess {
             input.operation == CHECKPOINT_CAPTURE_OPERATION && input.on_stdout_chunk.is_none();
 
         if !is_capture_retryable {
-            let _permit = self
-                .permits
-                .acquire()
-                .await
-                .expect("semaphore is never closed");
+            let _permit = self.permits.acquire().await.map_err(|_| {
+                VcsError::unavailable(
+                    &input,
+                    "Git workers have stopped. Restart the server and retry.",
+                )
+            })?;
             return self.run_unbounded(input).await;
         }
 
@@ -285,11 +295,12 @@ impl VcsProcess {
         let mut attempts = 0usize;
         loop {
             let result = {
-                let _permit = self
-                    .permits
-                    .acquire()
-                    .await
-                    .expect("semaphore is never closed");
+                let _permit = self.permits.acquire().await.map_err(|_| {
+                    VcsError::unavailable(
+                        &input,
+                        "Git workers have stopped. Restart the server and retry.",
+                    )
+                })?;
                 let attempt_input = GitInput {
                     operation: input.operation,
                     cwd: input.cwd,
@@ -434,8 +445,12 @@ impl VcsProcess {
 
         let stdin_bytes = input.stdin.clone();
         let stdin_pipe = child.stdin.take();
-        let stdout_pipe = child.stdout.take().expect("stdout piped");
-        let stderr_pipe = child.stderr.take().expect("stderr piped");
+        let stdout_pipe = child.stdout.take().ok_or_else(|| {
+            VcsError::unavailable(input, "Could not open Git stdout. Retry the command.")
+        })?;
+        let stderr_pipe = child.stderr.take().ok_or_else(|| {
+            VcsError::unavailable(input, "Could not open Git stderr. Retry the command.")
+        })?;
         let max_bytes = input.max_output_bytes;
         let output_mode = input.output_mode;
         let on_stdout_chunk = input.on_stdout_chunk.take();
@@ -548,8 +563,12 @@ pub fn git_config_env_entries(
     key: &str,
     value: &str,
 ) -> Vec<(String, Option<String>)> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed count pattern uses valid byte escapes and balanced signed alternatives"
+    )]
     static COUNT_SYNTAX: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^[ \t\r\n\x0b\x0c]*(?:\+?\d+|-0+)$").unwrap());
+        LazyLock::new(|| Regex::new(r"^[ \t\r\n\x0b\x0c]*(?:\+?\d+|-0+)$").expect("valid regex"));
     let inherited = base_env.get("GIT_CONFIG_COUNT").map(String::as_str);
     if let Some(val) = inherited
         && !val.is_empty()
@@ -559,7 +578,13 @@ pub fn git_config_env_entries(
     }
     let count: usize = match inherited {
         None | Some("") => 0,
-        Some(val) => val.trim().parse::<isize>().unwrap_or(0).max(0) as usize,
+        Some(val) => {
+            // An out-of-range or non-ASCII count must not replace an inherited entry at slot zero.
+            let Ok(count) = val.trim_start().parse::<isize>() else {
+                return Vec::new();
+            };
+            count as usize
+        }
     };
     vec![
         ("GIT_CONFIG_COUNT".to_owned(), Some((count + 1).to_string())),
@@ -580,33 +605,55 @@ fn append_server_git_config(env: &mut HashMap<String, String>) {
 }
 
 fn is_transient_git_exit(stderr: &str) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed lock diagnostic uses balanced groups and escaped punctuation"
+    )]
     static LOCK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)unable to create [^\n]*\.lock['"]?: file exists"#).unwrap()
+        Regex::new(r#"(?i)unable to create [^\n]*\.lock['"]?: file exists"#).expect("valid regex")
     });
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed stat alternatives escape both literal opening parentheses"
+    )]
     static STAT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)(?:unable to stat|lstat\(|error: open\()[^\n]+: no such file or directory")
-            .unwrap()
+            .expect("valid regex")
     });
     LOCK.is_match(stderr) || STAT.is_match(stderr)
 }
 
 #[cfg(target_os = "macos")]
 fn can_retry_full_fsync(stderr: &str) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed multiline diagnostic uses a valid negated newline class"
+    )]
     static FSYNC: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?im)fsync error on [^\r\n]+: operation not supported\r?$").unwrap()
+        Regex::new(r"(?im)fsync error on [^\r\n]+: operation not supported\r?$")
+            .expect("valid regex")
     });
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed multiline diagnostic uses valid newline classes and an escaped dot"
+    )]
     static REF_LOCK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?im)cannot update ref [^\r\n]+: couldn't write '[^\r\n]+\.lock'\r?$").unwrap()
+        Regex::new(r"(?im)cannot update ref [^\r\n]+: couldn't write '[^\r\n]+\.lock'\r?$")
+            .expect("valid regex")
     });
     FSYNC.is_match(stderr) || REF_LOCK.is_match(stderr)
 }
 
 fn is_index_locked_stderr(stderr: &str) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed lock path escapes the backslash and both literal dots"
+    )]
     static INDEX_LOCK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?im)^fatal: unable to create ['"][^\r\n]*[/\\]index\.lock['"]: file exists\.?$"#,
         )
-        .unwrap()
+        .expect("valid regex")
     });
     INDEX_LOCK.is_match(stderr)
 }
@@ -614,6 +661,22 @@ fn is_index_locked_stderr(stderr: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn closed_workers_never_start_git() {
+        let repo = tempfile::tempdir().unwrap();
+        let cwd = repo.path().to_str().unwrap();
+        let process = VcsProcess::new();
+        process.permits.close();
+        for operation in ["test", CHECKPOINT_CAPTURE_OPERATION] {
+            let error = process
+                .run_git(GitInput::new(operation, cwd, vec!["init".into()]))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("Restart the server"));
+            assert!(!repo.path().join(".git").exists());
+        }
+    }
 
     #[test]
     fn classifies_index_lock_and_transient_errors() {
@@ -626,6 +689,26 @@ mod tests {
         assert!(!is_index_locked_stderr(
             "fatal: unable to create '/repo/.git/refs/heads/main.lock': File exists.\n"
         ));
+    }
+
+    #[test]
+    fn invalid_counts_do_not_overwrite_inherited_git_config() {
+        for count in ["18446744073709551616", "١", "-1", "1 "] {
+            let mut env = HashMap::from([
+                ("GIT_CONFIG_COUNT".into(), count.into()),
+                ("GIT_CONFIG_KEY_0".into(), "lfs.storage".into()),
+            ]);
+            let before = env.clone();
+            append_server_git_config(&mut env);
+            assert_eq!(env, before);
+        }
+        for count in ["-0", "  +0", ""] {
+            let env = HashMap::from([("GIT_CONFIG_COUNT".into(), count.into())]);
+            assert_eq!(
+                git_config_env_entries(&env, "key", "value")[0].1.as_deref(),
+                Some("1")
+            );
+        }
     }
 
     #[test]

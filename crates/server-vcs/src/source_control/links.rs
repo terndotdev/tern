@@ -24,6 +24,10 @@ const MAX_RESPONSE_BYTES: usize = 1_000_000;
 /// Message text never sends the CLI's credentials anywhere else: only `https` without user info,
 /// on github.com itself.
 fn issue_endpoint(url: &Url) -> Option<String> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed path captures use ordered ranges and literal trailing hyphens"
+    )]
     static PATH: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:pull|issues)/([1-9][0-9]*)(?:/.*)?$")
             .expect("a valid regex")

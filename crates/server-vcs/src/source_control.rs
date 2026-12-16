@@ -247,9 +247,10 @@ impl SourceControl {
     }
 
     /// Enrich the local Git status with the current branch's pull request.
-    pub fn remote_status(&self, cwd: &str, details: Value) -> Option<Value> {
+    pub(crate) fn remote_status(&self, cwd: &str, details: Value) -> Result<Option<Value>, ()> {
         let cwd = cwd.to_owned();
         self.github_blocking(move |github| async move { github.remote_status(&cwd, details).await })
+            .transpose()
     }
 
     /// Check whether the GitHub CLI claims a host that static definitions did not identify.

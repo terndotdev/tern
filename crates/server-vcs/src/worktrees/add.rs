@@ -483,7 +483,7 @@ impl Worktrees {
         let checked_out = async {
             // The first sparse checkout in a repository enables `extensions.worktreeConfig`.
             {
-                let _guard = self.config_lock(path).await;
+                let _guard = self.config_lock(path).await?;
                 self.git(
                     Call::new(
                         "GitVcsDriver.createWorktree.sparseCheckout",

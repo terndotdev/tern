@@ -60,6 +60,10 @@ pub struct Base<'a> {
 /// `isTemporaryWorktreeBranch`: `tern/<8 hex>`, `tern-<8 hex>`, or the `t3` and older
 /// `t3code` names from before #910.
 pub fn is_temporary_branch(name: &str) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed branch alternatives use balanced groups and bounded hex repetitions"
+    )]
     static TEMPORARY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             "^(?:(?:tern|t3)[-/][0-9a-f]{8}|t3code(?:[-/][0-9a-f]{8}|/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}))$",
@@ -113,16 +117,26 @@ impl Worktrees {
     }
 
     /// The shared config lock of `cwd`'s repository, or `None` outside one.
-    async fn config_lock(&self, cwd: &str) -> Option<OwnedMutexGuard<()>> {
-        let common_dir = self.common_dir(cwd).await.ok().flatten()?;
+    async fn config_lock(&self, cwd: &str) -> run::Result<Option<OwnedMutexGuard<()>>> {
+        let Some(common_dir) = self.common_dir(cwd).await? else {
+            return Ok(None);
+        };
         let lock = self
             .config_locks
             .lock()
-            .expect("the lock table is never poisoned")
+            .map_err(|_| {
+                Error::git(
+                    "GitVcsDriver.sharedConfigLock",
+                    "git",
+                    cwd,
+                    "Git configuration locks are unavailable. Restart the server and retry.",
+                    &[],
+                )
+            })?
             .entry(common_dir)
             .or_default()
             .clone();
-        Some(lock.lock_owned().await)
+        Ok(Some(lock.lock_owned().await))
     }
 }
 
