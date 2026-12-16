@@ -124,7 +124,9 @@ impl DeviceService {
         } else {
             None
         };
-        let entry=entry.ok_or_else(|| json!({ "_tag": "DeviceHostUnavailableError", "hostId": id, "reason": "Unknown host." }))?;
+        let entry = entry.ok_or_else(|| {
+            json!({ "_tag": "DeviceHostUnavailableError", "hostId": id, "reason": "Unknown host." })
+        })?;
         self.check_ssh_summary(&entry.0)?;
         Ok(entry)
     }
@@ -408,14 +410,16 @@ impl DeviceService {
                 continue;
             }
             self.state.publish_if(|state| {
-                let Some(known) = state.hosts.iter_mut().find(|known| known.id == summary.id) else {return false};
+                let Some(known) = state.hosts.iter_mut().find(|known| known.id == summary.id) else {
+                    return false;
+                };
                 match result {
                     Ok(summary) => *known = summary,
                     Err(_) => known.tool_inspection_error = Some(
                         "Cannot check versions. Reconnect the host and check again. Installed tools have not been changed.".into(),
                     ),
                 }
- true
+                true
             });
         }
         Ok(())

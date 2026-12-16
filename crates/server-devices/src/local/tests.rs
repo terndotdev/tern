@@ -463,3 +463,47 @@ if os.path.isfile(os.path.join(os.environ["HOME"],"fail")):
     assert!(devices.iter().any(|device| device.id == "Pixel_API_36"));
     host.stop().await;
 }
+
+#[tokio::test]
+async fn failed_device_listing_needs_a_fresh_healthy_registration() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let fixture = Fixture::new().unwrap();
+    fs::write(
+        fixture.base().join("hub-fixture"),
+        r#"import os, pathlib, sys
+state = pathlib.Path(os.environ["AGENT_DEVICE_STATE_DIR"])
+state.mkdir(parents=True, exist_ok=True)
+(state / "daemon.json").write_bytes((pathlib.Path(os.environ["HOME"]) / "reply").read_bytes())
+sys.exit(1)
+"#,
+    )
+    .unwrap();
+    let reply = fixture.base().join("reply");
+    fs::write(&reply, b"{").unwrap();
+    let host = fixture.host();
+    assert!(host.agent_binding("first").await.is_err());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fs::write(
+        &reply,
+        json!({"httpPort":listener.local_addr().unwrap().port(),"token":"fake-token"}).to_string(),
+    )
+    .unwrap();
+    let worker = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0; 12];
+        socket.read_exact(&mut request).await.unwrap();
+        assert!(request.starts_with(b"GET /health "));
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), host.agent_binding("second"))
+            .await
+            .unwrap()
+            .unwrap()
+            .is_some()
+    );
+    worker.await.unwrap();
+}

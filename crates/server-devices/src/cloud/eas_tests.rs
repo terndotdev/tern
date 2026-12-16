@@ -44,7 +44,7 @@ async fn open_routes_preview_and_releases_the_agent_session_and_billing() {
                     assert_eq!(value["params"]["command"], "close");
                     assert_eq!(value["params"]["session"], value["id"]);
                     assert!(value["id"].as_str().unwrap().starts_with("tern-"));
-                    json!({"jsonrpc":"2.0","id":value["id"],"error":{"data":{"code":"SESSION_NOT_FOUND"}}})
+                    json!({"error":{"data":{"code":"SESSION_NOT_FOUND"}}})
                 }
                 "/graphql" => {
                     assert_eq!(auth, "Bearer fake-account-token");

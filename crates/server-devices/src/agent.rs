@@ -219,8 +219,10 @@ pub(crate) async fn release(http: &Http, endpoint: &Endpoint, claim: &Session) -
         .await
         .map_err(|_| error())?;
     let value: Value = serde_json::from_slice(&data).map_err(|_| error())?;
-    if value["jsonrpc"] != "2.0"
-        || value["id"] != session
+    // The daemon can return just the close outcome. If it includes an
+    // envelope, it must identify this request, never another session.
+    if value.get("jsonrpc").is_some_and(|version| version != "2.0")
+        || value.get("id").is_some_and(|id| id != &session)
         || value.get("result").is_some() == value.get("error").is_some()
     {
         return Err(error());

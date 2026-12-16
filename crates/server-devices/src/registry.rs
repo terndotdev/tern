@@ -118,7 +118,10 @@ impl Config {
 }
 
 fn unavailable(id: &str) -> Value {
-    serde_json::json!({"_tag":"DeviceHostUnavailableError","hostId":id,"reason":"The remote host registry was interrupted. Restart tern and retry."})
+    serde_json::json!({
+        "_tag": "DeviceHostUnavailableError", "hostId": id,
+        "reason": "The remote host registry was interrupted. Restart tern and retry.",
+    })
 }
 
 impl Registry {
@@ -379,7 +382,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(
-                matches!(answer,Answer::Exit(Err(ref error)) if error["reason"].as_str().unwrap().contains("Restart"))
+                matches!(answer, Answer::Exit(Err(ref error)) if error["reason"].as_str().unwrap().contains("Restart"))
             );
         }
         assert!(service.host("remote").is_err());
