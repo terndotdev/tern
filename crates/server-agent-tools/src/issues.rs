@@ -427,6 +427,10 @@ fn issue_entry(row: &Value) -> Value {
 
 fn issue_detail(detail: &Value) -> Value {
     let mut result = issue_entry(detail);
+    #[expect(
+        clippy::expect_used,
+        reason = "issue_entry builds a Value::Object in fields and only inserts keys"
+    )]
     result
         .as_object_mut()
         .expect("issue object")

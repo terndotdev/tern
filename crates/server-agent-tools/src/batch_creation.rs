@@ -92,7 +92,11 @@ fn title(parent: &str, explicit: Option<&str>, prompt: Option<&str>, index: usiz
 }
 
 impl AgentTools<'_> {
-    pub(super) async fn create_threads(&self, input: &Value) -> ToolResult {
+    pub(super) async fn create_threads(
+        &self,
+        requests: &[Value],
+        client_request_id: Option<&str>,
+    ) -> ToolResult {
         const ACTIVE_REQUIRED: &str =
             "Thread creation requires an active run owned by this MCP provider session.";
         let Caller::Thread(caller) = &self.caller else {
@@ -114,11 +118,8 @@ impl AgentTools<'_> {
         {
             return Err(failure("parent_not_active", ACTIVE_REQUIRED));
         }
-        let requests = input["threads"].as_array().expect("validated entries");
         let cwd = self.workspace_cwd(&parent).await;
-        let key = input["clientRequestId"]
-            .as_str()
-            .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
+        let key = client_request_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
         let mut created = Vec::with_capacity(requests.len());
         for (index, request) in requests.iter().enumerate() {
             let explicit = request["title"].as_str();

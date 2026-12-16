@@ -42,14 +42,21 @@ impl AgentTools<'_> {
                 options.entry("beforePosition").or_insert(Value::Null);
             }
             let page = reads::timeline_page(&db, &thread_id, &options).map_err(error)?;
-            let scope = json!({"latestRunLimit": offset(&input, "runLimit", 10).min(100),
-                "runStatuses": ["preparing", "queued", "starting", "running", "waiting"],
-                "runtimeRequestStatuses": ["pending"]});
+            let mut scope = serde_json::Map::new();
+            scope.insert(
+                "latestRunLimit".into(),
+                json!(offset(&input, "runLimit", 10).min(100)),
+            );
+            scope.insert(
+                "runStatuses".into(),
+                json!(["preparing", "queued", "starting", "running", "waiting"]),
+            );
+            scope.insert("runtimeRequestStatuses".into(), json!(["pending"]));
             let records = reads::thread_records(
                 &db,
                 &thread_id,
                 &["runs".into(), "runtimeRequests".into()],
-                scope.as_object().expect("record filter"),
+                &scope,
             )
             .map_err(error)?;
             let count = reads::run_count(&db, &thread_id).map_err(error)?;
@@ -60,14 +67,11 @@ impl AgentTools<'_> {
                 .iter()
                 .filter_map(|run| run["activeAttemptId"].as_str())
                 .collect::<Vec<_>>();
-            let filter = json!({"providerTurnAttemptIds": attempts});
-            let providers = reads::thread_records(
-                &db,
-                &thread_id,
-                &["providerTurns".into()],
-                filter.as_object().expect("provider turn filter"),
-            )
-            .map_err(error)?;
+            let mut filter = serde_json::Map::new();
+            filter.insert("providerTurnAttemptIds".into(), json!(attempts));
+            let providers =
+                reads::thread_records(&db, &thread_id, &["providerTurns".into()], &filter)
+                    .map_err(error)?;
             let runs = runs
                 .iter()
                 .map(|run| {
@@ -100,14 +104,10 @@ impl AgentTools<'_> {
             }
             let mut messages = std::collections::BTreeMap::new();
             for (thread, ids) in selected {
-                let filter = json!({"messageIds": ids});
-                let records = reads::thread_records(
-                    &db,
-                    thread,
-                    &["messages".into()],
-                    filter.as_object().expect("message filter"),
-                )
-                .map_err(error)?;
+                let mut filter = serde_json::Map::new();
+                filter.insert("messageIds".into(), json!(ids));
+                let records = reads::thread_records(&db, thread, &["messages".into()], &filter)
+                    .map_err(error)?;
                 messages.insert(thread, records);
             }
             let empty = Value::Null;
@@ -158,11 +158,8 @@ impl AgentTools<'_> {
                 .map(|item| item.to_string().len() + 1)
                 .sum::<usize>();
         while size > PAGE_BUDGET && items.len() > 1 {
-            let removed = if newest_first {
-                items.remove(0)
-            } else {
-                items.pop().expect("one or more items")
-            };
+            let index = if newest_first { 0 } else { items.len() - 1 };
+            let removed = items.remove(index);
             size -= removed.to_string().len() + 1;
         }
         Ok(json!({
@@ -417,5 +414,9 @@ fn item_text(item: &Value) -> Option<String> {
 }
 
 fn json_text(value: &Value) -> String {
+    #[expect(
+        clippy::expect_used,
+        reason = "JSON values have string keys and JSON numbers and the output is an in-memory string"
+    )]
     serde_json::to_string_pretty(value).expect("JSON value")
 }

@@ -334,6 +334,10 @@ async fn batch_creation_requires_the_live_thread_caller_and_validates_limits() {
         assert_eq!(refusal(&response)["code"], code);
     }
     for input in [
+        json!({}),
+        json!({"threads": null}),
+        json!({"threads": {}}),
+        json!({"threads": [{}, false]}),
         json!({"threads": []}),
         json!({"threads": vec![json!({}); 21]}),
         json!({"threads": [{}, {"title": "　"}]}),

@@ -302,26 +302,43 @@ fn main() -> ExitCode {
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()
-        .expect("the Tokio runtime starts");
-    let code = match args.mode {
-        Mode::Own {
-            dir,
-            dev_session,
-            app_session,
-        } => runtime.block_on(run_own(
-            &args.listen,
-            dir,
-            args.exit_with_stdin,
-            Sessions {
-                dev: dev_session,
-                app: app_session,
-            },
-        )),
-        Mode::Pairing(pairing) => create_pairing(&pairing),
-    };
-    runtime.shutdown_timeout(SHUTDOWN_GRACE);
-    code
+        .build();
+    with_runtime(runtime, |runtime| {
+        let code = match args.mode {
+            Mode::Own {
+                dir,
+                dev_session,
+                app_session,
+            } => runtime.block_on(run_own(
+                &args.listen,
+                dir,
+                args.exit_with_stdin,
+                Sessions {
+                    dev: dev_session,
+                    app: app_session,
+                },
+            )),
+            Mode::Pairing(pairing) => create_pairing(&pairing),
+        };
+        runtime.shutdown_timeout(SHUTDOWN_GRACE);
+        code
+    })
+}
+
+fn with_runtime(
+    runtime: std::io::Result<tokio::runtime::Runtime>,
+    run: impl FnOnce(tokio::runtime::Runtime) -> ExitCode,
+) -> ExitCode {
+    match runtime {
+        Ok(runtime) => run(runtime),
+        Err(error) => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "Cannot start the server runtime: {error}. Check available system resources and retry."
+            );
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// `acp-mcp-bridge` and `acp-mcp-call`, which an ACP agent runs to reach the thread's MCP
@@ -331,16 +348,17 @@ fn acp_mcp(command: &str, args: &[String]) -> ExitCode {
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()
-        .expect("the Tokio runtime starts");
-    ExitCode::from(runtime.block_on(mcp_bridge::run(
-        command,
-        args,
-        mcp_bridge::Environment::from_env(),
-        tokio::io::stdin(),
-        tokio::io::stdout(),
-        tokio::io::stderr(),
-    )))
+        .build();
+    with_runtime(runtime, |runtime| {
+        ExitCode::from(runtime.block_on(mcp_bridge::run(
+            command,
+            args,
+            mcp_bridge::Environment::from_env(),
+            tokio::io::stdin(),
+            tokio::io::stdout(),
+            tokio::io::stderr(),
+        )))
+    })
 }
 
 /// Binds `listen`, then prints where it listens for the app that started it, once `ready`
@@ -413,9 +431,7 @@ fn create_pairing(pairing: &Pairing) -> ExitCode {
         if let Some(pair_url) = pair_url {
             output.insert("pairUrl".into(), pair_url.into());
         }
-        let text = serde_json::to_string_pretty(&serde_json::Value::Object(output))
-            .expect("the output serializes");
-        println!("{text}");
+        println!("{:#}", serde_json::Value::Object(output));
     } else {
         println!("Issued client pairing token {}.", link.id);
         println!("Token: {}", link.credential);
@@ -610,5 +626,25 @@ fn write_runtime_file(state_dir: &Path, address: std::net::SocketAddr) {
             let _ = RUNTIME_FILE.set(state_dir.to_owned());
         }
         Err(error) => tracing::warn!(%error, "could not write the runtime file"),
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn runtime_failure_stops_before_running_the_command() {
+        let error = std::io::Error::other("test runtime unavailable");
+        let code = with_runtime(Err(error), |_| panic!("command ran without a runtime"));
+        assert_eq!(code, ExitCode::FAILURE);
+    }
+
+    #[tokio::test]
+    async fn a_busy_port_never_signals_readiness() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let result = bind(&address, false, |_| async { panic!("reported ready") }).await;
+        assert!(result.is_none());
     }
 }

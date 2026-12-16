@@ -366,14 +366,13 @@ fn quick_start(device: &Value, path: &str, host: &str, install: Option<&str>) ->
 }
 
 pub(crate) fn image(shot: Value) -> Value {
-    let Some(png) = base64url(text(&shot, "png")).filter(|bytes| bytes.len() >= 24) else {
+    let png = base64url(text(&shot, "png"));
+    let Some((png, width, height)) = png.and_then(super::with_dimensions) else {
         return super::tool_result(Err("Device screenshot failed.".to_owned()));
     };
-    let dimension =
-        |start| u32::from_be_bytes(png[start..start + 4].try_into().expect("PNG dimension"));
     let image = json!({"type": "image", "data": STANDARD.encode(&png), "mimeType": "image/png"});
     let meta = json!({"device": shot["device"], "screenshot": {
-        "mimeType": "image/png", "width": dimension(16), "height": dimension(20)
+        "mimeType": "image/png", "width": width, "height": height
     }});
     json!({"content": [{"type": "text", "text": meta.to_string()}, image], "structuredContent": meta, "isError": false})
 }

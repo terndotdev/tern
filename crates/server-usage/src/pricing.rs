@@ -186,6 +186,10 @@ fn speed_rates(entry: &Value, suffix: &str, standard: TokenRates) -> SpeedRates 
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "fixed ASCII range with a bounded repetition of 1 to 7 digits and balanced groups"
+)]
 static TIER_KEY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^input_cost_per_token_above_([0-9]{1,7})k_tokens(?:_priority|_ultrafast)?$")
         .expect("valid context tier field pattern")
@@ -199,7 +203,8 @@ fn model_rates(entry: &Value) -> Option<ModelRates> {
         .filter_map(|key| {
             TIER_KEY
                 .captures(key)
-                .map(|found| found.get(1).unwrap().as_str())
+                .and_then(|found| found.get(1))
+                .map(|digits| digits.as_str())
         })
         .collect::<HashSet<_>>()
         .into_iter()
@@ -420,3 +425,14 @@ fn sum(cost: &UsageCategoryCost) -> f64 {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn tier_keys_capture_only_the_bounded_decimal_threshold() {
+    for suffix in ["", "_priority", "_ultrafast"] {
+        let key = format!("input_cost_per_token_above_1234567k_tokens{suffix}");
+        assert_eq!(&TIER_KEY.captures(&key).unwrap()[1], "1234567");
+    }
+    for invalid in ["", "-1", "12345678", "１２"] {
+        assert!(!TIER_KEY.is_match(&format!("input_cost_per_token_above_{invalid}k_tokens")));
+    }
+}

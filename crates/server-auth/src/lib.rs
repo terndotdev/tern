@@ -12,6 +12,8 @@
 //! `packages/shared/src/dpop.ts`. A refusal carries the reason upstream
 //! answers a refused upgrade with (401 `auth_invalid`).
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 pub mod access;
 pub mod dpop;
 pub mod scopes;
