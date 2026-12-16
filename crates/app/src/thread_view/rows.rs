@@ -2441,6 +2441,13 @@ pub(super) mod debug_mcp {
         if std::env::var_os("TERN_DEBUG_MCP").is_none() {
             return Vec::new();
         }
+        sample_rows().unwrap_or_else(|error| {
+            eprintln!("Could not load the sample MCP rows. Check their format: {error}");
+            Vec::new()
+        })
+    });
+
+    fn sample_rows() -> serde_json::Result<Vec<ProjectedTurnItem>> {
         let item = |ordinal: u64, content: serde_json::Value| {
             let mut item = json!({
                 "id": format!("debug-mcp-{ordinal}"),
@@ -2462,7 +2469,6 @@ pub(super) mod debug_mcp {
                 "sourceItemId": format!("debug-mcp-{ordinal}"),
                 "item": item,
             }))
-            .expect("a made-up MCP row")
         };
         vec![
             item(
@@ -2520,8 +2526,8 @@ pub(super) mod debug_mcp {
                     },
                 }),
             ),
-        ]
-    });
+        ].into_iter().collect()
+    }
 
     static NOTHING_FETCHED: LazyLock<
         HashMap<tern_protocol::ids::TurnItemId, tern_protocol::thread::TurnItem>,
@@ -2533,6 +2539,13 @@ pub(super) mod debug_mcp {
         if std::env::var_os("TERN_DEBUG_MCP").is_none() {
             return Vec::new();
         }
+        sample_skills().unwrap_or_else(|error| {
+            eprintln!("Could not load the sample skills. Check their format: {error}");
+            Vec::new()
+        })
+    }
+
+    fn sample_skills() -> serde_json::Result<Vec<tern_protocol::server::ProviderSkill>> {
         let skill = |name: &str, display: Option<&str>, description: &str, scope: &str| {
             serde_json::from_value(json!({
                 "name": name,
@@ -2542,7 +2555,6 @@ pub(super) mod debug_mcp {
                 "path": format!("/skills/{name}/SKILL.md"),
                 "enabled": true,
             }))
-            .expect("a made-up skill")
         };
         vec![
             skill(
@@ -2570,6 +2582,14 @@ pub(super) mod debug_mcp {
                 "project",
             ),
         ]
+        .into_iter()
+        .collect()
+    }
+
+    #[test]
+    fn sample_data_matches_the_protocol() {
+        assert_eq!(sample_rows().unwrap().len(), 5);
+        assert_eq!(sample_skills().unwrap().len(), 4);
     }
 
     /// The made-up rows, for the notices they hold.

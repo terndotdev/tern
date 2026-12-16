@@ -70,12 +70,15 @@ pub(super) struct Draft {
 
 impl Draft {
     pub fn new(
-        theme: CustomTheme,
+        mut theme: CustomTheme,
         original: Option<CustomTheme>,
         mode: ThemeMode,
         window: &mut Window,
         cx: &mut Context<ThemesView>,
     ) -> Self {
+        if theme.palette(mode).is_none() {
+            theme.set_palette(mode, Palette::default());
+        }
         let name = cx.new(|cx| InputState::new(window, cx).default_value(theme.name.clone()));
         let change = cx.subscribe(&name, |view, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -97,9 +100,15 @@ impl Draft {
     }
 
     pub fn palette(&self) -> &Palette {
-        self.theme
+        #[expect(
+            clippy::expect_used,
+            reason = "new and edit_mode insert the selected palette before setting mode and palettes cannot be removed"
+        )]
+        let palette = self
+            .theme
             .palette(self.mode)
-            .expect("the draft has the edited palette")
+            .expect("the draft has the edited palette");
+        palette
     }
 }
 
