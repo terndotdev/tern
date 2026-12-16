@@ -43,12 +43,21 @@ pub struct Host {
     pub(crate) raster: Option<linux::PendingPage>,
 }
 
+/// Where a web view keeps what its pages store, such as cookies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Storage {
+    /// With every tab's.
+    Shared,
+    /// Nowhere: it starts with nothing and leaves nothing.
+    None,
+}
+
 /// A web view for a tab in `window`, reporting to `events`. It reports
 /// [`tern_preview::host::HostEvent::Ready`] once it can take calls, or
 /// [`tern_preview::host::HostEvent::Unavailable`].
-pub fn open(window: &mut Window, cx: &mut App, events: HostEvents) -> Host {
+pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, storage: Storage) -> Host {
     #[cfg(target_os = "macos")]
-    if let Some((web_view, page)) = mac::MacWebView::open(window, cx, events.clone()) {
+    if let Some((web_view, page)) = mac::MacWebView::open(window, cx, events.clone(), storage) {
         return Host {
             web_view: Box::new(web_view),
             page: Some(page),
@@ -63,7 +72,8 @@ pub fn open(window: &mut Window, cx: &mut App, events: HostEvents) -> Host {
         };
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (window, cx);
+    // Nothing a page stores on Linux outlives its web view.
+    let _ = (window, cx, storage);
     Host {
         web_view: Box::new(Unavailable::new(events)),
         page: None,

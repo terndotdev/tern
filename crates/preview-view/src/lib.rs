@@ -6,4 +6,5 @@
 
 pub mod host;
 pub mod panel;
+pub mod render;
 pub mod text;

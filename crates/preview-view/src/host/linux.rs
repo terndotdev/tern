@@ -19,7 +19,8 @@ use tern_preview::address::Target;
 use tern_preview::automation::World;
 use tern_preview::failure::Failure;
 use tern_preview::find::{self, Find, Marks};
-use tern_preview::host::{Answer, Edit, Frame, HostEvent, HostEvents, WebView};
+use tern_preview::host::{Answer, Detail, Edit, Frame, HostEvent, HostEvents, WebView};
+use tern_preview::navigation::PAGE_URL;
 use tern_protocol::preview_automation::Screenshot;
 use webkit6::prelude::WebViewExt;
 
@@ -108,6 +109,7 @@ impl WebView for LinuxWebView {
     }
 
     fn load(&mut self, target: &Target) {
+        self.state.stays.set(false);
         let uri = match target {
             Target::Web(url)
                 if url::Url::parse(url)
@@ -129,6 +131,11 @@ impl WebView for LinuxWebView {
                 },
             });
         }
+    }
+
+    fn load_page(&mut self, html: &str) {
+        self.state.stays.set(true);
+        self.surface.view.load_html(html, Some(PAGE_URL));
     }
 
     fn go_back(&mut self) {
@@ -192,14 +199,14 @@ impl WebView for LinuxWebView {
         );
     }
 
-    fn picture(&mut self, full: bool, answer: Answer<Screenshot>) {
+    fn picture(&mut self, detail: Detail, answer: Answer<Screenshot>) {
         self.surface.view.snapshot(
             webkit6::SnapshotRegion::Visible,
             webkit6::SnapshotOptions::NONE,
             gtk::gio::Cancellable::NONE,
             move |taken| {
                 let _ = answer.send(match taken {
-                    Ok(texture) => page::png(&texture, full)
+                    Ok(texture) => page::png(&texture, detail)
                         .ok_or_else(|| "The picture could not be read.".to_owned()),
                     Err(error) => Err(error.message().to_owned()),
                 });

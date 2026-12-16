@@ -19,6 +19,7 @@ pub mod failure;
 pub mod find;
 pub mod host;
 pub mod navigation;
+pub mod page;
 pub mod servers;
 pub mod session;
 #[cfg(any(test, feature = "testing"))]

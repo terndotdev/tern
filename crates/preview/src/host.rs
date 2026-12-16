@@ -64,6 +64,9 @@ pub trait WebView {
     fn set_dark(&mut self, dark: bool);
     /// Loads `target` in place of what shows.
     fn load(&mut self, target: &Target);
+    /// Loads `html` as the page at [`crate::navigation::PAGE_URL`], which the web
+    /// view then stays on: no link or script of it leads anywhere else.
+    fn load_page(&mut self, html: &str);
     fn go_back(&mut self);
     fn go_forward(&mut self);
     fn reload(&mut self);
@@ -84,9 +87,8 @@ pub trait WebView {
     /// returns, once any promise in it settles. A page that could not run it
     /// answers why.
     fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>);
-    /// Takes a picture of what shows of the page: every pixel when `full`,
-    /// else at most [`PICTURE`] on a side.
-    fn picture(&mut self, full: bool, answer: Answer<Screenshot>);
+    /// Takes a picture of what shows of the page.
+    fn picture(&mut self, detail: Detail, answer: Answer<Screenshot>);
     /// Answers the dialog the page waits on, the last [`HostEvent::Dialog`], if
     /// it still does. `text` is what a prompt gets.
     fn answer_dialog(&mut self, accept: bool, text: Option<&str>);
@@ -98,6 +100,17 @@ pub trait WebView {
 /// Where a web view sends what a call came to. The tab gives up on one that
 /// takes too long.
 pub type Answer<T> = tokio::sync::oneshot::Sender<Result<T, String>>;
+
+/// How many pixels a picture has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detail {
+    /// All the screen has.
+    Full,
+    /// At most [`PICTURE`] on a side.
+    Capped,
+    /// One to a CSS pixel.
+    Css,
+}
 
 /// The longest side of a picture a model reads, in pixels.
 pub const PICTURE: u32 = 1_280;

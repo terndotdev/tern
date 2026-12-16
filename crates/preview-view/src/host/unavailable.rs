@@ -6,7 +6,7 @@
 use tern_preview::address::Target;
 use tern_preview::automation::World;
 use tern_preview::find::{Find, Marks};
-use tern_preview::host::{Answer, Edit, Frame, HostEvent, HostEvents, WebView};
+use tern_preview::host::{Answer, Detail, Edit, Frame, HostEvent, HostEvents, WebView};
 use tern_protocol::preview_automation::Screenshot;
 
 pub struct Unavailable;
@@ -23,6 +23,7 @@ impl WebView for Unavailable {
     fn set_visible(&mut self, _: bool) {}
     fn set_dark(&mut self, _: bool) {}
     fn load(&mut self, _: &Target) {}
+    fn load_page(&mut self, _: &str) {}
     fn go_back(&mut self) {}
     fn go_forward(&mut self) {}
     fn reload(&mut self) {}
@@ -31,7 +32,7 @@ impl WebView for Unavailable {
     fn set_viewport(&mut self, _: Option<(u32, u32)>, _: f64) {}
     // Dropping the answer ends what waits for it.
     fn evaluate(&mut self, _: &str, _: World, _: Answer<String>) {}
-    fn picture(&mut self, _: bool, _: Answer<Screenshot>) {}
+    fn picture(&mut self, _: Detail, _: Answer<Screenshot>) {}
     fn answer_dialog(&mut self, _: bool, _: Option<&str>) {}
     fn focus(&mut self) {}
     fn blur(&mut self) {}

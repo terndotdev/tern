@@ -14,7 +14,7 @@ use crate::address::Target;
 use crate::automation::World;
 use crate::failure::Failure;
 use crate::find::{Find, FindBar, Marks};
-use crate::host::{Edit, Frame, HostEvent, Navigation, WebView};
+use crate::host::{Detail, Edit, Frame, HostEvent, Navigation, WebView};
 
 /// Whether the web view can take calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,10 +228,10 @@ impl Session {
     }
 
     /// Takes a picture of the page ([`WebView::picture`]).
-    pub fn picture(&mut self, full: bool) -> oneshot::Receiver<Result<Screenshot, String>> {
+    pub fn picture(&mut self, detail: Detail) -> oneshot::Receiver<Result<Screenshot, String>> {
         let (answer, answered) = oneshot::channel();
         if self.readiness == Readiness::Ready {
-            self.view.picture(full, answer);
+            self.view.picture(detail, answer);
         } else {
             let _ = answer.send(Err("The tab is still starting.".to_owned()));
         }

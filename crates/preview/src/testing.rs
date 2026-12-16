@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::address::Target;
 use crate::automation::World;
 use crate::find::{Find, Marks};
-use crate::host::{Answer, Edit, Frame, WebView};
+use crate::host::{Answer, Detail, Edit, Frame, WebView};
 use tern_protocol::preview_automation::Screenshot;
 
 /// The calls a [`FakeWebView`] took, in order, in words.
@@ -62,6 +62,10 @@ impl WebView for FakeWebView {
         self.record(format!("load {}", target.address()));
     }
 
+    fn load_page(&mut self, html: &str) {
+        self.record(format!("page {html}"));
+    }
+
     fn go_back(&mut self) {
         self.record("back".into());
     }
@@ -102,8 +106,8 @@ impl WebView for FakeWebView {
         let _ = answer.send(said);
     }
 
-    fn picture(&mut self, full: bool, answer: Answer<Screenshot>) {
-        self.record(format!("picture {full}"));
+    fn picture(&mut self, detail: Detail, answer: Answer<Screenshot>) {
+        self.record(format!("picture {detail:?}"));
         let _ = answer.send(Err("no page".into()));
     }
 

@@ -34,17 +34,19 @@ use objc2_foundation::{
 use objc2_web_kit::{
     WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
     WKNavigationDelegate, WKSnapshotConfiguration, WKUIDelegate, WKWebView, WKWebViewConfiguration,
-    WKWindowFeatures,
+    WKWebsiteDataStore, WKWindowFeatures,
 };
 use tern_preview::address::Target;
 use tern_preview::automation::World;
 use tern_preview::failure::Failure;
 use tern_preview::find::{self, Find, Marks};
 use tern_preview::host::{
-    Answer, Edit, Frame, HostEvent, HostEvents, Navigation, PICTURE, WebView,
+    Answer, Detail, Edit, Frame, HostEvent, HostEvents, Navigation, PICTURE, WebView,
 };
-use tern_preview::navigation::{Decision, decide};
+use tern_preview::navigation::{Decision, PAGE_URL, decide, decide_staying};
 use tern_protocol::preview_automation::{Dialog, DialogKind, Screenshot};
+
+use super::Storage;
 
 /// The web view's properties the tab follows.
 const OBSERVED: [&str; 6] = [
@@ -77,6 +79,8 @@ struct State {
     events: HostEvents,
     /// The folder the file the tab loaded may read, none for a web page.
     file_root: RefCell<Option<PathBuf>>,
+    /// The page is one an agent wrote, and stays.
+    stays: Cell<bool>,
     /// The dialog the page waits on.
     dialog: RefCell<Option<Waiting>>,
 }
@@ -136,7 +140,12 @@ define_class!(
             // SAFETY: `isMainFrame` is a WKFrameInfo property.
             let main_frame = frame.is_none_or(|frame| unsafe { frame.isMainFrame() });
             let root = self.ivars().file_root.borrow().clone();
-            let policy = match decide(&url, root.as_deref(), main_frame) {
+            let decision = if self.ivars().stays.get() {
+                decide_staying(&url, main_frame)
+            } else {
+                decide(&url, root.as_deref(), main_frame)
+            };
+            let policy = match decision {
                 Decision::Allow => WKNavigationActionPolicy::Allow,
                 Decision::OpenElsewhere => {
                     let _ = self.ivars().events.send(HostEvent::OpenElsewhere(url));
@@ -331,6 +340,7 @@ impl Delegate {
         let this = Self::alloc(mtm).set_ivars(State {
             events,
             file_root: RefCell::new(None),
+            stays: Cell::new(false),
             dialog: RefCell::new(None),
         });
         // SAFETY: `init` is NSObject's initializer, which `Delegate` keeps.
@@ -402,15 +412,19 @@ impl MacWebView {
         window: &mut Window,
         cx: &mut App,
         events: HostEvents,
+        storage: Storage,
     ) -> Option<(Self, NativeView)> {
         let mtm = MainThreadMarker::new()?;
         let delegate = Delegate::new(events.clone(), mtm);
         // SAFETY: a new configuration, on the main thread, which copies the
-        // name it is given.
+        // name it is given and keeps the store.
         let configuration = unsafe {
             let configuration = WKWebViewConfiguration::new(mtm);
             configuration
                 .setApplicationNameForUserAgent(Some(&NSString::from_str(&application_name())));
+            if storage == Storage::None {
+                configuration.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
+            }
             configuration
         };
         let view = PageView::new(&configuration, mtm);
@@ -477,6 +491,7 @@ impl WebView for MacWebView {
     }
 
     fn load(&mut self, target: &Target) {
+        self.delegate.ivars().stays.set(false);
         match target {
             Target::Web(url) => {
                 *self.delegate.ivars().file_root.borrow_mut() = None;
@@ -510,6 +525,18 @@ impl WebView for MacWebView {
                         .loadFileURL_allowingReadAccessToURL(&file, &folder);
                 }
             }
+        }
+    }
+
+    fn load_page(&mut self, html: &str) {
+        *self.delegate.ivars().file_root.borrow_mut() = None;
+        self.delegate.ivars().stays.set(true);
+        let address = NSURL::URLWithString(&NSString::from_str(PAGE_URL));
+        // SAFETY: a WKWebView method taking the page and its address, on the
+        // main thread.
+        unsafe {
+            self.view
+                .loadHTMLString_baseURL(&NSString::from_str(html), address.as_deref());
         }
     }
 
@@ -605,7 +632,7 @@ impl WebView for MacWebView {
         }
     }
 
-    fn picture(&mut self, full: bool, answer: Answer<Screenshot>) {
+    fn picture(&mut self, detail: Detail, answer: Answer<Screenshot>) {
         let size = self.view.bounds().size;
         if size.width < 1. || size.height < 1. {
             let _ = answer.send(Err("The tab has no size yet.".to_owned()));
@@ -615,14 +642,21 @@ impl WebView for MacWebView {
         // points, on the main thread.
         let configuration = unsafe {
             let configuration = WKSnapshotConfiguration::new(self.delegate.mtm());
-            if !full {
-                let scale = self
-                    .view
-                    .window()
-                    .map_or(1., |window| window.backingScaleFactor());
-                let longest = size.width.max(size.height) * scale;
-                let shrink = (f64::from(PICTURE) / longest).min(1.);
-                let width = (size.width * shrink).floor().max(1.);
+            // A width in points gets as many pixels as the screen has for them.
+            let scale = self
+                .view
+                .window()
+                .map_or(1., |window| window.backingScaleFactor());
+            let width = match detail {
+                Detail::Full => None,
+                Detail::Capped => {
+                    let longest = size.width.max(size.height) * scale;
+                    let shrink = (f64::from(PICTURE) / longest).min(1.);
+                    Some((size.width * shrink).floor().max(1.))
+                }
+                Detail::Css => Some(size.width / scale),
+            };
+            if let Some(width) = width {
                 configuration.setSnapshotWidth(Some(&NSNumber::new_f64(width)));
             }
             configuration
