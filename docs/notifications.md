@@ -31,6 +31,8 @@ The notification mode in Settings, Notifications picks a sound, a desktop banner
 
 With the switch on, a toast appears in the front tern window when the user is on another thread, on a page or in a separate tern window. Its icon and title distinguish completion, failure, usage limit, approval and input. The second line names the thread. A completion closes after five seconds. Its timer pauses when the window is inactive or the stack is hovered or focused. The other alerts stay until dismissed.
 
+The toasts stack downward from the top right, under the top bar. While find is open over a conversation (Cmd-F) and its bar is in their way, they stack below the bar, so it can still be typed in and closed, and they move back up when it closes (`toast::keep_clear`).
+
 **Open thread** opens the named thread on its server. Opening the thread by another route, muting it, removing its server or turning off in-app notifications also clears the affected toasts. Upstream can stack several alerts for one thread. tern replaces the earlier alert for the same thread on the same server. A toast does not count on the Dock badge.
 
 ## Linux banners

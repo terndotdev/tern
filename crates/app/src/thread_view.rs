@@ -1079,7 +1079,7 @@ impl Render for ThreadView {
                     // it follows the composer as it grows with lines typed,
                     // attachments or a banner above it.
                     .children(rail)
-                    .children(self.render_find_bar(cx))
+                    .children(self.render_find_bar(window, cx))
                     // After the list, so it has laid out its rows.
                     .child(rail::probe(&self.measures, &self.scroller, cx.entity_id())),
             )
