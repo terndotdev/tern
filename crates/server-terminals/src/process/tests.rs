@@ -56,6 +56,7 @@ fn builds_spawn_env_stripping_the_servers_own_and_preserving_explicit_colorterm(
         Path::new("/Users/alice"),
         "t-1",
         "0.1.0",
+        "ko_KR.UTF-8",
     )
     .into_iter()
     .map(|(k, v)| {
@@ -80,6 +81,43 @@ fn builds_spawn_env_stripping_the_servers_own_and_preserving_explicit_colorterm(
         env.get("fish_features").map(String::as_str),
         Some("no-query-term")
     );
+}
+
+#[test]
+fn a_terminal_gets_a_utf8_locale_only_when_its_environment_names_none() {
+    let lang = |base: &[(&str, &str)], runtime: &[(&str, &str)]| {
+        let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        let home = Path::new("/Users/alice");
+        create_spawn_env(
+            &map(base),
+            Some(&map(runtime)),
+            home,
+            "t-1",
+            "0.1.0",
+            "ko_KR.UTF-8",
+        )
+        .into_iter()
+        .find(|(key, _)| key == "LANG")
+        .map(|(_, value)| value.to_string_lossy().into_owned())
+    };
+    let system = Some("ko_KR.UTF-8".to_owned());
+    assert_eq!(lang(&[], &[]), system);
+    assert_eq!(lang(&[("LANG", "")], &[]), system);
+    // A locale for messages alone says nothing of how characters are read.
+    assert_eq!(lang(&[("LC_MESSAGES", "C")], &[]), system);
+
+    assert_eq!(lang(&[("LANG", "C")], &[]).as_deref(), Some("C"));
+    assert_eq!(
+        lang(&[], &[("LANG", "ja_JP.UTF-8")]).as_deref(),
+        Some("ja_JP.UTF-8")
+    );
+    assert_eq!(lang(&[("LC_ALL", "en_US.UTF-8")], &[]), None);
+    assert_eq!(lang(&[], &[("LC_CTYPE", "UTF-8")]), None);
 }
 
 #[test]

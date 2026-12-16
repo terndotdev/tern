@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 use crate::process::{
     create_spawn_env, escalate_kill, home_directory, probe_shell_executable,
-    resolve_shell_candidates,
+    resolve_shell_candidates, system_utf8_locale,
 };
 use crate::pty::{PtyEvent, PtyHandle};
 use crate::sanitize::sanitize_history_chunk;
@@ -77,6 +77,7 @@ impl TerminalManager {
             &home,
             &key.thread_id,
             &self.app_version,
+            &system_utf8_locale(),
         );
         let path_env = spawn_env
             .iter()

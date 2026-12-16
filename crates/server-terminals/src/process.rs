@@ -4,6 +4,7 @@
 
 mod env;
 mod inspect;
+mod locale;
 mod shell;
 mod signal;
 #[cfg(test)]
@@ -18,6 +19,7 @@ pub use inspect::{
     normalize_child_command_name, parse_ps_tpgid_output, read_foreground_process_group,
     snapshot_process_table,
 };
+pub use locale::system_utf8_locale;
 pub use shell::{
     ShellCandidate, normalize_shell_command, probe_shell_executable, resolve_shell_candidates,
 };
