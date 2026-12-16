@@ -34,6 +34,7 @@ use crate::reads::{Outcome as ReadOutcome, Read};
 
 mod device;
 mod mac_app;
+mod preview;
 mod terminal;
 
 const QUEUE: usize = 64;
@@ -710,6 +711,21 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             start_stream(socket, id, |socket, id, acks| async move {
                 mac_app::stream(&socket, &id, input, acks).await;
+            })
+            .await;
+        }
+        "previewAutomation.report" | "previewAutomation.respond" => {
+            let input: Option<Value> =
+                payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
+            let method = tag.to_owned();
+            start_unary(socket, id, |socket, id| async move {
+                preview::call(&socket, &id, &method, input).await;
+            })
+            .await;
+        }
+        "previewAutomation.subscribeRequests" => {
+            start_stream(socket, id, |socket, id, acks| async move {
+                preview::stream(&socket, &id, acks).await;
             })
             .await;
         }

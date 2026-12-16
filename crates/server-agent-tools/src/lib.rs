@@ -8,6 +8,7 @@ mod exposure;
 mod issues;
 mod mac_app;
 mod orchestrator;
+pub mod preview;
 mod project;
 mod pull_request;
 mod scheduled;
@@ -27,13 +28,18 @@ use tern_server_threads::threads::{Answer, Threads};
 use tern_server_threads::turns::intake::Limit;
 use tern_server_wire::own_tools::current_tool_name;
 
-/// Upstream's recorded catalog, then tern's own Mac app tools.
+/// Upstream's recorded catalog, then the tools tern's own app carries out.
 static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     let mut tools: Vec<Value> = serde_json::from_str(include_str!("../fixtures/tools-list.json"))
         .expect("recorded MCP catalog is a JSON array");
-    let own: Vec<Value> = serde_json::from_str(include_str!("../fixtures/mac-app-tools.json"))
-        .expect("tern's Mac app tools are a JSON array");
-    tools.extend(own);
+    for own in [
+        include_str!("../fixtures/mac-app-tools.json"),
+        include_str!("../fixtures/preview-tools.json"),
+    ] {
+        tools.extend(
+            serde_json::from_str::<Vec<Value>>(own).expect("tern's own tools are a JSON array"),
+        );
+    }
     tools
 });
 
@@ -49,6 +55,10 @@ pub struct AgentTools<'a> {
     pub source_control: &'a tern_server_vcs::source_control::SourceControl,
     pub devices: &'a Arc<tern_server_devices::DeviceService>,
     pub mac_app: &'a Arc<tern_server_devices::mac_app::MacAppBridge>,
+    /// The browser tabs of the tern apps connected to this server.
+    pub previews: &'a Arc<preview::bridge::PreviewBridge>,
+    /// Where a snapshot's picture is saved.
+    pub browser_artifacts: &'a std::path::Path,
     pub scheduled_tasks: &'a Arc<tern_server_scheduled::ScheduledTasks>,
     pub exposure: &'a Exposure,
     pub exposure_mode: Option<exposure::Mode>,
@@ -157,6 +167,9 @@ impl AgentTools<'_> {
             return self.mac_app_available();
         }
         // `hiddenFromOutsideClients`: these act as the calling thread.
+        if preview::is_tool(name) {
+            return self.caller.thread_id().is_some() && self.previews.followed();
+        }
         if matches!(
             name,
             "create_threads" | "delegate_task" | "task_status" | "task_cancel"
@@ -275,6 +288,9 @@ impl AgentTools<'_> {
                 Ok(shot) if name == "device_screenshot" => device::image(shot),
                 result => tool_result(result),
             });
+        }
+        if preview::is_tool(name) {
+            return Ok(self.preview(name, input).await);
         }
         if name.starts_with("mac_app_") {
             let result = self.mac_app(name, input).await;
