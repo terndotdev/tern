@@ -597,7 +597,9 @@ fn main() -> std::process::ExitCode {
             let Ok((main_window, _)) = opened else {
                 eprintln!("{}", l10n::t(cx).window_failed);
                 launch.set(std::process::ExitCode::FAILURE);
-                cx.quit();
+                // On Linux the event loop starts after this callback and
+                // resets an earlier quit signal. Quit on its first turn.
+                cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
                 return;
             };
             cx.set_global(MainWindow(main_window));
