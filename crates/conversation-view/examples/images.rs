@@ -46,12 +46,14 @@ struct Example {
     sent: SentImages,
     file: FilePanel,
     svg: FilePanel,
+    file_focus: FocusHandle,
+    svg_focus: FocusHandle,
     viewer: Option<(Entity<viewer::ImageViewer<Example>>, Subscription)>,
     menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
 }
 
 impl Example {
-    fn new() -> Self {
+    fn new(cx: &mut Context<Self>) -> Self {
         let items: Vec<ViewerItem> = [(160, "blue.png"), (40, "red.png"), (100, "violet.png")]
             .into_iter()
             .filter_map(|(blue, name)| {
@@ -67,6 +69,8 @@ impl Example {
             sent: SentImages::default(),
             file: FilePanel::new("/w/tern/src/main.rs".into(), Some(3), FILE.into(), false),
             svg: FilePanel::new("/w/tern/assets/logo.svg".into(), None, SVG.into(), false),
+            file_focus: cx.focus_handle(),
+            svg_focus: cx.focus_handle(),
             viewer: None,
             menu: None,
         }
@@ -174,8 +178,12 @@ impl Render for Example {
             .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
                 code_block::render(&message, node, None, None, window, cx)
             });
-        let file = self.file.render(FileMenu::default(), window, cx);
-        let svg = self.svg.render(FileMenu::default(), window, cx);
+        let file = self
+            .file
+            .render(FileMenu::default(), &self.file_focus, window, cx);
+        let svg = self
+            .svg
+            .render(FileMenu::default(), &self.svg_focus, window, cx);
         h_flex()
             .size_full()
             .on_action(cx.listener(|this, _: &ToggleFilePreview, _, cx| {
@@ -195,6 +203,7 @@ impl Render for Example {
             )
             .child(
                 div()
+                    .track_focus(&self.file_focus)
                     .flex_1()
                     .h_full()
                     .border_l_1()
@@ -203,6 +212,7 @@ impl Render for Example {
             )
             .child(
                 div()
+                    .track_focus(&self.svg_focus)
                     .flex_1()
                     .h_full()
                     .border_l_1()
@@ -246,7 +256,7 @@ fn main() {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
                 tern_ui::surfaces::apply_backdrop(cx);
-                cx.new(|_| Example::new())
+                cx.new(Example::new)
             })
             .unwrap_or_else(|error| {
                 eprintln!(

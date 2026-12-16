@@ -1683,8 +1683,8 @@ impl Render for Workspace {
                 }),
             )
             .on_action(
-                cx.listener(|this, _: &file_panel::ToggleFilePreview, _, cx| {
-                    this.toggle_file_preview(cx)
+                cx.listener(|this, _: &file_panel::ToggleFilePreview, window, cx| {
+                    this.toggle_file_preview(window, cx)
                 }),
             )
             .on_action(

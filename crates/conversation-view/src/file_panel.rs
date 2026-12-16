@@ -214,6 +214,11 @@ impl FilePanel {
         None
     }
 
+    /// Whether long lines wrap.
+    pub fn wraps_lines(&self) -> bool {
+        self.word_wrap
+    }
+
     /// Wraps long lines, or stops wrapping them.
     pub fn toggle_word_wrap(&mut self, window: &mut Window, cx: &mut App) {
         self.word_wrap = !self.word_wrap;
@@ -320,7 +325,15 @@ impl FilePanel {
         )
     }
 
-    pub fn render(&mut self, file_menu: FileMenu, window: &mut Window, cx: &mut App) -> AnyElement {
+    /// The file under its header. The header's buttons act through `focus`,
+    /// the handle the caller tracks on the element around the file.
+    pub fn render(
+        &mut self,
+        file_menu: FileMenu,
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let t = crate::text::t(cx);
         let detail = match (self.line, self.truncated) {
             (Some(line), true) => (t.file_line_cut_short)(line),
@@ -335,7 +348,7 @@ impl FilePanel {
         } else {
             format!("{shown}, {detail}")
         };
-        let parts = self.render_parts(file_menu, window, cx);
+        let parts = self.render_parts(file_menu, focus, window, cx);
         let header = tern_ui::look::panel_header(cx)
             .child(
                 // The tab names the file. Its whole path and line show here.
@@ -358,10 +371,13 @@ impl FilePanel {
 
     /// The file's pieces, for a surface that lays them out itself: what
     /// goes at the end of its header, the line on why a picture cannot
-    /// show, and the file.
+    /// show, and the file. The actions go through `focus`, which the caller
+    /// tracks on an element it draws with them, below the one that handles
+    /// them.
     pub fn render_parts(
         &mut self,
         mut file_menu: FileMenu,
+        focus: &FocusHandle,
         window: &mut Window,
         cx: &mut App,
     ) -> FileParts {
@@ -369,7 +385,7 @@ impl FilePanel {
         let open_in = file_menu
             .open_in
             .take()
-            .map(|open_in| open_in_control(open_in, cx));
+            .map(|open_in| open_in_control(open_in, focus, cx));
         // The picture as drawn, `None` while it is drawn, or why it cannot be.
         let drawn = match &self.picture {
             Some(source) if self.showing_picture => window
@@ -397,6 +413,7 @@ impl FilePanel {
                     Icon::empty().path(icon),
                     tooltip,
                     ToggleFilePreview,
+                    focus,
                 )
                 .selected(self.showing_markdown)
                 .into_any_element(),
@@ -413,6 +430,7 @@ impl FilePanel {
                     Icon::empty().path(icon),
                     tooltip,
                     ToggleFilePreview,
+                    focus,
                 )
                 .into_any_element()
             })
@@ -429,6 +447,7 @@ impl FilePanel {
                 Icon::new(Lucide::TextWrap),
                 tooltip,
                 ToggleWordWrap,
+                focus,
             )
             .selected(self.word_wrap)
             .into_any_element()
@@ -445,6 +464,7 @@ impl FilePanel {
             Icon::new(Lucide::Download),
             t.save_file,
             SaveFileCopy,
+            focus,
         )
         .into_any_element();
         let size = match &drawn {
@@ -545,15 +565,31 @@ fn file_action(
     icon: Icon,
     tooltip: &'static str,
     action: impl Action + Clone,
+    focus: &FocusHandle,
 ) -> gpui_kit::component::button::Button {
-    tern_ui::look::icon_button(id, icon, tooltip)
-        .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+    tern_ui::look::icon_button(id, icon, tooltip).on_click(dispatch_from(focus, action))
+}
+
+/// Dispatches `action` from the file rather than from what has the focus,
+/// which can be nothing, or an editor no longer drawn. Either would keep the
+/// action from the workspace that handles it.
+fn dispatch_from(
+    focus: &FocusHandle,
+    action: impl Action + Clone,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let focus = focus.clone();
+    move |_, window, cx| {
+        let (focus, action) = (focus.clone(), action.clone());
+        window.defer(cx, move |window, cx| {
+            focus.dispatch_action(&action, window, cx)
+        });
+    }
 }
 
 /// The button that opens the file in the preferred editor, then the menu
 /// that chooses another, which only makes it the preferred one, as
 /// upstream's picker in a toolbar does.
-fn open_in_control(open_in: OpenIn, cx: &App) -> AnyElement {
+fn open_in_control(open_in: OpenIn, focus: &FocusHandle, cx: &App) -> AnyElement {
     let t = crate::text::t(cx);
     let preferred = open_in.preferred;
     let icon = if preferred.id == FILE_MANAGER {
@@ -567,7 +603,7 @@ fn open_in_control(open_in: OpenIn, cx: &App) -> AnyElement {
         (t.open_in_editor)(editor_label(preferred, cx)),
     )
     .disabled(!open_in::can_open(preferred, open_in.can_reveal))
-    .on_click(|_, window, cx| window.dispatch_action(OpenInEditor.boxed_clone(), cx));
+    .on_click(dispatch_from(focus, OpenInEditor));
     let OpenIn {
         editors, choose, ..
     } = open_in;

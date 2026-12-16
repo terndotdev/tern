@@ -287,7 +287,7 @@ impl Workspace {
             .find(|tab| tab.id == id)?
             .preview
             .as_mut()?;
-        let parts = file.render_parts(menu, window, cx);
+        let parts = file.render_parts(menu, &self.file_focus, window, cx);
         let subheader = panel.update(cx, |panel, cx| panel.render_subheader(parts.actions, cx));
         let (explorer, width) = {
             let panel = panel.read(cx);
@@ -488,6 +488,9 @@ impl Workspace {
         }
     }
 }
+
+#[cfg(test)]
+mod header_tests;
 
 #[cfg(test)]
 mod tests {
