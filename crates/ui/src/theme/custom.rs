@@ -156,7 +156,12 @@ impl Palette {
             let color = builtin(mode)[role.group][role.key]
                 .as_str()
                 .unwrap_or_default();
-            Color::from_hsla(try_parse_color(color).expect("editable built-in role has a color"))
+            #[expect(
+                clippy::expect_used,
+                reason = "roles constructs Role only after parsing this immutable color in both modes"
+            )]
+            let parsed = try_parse_color(color).expect("editable built-in role has a color");
+            Color::from_hsla(parsed)
         })
     }
 
@@ -243,12 +248,20 @@ impl Palette {
         let mut entry = builtin(mode).clone();
         entry["name"] = json!(name);
         for (token, color) in &self.0 {
+            #[expect(
+                clippy::expect_used,
+                reason = "only set inserts keys, using Role::token from the fixed registry checked by editable_roles_round_trip"
+            )]
             let role = role(token).expect("palette contains only editable roles");
             entry[role.group][role.key] = json!(color.hex());
         }
-        Rc::new(
-            serde_json::from_value(entry).expect("native color overrides keep the theme schema"),
-        )
+        #[expect(
+            clippy::expect_used,
+            reason = "only string names and validated hex colors replace strings in the bundled configs checked by editable_roles_round_trip"
+        )]
+        let config =
+            serde_json::from_value(entry).expect("native color overrides keep the theme schema");
+        Rc::new(config)
     }
 
     pub(super) fn has(&self, token: &str) -> bool {

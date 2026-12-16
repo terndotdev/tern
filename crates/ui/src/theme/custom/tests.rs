@@ -136,3 +136,21 @@ fn css_edits_are_literal_and_round_trip_every_native_token() {
     );
     assert_eq!(Palette::from_declarations(""), Ok(Palette::default()));
 }
+
+#[test]
+fn editable_roles_round_trip() {
+    for mode in MODES {
+        let mut palette = Palette::default();
+        for &entry in roles() {
+            assert_eq!(role(&entry.token()), Some(entry));
+            let _ = palette.color(entry, mode);
+            let hex = if entry.group() == "terminal" {
+                "#203040"
+            } else {
+                "#20304080"
+            };
+            palette.set(entry, Color::parse(hex).unwrap()).unwrap();
+        }
+        palette.config(mode, "테스트");
+    }
+}
