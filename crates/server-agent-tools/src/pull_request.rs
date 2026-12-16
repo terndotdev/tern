@@ -40,8 +40,14 @@ impl Target {
         Some(Self { key, url })
     }
 
+    fn identity(&self) -> Value {
+        json!({"host": self.key.host, "repository": self.key.repository, "number": self.key.number})
+    }
+
     fn result(&self) -> Value {
-        json!({"host": self.key.host, "repository": self.key.repository, "number": self.key.number, "url": self.url})
+        let mut result = self.identity();
+        result["url"] = json!(self.url);
+        result
     }
 }
 
@@ -130,6 +136,10 @@ impl AgentTools<'_> {
                         && group["repository"] == key.repository
                         && &group["state"] == state
                 }) {
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "unlinked starts empty and only receives objects with a numbers array below"
+                    )]
                     group["numbers"]
                         .as_array_mut()
                         .expect("group numbers")
@@ -159,10 +169,7 @@ impl AgentTools<'_> {
                 if existing {
                     self.change_link(id, &target, false, &limit).await?;
                 }
-                result
-                    .as_object_mut()
-                    .expect("target object")
-                    .shift_remove("url");
+                result = target.identity();
                 result["wasLinked"] = json!(existing);
             }
             _ => {
@@ -265,8 +272,7 @@ impl AgentTools<'_> {
             ));
             return Ok(result);
         }
-        let mut command = target.result();
-        command.as_object_mut().expect("target").shift_remove("url");
+        let mut command = target.identity();
         command["type"] = json!("thread.pull-request.watch");
         command["threadId"] = json!(id);
         command["commandId"] = json!(format!("server:mcp-pr-watch:{id}:{}", uuid::Uuid::new_v4()));
@@ -304,6 +310,10 @@ fn groups(keys: Vec<Key>) -> Vec<Value> {
             .iter_mut()
             .find(|group| group["host"] == key.host && group["repository"] == key.repository)
         {
+            #[expect(
+                clippy::expect_used,
+                reason = "groups starts empty and only receives objects with a numbers array below"
+            )]
             group["numbers"]
                 .as_array_mut()
                 .expect("group numbers")

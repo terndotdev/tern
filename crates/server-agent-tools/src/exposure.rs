@@ -109,6 +109,10 @@ impl AgentTools<'_> {
             if proxy {
                 result["inputSchema"] = tool["inputSchema"].clone();
                 if bytes + result.to_string().len() > 8_000 {
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "result is the object literal above with inputSchema inserted"
+                    )]
                     result
                         .as_object_mut()
                         .expect("tool")

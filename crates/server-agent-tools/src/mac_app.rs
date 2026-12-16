@@ -63,15 +63,12 @@ pub(crate) fn image(shot: Value) -> Value {
     let png = STANDARD
         .decode(text(&shot, "png"))
         .ok()
-        .filter(|bytes| bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
-    let Some(png) = png else {
+        .filter(|bytes| bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let Some((png, width, height)) = png.and_then(super::with_dimensions) else {
         return super::tool_result(Err(
             "The Mac app screenshot did not come back as a PNG. Try again.".to_owned(),
         ));
     };
-    let dimension =
-        |start: usize| u32::from_be_bytes(png[start..start + 4].try_into().expect("PNG dimension"));
-    let (width, height) = (dimension(16), dimension(20));
     let points = shot["window"]["width"].as_f64().filter(|width| *width > 0.);
     let meta = json!({
         "window": shot["window"],

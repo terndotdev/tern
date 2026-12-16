@@ -379,6 +379,10 @@ fn run_outcome(run: &Value) -> Value {
 
 /// MCP also returns the answer as serialized text, so keep the upstream field order.
 pub(crate) fn ordered(mut value: Value, fields: &[&str]) -> Value {
+    #[expect(
+        clippy::expect_used,
+        reason = "all callers pass the object literals from summary or timeline_item"
+    )]
     let object = value.as_object_mut().expect("tool result object");
     let ordered = fields
         .iter()

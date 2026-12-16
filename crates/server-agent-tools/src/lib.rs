@@ -1,5 +1,7 @@
 //! The agent tool catalog and handlers for the native MCP endpoint.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod background_wait;
 mod batch_creation;
 mod delegation;
@@ -30,18 +32,45 @@ use tern_server_wire::own_tools::current_tool_name;
 
 /// Upstream's recorded catalog, then the tools tern's own app carries out.
 static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
+    #[expect(
+        clippy::expect_used,
+        reason = "the embedded array is immutable and embedded_catalogs_decode checks it as Vec<Value>"
+    )]
     let mut tools: Vec<Value> = serde_json::from_str(include_str!("../fixtures/tools-list.json"))
         .expect("recorded MCP catalog is a JSON array");
     for own in [
         include_str!("../fixtures/mac-app-tools.json"),
         include_str!("../fixtures/preview-tools.json"),
     ] {
+        #[expect(
+            clippy::expect_used,
+            reason = "embedded_catalogs_decode checks both immutable tool arrays as Vec<Value>"
+        )]
         tools.extend(
             serde_json::from_str::<Vec<Value>>(own).expect("tern's own tools are a JSON array"),
         );
     }
     tools
 });
+
+#[test]
+fn embedded_catalogs_decode() {
+    for catalog in [
+        include_str!("../fixtures/tools-list.json"),
+        include_str!("../fixtures/mac-app-tools.json"),
+        include_str!("../fixtures/preview-tools.json"),
+    ] {
+        let tools: Vec<Value> = serde_json::from_str(catalog).unwrap();
+        assert!(!tools.is_empty());
+        for tool in tools {
+            assert!(
+                tool["inputSchema"]["properties"].is_object(),
+                "{}",
+                tool["name"]
+            );
+        }
+    }
+}
 
 pub use exposure::{Exposure, Mode};
 
@@ -127,6 +156,24 @@ type ToolResult = Result<Value, String>;
 
 fn text<'a>(value: &'a Value, field: &str) -> &'a str {
     value[field].as_str().unwrap_or_default()
+}
+
+fn with_dimensions(bytes: Vec<u8>) -> Option<(Vec<u8>, u32, u32)> {
+    let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+    let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+    Some((bytes, width, height))
+}
+
+#[test]
+fn dimensions_need_both_complete_fields() {
+    let mut bytes = [0; 24];
+    bytes[16..20].copy_from_slice(&1024_u32.to_be_bytes());
+    bytes[20..].copy_from_slice(&512_u32.to_be_bytes());
+    assert_eq!(
+        with_dimensions(bytes.to_vec()),
+        Some((bytes.to_vec(), 1024, 512))
+    );
+    assert_eq!(with_dimensions(bytes[..23].to_vec()), None);
 }
 
 fn command_id() -> String {
@@ -222,9 +269,12 @@ impl AgentTools<'_> {
         let input_object = input
             .as_object()
             .ok_or_else(|| invalid("Expected an object.".to_owned()))?;
-        let properties = schema["properties"]
-            .as_object()
-            .expect("recorded input properties");
+        let properties = schema["properties"].as_object().ok_or_else(|| {
+            (
+                -32603,
+                "The tool schema is missing its properties.".to_owned(),
+            )
+        })?;
         if let Some(unknown) = input_object
             .keys()
             .find(|key| !properties.contains_key(*key))
@@ -271,7 +321,13 @@ impl AgentTools<'_> {
             return Ok(tool_result(self.update_thread(input).await));
         }
         if name == "create_threads" {
-            return Ok(tool_result(self.create_threads(input).await));
+            let requests = input["threads"]
+                .as_array()
+                .ok_or_else(|| invalid("The arguments do not match the tool schema.".to_owned()))?;
+            return Ok(tool_result(
+                self.create_threads(requests, input["clientRequestId"].as_str())
+                    .await,
+            ));
         }
         if name == "tern_background_wait" {
             return Ok(tool_result(self.background_wait(input).await));
