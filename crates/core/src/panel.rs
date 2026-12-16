@@ -221,6 +221,15 @@ impl Tabs {
         true
     }
 
+    /// Adds `tab` after the last one unless it is open already, and leaves
+    /// what shows as it is. The panel comes back on `tab` only when it had none.
+    pub fn open_behind(&mut self, tab: PanelTab) {
+        if self.position(&tab).is_none() {
+            self.open.push(tab);
+            self.active.get_or_insert(self.open.len() - 1);
+        }
+    }
+
     /// Shows `tab`, if it is open. Says whether it is.
     pub fn activate(&mut self, tab: &PanelTab) -> bool {
         let Some(index) = self.position(tab) else {
@@ -452,6 +461,16 @@ mod tests {
         assert!(tabs.open(file("b.rs"), &ToolLayout::default()));
         assert_eq!(tabs.tabs(), [file("a.rs"), file("b.rs")]);
         assert_eq!(tabs.active(), Some(&file("b.rs")));
+    }
+
+    #[test]
+    fn opening_behind_leaves_what_shows() {
+        let mut tabs = tabs(&[file("a.rs"), file("b.rs")]);
+        tabs.activate(&file("a.rs"));
+        tabs.open_behind(file("c.rs"));
+        tabs.open_behind(file("b.rs"));
+        assert_eq!(tabs.tabs(), [file("a.rs"), file("b.rs"), file("c.rs")]);
+        assert_eq!(tabs.active(), Some(&file("a.rs")));
     }
 
     #[test]
