@@ -11,7 +11,6 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{Value, json};
 
@@ -24,50 +23,22 @@ const REFS: &str = "vcs.listRefs";
 const SWITCH: &str = "vcs.switchRef";
 const CREATE: &str = "vcs.createRef";
 
-/// Runs Git in `dir` with fixed names and dates, so both workspaces get the same commits.
-fn run_git(dir: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args([
-            "-c",
-            "user.name=tern",
-            "-c",
-            "user.email=tern@example.invalid",
-            "-c",
-            "init.defaultBranch=main",
-            "-c",
-            "advice.detachedHead=false",
-        ])
-        .args(args)
-        .env("GIT_AUTHOR_DATE", "2026-12-01T00:00:00Z")
-        .env("GIT_COMMITTER_DATE", "2026-12-01T00:00:00Z")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .output()
-        .expect("git runs");
-    assert!(
-        output.status.success(),
-        "git {args:?} in {}: {}",
-        dir.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
+fn write(path: &Path, text: &str) -> TestResult {
+    std::fs::create_dir_all(path.parent().ok_or("missing fixture directory")?)?;
+    std::fs::write(path, text)?;
+    Ok(())
 }
 
-fn write(path: &Path, text: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
+fn commit_file(dir: &Path, file: &str, text: &str, message: &str) -> TestResult {
+    write(&dir.join(file), text)?;
+    recorded_git(dir, &["add", "--", file])?;
+    recorded_git(dir, &["commit", "-q", "-m", message])?;
+    Ok(())
 }
 
-fn commit_file(dir: &Path, file: &str, text: &str, message: &str) {
-    write(&dir.join(file), text);
-    run_git(dir, &["add", "--", file]);
-    run_git(dir, &["commit", "-q", "-m", message]);
-}
-
-fn clone(root: &Path, remote: &str, into: &str) -> PathBuf {
+fn clone(root: &Path, remote: &str, into: &str) -> TestResult<PathBuf> {
     let path = root.join(into);
-    run_git(
+    recorded_git(
         root,
         &[
             "clone",
@@ -75,79 +46,79 @@ fn clone(root: &Path, remote: &str, into: &str) -> PathBuf {
             &root.join("remotes").join(remote).to_string_lossy(),
             into,
         ],
-    );
-    path
+    )?;
+    Ok(path)
 }
 
 /// The workspace: bare remotes under `remotes/` and one folder per case.
-fn build(root: &Path) {
-    std::fs::create_dir_all(root.join("remotes")).unwrap();
+fn build(root: &Path) -> TestResult {
+    std::fs::create_dir_all(root.join("remotes"))?;
     for bare in ["origin.git", "gone.git"] {
-        run_git(&root.join("remotes"), &["init", "-q", "--bare", bare]);
+        recorded_git(&root.join("remotes"), &["init", "-q", "--bare", bare])?;
     }
     let seed = root.join("seed");
-    std::fs::create_dir_all(&seed).unwrap();
-    run_git(&seed, &["init", "-q"]);
-    commit_file(&seed, "a.txt", "one\ntwo\nthree\n", "first");
+    std::fs::create_dir_all(&seed)?;
+    recorded_git(&seed, &["init", "-q"])?;
+    commit_file(&seed, "a.txt", "one\ntwo\nthree\n", "first")?;
     let origin = root.join("remotes/origin.git");
-    run_git(
+    recorded_git(
         &seed,
         &["remote", "add", "origin", &origin.to_string_lossy()],
-    );
-    run_git(&seed, &["push", "-q", "origin", "main"]);
-    run_git(&seed, &["checkout", "-q", "-b", "topic"]);
-    commit_file(&seed, "topic.txt", "topic\n", "topic");
-    run_git(&seed, &["push", "-q", "origin", "topic"]);
-    run_git(&seed, &["checkout", "-q", "main"]);
+    )?;
+    recorded_git(&seed, &["push", "-q", "origin", "main"])?;
+    recorded_git(&seed, &["checkout", "-q", "-b", "topic"])?;
+    commit_file(&seed, "topic.txt", "topic\n", "topic")?;
+    recorded_git(&seed, &["push", "-q", "origin", "topic"])?;
+    recorded_git(&seed, &["checkout", "-q", "main"])?;
 
     // Changes of every kind, on a branch with no remote.
     let plain = root.join("plain");
-    std::fs::create_dir_all(&plain).unwrap();
-    run_git(&plain, &["init", "-q"]);
-    commit_file(&plain, "a.txt", "one\ntwo\nthree\n", "first");
-    commit_file(&plain, "old name.txt", "kept\n", "second");
-    commit_file(&plain, "bin.dat", "\0\x01\x02", "binary");
-    commit_file(&plain, "z.txt", "last\n", "third");
-    write(&plain.join("a.txt"), "one\nTWO\nthree\nfour\nfive\n");
-    run_git(&plain, &["mv", "old name.txt", "new name.txt"]);
-    write(&plain.join("bin.dat"), "\0\x03");
-    std::fs::remove_file(plain.join("z.txt")).unwrap();
-    write(&plain.join("Über.txt"), "untracked\n");
-    write(&plain.join("b dir/c.txt"), "untracked too\n");
-    write(&plain.join("nested/sub/keep.txt"), "x\n");
-    run_git(&plain, &["add", "nested/sub/keep.txt"]);
-    run_git(&plain, &["commit", "-q", "-m", "nested"]);
+    std::fs::create_dir_all(&plain)?;
+    recorded_git(&plain, &["init", "-q"])?;
+    commit_file(&plain, "a.txt", "one\ntwo\nthree\n", "first")?;
+    commit_file(&plain, "old name.txt", "kept\n", "second")?;
+    commit_file(&plain, "bin.dat", "\0\x01\x02", "binary")?;
+    commit_file(&plain, "z.txt", "last\n", "third")?;
+    write(&plain.join("a.txt"), "one\nTWO\nthree\nfour\nfive\n")?;
+    recorded_git(&plain, &["mv", "old name.txt", "new name.txt"])?;
+    write(&plain.join("bin.dat"), "\0\x03")?;
+    std::fs::remove_file(plain.join("z.txt"))?;
+    write(&plain.join("Über.txt"), "untracked\n")?;
+    write(&plain.join("b dir/c.txt"), "untracked too\n")?;
+    write(&plain.join("nested/sub/keep.txt"), "x\n")?;
+    recorded_git(&plain, &["add", "nested/sub/keep.txt"])?;
+    recorded_git(&plain, &["commit", "-q", "-m", "nested"])?;
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&plain, root.join("link")).unwrap();
+    std::os::unix::fs::symlink(&plain, root.join("link"))?;
 
     // Ahead by two and, after a fetch, behind by one.
-    let tracked = clone(root, "origin.git", "tracked");
-    commit_file(&tracked, "mine.txt", "1\n", "mine 1");
-    commit_file(&tracked, "mine.txt", "1\n2\n", "mine 2");
-    commit_file(&seed, "b.txt", "later\n", "later");
-    run_git(&seed, &["push", "-q", "origin", "main"]);
+    let tracked = clone(root, "origin.git", "tracked")?;
+    commit_file(&tracked, "mine.txt", "1\n", "mine 1")?;
+    commit_file(&tracked, "mine.txt", "1\n2\n", "mine 2")?;
+    commit_file(&seed, "b.txt", "later\n", "later")?;
+    recorded_git(&seed, &["push", "-q", "origin", "main"])?;
 
     // A branch with no upstream, ahead of the default branch.
-    let feature = clone(root, "origin.git", "feature");
-    run_git(&feature, &["checkout", "-q", "-b", "feature/x"]);
-    commit_file(&feature, "f.txt", "f\n", "feature");
+    let feature = clone(root, "origin.git", "feature")?;
+    recorded_git(&feature, &["checkout", "-q", "-b", "feature/x"])?;
+    commit_file(&feature, "f.txt", "f\n", "feature")?;
 
     // A branch whose upstream was deleted.
     let gone_seed = root.join("gone-seed");
-    std::fs::create_dir_all(&gone_seed).unwrap();
-    run_git(&gone_seed, &["init", "-q"]);
-    commit_file(&gone_seed, "g.txt", "g\n", "g");
+    std::fs::create_dir_all(&gone_seed)?;
+    recorded_git(&gone_seed, &["init", "-q"])?;
+    commit_file(&gone_seed, "g.txt", "g\n", "g")?;
     let gone_remote = root.join("remotes/gone.git");
-    run_git(
+    recorded_git(
         &gone_seed,
         &["remote", "add", "origin", &gone_remote.to_string_lossy()],
-    );
-    run_git(
+    )?;
+    recorded_git(
         &gone_seed,
         &["push", "-q", "origin", "main", "main:shipped"],
-    );
-    let gone = clone(root, "gone.git", "gone");
-    run_git(
+    )?;
+    let gone = clone(root, "gone.git", "gone")?;
+    recorded_git(
         &gone,
         &[
             "checkout",
@@ -157,8 +128,8 @@ fn build(root: &Path) {
             "--track",
             "origin/shipped",
         ],
-    );
-    run_git(&gone_seed, &["push", "-q", "origin", "--delete", "shipped"]);
+    )?;
+    recorded_git(&gone_seed, &["push", "-q", "origin", "--delete", "shipped"])?;
 
     // Remotes on forges, never fetched: their branches track nothing.
     for (folder, url) in [
@@ -168,35 +139,36 @@ fn build(root: &Path) {
         ("lab", "git@gitlab.example.com:team/lab.git"),
     ] {
         let path = root.join(folder);
-        std::fs::create_dir_all(&path).unwrap();
-        run_git(&path, &["init", "-q"]);
-        commit_file(&path, "r.txt", "r\n", "first");
-        run_git(&path, &["remote", "add", "origin", url]);
+        std::fs::create_dir_all(&path)?;
+        recorded_git(&path, &["init", "-q"])?;
+        commit_file(&path, "r.txt", "r\n", "first")?;
+        recorded_git(&path, &["remote", "add", "origin", url])?;
     }
 
-    let detached = clone(root, "origin.git", "detached");
-    run_git(&detached, &["checkout", "-q", "--detach", "HEAD"]);
+    let detached = clone(root, "origin.git", "detached")?;
+    recorded_git(&detached, &["checkout", "-q", "--detach", "HEAD"])?;
 
     let unborn = root.join("unborn");
-    std::fs::create_dir_all(&unborn).unwrap();
-    run_git(&unborn, &["init", "-q"]);
-    write(&unborn.join("staged.txt"), "s\n");
-    run_git(&unborn, &["add", "staged.txt"]);
+    std::fs::create_dir_all(&unborn)?;
+    recorded_git(&unborn, &["init", "-q"])?;
+    write(&unborn.join("staged.txt"), "s\n")?;
+    recorded_git(&unborn, &["add", "staged.txt"])?;
 
-    let locked = clone(root, "origin.git", "locked");
-    write(&locked.join(".git/index.lock"), "");
+    let locked = clone(root, "origin.git", "locked")?;
+    write(&locked.join(".git/index.lock"), "")?;
 
-    std::fs::create_dir_all(root.join("not-a-repo")).unwrap();
+    std::fs::create_dir_all(root.join("not-a-repo"))?;
 
     // Folders the branch commands change.
-    let switching = clone(root, "origin.git", "switching");
-    run_git(&switching, &["branch", "-q", "local-only"]);
-    let dirty = clone(root, "origin.git", "dirty");
-    run_git(&dirty, &["checkout", "-q", "-b", "other"]);
-    commit_file(&dirty, "a.txt", "changed on other\n", "other");
-    run_git(&dirty, &["checkout", "-q", "main"]);
-    write(&dirty.join("a.txt"), "local edit\n");
-    clone(root, "origin.git", "creating");
+    let switching = clone(root, "origin.git", "switching")?;
+    recorded_git(&switching, &["branch", "-q", "local-only"])?;
+    let dirty = clone(root, "origin.git", "dirty")?;
+    recorded_git(&dirty, &["checkout", "-q", "-b", "other"])?;
+    commit_file(&dirty, "a.txt", "changed on other\n", "other")?;
+    recorded_git(&dirty, &["checkout", "-q", "main"])?;
+    write(&dirty.join("a.txt"), "local edit\n")?;
+    clone(root, "origin.git", "creating")?;
+    Ok(())
 }
 
 /// The calls, in order: reads, then the branch commands and the reads after them.
@@ -388,7 +360,7 @@ async fn own_mode_matches_the_recorded_upstream() -> TestResult {
     let dir = tempfile::tempdir()?;
     let dir = std::fs::canonicalize(dir.path())?;
     let root = dir.join("workspace");
-    build(&root);
+    build(&root)?;
     let (_own, address) = start_own(&dir.join("own")).await;
     let own: Vec<Value> = answers(&address, &root)
         .await?
@@ -406,7 +378,12 @@ async fn own_mode_matches_the_recorded_upstream() -> TestResult {
 }
 
 /// A project rooted at `root` and a thread in it whose run is `status`.
-fn seed_thread(own: &tern_server::own::Own, root: &Path, worktree: Option<&Path>, status: &str) {
+fn seed_thread(
+    own: &tern_server::own::Own,
+    root: &Path,
+    worktree: Option<&Path>,
+    status: &str,
+) -> rusqlite::Result<()> {
     let payload = json!({ "worktreePath": worktree });
     own.db
         .write(|transaction| -> rusqlite::Result<()> {
@@ -431,21 +408,20 @@ fn seed_thread(own: &tern_server::own::Own, root: &Path, worktree: Option<&Path>
             )?;
             Ok(())
         })
-        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_checkout_a_thread_works_in_keeps_its_branch() {
+async fn a_checkout_a_thread_works_in_keeps_its_branch() -> TestResult {
     let dir = tempfile::tempdir().unwrap();
     let dir = std::fs::canonicalize(dir.path()).unwrap();
     let root = dir.join("workspace");
-    build(&root);
+    build(&root)?;
     let repo = root.join("switching");
     let (own, address) = start_own(&dir.join("own")).await;
     let mut socket = open(&address).await;
     let switch = json!({ "cwd": repo, "refName": "local-only" });
 
-    seed_thread(&own, &repo, None, "running");
+    seed_thread(&own, &repo, None, "running")?;
     let refused = call(&mut socket, 1, SWITCH, &switch).await;
     let error = &refused["cause"][0]["error"];
     assert_eq!(error["command"], "git checkout", "{refused}");
@@ -464,12 +440,12 @@ async fn a_checkout_a_thread_works_in_keeps_its_branch() {
     assert_eq!(created["_tag"], "Success", "{created}");
 
     // A thread in a worktree elsewhere does not hold this checkout.
-    seed_thread(&own, &repo, Some(&root.join("elsewhere")), "running");
+    seed_thread(&own, &repo, Some(&root.join("elsewhere")), "running")?;
     let switched = call(&mut socket, 3, SWITCH, &switch).await;
     assert_eq!(switched["value"]["refName"], "local-only", "{switched}");
 
     // Nor does a thread whose run finished.
-    seed_thread(&own, &repo, None, "completed");
+    seed_thread(&own, &repo, None, "completed")?;
     let back = call(
         &mut socket,
         4,
@@ -478,4 +454,17 @@ async fn a_checkout_a_thread_works_in_keeps_its_branch() {
     )
     .await;
     assert_eq!(back["value"]["refName"], "main", "{back}");
+    Ok(())
+}
+
+#[test]
+fn failed_repository_setup_reports_the_command_and_directory() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let missing = dir.path().join("missing");
+    let error = recorded_git(&missing, &["init", "-q"]).unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("init"), "{message}");
+    assert!(message.contains(&*missing.to_string_lossy()), "{message}");
+    assert!(!missing.exists());
+    Ok(())
 }

@@ -65,8 +65,8 @@ fn make_folders(root: &Path) -> std::io::Result<()> {
         let path = root.join(folder);
         std::fs::create_dir_all(&path)?;
         if let Some(remote) = remote {
-            git(&path, &["init", "-q"]);
-            git(&path, &["remote", "add", "origin", remote]);
+            git(&path, &["init", "-q"])?;
+            git(&path, &["remote", "add", "origin", remote])?;
         }
     }
     Ok(())

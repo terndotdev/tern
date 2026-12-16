@@ -57,7 +57,7 @@ fn external_writer(own: &Own, address: &str) -> McpClient {
 async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() {
     for proxy in [false, true] {
         let base = tempfile::tempdir().unwrap();
-        let (own, address, mut socket, forge) = setup(base.path(), None).await;
+        let (own, address, mut socket, forge) = setup(base.path(), None).await.unwrap();
         let mut client = live_agent(&own, &address, &mut socket).await;
         let visible = if proxy {
             for name in [CREATE, COMMENT, STATE] {
@@ -184,7 +184,7 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() {
 #[tokio::test(flavor = "multi_thread")]
 async fn denied_issue_calls_never_read_credentials_or_send_a_write() {
     let base = tempfile::tempdir().unwrap();
-    let (own, address, mut socket, forge) = setup(base.path(), None).await;
+    let (own, address, mut socket, forge) = setup(base.path(), None).await.unwrap();
     let mut reader = read_only_client(&own, port(&address));
     reader.open().await;
     let mut no_scope = client_with_scope(&own, port(&address), "orchestration:operate");
@@ -300,7 +300,8 @@ async fn writes_recheck_authority_and_repository_after_preflight() {
     ] {
         let base = tempfile::tempdir().unwrap();
         let pause = Arc::new(PauseLookup::default());
-        let (own, address, mut socket, forge) = setup(base.path(), Some(pause.clone())).await;
+        let (own, address, mut socket, forge) =
+            setup(base.path(), Some(pause.clone())).await.unwrap();
         let external = matches!(change, "session" | "scope");
         let mut client = if external {
             let mut client = external_writer(&own, &address);
@@ -335,7 +336,8 @@ async fn writes_recheck_authority_and_repository_after_preflight() {
             "remote" => git(
                 &base.path().join(PROJECT),
                 &["remote", "set-url", "origin", &forge.url("acme/other.git")],
-            ),
+            )
+            .unwrap(),
             _ => {
                 let (sql, key) = match change {
                     "scope" => (
@@ -379,7 +381,7 @@ async fn writes_recheck_authority_and_repository_after_preflight() {
 #[tokio::test(flavor = "multi_thread")]
 async fn rejected_or_ambiguous_mutations_never_retry_or_forward_credentials() {
     let base = tempfile::tempdir().unwrap();
-    let (own, address, mut socket, forge) = setup(base.path(), None).await;
+    let (own, address, mut socket, forge) = setup(base.path(), None).await.unwrap();
     let mut owner = live_agent(&own, &address, &mut socket).await;
     let redirect_target = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let forged_error = json!({"message":"fixture-error-with-sensitive-text"});
@@ -453,7 +455,7 @@ async fn rejected_or_ambiguous_mutations_never_retry_or_forward_credentials() {
 #[tokio::test(flavor = "multi_thread")]
 async fn successful_http_status_still_requires_confirmation_of_the_requested_change() {
     let base = tempfile::tempdir().unwrap();
-    let (own, address, mut socket, forge) = setup(base.path(), None).await;
+    let (own, address, mut socket, forge) = setup(base.path(), None).await.unwrap();
     let mut client = live_agent(&own, &address, &mut socket).await;
 
     forge.rest.lock().unwrap().response = Some(WriteResponse::Status(

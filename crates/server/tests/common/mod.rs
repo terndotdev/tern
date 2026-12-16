@@ -38,8 +38,27 @@ pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Git in a scratch repository, bounded so a stalled process fails the test instead of
 /// hanging it.
-pub fn git(dir: &Path, args: &[&str]) {
-    let mut child = Command::new("git")
+pub fn git(dir: &Path, args: &[&str]) -> std::io::Result<()> {
+    run_git(Command::new("git"), dir, args)
+}
+
+/// Fixed dates keep the commits in both recorded workspaces identical.
+pub fn recorded_git(dir: &Path, args: &[&str]) -> std::io::Result<()> {
+    let mut command = Command::new("git");
+    command
+        .args(["-c", "advice.detachedHead=false"])
+        .env("GIT_AUTHOR_DATE", "2026-12-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2026-12-01T00:00:00Z")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE");
+    run_git(command, dir, args)
+}
+
+fn run_git(mut command: Command, dir: &Path, args: &[&str]) -> std::io::Result<()> {
+    use std::io::{Read, Seek};
+    // A pipe can fill before the parent finishes waiting.
+    let mut errors = tempfile::tempfile()?;
+    let mut child = command
         .arg("-C")
         .arg(dir)
         .args([
@@ -51,22 +70,36 @@ pub fn git(dir: &Path, args: &[&str]) {
         .args(["-c", "init.defaultBranch=main"])
         .args(args)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("git runs");
+        .stderr(errors.try_clone()?)
+        .spawn()?;
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("git is waited on") {
-            break status;
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("git {args:?} in {} took over 60 seconds", dir.display());
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert!(status.success(), "git {args:?} in {}", dir.display());
+    loop {
+        let failure = match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => {
+                errors.rewind()?;
+                let mut message = Vec::new();
+                errors.read_to_end(&mut message)?;
+                return Err(std::io::Error::other(format!(
+                    "git {args:?} in {} exited with {status}: {}",
+                    dir.display(),
+                    String::from_utf8_lossy(&message)
+                )));
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            Ok(None) => std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("git {args:?} in {} took over 60 seconds", dir.display()),
+            ),
+            Err(error) => error,
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(failure);
+    }
 }
 
 /// The login shell a scratch server's terminals and `PATH` probe run: the Mac's zsh, or bash
@@ -80,9 +113,9 @@ pub fn login_shell() -> &'static str {
     }
 }
 
-pub fn repository(path: &Path) {
-    std::fs::create_dir_all(path).unwrap();
-    git(path, &["init", "-q"]);
+pub fn repository(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    git(path, &["init", "-q"])
 }
 
 pub async fn connect(address: &str, token: &str) -> Socket {

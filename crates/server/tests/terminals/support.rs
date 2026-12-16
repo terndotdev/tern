@@ -14,9 +14,9 @@ pub const QUIET: Duration = Duration::from_secs(10);
 pub fn prepare_workspace(root: &Path) -> std::io::Result<()> {
     let main_dir = root.join("main");
     let wt_dir = root.join("wt");
-    repository(&main_dir);
+    repository(&main_dir)?;
     std::fs::write(main_dir.join("README.md"), "main\n")?;
-    git(&main_dir, &["add", "README.md"]);
+    git(&main_dir, &["add", "README.md"])?;
     git(
         &main_dir,
         &[
@@ -29,7 +29,7 @@ pub fn prepare_workspace(root: &Path) -> std::io::Result<()> {
             "-m",
             "init",
         ],
-    );
+    )?;
     git(
         &main_dir,
         &[
@@ -41,7 +41,7 @@ pub fn prepare_workspace(root: &Path) -> std::io::Result<()> {
             &wt_dir.to_string_lossy(),
             "main",
         ],
-    );
+    )?;
     Ok(())
 }
 

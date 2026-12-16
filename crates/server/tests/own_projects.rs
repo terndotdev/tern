@@ -32,12 +32,12 @@ const TABLES: &[&str] = &[
 /// repository and its worktree, which upstream refuses as a project.
 fn build_workspace(root: &Path) -> std::io::Result<()> {
     let alpha = root.join("alpha");
-    repository(&alpha.join("a-repo"));
-    repository(&alpha.join("pkg/nested"));
-    repository(&alpha.join("skip"));
-    repository(&alpha.join("sub"));
-    repository(&alpha.join("node_modules/dep"));
-    repository(&alpha.join(".hidden"));
+    repository(&alpha.join("a-repo"))?;
+    repository(&alpha.join("pkg/nested"))?;
+    repository(&alpha.join("skip"))?;
+    repository(&alpha.join("sub"))?;
+    repository(&alpha.join("node_modules/dep"))?;
+    repository(&alpha.join(".hidden"))?;
     std::fs::write(
         alpha.join("tern.json"),
         r#"{ "ignoreRepositories": ["skip"] }"#,
@@ -50,7 +50,7 @@ fn build_workspace(root: &Path) -> std::io::Result<()> {
         alpha.join("alpha.code-workspace"),
         "{ // folders\n  \"folders\": [\n    { \"path\": \"a-repo\", \"name\": \"Listed A\" },\n    { \"path\": \"../outside\" },\n  ],\n}\n",
     )?;
-    repository(&root.join("outside-repo"));
+    repository(&root.join("outside-repo"))?;
     std::os::unix::fs::symlink(root.join("outside-repo"), alpha.join("linked"))?;
     std::fs::create_dir_all(root.join("outside"))?;
     for plain in ["beta", "gamma", "delta"] {
@@ -59,21 +59,21 @@ fn build_workspace(root: &Path) -> std::io::Result<()> {
     std::fs::write(root.join("file.txt"), "not a folder\n")?;
 
     let origin = root.join("origin");
-    repository(&origin);
+    repository(&origin)?;
     std::fs::write(origin.join("README"), "origin\n")?;
-    git(&origin, &["add", "README"]);
-    git(&origin, &["commit", "-q", "-m", "first"]);
+    git(&origin, &["add", "README"])?;
+    git(&origin, &["commit", "-q", "-m", "first"])?;
     let container = root.join("container");
     std::fs::create_dir_all(&container)?;
     git(
         root,
         &["clone", "-q", "--bare", "origin", "container/.bare"],
-    );
+    )?;
     std::fs::write(container.join(".git"), "gitdir: ./.bare\n")?;
     git(
         &container,
         &["--git-dir=.bare", "worktree", "add", "-q", "main"],
-    );
+    )?;
     Ok(())
 }
 

@@ -7,7 +7,7 @@ pub(super) async fn run() -> TestResult {
     let (_scratch, scratch) = scratch()?;
     let workspace = scratch.join("workspace");
     let home = scratch.join("bridge-home");
-    repository(&workspace);
+    repository(&workspace)?;
     git(
         &workspace,
         &[
@@ -20,7 +20,7 @@ pub(super) async fn run() -> TestResult {
             "-qm",
             "Replay baseline",
         ],
-    );
+    )?;
     fs::create_dir(&home)?;
 
     let mut transcript: Value =
