@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, IconNamed as _, Sizable, Size,
     StyledExt as _, h_flex, resolve_icon_path,
@@ -93,6 +94,48 @@ pub fn icon_button(
     tooltip: impl Into<SharedString>,
 ) -> Button {
     Button::new(id).ghost().small().icon(icon).tooltip(tooltip)
+}
+
+/// The side of a [`viewer_button`], upstream's `size="icon"`.
+pub const VIEWER_BUTTON: f32 = 32.;
+
+/// A control of what shows over the whole window, such as an image: on its own
+/// surface, so it can be read over any backdrop. It takes its own presses and
+/// shows a tooltip.
+pub fn viewer_button(
+    id: &'static str,
+    icon: Lucide,
+    label: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let hover = theme.popover.blend(theme.accent);
+    let hover_foreground = theme.accent_foreground;
+    let size = match icon {
+        Lucide::X => px(16.),
+        _ => px(20.),
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .size(px(VIEWER_BUTTON))
+        .items_center()
+        .justify_center()
+        .rounded(px(8.))
+        .cursor_pointer()
+        .bg(theme.popover)
+        .text_color(theme.popover_foreground)
+        .border_1()
+        .border_color(theme.border)
+        .shadow_sm()
+        .hover(move |style| style.bg(hover).text_color(hover_foreground))
+        .child(Icon::new(icon).size(size))
+        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(on_click)
 }
 
 /// A smaller [`icon_button`], 20px square, for actions inside a row or a

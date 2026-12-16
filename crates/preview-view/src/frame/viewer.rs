@@ -147,9 +147,13 @@ impl Render for PageViewer {
             .bg(look.background)
             .shadow_lg()
             .child(self.frame.clone());
-        let close = button("page-viewer-close", Lucide::X, t.close)
-            .large()
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ViewerEvent::Close)));
+        let close = look::viewer_button(
+            "page-viewer-close",
+            Lucide::X,
+            t.close,
+            cx.listener(|_, _, _, cx| cx.emit(ViewerEvent::Close)),
+            cx,
+        );
         let shown = v_flex()
             .w(width)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
