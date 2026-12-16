@@ -7,12 +7,13 @@
 //! opens (`address`), which navigations a page may make (`navigation`), a
 //! tab's state over its web view (`session`), find in page (`find`), why a
 //! load failed (`failure`), the local servers the tab offers (`servers`,
-//! `discovery`), and the boundary each platform's web view plugs into
+//! `discovery`), what an agent asks of a tab (`automation`), and the boundary each platform's web view plugs into
 //! (`host`).
 
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 pub mod address;
+pub mod automation;
 pub mod discovery;
 pub mod failure;
 pub mod find;

@@ -4,8 +4,10 @@
 //! instead of showing a page.
 
 use tern_preview::address::Target;
+use tern_preview::automation::World;
 use tern_preview::find::{Find, Marks};
-use tern_preview::host::{Edit, Frame, HostEvent, HostEvents, WebView};
+use tern_preview::host::{Answer, Edit, Frame, HostEvent, HostEvents, WebView};
+use tern_protocol::preview_automation::Screenshot;
 
 pub struct Unavailable;
 
@@ -26,6 +28,10 @@ impl WebView for Unavailable {
     fn reload(&mut self) {}
     fn stop(&mut self) {}
     fn find(&mut self, _: &Find, _: &Marks) {}
+    fn set_viewport(&mut self, _: Option<(u32, u32)>, _: f64) {}
+    // Dropping the answer ends what waits for it.
+    fn evaluate(&mut self, _: &str, _: World, _: Answer<String>) {}
+    fn picture(&mut self, _: bool, _: Answer<Screenshot>) {}
     fn focus(&mut self) {}
     fn blur(&mut self) {}
     fn edit(&mut self, _: Edit) {}

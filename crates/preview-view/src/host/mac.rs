@@ -15,29 +15,36 @@
 //! says what it relies on.
 #![allow(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::NonNull;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use block2::{DynBlock, RcBlock};
 use gpui_kit::{App, NativeView, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
+use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
 use objc2_foundation::{
-    NSBundle, NSDictionary, NSError, NSKeyValueObservingOptions,
+    NSBundle, NSDictionary, NSError, NSKeyValueObservingOptions, NSNumber,
     NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
 };
 use objc2_web_kit::{
-    WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKUIDelegate,
-    WKWebView, WKWebViewConfiguration, WKWindowFeatures,
+    WKContentWorld, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
+    WKNavigationDelegate, WKSnapshotConfiguration, WKUIDelegate, WKWebView, WKWebViewConfiguration,
+    WKWindowFeatures,
 };
 use tern_preview::address::Target;
+use tern_preview::automation::World;
 use tern_preview::failure::Failure;
 use tern_preview::find::{self, Find, Marks};
-use tern_preview::host::{Edit, Frame, HostEvent, HostEvents, Navigation, WebView};
+use tern_preview::host::{
+    Answer, Edit, Frame, HostEvent, HostEvents, Navigation, PICTURE, WebView,
+};
 use tern_preview::navigation::{Decision, decide};
+use tern_protocol::preview_automation::Screenshot;
 
 /// The web view's properties the tab follows.
 const OBSERVED: [&str; 6] = [
@@ -57,8 +64,12 @@ const POLICY_CHANGE: isize = 102;
 /// Safari's version for the user agent when Safari's own can't be read.
 const SAFARI_VERSION: &str = "26.0";
 
+/// Where a page is until its tab shows: one opened behind another lays out at
+/// this size.
+const UNPLACED: NSRect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(1280., 800.));
+
 pub struct MacWebView {
-    view: Retained<WKWebView>,
+    view: Retained<PageView>,
     delegate: Retained<Delegate>,
 }
 
@@ -108,6 +119,11 @@ define_class!(
                 Decision::Block => WKNavigationActionPolicy::Cancel,
             };
             handler.call((policy,));
+        }
+
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn committed(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            let _ = self.ivars().events.send(HostEvent::Committed);
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -182,6 +198,74 @@ define_class!(
     }
 );
 
+/// Where the window puts the page, and the size the page has of its own.
+#[derive(Default)]
+struct Placement {
+    placed: Cell<Option<NSRect>>,
+    size: Cell<Option<NSSize>>,
+}
+
+define_class!(
+    /// A web view that can be laid out larger than it is drawn. WebKit's page
+    /// zoom would do, but it keeps text readable by not shrinking it along,
+    /// and the page would wrap as it does at no size.
+    // SAFETY: WKWebView can be subclassed, and `PageView` implements no
+    // `dealloc`.
+    #[unsafe(super(WKWebView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TernPreviewPageView"]
+    #[ivars = Placement]
+    struct PageView;
+
+    impl PageView {
+        // SAFETY: the signature is NSView's. The window places the page with
+        // it, inside a view of the window's own that clips it.
+        #[unsafe(method(setFrame:))]
+        fn set_frame(&self, frame: NSRect) {
+            self.ivars().placed.set(Some(frame));
+            self.lay_out(frame);
+        }
+    }
+);
+
+impl PageView {
+    fn new(configuration: &WKWebViewConfiguration, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Placement::default());
+        // SAFETY: WKWebView's designated initializer, with a new configuration.
+        unsafe { msg_send![super(this), initWithFrame: UNPLACED, configuration: configuration] }
+    }
+
+    fn set_size(&self, size: Option<(u32, u32)>) {
+        let size = size.map(|(width, height)| NSSize::new(width.into(), height.into()));
+        if self.ivars().size.replace(size) != size {
+            self.lay_out(self.ivars().placed.get().unwrap_or(UNPLACED));
+        }
+    }
+
+    /// Fills `frame` with the page at its own size: the view it is in measures
+    /// itself in the page's points, and AppKit draws and points to match.
+    fn lay_out(&self, frame: NSRect) {
+        // SAFETY: `superview` is an NSView property, read on the main thread.
+        let clip = unsafe { self.superview() };
+        let size = self.ivars().size.get();
+        let scale = match size {
+            Some(size) if clip.is_some() && frame.size.width >= 1. => frame.size.width / size.width,
+            _ => 1.,
+        };
+        if let Some(clip) = clip {
+            let room = clip.frame().size;
+            let room = NSSize::new(room.width / scale, room.height / scale);
+            if clip.bounds().size != room {
+                clip.setBoundsSize(room);
+            }
+        }
+        let origin = NSPoint::new(frame.origin.x / scale, frame.origin.y / scale);
+        let frame = NSRect::new(origin, size.unwrap_or(frame.size));
+        // SAFETY: `setFrame:` is an NSView method, on the main thread.
+        unsafe { msg_send![super(self), setFrame: frame] }
+    }
+}
+
 impl Delegate {
     fn new(events: HostEvents, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(State {
@@ -235,19 +319,15 @@ impl MacWebView {
     ) -> Option<(Self, NativeView)> {
         let mtm = MainThreadMarker::new()?;
         let delegate = Delegate::new(events.clone(), mtm);
-        // SAFETY: WKWebView's designated initializer, run on a new web view
-        // with a new configuration, on the main thread. The configuration
-        // copies the name it is given.
-        let view: Retained<WKWebView> = unsafe {
+        // SAFETY: a new configuration, on the main thread, which copies the
+        // name it is given.
+        let configuration = unsafe {
             let configuration = WKWebViewConfiguration::new(mtm);
             configuration
                 .setApplicationNameForUserAgent(Some(&NSString::from_str(&application_name())));
-            WKWebView::initWithFrame_configuration(
-                WKWebView::alloc(mtm),
-                rect(0., 0., 0., 0.),
-                &configuration,
-            )
+            configuration
         };
+        let view = PageView::new(&configuration, mtm);
         // SAFETY: WKWebView methods taking the delegate, which `MacWebView`
         // keeps alive as long as the web view, and booleans. WebKit holds
         // its delegates weakly.
@@ -394,6 +474,97 @@ impl WebView for MacWebView {
         }
     }
 
+    // The page's room over its size gives the scale.
+    fn set_viewport(&mut self, size: Option<(u32, u32)>, _: f64) {
+        self.view.set_size(size);
+    }
+
+    fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {
+        // SAFETY: WKContentWorld class methods, on the main thread.
+        let world = unsafe {
+            match world {
+                World::Page => WKContentWorld::pageWorld(self.delegate.mtm()),
+                World::Tern => {
+                    WKContentWorld::worldWithName(&NSString::from_str("tern"), self.delegate.mtm())
+                }
+            }
+        };
+        let answer = Cell::new(Some(answer));
+        let answered = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+            let Some(answer) = answer.take() else {
+                return;
+            };
+            // SAFETY: WebKit passes the function's result, an NSString for the
+            // text it returns, or nil, and an error or nil, alive for the call.
+            let (result, error) = unsafe { (result.as_ref(), error.as_ref()) };
+            let said = match (result.and_then(AnyObject::downcast_ref::<NSString>), error) {
+                (Some(text), None) => Ok(text.to_string()),
+                (_, Some(error)) => Err(script_error(error)),
+                (None, None) => Err("The page answered nothing.".to_owned()),
+            };
+            let _ = answer.send(said);
+        });
+        // SAFETY: a WKWebView method taking a function's body, no arguments, no
+        // frame for the main one, a world and a block WebKit copies, on the
+        // main thread.
+        unsafe {
+            self.view
+                .callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(script),
+                    None,
+                    None,
+                    &world,
+                    Some(&answered),
+                );
+        }
+    }
+
+    fn picture(&mut self, full: bool, answer: Answer<Screenshot>) {
+        let size = self.view.bounds().size;
+        if size.width < 1. || size.height < 1. {
+            let _ = answer.send(Err("The tab has no size yet.".to_owned()));
+            return;
+        }
+        // SAFETY: WKSnapshotConfiguration's initializer and its width, in
+        // points, on the main thread.
+        let configuration = unsafe {
+            let configuration = WKSnapshotConfiguration::new(self.delegate.mtm());
+            if !full {
+                let scale = self
+                    .view
+                    .window()
+                    .map_or(1., |window| window.backingScaleFactor());
+                let longest = size.width.max(size.height) * scale;
+                let shrink = (f64::from(PICTURE) / longest).min(1.);
+                let width = (size.width * shrink).floor().max(1.);
+                configuration.setSnapshotWidth(Some(&NSNumber::new_f64(width)));
+            }
+            configuration
+        };
+        let answer = Cell::new(Some(answer));
+        let taken = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
+            let Some(answer) = answer.take() else {
+                return;
+            };
+            // SAFETY: WebKit passes the picture or nil, and an error or nil,
+            // alive for the call.
+            let (image, error) = unsafe { (image.as_ref(), error.as_ref()) };
+            let _ = answer.send(match (image, error) {
+                (Some(image), None) => {
+                    png(image).ok_or_else(|| "The picture could not be read.".to_owned())
+                }
+                (_, Some(error)) => Err(error.localizedDescription().to_string()),
+                (None, None) => Err("The page gave no picture.".to_owned()),
+            });
+        });
+        // SAFETY: a WKWebView method taking a configuration and a block WebKit
+        // copies, on the main thread.
+        unsafe {
+            self.view
+                .takeSnapshotWithConfiguration_completionHandler(Some(&configuration), &taken);
+        }
+    }
+
     fn focus(&mut self) {}
 
     fn blur(&mut self) {}
@@ -456,6 +627,32 @@ impl Drop for MacWebView {
     }
 }
 
+/// `image` as a PNG, in base64.
+fn png(image: &NSImage) -> Option<Screenshot> {
+    let bitmap = NSBitmapImageRep::imageRepWithData(&*image.TIFFRepresentation()?)?;
+    // SAFETY: an NSBitmapImageRep method, with no properties.
+    let png = unsafe {
+        bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    }?;
+    Some(Screenshot {
+        data: STANDARD.encode(png.to_vec()),
+        width: u32::try_from(bitmap.pixelsWide()).ok()?,
+        height: u32::try_from(bitmap.pixelsHigh()).ok()?,
+    })
+}
+
+/// Why a script did not run: what it threw, when WebKit says.
+fn script_error(error: &NSError) -> String {
+    let thrown = error
+        .userInfo()
+        .objectForKey(&NSString::from_str("WKJavaScriptExceptionMessage"))
+        .and_then(|message| message.downcast::<NSString>().ok());
+    match thrown {
+        Some(message) => message.to_string(),
+        None => error.localizedDescription().to_string(),
+    }
+}
+
 /// What the web view shows now.
 fn navigation(web_view: &WKWebView) -> Navigation {
     // SAFETY: WKWebView properties, read on the main thread KVO notifies on
@@ -496,8 +693,4 @@ fn application_name() -> String {
         .map(|version| version.to_string())
         .unwrap_or_else(|| SAFARI_VERSION.to_owned());
     format!("Version/{version} Safari/605.1.15")
-}
-
-fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
-    NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
 }

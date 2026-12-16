@@ -8503,6 +8503,7 @@ dependencies = [
 name = "tern-preview-view"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
  "block2 0.6.2",
  "gpui-kit",
  "gtk4",
@@ -8513,6 +8514,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
  "rustix",
+ "serde",
  "smithay",
  "tempfile",
  "tern-backend",

@@ -7,7 +7,11 @@
 //! failure in its place. The empty tab, a failure and the platform's want
 //! of a web view are drawn by the tab itself.
 
+use tern_protocol::preview_automation::Screenshot;
+use tokio::sync::oneshot;
+
 use crate::address::Target;
+use crate::automation::World;
 use crate::failure::Failure;
 use crate::find::{Find, FindBar, Marks};
 use crate::host::{Edit, Frame, HostEvent, Navigation, WebView};
@@ -33,6 +37,18 @@ enum Call {
     Focus,
 }
 
+/// How far the load the tab started last is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress {
+    /// The web view has not begun, or turned the address down.
+    Idle,
+    /// It asks the site, with the page before it still there.
+    Loading,
+    /// The page came and is not whole yet.
+    Committed,
+    Loaded,
+}
+
 pub struct Session {
     view: Box<dyn WebView>,
     readiness: Readiness,
@@ -46,6 +62,10 @@ pub struct Session {
     /// What the tab loaded last, from the address bar or a local server.
     target: Option<Target>,
     navigation: Navigation,
+    /// The page the last load asked for came.
+    committed: bool,
+    /// The size the page has of its own, and how large it is drawn.
+    viewport: (Option<(u32, u32)>, f64),
     failure: Option<(String, Failure)>,
     find: FindBar,
     /// The page moved on since the find bar searched it, so it searches
@@ -65,6 +85,8 @@ impl Session {
             visible: None,
             target: None,
             navigation: Navigation::default(),
+            committed: false,
+            viewport: (None, 1.),
             failure: None,
             find: FindBar::default(),
             search_again: false,
@@ -113,6 +135,7 @@ impl Session {
                 }
                 self.sync_visible();
             }
+            HostEvent::Committed => self.committed = true,
             HostEvent::Failed { url, failure } => {
                 self.failure = Some((url, failure));
                 self.navigation.loading = false;
@@ -137,8 +160,60 @@ impl Session {
     pub fn load(&mut self, target: Target) {
         self.target = Some(target.clone());
         self.failure = None;
+        self.committed = false;
         self.call(Call::Load(target));
         self.sync_visible();
+    }
+
+    /// How far the last [`Session::load`] is. A failed one says so in
+    /// [`Session::failure`].
+    pub fn progress(&self) -> Progress {
+        match (self.committed, self.navigation.loading) {
+            (true, false) => Progress::Loaded,
+            (true, true) => Progress::Committed,
+            (false, true) => Progress::Loading,
+            (false, false) => Progress::Idle,
+        }
+    }
+
+    /// Runs `script` in the page ([`WebView::evaluate`]).
+    pub fn evaluate(
+        &mut self,
+        script: &str,
+        world: World,
+    ) -> oneshot::Receiver<Result<String, String>> {
+        let (answer, answered) = oneshot::channel();
+        if self.readiness == Readiness::Ready {
+            self.view.evaluate(script, world, answer);
+        } else {
+            let _ = answer.send(Err("The tab is still starting.".to_owned()));
+        }
+        answered
+    }
+
+    /// Takes a picture of the page ([`WebView::picture`]).
+    pub fn picture(&mut self, full: bool) -> oneshot::Receiver<Result<Screenshot, String>> {
+        let (answer, answered) = oneshot::channel();
+        if self.readiness == Readiness::Ready {
+            self.view.picture(full, answer);
+        } else {
+            let _ = answer.send(Err("The tab is still starting.".to_owned()));
+        }
+        answered
+    }
+
+    /// Gives the page a size of its own ([`WebView::set_viewport`]).
+    pub fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64) {
+        if self.readiness != Readiness::Ready || self.viewport == (size, scale) {
+            return;
+        }
+        self.viewport = (size, scale);
+        self.view.set_viewport(size, scale);
+    }
+
+    /// How large the page is drawn, against its own size.
+    pub fn scale(&self) -> f64 {
+        self.viewport.1
     }
 
     pub fn go_back(&mut self) {

@@ -14,8 +14,10 @@
 //! that is ready at once, as `WKWebView` is, reports it as it starts.
 
 use crate::address::Target;
+use crate::automation::World;
 use crate::failure::Failure;
 use crate::find::{Find, Found, Marks};
+use tern_protocol::preview_automation::Screenshot;
 
 /// Where the page is drawn, in the window's points from its top left.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -75,10 +77,27 @@ pub trait WebView {
     /// Gives the keyboard back to the window, for one of the tab's own
     /// fields.
     fn blur(&mut self);
+    /// Lays the page out at `size` in CSS pixels, drawn `scale` times as large
+    /// so it fits where the tab has less room, or at the tab's own size.
+    fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64);
+    /// Runs the function with body `script` in the page and answers the text it
+    /// returns, once any promise in it settles. A page that could not run it
+    /// answers why.
+    fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>);
+    /// Takes a picture of what shows of the page: every pixel when `full`,
+    /// else at most [`PICTURE`] on a side.
+    fn picture(&mut self, full: bool, answer: Answer<Screenshot>);
     /// Runs `edit` in the page, for a key such as Cmd-C that the page saw
     /// first and left, as a browser does next.
     fn edit(&mut self, edit: Edit);
 }
+
+/// Where a web view sends what a call came to. The tab gives up on one that
+/// takes too long.
+pub type Answer<T> = tokio::sync::oneshot::Sender<Result<T, String>>;
+
+/// The longest side of a picture a model reads, in pixels.
+pub const PICTURE: u32 = 1_280;
 
 /// What a web view reports, on the UI thread, in the order it happened.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +108,8 @@ pub enum HostEvent {
     Unavailable,
     /// What it shows changed: its address, title, load or history.
     Navigation(Navigation),
+    /// The page a load asked for came in place of the one before it.
+    Committed,
     /// A page did not load. A load that another replaced is no failure.
     Failed { url: String, failure: Failure },
     /// The page asked for a link only another app opens, such as

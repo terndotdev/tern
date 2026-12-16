@@ -1,0 +1,308 @@
+//! What an agent does in this tab, through the tern app's server
+//! (`tern_preview::automation`). It is the tab the user sees and uses, so the
+//! page, its address and its size change in front of them.
+//!
+//! Each request ends by its deadline, with what it did or with why it did not.
+
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use tern_preview::automation::{Ask, POLL, Page, PageState, START, World, parse};
+use tern_preview::session::Progress;
+use tern_protocol::preview_automation::{
+    ColorScheme, LoadError, Picture, Readiness as Until, Snapshot, Viewport,
+};
+
+use super::viewport::fit;
+use super::*;
+
+const CLOSED: &str = "The tab was closed before this finished.";
+const BLANK: &str = "The tab has no page yet. Open one with preview_navigate.";
+
+/// How far the tab's state was looked at: what a status says of it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TabState {
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub loading: bool,
+    pub load_error: Option<LoadError>,
+    pub viewport: Viewport,
+    pub color_scheme: ColorScheme,
+    pub visible: bool,
+}
+
+type Panel = WeakEntity<PreviewPanel>;
+
+impl PreviewPanel {
+    pub fn state(&self) -> TabState {
+        let session = self.session.borrow();
+        let load_error = session.failure().map(|(url, failure)| LoadError {
+            url: url.to_owned(),
+            description: said(failure),
+        });
+        TabState {
+            url: Some(session.address()).filter(|url| !url.is_empty()),
+            title: session.title(),
+            loading: session.navigation().loading,
+            visible: self.shown && !session.is_blank() && load_error.is_none(),
+            load_error,
+            viewport: self.viewport.clone(),
+            color_scheme: self.color_scheme,
+        }
+    }
+
+    /// Loads `target` and waits as far as `until` says. A page that does
+    /// not load is an error.
+    pub fn agent_navigate(
+        &mut self,
+        target: Target,
+        until: Until,
+        deadline: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let asked = target.address();
+        self.open(target, window, cx);
+        if until == Until::None {
+            return Task::ready(Ok(()));
+        }
+        cx.spawn(async move |this, cx| load(&this, &asked, until, deadline, cx).await)
+    }
+
+    /// Reads the page, with a picture of it when one is asked for.
+    pub fn agent_snapshot(
+        &mut self,
+        picture: Picture,
+        deadline: Instant,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Snapshot, String>> {
+        if let Err(why) = self.has_page() {
+            return Task::ready(Err(why));
+        }
+        cx.spawn(async move |this, cx| {
+            let page: Page = ask(&this, &Ask::Snapshot, deadline, cx).await?;
+            let mut snapshot = page.into_snapshot();
+            if picture != Picture::None {
+                let full = picture == Picture::Full;
+                let taken = this
+                    .update(cx, |this, _| this.session.borrow_mut().picture(full))
+                    .map_err(|_| CLOSED)?;
+                snapshot.screenshot = Some(answered(taken, deadline, cx).await??);
+            }
+            Ok(snapshot)
+        })
+    }
+
+    /// Waits until the page matches all of `wanted`, an [`Ask::Matches`].
+    pub fn agent_wait(
+        &mut self,
+        wanted: Ask,
+        deadline: Instant,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        if let Err(why) = self.has_page() {
+            return Task::ready(Err(why));
+        }
+        cx.spawn(async move |this, cx| {
+            while Instant::now() < deadline {
+                match read(&this, &wanted, deadline, cx).await {
+                    Ok(answer) => {
+                        if parse::<bool>(&answer)? {
+                            return Ok(());
+                        }
+                    }
+                    // A page on its way out answers nothing; the next one may.
+                    Err(_) => {
+                        this.update(cx, |this, _| this.has_page())
+                            .map_err(|_| CLOSED)??;
+                    }
+                }
+                cx.background_executor().timer(POLL).await;
+            }
+            Err("The page did not match every condition in time.".to_owned())
+        })
+    }
+
+    /// Lays the page out at `viewport`, and waits until it is.
+    pub fn agent_resize(
+        &mut self,
+        viewport: Viewport,
+        deadline: Instant,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let size = viewport.size();
+        self.set_viewport(viewport, cx);
+        // Linux lays a page out as it draws it, so a tab that does not show
+        // takes the size once it does.
+        let waits = self.state().visible || cfg!(target_os = "macos");
+        if !waits || self.has_page().is_err() {
+            return Task::ready(Ok(()));
+        }
+        cx.spawn(async move |this, cx| {
+            let Some((width, height)) = size else {
+                // The tab gives the page its room with the next frame.
+                cx.background_executor().timer(POLL).await;
+                return Ok(());
+            };
+            while Instant::now() < deadline {
+                let state = ask::<PageState>(&this, &Ask::State, deadline, cx).await;
+                // A page drawn smaller rounds by a pixel of the screen, which
+                // is more of its own.
+                let slack = this
+                    .read_with(cx, |this, _| (1. / this.session.borrow().scale()).ceil())
+                    .map_err(|_| CLOSED)? as u32;
+                if let Ok(state) = state
+                    && state.width.abs_diff(width) <= slack
+                    && state.height.abs_diff(height) <= slack
+                {
+                    return Ok(());
+                }
+                cx.background_executor().timer(POLL).await;
+            }
+            Err(
+                "The page did not take that size in time. Call preview_status to see its size now."
+                    .to_owned(),
+            )
+        })
+    }
+
+    /// The page's size in CSS pixels, none when it does not say at once.
+    pub fn agent_size(&self, cx: &mut Context<Self>) -> Task<Option<(u32, u32)>> {
+        if self.has_page().is_err() {
+            return Task::ready(None);
+        }
+        cx.spawn(async move |this, cx| {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let state: PageState = ask(&this, &Ask::State, deadline, cx).await.ok()?;
+            (state.width > 0 && state.height > 0).then_some((state.width, state.height))
+        })
+    }
+
+    pub fn set_color_scheme(&mut self, scheme: ColorScheme, cx: &mut Context<Self>) {
+        self.color_scheme = scheme;
+        // The next frame tells the page.
+        self.dark = None;
+        cx.notify();
+    }
+
+    pub fn set_viewport(&mut self, viewport: Viewport, cx: &mut Context<Self>) {
+        self.viewport = viewport;
+        // At once, since a tab that does not show draws no frame that would.
+        let size = self.viewport.size();
+        let scale = size.map_or(1., |size| f64::from(fit(size, self.pane.get())));
+        self.session.borrow_mut().set_viewport(size, scale);
+        cx.notify();
+    }
+
+    fn has_page(&self) -> Result<(), String> {
+        let session = self.session.borrow();
+        if session.readiness() == Readiness::Unavailable {
+            return Err(crate::text::text(Locale::English)
+                .unavailable_hint
+                .to_owned());
+        }
+        if let Some((url, failure)) = session.failure() {
+            return Err(format!("{url} did not load: {}", said(failure)));
+        }
+        if session.is_blank() {
+            return Err(BLANK.to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// Why a page did not load, for an agent, which reads English.
+fn said(failure: &tern_preview::failure::Failure) -> String {
+    crate::text::text(Locale::English).failure(failure)
+}
+
+/// Waits until the load the tab just started is as far as `until`.
+async fn load(
+    this: &Panel,
+    asked: &str,
+    until: Until,
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
+    let started = Instant::now();
+    loop {
+        let (progress, failure) = this
+            .update(cx, |this, _| {
+                (this.session.borrow().progress(), this.has_page().err())
+            })
+            .map_err(|_| CLOSED)?;
+        if let Some(why) = failure {
+            return Err(why);
+        }
+        match progress {
+            Progress::Loaded => return Ok(()),
+            Progress::Committed if until == Until::DomContentLoaded => {
+                let state = ask::<PageState>(this, &Ask::State, deadline, cx).await;
+                if state.is_ok_and(|state| state.ready) {
+                    return Ok(());
+                }
+            }
+            // Nothing began: the address only moved within the page, or the web
+            // view turned it down, as it does one that downloads a file.
+            Progress::Idle if started.elapsed() >= START => {
+                let there = this
+                    .update(cx, |this, _| this.session.borrow().address())
+                    .map_err(|_| CLOSED)?;
+                return if there == asked {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{asked} did not open as a page. It may be a download, which the preview browser does not take."
+                    ))
+                };
+            }
+            _ => {}
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "{asked} did not finish loading in time. It is still in the tab: call preview_status or preview_snapshot to see how far it got."
+            ));
+        }
+        cx.background_executor().timer(POLL).await;
+    }
+}
+
+/// Asks the page `ask` and reads its answer.
+async fn ask<T: for<'de> Deserialize<'de>>(
+    this: &Panel,
+    ask: &Ask,
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Result<T, String> {
+    parse(&read(this, ask, deadline, cx).await?)
+}
+
+async fn read(
+    this: &Panel,
+    ask: &Ask,
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Result<String, String> {
+    let script = ask.script();
+    let answer = this
+        .update(cx, |this, _| {
+            this.session.borrow_mut().evaluate(&script, World::Tern)
+        })
+        .map_err(|_| CLOSED)?;
+    answered(answer, deadline, cx).await?
+}
+
+/// What the web view answers by `deadline`. A page busy in a script of its own
+/// may not answer at all.
+async fn answered<T>(
+    answer: tokio::sync::oneshot::Receiver<T>,
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Result<T, String> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    let timer = cx.background_executor().timer(left);
+    tokio::select! {
+        answer = answer => answer.map_err(|_| CLOSED.to_owned()),
+        () = timer => Err("The page did not answer in time.".to_owned()),
+    }
+}
