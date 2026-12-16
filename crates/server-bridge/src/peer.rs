@@ -331,7 +331,28 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    struct Echo;
+    use tokio::sync::Notify;
+
+    /// How long a test waits for what the other side does.
+    const DEADLINE: Duration = Duration::from_secs(5);
+
+    /// Echoes `echo`, and never answers `wait`.
+    #[derive(Default)]
+    struct Echo {
+        /// A `wait` request started.
+        waiting: Arc<Notify>,
+        /// A `wait` request was dropped.
+        stopped: Arc<Notify>,
+    }
+
+    /// Notifies when dropped.
+    struct OnDrop(Arc<Notify>);
+
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
 
     impl Handler for Echo {
         fn request(
@@ -339,12 +360,14 @@ mod tests {
             method: String,
             params: Value,
         ) -> BoxFuture<'static, Result<Value, RpcError>> {
+            let (waiting, stopped) = (self.waiting.clone(), self.stopped.clone());
             Box::pin(async move {
                 match method.as_str() {
                     "echo" => Ok(params),
                     "wait" => {
-                        tokio::time::sleep(Duration::from_secs(60)).await;
-                        Ok(Value::Null)
+                        let _stopped = OnDrop(stopped);
+                        waiting.notify_one();
+                        std::future::pending().await
                     }
                     _ => Err(RpcError::method_not_found(&method)),
                 }
@@ -357,13 +380,23 @@ mod tests {
         (Peer, mpsc::Receiver<Notification>),
         (Peer, mpsc::Receiver<Notification>),
     ) {
+        pair_with(Arc::default())
+    }
+
+    /// [`pair`], with `handler` answering on the second one.
+    fn pair_with(
+        handler: Arc<Echo>,
+    ) -> (
+        (Peer, mpsc::Receiver<Notification>),
+        (Peer, mpsc::Receiver<Notification>),
+    ) {
         let (a, b) = tokio::io::duplex(1 << 16);
         let (a_read, a_write) = tokio::io::split(a);
         let (b_read, b_write) = tokio::io::split(b);
         let (a_tx, a_rx) = mpsc::channel(16);
         let (b_tx, b_rx) = mpsc::channel(16);
-        let (a, _) = Peer::spawn(a_read, a_write, Arc::new(Echo), a_tx);
-        let (b, _) = Peer::spawn(b_read, b_write, Arc::new(Echo), b_tx);
+        let (a, _) = Peer::spawn(a_read, a_write, Arc::new(Echo::default()), a_tx);
+        let (b, _) = Peer::spawn(b_read, b_write, handler, b_tx);
         ((a, a_rx), (b, b_rx))
     }
 
@@ -397,32 +430,47 @@ mod tests {
 
     #[tokio::test]
     async fn a_dropped_request_is_cancelled_on_the_other_side() {
-        let ((a, _), (b, _)) = pair();
-        let waiting = tokio::time::timeout(Duration::from_millis(50), a.request("wait", json!({})));
-        assert!(waiting.await.is_err());
-        // The other side forgets it once the cancel arrives.
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !b.shared.incoming.lock().unwrap().is_empty() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+        let handler = Arc::new(Echo::default());
+        let ((a, _), (b, _)) = pair_with(handler.clone());
+        let mut request = Box::pin(a.request("wait", json!({})));
+        tokio::select! {
+            answer = &mut request => panic!("answered {answer:?}"),
+            waiting = tokio::time::timeout(DEADLINE, handler.waiting.notified()) => {
+                waiting.expect("the request reached the other side");
             }
-        })
-        .await
-        .expect("the cancel reached the other side");
+        }
+        assert_eq!(a.shared.pending.lock().unwrap().len(), 1);
+        assert_eq!(b.shared.incoming.lock().unwrap().len(), 1);
+        drop(request);
         assert!(a.shared.pending.lock().unwrap().is_empty());
+        // The other side forgets it and stops its work once the cancel arrives.
+        tokio::time::timeout(DEADLINE, handler.stopped.notified())
+            .await
+            .expect("the cancel reached the other side");
+        assert!(b.shared.incoming.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn closing_ends_pending_requests() {
-        let ((a, _), (b, _)) = pair();
-        let waiting = tokio::spawn({
+        let handler = Arc::new(Echo::default());
+        let ((a, _), (b, _)) = pair_with(handler.clone());
+        let request = tokio::spawn({
             let a = a.clone();
             async move { a.request("wait", Value::Null).await }
         });
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::timeout(DEADLINE, handler.waiting.notified())
+            .await
+            .expect("the request reached the other side");
         b.close_input();
         // `b` stops writing, so `a` reads end of input.
-        a.closed().await;
-        assert_eq!(waiting.await.unwrap(), Err(CallError::Closed));
+        tokio::time::timeout(DEADLINE, a.closed())
+            .await
+            .expect("the end of input reached this side");
+        let outcome = tokio::time::timeout(DEADLINE, request)
+            .await
+            .expect("the pending request ends")
+            .unwrap();
+        assert_eq!(outcome, Err(CallError::Closed));
         assert_eq!(a.request("echo", Value::Null).await, Err(CallError::Closed));
         assert!(a.is_closed());
     }

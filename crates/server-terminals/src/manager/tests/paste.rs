@@ -142,64 +142,60 @@ async fn concurrent_split_paste_starts_serialize_without_overwriting() {
         .await
         .unwrap();
 
-    let mgr2 = manager.clone();
-    let start2 = tokio::spawn(async move {
-        mgr2.write(
-            split_write("t-race", "term-race", "b", WritePhase::Start),
-            Some("viewer-2"),
+    let (_, slot) = paste_slot(&manager);
+    let start = |data: &str, viewer| {
+        Box::pin(manager.write(
+            split_write("t-race", "term-race", data, WritePhase::Start),
+            Some(viewer),
+        ))
+    };
+    let end = |data: &str, viewer| {
+        manager.write(
+            split_write("t-race", "term-race", data, WritePhase::End),
+            Some(viewer),
         )
-        .await
-    });
-    let mgr3 = manager.clone();
-    let start3 = tokio::spawn(async move {
-        mgr3.write(
-            split_write("t-race", "term-race", "c", WritePhase::Start),
-            Some("viewer-3"),
-        )
-        .await
-    });
-    tokio::task::yield_now().await;
+    };
+    let mut start2 = start("b", "viewer-2");
+    let mut start3 = start("c", "viewer-3");
+    assert!(poll_once(&mut start2).await.is_none());
+    assert!(poll_once(&mut start3).await.is_none());
 
-    manager
-        .write(
-            split_write("t-race", "term-race", "a-end", WritePhase::End),
-            Some("viewer-1"),
-        )
-        .await
-        .unwrap();
+    end("a-end", "viewer-1").await.unwrap();
 
-    // Both waiting starts proceed sequentially once viewer-1 ends; each holds the active slot
-    // and only completes its own End after acquiring it. Let's observe the winner cleanly.
-    tokio::time::sleep(Duration::from_millis(25)).await;
-    let owner = {
-        let pastes = manager
-            .active_pastes
-            .lock_unpoisoned()
-            .values()
-            .next()
-            .cloned()
-            .unwrap();
-        pastes.lock().await.as_ref().map(|p| p.owner.clone())
-    }
-    .expect("one waiting Start must now own the active paste slot");
-    manager
-        .write(
-            split_write("t-race", "term-race", "winner-end", WritePhase::End),
-            Some(&owner),
-        )
-        .await
-        .unwrap();
+    // Either waiting start may take the slot, and the other one waits until it ends.
+    let (winner, started) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            started = &mut start2 => ("viewer-2", started),
+            started = &mut start3 => ("viewer-3", started),
+        }
+    })
+    .await
+    .expect("a waiting Start must take the slot once the paste before it ends");
+    started.unwrap();
+    let (loser, mut waiting) = if winner == "viewer-2" {
+        ("viewer-3", start3)
+    } else {
+        ("viewer-2", start2)
+    };
+    assert!(
+        poll_once(&mut waiting).await.is_none(),
+        "{loser} started while {winner} held the slot"
+    );
+    assert_eq!(
+        slot.lock().await.as_ref().map(|paste| paste.owner.as_str()),
+        Some(winner)
+    );
 
-    let r2 = tokio::time::timeout(Duration::from_secs(2), start2)
+    end("winner-end", winner).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), waiting)
         .await
-        .unwrap()
+        .expect("the other Start must take the slot once the winner ends")
         .unwrap();
-    let r3 = tokio::time::timeout(Duration::from_secs(2), start3)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(r2.is_ok(), "start2 failed: {r2:?}");
-    assert!(r3.is_ok(), "start3 failed: {r3:?}");
+    assert_eq!(
+        slot.lock().await.as_ref().map(|paste| paste.owner.as_str()),
+        Some(loser)
+    );
+    end("loser-end", loser).await.unwrap();
     manager.shutdown().await;
 }
 
