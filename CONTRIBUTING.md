@@ -45,7 +45,7 @@ On macOS, a few system settings cost more build and test time than most code cha
 	- Time Machine: `tmutil addexclusion <folder>`. The exclusion stays with the folder when it moves, and `tmutil isexcluded <folder>` shows it.
 	- Keep every target folder under one excluded parent (`CARGO_TARGET_DIR=<parent>/<worktree>`), so new worktrees are covered without another step.
 - **rust-analyzer in agent worktrees.** Each rust-analyzer instance that checks the whole workspace takes several gigabytes of memory and competes with the agent's own builds for the target folder lock. In a worktree an agent works in, turn it off, or set `rust-analyzer.check.workspace` to `false` and `rust-analyzer.cargo.targetDir` to `true` (or a folder of its own), so it checks only the open crate and builds into its own folder.
-- **Target folder on an external drive.** An external drive frees the internal SSD, but a slow drive or a USB link can make linking slower. Measure before choosing: with a warm build in each place, add a public function to a leaf file, then time `cargo build -p tern-server` and `cargo test -p <that crate> --no-run`, twice each, and revert the edit. Use the edit-loop baseline script (#453) once it lands. Keep the place with the shorter edit loop, and give each worktree its own target folder wherever it is, since two builds sharing one folder wait on each other.
+- **Target folder on an external drive.** An external drive frees the internal SSD, but a slow drive or a USB link can make linking slower. Measure before choosing: run `scripts/measure-loop.py` on a few crates with the target folder in each place ([Edit loop](#edit-loop)). Keep the place with the shorter edit loop, and give each worktree its own target folder wherever it is, since two builds sharing one folder wait on each other.
 
 ### Build slots
 
@@ -77,6 +77,21 @@ scripts/seed-target.py --check         # whether the seed fits this checkout (ex
 - A rebuild starts from an empty folder and replaces the seed when it is done, so objects of old dependencies never pile up in it. It takes about 20 minutes and 30 GB on an external SSD, with the old seed kept until it is done, so clones go on meanwhile.
 - It holds the workspace's build, lints and tests, and each crate's lints on their own, because Cargo picks other features for a dependency when a command names one crate. The first `cargo test -p <crate>` in a clone can still compile some dependencies.
 - `--clone` fills only an empty or new folder. When there is no seed, the seed is for another toolchain, profile or flags, or the volume cannot clone, it says so and leaves the folder empty, and the first build compiles everything. A seed whose `Cargo.lock` alone is old is still cloned, since most dependencies in it are still good.
+
+### Edit loop
+
+`scripts/measure-loop.py` times what an edit costs in each crate, so a change meant to make builds faster has a number from before and after it. For each crate it adds a private function to a leaf module, times clippy and the tests, and takes the edit back. Then it times the builds of `tern` and `tern-server` after an edit to `tern-protocol`, and their build from an empty folder, whose `cargo --timings` report it keeps.
+
+```sh
+export CARGO_TARGET_DIR=<parent>/<worktree>    # one no other worktree uses
+scripts/measure-loop.py                        # every crate, which takes hours
+scripts/measure-loop.py tern-git tern-git-view # only these, without the builds of the apps
+```
+
+- It needs `cargo-nextest` (`cargo install cargo-nextest --locked`), and sets the scratch `HOME` and `TERN_KEYCHAIN=off` itself.
+- It prints a Markdown table and keeps it with `results.json` and `timings.html` in `measure-loop/<time>` in the target folder. Put the numbers in the issue or pull request they are for, not in the repository.
+- Compare runs from one machine, with the same target volume and build slots, and with nothing else building. Each number is one run, so measure again before trusting a small difference.
+- Leave the worktree alone meanwhile: it edits a source file of each crate. When it is killed (`kill -9`), `git diff` shows the `tern_measure_loop_edit` function it left.
 
 ## Issues
 
