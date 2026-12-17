@@ -16,7 +16,7 @@ use support::prepare_workspace;
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Node; see the file's comment"]
-async fn terminals() {
+async fn terminals() -> TestResult {
     let node = node().unwrap();
     let (_scratch, scratch) = scratch().unwrap();
     let path = format!(
@@ -29,7 +29,7 @@ async fn terminals() {
     std::fs::create_dir_all(base.join("userdata")).unwrap();
     let home = scratch.join("home");
     pinned_home(&home, &path).unwrap();
-    let (own, address) = start_own_with(&base, scratch_tools(&home)).await;
+    let (own, address) = start_own_with(&base, scratch_tools(&home)).await?;
 
     let summary = scenario::run(
         &address,
@@ -39,7 +39,7 @@ async fn terminals() {
     )
     .await;
     own.terminals.shutdown().await;
-    let summary = summary.unwrap();
+    let summary = summary?;
 
     assert_eq!(summary.open_status, "running");
     assert_eq!(summary.missing_cwd_tag, "TerminalCwdNotFoundError");
@@ -57,4 +57,5 @@ async fn terminals() {
     assert!(summary.settle_closed_stop_on_settle);
     assert!(summary.settle_kept_persistent);
     assert!(summary.cleanup_deleted_history);
+    Ok(())
 }

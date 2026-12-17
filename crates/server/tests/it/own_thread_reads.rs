@@ -53,10 +53,10 @@ fn synchronized(items: &[Value]) -> bool {
 }
 
 /// Opens a subscription on a new socket and reads it until it is synchronized or ends.
-async fn opening(address: &str, payload: &Value) -> Streamed {
-    let mut socket = open(address).await;
+async fn opening(address: &str, payload: &Value) -> TestResult<Streamed> {
+    let mut socket = open(address).await?;
     let mut streamed = Streamed::default();
-    start_stream(&mut socket, 1, SUBSCRIBE, payload).await;
+    start_stream(&mut socket, 1, SUBSCRIBE, payload).await?;
     collect(
         &mut socket,
         1,
@@ -64,8 +64,8 @@ async fn opening(address: &str, payload: &Value) -> Streamed {
         synchronized,
         Duration::from_secs(20),
     )
-    .await;
-    streamed
+    .await?;
+    Ok(streamed)
 }
 
 fn observed(streamed: &Streamed) -> Value {
@@ -96,7 +96,10 @@ struct Target<'a> {
 }
 
 /// Every read but the live ones: what a server answers from the same database.
-async fn reads(target: &Target<'_>, resumes: &BTreeMap<String, Vec<i64>>) -> Vec<Observation> {
+async fn reads(
+    target: &Target<'_>,
+    resumes: &BTreeMap<String, Vec<i64>>,
+) -> TestResult<Vec<Observation>> {
     let Target {
         address,
         port,
@@ -108,12 +111,12 @@ async fn reads(target: &Target<'_>, resumes: &BTreeMap<String, Vec<i64>>) -> Vec
     let bearer = format!("Bearer {token}");
     let auth = ("authorization", bearer.as_str());
     for thread in threads.iter().copied().chain(["t-missing"]) {
-        let bounded = opening(address, &subscribe_payload(thread, None, true)).await;
+        let bounded = opening(address, &subscribe_payload(thread, None, true)).await?;
         observations.push((format!("{thread} bounded"), observed(&bounded)));
-        let whole = opening(address, &subscribe_payload(thread, None, false)).await;
+        let whole = opening(address, &subscribe_payload(thread, None, false)).await?;
         observations.push((format!("{thread} whole"), observed(&whole)));
         for after in resumes.get(thread).into_iter().flatten() {
-            let resumed = opening(address, &subscribe_payload(thread, Some(*after), true)).await;
+            let resumed = opening(address, &subscribe_payload(thread, Some(*after), true)).await?;
             observations.push((format!("{thread} after {after}"), observed(&resumed)));
         }
         // Older pages, each from the cursor the one before it gave.
@@ -125,7 +128,7 @@ async fn reads(target: &Target<'_>, resumes: &BTreeMap<String, Vec<i64>>) -> Vec
             // The first page asks under the former name, which answers the same.
             let protocol = if page == 0 { FORMER_PROTOCOL } else { PROTOCOL };
             let (status, body) =
-                http_get(port, &history_path(thread, &at), &[auth, protocol]).await;
+                http_get(port, &history_path(thread, &at), &[auth, protocol]).await?;
             let body: Value = serde_json::from_str(&body).unwrap_or(Value::String(body));
             cursor = body["nextCursor"].as_str().map(ToOwned::to_owned);
             observations.push((
@@ -136,7 +139,7 @@ async fn reads(target: &Target<'_>, resumes: &BTreeMap<String, Vec<i64>>) -> Vec
         }
     }
     // A cursor for another thread, and requests the route turns away.
-    let bounded = opening(address, &subscribe_payload(long, None, true)).await;
+    let bounded = opening(address, &subscribe_payload(long, None, true)).await?;
     let cursor = history_cursor(&bounded.items).unwrap_or_default();
     let requests: Vec<(&str, String, Vec<Header>)> = vec![
         (
@@ -178,14 +181,14 @@ async fn reads(target: &Target<'_>, resumes: &BTreeMap<String, Vec<i64>>) -> Vec
         ),
     ];
     for (name, path, headers) in requests {
-        let (status, body) = http_get(port, &path, &headers).await;
+        let (status, body) = http_get(port, &path, &headers).await?;
         let body: Value = serde_json::from_str(&body).unwrap_or(Value::String(body));
         observations.push((
             format!("history: {name}"),
             json!({ "status": status, "body": body }),
         ));
     }
-    observations
+    Ok(observations)
 }
 
 /// The commands sent while two threads are watched. Own mode leaves detaching a provider
@@ -234,10 +237,10 @@ fn live_commands() -> Vec<Value> {
 
 /// Watches two threads, sends the commands and reads what each subscription got after it was
 /// synchronized; then subscribes to the deleted thread.
-async fn live(address: &str) -> Vec<Observation> {
+async fn live(address: &str) -> TestResult<Vec<Observation>> {
     let mut watched = Vec::new();
     for (thread, bounded) in [("t-empty", true), ("t-show", false)] {
-        let mut socket = open(address).await;
+        let mut socket = open(address).await?;
         let mut streamed = Streamed::default();
         start_stream(
             &mut socket,
@@ -245,7 +248,7 @@ async fn live(address: &str) -> Vec<Observation> {
             SUBSCRIBE,
             &subscribe_payload(thread, None, bounded),
         )
-        .await;
+        .await?;
         collect(
             &mut socket,
             1,
@@ -253,14 +256,14 @@ async fn live(address: &str) -> Vec<Observation> {
             synchronized,
             Duration::from_secs(20),
         )
-        .await;
+        .await?;
         assert!(synchronized(&streamed.items), "{thread} synchronized");
         watched.push((thread, socket, streamed.items.len(), streamed));
     }
-    let mut commands = open(address).await;
+    let mut commands = open(address).await?;
     let mut observations = Vec::new();
     for (index, payload) in live_commands().iter().enumerate() {
-        let exit = call(&mut commands, index as u64 + 1, DISPATCH, payload).await;
+        let exit = call(&mut commands, index as u64 + 1, DISPATCH, payload).await?;
         observations.push((format!("live: {}", payload["commandId"]), exit));
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
@@ -272,13 +275,13 @@ async fn live(address: &str) -> Vec<Observation> {
             |_| false,
             Duration::from_secs(3),
         )
-        .await;
+        .await?;
         let after = json!({ "items": streamed.items[opened..], "exit": streamed.exit });
         observations.push((format!("live: {thread} after commands"), after));
     }
-    let deleted = opening(address, &subscribe_payload("t-empty", None, true)).await;
+    let deleted = opening(address, &subscribe_payload("t-empty", None, true)).await?;
     observations.push(("live: deleted thread".to_owned(), observed(&deleted)));
-    observations
+    Ok(observations)
 }
 
 fn differences(upstream: &[Observation], own: &[Observation]) -> Vec<String> {
@@ -356,7 +359,7 @@ async fn own_mode_matches_the_recorded_upstream() -> TestResult {
         load_rows(&path, &root, &seed)?;
     }
     let resumes: BTreeMap<String, Vec<i64>> = serde_json::from_value(recorded["resumes"].clone())?;
-    let (_own, address) = start_own(&base).await;
+    let (_own, address) = start_own(&base).await?;
     let (port, token) = recorded_endpoint(&address)?;
     let target = Target {
         address: &address,
@@ -365,8 +368,8 @@ async fn own_mode_matches_the_recorded_upstream() -> TestResult {
         threads: RECORDED,
         paged: "t-paged",
     };
-    let mut observations = reads(&target, &resumes).await;
-    observations.extend(live(&address).await);
+    let mut observations = reads(&target, &resumes).await?;
+    observations.extend(live(&address).await?);
     let recorded: Vec<Observation> = serde_json::from_value(recorded["observations"].clone())?;
     let observations = normalized(observations, &root)?;
     let differences = differences(&recorded, &digests(&observations));

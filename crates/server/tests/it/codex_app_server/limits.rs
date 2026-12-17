@@ -39,7 +39,7 @@ pub(super) async fn run() -> TestResult {
             &workspace,
             transcript.to_str().ok_or("invalid replay path")?,
         )?;
-        let (own, address) = start_own_with(&replay.base, scratch_tools(&bridge_home)).await;
+        let (own, address) = start_own_with(&replay.base, scratch_tools(&bridge_home)).await?;
         let mut command = source_bridge(&node)?
             .env("HOME", &bridge_home)
             .env(
@@ -121,8 +121,8 @@ fn limited(case: Case) -> TestResult<Value> {
 }
 
 async fn check(address: &str, case: Case) -> TestResult {
-    let mut socket = open(address).await;
-    start_stream(&mut socket, 1, "orchestration.subscribeShell", &json!({})).await;
+    let mut socket = open(address).await?;
+    start_stream(&mut socket, 1, "orchestration.subscribeShell", &json!({})).await?;
     let mut streamed = Streamed::default();
     collect(
         &mut socket,
@@ -131,7 +131,7 @@ async fn check(address: &str, case: Case) -> TestResult {
         |items| items.iter().any(|item| item["kind"] == "snapshot"),
         Duration::from_secs(10),
     )
-    .await;
+    .await?;
     let shell = &streamed.items[0]["snapshot"]["threads"][0];
     assert_eq!(shell["lastErrorClass"], "usage_limit", "{case:?}: {shell}");
     let reset_at = shell["usageLimitResetAt"].as_str().unwrap_or_default();

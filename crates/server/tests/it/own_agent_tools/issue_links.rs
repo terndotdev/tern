@@ -43,10 +43,10 @@ fn events(own: &Own) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn link_and_unlink_preserve_copied_links_and_commit_only_changes() {
+async fn link_and_unlink_preserve_copied_links_and_commit_only_changes() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address, mut socket, forge) = setup(base.path(), None).await.unwrap();
-    let mut client = live_agent(&own, &address, &mut socket).await;
+    let (own, address, mut socket, forge) = setup(base.path(), None).await?;
+    let mut client = live_agent(&own, &address, &mut socket).await?;
     let manual = copied_link(&forge, 11);
     seed_links(&own, &json!([manual]));
 
@@ -116,22 +116,24 @@ async fn link_and_unlink_preserve_copied_links_and_commit_only_changes() {
     .unwrap();
     db.execute("VACUUM INTO ?1", [restored_db.to_str().unwrap()])
         .unwrap();
-    let (reopened, address) = start_own_with(restored.path(), scratch_tools(restored.path())).await;
+    let (reopened, address) =
+        start_own_with(restored.path(), scratch_tools(restored.path())).await?;
     let mut reader = read_only_client(&reopened, port(&address));
     reader.open().await;
     let restored = reader.invoke(LINKS, json!({"threadId": THREAD}), &[]).await;
     assert_eq!(success(&restored), success(&listed));
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn mutations_enforce_owner_client_modes_and_repository_before_issue_lookup() {
+async fn mutations_enforce_owner_client_modes_and_repository_before_issue_lookup() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address, mut socket, forge) = setup(base.path(), None).await.unwrap();
+    let (own, address, mut socket, forge) = setup(base.path(), None).await?;
     let mut reader = read_only_client(&own, port(&address));
     reader.open().await;
     let mut writer = client_with_scope(&own, port(&address), "orchestration:operate");
     writer.open().await;
-    let mut owner = live_agent(&own, &address, &mut socket).await;
+    let mut owner = live_agent(&own, &address, &mut socket).await?;
     let mut non_owner = agent(&own, &address, THREAD).await;
 
     for tool in [LINK, UNLINK] {
@@ -209,21 +211,21 @@ async fn mutations_enforce_owner_client_modes_and_repository_before_issue_lookup
     );
     assert_ne!(success(&one)["wasLinked"], success(&two)["wasLinked"]);
     assert_eq!(events(&own).len(), 2);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn link_rechecks_live_access_and_binding_after_issue_lookup() {
+async fn link_rechecks_live_access_and_binding_after_issue_lookup() -> TestResult {
     for interruption in ["thread-credential", "client-session", "mode", "repository"] {
         let base = tempfile::tempdir().unwrap();
         let pause = Arc::new(PauseLookup::default());
-        let (own, address, mut socket, forge) =
-            setup(base.path(), Some(pause.clone())).await.unwrap();
+        let (own, address, mut socket, forge) = setup(base.path(), Some(pause.clone())).await?;
         let mut caller = if interruption == "client-session" {
             let mut client = client_with_scope(&own, port(&address), "orchestration:operate");
             client.open().await;
             client
         } else {
-            live_agent(&own, &address, &mut socket).await
+            live_agent(&own, &address, &mut socket).await?
         };
         let session_id = own
             .access
@@ -272,4 +274,5 @@ async fn link_rechecks_live_access_and_binding_after_issue_lookup() {
             Value::Null
         );
     }
+    Ok(())
 }

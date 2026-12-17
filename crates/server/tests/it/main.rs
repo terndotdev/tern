@@ -6,6 +6,7 @@ mod bridge;
 mod claude_pipe;
 mod codex_app_server;
 mod common;
+mod common_socket;
 mod delegation_recovery;
 mod exit;
 mod local_google;

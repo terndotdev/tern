@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 use tern_server::bridge;
 
 use crate::common::{
-    self, Socket, Streamed, call, call_beside, collect, open, replay, scratch_tools,
+    self, Socket, Streamed, TestResult, call, call_beside, collect, open, replay, scratch_tools,
 };
 
-async fn wait_for_quota(socket: &mut Socket, config: &mut Streamed, percent: f64) {
+async fn wait_for_quota(socket: &mut Socket, config: &mut Streamed, percent: f64) -> TestResult {
     let found = |items: &[Value]| {
         items.iter().any(|item| {
             let providers = match item["type"].as_str() {
@@ -30,15 +30,16 @@ async fn wait_for_quota(socket: &mut Socket, config: &mut Streamed, percent: f64
             })
         })
     };
-    collect(socket, 1, config, found, Duration::from_secs(15)).await;
+    collect(socket, 1, config, found, Duration::from_secs(15)).await?;
     assert!(
         found(&config.items),
         "Antigravity did not report {percent}%"
     );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn completed_antigravity_turn_refreshes_its_quota() {
+async fn completed_antigravity_turn_refreshes_its_quota() -> TestResult {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().canonicalize().unwrap();
     let home = root.join("home");
@@ -76,14 +77,14 @@ async fn completed_antigravity_turn_refreshes_its_quota() {
         .to_string(),
     )
     .unwrap();
-    let (own, address) = common::start_own_with(&base, scratch_tools(&home)).await;
+    let (own, address) = common::start_own_with(&base, scratch_tools(&home)).await?;
     let mut bridge = bridge::Command::new("/usr/bin/false")
         .env("HOME", &home)
         .env("PATH", "/usr/bin:/bin")
         .env("TERN_KEYCHAIN", "off");
     bridge.clear_env = true;
     own.attach_bridge(bridge);
-    let mut socket = open(&address).await;
+    let mut socket = open(&address).await?;
     let reply = call(
         &mut socket,
         2,
@@ -93,16 +94,16 @@ async fn completed_antigravity_turn_refreshes_its_quota() {
             "title": "Quota fixture", "workspaceRoot": cwd,
         }),
     )
-    .await;
+    .await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
     let mut thread = replay::create_thread("t-usage", "default");
     thread["modelSelection"] = json!({"instanceId": "antigravity", "model": "gemini-flash"});
-    let reply = call(&mut socket, 3, "orchestration.dispatchCommand", &thread).await;
+    let reply = call(&mut socket, 3, "orchestration.dispatchCommand", &thread).await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
 
     let mut config = Streamed::default();
-    common::start_stream(&mut socket, 1, "subscribeServerConfig", &json!({})).await;
-    wait_for_quota(&mut socket, &mut config, 12.5).await;
+    common::start_stream(&mut socket, 1, "subscribeServerConfig", &json!({})).await?;
+    wait_for_quota(&mut socket, &mut config, 12.5).await?;
     let reply = call_beside(
         &mut socket,
         4,
@@ -111,7 +112,7 @@ async fn completed_antigravity_turn_refreshes_its_quota() {
         1,
         &mut config,
     )
-    .await;
+    .await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
     tokio::time::timeout(
         Duration::from_secs(15),
@@ -130,5 +131,6 @@ async fn completed_antigravity_turn_refreshes_its_quota() {
         })
         .unwrap();
     assert_eq!(status, "completed");
-    wait_for_quota(&mut socket, &mut config, 35.).await;
+    wait_for_quota(&mut socket, &mut config, 35.).await?;
+    Ok(())
 }

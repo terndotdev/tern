@@ -12,7 +12,9 @@ use tern_server_threads::threads::watches::{WakeDraft, WatchEntry, WatchSync, wa
 use tern_server_threads::threads::{Command, Kind};
 use tokio::task::JoinHandle;
 
-use crate::common::{self, Socket, call, connect_address, fake_provider, open, scratch_tools};
+use crate::common::{
+    self, Socket, TestResult, call, connect_address, fake_provider, open, scratch_tools,
+};
 
 const DISPATCH: &str = "orchestration.dispatchCommand";
 
@@ -56,16 +58,17 @@ async fn wait_for_run(path: &Path, thread: &str, status: &str) {
     });
 }
 
-async fn dispatch(socket: &mut Socket, command: &Value) -> Value {
-    let exit = call(socket, 1, DISPATCH, command).await;
+async fn dispatch(socket: &mut Socket, command: &Value) -> TestResult<Value> {
+    let exit = call(socket, 1, DISPATCH, command).await?;
     assert_eq!(exit["_tag"], "Success", "{command}: {exit}");
-    exit
+    Ok(exit)
 }
 
-async fn create_thread(socket: &mut Socket, thread: &str) {
+async fn create_thread(socket: &mut Socket, thread: &str) -> TestResult {
     let mut create = common::replay::create_thread(thread, "default");
     create["modelSelection"] = fake_provider::selection();
-    dispatch(socket, &create).await;
+    dispatch(socket, &create).await?;
+    Ok(())
 }
 
 async fn watch(own: &Own, thread: &str, number: u64, watching: bool) {
@@ -86,7 +89,7 @@ async fn watch(own: &Own, thread: &str, number: u64, watching: bool) {
     );
 }
 
-async fn serve(own: Arc<Own>) -> (Socket, JoinHandle<std::io::Result<()>>) {
+async fn serve(own: Arc<Own>) -> TestResult<(Socket, JoinHandle<std::io::Result<()>>)> {
     let token = own
         .access
         .issue_cli_session("stop-test", jiff::Timestamp::now().as_millisecond())
@@ -95,10 +98,10 @@ async fn serve(own: Arc<Own>) -> (Socket, JoinHandle<std::io::Result<()>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("ws://{}/ws", listener.local_addr().unwrap());
     let server = tokio::spawn(own::serve(listener, own));
-    (open(&connect_address(address, token)).await, server)
+    Ok((open(&connect_address(address, token)).await?, server))
 }
 
-async fn start(dir: &Path) -> (Arc<Own>, Socket, JoinHandle<std::io::Result<()>>) {
+async fn start(dir: &Path) -> TestResult<(Arc<Own>, Socket, JoinHandle<std::io::Result<()>>)> {
     let home = dir.join("home");
     let workspace = dir.join("workspace");
     let base = dir.join("own");
@@ -106,7 +109,7 @@ async fn start(dir: &Path) -> (Arc<Own>, Socket, JoinHandle<std::io::Result<()>>
     std::fs::create_dir(&workspace).unwrap();
     let own = Own::open_with(&base, &base, scratch_tools(&home)).unwrap();
     fake_provider::attach_paused(&own);
-    let (mut socket, server) = serve(own.clone()).await;
+    let (mut socket, server) = serve(own.clone()).await?;
     let project = call(
         &mut socket,
         1,
@@ -116,19 +119,19 @@ async fn start(dir: &Path) -> (Arc<Own>, Socket, JoinHandle<std::io::Result<()>>
             "title": "Stop fixture", "workspaceRoot": workspace,
         }),
     )
-    .await;
+    .await?;
     assert_eq!(project["_tag"], "Success", "{project}");
-    (own, socket, server)
+    Ok((own, socket, server))
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stop_interrupts_only_the_target_and_ends_its_pull_request_watches() {
+async fn stop_interrupts_only_the_target_and_ends_its_pull_request_watches() -> TestResult {
     let dir = tempfile::tempdir().unwrap();
-    let (own, mut socket, _server) = start(dir.path()).await;
+    let (own, mut socket, _server) = start(dir.path()).await?;
     let db = own.db.path();
     for thread in ["target", "other"] {
-        create_thread(&mut socket, thread).await;
-        dispatch(&mut socket, &common::replay::message(thread, 0)).await;
+        create_thread(&mut socket, thread).await?;
+        dispatch(&mut socket, &common::replay::message(thread, 0)).await?;
         wait_for_run(db, thread, "running").await;
         watch(&own, thread, 12, true).await;
     }
@@ -150,7 +153,7 @@ async fn stop_interrupts_only_the_target_and_ends_its_pull_request_watches() {
             "runId": "run:thread:target:ordinal:1", "holdQueue": false,
         }),
     )
-    .await;
+    .await?;
     assert_eq!(unsupported["_tag"], "Failure");
     assert!(
         unsupported["cause"][0]["error"]["detail"]
@@ -164,7 +167,7 @@ async fn stop_interrupts_only_the_target_and_ends_its_pull_request_watches() {
     let mut stop = json!({
         "type": "thread.stop", "commandId": "stop-target", "threadId": "target",
     });
-    let accepted = dispatch(&mut socket, &stop).await;
+    let accepted = dispatch(&mut socket, &stop).await?;
     wait_for_run(db, "target", "interrupted").await;
     let ended = thread_record(db, "target")["pullRequests"].clone();
     for index in [0, 1] {
@@ -177,9 +180,9 @@ async fn stop_interrupts_only_the_target_and_ends_its_pull_request_watches() {
     assert_eq!(run_status(db, "other", 1), "running");
     assert_eq!(thread_record(db, "other")["pullRequests"], other);
 
-    assert_eq!(dispatch(&mut socket, &stop).await, accepted);
+    assert_eq!(dispatch(&mut socket, &stop).await?, accepted);
     stop["commandId"] = json!("stop-target-again");
-    dispatch(&mut socket, &stop).await;
+    dispatch(&mut socket, &stop).await?;
     assert_eq!(thread_record(db, "target")["pullRequests"], ended);
     let stop_writes: i64 = database(db)
         .query_row(
@@ -197,21 +200,22 @@ async fn stop_interrupts_only_the_target_and_ends_its_pull_request_watches() {
         &mut socket,
         &json!({"type":"thread.stop", "commandId":"stop-other", "threadId":"other"}),
     )
-    .await;
+    .await?;
     wait_for_run(db, "other", "interrupted").await;
     for thread in ["target", "other"] {
         common::replay::effects_done(db, thread).await;
     }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stop_holds_a_queued_watch_wake_and_the_watch_stays_ended_after_restart() {
+async fn stop_holds_a_queued_watch_wake_and_the_watch_stays_ended_after_restart() -> TestResult {
     let dir = tempfile::tempdir().unwrap();
-    let (own, mut socket, server) = start(dir.path()).await;
+    let (own, mut socket, server) = start(dir.path()).await?;
     let thread = "target";
     let db = own.db.path().to_owned();
-    create_thread(&mut socket, thread).await;
-    dispatch(&mut socket, &common::replay::message(thread, 0)).await;
+    create_thread(&mut socket, thread).await?;
+    dispatch(&mut socket, &common::replay::message(thread, 0)).await?;
     wait_for_run(&db, thread, "running").await;
     watch(&own, thread, 12, true).await;
 
@@ -245,7 +249,7 @@ async fn stop_holds_a_queued_watch_wake_and_the_watch_stays_ended_after_restart(
     assert_eq!(run_status(&db, thread, 2), "queued");
 
     let stop = json!({"type":"thread.stop", "commandId":"stop-with-wake", "threadId":thread});
-    let accepted = dispatch(&mut socket, &stop).await;
+    let accepted = dispatch(&mut socket, &stop).await?;
     wait_for_run(&db, thread, "interrupted").await;
     assert_eq!(run_status(&db, thread, 2), "queued");
     let held: bool = database(&db)
@@ -297,25 +301,26 @@ async fn stop_holds_a_queued_watch_wake_and_the_watch_stays_ended_after_restart(
     reopened
         .recover(tern_server_threads::turns::recovery::Trigger::Startup)
         .await;
-    let (mut socket, _server) = serve(reopened).await;
-    assert_eq!(dispatch(&mut socket, &stop).await, accepted);
+    let (mut socket, _server) = serve(reopened).await?;
+    assert_eq!(dispatch(&mut socket, &stop).await?, accepted);
     assert_eq!(thread_record(&db, thread)["pullRequests"][0], ended);
     assert_eq!(run_status(&db, thread, 2), "queued");
     dispatch(
         &mut socket,
         &json!({"type":"queue.resume", "commandId":"resume", "threadId":thread}),
     )
-    .await;
+    .await?;
     assert_eq!(run_status(&db, thread, 2), "cancelled");
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn archive_and_delete_keep_their_watch_lifecycle() {
+async fn archive_and_delete_keep_their_watch_lifecycle() -> TestResult {
     let dir = tempfile::tempdir().unwrap();
-    let (own, mut socket, _server) = start(dir.path()).await;
+    let (own, mut socket, _server) = start(dir.path()).await?;
     let db = own.db.path();
     for thread in ["archive", "delete"] {
-        create_thread(&mut socket, thread).await;
+        create_thread(&mut socket, thread).await?;
         watch(&own, thread, 12, true).await;
         assert_eq!(linked_threads(&own.threads, Some(thread)).unwrap().len(), 1);
     }
@@ -324,7 +329,7 @@ async fn archive_and_delete_keep_their_watch_lifecycle() {
         &mut socket,
         &json!({"type":"thread.archive", "commandId":"archive", "threadId":"archive"}),
     )
-    .await;
+    .await?;
     assert!(
         linked_threads(&own.threads, Some("archive"))
             .unwrap()
@@ -334,7 +339,7 @@ async fn archive_and_delete_keep_their_watch_lifecycle() {
         &mut socket,
         &json!({"type":"thread.unarchive", "commandId":"unarchive", "threadId":"archive"}),
     )
-    .await;
+    .await?;
     let unarchived = thread_record(db, "archive")["pullRequests"][0].clone();
     assert!(unarchived.get("watch").is_none());
     assert_eq!(unarchived["endedWatch"], watch);
@@ -343,10 +348,11 @@ async fn archive_and_delete_keep_their_watch_lifecycle() {
         &mut socket,
         &json!({"type":"thread.delete", "commandId":"delete", "threadId":"delete"}),
     )
-    .await;
+    .await?;
     assert!(
         linked_threads(&own.threads, Some("delete"))
             .unwrap()
             .is_empty()
     );
+    Ok(())
 }

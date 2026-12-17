@@ -109,13 +109,13 @@ fn build(root: &Path) -> TestResult {
 /// pull request, as upstream's does when no CLI answers, and the pull request reads say why they
 /// cannot answer.
 #[tokio::test(flavor = "multi_thread")]
-async fn without_a_bridge_no_pull_request_is_read() {
+async fn without_a_bridge_no_pull_request_is_read() -> TestResult {
     let dir = tempfile::tempdir().unwrap();
     let dir = std::fs::canonicalize(dir.path()).unwrap();
     let root = dir.join("workspace");
     build(&root).unwrap();
-    let (_own, address) = start_own(&dir.join("own")).await;
-    let mut socket = open(&address).await;
+    let (_own, address) = start_own(&dir.join("own")).await?;
+    let mut socket = open(&address).await?;
     let feature = root.join("github-feature").to_string_lossy().into_owned();
     let status = call(
         &mut socket,
@@ -123,7 +123,7 @@ async fn without_a_bridge_no_pull_request_is_read() {
         STATUS,
         &json!({ "cwd": feature, "localOnly": true }),
     )
-    .await;
+    .await?;
     assert_eq!(status["value"]["pr"], Value::Null);
     assert_eq!(status["value"]["sourceControlProvider"]["kind"], "unknown");
     let resolved = call(
@@ -132,7 +132,7 @@ async fn without_a_bridge_no_pull_request_is_read() {
         RESOLVE,
         &json!({ "cwd": feature, "reference": "12" }),
     )
-    .await;
+    .await?;
     assert_eq!(resolved["_tag"], "Failure");
     assert_eq!(resolved["cause"][0]["error"]["_tag"], "GitCommandError");
     let checks = call(
@@ -141,9 +141,10 @@ async fn without_a_bridge_no_pull_request_is_read() {
         CHECKS,
         &json!({ "projectId": "p", "repository": "acme/demo", "number": 12 }),
     )
-    .await;
+    .await?;
     assert_eq!(
         checks["cause"][0]["error"]["_tag"],
         "PullRequestOperationError"
     );
+    Ok(())
 }

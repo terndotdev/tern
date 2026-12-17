@@ -141,9 +141,9 @@ fn window() -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn agents_reach_only_the_shared_window_and_only_while_allowed() {
+async fn agents_reach_only_the_shared_window_and_only_while_allowed() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own(base.path()).await;
+    let (own, address) = start_own(base.path()).await?;
     let port = port(&address);
 
     // A session opened while the setting was off lists no Mac app tools and cannot call them.
@@ -183,14 +183,14 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() {
     let off = agent.call("mac_app_screenshot", json!({})).await;
     assert!(failed(&off) && says(&off).contains("turned off"), "{off}");
 
-    let mut client = open(&address).await;
+    let mut client = open(&address).await?;
     let exit = call(
         &mut client,
         1,
         "server.updateSettings",
         &json!({ "patch": { "enableAgentMacAppAccess": true } }),
     )
-    .await;
+    .await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     assert_eq!(exit["value"]["enableAgentMacAppAccess"], true);
 
@@ -202,8 +202,8 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() {
     );
 
     // The fake app follows the stream; sharing before that is refused.
-    let mut app = open(&address).await;
-    let early = call(&mut app, 2, "macApp.share", &json!({ "window": window() })).await;
+    let mut app = open(&address).await?;
+    let early = call(&mut app, 2, "macApp.share", &json!({ "window": window() })).await?;
     assert_eq!(early["_tag"], "Failure", "{early}");
     start_stream(
         &mut app,
@@ -211,14 +211,14 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() {
         "macApp.subscribeAgentRequests",
         &json!({}),
     )
-    .await;
+    .await?;
     assert_eq!(next_request(&mut app).await, json!({ "type": "ready" }));
     let empty = agent.call("mac_app_screenshot", json!({})).await;
     assert!(
         failed(&empty) && says(&empty).contains("No Mac app window"),
         "{empty}"
     );
-    let shared = call(&mut app, 3, "macApp.share", &json!({ "window": window() })).await;
+    let shared = call(&mut app, 3, "macApp.share", &json!({ "window": window() })).await?;
     assert_eq!(shared["_tag"], "Success", "{shared}");
 
     let status = agent.call("mac_app_status", json!({})).await;
@@ -242,7 +242,7 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() {
         "macApp.respond",
         &json!({ "requestId": request["requestId"], "result": { "png": PNG, "window": { "width": 800.0, "height": 600.0 } } }),
     )
-    .await;
+    .await?;
     assert_eq!(answered["_tag"], "Success", "{answered}");
     let (mut agent, shot) = shot.await.unwrap();
     assert!(!failed(&shot), "{shot}");
@@ -276,7 +276,7 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() {
         "macApp.control",
         &json!({ "action": "click", "x": 900, "y": 10 }),
     )
-    .await;
+    .await?;
     assert_eq!(outside["_tag"], "Failure", "{outside}");
     let click = tokio::spawn(async move {
         let exit = call(
@@ -285,8 +285,9 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() {
             "macApp.control",
             &json!({ "action": "click", "x": 400, "y": 300, "clicks": 2 }),
         )
-        .await;
-        (client, exit)
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok::<_, String>((client, exit))
     });
     let request = next_request(&mut app).await;
     assert_eq!(
@@ -299,8 +300,8 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() {
         "macApp.respond",
         &json!({ "requestId": request["requestId"], "result": { "done": true }, "error": "The window closed." }),
     )
-    .await;
-    let (mut client, clicked) = click.await.unwrap();
+    .await?;
+    let (mut client, clicked) = click.await??;
     assert_eq!(clicked["_tag"], "Failure", "{clicked}");
     assert!(
         clicked.to_string().contains("The window closed."),
@@ -311,7 +312,7 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() {
     drop(app);
     let mut gone = Value::Null;
     for _ in 0..50 {
-        gone = call(&mut client, 8, "macApp.status", &json!({})).await;
+        gone = call(&mut client, 8, "macApp.status", &json!({})).await?;
         if gone["value"]["connected"] == false {
             break;
         }
@@ -319,4 +320,5 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() {
     }
     assert_eq!(gone["value"]["connected"], false, "{gone}");
     assert_eq!(gone["value"]["window"], Value::Null);
+    Ok(())
 }

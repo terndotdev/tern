@@ -113,31 +113,31 @@ fn queue_message(number: usize) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn messages_behind_automatic_ones_run_in_the_order_they_were_sent() {
+async fn messages_behind_automatic_ones_run_in_the_order_they_were_sent() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     let mut turns = fake_provider::controlled(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), "p-main", "Queue order").await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-main", "Queue order").await?;
     for id in ["sender", TARGET] {
-        dispatch(&mut socket, thread(id, "p-main", id)).await;
+        dispatch(&mut socket, thread(id, "p-main", id)).await?;
     }
-    dispatch(&mut socket, replay::message("sender", 0)).await;
+    dispatch(&mut socket, replay::message("sender", 0)).await?;
     let _sender = turn(&mut turns, "sender").await;
     wait_run(&own, "sender", 1, "running").await;
-    dispatch(&mut socket, replay::message(TARGET, 0)).await;
+    dispatch(&mut socket, replay::message(TARGET, 0)).await?;
     let mut running = turn(&mut turns, TARGET).await;
     wait_run(&own, TARGET, 1, "running").await;
 
     watch_wake(&own, 12).await;
     wait_run(&own, TARGET, 2, "queued").await;
-    dispatch(&mut socket, queue_message(1)).await;
+    dispatch(&mut socket, queue_message(1)).await?;
     wait_run(&own, TARGET, 3, "queued").await;
     background_wake(&own);
     wait_run(&own, TARGET, 4, "queued").await;
     let mut scheduled = queue_message(2);
     scheduled["scheduledTaskId"] = json!("nightly");
-    dispatch(&mut socket, scheduled).await;
+    dispatch(&mut socket, scheduled).await?;
     wait_run(&own, TARGET, 5, "queued").await;
     let (token, _) = own
         .turns
@@ -194,31 +194,33 @@ async fn messages_behind_automatic_ones_run_in_the_order_they_were_sent() {
     }
     running.finish("completed").await;
     wait_run(&own, TARGET, 6, "completed").await;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_message_after_stop_runs_though_a_watch_wake_was_held() {
+async fn a_message_after_stop_runs_though_a_watch_wake_was_held() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     let mut turns = fake_provider::controlled(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), "p-main", "Stopped queue").await;
-    dispatch(&mut socket, thread(TARGET, "p-main", TARGET)).await;
-    dispatch(&mut socket, replay::message(TARGET, 0)).await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-main", "Stopped queue").await?;
+    dispatch(&mut socket, thread(TARGET, "p-main", TARGET)).await?;
+    dispatch(&mut socket, replay::message(TARGET, 0)).await?;
     let _stopped = turn(&mut turns, TARGET).await;
     wait_run(&own, TARGET, 1, "running").await;
     watch_wake(&own, 12).await;
     wait_run(&own, TARGET, 2, "queued").await;
     let stop = json!({"type": "thread.stop", "commandId": "stop", "threadId": TARGET});
-    dispatch(&mut socket, stop).await;
+    dispatch(&mut socket, stop).await?;
     wait_run(&own, TARGET, 1, "interrupted").await;
     assert_eq!(wait_run(&own, TARGET, 2, "queued").await["queueHeld"], true);
 
-    dispatch(&mut socket, replay::message(TARGET, 1)).await;
+    dispatch(&mut socket, replay::message(TARGET, 1)).await?;
     let sent = turn(&mut turns, TARGET).await;
     let run = wait_run(&own, TARGET, 3, "running").await;
     assert_eq!(run["userMessageId"], "m-target-1");
     // Stop ended the watch, so the queue drops its wake instead of running it.
     sent.finish("completed").await;
     wait_run(&own, TARGET, 2, "cancelled").await;
+    Ok(())
 }

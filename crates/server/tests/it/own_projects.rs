@@ -145,15 +145,15 @@ fn script(root: &Path) -> Vec<(String, Value)> {
 
 // ---- Talking to a server ----
 
-async fn run(socket: &mut Socket, steps: &[(String, Value)]) -> Vec<Value> {
+async fn run(socket: &mut Socket, steps: &[(String, Value)]) -> TestResult<Vec<Value>> {
     let mut replies = Vec::new();
     for (index, (name, mutation)) in steps.iter().enumerate() {
-        let exit = call(socket, index as u64 + 1, "projects.mutate", mutation).await;
+        let exit = call(socket, index as u64 + 1, "projects.mutate", mutation).await?;
         replies.push(json!({ "step": name, "exit": exit }));
     }
     // Upstream syncs a project's folders in the background after reading it.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    replies
+    Ok(replies)
 }
 
 // ---- The recorded comparison ----
@@ -165,9 +165,9 @@ async fn own_mode_matches_the_recorded_upstream() -> TestResult {
     let root = dir.path().join("workspace");
     build_workspace(&root)?;
     let base = dir.path().join("own");
-    let (own, address) = start_own(&base).await;
-    let mut socket = open(&address).await;
-    let replies = run(&mut socket, &script(&root)).await;
+    let (own, address) = start_own(&base).await?;
+    let mut socket = open(&address).await?;
+    let replies = run(&mut socket, &script(&root)).await?;
     let tables = dump(own.db.path(), &root, Some(TABLES))?;
     let recorded_tables: BTreeMap<String, Vec<String>> =
         serde_json::from_value(recorded["tables"].clone())?;

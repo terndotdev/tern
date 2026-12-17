@@ -21,9 +21,9 @@ async fn choose(fixture: &Fixture, options: Value) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn threads_started_without_options_take_the_ones_the_user_chose() {
-    let mut fixture = Fixture::open().await;
-    fixture.start().await;
+async fn threads_started_without_options_take_the_ones_the_user_chose() -> TestResult {
+    let mut fixture = Fixture::open().await?;
+    fixture.start().await?;
     fixture.providers[0]["models"][1]["capabilities"] = json!({"optionDescriptors": [
         {"id": "effort", "type": "select", "options": [{"id": "low"}, {"id": "medium"}]},
     ]});
@@ -76,12 +76,13 @@ async fn threads_started_without_options_take_the_ones_the_user_chose() {
     // A retry keeps what the thread was launched with.
     choose(&fixture, effort("medium")).await;
     assert_eq!(launched(retried).await, Value::Null);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_scheduled_task_takes_them_only_for_threads_it_starts() {
-    let mut fixture = Fixture::open().await;
-    fixture.start().await;
+async fn a_scheduled_task_takes_them_only_for_threads_it_starts() -> TestResult {
+    let mut fixture = Fixture::open().await?;
+    fixture.start().await?;
     let held = fake_provider::selection();
     assert!(held.get("options").is_none());
     fixture.providers[0]["models"] = json!([{"slug": held["model"], "capabilities": {
@@ -115,4 +116,5 @@ async fn a_scheduled_task_takes_them_only_for_threads_it_starts() {
             .unwrap();
         assert_eq!(task["modelSelection"]["options"], options);
     }
+    Ok(())
 }

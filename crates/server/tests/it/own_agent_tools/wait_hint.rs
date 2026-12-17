@@ -17,16 +17,16 @@ async fn wait(client: &mut McpClient, input: &Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_the_owner_gets_a_wake_hint_on_child_timeout() {
+async fn only_the_owner_gets_a_wake_hint_on_child_timeout() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     let mut turns = fake_provider::controlled(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), "p-main", "Delegation").await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-main", "Delegation").await?;
     for id in ["parent", "unrelated"] {
-        dispatch(&mut socket, thread(id, "p-main", id)).await;
+        dispatch(&mut socket, thread(id, "p-main", id)).await?;
     }
-    dispatch(&mut socket, replay::message("parent", 1)).await;
+    dispatch(&mut socket, replay::message("parent", 1)).await?;
     let parent = turn(&mut turns, "parent").await;
     let original = wait_run(&own, "parent", 1, "running").await;
     let child = delegate(&own, &original, "child").await;
@@ -65,6 +65,7 @@ async fn only_the_owner_gets_a_wake_hint_on_child_timeout() {
     assert!(settled.get("next").is_none());
     parent.finish("completed").await;
     wait_run(&own, "parent", 1, "completed").await;
+    Ok(())
 }
 
 // Keep the fake provider running while varying the projections seen by the wait.

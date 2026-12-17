@@ -39,11 +39,12 @@ pub(super) async fn wait_run(own: &Own, thread: &str, ordinal: i64, status: &str
     })
 }
 
-async fn enqueue(socket: &mut Socket, target: &str, number: usize) {
+async fn enqueue(socket: &mut Socket, target: &str, number: usize) -> TestResult {
     let mut message = replay::message(target, number);
     message["dispatchMode"] = json!({"type": "queue_after_active"});
     message.as_object_mut().unwrap().remove("deliveryIntent");
-    dispatch(socket, message).await;
+    dispatch(socket, message).await?;
+    Ok(())
 }
 
 fn links(own: &Own, thread: &str) -> Value {
@@ -60,16 +61,16 @@ fn links(own: &Own, thread: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn interrupt_targets_the_run_and_stop_holds_the_queue_and_ends_the_watch() {
+async fn interrupt_targets_the_run_and_stop_holds_the_queue_and_ends_the_watch() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     fake_provider::attach_paused(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), PROJECT, "Interrupt fixture").await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), PROJECT, "Interrupt fixture").await?;
     for id in ["caller", "target", "idle"] {
-        dispatch(&mut socket, thread(id, PROJECT, id)).await;
+        dispatch(&mut socket, thread(id, PROJECT, id)).await?;
     }
-    dispatch(&mut socket, replay::message("caller", 0)).await;
+    dispatch(&mut socket, replay::message("caller", 0)).await?;
     let caller_run = wait_run(&own, "caller", 1, "running").await;
     let mut client = caller(&own, port(&address), "caller", fake_provider::INSTANCE);
     client.open().await;
@@ -95,9 +96,9 @@ async fn interrupt_targets_the_run_and_stop_holds_the_queue_and_ends_the_watch()
     assert_eq!(success(&search)["tools"][0]["name"], INTERRUPT);
 
     let target = "target";
-    dispatch(&mut socket, replay::message(target, 0)).await;
+    dispatch(&mut socket, replay::message(target, 0)).await?;
     let first = wait_run(&own, target, 1, "running").await;
-    enqueue(&mut socket, target, 1).await;
+    enqueue(&mut socket, target, 1).await?;
     let queued = wait_run(&own, target, 2, "queued").await;
     let cancel = client
         .invoke(
@@ -136,7 +137,7 @@ async fn interrupt_targets_the_run_and_stop_holds_the_queue_and_ends_the_watch()
     );
     let watch = links(&own, target)[0]["watch"].clone();
     assert!(watch.is_object());
-    enqueue(&mut socket, target, 2).await;
+    enqueue(&mut socket, target, 2).await?;
     let next = wait_run(&own, target, 3, "queued").await;
     let interrupt =
         json!({"threadId": target, "reason": "Switch tasks", "clientRequestId": "same"});
@@ -195,7 +196,7 @@ async fn interrupt_targets_the_run_and_stop_holds_the_queue_and_ends_the_watch()
         .unwrap();
     assert_eq!(run_record(&own, target, 3)["status"], "running");
 
-    enqueue(&mut socket, target, 3).await;
+    enqueue(&mut socket, target, 3).await?;
     let deferred = wait_run(&own, target, 4, "queued").await;
     let stop = json!({"threadId": target, "runId": "ignored-stale-id", "stop": true, "clientRequestId": "same"});
     let stopped = client.invoke(INTERRUPT, stop.clone(), &[]).await;
@@ -212,15 +213,16 @@ async fn interrupt_targets_the_run_and_stop_holds_the_queue_and_ends_the_watch()
     let retry = client.invoke(INTERRUPT, stop, &[]).await;
     assert_eq!(success(&retry), success(&stopped));
     assert_eq!(run_record(&own, "caller", 1)["status"], "running");
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn interrupt_checks_the_caller_and_target_modes() {
+async fn interrupt_checks_the_caller_and_target_modes() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     fake_provider::attach_paused(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), PROJECT, "Interrupt permissions").await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), PROJECT, "Interrupt permissions").await?;
     for id in ["idle", "plan", "target", "privileged"] {
         let mut create = thread(id, PROJECT, id);
         if id == "privileged" {
@@ -229,9 +231,9 @@ async fn interrupt_checks_the_caller_and_target_modes() {
         if id == "plan" {
             create["interactionMode"] = json!("plan");
         }
-        dispatch(&mut socket, create).await;
+        dispatch(&mut socket, create).await?;
         if id != "idle" {
-            dispatch(&mut socket, replay::message(id, 0)).await;
+            dispatch(&mut socket, replay::message(id, 0)).await?;
             wait_run(&own, id, 1, "running").await;
         }
     }
@@ -282,4 +284,5 @@ async fn interrupt_checks_the_caller_and_target_modes() {
         .await;
     assert_eq!(success(&self_interrupt)["status"], "interrupt_requested");
     wait_run(&own, "plan", 1, "interrupted").await;
+    Ok(())
 }

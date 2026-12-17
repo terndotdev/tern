@@ -4,9 +4,9 @@ use tern_server_threads::{threads::metadata::TitleUpdate, turns::intake::Limit};
 const UPDATE: &str = "tern_thread_update";
 const PROJECT: &str = "p-main";
 
-async fn start_run(own: &Own, socket: &mut Socket, id: &str) {
+async fn start_run(own: &Own, socket: &mut Socket, id: &str) -> TestResult {
     let mut changes = own.db.changes();
-    dispatch(socket, replay::message(id, 0)).await;
+    dispatch(socket, replay::message(id, 0)).await?;
     tokio::time::timeout(Duration::from_secs(15), async {
         while own.shell.thread_shell(id).unwrap()["activityRunStatus"] != "running" {
             changes.changed().await.unwrap();
@@ -14,6 +14,7 @@ async fn start_run(own: &Own, socket: &mut Socket, id: &str) {
     })
     .await
     .expect("the fake provider starts a run");
+    Ok(())
 }
 
 fn operator(own: &Own, port: u16) -> McpClient {
@@ -43,15 +44,15 @@ fn desktop_rename(thread_id: &str, title: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn title_updates_are_persisted_and_retries_do_not_restore_stale_titles() {
+async fn title_updates_are_persisted_and_retries_do_not_restore_stale_titles() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     fake_provider::attach_paused(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), PROJECT, "Metadata fixture").await;
-    dispatch(&mut socket, thread("agent", PROJECT, "Original")).await;
-    dispatch(&mut socket, thread("other", PROJECT, "Other")).await;
-    start_run(&own, &mut socket, "agent").await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), PROJECT, "Metadata fixture").await?;
+    dispatch(&mut socket, thread("agent", PROJECT, "Original")).await?;
+    dispatch(&mut socket, thread("other", PROJECT, "Other")).await?;
+    start_run(&own, &mut socket, "agent").await?;
     let (token, _) = own
         .turns
         .mcp
@@ -105,7 +106,7 @@ async fn title_updates_are_persisted_and_retries_do_not_restore_stale_titles() {
     assert_eq!(regen["titleRegeneration"]["startedAt"], regen["updatedAt"]);
     assert_ne!(regen["commandId"], renamed["commandId"]);
 
-    dispatch(&mut socket, desktop_rename("agent", "Newer desktop title")).await;
+    dispatch(&mut socket, desktop_rename("agent", "Newer desktop title")).await?;
     for (request, original) in [(rename, renamed), (regenerate, regen)] {
         let retry = agent.invoke(UPDATE, request, &[]).await;
         assert_eq!(success(&retry), original);
@@ -150,15 +151,16 @@ async fn title_updates_are_persisted_and_retries_do_not_restore_stale_titles() {
     assert_eq!(title, "Newer desktop title");
     assert_eq!(regeneration, None);
     assert_eq!((events, generations), (1, 1));
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn title_updates_validate_inputs_and_require_live_write_access() {
+async fn title_updates_validate_inputs_and_require_live_write_access() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     fake_provider::attach_paused(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), PROJECT, "Metadata permissions").await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), PROJECT, "Metadata permissions").await?;
     for id in [
         "plan",
         "default",
@@ -174,7 +176,7 @@ async fn title_updates_validate_inputs_and_require_live_write_access() {
         if id == "privileged" {
             create["runtimeMode"] = json!("full-access");
         }
-        dispatch(&mut socket, create).await;
+        dispatch(&mut socket, create).await?;
     }
     dispatch(
         &mut socket,
@@ -182,7 +184,7 @@ async fn title_updates_validate_inputs_and_require_live_write_access() {
             "type": "thread.delete", "commandId": "delete-target", "threadId": "deleted",
         }),
     )
-    .await;
+    .await?;
     let port = port(&address);
     let rename = |id| json!({"threadId": id, "action": "rename", "title": "Rename"});
     let mut readonly = read_only_client(&own, port);
@@ -201,7 +203,7 @@ async fn title_updates_validate_inputs_and_require_live_write_access() {
         refusal(&agent.invoke(UPDATE, rename("plan"), &[]).await)["code"],
         "parent_not_active"
     );
-    start_run(&own, &mut socket, "plan").await;
+    start_run(&own, &mut socket, "plan").await?;
     let (token, _) = own
         .turns
         .mcp
@@ -293,24 +295,25 @@ async fn title_updates_validate_inputs_and_require_live_write_access() {
     assert_eq!(own.shell.thread_shell("local").unwrap()["title"], "local");
     let same_link = agent.invoke(UPDATE, rename("same-link"), &[]).await;
     assert_eq!(success(&same_link)["title"], "Rename");
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn title_write_transaction_rechecks_modes_and_caller_ownership() {
+async fn title_write_transaction_rechecks_modes_and_caller_ownership() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     fake_provider::attach_paused(&own);
-    let mut socket = open(&address).await;
+    let mut socket = open(&address).await?;
     project(
         &mut socket,
         base.path(),
         PROJECT,
         "Metadata stale authorization",
     )
-    .await;
-    dispatch(&mut socket, thread("agent", PROJECT, "Agent")).await;
-    dispatch(&mut socket, thread("target", PROJECT, "Target")).await;
-    start_run(&own, &mut socket, "agent").await;
+    .await?;
+    dispatch(&mut socket, thread("agent", PROJECT, "Agent")).await?;
+    dispatch(&mut socket, thread("target", PROJECT, "Target")).await?;
+    start_run(&own, &mut socket, "agent").await?;
     let (_, caller) = own
         .turns
         .mcp
@@ -330,7 +333,7 @@ async fn title_write_transaction_rechecks_modes_and_caller_ownership() {
     };
 
     write("prior-update").await.unwrap();
-    dispatch(&mut socket, desktop_rename("target", "Target")).await;
+    dispatch(&mut socket, desktop_rename("target", "Target")).await?;
 
     // The snapshots passed the MCP boundary before the desktop changed the target's mode.
     dispatch(
@@ -340,7 +343,7 @@ async fn title_write_transaction_rechecks_modes_and_caller_ownership() {
             "threadId": "target", "runtimeMode": "full-access",
         }),
     )
-    .await;
+    .await?;
     for command in ["stale-mode", "prior-update"] {
         let error = write(command).await.unwrap_err();
         assert_eq!(error.code, "runtime_mode_escalation_denied");
@@ -352,7 +355,7 @@ async fn title_write_transaction_rechecks_modes_and_caller_ownership() {
             "threadId": "target", "runtimeMode": "approval-required",
         }),
     )
-    .await;
+    .await?;
     dispatch(
         &mut socket,
         json!({
@@ -360,7 +363,7 @@ async fn title_write_transaction_rechecks_modes_and_caller_ownership() {
             "threadId": "agent", "interactionMode": "plan",
         }),
     )
-    .await;
+    .await?;
     let error = write("stale-limit").await.unwrap_err();
     assert_eq!(error.code, "interaction_mode_escalation_denied");
     dispatch(
@@ -369,8 +372,9 @@ async fn title_write_transaction_rechecks_modes_and_caller_ownership() {
             "type": "thread.archive", "commandId": "archive-caller", "threadId": "agent",
         }),
     )
-    .await;
+    .await?;
     let error = write("stale-caller").await.unwrap_err();
     assert_eq!(error.code, "parent_not_active");
     assert_eq!(own.shell.thread_shell("target").unwrap()["title"], "Target");
+    Ok(())
 }

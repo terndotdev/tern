@@ -102,10 +102,10 @@ fn searches() -> Vec<Value> {
 
 /// Waits until a snapshot names the identity of `project`, whose lookup a read or its creation
 /// asked for, and a moment more for the other lookups asked for with it.
-async fn warm(socket: &mut Socket, project: &str) {
+async fn warm(socket: &mut Socket, project: &str) -> TestResult {
     let started = Instant::now();
     loop {
-        let exit = call(socket, 1, ARCHIVED, &json!({})).await;
+        let exit = call(socket, 1, ARCHIVED, &json!({})).await?;
         let known = exit["value"]["projects"]
             .as_array()
             .into_iter()
@@ -121,13 +121,14 @@ async fn warm(socket: &mut Socket, project: &str) {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
+    Ok(())
 }
 
 /// Opens a shell stream on a new socket and reads it until it is synchronized or ends.
-async fn shell_stream(address: &str, payload: &Value) -> (Socket, Streamed) {
-    let mut socket = open(address).await;
+async fn shell_stream(address: &str, payload: &Value) -> TestResult<(Socket, Streamed)> {
+    let mut socket = open(address).await?;
     let mut streamed = Streamed::default();
-    start_stream(&mut socket, 1, SHELL, payload).await;
+    start_stream(&mut socket, 1, SHELL, payload).await?;
     collect(
         &mut socket,
         1,
@@ -135,8 +136,8 @@ async fn shell_stream(address: &str, payload: &Value) -> (Socket, Streamed) {
         synchronized,
         Duration::from_secs(20),
     )
-    .await;
-    (socket, streamed)
+    .await?;
+    Ok((socket, streamed))
 }
 
 fn synchronized(items: &[Value]) -> bool {
@@ -149,11 +150,11 @@ fn observed(streamed: &Streamed) -> Value {
 
 /// Waits until a shell stream opens with every project's lookup fresh, so the streams compared
 /// next do not depend on when each server last looked: a lookup is fresh for a minute.
-async fn fresh(address: &str) {
+async fn fresh(address: &str) -> TestResult {
     let started = Instant::now();
     loop {
         let (_, streamed) =
-            shell_stream(address, &json!({ "requestCompletionMarker": true })).await;
+            shell_stream(address, &json!({ "requestCompletionMarker": true })).await?;
         let roots: Vec<&Value> = streamed
             .items
             .first()
@@ -169,7 +170,7 @@ async fn fresh(address: &str) {
             .flatten()
             .collect();
         if !roots.is_empty() && roots.iter().all(|root| resolved.contains(root)) {
-            return;
+            return Ok(());
         }
         assert!(
             started.elapsed() < Duration::from_secs(30),
@@ -182,8 +183,8 @@ async fn fresh(address: &str) {
 
 /// The shell from the start and resumed from a few cursors; returns the latest sequence.
 async fn shells(address: &str, round: &str, also: &[i64]) -> TestResult<(Vec<Observation>, i64)> {
-    fresh(address).await;
-    let (_, opened) = shell_stream(address, &json!({ "requestCompletionMarker": true })).await;
+    fresh(address).await?;
+    let (_, opened) = shell_stream(address, &json!({ "requestCompletionMarker": true })).await?;
     let high = opened
         .items
         .first()
@@ -194,7 +195,7 @@ async fn shells(address: &str, round: &str, also: &[i64]) -> TestResult<(Vec<Obs
     cursors.extend(also);
     for after in cursors {
         let payload = json!({ "afterSequence": after, "requestCompletionMarker": true });
-        let (_, resumed) = shell_stream(address, &payload).await;
+        let (_, resumed) = shell_stream(address, &payload).await?;
         observations.push((format!("{round}: shell after {after}"), observed(&resumed)));
     }
     Ok((observations, high))
@@ -207,8 +208,8 @@ async fn reads(
     root: &Path,
     items: &[(String, String, bool)],
 ) -> TestResult<Vec<Observation>> {
-    let mut socket = open(address).await;
-    warm(&mut socket, "p-main").await;
+    let mut socket = open(address).await?;
+    warm(&mut socket, "p-main").await?;
     let mut observations = Vec::new();
     let mut id = 10;
     let mut next = || {
@@ -218,12 +219,12 @@ async fn reads(
     let mut seeded_high = 0;
     for round in ["seeded", "after commands"] {
         if round == "after commands" {
-            warm(&mut socket, "p-new").await;
+            warm(&mut socket, "p-new").await?;
         }
-        let exit = call(&mut socket, next(), ARCHIVED, &json!({})).await;
+        let exit = call(&mut socket, next(), ARCHIVED, &json!({})).await?;
         observations.push((format!("{round}: archived"), exit));
         for query in searches() {
-            let exit = call(&mut socket, next(), SEARCH, &query).await;
+            let exit = call(&mut socket, next(), SEARCH, &query).await?;
             observations.push((format!("{round}: search {query}"), exit));
         }
         if round == "after commands" {
@@ -238,7 +239,7 @@ async fn reads(
                 TURN_ITEM,
                 &json!({ "threadId": thread, "itemId": item }),
             )
-            .await;
+            .await?;
             observations.push((format!("turn item {thread} {item} {ported}"), exit));
         }
         for (name, thread, item) in [
@@ -251,7 +252,7 @@ async fn reads(
                 TURN_ITEM,
                 &json!({ "threadId": thread, "itemId": item }),
             )
-            .await;
+            .await?;
             observations.push((format!("turn item: {name}"), exit));
         }
         // The whole history, half of it, and a cursor past the end, which gets a snapshot.
@@ -259,14 +260,14 @@ async fn reads(
         observations.extend(shells);
         seeded_high = high;
         for payload in creates(root) {
-            let exit = call(&mut socket, next(), "projects.mutate", &payload).await;
+            let exit = call(&mut socket, next(), "projects.mutate", &payload).await?;
             observations.push((format!("command {}", payload["commandId"]), exit));
         }
-        fresh(address).await;
+        fresh(address).await?;
         // A stream watches while the commands run, acknowledging each chunk as it comes, so no
         // item waits to be coalesced with a later one.
         let (mut watcher, mut watched) =
-            shell_stream(address, &json!({ "requestCompletionMarker": true })).await;
+            shell_stream(address, &json!({ "requestCompletionMarker": true })).await?;
         let opened = watched.items.len();
         let watching = tokio::spawn(async move {
             collect(
@@ -276,8 +277,9 @@ async fn reads(
                 |_| false,
                 Duration::from_secs(3),
             )
-            .await;
-            watched
+            .await
+            .map_err(|error| error.to_string())?;
+            Ok::<_, String>(watched)
         });
         for payload in commands() {
             let method = if payload["type"]
@@ -288,11 +290,11 @@ async fn reads(
             } else {
                 DISPATCH
             };
-            let exit = call(&mut socket, next(), method, &payload).await;
+            let exit = call(&mut socket, next(), method, &payload).await?;
             observations.push((format!("command {}", payload["commandId"]), exit));
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        let watched = watching.await?;
+        let watched = watching.await??;
         observations.push((
             "live shell after commands".to_owned(),
             json!({ "items": watched.items[opened..], "exit": watched.exit }),
@@ -405,7 +407,7 @@ async fn own_mode_matches_the_recorded_upstream() -> TestResult {
         load_rows(&path, &root, &seed)?;
     }
     let items: Vec<(String, String, bool)> = serde_json::from_value(recorded["items"].clone())?;
-    let (_own, address) = start_own_with(&base, scratch_tools(&home)).await;
+    let (_own, address) = start_own_with(&base, scratch_tools(&home)).await?;
     let observations = normalized(reads(&address, &root, &items).await?, &root, &home)?;
     let recorded: Vec<Observation> = serde_json::from_value(recorded["observations"].clone())?;
     let differences = differences(&recorded, &digests(&observations));

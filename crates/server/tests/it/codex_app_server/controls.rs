@@ -112,7 +112,7 @@ pub(super) async fn run() -> TestResult {
         &workspace,
         file.to_str().ok_or("invalid replay path")?,
     )?;
-    let (own, address) = start_own_with(&replay.base, scratch_tools(&home)).await;
+    let (own, address) = start_own_with(&replay.base, scratch_tools(&home)).await?;
     let mut command = source_bridge(&node)?
         .env("HOME", &home)
         .env(
@@ -127,18 +127,18 @@ pub(super) async fn run() -> TestResult {
     command.clear_env = true;
     own.attach_bridge(command);
 
-    let mut socket = open(&address).await;
+    let mut socket = open(&address).await?;
     let project = json!({"type": "project.create", "commandId": "s-p-main", "projectId": "p-main",
         "title": "Codex controls", "workspaceRoot": workspace});
-    let reply = call(&mut socket, 1, "projects.mutate", &project).await;
+    let reply = call(&mut socket, 1, "projects.mutate", &project).await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
     let mut create = replay::create_thread(THREAD, "default");
     create["modelSelection"] = json!({"instanceId": INSTANCE, "model": "gpt-5.4"});
-    let reply = call(&mut socket, 2, DISPATCH, &create).await;
+    let reply = call(&mut socket, 2, DISPATCH, &create).await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
     let mut message = replay::message(THREAD, 0);
     message["text"] = json!(PROMPT);
-    let reply = call(&mut socket, 3, DISPATCH, &message).await;
+    let reply = call(&mut socket, 3, DISPATCH, &message).await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
 
     let request_id = tokio::time::timeout(Duration::from_secs(15), async {
@@ -169,7 +169,7 @@ pub(super) async fn run() -> TestResult {
             "instanceId": INSTANCE, "limitsOnly": true,
         }),
     )
-    .await;
+    .await?;
     assert_eq!(refresh["_tag"], "Success", "{refresh}");
     let reply = call(
         &mut socket,
@@ -180,7 +180,7 @@ pub(super) async fn run() -> TestResult {
             "requestId": request_id, "decision": "decline",
         }),
     )
-    .await;
+    .await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -208,7 +208,7 @@ pub(super) async fn run() -> TestResult {
     replay::effects_done(own.db.path(), THREAD).await;
     let mut compact = replay::message(THREAD, 1);
     compact["text"] = json!("/compact");
-    let reply = call(&mut socket, 5, DISPATCH, &compact).await;
+    let reply = call(&mut socket, 5, DISPATCH, &compact).await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
     tokio::time::timeout(Duration::from_secs(25), async {
         replay::settle(own.db.path(), THREAD, 2).await;
@@ -218,9 +218,9 @@ pub(super) async fn run() -> TestResult {
             "type": "thread.fork", "commandId": "codex-fork", "createdBy": "user", "creationSource": "web",
             "sourceThreadId": THREAD, "targetThreadId": target, "title": "Codex native fork",
             "sourcePoint": {"type": "run", "runId": format!("run:thread:{THREAD}:ordinal:1")},
-        })).await;
+        })).await?;
         assert_eq!(reply["_tag"], "Success", "{reply}");
-        let reply = call(&mut socket, 7, DISPATCH, &replay::message(target, 0)).await;
+        let reply = call(&mut socket, 7, DISPATCH, &replay::message(target, 0)).await?;
         assert_eq!(reply["_tag"], "Success", "{reply}");
         loop {
             let running = own.db.read(|tx| tx.query_row(
@@ -233,12 +233,12 @@ pub(super) async fn run() -> TestResult {
         }
         let mut steer = replay::message(target, 1);
         steer["deliveryIntent"] = json!("steer");
-        let reply = call(&mut socket, 8, DISPATCH, &steer).await;
+        let reply = call(&mut socket, 8, DISPATCH, &steer).await?;
         assert_eq!(reply["_tag"], "Success", "{reply}");
         replay::effects_done(own.db.path(), target).await;
         let reply = call(&mut socket, 9, DISPATCH, &json!({
             "type": "thread.stop", "commandId": "codex-stop", "threadId": target,
-        })).await;
+        })).await?;
         assert_eq!(reply["_tag"], "Success", "{reply}");
         replay::settle(own.db.path(), target, 1).await;
         replay::effects_done(own.db.path(), target).await;
@@ -260,7 +260,7 @@ pub(super) async fn run() -> TestResult {
             "type": "checkpoint.rollback", "commandId": "codex-rewind", "threadId": THREAD,
             "scopeId": scope, "checkpointId": tern_server_provider::ids::checkpoint(&scope, 1),
             "restoreFiles": false,
-        })).await;
+        })).await?;
         assert_eq!(reply["_tag"], "Success", "{reply}");
         replay::effects_done(own.db.path(), THREAD).await;
         assert_eq!(watched()?, before);

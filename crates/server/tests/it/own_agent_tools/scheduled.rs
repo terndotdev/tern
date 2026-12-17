@@ -16,12 +16,12 @@ async fn agent(own: &Own, address: &str, id: &str, instance: &str) -> McpClient 
     client
 }
 
-async fn start_caller(own: &Own, socket: &mut Socket, id: &str, mode: &str) {
+async fn start_caller(own: &Own, socket: &mut Socket, id: &str, mode: &str) -> TestResult {
     let mut create = thread(id, MAIN, id);
     create["runtimeMode"] = json!(mode);
-    dispatch(socket, create).await;
+    dispatch(socket, create).await?;
     let mut changes = own.db.changes();
-    dispatch(socket, replay::message(id, 0)).await;
+    dispatch(socket, replay::message(id, 0)).await?;
     tokio::time::timeout(Duration::from_secs(15), async {
         while own.shell.thread_shell(id).unwrap()["activityRunStatus"] != "running" {
             changes.changed().await.unwrap();
@@ -29,6 +29,7 @@ async fn start_caller(own: &Own, socket: &mut Socket, id: &str, mode: &str) {
     })
     .await
     .expect("the fake provider starts a run");
+    Ok(())
 }
 
 fn new_task(key: &str) -> Value {
@@ -51,14 +52,14 @@ fn stored(own: &Own, id: &Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn schedules_discover_create_edit_run_and_delete_on_the_native_service() {
+async fn schedules_discover_create_edit_run_and_delete_on_the_native_service() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     fake_provider::attach_paused(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), MAIN, "Scheduler fixture").await;
-    project(&mut socket, base.path(), OTHER, "Other project").await;
-    start_caller(&own, &mut socket, "scheduler", "full-access").await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), MAIN, "Scheduler fixture").await?;
+    project(&mut socket, base.path(), OTHER, "Other project").await?;
+    start_caller(&own, &mut socket, "scheduler", "full-access").await?;
     let mut caller = agent(&own, &address, "scheduler", fake_provider::INSTANCE).await;
     let proxy = [("tern-tool-exposure", "deferred-proxy")];
     for name in [SAVE, LIST, DELETE, RUN] {
@@ -154,24 +155,25 @@ async fn schedules_discover_create_edit_run_and_delete_on_the_native_service() {
     assert_eq!(refusal(&missing)["code"], "invalid_request");
     let list = caller.invoke(LIST, json!({}), &[]).await;
     assert_eq!(success(&list)["tasks"], json!([]));
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn schedules_refuse_unauthorized_mutations_and_scope_concurrent_create_keys() {
+async fn schedules_refuse_unauthorized_mutations_and_scope_concurrent_create_keys() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     fake_provider::attach_paused(&own);
-    let mut socket = open(&address).await;
+    let mut socket = open(&address).await?;
     project(
         &mut socket,
         base.path(),
         MAIN,
         "Scheduler permission fixture",
     )
-    .await;
-    project(&mut socket, base.path(), OTHER, "Other project").await;
-    start_caller(&own, &mut socket, "broad", "full-access").await;
-    start_caller(&own, &mut socket, "limited", "approval-required").await;
+    .await?;
+    project(&mut socket, base.path(), OTHER, "Other project").await?;
+    start_caller(&own, &mut socket, "broad", "full-access").await?;
+    start_caller(&own, &mut socket, "limited", "approval-required").await?;
     let (token, _) = own
         .turns
         .mcp
@@ -269,22 +271,23 @@ async fn schedules_refuse_unauthorized_mutations_and_scope_concurrent_create_key
         .await;
     assert_eq!(invalid["error"]["code"], -32602);
     assert_eq!(own.scheduled_tasks.list().unwrap(), before);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn scheduled_task_writes_recheck_task_and_caller_at_the_transaction() {
+async fn scheduled_task_writes_recheck_task_and_caller_at_the_transaction() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     fake_provider::attach_paused(&own);
-    let mut socket = open(&address).await;
+    let mut socket = open(&address).await?;
     project(
         &mut socket,
         base.path(),
         MAIN,
         "Scheduler transaction fixture",
     )
-    .await;
-    start_caller(&own, &mut socket, "writer", "full-access").await;
+    .await?;
+    start_caller(&own, &mut socket, "writer", "full-access").await?;
     let (token, owner) =
         own.turns
             .mcp
@@ -333,7 +336,7 @@ async fn scheduled_task_writes_recheck_task_and_caller_at_the_transaction() {
             "type": "thread.archive", "commandId": "archive-scheduler-caller", "threadId": "writer",
         }),
     )
-    .await;
+    .await?;
     let denied = scheduler
         .delete_agent_task(id.to_owned(), access())
         .await
@@ -343,4 +346,5 @@ async fn scheduled_task_writes_recheck_task_and_caller_at_the_transaction() {
         "The calling provider no longer owns an active thread run."
     );
     assert_eq!(stored(&own, &json!(id)), current);
+    Ok(())
 }

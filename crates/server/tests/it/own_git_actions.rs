@@ -10,11 +10,11 @@ const PREPARE: &str = "git.preparePullRequestThread";
 
 /// The native handlers reject requests outside Git even when no bridge is running.
 #[tokio::test(flavor = "multi_thread")]
-async fn git_actions_reject_folders_outside_git_without_a_bridge() {
+async fn git_actions_reject_folders_outside_git_without_a_bridge() -> TestResult {
     let dir = tempfile::tempdir().unwrap();
     let dir = std::fs::canonicalize(dir.path()).unwrap();
-    let (_own, address) = start_own(&dir.join("own")).await;
-    let mut socket = open(&address).await;
+    let (_own, address) = start_own(&dir.join("own")).await?;
+    let mut socket = open(&address).await?;
     let cwd = dir.to_string_lossy().into_owned();
     let (items, exit) = call_stream(
         &mut socket,
@@ -22,7 +22,7 @@ async fn git_actions_reject_folders_outside_git_without_a_bridge() {
         RUN,
         &json!({ "actionId": "a", "cwd": cwd, "action": "commit" }),
     )
-    .await;
+    .await?;
     assert!(items.is_empty());
     assert_eq!(exit["cause"][0]["error"]["_tag"], "GitManagerError");
     let prepared = call(
@@ -31,6 +31,7 @@ async fn git_actions_reject_folders_outside_git_without_a_bridge() {
         PREPARE,
         &json!({ "cwd": cwd, "reference": "1", "mode": "worktree" }),
     )
-    .await;
+    .await?;
     assert_eq!(prepared["cause"][0]["error"]["_tag"], "GitManagerError");
+    Ok(())
 }

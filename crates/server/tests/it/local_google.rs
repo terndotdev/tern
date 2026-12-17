@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
-use crate::common::{self, Socket, Streamed, call, collect, connect, replay, start_stream};
+use crate::common::{
+    self, Socket, Streamed, TestResult, call, collect, connect, replay, start_stream,
+};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 const SAVED: &str = "antigravity";
@@ -129,7 +131,7 @@ impl Fixture {
         let address = read_prefix(&mut stdout, "tern-server listening on http://").await?;
         let socket = tokio::time::timeout(PATIENCE, connect(&format!("ws://{address}/ws"), &token))
             .await
-            .map_err(|_| "server did not accept connections in time")?;
+            .map_err(|_| "server did not accept connections in time")??;
         Ok((child, socket))
     }
 }
@@ -150,13 +152,18 @@ async fn read_prefix<R: AsyncBufRead + Unpin>(
     .map_err(|_| "server startup timed out")?
 }
 
-async fn success(socket: &mut Socket, id: u64, method: &str, payload: Value) -> Value {
-    let reply = call(socket, id, method, &payload).await;
+async fn success(socket: &mut Socket, id: u64, method: &str, payload: Value) -> TestResult<Value> {
+    let reply = call(socket, id, method, &payload).await?;
     assert_eq!(reply["_tag"], "Success", "{method}: {reply}");
-    reply["value"].clone()
+    Ok(reply["value"].clone())
 }
 
-async fn save_provider(socket: &mut Socket, operation: &str, id: &str, instance: Value) -> Value {
+async fn save_provider(
+    socket: &mut Socket,
+    operation: &str,
+    id: &str,
+    instance: Value,
+) -> TestResult<Value> {
     success(socket, 3, "server.updateSettings", json!({
         "providerInstanceMutation": {"operation": operation, "instanceId": id, "instance": instance}
     })).await
@@ -164,7 +171,7 @@ async fn save_provider(socket: &mut Socket, operation: &str, id: &str, instance:
 
 async fn assert_modes(socket: &mut Socket, local: bool) -> common::TestResult {
     let mut stream = Streamed::default();
-    start_stream(socket, 7, "subscribeServerConfig", &json!({})).await;
+    start_stream(socket, 7, "subscribeServerConfig", &json!({})).await?;
     let registered = |items: &[Value]| {
         items.iter().any(|item| {
             let providers = match item["type"].as_str() {
@@ -178,13 +185,13 @@ async fn assert_modes(socket: &mut Socket, local: bool) -> common::TestResult {
             })
         })
     };
-    collect(socket, 7, &mut stream, registered, PATIENCE).await;
+    collect(socket, 7, &mut stream, registered, PATIENCE).await?;
     assert!(
         registered(&stream.items),
         "new Google instance was not published"
     );
 
-    let result = success(socket, 1, "server.refreshProviders", json!({"fresh": true})).await;
+    let result = success(socket, 1, "server.refreshProviders", json!({"fresh": true})).await?;
     let providers = result["providers"].as_array().ok_or("missing providers")?;
     for (id, existing) in [
         (SAVED, local),
@@ -222,7 +229,7 @@ async fn assert_modes(socket: &mut Socket, local: bool) -> common::TestResult {
             "provider.install.cancel",
             &json!({"instanceId": id, "operationId": "expired-test-operation"}),
         )
-        .await;
+        .await?;
         let detail = if existing {
             "uses the existing agy CLI"
         } else {
@@ -235,11 +242,12 @@ async fn assert_modes(socket: &mut Socket, local: bool) -> common::TestResult {
 }
 
 #[tokio::test]
-async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_new_instances() {
+async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_new_instances()
+-> TestResult {
     for local in [true, false] {
         let scratch = tempfile::tempdir().unwrap();
         let fixture = Fixture::new(scratch.path()).unwrap();
-        let (mut child, mut socket) = fixture.start(local).await.unwrap();
+        let (mut child, mut socket) = fixture.start(local).await?;
         let settings_path = fixture.state.join("settings.json");
         assert_eq!(
             fs::read_to_string(&settings_path).unwrap(),
@@ -248,7 +256,7 @@ async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_n
 
         // Edit the snapshot as the desktop does, by copying the instance and changing its path.
         let mut config = Streamed::default();
-        start_stream(&mut socket, 8, "subscribeServerConfig", &json!({})).await;
+        start_stream(&mut socket, 8, "subscribeServerConfig", &json!({})).await?;
         collect(
             &mut socket,
             8,
@@ -256,19 +264,19 @@ async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_n
             |items| !items.is_empty(),
             PATIENCE,
         )
-        .await;
+        .await?;
         let mut edited = config.items[0]["config"]["settings"]["providerInstances"][SAVED].clone();
         assert_eq!(edited["driver"], "antigravity");
         assert!(edited["config"].get("setupMode").is_none());
         let agy = fixture.root.join("bin/agy");
         edited["config"]["binaryPath"] = json!(agy);
-        let updated = save_provider(&mut socket, "upsert", SAVED, edited).await;
+        let updated = save_provider(&mut socket, "upsert", SAVED, edited).await?;
         assert_eq!(
             updated["providerInstances"][SAVED]["config"]["binaryPath"],
             json!(agy)
         );
 
-        let updated = save_provider(&mut socket, "create", NEW, google(json!({}))).await;
+        let updated = save_provider(&mut socket, "create", NEW, google(json!({}))).await?;
         for id in [SAVED, NEW] {
             assert!(
                 updated["providerInstances"][id]["config"]
@@ -291,13 +299,13 @@ async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_n
                 id,
                 google(json!({"setupMode": mode})),
             )
-            .await;
+            .await?;
             assert_eq!(
                 updated["providerInstances"][id]["config"]["setupMode"],
                 mode
             );
         }
-        assert_modes(&mut socket, local).await.unwrap();
+        assert_modes(&mut socket, local).await?;
 
         success(
             &mut socket,
@@ -308,17 +316,17 @@ async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_n
                 "title": "Google fixture", "workspaceRoot": fixture.root,
             }),
         )
-        .await;
+        .await?;
         let mut thread = replay::create_thread("t-google-mode", "default");
         thread["modelSelection"] = json!({"instanceId": SAVED, "model": "gemini-flash"});
-        success(&mut socket, 5, "orchestration.dispatchCommand", thread).await;
+        success(&mut socket, 5, "orchestration.dispatchCommand", thread).await?;
         success(
             &mut socket,
             6,
             "orchestration.dispatchCommand",
             replay::message("t-google-mode", 0),
         )
-        .await;
+        .await?;
         tokio::time::timeout(
             PATIENCE,
             replay::settle(&fixture.state.join("statev2.sqlite"), "t-google-mode", 1),
@@ -346,4 +354,5 @@ async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_n
                 .success()
         );
     }
+    Ok(())
 }
