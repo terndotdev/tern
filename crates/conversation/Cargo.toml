@@ -1,6 +1,6 @@
 [package]
 name = "tern-conversation"
-description = "The conversation: the thread's state, its timeline and work log, messages, tool output, MCP notices, Markdown, rewinds, questions, the context meter, the message rail, the image viewer, links to files and where they open, and the commands it sends"
+description = "The conversation: the thread's state, its timeline and work log, messages, tool output, MCP notices, Markdown and its Mermaid diagrams, rewinds, questions, the context meter, the message rail, the image viewer, links to files and where they open, and the commands it sends"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,7 @@ part = "logic"
 base64.workspace = true
 jiff.workspace = true
 markdown.workspace = true
+mermaid-rs-renderer.workspace = true
 serde_json.workspace = true
 tern-conversation-interface.workspace = true
 tern-core.workspace = true
