@@ -66,6 +66,7 @@ RULES = [
             "scripts/cargo_slot.py",
             "scripts/claude-cargo-guard.py",
             "scripts/seed-target.py",
+            "scripts/measure-loop.py",
             ".claude/*",
         ),
         ("lint",),
