@@ -129,12 +129,7 @@ impl SourceControlView {
         v_flex()
             .gap_2()
             .child(heading(t.hosts))
-            .child(super::super::row(
-                t.host,
-                Some(t.host_help),
-                host_picker,
-                cx,
-            ))
+            .child(super::row(t.host, Some(t.host_help), host_picker, cx))
             .child(
                 h_flex()
                     .gap_2()
@@ -152,13 +147,13 @@ impl SourceControlView {
                             .on_click(cx.listener(|this, _, window, cx| this.add_host(window, cx))),
                     ),
             )
-            .child(super::super::row(
+            .child(super::row(
                 t.use_host,
                 Some(t.use_host_help),
                 enabled_switch.into_any_element(),
                 cx,
             ))
-            .child(super::super::row(
+            .child(super::row(
                 t.account,
                 Some(if host_accounts.is_empty() {
                     t.cli_help
@@ -194,7 +189,7 @@ impl SourceControlView {
                     .disabled(self.saving)
                     .on_click(cx.listener(|this, _, window, cx| this.save_token(true, window, cx)))
             }));
-        super::super::row(
+        super::row(
             t.token,
             Some(if saved { t.token_saved } else { t.token_help }),
             controls.into_any_element(),
@@ -241,7 +236,7 @@ impl SourceControlView {
             _ => None,
         };
         v_flex()
-            .child(super::super::row(t.app, Some(help), action, cx))
+            .child(super::row(t.app, Some(help), action, cx))
             .children(prompt.map(|code| {
                 let copy = code.clone();
                 v_flex().gap_2().py_2().child(muted(t.app_wait, cx)).child(
@@ -284,7 +279,7 @@ fn tool_row(name: &'static str, tool: Option<&Tool>, t: &text::Text, cx: &App) -
     } else {
         ""
     };
-    super::super::row(
+    super::row(
         name,
         None,
         h_flex()

@@ -70,7 +70,7 @@ impl SourceControlView {
         let model = self.model_picker(settings, cx);
         v_flex()
             .child(heading(t.writing))
-            .child(super::super::row(t.style, Some(t.style_help), mode, cx))
+            .child(super::row(t.style, Some(t.style_help), mode, cx))
             .children((current == WritingMode::Custom).then(|| {
                 v_flex().gap_2().py_2()
                     .child(Textarea::new(&self.instructions).w_full().aria_label(t.instructions).disabled(self.saving))
@@ -82,14 +82,14 @@ impl SourceControlView {
                             })),
                     ))
             }))
-            .child(super::super::row(t.templates, Some(t.templates_help), templates.into_any_element(), cx))
-            .child(super::super::row(t.model, Some(t.model_help), model, cx))
+            .child(super::row(t.templates, Some(t.templates_help), templates.into_any_element(), cx))
+            .child(super::row(t.model, Some(t.model_help), model, cx))
     }
 
     fn model_picker(&self, settings: &ServerSettings, cx: &mut Context<Self>) -> AnyElement {
         let t = text(cx);
         let current = settings.source_control_writer_model_selection.as_ref();
-        let choices = models(settings, cx);
+        let choices = models(settings, self.app.providers(cx));
         let label = |selection: &WriterModel| {
             choices
                 .iter()
@@ -120,7 +120,7 @@ impl SourceControlView {
                 // Picking the current model again keeps its configured options.
                 if let (Some(next), Some(saved)) = (
                     &mut model,
-                    super::settings(cx).and_then(|settings| {
+                    this.app.settings(cx).and_then(|settings| {
                         settings.source_control_writer_model_selection.as_ref()
                     }),
                 ) && same_model(next, saved)
@@ -142,18 +142,17 @@ fn same_model(first: &WriterModel, second: &WriterModel) -> bool {
     first.instance_id == second.instance_id && first.model == second.model
 }
 
-fn models(settings: &ServerSettings, cx: &App) -> Vec<(WriterModel, String)> {
+fn models(
+    settings: &ServerSettings,
+    providers: Option<&[ServerProvider]>,
+) -> Vec<(WriterModel, String)> {
     let selection = |instance_id: &str, model: &str| WriterModel {
         instance_id: instance_id.into(),
         model: model.into(),
         options: vec![],
     };
     let mut choices = Vec::new();
-    if let Some(providers) = cx
-        .try_global::<ProvidersShown>()
-        .and_then(|shown| shown.0.as_ref())
-        .and_then(|state| state.providers.as_ref())
-    {
+    if let Some(providers) = providers {
         for provider in providers.iter().filter(|provider| {
             provider.enabled
                 && provider.supports_text_generation != Some(false)

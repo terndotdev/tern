@@ -1,7 +1,8 @@
 use gpui_kit::App;
 use tern_l10n::Locale;
 
-pub(crate) fn text(cx: &App) -> &'static Text {
+/// The Source Control section's text in the language the window shows.
+pub fn text(cx: &App) -> &'static Text {
     match tern_ui::text::locale(cx) {
         Locale::English => &EN,
         Locale::Korean => &KO,
@@ -10,8 +11,9 @@ pub(crate) fn text(cx: &App) -> &'static Text {
 
 macro_rules! strings {
     ($($field:ident: $en:literal, $ko:literal;)*) => {
-        pub(crate) struct Text {
-            $(pub(crate) $field: &'static str,)*
+        /// The Source Control section's text, in English and Korean.
+        pub struct Text {
+            $(pub $field: &'static str,)*
         }
         const EN: Text = Text { $($field: $en,)* };
         const KO: Text = Text { $($field: $ko,)* };

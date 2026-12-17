@@ -587,7 +587,7 @@ pub struct SettingsPage {
     /// The providers section.
     providers: Entity<ProvidersView>,
     mcp_servers: Entity<mcp_servers::McpServersView>,
-    source_control: Entity<source_control::SourceControlView>,
+    source_control: Entity<tern_git_view::source_control::SourceControlView>,
     new_threads: Entity<new_thread_defaults::NewThreadsView>,
     themes: Entity<themes::ThemesView>,
     /// Scrolls the shown section.
@@ -744,7 +744,7 @@ impl SettingsPage {
             scheduled: cx.new(ScheduledTasksView::new),
             providers,
             mcp_servers: cx.new(mcp_servers::McpServersView::new),
-            source_control: cx.new(|cx| source_control::SourceControlView::new(window, cx)),
+            source_control: source_control::view(window, cx),
             new_threads: cx.new(new_thread_defaults::NewThreadsView::new),
             themes: cx.new(themes::ThemesView::new),
             scroll,
