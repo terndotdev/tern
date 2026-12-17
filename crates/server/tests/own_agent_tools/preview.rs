@@ -12,7 +12,7 @@ const STREAM_ID: &str = "1";
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAABkAAAASw";
 
 /// The next request the fake app's stream sends, acknowledged.
-async fn next_request(app: &mut Socket) -> Value {
+pub(super) async fn next_request(app: &mut Socket) -> Value {
     loop {
         let message = tokio::time::timeout(Duration::from_secs(10), app.next())
             .await
@@ -34,7 +34,7 @@ async fn next_request(app: &mut Socket) -> Value {
 }
 
 /// A fake app that has `thread` on screen.
-async fn follow(address: &str, thread: &str) -> Socket {
+pub(super) async fn follow(address: &str, thread: &str) -> Socket {
     let mut app = open(address).await;
     start_stream(
         &mut app,
@@ -50,13 +50,13 @@ async fn follow(address: &str, thread: &str) -> Socket {
     app
 }
 
-async fn answer(app: &mut Socket, request: &Value, result: Value) {
+pub(super) async fn answer(app: &mut Socket, request: &Value, result: Value) {
     let answer = json!({ "requestId": request["requestId"], "result": result });
     let answered = call(app, 3, "previewAutomation.respond", &answer).await;
     assert_eq!(answered["_tag"], "Success", "{answered}");
 }
 
-fn status(tab: &str) -> Value {
+pub(super) fn status(tab: &str) -> Value {
     json!({
         "available": true, "visible": true, "tabId": tab, "url": "http://localhost:5173/",
         "title": "App", "loading": false, "viewportSetting": { "_tag": "fill" },
@@ -65,8 +65,34 @@ fn status(tab: &str) -> Value {
     })
 }
 
+/// The agent of `thread`'s first run, once it is under way.
+pub(super) async fn running_agent(
+    own: &Own,
+    socket: &mut Socket,
+    address: &str,
+    thread: &str,
+) -> McpClient {
+    let mut changes = own.db.changes();
+    dispatch(socket, replay::message(thread, 1)).await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while own.shell.thread_shell(thread).unwrap()["activityRunStatus"] != "running" {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    // The run's session took a credential of its own in place of any before.
+    let (token, _) = own
+        .turns
+        .mcp
+        .issue(thread, fake_provider::INSTANCE, false, false, false);
+    let mut agent = McpClient::new(port(address), &token);
+    agent.open().await;
+    agent
+}
+
 /// Calls a tool while the fake app waits to carry it out.
-fn invoke(
+pub(super) fn invoke(
     mut agent: McpClient,
     name: &'static str,
     arguments: Value,
@@ -77,7 +103,7 @@ fn invoke(
     })
 }
 
-fn says(response: &Value) -> &str {
+pub(super) fn says(response: &Value) -> &str {
     assert_eq!(response["result"]["isError"], true, "{response}");
     response["result"]["content"][0]["text"].as_str().unwrap()
 }
@@ -108,23 +134,7 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() {
     let url = json!({ "url": "http://localhost:5173" });
     let idle = agent.invoke("preview_open", url.clone(), &[]).await;
     assert!(says(&idle).contains("no longer owns"), "{idle}");
-    let mut changes = own.db.changes();
-    dispatch(&mut socket, replay::message(THREAD, 1)).await;
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while own.shell.thread_shell(THREAD).unwrap()["activityRunStatus"] != "running" {
-            changes.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
-
-    // The run's session took a credential of its own in place of the first.
-    let (token, _) = own
-        .turns
-        .mcp
-        .issue(THREAD, fake_provider::INSTANCE, false, false, false);
-    let mut agent = McpClient::new(port(&address), &token);
-    agent.open().await;
+    let agent = running_agent(&own, &mut socket, &address, THREAD).await;
 
     // It goes to the app that shows the thread.
     let opening = invoke(agent, "preview_open", url);

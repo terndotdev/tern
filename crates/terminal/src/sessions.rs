@@ -181,6 +181,24 @@ impl Sessions {
         id
     }
 
+    /// The terminal an agent shows as a panel tab, and returns its id: `id`,
+    /// moved there from the drawer when it is in it, else the last one the
+    /// panel has, or a new one when it has none or `fresh` asks for one. None
+    /// when the thread has no terminal `id`.
+    pub fn show_in_panel(
+        &mut self,
+        thread: &ThreadId,
+        id: Option<&str>,
+        fresh: bool,
+    ) -> Option<String> {
+        if let Some(id) = id {
+            return (self.in_panel(thread, id) || self.move_to_panel(thread, id))
+                .then(|| id.to_owned());
+        }
+        let last = self.panel(thread).last().filter(|_| !fresh).cloned();
+        Some(last.unwrap_or_else(|| self.open_new_in_panel(thread)))
+    }
+
     /// Adds a terminal with the next free id to the thread's list.
     fn add(&mut self, thread: &ThreadId) -> String {
         let terminals = self.threads.entry(thread.clone()).or_default();
@@ -429,6 +447,31 @@ mod tests {
             has_running_subprocess: false,
             label: label.to_owned(),
         }
+    }
+
+    #[test]
+    fn an_agent_shows_the_terminal_it_names_or_one_the_panel_has() {
+        let mut sessions = Sessions::default();
+        let a = thread("a");
+        assert_eq!(sessions.show_in_panel(&a, Some("term-1"), false), None);
+        let drawer = sessions.open_new(&a);
+        // The drawer's stays the user's unless it is named.
+        let panel = sessions.show_in_panel(&a, None, false).unwrap();
+        assert_ne!(panel, drawer);
+        assert!(sessions.is_open(&a));
+        assert_eq!(sessions.show_in_panel(&a, None, false), Some(panel.clone()));
+        let fresh = sessions.show_in_panel(&a, None, true).unwrap();
+        assert_ne!(fresh, panel);
+        assert_eq!(
+            sessions.show_in_panel(&a, Some(&panel), false),
+            Some(panel.clone())
+        );
+        assert_eq!(
+            sessions.show_in_panel(&a, Some(&drawer), false),
+            Some(drawer.clone())
+        );
+        assert_eq!(sessions.panel(&a), [panel, fresh, drawer]);
+        assert!(!sessions.is_open(&a));
     }
 
     #[test]

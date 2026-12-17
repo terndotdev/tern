@@ -7,6 +7,7 @@ use tern_conversation::side_chat::{self, Closed};
 use tern_conversation_view::text::t as conversation_t;
 use tern_core::panel::PanelTab;
 use tern_ui::look::Lucide;
+use tokio::sync::oneshot;
 
 use super::*;
 
@@ -36,8 +37,31 @@ impl Workspace {
             });
             return;
         }
+        self.fork_side_chat(parent, Some(draft), cx);
+    }
+
+    /// Forks `parent` into a side chat for an agent, with no question to send
+    /// it. Answers once it opened, or why it did not. The caller checked that
+    /// none is on its way.
+    pub(super) fn start_agents_side_chat(
+        &mut self,
+        parent: ThreadId,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<(), String>> {
+        let (opened, opening) = oneshot::channel();
+        self.side_chat_asked = Some(opened);
+        self.fork_side_chat(parent, None, cx);
+        opening
+    }
+
+    fn fork_side_chat(
+        &mut self,
+        parent: ThreadId,
+        draft: Option<SideChatDraft>,
+        cx: &mut Context<Self>,
+    ) {
         let (side, fork) = side_chat::fork(parent.clone());
-        self.side_chats.begin(parent, side.clone(), Some(draft));
+        self.side_chats.begin(parent, side.clone(), draft);
         if let Some(backend) = self.backend() {
             backend.dispatch(fork);
         }
@@ -75,6 +99,10 @@ impl Workspace {
             return;
         }
         self._side_chat_wait = None;
+        if let Some(asked) = self.side_chat_asked.take() {
+            // An agent that gave up waiting needs no answer.
+            let _ = asked.send(Err(reason.clone()));
+        }
         if let Some(draft) = self.side_chats.cancel_start() {
             self.thread_view
                 .update(cx, |view, cx| view.side_chat_failed(draft, reason, cx));
@@ -99,6 +127,10 @@ impl Workspace {
                 let side = started.side.clone();
                 self.side_view
                     .update(cx, |view, cx| view.send_side_chat_question(side, draft, cx));
+            }
+            if let Some(asked) = self.side_chat_asked.take() {
+                // An agent that gave up waiting needs no answer.
+                let _ = asked.send(Ok(()));
             }
             // The side chat shows at once, as upstream's tab does.
             if self.selected.as_ref() == Some(&started.parent) {

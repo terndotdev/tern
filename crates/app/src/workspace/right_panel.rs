@@ -235,6 +235,17 @@ impl Workspace {
     /// Shows the Mac app tab, with what it mirrors kept from before.
     #[cfg(target_os = "macos")]
     pub(super) fn open_mac_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.place_mac_app(cx);
+        window.focus(&panel.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Puts the Mac app tab in the panel and leaves the keys where they are.
+    #[cfg(target_os = "macos")]
+    pub(super) fn place_mac_app(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<tern_devices_view::mac_app_panel::MacAppPanel> {
         use tern_devices_view::mac_app_panel::{CloseMacApp, MacAppPanel};
         use tern_devices_view::place::{Float, OpenWindow};
         let panel = match &self.mac_app {
@@ -263,8 +274,7 @@ impl Workspace {
         self.panel
             .tabs
             .open(PanelTab::MacApp, &prefs::get(cx).panel_tools);
-        window.focus(&panel.focus_handle(cx), cx);
-        cx.notify();
+        panel
     }
 
     /// Tells the Mac app tab the thread's folder, where it looks for an
@@ -291,6 +301,17 @@ impl Workspace {
 
     /// Shows the Changes tab, at `scope` when one is given.
     pub(super) fn open_changes(&mut self, scope: Option<Scope>, cx: &mut Context<Self>) {
+        self.place_changes(cx);
+        self.sync_changes(cx);
+        if let (Some(scope), Some((panel, _))) = (scope, &self.panel.changes) {
+            panel.update(cx, |panel, cx| panel.show(scope, cx));
+        }
+        cx.notify();
+    }
+
+    /// Puts the Changes tab in the panel, for [`Self::sync_changes`] to tell
+    /// it what it shows.
+    pub(super) fn place_changes(&mut self, cx: &mut Context<Self>) {
         if self.panel.changes.is_none() {
             let panel = cx.new(ChangesPanel::new);
             let events = cx.subscribe(&panel, |this, _, event, cx| this.changes_event(event, cx));
@@ -300,11 +321,6 @@ impl Workspace {
             PanelTab::Tool(ToolTab::Changes),
             &prefs::get(cx).panel_tools,
         );
-        self.sync_changes(cx);
-        if let (Some(scope), Some((panel, _))) = (scope, &self.panel.changes) {
-            panel.update(cx, |panel, cx| panel.show(scope, cx));
-        }
-        cx.notify();
     }
 
     /// Tells the Changes tab, if open, which thread shows and its turns.
@@ -498,6 +514,21 @@ impl Workspace {
             mac_apps: cfg!(target_os = "macos"),
             browser: tern_preview_view::host::SUPPORTED,
             project: self.project_here().is_some(),
+        }
+    }
+
+    /// What `thread` has, on screen or not, as [`Self::launcher_place`].
+    pub(super) fn place_of(&self, thread: &ThreadShell) -> Place {
+        let folder = tern_core::menus::thread_folder(thread, &self.shell().projects);
+        Place {
+            thread: true,
+            folder: folder.is_some(),
+            git_repo: folder
+                .and_then(|folder| self.folder_git_status(folder))
+                .map(|status| status.is_repo),
+            pull_request: self.pull_request_of(thread).is_some(),
+            project: true,
+            ..self.launcher_place()
         }
     }
 

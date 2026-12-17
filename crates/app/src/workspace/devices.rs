@@ -89,6 +89,45 @@ impl Workspace {
 
     /// Opens the device tab on the list, or on the device the thread shows.
     pub(super) fn show_devices(&mut self, cx: &mut Context<Self>) {
+        self.make_device_list(cx);
+        self.sync_devices(cx);
+        if let Some((list, _)) = &self.panel.devices {
+            list.update(cx, |list, cx| list.probe(cx));
+        }
+        // A device floating over the conversation comes into the tab.
+        if let (Some(thread), Some((device, _, _))) = (self.selected.clone(), &self.device) {
+            let device = device.clone();
+            self.unfloat_device(&thread, &device);
+            self.sync_player(cx);
+        }
+        self.panel
+            .tabs
+            .open(PanelTab::Tool(ToolTab::Device), &prefs::get(cx).panel_tools);
+        cx.notify();
+    }
+
+    /// Puts the device tab in the panel of `thread`, which is not on screen.
+    /// It is told its devices as the thread comes back.
+    pub(super) fn place_devices(&mut self, thread: &ThreadId, cx: &mut Context<Self>) {
+        self.make_device_list(cx);
+        // Else the tab goes again as the thread shows with its device
+        // floating over the conversation.
+        let floating: Vec<String> = self
+            .device_state()
+            .sessions
+            .iter()
+            .filter(|session| &session.thread_id == thread)
+            .map(|session| session.device_id.clone())
+            .collect();
+        for device in floating {
+            self.unfloat_device(thread, &device);
+        }
+        self.panel
+            .tabs
+            .open(PanelTab::Tool(ToolTab::Device), &prefs::get(cx).panel_tools);
+    }
+
+    fn make_device_list(&mut self, cx: &mut Context<Self>) {
         if self.panel.devices.is_none() {
             let this = cx.weak_entity();
             let set_up: SetUpDevices = Rc::new(move |window, cx| {
@@ -112,21 +151,7 @@ impl Workspace {
                 }
             });
             self.panel.devices = Some((list, events));
-            self.sync_devices(cx);
         }
-        if let Some((list, _)) = &self.panel.devices {
-            list.update(cx, |list, cx| list.probe(cx));
-        }
-        // A device floating over the conversation comes into the tab.
-        if let (Some(thread), Some((device, _, _))) = (self.selected.clone(), &self.device) {
-            let device = device.clone();
-            self.unfloat_device(&thread, &device);
-            self.sync_player(cx);
-        }
-        self.panel
-            .tabs
-            .open(PanelTab::Tool(ToolTab::Device), &prefs::get(cx).panel_tools);
-        cx.notify();
     }
 
     /// Tells the list and the setup what the server has now.

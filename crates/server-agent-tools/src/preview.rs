@@ -65,7 +65,7 @@ impl AgentTools<'_> {
         self.previews.request(thread, tab, operation, timeout).await
     }
 
-    async fn preview_status(&self, name: &str, input: &Value) -> ToolResult {
+    pub(crate) async fn preview_status(&self, name: &str, input: &Value) -> ToolResult {
         let answer = self.ask(name, input).await?;
         let status = serde_json::from_value::<Status>(answer).map_err(|_| malformed())?;
         serde_json::to_value(status).map_err(|error| error.to_string())

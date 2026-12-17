@@ -19,8 +19,16 @@ use tern_protocol::preview_automation::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-pub const NOT_CONNECTED: &str = "No tern app is connected to this server, so there is no preview browser to use. Ask the user to open tern.";
-const GONE: &str = "The tern app disconnected before it answered, so it is not known whether this happened. Call preview_status to see its tabs now.";
+pub const NOT_CONNECTED: &str = "No tern app is connected to this server, so there is no window to use. Ask the user to open tern.";
+/// What to do about a request whose end is not known.
+fn check(operation: &Operation) -> &'static str {
+    match operation {
+        Operation::OpenPanel { .. } => {
+            "Ask the user whether the tab shows before you open it again."
+        }
+        _ => "Call preview_status to see its tabs now.",
+    }
+}
 
 /// What an app has past a request's own time to say that it ran out.
 const GRACE: Duration = Duration::from_secs(1);
@@ -85,7 +93,7 @@ impl Inner {
     }
 
     /// Forgets the app on socket `client`. Dropping a waiting sender wakes its
-    /// request with [`GONE`].
+    /// request, which says the app is gone.
     fn forget(&mut self, client: u64) {
         self.apps.remove(&client);
         self.assigned.retain(|_, assigned| *assigned != client);
@@ -216,7 +224,7 @@ impl PreviewBridge {
         operation: Operation,
         timeout: Duration,
     ) -> Answer {
-        let read = operation.is_read();
+        let (read, check) = (operation.is_read(), check(&operation));
         let (waiting, answer) = {
             let mut inner = self.inner();
             let client = inner
@@ -252,13 +260,15 @@ impl PreviewBridge {
         drop(waiting);
         match answered {
             Ok(Ok(answer)) => answer,
-            Ok(Err(_)) => Err(GONE.to_owned()),
+            Ok(Err(_)) => Err(format!(
+                "The tern app disconnected before it answered, so it is not known whether this happened. {check}"
+            )),
             Err(_) if read => Err(format!(
                 "The tern app did not answer within {} ms.",
                 timeout.as_millis()
             )),
             Err(_) => Err(format!(
-                "The tern app did not answer within {} ms, so it is not known whether this happened. Call preview_status before trying again.",
+                "The tern app did not answer within {} ms, so it is not known whether this happened. {check}",
                 timeout.as_millis()
             )),
         }
@@ -370,7 +380,8 @@ mod tests {
         let asked = ask(&bridge, "t", None);
         next(&mut first).await;
         drop(first);
-        assert_eq!(asked.await.expect("joined"), Err(GONE.to_owned()));
+        let gone = asked.await.expect("joined");
+        assert!(gone.is_err_and(|why| why.contains("disconnected")));
         let again = ask(&bridge, "t", None);
         done(&bridge, 2, &next(&mut second).await).expect("answered");
         assert_eq!(again.await.expect("joined"), Ok(json!({ "by": 2 })));

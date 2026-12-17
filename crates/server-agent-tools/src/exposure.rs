@@ -7,6 +7,10 @@ use tern_server_wire::own_tools::current_tool_name;
 
 use super::{AgentTools, text};
 
+/// The most tools a search answers: upstream's ten, and the panel's one tool,
+/// which many searches match beside the tools they are for.
+const FOUND: usize = 11;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Deferred,
@@ -84,12 +88,20 @@ impl AgentTools<'_> {
             .filter_map(|tool| {
                 let name = text(tool, "name");
                 let description = text(tool, "description").to_lowercase();
+                // What one tool for many things is for, as good as its name.
+                let tabs = tool["inputSchema"]["properties"]["tab"]["enum"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .flat_map(|tab| tab.split('-'))
+                    .collect::<HashSet<_>>();
                 let score = terms
                     .iter()
                     .map(|term| {
                         if **term == *name {
                             100
-                        } else if name.contains(&**term) {
+                        } else if name.contains(&**term) || tabs.contains(&**term) {
                             3
                         } else {
                             usize::from(description.contains(&**term))
@@ -104,7 +116,7 @@ impl AgentTools<'_> {
         let proxy = self.exposure_mode == Some(Mode::Proxy);
         let mut tools = Vec::new();
         let mut bytes = 12;
-        for (_, tool) in ranked.into_iter().take(10) {
+        for (_, tool) in ranked.into_iter().take(FOUND) {
             let mut result = json!({"name": tool["name"], "description": tool["description"]});
             if proxy {
                 result["inputSchema"] = tool["inputSchema"].clone();

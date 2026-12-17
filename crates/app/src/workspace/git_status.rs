@@ -237,10 +237,15 @@ impl Workspace {
     /// may start from it is [`Self::git_status_unsettled`].
     pub(super) fn git_status(&self) -> Option<&VcsStatus> {
         let (_, _, cwd) = self.git_target()?;
+        self.folder_git_status(&cwd)
+    }
+
+    /// The last Git status read for `cwd`, if one was.
+    pub(super) fn folder_git_status(&self, cwd: &str) -> Option<&VcsStatus> {
         if self.status() != Some(&ConnectionStatus::Connected) {
             return None;
         }
-        self.thread_git.reads.shown_status(&cwd)
+        self.thread_git.reads.shown_status(cwd)
     }
 
     /// Why the status shown for `cwd` may be out of date, if it may: no Git

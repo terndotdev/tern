@@ -6541,7 +6541,7 @@
   },
   {
     "name": "tool_search",
-    "description": "Find tern tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: threads (tern_thread_*), projects (tern_project_*), worktrees, preview_* browser, device_*, html_preview/html_render, schedule_task, pull requests and guides, attachments, request_secret, environment links. Exact names work too.",
+    "description": "Find tern tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: threads (tern_thread_*), projects (tern_project_*), worktrees, preview_* browser, device_*, html_preview/html_render, opening a right panel tab such as a file, diff, search or terminal (tern_panel_open), schedule_task, pull requests and guides, attachments, request_secret, environment links. Exact names work too.",
     "inputSchema": {
       "type": "object",
       "properties": {

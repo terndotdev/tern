@@ -115,6 +115,7 @@ mod open_files;
 mod open_in_editor;
 mod own_panel;
 mod palette;
+mod panel_agents;
 mod preview_agents;
 mod previews;
 mod project_search;
@@ -421,6 +422,8 @@ pub struct Workspace {
     side_chats: tern_conversation::side_chat::SideChats<SideChatDraft>,
     /// Gives up on a side chat the shell does not list in time.
     _side_chat_wait: Option<Task<()>>,
+    /// The agent that waits for the side chat on its way, if one asked for it.
+    side_chat_asked: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
     /// Keeps the Changes tab on the thread's turns as they end.
     _thread_view_changes: Subscription,
     /// Draws the conversation again whenever the workspace changes, since
@@ -707,6 +710,7 @@ impl Workspace {
             _side_view_events: side_view_events,
             side_chats: Default::default(),
             _side_chat_wait: None,
+            side_chat_asked: None,
             _thread_view_changes: thread_view_changes,
             _thread_view_follows: thread_view_follows,
             locale,
@@ -1047,6 +1051,7 @@ impl Workspace {
         // another.
         self.side_chats.clear();
         self._side_chat_wait = None;
+        self.side_chat_asked = None;
         self.select(None, cx);
         self.picked.clear();
         self.draft = None;
@@ -1106,18 +1111,19 @@ impl Workspace {
         self.sync_rewind(cx);
         // `/side` asks the server to fork a side chat, which not every
         // server can.
-        let side_chats = self
-            .servers
-            .active()
-            .and_then(|server| server.config.as_ref())
-            .map(|config| {
-                config
-                    .environment
-                    .as_ref()
-                    .is_some_and(|environment| environment.capabilities.side_chats)
-            });
+        let side_chats = self.side_chat_support();
         self.thread_view
             .update(cx, |view, _| view.set_side_chat_support(side_chats));
+    }
+
+    /// Whether the active server forks side chats, once it said so.
+    fn side_chat_support(&self) -> Option<bool> {
+        let environment = &self.server_config()?.environment;
+        Some(
+            environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.side_chats),
+        )
     }
 
     /// Takes in the active server's providers: the models they offer and

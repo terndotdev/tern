@@ -33,6 +33,24 @@ impl Workspace {
             window.focus(&self.focus_handle, cx);
             return;
         }
+        if !self.place_project_search(window, cx) {
+            return;
+        }
+        self.sync_project_search(cx);
+        if let Some((panel, _)) = &self.panel.project_search {
+            panel.update(cx, |panel, cx| panel.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Puts the Search tab in the panel, for [`Self::sync_project_search`] to
+    /// tell it what it searches. False when the user hid the tool.
+    pub(super) fn place_project_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let tab = PanelTab::Tool(ToolTab::Search);
         if self.panel.project_search.is_none() {
             let panel = cx.new(|cx| SearchPanel::new(window, cx));
             let events = cx.subscribe(&panel, |this, panel, event, cx| {
@@ -46,13 +64,9 @@ impl Workspace {
         if !self.panel.tabs.contains(&tab) {
             // The user hid the tool.
             self.drop_project_search();
-            return;
+            return false;
         }
-        self.sync_project_search(cx);
-        if let Some((panel, _)) = &self.panel.project_search {
-            panel.update(cx, |panel, cx| panel.focus(window, cx));
-        }
-        cx.notify();
+        true
     }
 
     /// Tells the Search tab, if open, which folder to search: the thread's

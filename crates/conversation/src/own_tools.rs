@@ -126,6 +126,7 @@ const LABELS: &[(&str, &str, &str, &str, &str)] = &[
     ("tern_worktree_list", "Listed workspace branches", "작업 공간 브랜치 목록 확인함", "List workspace branches?", "작업 공간 브랜치 목록을 확인할까요?"),
     ("tern_preview_list", "Listed preview tabs", "미리보기 탭 목록 확인함", "List preview tabs?", "미리보기 탭 목록을 확인할까요?"),
     ("tern_preview_close", "Closed a preview tab", "미리보기 탭 닫음", "Close a preview tab?", "미리보기 탭을 닫을까요?"),
+    ("tern_panel_open", "Opened a panel tab", "패널 탭 엶", "Open a panel tab?", "패널 탭을 열까요?"),
     ("tern_environment_read", "Read environment preferences", "환경 설정 읽음", "Read environment preferences?", "환경 설정을 읽을까요?"),
     ("tern_environment_links", "Listed linked environments", "연결된 환경 목록 확인함", "List linked environments?", "연결된 환경 목록을 확인할까요?"),
     ("tern_environment_link", "Asked to link an environment", "환경 연결 요청함", "Link an environment?", "환경을 연결할까요?"),
