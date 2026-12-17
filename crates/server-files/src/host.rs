@@ -488,7 +488,7 @@ mod tests {
 
     fn host_reads() -> std::sync::Arc<Reads> {
         let base = std::path::Path::new("/synthetic");
-        Reads::with_paths("/synthetic", Some(ServerPaths::own(base, base)))
+        Reads::with_paths("/synthetic", Some(ServerPaths::own(base, base, None)))
     }
 
     #[test]

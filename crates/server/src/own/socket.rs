@@ -392,9 +392,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             start_unary(socket, id, |socket, id| async move {
                 let own = socket.own.clone();
                 let server = own.server_paths();
-                let home = std::env::home_dir()
-                    .map(|home| home.display().to_string())
-                    .unwrap_or_default();
+                let home = own.home();
                 let projects = own.projects.clone();
                 let answer = tokio::task::spawn_blocking(move || {
                     let input = input?;

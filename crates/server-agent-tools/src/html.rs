@@ -400,7 +400,7 @@ mod tests {
         fn files(&self, full: bool) -> Files {
             Files {
                 within: (!full).then(|| self.folder.clone()),
-                server: ServerPaths::own(&self.root, &self.root.join("state")),
+                server: ServerPaths::own(&self.root, &self.root.join("state"), None),
             }
         }
 

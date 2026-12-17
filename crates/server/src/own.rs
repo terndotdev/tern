@@ -96,6 +96,8 @@ pub struct Own {
     base_dir: PathBuf,
     /// Where the server started, as upstream's `cwd`.
     cwd: PathBuf,
+    /// The home new worktrees go under and `~` in the settings names ([`worktrees_home`]).
+    home: Option<PathBuf>,
     pub access: Arc<access::Access>,
     /// What own mode says about itself, once it listens.
     environment: OnceLock<environment::Environment>,
@@ -216,6 +218,7 @@ impl Own {
     ) -> Result<Arc<Self>, OpenError> {
         let base_dir = base_dir.into();
         let cwd = cwd.into();
+        let home = worktrees_home(&tools);
         let state = state_dir(&base_dir);
         let lock = lock::acquire(&state).map_err(OpenError::Lock)?;
         let db = Arc::new(db::Database::open(&state).map_err(OpenError::Database)?);
@@ -251,8 +254,8 @@ impl Own {
         turns.attach_terminals(terminals.clone());
         let assets = assets::Assets::new(&base_dir, &state);
         let worktrees = tern_server_vcs::worktrees::Worktrees::new(
-            crate::reads::ServerPaths::own(&base_dir, &state).worktrees_dir(),
-            std::env::home_dir()
+            crate::reads::ServerPaths::own(&base_dir, &state, home.as_deref()).worktrees_dir(),
+            home.as_deref()
                 .map(|home| home.display().to_string())
                 .unwrap_or_default(),
         );
@@ -295,8 +298,11 @@ impl Own {
         let vcs = vcs::Vcs::new(db.clone(), settings.clone(), source_control.clone());
         let scheduled_tasks =
             scheduled_tasks::ScheduledTasks::new(db.clone(), threads.clone(), state.clone());
-        let file_reads =
-            crate::reads::Reads::new(crate::reads::ServerPaths::own(&base_dir, &state));
+        let file_reads = crate::reads::Reads::new(crate::reads::ServerPaths::own(
+            &base_dir,
+            &state,
+            home.as_deref(),
+        ));
         let hostname = sysinfo::System::host_name().unwrap_or_default();
         let usage = Arc::new(tern_server_usage::Usage::new(tern_server_usage::host_id(
             &base_dir, &hostname,
@@ -305,6 +311,7 @@ impl Own {
             mcp_exposure: tern_server_agent_tools::Exposure::default(),
             base_dir,
             cwd,
+            home,
             access,
             environment: OnceLock::new(),
             settings,
@@ -390,7 +397,15 @@ impl Own {
     /// The server's own folders: its worktrees and the files it keeps to
     /// itself.
     pub fn server_paths(&self) -> crate::reads::ServerPaths {
-        crate::reads::ServerPaths::own(&self.base_dir, &self.state_dir())
+        crate::reads::ServerPaths::own(&self.base_dir, &self.state_dir(), self.home.as_deref())
+    }
+
+    /// The home `~` in the settings names, empty when there is none.
+    pub fn home(&self) -> String {
+        self.home
+            .as_deref()
+            .map(|home| home.display().to_string())
+            .unwrap_or_default()
     }
 
     fn state_dir(&self) -> PathBuf {
@@ -608,6 +623,16 @@ pub fn packed_bridge_beside(exe: &Path) -> Option<PathBuf> {
 /// Upstream's state folder for a base folder given on the command line.
 fn state_dir(base_dir: &Path) -> PathBuf {
     base_dir.join("userdata")
+}
+
+/// The home new worktrees go under (`~/.tern/worktrees`): `HOME` as `tools` sets it for the
+/// Git and shells the server runs, so a scratch home keeps a test's worktrees in it, else this
+/// process's. `tools` removing `HOME` leaves none, and worktrees then stay in the base folder.
+fn worktrees_home(tools: &identity::Tools) -> Option<PathBuf> {
+    match tools.env.iter().rev().find(|(key, _)| key == "HOME") {
+        Some((_, home)) => home.as_ref().map(PathBuf::from),
+        None => std::env::home_dir(),
+    }
 }
 
 /// The current time, in epoch milliseconds.

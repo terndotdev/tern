@@ -119,18 +119,34 @@ impl Reads {
 pub struct ServerPaths {
     pub base_dir: String,
     state_dir: String,
+    /// The home of the user the server runs for, when it has one.
+    home: Option<String>,
 }
 
 impl ServerPaths {
-    /// The folders of the base folder the server serves.
-    pub fn own(base_dir: &Path, state_dir: &Path) -> Self {
+    /// The folders of the base folder the server serves, with `home` for the worktrees folder.
+    pub fn own(base_dir: &Path, state_dir: &Path, home: Option<&Path>) -> Self {
         Self {
             base_dir: base_dir.to_string_lossy().into_owned(),
             state_dir: state_dir.to_string_lossy().into_owned(),
+            home: home
+                .map(|home| home.to_string_lossy().into_owned())
+                .filter(|home| !home.is_empty()),
         }
     }
 
+    /// Where new worktrees go while `worktreesDirectory` is empty: `~/.tern/worktrees`, a short
+    /// path without spaces, or the base folder's `worktrees` when there is no home.
     pub fn worktrees_dir(&self) -> String {
+        match &self.home {
+            Some(home) => node::join(&[home, ".tern", "worktrees"]),
+            None => self.former_worktrees_dir(),
+        }
+    }
+
+    /// The base folder's `worktrees`, where new worktrees went before `~/.tern/worktrees`. The
+    /// worktrees threads keep there stay managed.
+    pub fn former_worktrees_dir(&self) -> String {
         node::join(&[&self.base_dir, "worktrees"])
     }
 
@@ -202,4 +218,24 @@ pub async fn answer(
     })
     .await
     .unwrap_or(Outcome::Unanswered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_worktrees_go_under_the_home_and_the_base_folder_keeps_its_former_ones() {
+        let base = Path::new("/base");
+        let state = Path::new("/base/userdata");
+        let with_home = ServerPaths::own(base, state, Some(Path::new("/home/me")));
+        assert_eq!(with_home.worktrees_dir(), "/home/me/.tern/worktrees");
+        assert_eq!(with_home.former_worktrees_dir(), "/base/worktrees");
+        // Without a home, new worktrees stay where they went before.
+        for home in [None, Some(Path::new(""))] {
+            let without = ServerPaths::own(base, state, home);
+            assert_eq!(without.worktrees_dir(), "/base/worktrees");
+            assert_eq!(without.former_worktrees_dir(), "/base/worktrees");
+        }
+    }
 }

@@ -45,7 +45,7 @@ fn only_files_in_the_threads_folder_open() {
     };
     link("secret.txt", "out.txt");
     link("project/src/a.rs", "in.rs");
-    let server = ServerPaths::own(&folder, &state);
+    let server = ServerPaths::own(&folder, &state, None);
     let open = |path: &str| in_folder(path, &folder, &server);
 
     let found = Ok("src/a.rs".to_owned());

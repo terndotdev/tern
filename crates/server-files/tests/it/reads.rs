@@ -36,7 +36,7 @@ impl World {
         let state = Path::new(&base).join("userdata");
         std::fs::create_dir_all(state.join("secrets"))?;
         std::fs::write(state.join("statev2.sqlite"), b"SQLite format 3\0")?;
-        let paths = ServerPaths::own(Path::new(&base), &state);
+        let paths = ServerPaths::own(Path::new(&base), &state, None);
         let reads = Reads::with_paths("/HOME", Some(paths));
         Ok(Self {
             _dirs: [seed_dir, base_dir],

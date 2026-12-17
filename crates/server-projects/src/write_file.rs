@@ -461,7 +461,7 @@ mod tests {
         // The server keeps its data inside the project, as when a project
         // is the home folder.
         let base = std::path::Path::new(&root).join(".server");
-        let server = ServerPaths::own(&base, &base.join("userdata"));
+        let server = ServerPaths::own(&base, &base.join("userdata"), None);
         Folder {
             _dir: dir,
             root,
