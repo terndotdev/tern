@@ -229,7 +229,7 @@ static EN: Text = Text {
     setting_follow_up_help: if cfg!(target_os = "linux") {
         "Choose whether a message waits for the run to end or joins it now. Hold Ctrl while clicking Send to switch for one message."
     } else {
-        "What a message sent while a run goes does: wait for the run to end, or go into it now. Hold ⌘ while you click the send button, or press ⌘ + Enter, to do the other for one message."
+        "Choose whether a message waits for the run to end or joins it now. Hold ⌘ while clicking Send to switch for one message."
     },
     setting_follow_up_shortcut_help: |shortcut| format!("You can also press {shortcut}."),
     setting_follow_up_keywords: "follow-up queue steer send run composer",
@@ -344,7 +344,7 @@ static KO: Text = Text {
     setting_follow_up_help: if cfg!(target_os = "linux") {
         "실행 중에 보낸 메시지를 실행이 끝난 뒤 보낼지, 지금 실행에 보낼지 정해요. Ctrl 키를 누른 채 보내기 버튼을 누르면 그 메시지만 반대로 보내요."
     } else {
-        "실행 중에 보낸 메시지를 실행이 끝난 뒤 보낼지, 지금 실행에 보낼지 정해요. ⌘ 키를 누른 채 보내기 버튼을 누르거나 ⌘ + Enter를 누르면 그 메시지만 반대로 보내요."
+        "실행 중에 보낸 메시지를 실행이 끝난 뒤 보낼지, 지금 실행에 보낼지 정해요. ⌘ 키를 누른 채 보내기 버튼을 누르면 그 메시지만 반대로 보내요."
     },
     setting_follow_up_shortcut_help: |shortcut| format!("{shortcut} 키를 눌러도 돼요."),
     setting_follow_up_keywords: "follow-up queue steer 대기 지금 보내기 실행 입력창",
