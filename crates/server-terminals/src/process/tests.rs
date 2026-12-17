@@ -3,6 +3,7 @@ use std::path::Path;
 
 use nix::sys::signal::Signal;
 
+use super::shell::shell_args;
 use super::*;
 
 #[test]
@@ -126,7 +127,24 @@ fn resolves_shell_candidates_with_override_and_deduplication() {
     let candidates = resolve_shell_candidates(Some("/bin/bash"), &base);
     assert_eq!(candidates[0].shell, "/bin/bash");
     assert_eq!(candidates[1].shell, "/bin/zsh");
-    assert_eq!(candidates[1].args, vec!["-o", "nopromptsp"]);
+    let zsh_args: &[&str] = if cfg!(target_os = "macos") {
+        &["-l", "-o", "nopromptsp"]
+    } else {
+        &["-o", "nopromptsp"]
+    };
+    assert_eq!(candidates[1].args, zsh_args);
+}
+
+#[test]
+fn starts_zsh_and_bash_as_login_shells_only_on_macos() {
+    assert_eq!(shell_args("zsh", true), ["-l", "-o", "nopromptsp"]);
+    assert_eq!(shell_args("zsh", false), ["-o", "nopromptsp"]);
+    assert_eq!(shell_args("bash", true), ["-l"]);
+    assert!(shell_args("bash", false).is_empty());
+    for other in ["sh", "fish", "nu", "pwsh"] {
+        assert!(shell_args(other, true).is_empty(), "{other}");
+        assert!(shell_args(other, false).is_empty(), "{other}");
+    }
 }
 
 #[test]
