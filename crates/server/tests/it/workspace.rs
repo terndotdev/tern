@@ -383,6 +383,18 @@ async fn worktree_launches() -> TestResult {
         PathBuf::from(worktree.ok_or("fixture thread has no worktree")?),
     );
     assert!(branch.starts_with("tern/"), "{branch}");
+    // With `worktreesDirectory` empty, it goes under the home's `.tern/worktrees`, here the
+    // scratch home the server's Git runs with.
+    let home = root
+        .parent()
+        .ok_or("fixture root has no parent")?
+        .join("home");
+    assert_eq!(
+        worktree.parent(),
+        Some(home.join(".tern/worktrees/main").as_path()),
+        "{}",
+        worktree.display()
+    );
     assert_eq!(
         std::fs::read_to_string(worktree.join("setup.txt"))?,
         "prepared"
