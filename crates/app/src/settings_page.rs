@@ -2054,7 +2054,7 @@ fn row_with_help(
 }
 
 fn follow_up_help(item: Item, help: &str, cx: &App) -> Option<String> {
-    if !cfg!(target_os = "linux") || item != Item::FollowUp {
+    if item != Item::FollowUp {
         return None;
     }
     let shortcut = crate::keymap::symbols_for("composer.sendAlternate", cx)?;
@@ -2287,7 +2287,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[gpui_kit::test]
     fn follow_up_help_shows_the_effective_shortcut(cx: &mut TestAppContext) {
         use crate::keybindings::Overrides;
@@ -2296,27 +2295,35 @@ mod tests {
         use tern_l10n::Locale;
         use tern_ui::text::ChosenLocale;
 
+        // The default chord, and a saved Command+Backtick, as each platform
+        // writes them.
+        let (modifier, default, other) = if cfg!(target_os = "linux") {
+            ("Ctrl", "Ctrl+Enter", "Super+`")
+        } else {
+            ("⌘", "⌘⏎", "⌘`")
+        };
         cx.update(|cx| {
-            for (locale, default, override_text) in [
+            for (locale, default_text, override_text) in [
                 (
                     Locale::English,
-                    "You can also press Ctrl+Enter.",
-                    "You can also press Super+`.",
+                    format!("You can also press {default}."),
+                    format!("You can also press {other}."),
                 ),
                 (
                     Locale::Korean,
-                    "Ctrl+Enter 키를 눌러도 돼요.",
-                    "Super+` 키를 눌러도 돼요.",
+                    format!("{default} 키를 눌러도 돼요."),
+                    format!("{other} 키를 눌러도 돼요."),
                 ),
             ] {
                 cx.set_global(ChosenLocale(Some(locale)));
                 let [_, help, _] = super::item_texts(Item::FollowUp, cx);
-                assert!(help.contains("Ctrl"));
+                assert!(help.contains(modifier));
+                assert!(!help.contains("Enter"), "{help}");
                 for (saved, suffix) in [
-                    (json!({}), Some(default)),
+                    (json!({}), Some(default_text.as_str())),
                     (
                         json!({"composer.sendAlternate": "cmd-`"}),
-                        Some(override_text),
+                        Some(override_text.as_str()),
                     ),
                     (json!({"composer.sendAlternate": null}), None),
                 ] {
