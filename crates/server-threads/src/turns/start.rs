@@ -784,8 +784,8 @@ impl Turns {
             if !missed.items.is_empty() {
                 let created_at = iso(Timestamp::now().as_millisecond());
                 let provider_thread_id_str = text(&context.provider_thread, "id");
-                let prepared = super::handoff_budget::prepare_provider_handoff(
-                    super::handoff_budget::PrepareInput {
+                let prepared =
+                    super::handoff::prepare_provider_handoff(super::handoff::PrepareInput {
                         thread_id: &thread_id,
                         source_thread_id: None,
                         target_run_id: &run_id,
@@ -801,8 +801,7 @@ impl Turns {
                         runs: &missed.runs,
                         items: &missed.items,
                         created_at: &created_at,
-                    },
-                );
+                    });
                 handoffs.push(prepared.handoff);
             }
             // Missed images ride on the prompt, as history delivery is text only.
@@ -813,9 +812,9 @@ impl Turns {
         if !handoffs.is_empty() {
             // The native context estimate only counts against a known model window, which the
             // providers own mode runs do not report.
-            let delivery = super::handoff_budget::deliver_context_handoffs(
+            let delivery = super::handoff::deliver_context_handoffs(
                 session.runtime.as_ref(),
-                super::handoff_budget::DeliverInput {
+                super::handoff::DeliverInput {
                     handoffs: &handoffs,
                     provider_thread: &running_thread,
                     model_selection: &model_selection,
@@ -917,7 +916,7 @@ impl Turns {
                     ("toProviderThreadId", running_thread["id"].clone()),
                     ("delivery", delivery),
                 ],
-                super::handoff_budget::CONTEXT_HANDOFF_FIELDS,
+                super::handoff::CONTEXT_HANDOFF_FIELDS,
             )));
         }
         self.persist_handoffs(&thread_id, &context.run, &delivered);

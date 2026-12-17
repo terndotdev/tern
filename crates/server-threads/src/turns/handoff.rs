@@ -7,24 +7,185 @@
 //! The start marks the old native thread broken, asks the session for a fresh one
 //! (`ensureThread` with `forceNewNativeThread`), and records a `full_thread_summary` handoff of
 //! the kept history with its transfer and a "Recovered context" item at the run's start. Before
-//! the turn starts, [`super::handoff_budget::deliver_context_handoffs`] fits the handoff into the
-//! turn's budget and the prompt carries it ahead of the user's text (`withInlineContext`); the
-//! handoff is recorded `pending` on the native thread, then `inline` once the provider accepted
-//! the turn.
+//! the turn starts, [`deliver_context_handoffs`] fits the handoff into the turn's budget and the
+//! prompt carries it ahead of the user's text (`withInlineContext`); the handoff is recorded
+//! `pending` on the native thread, then `inline` once the provider accepted the turn.
+//!
+//! What a handoff carries, which ones a run delivers and how they fit its budget are decided in
+//! `tern-server-threads-model`'s `turns::handoff`, re-exported here. This module reads the
+//! configured cap, allocates the ids, asks the session for its context window, injection and a
+//! fresh native thread, and writes the records.
 
 use std::sync::Arc;
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
+use tern_server_provider::{Operation, SessionRuntime};
+use tern_server_threads_model::turns::handoff::recover::{
+    self, Attempts, FreshThread, Reach, Recovered,
+};
+pub use tern_server_threads_model::turns::handoff::recover::{Missed, RecoveryReason};
+use tern_server_threads_model::turns::handoff::{self as decide, EXCEEDED, UNCERTAIN};
+pub use tern_server_threads_model::turns::handoff::{
+    CONTEXT_HANDOFF_FIELDS, PrepareInput, PreparedHandoff, handoff_budget, handoff_byte_cap,
+    historical_message, render_history, select_history,
+};
 
 use super::batch::Batch;
-use super::handoff_budget::{self, PrepareInput};
-use super::schemas::ordered;
+use super::ids;
 use super::start::{NotStarted, run_current, write_events};
 use super::write::{self, Domain, Writer};
 use super::{Session, Turns};
 use crate::threads::thread::iso;
+
+/// `handoffTokenCapConfig`: reads `TERN_CONTEXT_HANDOFF_TOKEN_CAP`, defaulting to 16,000 and
+/// clamping to `[1024, 64000]`.
+pub fn handoff_token_cap() -> i64 {
+    decide::token_cap(
+        std::env::var("TERN_CONTEXT_HANDOFF_TOKEN_CAP")
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// `ContextHandoffService.prepareProviderHandoff` + `transferId` allocation.
+pub fn prepare_provider_handoff(mut input: PrepareInput<'_>) -> PreparedHandoff {
+    let thread_id = input.thread_id;
+    let transfer_id = decide::transfer_id(input.transfer_id.take(), input.transfer_type, |kind| {
+        ids::context_transfer(kind, thread_id, thread_id)
+    });
+    let handoff_id = ids::allocate_context_handoff(
+        input.thread_id,
+        input.from_provider_instance_id,
+        input.to_provider_instance_id,
+    );
+    decide::prepare_provider_handoff(
+        input,
+        transfer_id,
+        handoff_id,
+        handoff_byte_cap(handoff_token_cap()),
+    )
+}
+
+/// `ContextHandoffService.prepareLegacyImport` (replaces `handoffs.prepareLegacyImport`).
+pub fn prepare_legacy_import(
+    thread_id: &str,
+    target_run_id: &str,
+    to_provider_thread_id: &str,
+    to_provider_instance_id: &str,
+    items: &[Value],
+    created_at: &str,
+) -> Value {
+    let handoff_id = ids::allocate_context_handoff(thread_id, "legacy", to_provider_instance_id);
+    decide::prepare_legacy_import(
+        thread_id,
+        target_run_id,
+        to_provider_thread_id,
+        items,
+        created_at,
+        handoff_id,
+        handoff_byte_cap(handoff_token_cap()),
+    )
+}
+
+/// Result of `deliver_context_handoffs`.
+#[derive(Default)]
+pub struct DeliveredHandoffs {
+    pub context: String,
+    pub delivered: Vec<Value>,
+}
+
+/// Input to `deliver_context_handoffs` (replaces `handoffs.deliver`).
+pub struct DeliverInput<'a> {
+    pub handoffs: &'a [Value],
+    pub provider_thread: &'a Map<String, Value>,
+    pub model_selection: &'a Value,
+    pub cwd: &'a str,
+    pub user_text: &'a str,
+    pub attachments: &'a [Value],
+    pub native_context_estimate: i64,
+    pub already_delivered_item_ids: &'a [Value],
+    pub defer_inline: bool,
+}
+
+/// `deliverContextHandoffs` on the session's runtime, with `handoffBudget`.
+/// Calls `persist` around native injection and before inline prompt delivery.
+pub async fn deliver_context_handoffs(
+    runtime: &dyn SessionRuntime,
+    input: DeliverInput<'_>,
+    persist: impl Fn(&[Value]),
+) -> Result<DeliveredHandoffs, String> {
+    let native_thread_id = decide::native_thread_id(input.provider_thread);
+    let pending = decide::undelivered(input.handoffs, native_thread_id);
+    let supports_inject = runtime.supports(Operation::InjectHistory);
+    if decide::nothing_to_deliver(&pending, input.defer_inline, supports_inject) {
+        return Ok(DeliveredHandoffs::default());
+    }
+
+    let model_context_window = runtime
+        .context_window(json!({
+            "modelSelection": input.model_selection,
+            "previousSelection": input.model_selection,
+            "cwd": input.cwd,
+        }))
+        .await
+        .ok()
+        .and_then(|answer| decide::answered_window(&answer));
+    let budget = handoff_budget(
+        handoff_token_cap(),
+        input.user_text,
+        input.attachments,
+        input.provider_thread,
+        input.native_context_estimate,
+        model_context_window,
+    );
+
+    let Some(selected) = decide::fit(
+        &pending,
+        input.provider_thread,
+        input.already_delivered_item_ids,
+        budget,
+    ) else {
+        if input.defer_inline {
+            return Ok(DeliveredHandoffs::default());
+        }
+        return Err(EXCEEDED.to_owned());
+    };
+    let make_records =
+        |status: &str| decide::delivery_records(&pending, native_thread_id, status, &selected);
+
+    if supports_inject && native_thread_id.is_some() {
+        if decide::uncertain(&pending, native_thread_id) {
+            return Err(UNCERTAIN.to_owned());
+        }
+        persist(&make_records("pending"));
+        let injected = runtime
+            .run(
+                Operation::InjectHistory,
+                decide::inject_input(input.provider_thread, &selected),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if injected == Value::Bool(true) {
+            persist(&make_records("injected"));
+            return Ok(DeliveredHandoffs::default());
+        }
+    } else {
+        persist(&make_records("pending"));
+    }
+
+    if input.defer_inline {
+        let restored: Vec<Value> = pending.iter().map(|h| (*h).clone()).collect();
+        persist(&restored);
+        return Ok(DeliveredHandoffs::default());
+    }
+
+    Ok(DeliveredHandoffs {
+        context: render_history(&selected.messages, &selected.context),
+        delivered: make_records("inline"),
+    })
+}
 
 type Record = Map<String, Value>;
 
@@ -51,36 +212,6 @@ pub(super) struct Recovery {
     pub item: Record,
 }
 
-/// Why the turn is moving to a fresh native session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RecoveryReason {
-    NativeSessionLacksKeptTurns,
-    ResumeFailed {
-        /// The session was just opened without `initialNativeThreadId` because the stored
-        /// provider thread was already marked `"error"`, so its active native session is already
-        /// fresh and needs no forced replacement.
-        opens_fresh_session: bool,
-    },
-}
-
-impl RecoveryReason {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::NativeSessionLacksKeptTurns => "native_session_lacks_kept_turns",
-            Self::ResumeFailed { .. } => "resume_failed",
-        }
-    }
-
-    fn force_new_native_thread(self) -> bool {
-        match self {
-            Self::NativeSessionLacksKeptTurns => true,
-            Self::ResumeFailed {
-                opens_fresh_session,
-            } => !opens_fresh_session,
-        }
-    }
-}
-
 /// What the recovery reads: the thread's runs, its context boundary and the kept history from
 /// the boundary to `run_ordinal` (`getTurnStartHistory`, less rolled back runs). Own mode refuses
 /// forked threads, so nothing is inherited.
@@ -103,18 +234,8 @@ fn history(
              'run_interrupt_result','file_change','proposed_plan') \
          ORDER BY ordinal ASC, turn_item_id ASC",
         [thread_id],
-    )?
-    .into_iter()
-    .filter(|item| match text(item, "runId") {
-        None => boundary == 0,
-        Some(run_id) => runs.iter().any(|run| {
-            text(run, "id") == Some(run_id)
-                && run["ordinal"].as_i64().unwrap_or(0) >= boundary
-                && run["ordinal"].as_i64().unwrap_or(0) < run_ordinal
-                && text(run, "status") != Some("rolled_back")
-        }),
-    })
-    .collect();
+    )?;
+    let items = recover::kept_history(items, &runs, boundary, run_ordinal);
     Ok((runs, boundary, items))
 }
 
@@ -142,11 +263,9 @@ impl Turns {
             "recovering provider context in a fresh native session"
         );
         // Until a replacement starts, a retry must not resume the abandoned native session.
-        if text(provider_thread, "status") != Some("error") {
+        if recover::marks_broken(provider_thread) {
             let now = iso(Timestamp::now().as_millisecond());
-            let mut broken = provider_thread.clone();
-            broken.insert("status".into(), json!("error"));
-            broken.insert("updatedAt".into(), json!(now));
+            let broken = recover::broken(provider_thread, &now);
             let mut events = [Domain {
                 kind: "provider-thread.updated",
                 thread_id: thread_id.clone(),
@@ -176,43 +295,26 @@ impl Turns {
             .lock()
             .map_err(|_| "The loaded provider thread registry is poisoned. Restart the server before retrying.".to_owned())?
             .remove(&thread_id);
-        let mut existing = provider_thread.clone();
-        existing.insert("nativeThreadRef".into(), Value::Null);
-        let mut input = json!({
-            "threadId": thread_id,
-            "title": context.thread["title"],
-            "modelSelection": model_selection,
-            "runtimePolicy": runtime_policy,
-            "providerSessionId": session.id,
-            "existingProviderThread": existing,
-        });
-        if reason.force_new_native_thread() {
-            input["forceNewNativeThread"] = json!(true);
+        let input = FreshThread {
+            thread_id: &thread_id,
+            title: &context.thread["title"],
+            model_selection,
+            runtime_policy,
+            provider_session_id: &session.id,
+            provider_thread,
+            reason,
         }
-        if input["title"].is_null()
-            && let Some(input) = input.as_object_mut()
-        {
-            input.shift_remove("title");
-        }
+        .input();
         let replacement = session
             .runtime
-            .run(tern_server_provider::Operation::EnsureThread, input)
+            .run(Operation::EnsureThread, input)
             .await
             .map_err(|error| NotStarted::of("start a fresh provider thread", &error))?
             .as_object()
             .cloned()
             .unwrap_or_default();
-        let native = |thread: &Record| {
-            let reference = thread.get("nativeThreadRef")?;
-            let native_id = reference.get("nativeId")?.as_str()?;
-            let driver = reference
-                .get("driver")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            Some((driver.to_owned(), native_id.to_owned()))
-        };
-        if native(&replacement).is_some() && native(&replacement) == native(provider_thread) {
-            return Err("the provider returned its existing session when asked for a fresh one, so the conversation context could not be moved to a new session".to_owned().into());
+        if recover::returned_existing(&replacement, provider_thread) {
+            return Err(recover::RETURNED_EXISTING.to_owned().into());
         }
 
         // `prepareRecoveryHandoff`.
@@ -224,13 +326,13 @@ impl Turns {
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error: rusqlite::Error| error.to_string())?;
-        let from = boundary.max(1);
+        let (from, to) = recover::covered(boundary, run_ordinal);
         let created_at = iso(Timestamp::now().as_millisecond());
         let provider_thread_id = text(provider_thread, "id").unwrap_or_default().to_owned();
         let from_instance = provider_thread["providerInstanceId"].clone();
         let run_values: Vec<Value> = runs.iter().cloned().map(Value::Object).collect();
         let item_values: Vec<Value> = items.into_iter().map(Value::Object).collect();
-        let prepared = handoff_budget::prepare_provider_handoff(PrepareInput {
+        let prepared = prepare_provider_handoff(PrepareInput {
             thread_id: &thread_id,
             source_thread_id: None,
             target_run_id: &run_id,
@@ -241,7 +343,7 @@ impl Turns {
             from_provider_instance_id: from_instance.as_str().unwrap_or_default(),
             to_provider_instance_id: run_instance.as_str().unwrap_or_default(),
             covered_from: from,
-            covered_to: (run_ordinal - 1).max(from),
+            covered_to: to,
             strategy: "full_thread_summary",
             runs: &run_values,
             items: &item_values,
@@ -250,71 +352,22 @@ impl Turns {
         let handoff = prepared.handoff;
         let transfer_id = prepared.transfer_id;
 
-        // `recoveryRecords`.
-        let previous = runs.iter().rfind(|run| {
-            text(run, "providerThreadId") == Some(&provider_thread_id)
-                && run["ordinal"].as_i64().unwrap_or(0) < run_ordinal
-                && !run.get("startedAt").is_none_or(Value::is_null)
-        });
-        let item_id = super::ids::run_signal_item(&run_id, "resume-fallback-handoff");
-        let item = ordered(&[
-            ("id", json!(item_id)),
-            ("threadId", json!(thread_id)),
-            ("runId", json!(run_id)),
-            ("nodeId", context.root_node["id"].clone()),
-            ("providerThreadId", json!(provider_thread_id)),
-            ("providerTurnId", Value::Null),
-            ("nativeItemRef", Value::Null),
-            ("parentItemId", Value::Null),
-            ("ordinal", Value::Null),
-            ("status", json!("completed")),
-            ("title", json!("Recovered context")),
-            ("startedAt", json!(created_at)),
-            ("completedAt", json!(created_at)),
-            ("updatedAt", json!(created_at)),
-            ("type", json!("handoff")),
-            ("contextHandoffId", handoff["id"].clone()),
-            (
-                "fromProviderThreadIds",
-                handoff["fromProviderThreadIds"].clone(),
-            ),
-            ("toProviderThreadId", handoff["toProviderThreadId"].clone()),
-            ("fromProviderInstanceIds", json!([from_instance])),
-            ("toProviderInstanceId", run_instance.clone()),
-            (
-                "fromModelSelections",
-                json!(
-                    previous
-                        .map(|run| run["modelSelection"].clone())
-                        .into_iter()
-                        .collect::<Vec<_>>()
-                ),
-            ),
-            ("toModel", context.run["modelSelection"]["model"].clone()),
-            ("strategy", handoff["strategy"].clone()),
-            ("summary", handoff["summaryText"].clone()),
-        ]);
-        let transfer = ordered(&[
-            ("id", transfer_id),
-            ("type", json!("provider_handoff")),
-            ("sourceThreadId", json!(thread_id)),
-            ("targetThreadId", json!(thread_id)),
-            ("sourcePoint", json!({ "threadId": thread_id })),
-            ("basePoint", Value::Null),
-            ("sourceProviderInstanceId", from_instance.clone()),
-            ("targetProviderInstanceId", run_instance.clone()),
-            ("targetRunId", json!(run_id)),
-            ("status", json!("resolved_portable")),
-            (
-                "resolution",
-                json!({ "strategy": "portable_context", "contextHandoffId": handoff["id"] }),
-            ),
-            ("createdBy", json!("system")),
-            ("error", Value::Null),
-            ("createdAt", json!(created_at)),
-            ("updatedAt", json!(created_at)),
-            ("consumedAt", Value::Null),
-        ]);
+        let item_id = ids::run_signal_item(&run_id, "resume-fallback-handoff");
+        let (item, transfer) = Recovered {
+            thread_id: &thread_id,
+            run_id: &run_id,
+            run: &context.run,
+            node_id: &context.root_node["id"],
+            provider_thread_id: &provider_thread_id,
+            from_instance: &from_instance,
+            run_instance: &run_instance,
+            runs: &runs,
+            handoff: &handoff,
+            transfer_id,
+            item_id: &item_id,
+            created_at: &created_at,
+        }
+        .records();
         let event = |kind: &'static str, payload: Record| Domain {
             kind,
             thread_id: thread_id.clone(),
@@ -416,20 +469,11 @@ fn pending_for_run(
     run: &Record,
     any_provider_thread: bool,
 ) -> rusqlite::Result<bool> {
-    if text(handoff, "status") != Some("ready") {
-        return Ok(false);
-    }
-    let target = text(handoff, "targetRunId");
-    if target == text(run, "id") {
-        return Ok(true);
-    }
-    let Some(target) = target else {
-        return Ok(false);
+    let target = match recover::reach(handoff, run, any_provider_thread) {
+        Reach::Taken => return Ok(true),
+        Reach::Passed => return Ok(false),
+        Reach::Source(target) => target,
     };
-    if !any_provider_thread && text(handoff, "toProviderThreadId") != text(run, "providerThreadId")
-    {
-        return Ok(false);
-    }
     let source: Option<(String, Option<String>)> = transaction
         .prepare_cached(
             "SELECT run.status, json_extract(message.payload_json, '$.text') \
@@ -443,40 +487,24 @@ fn pending_for_run(
         .query_row([thread_id, target], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
     let (status, source_text) = source.unzip();
-    // Slash command turns defer history to the next turn.
-    let deferred = status.as_deref() == Some("completed")
-        && !handoff.contains_key("delivery")
-        && source_text
-            .flatten()
-            .is_some_and(|text| super::commands::is_slash_command_message(&text));
-    let ended = matches!(
-        status.as_deref(),
-        Some("failed" | "interrupted" | "cancelled")
-    );
-    let settled = matches!(
-        handoff
-            .get("delivery")
-            .and_then(|delivery| delivery["status"].as_str()),
-        Some("injected" | "inline")
-    );
-    let from: Vec<&str> = handoff
-        .get("fromProviderThreadIds")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let mut sources_kept = !from.is_empty();
-    for id in &from {
-        sources_kept &= transaction
-            .prepare_cached(
-                "SELECT EXISTS (SELECT 1 FROM \
-                 orchestration_v2_projection_provider_threads \
-                 WHERE thread_id = ?1 AND provider_thread_id = ?2)",
-            )?
-            .query_row([thread_id, id], |row| row.get::<_, bool>(0))?;
+    let mut sources_kept = Vec::new();
+    for id in recover::sources(handoff) {
+        sources_kept.push(
+            transaction
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM \
+                     orchestration_v2_projection_provider_threads \
+                     WHERE thread_id = ?1 AND provider_thread_id = ?2)",
+                )?
+                .query_row([thread_id, id], |row| row.get::<_, bool>(0))?,
+        );
     }
-    Ok((ended && !(settled && sources_kept)) || deferred)
+    Ok(recover::source_pending(
+        handoff,
+        status.as_deref(),
+        source_text.flatten().as_deref(),
+        &sources_kept,
+    ))
 }
 
 fn side_chat_thread(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Result<bool> {
@@ -538,41 +566,15 @@ pub(super) fn pending(
             pending.push(Value::Object(handoff.clone()));
         }
     }
-    let native_id = provider_thread
-        .get("nativeThreadRef")
-        .and_then(|reference| reference["nativeId"].as_str());
-    let delivered = handoffs
-        .iter()
-        .filter(|handoff| {
-            let delivery = handoff.get("delivery");
-            text(handoff, "toProviderThreadId") == text(provider_thread, "id")
-                && delivery
-                    .and_then(|delivery| delivery["nativeThreadId"].as_str())
-                    .is_some_and(|id| Some(id) == native_id)
-                && delivery.and_then(|delivery| delivery["status"].as_str()) != Some("pending")
-        })
-        .flat_map(|handoff| {
-            handoff["delivery"]["itemIds"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .collect();
-    Ok((pending, delivered))
+    Ok((
+        pending,
+        recover::delivered_item_ids(&handoffs, provider_thread),
+    ))
 }
 
 /// What a run hands its provider thread of earlier runs that never reached it
-/// (`prepareRetryHandoff`): the items of runs that failed, were interrupted, or were cancelled
-/// with their prompt dropped, before the provider took them, less what handoffs already gave the
-/// native thread; and the images of their prompts after the last one the provider took.
-pub(super) struct Missed {
-    pub items: Vec<Value>,
-    pub from: i64,
-    pub to: i64,
-    pub runs: Vec<Value>,
-    pub attachments: Vec<Value>,
-}
-
+/// (`prepareRetryHandoff`), from the thread's provider turns, runs, handoffs, history and
+/// attempts, with the message of each attempt that may hold the last prompt the provider took.
 pub(super) fn missed(
     transaction: &Transaction<'_>,
     thread_id: &str,
@@ -582,79 +584,47 @@ pub(super) fn missed(
 ) -> rusqlite::Result<Option<Missed>> {
     let provider_thread_id = text(provider_thread, "id");
     let ordinal = run["ordinal"].as_i64().unwrap_or(0);
-    let mut delivered = std::collections::HashSet::new();
-    let mut dropped = std::collections::HashSet::new();
-    for turn in records(
+    let attempts = Attempts::of(&records(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_provider_turns WHERE thread_id = ?1",
         [thread_id],
-    )? {
-        let Some(attempt) = text(&turn, "runAttemptId") else {
-            continue;
-        };
-        if turn.get("promptDropped") == Some(&Value::Bool(true)) {
-            dropped.insert(attempt.to_owned());
-        } else {
-            delivered.insert(attempt.to_owned());
-        }
-    }
+    )?);
     let runs = records(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_runs WHERE thread_id = ?1 \
          ORDER BY ordinal ASC",
         [thread_id],
     )?;
-    let missed_runs: Vec<&Record> = runs
-        .iter()
-        .filter(|source| {
-            let attempt = text(source, "activeAttemptId").unwrap_or_default();
-            source["ordinal"].as_i64().unwrap_or(0) < ordinal
-                && text(source, "providerThreadId") == provider_thread_id
-                && (matches!(text(source, "status"), Some("failed" | "interrupted"))
-                    || (text(source, "status") == Some("cancelled") && dropped.contains(attempt)))
-                && !delivered.contains(attempt)
-        })
-        .collect();
+    let missed_runs = recover::missed_runs(&runs, ordinal, provider_thread_id, &attempts);
     if missed_runs.is_empty() {
         return Ok(None);
     }
+    let span = recover::span(&missed_runs);
     let missed_ids: Vec<&str> = missed_runs
         .iter()
         .filter_map(|source| text(source, "id"))
         .collect();
-    let mut covered = std::collections::HashSet::new();
-    for handoff in records(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_context_handoffs \
-         WHERE thread_id = ?1",
-        [thread_id],
-    )? {
-        let delivery = handoff.get("delivery").unwrap_or(&Value::Null);
-        if text(&handoff, "toProviderThreadId") == provider_thread_id
-            && delivery["nativeThreadId"].as_str() == native_id
-            && delivery.is_object()
-            && delivery["status"] != "pending"
-        {
-            for key in ["itemIds", "omittedItemIds"] {
-                for id in delivery[key].as_array().into_iter().flatten() {
-                    if let Some(id) = id.as_str() {
-                        covered.insert(id.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    let history: Vec<Record> = records(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE thread_id = ?1 \
-           AND type IN ('user_message','assistant_message','command_execution','error', \
-             'run_interrupt_result','file_change','proposed_plan') \
-         ORDER BY ordinal ASC, turn_item_id ASC",
-        [thread_id],
-    )?
-    .into_iter()
-    .filter(|item| text(item, "runId").is_some_and(|id| missed_ids.contains(&id)))
-    .collect();
+    let covered = recover::covered_items(
+        &records(
+            transaction,
+            "SELECT payload_json FROM orchestration_v2_projection_context_handoffs \
+             WHERE thread_id = ?1",
+            [thread_id],
+        )?,
+        provider_thread_id,
+        native_id,
+    );
+    let history = recover::missed_history(
+        records(
+            transaction,
+            "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE thread_id = ?1 \
+               AND type IN ('user_message','assistant_message','command_execution','error', \
+                 'run_interrupt_result','file_change','proposed_plan') \
+             ORDER BY ordinal ASC, turn_item_id ASC",
+            [thread_id],
+        )?,
+        &missed_ids,
+    );
     // Slash command starts carry no images, and a missed run's own accepted attempt predates
     // its unsent input.
     let mut last_prompt = 0;
@@ -665,14 +635,9 @@ pub(super) fn missed(
          WHERE run.thread_id = ?1",
         [thread_id],
     )? {
-        let id = text(&attempt, "runId").unwrap_or_default();
-        if !text(&attempt, "id").is_some_and(|id| delivered.contains(id))
-            || text(&attempt, "providerThreadId") != provider_thread_id
-            || missed_ids.contains(&id)
-        {
-            continue;
-        }
-        let Some(source) = runs.iter().find(|source| text(source, "id") == Some(id)) else {
+        let Some(source) =
+            recover::prompted_run(&attempt, &attempts, provider_thread_id, &missed_ids, &runs)
+        else {
             continue;
         };
         let command = match text(source, "userMessageId") {
@@ -690,32 +655,11 @@ pub(super) fn missed(
             last_prompt = last_prompt.max(source["ordinal"].as_i64().unwrap_or(0));
         }
     }
-    let ordinal_of = |run_id: &str| {
-        runs.iter()
-            .find(|source| text(source, "id") == Some(run_id))
-            .and_then(|source| source["ordinal"].as_i64())
-            .unwrap_or(0)
-    };
-    let attachments = history
-        .iter()
-        .filter(|item| {
-            text(item, "type") == Some("user_message")
-                && text(item, "runId").is_some_and(|id| ordinal_of(id) > last_prompt)
-        })
-        .flat_map(|item| item["attachments"].as_array().cloned().unwrap_or_default())
-        .collect();
-    let items = history
-        .into_iter()
-        .filter(|item| !text(item, "id").is_some_and(|id| covered.contains(id)))
-        .map(Value::Object)
-        .collect();
-    Ok(Some(Missed {
-        items,
-        from: missed_runs[0]["ordinal"].as_i64().unwrap_or(0),
-        to: missed_runs[missed_runs.len() - 1]["ordinal"]
-            .as_i64()
-            .unwrap_or(0),
-        runs: runs.into_iter().map(Value::Object).collect(),
-        attachments,
-    }))
+    Ok(Some(recover::missed(
+        history,
+        &covered,
+        span,
+        runs,
+        last_prompt,
+    )))
 }

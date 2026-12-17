@@ -851,29 +851,28 @@ impl super::Turns {
             .map(Value::Object)
             .collect();
         let item_values: Vec<Value> = reading.items.into_iter().map(Value::Object).collect();
-        let prepared =
-            super::handoff_budget::prepare_provider_handoff(super::handoff_budget::PrepareInput {
-                thread_id,
-                source_thread_id: text(&reading.transfer, "sourceThreadId"),
-                target_run_id: &run_id,
-                transfer_type: None,
-                transfer_id: Some(transfer_id.clone()),
-                from_provider_thread_ids: vec![
-                    text(&reading.source.provider_thread, "id")
-                        .unwrap_or_default()
-                        .to_owned(),
-                ],
-                to_provider_thread_id: &target,
-                from_provider_instance_id: text(&reading.source.run, "providerInstanceId")
-                    .unwrap_or_default(),
-                to_provider_instance_id: instance,
-                covered_from: from,
-                covered_to: to,
-                strategy: "full_thread_summary",
-                runs: &run_values,
-                items: &item_values,
-                created_at: &created_at,
-            });
+        let prepared = super::handoff::prepare_provider_handoff(super::handoff::PrepareInput {
+            thread_id,
+            source_thread_id: text(&reading.transfer, "sourceThreadId"),
+            target_run_id: &run_id,
+            transfer_type: None,
+            transfer_id: Some(transfer_id.clone()),
+            from_provider_thread_ids: vec![
+                text(&reading.source.provider_thread, "id")
+                    .unwrap_or_default()
+                    .to_owned(),
+            ],
+            to_provider_thread_id: &target,
+            from_provider_instance_id: text(&reading.source.run, "providerInstanceId")
+                .unwrap_or_default(),
+            to_provider_instance_id: instance,
+            covered_from: from,
+            covered_to: to,
+            strategy: "full_thread_summary",
+            runs: &run_values,
+            items: &item_values,
+            created_at: &created_at,
+        });
         Ok(Some(Prepared {
             ordinal: reading.ordinal,
             transfer_id,
