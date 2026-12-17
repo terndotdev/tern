@@ -29,6 +29,12 @@ const LABEL_RUN: f64 = 40.;
 /// The room kept around a node an edge passes.
 const MARGIN: f64 = 4.;
 
+/// How far apart two routes running side by side are kept.
+const SPREAD: f64 = 8.;
+
+/// How close two parallel runs may come before they read as one line.
+const NEAR: f64 = 4.;
+
 /// The SVG of `db` with its edges routed square, or `None` when it cannot
 /// be laid out or drawn.
 pub(super) fn render(db: &FlowchartDb, config: &RenderConfig) -> Option<String> {
@@ -168,11 +174,8 @@ fn route(graph: &mut LayoutGraph, clusters: &HashSet<&str>) -> Vec<Route> {
         .map(|(id, node)| (id.as_str(), *node))
         .collect();
 
-    // Edges forward and across a rank first, so a loop back can keep off
-    // the ports they took.
-    let mut planned: Vec<(usize, Vec<Point>)> = Vec::new();
-    let mut taken: HashSet<(String, Port)> = HashSet::new();
-    let mut backward = Vec::new();
+    // Every edge's ways around the nodes, best first.
+    let mut edges: Vec<Edge> = Vec::new();
     for (index, edge) in graph.edges.iter().enumerate() {
         if edge.id.contains("_dummy_") {
             continue;
@@ -194,35 +197,34 @@ fn route(graph: &mut LayoutGraph, clusters: &HashSet<&str>) -> Vec<Route> {
         // The renderer's own route, whose bends run where it kept room
         // between the ranks it crosses.
         let lanes: Vec<f64> = edge.bend_points.iter().map(|p| frame.to(*p).y).collect();
-        match plan(&from, &to, source == target, &others, &lanes) {
-            Plan::Ready(points, ports) => {
-                taken.insert((source.to_owned(), ports.0));
-                taken.insert((target.to_owned(), ports.1));
-                planned.push((index, points));
-            }
-            Plan::Back => backward.push((index, source, target, from, to, others)),
-        }
+        edges.push(Edge {
+            index,
+            source,
+            target,
+            plan: plan(&from, &to, source == target, &others, &lanes),
+            others,
+        });
     }
-    let mut back_routes = Vec::new();
-    for (index, source, target, from, to, others) in backward {
-        let below = from.center().y >= to.center().y;
-        let free = |below: bool| {
-            let (port_from, port_to) = if below {
-                (Port::South, Port::South)
-            } else {
-                (Port::North, Port::North)
-            };
-            !taken.contains(&(source.to_owned(), port_from))
-                && !taken.contains(&(target.to_owned(), port_to))
+
+    // Edges between neighbouring ranks first, then the longer ones, then
+    // loops and edges back: the short ones take the ports facing each other
+    // and the rest find their way around them.
+    edges.sort_by(|a, b| {
+        a.plan
+            .order
+            .0
+            .cmp(&b.plan.order.0)
+            .then(a.plan.order.1.total_cmp(&b.plan.order.1))
+    });
+    let mut placed = Placed::default();
+    let mut planned: Vec<(usize, Vec<Point>)> = Vec::new();
+    for edge in &edges {
+        let Some(chosen) = placed.choose(edge) else {
+            continue;
         };
-        let below = if free(below) || !free(!below) {
-            below
-        } else {
-            !below
-        };
-        back_routes.push((index, loop_back(&from, &to, below, &others)));
+        placed.add(edge.source, edge.target, chosen);
+        planned.push((edge.index, chosen.points.clone()));
     }
-    planned.extend(back_routes);
 
     // Back in the diagram's frame, with labels halfway along.
     let mut routes: Vec<(usize, Vec<Point>, Point)> = planned
@@ -325,41 +327,167 @@ enum Port {
     South,
 }
 
-/// What [`plan`] decided for an edge.
+/// A way an edge can run, and the ports it leaves and enters by.
 #[derive(Debug, Clone, PartialEq)]
-enum Plan {
-    /// Its route, and the ports it leaves and enters by.
-    Ready(Vec<Point>, (Port, Port)),
-    /// It runs back to an earlier rank, routed once the others are.
-    Back,
+struct Candidate {
+    points: Vec<Point>,
+    ports: (Port, Port),
 }
 
-/// The route of an edge from `from` to `to`, square around `others`.
+impl Candidate {
+    fn new(points: Vec<Point>, ports: (Port, Port)) -> Self {
+        Self {
+            points: simplify(points),
+            ports,
+        }
+    }
+}
+
+/// The ways an edge can run, best first.
+#[derive(Debug, Clone, PartialEq)]
+struct Plan {
+    candidates: Vec<Candidate>,
+    /// The candidate taken when none keeps clear of the nodes.
+    fallback: usize,
+    /// When the edge is routed: edges across a rank and forward, the
+    /// shortest first, then loops, then edges back.
+    order: (u8, f64),
+}
+
+/// An edge to route, and what it has to keep clear of.
+struct Edge<'a> {
+    index: usize,
+    source: &'a str,
+    target: &'a str,
+    plan: Plan,
+    others: Vec<Node>,
+}
+
+/// The routes taken so far: their runs and the ports they meet.
+#[derive(Default)]
+struct Placed<'a> {
+    runs: Vec<(Point, Point)>,
+    ports: HashSet<(&'a str, Port)>,
+}
+
+impl<'a> Placed<'a> {
+    /// The best of `edge`'s candidates: of those clear of the nodes, the
+    /// one running along the fewest routes already taken, then sharing the
+    /// fewest of their ports, then crossing the fewest, then the earliest.
+    fn choose<'e>(&self, edge: &'e Edge) -> Option<&'e Candidate> {
+        let candidates = &edge.plan.candidates;
+        candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, candidate)| clear(&candidate.points, &edge.others))
+            .min_by_key(|(index, candidate)| {
+                (
+                    self.overlaps(&candidate.points),
+                    self.shared(edge.source, edge.target, candidate.ports),
+                    self.crossings(&candidate.points),
+                    *index,
+                )
+            })
+            .map(|(_, candidate)| candidate)
+            .or_else(|| candidates.get(edge.plan.fallback))
+    }
+
+    /// How many runs of the routes taken `points` runs along.
+    fn overlaps(&self, points: &[Point]) -> usize {
+        points
+            .windows(2)
+            .map(|run| {
+                self.runs
+                    .iter()
+                    .filter(|(c, d)| along(run[0], run[1], *c, *d))
+                    .count()
+            })
+            .sum()
+    }
+
+    /// How many runs of the routes taken `points` crosses.
+    fn crossings(&self, points: &[Point]) -> usize {
+        points
+            .windows(2)
+            .map(|run| {
+                self.runs
+                    .iter()
+                    .filter(|(c, d)| crosses(run[0], run[1], *c, *d))
+                    .count()
+            })
+            .sum()
+    }
+
+    /// How many of `ports`, on `source` and `target`, a route taken meets.
+    fn shared(&self, source: &str, target: &str, ports: (Port, Port)) -> usize {
+        [(source, ports.0), (target, ports.1)]
+            .into_iter()
+            .filter(|key| self.ports.contains(key))
+            .count()
+    }
+
+    fn add(&mut self, source: &'a str, target: &'a str, candidate: &Candidate) {
+        self.runs
+            .extend(candidate.points.windows(2).map(|run| (run[0], run[1])));
+        self.ports.insert((source, candidate.ports.0));
+        self.ports.insert((target, candidate.ports.1));
+    }
+}
+
+/// Whether the runs `a` to `b` and `c` to `d` lie along each other: both
+/// level or both upright, less than [`NEAR`] apart, and side by side for
+/// more than a pixel.
+fn along(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let level = |p: Point, q: Point| (p.y - q.y).abs() < 0.01;
+    let upright = |p: Point, q: Point| (p.x - q.x).abs() < 0.01;
+    let side_by_side = |p0: f64, p1: f64, q0: f64, q1: f64| {
+        p0.max(p1).min(q0.max(q1)) - p0.min(p1).max(q0.min(q1)) > 1.
+    };
+    if level(a, b) && level(c, d) && (a.y - c.y).abs() < NEAR {
+        side_by_side(a.x, b.x, c.x, d.x)
+    } else if upright(a, b) && upright(c, d) && (a.x - c.x).abs() < NEAR {
+        side_by_side(a.y, b.y, c.y, d.y)
+    } else {
+        false
+    }
+}
+
+/// Whether the runs `a` to `b` and `c` to `d`, one level and one upright,
+/// cross inside both.
+fn crosses(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let inside = |v: f64, p: f64, q: f64| v > p.min(q) + 0.5 && v < p.max(q) - 0.5;
+    let level = |p: Point, q: Point| (p.y - q.y).abs() < 0.01 && (p.x - q.x).abs() >= 0.01;
+    let upright = |p: Point, q: Point| (p.x - q.x).abs() < 0.01 && (p.y - q.y).abs() >= 0.01;
+    if level(a, b) && upright(c, d) {
+        inside(c.x, a.x, b.x) && inside(a.y, c.y, d.y)
+    } else if upright(a, b) && level(c, d) {
+        inside(a.x, c.x, d.x) && inside(c.y, a.y, b.y)
+    } else {
+        false
+    }
+}
+
+/// The ways an edge from `from` to `to` can run square around `others`.
 /// `lanes` are where the renderer's own route crosses the ranks between,
 /// tried before going around every node.
 fn plan(from: &Node, to: &Node, self_loop: bool, others: &[Node], lanes: &[f64]) -> Plan {
     let (a, b) = (from.center(), to.center());
     if self_loop {
-        // Out of a side and around the corner into the side edges from the
-        // rank before come in by, clear of the edges leaving it.
-        let x = from.left - CLEARANCE;
-        let y = from.top - CLEARANCE;
-        return Plan::Ready(
-            vec![
-                from.north,
-                Point::new(a.x, y),
-                Point::new(x, y),
-                Point::new(x, a.y),
-                from.west,
-            ],
-            (Port::North, Port::West),
-        );
+        return Plan {
+            candidates: self_loops(from),
+            fallback: 0,
+            order: (1, 0.),
+        };
     }
-    if to.left >= from.right + 2. * STUB {
+    let span = to.left - from.right;
+    if span >= 2. * STUB {
         // Forward: straight when level, else an elbow.
         let mut candidates = Vec::new();
         if (b.y - a.y).abs() < 0.5 {
-            candidates.push((vec![from.east, to.west], (Port::East, Port::West)));
+            candidates.push(Candidate::new(
+                vec![from.east, to.west],
+                (Port::East, Port::West),
+            ));
         }
         if (b.y - a.y).abs() > (from.bottom - a.y) && to.west.x - a.x >= STUB {
             let (port, start) = if b.y < a.y {
@@ -367,14 +495,35 @@ fn plan(from: &Node, to: &Node, self_loop: bool, others: &[Node], lanes: &[f64])
             } else {
                 (Port::South, from.south)
             };
-            candidates.push((
+            candidates.push(Candidate::new(
                 vec![start, Point::new(a.x, to.west.y), to.west],
                 (port, Port::West),
             ));
         }
+        // Along, then into the side of `to` facing `from`, when `to` lies
+        // off to that side.
+        let (port, end) = if b.y > a.y {
+            (Port::North, to.north)
+        } else {
+            (Port::South, to.south)
+        };
+        if (end.y - from.east.y).abs() >= STUB
+            && (end.y > from.east.y) == (b.y > a.y)
+            && end.x - from.east.x >= STUB
+        {
+            candidates.push(Candidate::new(
+                vec![from.east, Point::new(end.x, from.east.y), end],
+                (Port::East, port),
+            ));
+        }
         let (after, before) = (gap_after(from, others), gap_before(to, others));
-        for x in [(from.right + to.left) / 2., before, after] {
-            candidates.push((
+        let middle = (from.right + to.left) / 2.;
+        let beside = [1., -1., 2., -2.]
+            .map(|k| middle + k * SPREAD)
+            .into_iter()
+            .filter(|x| *x >= from.right + RADIUS && *x <= to.left - STUB);
+        for x in [middle, before, after].into_iter().chain(beside) {
+            candidates.push(Candidate::new(
                 vec![
                     from.east,
                     Point::new(x, from.east.y),
@@ -396,13 +545,10 @@ fn plan(from: &Node, to: &Node, self_loop: bool, others: &[Node], lanes: &[f64])
         let mut ways: Vec<f64> = lanes.to_vec();
         let middle = (a.y + b.y) / 2.;
         ways.sort_by(|p, q| (p - middle).abs().total_cmp(&(q - middle).abs()));
-        ways.extend(
-            [bottom + CLEARANCE, top - CLEARANCE]
-                .into_iter()
-                .filter(|y| y.is_finite()),
-        );
-        for y in ways {
-            candidates.push((
+        let outer = [bottom + CLEARANCE, top - CLEARANCE];
+        ways.extend(outer.into_iter().filter(|y| y.is_finite()));
+        let lane = |y: f64| {
+            Candidate::new(
                 vec![
                     from.east,
                     Point::new(after, from.east.y),
@@ -412,16 +558,46 @@ fn plan(from: &Node, to: &Node, self_loop: bool, others: &[Node], lanes: &[f64])
                     to.west,
                 ],
                 (Port::East, Port::West),
+            )
+        };
+        candidates.extend(ways.into_iter().map(lane));
+        // The candidate taken when none keeps clear, as the outermost lane.
+        let fallback = candidates.len().saturating_sub(1);
+        // Beside the lanes when another route runs along one.
+        let spread = lanes
+            .iter()
+            .flat_map(|y| [y + SPREAD, y - SPREAD])
+            .chain(
+                [1., 2.]
+                    .into_iter()
+                    .flat_map(|k| [outer[0] + k * SPREAD, outer[1] - k * SPREAD]),
+            )
+            .filter(|y| y.is_finite());
+        candidates.extend(spread.map(lane));
+        // Out into the gap after `from`, and along under or over `to` into
+        // its side.
+        for (y, end, port) in [
+            (to.bottom + CLEARANCE, to.south, Port::South),
+            (to.top - CLEARANCE, to.north, Port::North),
+        ] {
+            candidates.push(Candidate::new(
+                vec![
+                    from.east,
+                    Point::new(after, from.east.y),
+                    Point::new(after, y),
+                    Point::new(end.x, y),
+                    end,
+                ],
+                (Port::East, port),
             ));
         }
-        let first = candidates
-            .iter()
-            .find(|(points, _)| clear(points, others))
-            .or_else(|| candidates.last())
-            .cloned();
-        return match first {
-            Some((points, ports)) => Plan::Ready(simplify(points), ports),
-            None => Plan::Back,
+        // Out of a side and around every node between, into the same side.
+        let below = b.y >= a.y;
+        candidates.extend(loops_around(from, to, below, others));
+        return Plan {
+            candidates,
+            fallback,
+            order: (0, span),
         };
     }
     if to.left < from.right && to.right > from.left {
@@ -432,17 +608,76 @@ fn plan(from: &Node, to: &Node, self_loop: bool, others: &[Node], lanes: &[f64])
             (from.north, to.south, (Port::North, Port::South))
         };
         let y = (start.y + end.y) / 2.;
-        return Plan::Ready(
-            simplify(vec![
+        return Plan {
+            candidates: vec![Candidate::new(
+                vec![start, Point::new(start.x, y), Point::new(end.x, y), end],
+                ports,
+            )],
+            fallback: 0,
+            order: (0, span),
+        };
+    }
+    // Back to an earlier rank: around, on the side `from` lies toward.
+    let below = a.y >= b.y;
+    Plan {
+        candidates: loops_around(from, to, below, others),
+        fallback: 0,
+        order: (2, 0.),
+    }
+}
+
+/// The ways a loop from a node back into itself can run: out of the top
+/// or bottom and around a corner into a side, the side edges from the rank
+/// before come in by first.
+fn self_loops(node: &Node) -> Vec<Candidate> {
+    let (left, right) = (node.left - CLEARANCE, node.right + CLEARANCE);
+    let (top, bottom) = (node.top - CLEARANCE, node.bottom + CLEARANCE);
+    [
+        (node.north, Port::North, top, node.west, Port::West, left),
+        (node.south, Port::South, bottom, node.west, Port::West, left),
+        (node.north, Port::North, top, node.east, Port::East, right),
+        (
+            node.south,
+            Port::South,
+            bottom,
+            node.east,
+            Port::East,
+            right,
+        ),
+    ]
+    .into_iter()
+    .map(|(start, out, y, end, into, x)| {
+        Candidate::new(
+            vec![
                 start,
                 Point::new(start.x, y),
-                Point::new(end.x, y),
+                Point::new(x, y),
+                Point::new(x, end.y),
                 end,
-            ]),
-            ports,
-        );
-    }
-    Plan::Back
+            ],
+            (out, into),
+        )
+    })
+    .collect()
+}
+
+/// The ways an edge can run around every node between `from` and `to`:
+/// out of a side and into the same side of `to`, below first when `below`,
+/// each also a little further out for when another route runs there.
+fn loops_around(from: &Node, to: &Node, below: bool, others: &[Node]) -> Vec<Candidate> {
+    [below, !below]
+        .into_iter()
+        .flat_map(|below| {
+            [0., 1., 2.].map(|k| {
+                let ports = if below {
+                    (Port::South, Port::South)
+                } else {
+                    (Port::North, Port::North)
+                };
+                Candidate::new(loop_back(from, to, below, k * SPREAD, others), ports)
+            })
+        })
+        .collect()
 }
 
 /// The middle of the gap between `node`'s rank and the next, where an
@@ -481,23 +716,23 @@ fn gap_before(node: &Node, others: &[Node]) -> f64 {
     }
 }
 
-/// The route of an edge back to an earlier rank: out of `from`'s bottom,
-/// under every node between, and up into `to`'s bottom, or the same over
-/// the top when not `below`.
-fn loop_back(from: &Node, to: &Node, below: bool, others: &[Node]) -> Vec<Point> {
+/// The route of an edge around every node between: out of `from`'s
+/// bottom, under them, `spread` further out than it must, and up into
+/// `to`'s bottom, or the same over the top when not `below`.
+fn loop_back(from: &Node, to: &Node, below: bool, spread: f64, others: &[Node]) -> Vec<Point> {
     let (left, right) = (from.left.min(to.left), from.right.max(to.right));
     let between = others
         .iter()
         .chain([from, to])
         .filter(|node| node.right > left && node.left < right);
     let (start, end) = if below {
-        let y = between.fold(f64::MIN, |y, node| y.max(node.bottom)) + CLEARANCE;
+        let y = between.fold(f64::MIN, |y, node| y.max(node.bottom)) + CLEARANCE + spread;
         (
             vec![from.south, Point::new(from.south.x, y)],
             vec![Point::new(to.south.x, y), to.south],
         )
     } else {
-        let y = between.fold(f64::MAX, |y, node| y.min(node.top)) - CLEARANCE;
+        let y = between.fold(f64::MAX, |y, node| y.min(node.top)) - CLEARANCE - spread;
         (
             vec![from.north, Point::new(from.north.x, y)],
             vec![Point::new(to.north.x, y), to.north],
@@ -811,6 +1046,121 @@ mod tests {
             H --> O((Done))
             R --> O",
         );
+    }
+
+    /// How many pairs of runs of different routes lie along each other,
+    /// and how many cross.
+    fn tangles(routes: &[Route]) -> (usize, usize) {
+        let mut along_count = 0;
+        let mut crossing = 0;
+        for (i, first) in routes.iter().enumerate() {
+            for second in &routes[i + 1..] {
+                for a in first.points.windows(2) {
+                    for b in second.points.windows(2) {
+                        along_count += usize::from(along(a[0], a[1], b[0], b[1]));
+                        crossing += usize::from(crosses(a[0], a[1], b[0], b[1]));
+                    }
+                }
+            }
+        }
+        (along_count, crossing)
+    }
+
+    #[test]
+    fn edges_into_one_node_meet_it_at_different_ports() {
+        let (graph, routes, _) = laid_out(
+            "flowchart TD
+            S([Start]) --> Q{Valid?}
+            Q -->|yes| DB[(Store)]
+            Q -->|no| R[/Reject/]
+            DB --> H{{Hook}}
+            H --> O((Done))
+            R --> O",
+        );
+        assert_eq!(tangles(&routes), (0, 0), "{routes:?}");
+        let ends: Vec<Point> = routes
+            .iter()
+            .filter(|route| {
+                graph
+                    .edges
+                    .iter()
+                    .any(|edge| edge.id == route.id && edge.target() == Some("O"))
+            })
+            .filter_map(|route| route.points.last().copied())
+            .collect();
+        assert_eq!(ends.len(), 2);
+        assert!(!near(ends[0], ends[1]), "{ends:?}");
+    }
+
+    #[test]
+    fn long_edges_and_loops_keep_off_each_other() {
+        let (_, routes, _) = laid_out(
+            "graph TD
+            A[Request] --> B{Cached?}
+            B -->|hit| C[Return]
+            B -->|miss| D[Fetch]
+            D --> E[Parse]
+            E --> F{Valid?}
+            F -->|no| D
+            F -->|yes| G[Store]
+            G --> C
+            A --> C
+            A --> A",
+        );
+        assert_eq!(tangles(&routes), (0, 0), "{routes:?}");
+    }
+
+    #[test]
+    fn a_route_takes_the_way_that_runs_along_no_other() {
+        let taken = Candidate::new(
+            vec![Point::new(0., 0.), Point::new(100., 0.)],
+            (Port::East, Port::West),
+        );
+        let mut placed = Placed::default();
+        placed.add("A", "B", &taken);
+        let edge = Edge {
+            index: 0,
+            source: "C",
+            target: "B",
+            plan: Plan {
+                candidates: vec![
+                    // Along the route taken, into the port it took.
+                    Candidate::new(
+                        vec![Point::new(0., 2.), Point::new(100., 2.)],
+                        (Port::East, Port::West),
+                    ),
+                    // Across it.
+                    Candidate::new(
+                        vec![Point::new(50., -50.), Point::new(50., 50.)],
+                        (Port::South, Port::North),
+                    ),
+                    // Clear of it.
+                    Candidate::new(
+                        vec![Point::new(0., 40.), Point::new(100., 40.)],
+                        (Port::East, Port::South),
+                    ),
+                ],
+                fallback: 0,
+                order: (0, 0.),
+            },
+            others: Vec::new(),
+        };
+        assert_eq!(placed.choose(&edge), edge.plan.candidates.get(2));
+        // Through a node, it is not taken however clear of the routes.
+        let edge = Edge {
+            others: vec![Node {
+                left: 70.,
+                top: 30.,
+                right: 90.,
+                bottom: 50.,
+                east: Point::default(),
+                west: Point::default(),
+                north: Point::default(),
+                south: Point::default(),
+            }],
+            ..edge
+        };
+        assert_eq!(placed.choose(&edge), edge.plan.candidates.get(1));
     }
 
     #[test]
