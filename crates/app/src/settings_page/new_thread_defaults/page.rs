@@ -108,6 +108,28 @@ impl Render for NewThreadsView {
         } else {
             muted(t.missing, cx)
         };
+        // Server-wide only, and only on servers that send it.
+        let view_enforce = project.is_none().then(|| {
+            let control = match defaults.enforce_new_thread_defaults_for_agents {
+                Some(enforced) if supported => {
+                    let target = target.clone();
+                    Switch::new("new-thread-enforce-for-agents")
+                        .checked(enforced)
+                        .disabled(self.saving)
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            this.save(target.clone(), Change::EnforceForAgents(*checked), cx)
+                        }))
+                        .into_any_element()
+                }
+                _ => muted(t.missing, cx),
+            };
+            setting_row(
+                t.enforce_for_agents,
+                Some(t.enforce_for_agents_help),
+                control,
+                cx,
+            )
+        });
         let label = config
             .environment
             .as_ref()
@@ -172,5 +194,6 @@ impl Render for NewThreadsView {
                 view_permissions,
                 cx,
             ))
+            .children(view_enforce)
     }
 }

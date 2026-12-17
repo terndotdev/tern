@@ -54,6 +54,7 @@ const APPLIED: &[&str] = &[
     "fallbackModelSelection",
     "defaultRuntimeMode",
     "defaultThreadEnvMode",
+    new_thread_defaults::ENFORCE_FOR_AGENTS,
 ];
 /// The keys of `APPLIED` that are booleans written as they come (`device.configure` writes them).
 const FLAGS: &[&str] = &[
@@ -152,6 +153,12 @@ impl Settings {
         // tern's own setting, so the recorded defaults lack it. Clients tell by it that this
         // server takes `setModelOptions`.
         defaults.insert(model_options::SETTING.to_owned(), json!({}));
+        // Also tern's own. Its presence tells clients this server can hold agents to the
+        // new-thread defaults.
+        defaults.insert(
+            new_thread_defaults::ENFORCE_FOR_AGENTS.to_owned(),
+            json!(false),
+        );
         let secrets_dir = secrets::dir(path.parent().unwrap_or(Path::new(".")));
         let mut file = read(&path);
         let settings = Arc::new(Self {
@@ -362,6 +369,13 @@ impl Settings {
             } else {
                 self.set(&mut file, key, value);
             }
+        }
+        if let Some(enforce) = new_thread_defaults::enforcement(&patch).map_err(invalid)? {
+            self.set(
+                &mut file,
+                new_thread_defaults::ENFORCE_FOR_AGENTS,
+                json!(enforce),
+            );
         }
         if let Some(patch) = patch.get("sourceControlHosts") {
             let hosts = source_control::hosts(
@@ -1485,10 +1499,12 @@ mod tests {
                 "fallbackModelSelection": fallback,
                 "defaultRuntimeMode": "approval-required",
                 "defaultThreadEnvMode": "worktree",
+                "enforceNewThreadDefaultsForAgents": true,
             }}))
             .await
             .unwrap();
         assert_eq!(updates.try_recv().unwrap(), saved);
+        assert_eq!(saved["enforceNewThreadDefaultsForAgents"], true);
         assert_eq!(saved["defaultModelSelection"], model);
         assert_eq!(file(&settings)["fallbackModelSelection"], fallback);
         settings.reload();
@@ -1505,6 +1521,7 @@ mod tests {
         assert!(reset.get("defaultThreadEnvMode").is_none());
         assert_eq!(reset["fallbackModelSelection"], fallback);
         assert_eq!(reset["defaultRuntimeMode"], "approval-required");
+        assert_eq!(reset["enforceNewThreadDefaultsForAgents"], true);
         assert!(
             !file(&settings)
                 .as_object()
@@ -1522,6 +1539,7 @@ mod tests {
             json!({"defaultRuntimeMode": "elevated"}),
             json!({"defaultModelSelection": {"instanceId": "codex", "model": " "}}),
             json!({"fallbackModelSelection": {"instanceId": "codex", "model": "gpt", "options": 4}}),
+            json!({"enforceNewThreadDefaultsForAgents": "yes"}),
         ] {
             let mut patch = bad;
             patch["promptSuggestionsEnabled"] = json!(true);
@@ -1535,6 +1553,10 @@ mod tests {
     async fn full_access_is_saved_only_when_explicitly_selected() {
         let (_dir, settings) = settings();
         assert!(settings.current().get("defaultRuntimeMode").is_none());
+        assert_eq!(
+            settings.current()["enforceNewThreadDefaultsForAgents"],
+            false
+        );
         let saved = settings
             .update(&json!({"patch": {"defaultRuntimeMode": "full-access"}}))
             .await

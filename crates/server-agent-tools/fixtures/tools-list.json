@@ -4456,7 +4456,7 @@
   },
   {
     "name": "tern_thread_launch",
-    "description": "Create a top-level thread in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Follow it with `tern_thread_read` or `tern_thread_wait`. Mention it with its `link`.",
+    "description": "Create a top-level thread in its workspace before starting. Task in `message`. Omit `projectId` to use yours (outside a thread, pass `projectId` or `scratch`). Omit `modelSelection` unless the user names a model: Settings → New Thread picks the model, workspace and modes, else yours, and may replace a model you pass. Modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Follow it with `tern_thread_read` or `tern_thread_wait`. Mention it with its `link`.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4550,7 +4550,7 @@
           "required": [
             "type"
           ],
-          "description": "'worktree': new checkout from `baseRef`. Honor a requested base. Otherwise, independent work uses the default branch as `remote/branch` (e.g. `origin/main`) with `startFromOrigin: true`; with no remote, use the local default branch. Required unpublished commits and dependent or stacked work use their local base with `startFromOrigin: false`. 'existing_worktree': bind `worktreePath`, a project worktree. 'root': project checkout, the default, not your worktree. Uncommitted edits are not copied."
+          "description": "'worktree': new checkout from `baseRef`. Honor a requested base. Otherwise, independent work uses the default branch as `remote/branch` (e.g. `origin/main`) with `startFromOrigin: true`; with no remote, use the local default branch. Required unpublished commits and dependent or stacked work use their local base with `startFromOrigin: false`. 'existing_worktree': bind `worktreePath`, a project worktree. 'root': project checkout, not your worktree. Omitted: Settings → New Thread's workspace, else 'root'. Uncommitted edits are not copied."
         },
         "message": {
           "type": "string",

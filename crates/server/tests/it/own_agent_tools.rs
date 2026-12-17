@@ -9,6 +9,7 @@ mod interrupt;
 #[cfg(unix)]
 mod issues;
 mod metadata;
+mod new_thread_defaults;
 mod panel;
 mod preview;
 mod queue_order;
