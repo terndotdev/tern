@@ -1,31 +1,25 @@
-//! The decisions: what each command does to a thread, ported from `Orchestrator.ts`
-//! (`dispatchThreadMutation`, `dispatchThreadVisit`, the
-//! `thread.delete` and `thread.archive` cases of `dispatchOnce`) and `ThreadDeletion.ts`
-//! (`planThreadDeletion`).
+//! The decisions' reads: what each command reads of a thread in its transaction, which
+//! `tern-server-threads-model`'s `threads::decide` decides from (`Orchestrator.ts`'s
+//! `dispatchThreadMutation`, `dispatchThreadVisit`, the `thread.delete` and `thread.archive`
+//! cases of `dispatchOnce`, and `ThreadDeletion.ts`'s `planThreadDeletion`).
 //!
-//! A decision reads the projection in the command's transaction and returns the events and
-//! effects to commit, or why upstream refuses the command, word for word. Where upstream would
-//! change state own mode does not hold yet (files an agent tool rendered, delegated cohorts),
-//! the command is not applied and nothing is written; each such case names the PR that brings
-//! it. Provider sessions a command detaches get a `provider-session.detached` event and a
-//! `provider-session.detach` effect, which releases the bridge's session (`turns`). A delete,
-//! archive or unarchive takes the thread's side chats with it (`Cascade`). The parts that decide
-//! from what they are handed (`visit`, the deletion plan, which side chats follow, the events and
-//! effects) are `tern-server-threads-model`'s `threads::decide`.
+//! The events archive and delete add for the thread's runs and delegated cohorts read the store
+//! too, so they go into the decided plan here, after the thread's own event. A delete, archive
+//! or unarchive takes the thread's side chats with it (`Cascade`).
 
 use rusqlite::Transaction;
-use serde_json::{Value, json};
 
-use super::command::{Command, Kind, LimitRecoveryUpdate};
-use super::records::{self, Work};
-use super::thread::{self, Thread, Unreadable, iso, parse_millis};
-use crate::turns::selection::Transition;
+use super::command::{Command, Kind};
+use super::records;
+use super::thread::{self, Thread, parse_millis};
+use serde_json::{Value, json};
 use tern_protocol::command::BACKGROUND_WORK_REFUSAL;
 use tern_server_projection::shell::rows::{Filter, Location};
-use tern_server_projection::shell::schemas::{LIMIT_RECOVERY, MODEL_SELECTION};
 use tern_server_store::Snapshot;
-use tern_server_threads_model::threads::decide::{SPLICE_AT, deletion, side_chat_follows};
-use tern_server_wire::schema::encode;
+use tern_server_threads_model::threads::decide::{
+    Facts, Mutation, QueuedRun, SPLICE_AT, deletion, detaching, running, side_chat_follows,
+    user_queued_runs,
+};
 
 pub use tern_server_threads_model::threads::decide::{
     detach_effect, detached_event, end_watches, limit_recovery_with, thread_event, unreadable,
@@ -45,13 +39,6 @@ pub(crate) fn load(
         None => Err(Refusal::Missing),
         Some(thread) => thread.map_err(unreadable),
     })
-}
-
-fn effect(command: &Command, kind: &str, request: Value) -> Effect {
-    Effect {
-        id: format!("effect:{}:{kind}", command.command_id),
-        request,
-    }
 }
 
 /// The latest run's completion time as the thread's shell reports it (`getThreadShell`).
@@ -161,508 +148,54 @@ fn archive(
     Ok(Ok(plan))
 }
 
-/// `dispatchThreadMutation` for the commands own mode applies.
-fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlite::Result<Decided> {
-    let thread = match load(transaction, &command.thread_id)? {
-        Ok(thread) => thread,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    let id = &command.thread_id;
-    let dispatch = |cause: String| Ok(Err(Refusal::Dispatch(cause)));
-    if thread.deleted() {
-        return dispatch(format!("Thread {id} is deleted."));
-    }
-    let work = records::read(transaction, id)?;
-    let kind = &command.kind;
-    if matches!(kind, Kind::Archive) && thread.archived() {
-        return dispatch(format!("Thread {id} is already archived."));
-    }
-    if matches!(kind, Kind::Archive) && work.running_delegated_tasks {
-        return dispatch(format!(
-            "Thread {id} has running delegated tasks. Wait for them or cancel them before archiving."
-        ));
-    }
-    if matches!(kind, Kind::Unarchive) && !thread.archived() {
-        return dispatch(format!("Thread {id} is not archived."));
-    }
-    let blocked_while_archived = matches!(
-        kind,
-        Kind::Settle { .. }
-            | Kind::Unsettle { .. }
-            | Kind::Snooze { .. }
-            | Kind::Unsnooze
-            | Kind::Pin { .. }
-            | Kind::Unpin
-            | Kind::PinReorder { .. }
-            | Kind::ActiveReorder { .. }
-    );
-    if blocked_while_archived && thread.archived() {
-        return dispatch(format!("Thread {id} is archived."));
-    }
-    if matches!(kind, Kind::PinReorder { .. }) && !thread.has("pinnedAt") {
-        return dispatch(format!(
-            "Thread {id} is not pinned and cannot be reordered."
-        ));
-    }
-    if matches!(kind, Kind::ActiveReorder { .. })
-        && (thread.has("pinnedAt") || thread.settled_override() == Some("settled"))
-    {
-        return dispatch(format!(
-            "Thread {id} is not active and cannot be reordered."
-        ));
-    }
-    if let Kind::Settle {
-        expected_latest_run_id,
-        ..
-    } = kind
-        && let Err(refusal) = check_settle(
-            transaction,
-            id,
-            &work,
-            thread.text("activeProviderThreadId"),
-            expected_latest_run_id.as_deref(),
-        )?
-    {
-        return Ok(Err(refusal));
-    }
-    if let Kind::MetadataUpdate {
-        limit_recovery: Some(Some(update)),
-        ..
-    } = kind
-        && let Err(refusal) = check_limit_recovery(transaction, id, &thread, &work, update, now)?
-    {
-        return Ok(Err(refusal));
-    }
-    // Archive and settle detach every session bound to the thread, and a runtime mode change
-    // the ones that cannot switch in place.
-    if let Kind::ModelSelectionSet {
-        plan,
-        expected_selection,
-        ..
-    } = kind
-    {
-        if let Some(expected) = expected_selection
-            && thread
-                .get("modelSelection")
-                .and_then(|current| encode(&MODEL_SELECTION, current))
-                .as_ref()
-                != Some(expected)
-        {
-            return Ok(Err(Refusal::Dispatch(
-                "The thread's model selection changed. Read it and retry.".to_owned(),
-            )));
-        }
-        let Some(plan) = plan else {
-            return Ok(Err(not_applied(
-                "a model selection the provider did not plan",
-                "PR 9a-3",
-            )));
-        };
-        if let Some(instance) = &plan.missing_adapter {
-            return Ok(Err(Refusal::Caused {
-                name: "OrchestratorProviderAdapterError",
-                message: format!(
-                    "Provider adapter failed while dispatching orchestration command {}.",
-                    command.command_id
-                ),
-                cause: json!({
-                    "name": "ProviderAdapterRegistryLookupError",
-                    "message": format!(
-                        "No orchestration provider adapter is registered for {instance}."
-                    ),
-                }),
-            }));
-        }
-        match &plan.transition {
-            Transition::Reject(reason) => {
-                return dispatch(reason.clone());
-            }
-            // No adapter plans this for its own instance today.
-            Transition::CreateWithHandoff if plan.has_current && !plan.instance_changed => {
-                return Ok(Err(not_applied(
-                    "a model change that hands the conversation to a new provider thread",
-                    "no provider adapter plans it",
-                )));
-            }
-            _ => {}
-        }
-        if (plan.instance_changed || !plan.release.is_empty())
-            && work.runs.iter().any(|run| {
-                matches!(
-                    run.status.as_str(),
-                    "preparing" | "starting" | "running" | "waiting"
-                )
-            })
-        {
-            return Ok(Err(Refusal::Failed {
-                name: "OrchestratorProviderSelectionBusyError",
-                message: format!(
-                    "Thread {id} has an active turn. Wait for it to finish, then retry the provider selection change."
-                ),
-            }));
-        }
-    }
-    let detached: Vec<records::BoundSession> = match kind {
-        Kind::ModelSelectionSet {
-            plan: Some(plan), ..
-        } => records::bound_sessions(transaction, id)?
-            .into_iter()
-            .filter(|session| plan.release.contains(&session.id))
-            .collect(),
-        Kind::Archive | Kind::Settle { .. } => records::bound_sessions(transaction, id)?,
-        Kind::RuntimeModeSet { .. } => records::bound_sessions(transaction, id)?
-            .into_iter()
-            .filter(|session| !session.switches_runtime_mode)
-            .collect(),
-        _ => Vec::new(),
-    }
-    .into_iter()
-    .filter(|session| session.status != "stopped" && session.status != "error")
-    .collect();
-    // Upstream asks each live session whether background work would end with it; own mode reads
-    // the projection's, which the sessions report.
-    if matches!(
-        kind,
-        Kind::RuntimeModeSet { .. } | Kind::ModelSelectionSet { .. }
-    ) && records::ends_background_work(
-        transaction,
-        id,
-        detached.iter().map(|session| &*session.id),
-    )? {
-        return dispatch(BACKGROUND_WORK_REFUSAL.to_owned());
-    }
-    let now_iso = iso(now);
-    let mut snoozed_until = None;
-    if let Kind::Snooze {
-        snoozed_until: until,
-    } = kind
-    {
-        match check_snooze(transaction, id, &work, until, now)? {
-            Ok(until) => snoozed_until = Some(until),
-            Err(refusal) => return Ok(Err(refusal)),
-        }
-    }
-    let mut restored_unsettled_at = None;
-    if let Kind::Unsettle {
-        restore_unsettled_at: Some(restore),
-    } = kind
-    {
-        restored_unsettled_at = Some(match restore {
-            None => Value::Null,
-            Some(at) => match parse_millis(at) {
-                Some(at) => Value::String(iso(at)),
-                None => {
-                    return dispatch(format!(
-                        "Thread {id} unsettle anchor {at} is not a valid time."
-                    ));
-                }
-            },
-        });
-    }
-    let mut mark_unread_visited_at = None;
-    if matches!(kind, Kind::MarkUnread) {
-        match latest_run_completed_at(transaction, id)? {
-            Err(refusal) => return Ok(Err(refusal)),
-            Ok(None) => {
-                return dispatch(format!("Thread {id} has no completed run to mark unread."));
-            }
-            Ok(Some(completed)) => mark_unread_visited_at = Some(iso(completed - 1)),
-        }
-    }
-
-    let now_value = Value::String(now_iso.clone());
-    let mut updated = thread.clone();
-    let mut undefined = Vec::new();
-    // `key: thread.key` (or `thread.key?.map(…)`) on a thread without the key.
-    let mut keep_undefined = |key: &'static str| {
-        if !thread.0.contains_key(key) {
-            undefined.push(key);
-        }
-    };
-    let event_kind = match kind {
-        Kind::Archive => {
-            updated.set("archivedAt", now_value.clone());
-            updated.set("titleRegeneration", Value::Null);
-            updated.set("guestShare", Value::Null);
-            if let Err(refusal) = end_watches(&mut updated) {
-                return Ok(Err(refusal));
-            }
-            keep_undefined("pullRequests");
-            updated.set("updatedAt", now_value.clone());
-            "thread.archived"
-        }
-        Kind::Unarchive => {
-            updated.set("archivedAt", Value::Null);
-            updated.set("updatedAt", now_value.clone());
-            "thread.unarchived"
-        }
-        Kind::Settle { settled_at, .. } => {
-            let was_pinned = thread.has("pinnedAt");
-            let already_settled = thread.settled_override() == Some("settled")
-                && thread.has("settledAt")
-                && !was_pinned;
-            updated.set("settledOverride", json!("settled"));
-            let settled_at = if already_settled {
-                thread.get("settledAt").cloned().unwrap_or(Value::Null)
-            } else {
-                match settled_at {
-                    Some(at) => Value::String(iso(parse_millis(at).unwrap_or(now))),
-                    None => now_value.clone(),
-                }
-            };
-            updated.set("settledAt", settled_at);
-            if let Some(recovery) = thread.get("limitRecovery").filter(|value| truthy(value)) {
-                match limit_recovery_with(
-                    recovery,
-                    &[("autoResume", json!(false)), ("snooze", json!(false))],
-                ) {
-                    Ok(recovery) => updated.set("limitRecovery", recovery),
-                    Err(refusal) => return Ok(Err(refusal)),
-                }
-            }
-            if let Err(refusal) = end_watches(&mut updated) {
-                return Ok(Err(refusal));
-            }
-            keep_undefined("limitRecovery");
-            keep_undefined("pullRequests");
-            updated.set("unsettledAt", Value::Null);
-            updated.set("pinnedAt", Value::Null);
-            updated.set("pinOrderKey", Value::Null);
-            updated.set("activeOrderKey", Value::Null);
-            updated.set("snoozedUntil", Value::Null);
-            updated.set("snoozedAt", Value::Null);
-            let keeps_time =
-                already_settled && !thread.has("snoozedUntil") && !thread.has("snoozedAt");
-            if !keeps_time {
-                updated.set("updatedAt", now_value.clone());
-            }
-            "thread.settled"
-        }
-        Kind::Unsettle { .. } => {
-            let already_active = thread.settled_override() == Some("active");
-            updated.set("settledOverride", json!("active"));
-            updated.set("settledAt", Value::Null);
-            let unsettled_at = if already_active {
-                thread.get("unsettledAt").cloned().unwrap_or(Value::Null)
-            } else {
-                restored_unsettled_at.unwrap_or_else(|| now_value.clone())
-            };
-            updated.set("unsettledAt", unsettled_at);
-            if !already_active {
-                updated.set("updatedAt", now_value.clone());
-            }
-            "thread.unsettled"
-        }
-        Kind::Snooze { .. } => {
-            updated.set(
-                "snoozedUntil",
-                Value::String(iso(snoozed_until.unwrap_or(now))),
-            );
-            let recovery = match thread.get("limitRecovery").filter(|value| truthy(value)) {
-                Some(recovery) => {
-                    match limit_recovery_with(recovery, &[("snooze", json!(false))]) {
-                        Ok(recovery) => recovery,
-                        Err(refusal) => return Ok(Err(refusal)),
-                    }
-                }
-                None => Value::Null,
-            };
-            updated.set("limitRecovery", recovery);
-            updated.set("snoozedAt", now_value.clone());
-            updated.set("updatedAt", now_value.clone());
-            "thread.snoozed"
-        }
-        Kind::Unsnooze => {
-            let already_awake = !thread.has("snoozedUntil");
-            updated.set("snoozedUntil", Value::Null);
-            updated.set("snoozedAt", Value::Null);
-            if already_awake {
-                if let Some(wake) = thread.get("lastSnoozeWakeAt") {
-                    updated.set("lastSnoozeWakeAt", wake.clone());
-                } else {
-                    updated.remove("lastSnoozeWakeAt");
-                    keep_undefined("lastSnoozeWakeAt");
-                }
-            } else {
-                updated.set("lastSnoozeWakeAt", now_value.clone());
-                updated.set("updatedAt", now_value.clone());
-            }
-            "thread.unsnoozed"
-        }
-        Kind::Pin { order_key } => {
-            let already_pinned = thread.has("pinnedAt");
-            let settled = thread.settled_override() == Some("settled");
-            let promotes = settled || thread.has("snoozedUntil");
-            if !already_pinned {
-                updated.set("pinnedAt", now_value.clone());
-                if let Some(order_key) = order_key {
-                    updated.set("pinOrderKey", json!(order_key));
-                }
-            }
-            if settled {
-                updated.set("settledOverride", json!("active"));
-                updated.set("settledAt", Value::Null);
-                updated.set("unsettledAt", now_value.clone());
-            }
-            updated.set("snoozedUntil", Value::Null);
-            updated.set("snoozedAt", Value::Null);
-            if thread.has("snoozedUntil") {
-                updated.set("lastSnoozeWakeAt", now_value.clone());
-            } else if !thread.0.contains_key("lastSnoozeWakeAt") {
-                updated.remove("lastSnoozeWakeAt");
-                keep_undefined("lastSnoozeWakeAt");
-            }
-            if !already_pinned || promotes {
-                updated.set("updatedAt", now_value.clone());
-            }
-            "thread.pinned"
-        }
-        Kind::Unpin => {
-            let already_unpinned = !thread.has("pinnedAt");
-            updated.set("pinnedAt", Value::Null);
-            updated.set("pinOrderKey", Value::Null);
-            if !already_unpinned {
-                updated.set("updatedAt", now_value.clone());
-            }
-            "thread.unpinned"
-        }
-        Kind::PinReorder { order_key } => {
-            let unchanged = thread.text("pinOrderKey") == Some(order_key.as_str());
-            updated.set("pinOrderKey", json!(order_key));
-            if !unchanged {
-                updated.set("updatedAt", now_value.clone());
-            }
-            "thread.pin-reordered"
-        }
-        Kind::ActiveReorder { order_key } => {
-            updated.set("activeOrderKey", json!(order_key));
-            "thread.active-reordered"
-        }
-        Kind::MarkUnread => {
-            updated.set(
-                "lastVisitedAt",
-                Value::String(mark_unread_visited_at.unwrap_or_default()),
-            );
-            let expired = thread
-                .millis("snoozedUntil")
-                .is_some_and(|until| until <= now);
-            if expired {
-                let until = thread.get("snoozedUntil").cloned().unwrap_or(Value::Null);
-                updated.set("snoozedUntil", Value::Null);
-                updated.set("snoozedAt", Value::Null);
-                updated.set("lastSnoozeWakeAt", until);
-            }
-            "thread.marked-unread"
-        }
+/// The command as `dispatchThreadMutation` decides it.
+fn mutation(kind: &Kind) -> Mutation<'_> {
+    match kind {
         Kind::MetadataUpdate {
             title,
             regenerate_title,
             limit_recovery,
-        } => {
-            if let Some(title) = title {
-                updated.set("title", json!(title));
-                updated.set("titleRenamed", json!(true));
-            }
-            if let Some(recovery_update) = limit_recovery {
-                let old_recovery = thread
-                    .get("limitRecovery")
-                    .filter(|value| !value.is_null())
-                    .cloned();
-                let new_recovery = match recovery_update {
-                    None => Value::Null,
-                    Some(update) => {
-                        let previous = old_recovery.as_ref().filter(|prev| {
-                            prev.get("runId").and_then(Value::as_str)
-                                == Some(update.run_id.as_str())
-                                && prev.get("resetAt").and_then(Value::as_str)
-                                    == Some(update.reset_at.as_str())
-                        });
-                        let auto_resume = update.auto_resume.unwrap_or_else(|| {
-                            previous
-                                .and_then(|prev| prev.get("autoResume"))
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false)
-                        });
-                        let snooze = update.snooze.unwrap_or_else(|| {
-                            previous
-                                .and_then(|prev| prev.get("snooze"))
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false)
-                        });
-                        match encode(
-                            &LIMIT_RECOVERY,
-                            &json!({
-                                "requestId": command.command_id,
-                                "runId": update.run_id,
-                                "resetAt": update.reset_at,
-                                "autoResume": auto_resume,
-                                "snooze": snooze,
-                            }),
-                        ) {
-                            Some(encoded) => encoded,
-                            None => return Ok(Err(unreadable(Unreadable))),
-                        }
-                    }
-                };
-                updated.set("limitRecovery", new_recovery.clone());
-                let new_reset_ms = new_recovery
-                    .get("resetAt")
-                    .and_then(Value::as_str)
-                    .and_then(parse_millis);
-                if new_recovery.get("snooze") == Some(&json!(true))
-                    && let Some(reset_ms) = new_reset_ms
-                    && reset_ms > now
-                {
-                    updated.set("snoozedUntil", Value::String(iso(reset_ms)));
-                    updated.set("snoozedAt", now_value.clone());
-                } else if let Some(old) = &old_recovery
-                    && old.get("snooze").is_some_and(truthy)
-                    && let Some(snoozed_until_ms) = thread.millis("snoozedUntil")
-                    && old
-                        .get("resetAt")
-                        .and_then(Value::as_str)
-                        .and_then(parse_millis)
-                        == Some(snoozed_until_ms)
-                {
-                    updated.set("snoozedUntil", Value::Null);
-                    updated.set("snoozedAt", Value::Null);
-                    updated.set("lastSnoozeWakeAt", now_value.clone());
-                }
-            }
-            if *regenerate_title == Some(true) {
-                updated.set(
-                    "titleRegeneration",
-                    json!({ "requestId": command.command_id, "startedAt": now_iso }),
-                );
-            } else if *regenerate_title == Some(false) || title.is_some() {
-                updated.set("titleRegeneration", Value::Null);
-            }
-            updated.set("updatedAt", now_value.clone());
-            "thread.metadata-updated"
-        }
-        Kind::RuntimeModeSet { runtime_mode } => {
-            updated.set("runtimeMode", json!(runtime_mode));
-            updated.set("updatedAt", now_value.clone());
-            "thread.runtime-mode-updated"
-        }
+        } => Mutation::MetadataUpdate {
+            title: title.as_deref(),
+            regenerate_title: *regenerate_title,
+            limit_recovery: limit_recovery.as_ref().map(Option::as_ref),
+        },
+        Kind::Archive => Mutation::Archive,
+        Kind::Unarchive => Mutation::Unarchive,
+        Kind::Pin { order_key } => Mutation::Pin {
+            order_key: order_key.as_deref(),
+        },
+        Kind::Unpin => Mutation::Unpin,
+        Kind::PinReorder { order_key } => Mutation::PinReorder { order_key },
+        Kind::ActiveReorder { order_key } => Mutation::ActiveReorder { order_key },
+        Kind::MarkUnread => Mutation::MarkUnread,
+        Kind::RuntimeModeSet { runtime_mode } => Mutation::RuntimeModeSet { runtime_mode },
         Kind::InteractionModeSet { interaction_mode } => {
-            updated.set("interactionMode", json!(interaction_mode));
-            updated.set("updatedAt", now_value.clone());
-            "thread.interaction-mode-updated"
+            Mutation::InteractionModeSet { interaction_mode }
         }
+        Kind::Settle {
+            expected_latest_run_id,
+            settled_at,
+        } => Mutation::Settle {
+            expected_latest_run_id: expected_latest_run_id.as_deref(),
+            settled_at: settled_at.as_deref(),
+        },
+        Kind::Unsettle {
+            restore_unsettled_at,
+        } => Mutation::Unsettle {
+            restore_unsettled_at: restore_unsettled_at.as_ref().map(Option::as_deref),
+        },
+        Kind::Snooze { snoozed_until } => Mutation::Snooze { snoozed_until },
+        Kind::Unsnooze => Mutation::Unsnooze,
         Kind::ModelSelectionSet {
-            model_selection, ..
-        } => {
-            let switched = thread.provider_instance_id() != model_selection["instanceId"].as_str();
-            updated.set("providerInstanceId", model_selection["instanceId"].clone());
-            updated.set("modelSelection", model_selection.clone());
-            updated.set("updatedAt", now_value.clone());
-            if switched {
-                "thread.provider-switched"
-            } else {
-                "thread.model-selection-updated"
-            }
-        }
+            model_selection,
+            plan,
+            expected_selection,
+        } => Mutation::ModelSelectionSet {
+            model_selection,
+            plan: plan.as_ref(),
+            expected_selection: expected_selection.as_ref(),
+        },
         Kind::Visit { .. }
         | Kind::Delete { .. }
         | Kind::Create(_)
@@ -687,300 +220,92 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
         | Kind::Fork(_) => {
             unreachable!("decided elsewhere")
         }
-    };
-    let mut event = match thread_event(event_kind, &updated, &now_iso) {
-        Ok(event) => event,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    event.undefined = undefined;
-    let mut plan = Plan {
-        events: vec![event],
-        ..Plan::default()
-    };
-    if let Kind::Archive = kind {
-        // Archive cancels queued and preparing runs and disposes delegated cohorts.
-        plan.events.extend(super::control::archive_cancellation(
+    }
+}
+
+/// What `dispatchThreadMutation` reads for the command: only what its kind decides from.
+fn facts(
+    transaction: &Transaction<'_>,
+    id: &str,
+    mutation: &Mutation<'_>,
+    thread: Thread,
+) -> rusqlite::Result<Facts> {
+    let work = records::read(transaction, id)?;
+    let mut facts = Facts::new(thread, work);
+    if matches!(mutation, Mutation::Settle { .. } | Mutation::Snooze { .. }) {
+        for run in facts.work.runs.iter().filter(|run| run.status == "queued") {
+            let message = match &run.user_message_id {
+                Some(message_id) => records::message(transaction, id, message_id)?,
+                None => None,
+            };
+            facts.queued.push(QueuedRun {
+                id: run.id.clone(),
+                message,
+            });
+        }
+    }
+    if matches!(mutation, Mutation::Settle { .. }) && !running(&facts.work) {
+        facts.awaited_background_work = records::awaited_background_work(
             transaction,
             id,
-            &now_iso,
-        )?);
-        if work.cohorts() {
-            let runs = super::delegation::completion::runs_after(transaction, id, &plan.events)?;
-            super::delegation::completion::dispose_cohorts(
-                transaction,
-                id,
-                &runs,
-                super::delegation::completion::Disposal::Archive,
-                &now_iso,
-                &mut plan.events,
-            )?;
-        }
-        // Ending a guest share releases the files its waiting messages hold.
-        if thread.has("guestShare") {
-            return Ok(Err(not_applied(
-                "ending a thread's guest share",
-                "guest links are not ported",
-            )));
+            facts.thread.text("activeProviderThreadId"),
+            &facts.work.runs,
+        )?;
+    }
+    if matches!(mutation, Mutation::Snooze { .. }) {
+        let user_runs = user_queued_runs(&facts.queued);
+        if !user_runs.is_empty() {
+            facts.queue_held = queue_held(transaction, id, &user_runs)?;
         }
     }
-    if matches!(kind, Kind::Archive | Kind::Settle { .. }) && work.pending_link_requests {
-        return Ok(Err(not_applied(
-            "closing a thread's pending link requests",
-            "PR 13",
-        )));
+    if let Mutation::MetadataUpdate {
+        limit_recovery: Some(Some(_)),
+        ..
+    } = mutation
+    {
+        let runs = super::control::runs(transaction, id)?;
+        let run = super::control::latest_executed(&runs)
+            .filter(|run| run.get("status").and_then(Value::as_str) == Some("failed"));
+        if let Some(run) = run {
+            facts.failure = super::control::root_failure(transaction, run)?;
+            facts.failed_run = Some(run.clone());
+        }
     }
-    // A running turn whose session can take the new selection gets it now; otherwise its next
-    // turn does.
-    if let Kind::ModelSelectionSet {
-        model_selection,
+    if mutation.detaches() {
+        facts.bound_sessions = records::bound_sessions(transaction, id)?;
+    }
+    if mutation.guards_background_work() {
+        let detached = detaching(mutation, &facts.bound_sessions);
+        let ends = records::ends_background_work(
+            transaction,
+            id,
+            detached.iter().map(|session| &*session.id),
+        )?;
+        facts.ends_background_work = ends.then_some(BACKGROUND_WORK_REFUSAL);
+    }
+    if matches!(mutation, Mutation::MarkUnread) {
+        facts.latest_run_completed_at = latest_run_completed_at(transaction, id)?;
+    }
+    if let Mutation::ModelSelectionSet {
         plan: Some(selection),
         ..
-    } = kind
+    } = mutation
         && !selection.instance_changed
         && selection.release.is_empty()
-        && let Some((provider_session_id, provider_thread_id)) =
-            records::running_turn_session(transaction, id)?
-        && selection.applies_in_session.contains(&provider_session_id)
     {
-        plan.effects.push(effect(
-            command,
-            "provider-session.apply-model-selection",
-            json!({
-                "type": "provider-session.apply-model-selection",
-                "providerSessionId": provider_session_id,
-                "providerThreadId": provider_thread_id,
-                "modelSelection": model_selection,
-            }),
-        ));
+        facts.running_turn_session = records::running_turn_session(transaction, id)?;
     }
-    if matches!(kind, Kind::MetadataUpdate { title: Some(_), .. })
-        && updated.text("title") != thread.text("title")
-    {
-        let title = updated.text("title").unwrap_or_default();
-        plan.effects.push(effect(
-            command,
-            "provider-session.apply-thread-title",
-            json!({ "type": "provider-session.apply-thread-title", "title": title }),
-        ));
-    }
-    if matches!(
-        kind,
-        Kind::MetadataUpdate {
-            regenerate_title: Some(true),
-            ..
-        }
-    ) {
-        plan.effects.push(effect(
-            command,
-            "thread-title.generate",
-            json!({ "type": "thread-title.generate", "kind": { "type": "regenerate" } }),
-        ));
-    }
-    let reason = match kind {
-        Kind::Archive => "Thread archived.",
-        Kind::Settle { .. } => "Thread settled.",
-        Kind::RuntimeModeSet { .. } => "Runtime mode changed.",
-        _ => "Provider or model selection changed.",
-    };
-    for session in &detached {
-        plan.events
-            .push(detached_event(id, session, &now_iso, reason));
-        plan.effects.push(detach_effect(
-            &command.command_id,
-            session,
-            reason,
-            matches!(kind, Kind::Archive),
-        ));
-    }
-    if let Kind::Archive = kind {
-        plan.effects.push(effect(
-            command,
-            "terminal.cleanup",
-            json!({ "type": "terminal.cleanup" }),
-        ));
-    }
-    Ok(Ok(plan))
+    Ok(facts)
 }
 
-/// Validates `thread.metadata.update` with `limitRecovery` against the latest executed run's
-/// usage-limit failure.
-fn check_limit_recovery(
+/// Whether a usage limit holds the user's queued runs: the latest executed run failed, and the
+/// limit holds the queue for each run's instance. User work waiting behind it cannot start until
+/// the reset or the user acts.
+fn queue_held(
     transaction: &Transaction<'_>,
     id: &str,
-    thread: &Thread,
-    work: &Work,
-    update: &LimitRecoveryUpdate,
-    now: i64,
-) -> rusqlite::Result<Result<(), Refusal>> {
-    let runs = super::control::runs(transaction, id)?;
-    let run = super::control::latest_executed(&runs)
-        .filter(|run| run.get("status").and_then(Value::as_str) == Some("failed"));
-    let failure = match run {
-        Some(run) => super::control::root_failure(transaction, run)?,
-        None => None,
-    };
-    let reset_ms = parse_millis(&update.reset_at);
-    if update.snooze == Some(true)
-        && let Some(reset_ms) = reset_ms
-        && reset_ms <= now
-    {
-        return Ok(Err(Refusal::Dispatch(
-            "The reset time has passed. Retry the thread manually.".to_owned(),
-        )));
-    }
-    if thread.settled_override() == Some("settled") {
-        return Ok(Err(Refusal::Dispatch(
-            "The thread is settled. Un-settle it to resume at the reset.".to_owned(),
-        )));
-    }
-    let run_at = run
-        .and_then(|run| {
-            run.get("completedAt")
-                .filter(|value| !value.is_null())
-                .or_else(|| run.get("requestedAt"))
-        })
-        .and_then(Value::as_str)
-        .and_then(parse_millis);
-    if reset_ms.is_none_or(|ms| run_at.is_some_and(|at| ms <= at))
-        || thread.archived()
-        || run.and_then(|run| run.get("id")).and_then(Value::as_str) != Some(update.run_id.as_str())
-        || failure
-            .as_ref()
-            .and_then(|failure| failure.get("class"))
-            .and_then(Value::as_str)
-            != Some("usage_limit")
-        || failure
-            .as_ref()
-            .and_then(|failure| failure.get("resetAt"))
-            .and_then(Value::as_str)
-            != Some(update.reset_at.as_str())
-        || !work.pending_requests.is_empty()
-    {
-        return Ok(Err(Refusal::Dispatch(
-            "The provider limit changed before recovery could be configured.".to_owned(),
-        )));
-    }
-    Ok(Ok(()))
-}
-
-/// A JavaScript truthy check for a stored object field.
-fn truthy(value: &Value) -> bool {
-    !value.is_null() && value != &Value::Bool(false)
-}
-
-/// The settle refusals that read the thread's runs and requests.
-fn check_settle(
-    transaction: &Transaction<'_>,
-    id: &str,
-    work: &Work,
-    active_provider_thread_id: Option<&str>,
-    expected_latest_run_id: Option<&str>,
-) -> rusqlite::Result<Result<(), Refusal>> {
-    if let Some(expected) = expected_latest_run_id
-        && work.latest_run().map(|run| run.id.as_str()) != Some(expected)
-    {
-        return Ok(Err(Refusal::Dispatch(
-            "The thread received another run before settlement.".to_owned(),
-        )));
-    }
-    let mut automatic_queued = 0;
-    let mut user_queued = false;
-    for run in work.runs.iter().filter(|run| run.status == "queued") {
-        let message = match &run.user_message_id {
-            Some(message_id) => records::message(transaction, id, message_id)?,
-            None => None,
-        };
-        let automatic = message
-            .is_some_and(|message| message.user && (!message.created_by_user || message.automatic));
-        if automatic {
-            automatic_queued += 1;
-        } else {
-            user_queued = true;
-        }
-    }
-    let running = work.runs.iter().any(|run| {
-        matches!(
-            run.status.as_str(),
-            "preparing" | "starting" | "running" | "waiting"
-        )
-    });
-    let blocking_request = work.pending_requests.iter().any(|request| {
-        request.kind != "user_input" || request.capability.as_deref() != Some("message")
-    });
-    // Settling detaches the provider session, which ends the work running inside it. It holds
-    // for the work auto-settle waits on.
-    let awaited = !running
-        && records::awaited_background_work(
-            transaction,
-            id,
-            active_provider_thread_id,
-            &work.runs,
-        )?;
-    let blocker = if blocking_request {
-        Some("is waiting on an approval or question. Answer it before settling.")
-    } else if running {
-        Some("is still running. Stop it before settling.")
-    } else if user_queued {
-        Some("has a queued message. Send it or remove it from the queue before settling.")
-    } else if awaited {
-        Some(
-            "is still running background agents or commands, and settling would end them. \
-             Wait for them to finish, or press Stop, then settle.",
-        )
-    } else {
-        None
-    };
-    if let Some(blocker) = blocker {
-        return Ok(Err(Refusal::Dispatch(format!("Thread {id} {blocker}"))));
-    }
-    if automatic_queued > 0 || !work.pending_requests.is_empty() {
-        return Ok(Err(not_applied_yet(
-            "settling a thread with automatic queued runs or open questions",
-        )));
-    }
-    Ok(Ok(()))
-}
-
-/// The snooze refusals; the wake time when none applies.
-fn check_snooze(
-    transaction: &Transaction<'_>,
-    id: &str,
-    work: &Work,
-    snoozed_until: &str,
-    now: i64,
-) -> rusqlite::Result<Result<i64, Refusal>> {
-    let until = match parse_millis(snoozed_until) {
-        Some(until) if until > now => until,
-        _ => {
-            return Ok(Err(Refusal::Dispatch(format!(
-                "Thread {id} snooze wake time {snoozed_until} is not in the future."
-            ))));
-        }
-    };
-    if work
-        .pending_requests
-        .iter()
-        .any(|request| request.kind != "user_input")
-    {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Thread {id} has a pending approval and cannot be snoozed."
-        ))));
-    }
-    let mut user_runs = Vec::new();
-    for run in work.runs.iter().filter(|run| run.status == "queued") {
-        let automatic = match &run.user_message_id {
-            Some(message_id) => records::message(transaction, id, message_id)?
-                .is_some_and(|message| message.automatic),
-            None => false,
-        };
-        if !automatic {
-            user_runs.push(run.id.as_str());
-        }
-    }
-    if user_runs.is_empty() {
-        return Ok(Ok(until));
-    }
-    // User work waiting behind a usage limit cannot start until the reset or the user acts.
+    user_runs: &[&str],
+) -> rusqlite::Result<bool> {
     let runs = super::control::runs(transaction, id)?;
     let mut held = super::control::latest_executed(&runs)
         .is_some_and(|run| run.get("status") == Some(&json!("failed")));
@@ -995,12 +320,51 @@ fn check_snooze(
         let instance = queued.get("providerInstanceId").and_then(Value::as_str);
         held = super::control::usage_limit_holds_queue(transaction, id, &runs, instance)?;
     }
-    if !held {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Thread {id} has a queued run and cannot be snoozed."
-        ))));
+    Ok(held)
+}
+
+/// `dispatchThreadMutation` for the commands own mode applies. Archive also cancels queued and
+/// preparing runs and disposes delegated cohorts, events that read the store.
+fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlite::Result<Decided> {
+    let thread = match load(transaction, &command.thread_id)? {
+        Ok(thread) => thread,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let id = &command.thread_id;
+    let mutation = mutation(&command.kind);
+    let facts = facts(transaction, id, &mutation, thread)?;
+    let mut plan = match tern_server_threads_model::threads::decide::mutate(
+        &command.command_id,
+        id,
+        &mutation,
+        &facts,
+        now,
+    ) {
+        Ok(plan) => plan,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    if let Mutation::Archive = mutation {
+        let now_iso = thread::iso(now);
+        let detached = plan.events.split_off(SPLICE_AT);
+        plan.events.extend(super::control::archive_cancellation(
+            transaction,
+            id,
+            &now_iso,
+        )?);
+        if facts.work.cohorts() {
+            let runs = super::delegation::completion::runs_after(transaction, id, &plan.events)?;
+            super::delegation::completion::dispose_cohorts(
+                transaction,
+                id,
+                &runs,
+                super::delegation::completion::Disposal::Archive,
+                &now_iso,
+                &mut plan.events,
+            )?;
+        }
+        plan.events.extend(detached);
     }
-    Ok(Ok(until))
+    Ok(Ok(plan))
 }
 
 /// The `thread.delete` case of `dispatchOnce` and `planThreadDeletion`.
