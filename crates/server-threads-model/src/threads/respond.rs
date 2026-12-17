@@ -1,0 +1,312 @@
+//! What answering a runtime request decides, ported from `Orchestrator.ts`:
+//! `runtime-request.respond` (`dispatchRuntimeRequestRespond`) for a live approval or question,
+//! and `runtime-request.delivery.fail`, which an effect sends when the answer may not have
+//! reached the agent, from the request, session, node and item that `tern-server-threads`'
+//! `control` reads in the command's transaction and hands in.
+//!
+//! The reads come in steps, as the decision refuses: the request first (`live`), then its
+//! session (`answers`), then what the answer settles (`respond`).
+
+use serde_json::{Map, Value, json};
+use tern_server_projection_model::thread::Thread;
+use tern_server_wire::time::iso;
+
+use super::control::{scoped, settled};
+use super::decide::thread_event;
+use super::plan::{Effect, Event, Plan, Refusal, not_applied, not_applied_yet};
+use crate::turns::schemas::ordered;
+
+/// `RUNTIME_REQUEST_DELIVERY_FAILED_MESSAGE`, which names upstream's app; tern's names tern.
+pub const DELIVERY_FAILED: &str = "tern could not confirm that your answer reached the agent. If the run stays stuck, stop it and try again.";
+
+fn text<'a>(payload: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    payload.get(key).and_then(Value::as_str)
+}
+
+/// A pending request answered through its live session.
+pub struct Live<'a> {
+    pub request: &'a Map<String, Value>,
+    /// Its `responseCapability`'s `providerSessionId`.
+    pub session_id: &'a str,
+}
+
+/// The request as a live one, or why it takes no answer now.
+pub fn live<'a>(
+    request_id: &str,
+    request: Option<&'a Map<String, Value>>,
+) -> Result<Live<'a>, Refusal> {
+    let dispatch = |cause: String| Err(Refusal::Dispatch(cause));
+    let Some(request) = request else {
+        return dispatch(format!("Runtime request {request_id} was not found."));
+    };
+    let status = text(request, "status").unwrap_or_default();
+    if status != "pending" {
+        return dispatch(format!("Runtime request {request_id} is {status}."));
+    }
+    let capability = request.get("responseCapability").unwrap_or(&Value::Null);
+    match capability["type"].as_str() {
+        Some("not_resumable") => {
+            return dispatch(capability["reason"].as_str().unwrap_or_default().to_owned());
+        }
+        Some("live") => {}
+        _ => {
+            return Err(not_applied_yet("an answer the provider takes as a message"));
+        }
+    }
+    Ok(Live {
+        request,
+        session_id: capability["providerSessionId"].as_str().unwrap_or_default(),
+    })
+}
+
+/// The live request's session, as read for its `session_id`, and the answers it takes: a
+/// question's (`decodeUserInputAnswers`) are text, a list of choices, or `{ answers }`, which is
+/// unwrapped; an approval's are kept as given.
+pub fn answers<'s>(
+    live: &Live<'_>,
+    session: Option<&'s Map<String, Value>>,
+    answers: Option<&Value>,
+) -> Result<(&'s Map<String, Value>, Option<Value>), Refusal> {
+    let Some(session) = session else {
+        return Err(Refusal::Dispatch(format!(
+            "Provider session {} was not found.",
+            live.session_id
+        )));
+    };
+    let Some(Value::Object(given)) =
+        answers.filter(|_| text(live.request, "kind") == Some("user_input"))
+    else {
+        return Ok((session, answers.cloned()));
+    };
+    let mut decoded = Map::new();
+    for (question, answer) in given {
+        let answer = match answer {
+            Value::String(_) => answer.clone(),
+            Value::Array(items) if items.iter().all(Value::is_string) => answer.clone(),
+            Value::Object(wrapped)
+                if wrapped
+                    .get("answers")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| items.iter().all(Value::is_string)) =>
+            {
+                wrapped["answers"].clone()
+            }
+            _ => {
+                return Err(not_applied(
+                    "an answer that is not text or a list of choices",
+                    "upstream refuses it with its schema's message",
+                ));
+            }
+        };
+        decoded.insert(question.clone(), answer);
+    }
+    Ok((session, Some(Value::Object(decoded))))
+}
+
+/// What `respond` reads of a live request and what its answer settles.
+pub struct Respond<'a> {
+    pub thread_id: &'a str,
+    pub thread: &'a Thread,
+    pub command_id: &'a str,
+    pub request_id: &'a str,
+    pub live: Live<'a>,
+    pub session: &'a Map<String, Value>,
+    pub decision: Option<&'a str>,
+    /// As `answers` decoded them.
+    pub answers: Option<Value>,
+    /// The request's node, as stored; one of another thread is not settled.
+    pub node: Option<Map<String, Value>>,
+    /// The request's first approval or question item on its node.
+    pub item: Option<Map<String, Value>>,
+    pub now: i64,
+}
+
+/// `dispatchRuntimeRequestRespond`'s events and its `runtime-request.respond` effect: the request
+/// resolved, its node and item settled (cancelled when declined), a question's answers on its
+/// item, and a snoozed thread woken by an answered question.
+pub fn respond(respond: Respond<'_>) -> Result<Plan, Refusal> {
+    let Respond {
+        thread_id,
+        thread,
+        command_id,
+        request_id,
+        live: Live {
+            request,
+            session_id,
+        },
+        session,
+        decision,
+        answers,
+        node,
+        item,
+        now,
+    } = respond;
+    let node_id = text(request, "nodeId").unwrap_or_default();
+    let request_node = node.filter(|node| text(node, "threadId") == Some(thread_id));
+    let resolved_status = if matches!(decision, Some("decline" | "cancel")) {
+        "cancelled"
+    } else {
+        "completed"
+    };
+    let now_iso = iso(now);
+    let with_session = |mut event: Event| {
+        event.driver = text(session, "driver").map(str::to_owned);
+        event.provider_instance_id = text(session, "providerInstanceId").map(str::to_owned);
+        event
+    };
+    let mut resolved = request.clone();
+    resolved.insert("status".into(), json!("resolved"));
+    resolved.insert("resolvedAt".into(), json!(now_iso));
+    if let Some(decision) = decision {
+        resolved.insert("decision".into(), json!(decision));
+    }
+    if let Some(answers) = &answers {
+        resolved.insert("answers".into(), answers.clone());
+    }
+    let run_id = request_node.as_ref().and_then(|node| text(node, "runId"));
+    let mut events = vec![with_session(scoped(
+        "runtime-request.updated",
+        thread_id,
+        run_id,
+        Some(node_id),
+        None,
+        &now_iso,
+        resolved,
+    ))];
+    if let Some(request_node) = &request_node {
+        events.push(with_session(scoped(
+            "node.updated",
+            thread_id,
+            text(request_node, "runId"),
+            text(request_node, "id"),
+            None,
+            &now_iso,
+            settled(request_node, resolved_status, &now_iso),
+        )));
+    }
+    if let Some(item) = &item {
+        let mut updated = item.clone();
+        if text(item, "type") == Some("user_input_request")
+            && let Some(answers) = &answers
+        {
+            let questions: Map<String, Value> = item
+                .get("questions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|question| {
+                    Some((
+                        question["id"].as_str()?.to_owned(),
+                        question["question"].clone(),
+                    ))
+                })
+                .collect();
+            updated.insert(
+                "questionAnswer".into(),
+                json!({
+                    "requestId": request_id,
+                    "questionTextById": questions,
+                    "answers": answers,
+                    "attachmentsByQuestionId": {},
+                }),
+            );
+        }
+        updated.insert("status".into(), json!(resolved_status));
+        updated.insert("completedAt".into(), json!(now_iso));
+        updated.insert("updatedAt".into(), json!(now_iso));
+        events.push(with_session(scoped(
+            "turn-item.updated",
+            thread_id,
+            text(item, "runId"),
+            text(item, "nodeId"),
+            None,
+            &now_iso,
+            updated,
+        )));
+    }
+    if text(request, "kind") == Some("user_input")
+        && resolved_status == "completed"
+        && thread.has("snoozedUntil")
+    {
+        let mut awake = thread.clone();
+        awake.set("snoozedUntil", Value::Null);
+        awake.set("snoozedAt", Value::Null);
+        awake.set("updatedAt", json!(now_iso));
+        events.push(thread_event("thread.unsnoozed", &awake, &now_iso)?);
+    }
+    let mut effect_request = json!({
+        "type": "runtime-request.respond",
+        "providerSessionId": session_id,
+        "requestId": request_id,
+    });
+    if let Some(decision) = decision {
+        effect_request["decision"] = json!(decision);
+    }
+    if let Some(answers) = answers {
+        effect_request["answers"] = answers;
+    }
+    Ok(Plan {
+        events,
+        effects: vec![Effect {
+            id: format!("effect:{command_id}:runtime-request.respond:{request_id}"),
+            request: effect_request,
+        }],
+        ..Plan::default()
+    })
+}
+
+/// `runtime-request.delivery.fail`: an error item on the request's `node`, as the answer may not
+/// have reached the agent.
+pub fn delivery_failure(
+    thread_id: &str,
+    thread: &Thread,
+    request_id: &str,
+    node: &Map<String, Value>,
+    now: i64,
+) -> Plan {
+    let now_iso = iso(now);
+    let item = ordered(&[
+        (
+            "id",
+            json!(format!(
+                "turn-item:runtime-request-delivery-failure:{request_id}"
+            )),
+        ),
+        ("threadId", json!(thread_id)),
+        ("runId", node.get("runId").cloned().unwrap_or(Value::Null)),
+        ("nodeId", node["id"].clone()),
+        (
+            "providerThreadId",
+            node.get("providerThreadId").cloned().unwrap_or(Value::Null),
+        ),
+        (
+            "providerTurnId",
+            node.get("providerTurnId").cloned().unwrap_or(Value::Null),
+        ),
+        ("nativeItemRef", Value::Null),
+        ("parentItemId", Value::Null),
+        ("ordinal", json!(0)),
+        ("status", json!("failed")),
+        ("title", json!("Answer delivery not confirmed")),
+        ("startedAt", json!(now_iso)),
+        ("completedAt", json!(now_iso)),
+        ("updatedAt", json!(now_iso)),
+        ("type", json!("error")),
+        (
+            "failure",
+            json!({ "class": "transport_error", "message": DELIVERY_FAILED, "code": null, "retryable": null }),
+        ),
+    ]);
+    Plan {
+        events: vec![scoped(
+            "turn-item.updated",
+            thread_id,
+            text(node, "runId"),
+            text(node, "id"),
+            thread.provider_instance_id(),
+            &now_iso,
+            item,
+        )],
+        ..Plan::default()
+    }
+}

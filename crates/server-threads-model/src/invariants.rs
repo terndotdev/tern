@@ -1,8 +1,8 @@
 //! Threads' and turns' invariants, each checked on many inputs drawn from a fixed seed, so a
 //! failure names the input and runs again the same way. What a thread command decides is in
 //! `decide`, what the queue commands decide in `control`, the queue branch of a dispatch in
-//! `queue`, how a run's turn starts in `start`, and what stopping a thread's work decides in
-//! `stop`.
+//! `queue`, how a run's turn starts in `start`, what stopping a thread's work decides in
+//! `stop`, and what answering a runtime request decides in `respond`.
 
 use serde_json::{Value, json};
 
@@ -13,6 +13,7 @@ mod control;
 mod decide;
 mod intake;
 mod queue;
+mod respond;
 mod start;
 mod stop;
 
