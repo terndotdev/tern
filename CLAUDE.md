@@ -45,6 +45,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 
 - Run: `cargo run -p tern` (build `tern-server` first, `cargo build -p tern-server`). It runs `tern-server` on its own folder as this Mac's server, with Node for the agents, and reads nothing of T3 Code's (`docs/server.md`). Servers on other machines are added from the connect form with a pairing link or an address and code. To test it, point `HOME` at a scratch folder, never the live one, and set `TERN_KEYCHAIN=off` so it keeps tokens in that folder. Saved connection tokens normally use Keychain on macOS and Secret Service on Linux. The saved servers are in `~/Library/Application Support/tern/server.json`, and this Mac's server keeps its data in `~/Library/Application Support/tern/server`. For development, `TERN_SERVER` (such as `ws://127.0.0.1:3773`) and `TERN_TOKEN` override it.
 - Check before pushing: `scripts/verify`. It formats, lints and tests only the crates the change affects. `--workspace` runs are CI's job: do not repeat them locally.
+- Build through `scripts/cargo-slot cargo ...`, which caps the builds running on this machine at once (`CONTRIBUTING.md`, "Build slots").
 - There are no git hooks, on purpose. Do not add any.
 
 ## CI

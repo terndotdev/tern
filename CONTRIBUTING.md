@@ -47,6 +47,21 @@ On macOS, a few system settings cost more build and test time than most code cha
 - **rust-analyzer in agent worktrees.** Each rust-analyzer instance that checks the whole workspace takes several gigabytes of memory and competes with the agent's own builds for the target folder lock. In a worktree an agent works in, turn it off, or set `rust-analyzer.check.workspace` to `false` and `rust-analyzer.cargo.targetDir` to `true` (or a folder of its own), so it checks only the open crate and builds into its own folder.
 - **Target folder on an external drive.** An external drive frees the internal SSD, but a slow drive or a USB link can make linking slower. Measure before choosing: with a warm build in each place, add a public function to a leaf file, then time `cargo build -p tern-server` and `cargo test -p <that crate> --no-run`, twice each, and revert the edit. Use the edit-loop baseline script (#453) once it lands. Keep the place with the shorter edit loop, and give each worktree its own target folder wherever it is, since two builds sharing one folder wait on each other.
 
+### Build slots
+
+Several worktrees that build at once run out of memory and all slow down, so builds share a few slots on the machine. Put `scripts/cargo-slot` in front of a cargo command that builds, or of a script that does:
+
+```sh
+scripts/cargo-slot cargo test -p tern-git --locked
+```
+
+It waits for a free slot, naming the worktree and command that hold each one, and frees its own when the command ends or is stopped. `scripts/verify` takes a slot for each of its builds by itself.
+
+- `TERN_CARGO_SLOTS` sets how many builds run at once: 2 by default, 0 for no limit. Set it to the same number everywhere.
+- A build in a slot uses about 60% of the performance cores, unless `CARGO_BUILD_JOBS` is already set.
+- `cargo run` would keep the slot until the app quits. Build through a slot, then run the app without one.
+- The locks are in `~/Library/Caches/tern/cargo-slots` (`~/.cache/tern/cargo-slots` on Linux), also when `HOME` is a scratch folder. Nothing there needs cleaning up.
+
 ## Issues
 
 An issue is the brief for the work it asks for, so write it to be done without further instructions. The templates in [.github/ISSUE_TEMPLATE](.github/ISSUE_TEMPLATE) lay out the body.
