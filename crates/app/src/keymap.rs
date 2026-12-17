@@ -734,12 +734,16 @@ pub fn find(id: &str) -> Option<&'static Shortcut> {
 /// The shortcut the command `id` has now, as the desktop shows it, or `None`
 /// while it has none.
 pub fn symbols_for(id: &str, cx: &App) -> Option<String> {
+    keys_for(id, cx).map(|keys| keys.symbols())
+}
+
+/// The effective key, including defaults displaced by another command.
+pub fn keys_for(id: &str, cx: &App) -> Option<keybindings::Keys> {
     let overrides = prefs::get(cx).keybindings;
     keybindings::resolve(commands(), &overrides)
         .into_iter()
         .find(|binding| binding.command.id == id)?
         .keys
-        .map(|keys| keys.symbols())
 }
 
 /// Binds tern's commands to their shortcuts as the settings say, in place
