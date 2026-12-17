@@ -58,7 +58,13 @@ pub(super) fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
 
 /// The prompt tern sent the query.
 pub(super) async fn prompt(harness: &Harness, query: usize) -> Value {
-    let sent = harness.sdk.query(query).wait_sent(1).await;
+    let sent = harness
+        .sdk
+        .query(query)
+        .unwrap()
+        .wait_sent(1)
+        .await
+        .unwrap();
     match &sent[0] {
         Sent::Input(message) => message.clone(),
         other => panic!("a prompt, not {other:?}"),
@@ -90,21 +96,25 @@ async fn a_streamed_reply_completes_with_the_turn() {
         .unwrap();
     let sent = prompt(&harness, 0).await;
     assert_eq!(sent["message"]["content"], "fix it");
-    let query = harness.sdk.query(0);
-    query.emit(stream(
-        json!({ "type": "message_start", "message": { "id": "msg-1", "usage": {} } }),
-    ));
-    query.emit(stream(json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } })));
-    query.emit(stream(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Fixed " } })));
-    query.emit(stream(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "it." } })));
-    query.emit(stream(json!({ "type": "content_block_stop", "index": 0 })));
+    let query = harness.sdk.query(0).unwrap();
+    query
+        .emit(stream(
+            json!({ "type": "message_start", "message": { "id": "msg-1", "usage": {} } }),
+        ))
+        .unwrap();
+    query.emit(stream(json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }))).unwrap();
+    query.emit(stream(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Fixed " } }))).unwrap();
+    query.emit(stream(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "it." } }))).unwrap();
+    query
+        .emit(stream(json!({ "type": "content_block_stop", "index": 0 })))
+        .unwrap();
     query.emit(json!({
         "type": "assistant",
         "uuid": "assistant-1",
         "parent_tool_use_id": null,
         "message": { "id": "msg-1", "model": "claude-opus-5-5", "content": [{ "type": "text", "text": "Fixed it." }] },
-    }));
-    query.emit(success("Fixed it."));
+    })).unwrap();
+    query.emit(success("Fixed it.")).unwrap();
     let events = until_terminal(&mut harness.events).await;
 
     let messages = of_type(&events, "message.updated");
@@ -142,7 +152,12 @@ async fn a_result_stands_in_for_a_reply_no_message_carried() {
         .await
         .unwrap();
     prompt(&harness, 0).await;
-    harness.sdk.query(0).emit(success("Hello there."));
+    harness
+        .sdk
+        .query(0)
+        .unwrap()
+        .emit(success("Hello there."))
+        .unwrap();
     let events = until_terminal(&mut harness.events).await;
     let messages = of_type(&events, "message.updated");
     assert_eq!(messages.len(), 1);
@@ -158,16 +173,16 @@ async fn the_next_turn_reuses_the_query_and_switches_its_model_live() {
         .await
         .unwrap();
     prompt(&harness, 0).await;
-    harness.sdk.query(0).emit(success("1"));
+    harness.sdk.query(0).unwrap().emit(success("1")).unwrap();
     until_terminal(&mut harness.events).await;
 
     let mut second = turn_input("a2", "two");
     second["providerTurnOrdinal"] = json!(2);
     harness.session.start_turn(second).await.unwrap();
-    let sent = harness.sdk.query(0).wait_sent(2).await;
+    let sent = harness.sdk.query(0).unwrap().wait_sent(2).await.unwrap();
     assert!(matches!(&sent[1], Sent::Input(message) if message["message"]["content"] == "two"));
-    assert_eq!(harness.sdk.started(), 1);
-    harness.sdk.query(0).emit(success("2"));
+    assert_eq!(harness.sdk.started().unwrap(), 1);
+    harness.sdk.query(0).unwrap().emit(success("2")).unwrap();
     until_terminal(&mut harness.events).await;
 
     // A model the running query can switch to applies to it.
@@ -175,8 +190,8 @@ async fn the_next_turn_reuses_the_query_and_switches_its_model_live() {
     third["providerTurnOrdinal"] = json!(3);
     third["modelSelection"]["model"] = json!("claude-sonnet-5-5");
     harness.session.start_turn(third).await.unwrap();
-    assert_eq!(harness.sdk.started(), 1);
-    let sent = harness.sdk.query(0).wait_sent(5).await;
+    assert_eq!(harness.sdk.started().unwrap(), 1);
+    let sent = harness.sdk.query(0).unwrap().wait_sent(5).await.unwrap();
     assert_eq!(
         sent[2],
         Sent::Control(Control::SetModel("claude-sonnet-5-5".into()))
@@ -186,7 +201,7 @@ async fn the_next_turn_reuses_the_query_and_switches_its_model_live() {
         Sent::Control(Control::ApplyFlagSettings(_))
     ));
     assert!(matches!(&sent[4], Sent::Input(message) if message["message"]["content"] == "three"));
-    harness.sdk.query(0).emit(success("3"));
+    harness.sdk.query(0).unwrap().emit(success("3")).unwrap();
     until_terminal(&mut harness.events).await;
 
     // Thinking needs a new process.
@@ -195,16 +210,21 @@ async fn the_next_turn_reuses_the_query_and_switches_its_model_live() {
     fourth["modelSelection"]["model"] = json!("claude-sonnet-5-5");
     fourth["modelSelection"]["options"] = json!([{ "id": "thinking", "value": true }]);
     harness.session.start_turn(fourth).await.unwrap();
-    assert_eq!(harness.sdk.started(), 2);
+    assert_eq!(harness.sdk.started().unwrap(), 2);
     // The old query was closed, and the new one resumes the session.
     assert!(
         harness
             .sdk
             .query(0)
+            .unwrap()
             .sent()
+            .unwrap()
             .contains(&Sent::Close { kill: false })
     );
-    assert_eq!(harness.sdk.query(1).start().options["resume"], "native-1");
+    assert_eq!(
+        harness.sdk.query(1).unwrap().start().unwrap().options["resume"],
+        "native-1"
+    );
     prompt(&harness, 1).await;
 }
 
@@ -230,7 +250,9 @@ async fn a_new_home_applies_from_the_next_turn() {
         harness
             .sdk
             .query(0)
+            .unwrap()
             .sent()
+            .unwrap()
             .iter()
             .all(|sent| !matches!(sent, Sent::Close { .. }))
     );
@@ -241,10 +263,10 @@ async fn a_new_home_applies_from_the_next_turn() {
         "type": "rate_limit_event",
         "rate_limit_info": { "status": "rejected", "rateLimitType": "five_hour", "utilization": 1.0, "resetsAt": 1_796_000_000 },
     });
-    harness.sdk.query(0).emit(limit.clone());
-    harness.sdk.query(0).emit(success("1"));
+    harness.sdk.query(0).unwrap().emit(limit.clone()).unwrap();
+    harness.sdk.query(0).unwrap().emit(success("1")).unwrap();
     until_terminal(&mut harness.events).await;
-    assert_eq!(harness.sdk.started(), 1);
+    assert_eq!(harness.sdk.started().unwrap(), 1);
     assert!(harness.reports.lock().unwrap().is_empty());
     assert!(!harness.works_in(&before));
 
@@ -253,24 +275,26 @@ async fn a_new_home_applies_from_the_next_turn() {
     let mut second = turn_input("a2", "two");
     second["providerTurnOrdinal"] = json!(2);
     harness.session.start_turn(second).await.unwrap();
-    assert_eq!(harness.sdk.started(), 2);
+    assert_eq!(harness.sdk.started().unwrap(), 2);
     assert!(
         harness
             .sdk
             .query(0)
+            .unwrap()
             .sent()
+            .unwrap()
             .contains(&Sent::Close { kill: false })
     );
     assert!(harness.works_in(&after) && !harness.works_in(&before));
-    let start = harness.sdk.query(1).start();
+    let start = harness.sdk.query(1).unwrap().start().unwrap();
     assert_eq!(start.options["resume"], "native-1");
     assert_eq!(
         start.options["env"]["CLAUDE_CONFIG_DIR"],
         folder.display().to_string()
     );
     prompt(&harness, 1).await;
-    harness.sdk.query(1).emit(limit);
-    harness.sdk.query(1).emit(success("2"));
+    harness.sdk.query(1).unwrap().emit(limit).unwrap();
+    harness.sdk.query(1).unwrap().emit(success("2")).unwrap();
     until_terminal(&mut harness.events).await;
     assert_eq!(harness.reports.lock().unwrap().len(), 1);
 
@@ -278,7 +302,7 @@ async fn a_new_home_applies_from_the_next_turn() {
     let mut third = turn_input("a3", "three");
     third["providerTurnOrdinal"] = json!(3);
     harness.session.start_turn(third).await.unwrap();
-    assert_eq!(harness.sdk.started(), 2);
+    assert_eq!(harness.sdk.started().unwrap(), 2);
 }
 
 #[tokio::test]
@@ -314,15 +338,22 @@ async fn a_query_that_exits_fails_its_turn_but_a_stop_interrupts_it() {
     harness
         .sdk
         .query(0)
-        .emit(json!({ "type": "system", "subtype": "init", "session_id": "native-1" }));
-    harness.sdk.query(0).end(QueryEnd {
-        error: Some(QueryFailure {
-            message: "Claude Code process exited with code 1".into(),
-            error_class: Some("process_exited_nonzero".into()),
-            telemetry_message: Some("Claude Code process exited with code 1".into()),
-        }),
-        stderr: None,
-    });
+        .unwrap()
+        .emit(json!({ "type": "system", "subtype": "init", "session_id": "native-1" }))
+        .unwrap();
+    harness
+        .sdk
+        .query(0)
+        .unwrap()
+        .end(QueryEnd {
+            error: Some(QueryFailure {
+                message: "Claude Code process exited with code 1".into(),
+                error_class: Some("process_exited_nonzero".into()),
+                telemetry_message: Some("Claude Code process exited with code 1".into()),
+            }),
+            stderr: None,
+        })
+        .unwrap();
     let events = until_terminal(&mut harness.events).await;
     let terminal = events.last().unwrap();
     assert_eq!(terminal["status"], "failed");
@@ -346,7 +377,7 @@ async fn a_query_that_exits_fails_its_turn_but_a_stop_interrupts_it() {
         }))
         .await
         .unwrap();
-    let sent = harness.sdk.query(1).sent();
+    let sent = harness.sdk.query(1).unwrap().sent().unwrap();
     assert!(sent.contains(&Sent::Control(Control::Interrupt)));
     let events = until_terminal(&mut harness.events).await;
     assert_eq!(events.last().unwrap()["status"], "interrupted");
@@ -377,9 +408,14 @@ async fn an_interrupt_for_an_older_turn_serializes_with_start_and_leaves_the_cur
     }
     drop(starting);
     request.await.unwrap();
-    let query = harness.sdk.query(0);
-    assert!(!query.sent().contains(&Sent::Control(Control::Interrupt)));
-    query.emit(success("Still running"));
+    let query = harness.sdk.query(0).unwrap();
+    assert!(
+        !query
+            .sent()
+            .unwrap()
+            .contains(&Sent::Control(Control::Interrupt))
+    );
+    query.emit(success("Still running")).unwrap();
     let terminal = until_terminal(&mut harness.events).await;
     assert_eq!(terminal.last().unwrap()["status"], "completed");
 }
@@ -393,19 +429,21 @@ async fn a_usage_limit_fails_the_turn_until_its_reset() {
         .await
         .unwrap();
     prompt(&harness, 0).await;
-    let query = harness.sdk.query(0);
+    let query = harness.sdk.query(0).unwrap();
     query.emit(json!({
         "type": "rate_limit_event",
         "rate_limit_info": { "status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1_900_000_000 },
-    }));
-    query.emit(json!({
-        "type": "result",
-        "subtype": "success",
-        "is_error": true,
-        "result": "You've hit your limit",
-        "uuid": "result-1",
-        "api_error_status": 429,
-    }));
+    })).unwrap();
+    query
+        .emit(json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": true,
+            "result": "You've hit your limit",
+            "uuid": "result-1",
+            "api_error_status": 429,
+        }))
+        .unwrap();
     let events = until_terminal(&mut harness.events).await;
     let terminal = events.last().unwrap();
     assert_eq!(terminal["status"], "failed");
@@ -422,12 +460,12 @@ async fn a_streamed_overage_bucket_takes_the_name_the_registry_read() {
         .await
         .unwrap();
     prompt(&harness, 0).await;
-    let query = harness.sdk.query(0);
+    let query = harness.sdk.query(0).unwrap();
     query.emit(json!({
         "type": "rate_limit_event",
         "rate_limit_info": { "rateLimitType": "seven_day_overage_included", "utilization": 0.5 },
-    }));
-    query.emit(success("done"));
+    })).unwrap();
+    query.emit(success("done")).unwrap();
     until_terminal(&mut harness.events).await;
     let reports = harness.reports.lock().unwrap().clone();
     assert_eq!(reports.len(), 1);
@@ -444,21 +482,23 @@ async fn a_sign_out_on_the_default_home_fails_the_turn_with_its_guidance() {
         .await
         .unwrap();
     prompt(&harness, 0).await;
-    let query = harness.sdk.query(0);
+    let query = harness.sdk.query(0).unwrap();
     query.emit(json!({
         "type": "assistant",
         "uuid": "assistant-1",
         "parent_tool_use_id": null,
         "error": "authentication_failed",
         "message": { "id": "msg-1", "model": "<synthetic>", "content": [{ "type": "text", "text": "Not logged in" }] },
-    }));
-    query.emit(json!({
-        "type": "result",
-        "subtype": "success",
-        "is_error": true,
-        "result": "Not logged in",
-        "uuid": "result-1",
-    }));
+    })).unwrap();
+    query
+        .emit(json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": true,
+            "result": "Not logged in",
+            "uuid": "result-1",
+        }))
+        .unwrap();
     let events = until_terminal(&mut harness.events).await;
     let terminal = events.last().unwrap();
     assert_eq!(terminal["status"], "failed");
@@ -474,7 +514,7 @@ async fn a_resume_without_an_environment_reads_the_default_home() {
     input["resume"] = json!(true);
     input["providerTurnOrdinal"] = json!(2);
     harness.session.start_turn(input).await.unwrap();
-    let calls = harness.sdk.history_calls();
+    let calls = harness.sdk.history_calls().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].1.config_dir, None);
 }

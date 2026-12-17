@@ -154,7 +154,8 @@ async fn task(harness: &mut Harness, update: &str, status: &str, output: Value) 
                 "rawOutput": output,
             }),
         )
-        .await;
+        .await
+        .unwrap();
 }
 
 /// Spawns the subagent; returns its child thread's id.
@@ -209,7 +210,8 @@ async fn a_spawned_subagent_shows_in_a_child_thread_of_its_own() {
                 "content": { "type": "text", "text": "Found one." },
             }),
         )
-        .await;
+        .await
+        .unwrap();
     let reply = until(&mut harness, message_in(&child, "assistant")).await;
     assert_eq!(reply.last().unwrap()["message"]["text"], "Found one.");
     harness
@@ -224,7 +226,8 @@ async fn a_spawned_subagent_shows_in_a_child_thread_of_its_own() {
                 "status": "completed",
             }),
         )
-        .await;
+        .await
+        .unwrap();
     let tool = until(&mut harness, |event| {
         event["type"] == "turn_item.updated" && event["turnItem"]["type"] == "dynamic_tool"
     })
@@ -261,7 +264,8 @@ async fn a_spawned_subagent_shows_in_a_child_thread_of_its_own() {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     assert_eq!(harness.next("turn.terminal").await["status"], "completed");
     assert!(harness.runtime.session.lock().carryover.is_none());
 }
@@ -278,7 +282,8 @@ async fn subagents_still_working_go_idle_when_the_turn_completes() {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     let events = until(&mut harness, |event| event["type"] == "turn.terminal").await;
     assert!(events.iter().any(subagent("idle")));
     // Idle is an end, so nothing waits for the next turn.
@@ -319,7 +324,8 @@ async fn a_subagent_first_seen_as_completed_reads_its_transcript_off_the_worker(
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     assert_eq!(harness.next("turn.terminal").await["status"], "completed");
 }
 
@@ -343,7 +349,8 @@ async fn a_subagent_the_turn_idles_shows_its_last_transcript_before_its_end() {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     let events = until(&mut harness, |event| event["type"] == "turn.terminal").await;
     let reply = events
         .iter()
@@ -366,7 +373,8 @@ async fn an_end_reported_after_a_completed_turn_shows_at_once() {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     harness.next("turn.terminal").await;
     assert!(harness.runtime.session.lock().carryover.is_some());
     task(
@@ -389,7 +397,8 @@ async fn an_end_reported_after_a_failed_turn_shows_when_the_next_turn_starts() {
     harness
         .agent
         .fail(&prompt, -32000, "Model overloaded")
-        .await;
+        .await
+        .unwrap();
     assert_eq!(harness.next("turn.terminal").await["status"], "failed");
     task(
         &mut harness,
@@ -420,7 +429,8 @@ async fn subagents_go_on_past_a_turn_the_agent_ended_with_an_error() {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "refusal" }))
-        .await;
+        .await
+        .unwrap();
     let terminal = harness.next("turn.terminal").await;
     assert_eq!(terminal["status"], "failed");
     assert_eq!(terminal["childTurnsContinue"], true);

@@ -6,13 +6,14 @@ async fn write_model(runtime: &AcpRuntime, agent: &mut FakeAgent, id: &str, mode
         let model = model.to_owned();
         async move { runtime.set_model(&model).await }
     });
-    let request = agent.expect("session/set_config_option").await;
+    let request = agent.expect("session/set_config_option").await.unwrap();
     assert_eq!(request["params"]["configId"], id);
     assert_eq!(request["params"]["value"], model);
     let option = named_model(id, model);
     agent
         .answer(&request, json!({ "configOptions": [option] }))
-        .await;
+        .await
+        .unwrap();
     write.await.unwrap().unwrap();
 }
 
@@ -37,7 +38,7 @@ async fn adoption_applies_only_the_selected_roots_metadata_before_model_writes()
                 }
             }
         });
-        let request = agent.expect(method).await;
+        let request = agent.expect(method).await.unwrap();
         agent
             .update(
                 id,
@@ -53,7 +54,8 @@ async fn adoption_applies_only_the_selected_roots_metadata_before_model_writes()
                     ],
                 }),
             )
-            .await;
+            .await
+            .unwrap();
         agent
             .update(
                 id,
@@ -61,7 +63,8 @@ async fn adoption_applies_only_the_selected_roots_metadata_before_model_writes()
                     "sessionUpdate": "current_mode_update", "currentModeId": "manual"
                 }),
             )
-            .await;
+            .await
+            .unwrap();
         for (session, name) in [(id, "new-command"), ("unrelated", "ignored")] {
             agent
                 .update(
@@ -71,7 +74,8 @@ async fn adoption_applies_only_the_selected_roots_metadata_before_model_writes()
                         "availableCommands": [{ "name": name, "description": "Fixture" }],
                     }),
                 )
-                .await;
+                .await
+                .unwrap();
         }
         agent
             .answer(
@@ -80,7 +84,8 @@ async fn adoption_applies_only_the_selected_roots_metadata_before_model_writes()
                     "sessionId": id, "configOptions": [named_model("model-from-setup", "a")]
                 }),
             )
-            .await;
+            .await
+            .unwrap();
         assert_eq!(activation.await.unwrap().unwrap().session_id, id);
         assert_eq!(runtime.config_options()[0]["id"], "model-pushed");
         assert_eq!(runtime.config_options()[1]["currentValue"], "manual");
@@ -105,11 +110,12 @@ async fn model_writes_follow_startup_and_later_option_ids() {
         let runtime = runtime.clone();
         async move { runtime.start().await }
     });
-    let initialize = agent.expect("initialize").await;
+    let initialize = agent.expect("initialize").await.unwrap();
     agent
         .answer(&initialize, json!({ "protocolVersion": 1 }))
-        .await;
-    let new = agent.expect("session/new").await;
+        .await
+        .unwrap();
+    let new = agent.expect("session/new").await.unwrap();
     agent
         .update(
             "s1",
@@ -118,8 +124,12 @@ async fn model_writes_follow_startup_and_later_option_ids() {
                 "configOptions": [named_model("from-startup", "a")],
             }),
         )
-        .await;
-    agent.answer(&new, json!({ "sessionId": "s1" })).await;
+        .await
+        .unwrap();
+    agent
+        .answer(&new, json!({ "sessionId": "s1" }))
+        .await
+        .unwrap();
     start.await.unwrap().unwrap();
     write_model(&runtime, &mut agent, "from-startup", "b").await;
 
@@ -132,7 +142,8 @@ async fn model_writes_follow_startup_and_later_option_ids() {
                 "configOptions": [named_model("from-live-update", "b")],
             }),
         )
-        .await;
+        .await
+        .unwrap();
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
         options.wait_for(|options| options[0]["id"] == "from-live-update"),
@@ -153,22 +164,22 @@ async fn adopted_sessions_keep_assistant_items_unique_and_scope_tool_boundaries(
                 let runtime = runtime.clone();
                 async move { runtime.resume_session(root, None).await }
             });
-            let request = agent.expect("session/resume").await;
-            agent.answer(&request, json!({})).await;
+            let request = agent.expect("session/resume").await.unwrap();
+            agent.answer(&request, json!({})).await.unwrap();
             resumed.await.unwrap().unwrap();
         }
         let prompt = tokio::spawn({
             let runtime = runtime.clone();
             async move { runtime.prompt(Map::new(), PromptHooks::default()).await }
         });
-        let request = agent.expect("session/prompt").await;
+        let request = agent.expect("session/prompt").await.unwrap();
         assert_eq!(request["params"]["sessionId"], root);
         let text = |text| {
             json!({
                 "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text },
             })
         };
-        agent.update(root, text("Before tool")).await;
+        agent.update(root, text("Before tool")).await.unwrap();
         agent
             .update(
                 root,
@@ -176,11 +187,13 @@ async fn adopted_sessions_keep_assistant_items_unique_and_scope_tool_boundaries(
                     "sessionUpdate": "tool_call", "toolCallId": "shared-id", "status": "completed"
                 }),
             )
-            .await;
-        agent.update(root, text("After tool")).await;
+            .await
+            .unwrap();
+        agent.update(root, text("After tool")).await.unwrap();
         agent
             .answer(&request, json!({ "stopReason": "end_turn" }))
-            .await;
+            .await
+            .unwrap();
         prompt.await.unwrap().unwrap();
         let mut seen = 0;
         while let Ok(event) = events.try_recv() {
@@ -203,7 +216,7 @@ async fn aborting_an_adoption_drops_its_pending_metadata() {
         let runtime = runtime.clone();
         async move { runtime.resume_session("s2", None).await }
     });
-    let first = agent.expect("session/resume").await;
+    let first = agent.expect("session/resume").await.unwrap();
     agent
         .update(
             "s2",
@@ -212,7 +225,8 @@ async fn aborting_an_adoption_drops_its_pending_metadata() {
                 "availableCommands": [{ "name": "stale", "description": "Fixture" }],
             }),
         )
-        .await;
+        .await
+        .unwrap();
     // A root update after the buffered command proves the first notification was handled.
     agent
         .update(
@@ -221,22 +235,23 @@ async fn aborting_an_adoption_drops_its_pending_metadata() {
                 "sessionUpdate": "config_option_update", "configOptions": [model_option("b")]
             }),
         )
-        .await;
+        .await
+        .unwrap();
     assert!(matches!(
         events.recv().await,
         Some(RuntimeEvent::Parsed(Parsed::ConfigOptionsUpdated { .. }))
     ));
     abandoned.abort();
     assert!(abandoned.await.unwrap_err().is_cancelled());
-    agent.answer(&first, json!({})).await;
+    agent.answer(&first, json!({})).await.unwrap();
     assert_eq!(runtime.started().unwrap().session_id, "s1");
 
     let resumed = tokio::spawn({
         let runtime = runtime.clone();
         async move { runtime.resume_session("s2", None).await }
     });
-    let second = agent.expect("session/resume").await;
-    agent.answer(&second, json!({})).await;
+    let second = agent.expect("session/resume").await.unwrap();
+    agent.answer(&second, json!({})).await.unwrap();
     assert_eq!(resumed.await.unwrap().unwrap().session_id, "s2");
     assert!(events.try_recv().is_err());
 }

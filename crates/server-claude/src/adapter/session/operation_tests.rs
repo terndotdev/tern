@@ -18,7 +18,7 @@ async fn after_one_turn() -> Harness {
         .await
         .unwrap();
     prompt(&harness, 0).await;
-    harness.sdk.query(0).emit(success("1"));
+    harness.sdk.query(0).unwrap().emit(success("1")).unwrap();
     until_terminal(&mut harness.events).await;
     harness
 }
@@ -59,7 +59,9 @@ async fn a_rollback_closes_the_query_and_pins_the_session_at_the_turn() {
         harness
             .sdk
             .query(0)
+            .unwrap()
             .sent()
+            .unwrap()
             .contains(&Sent::Close { kill: false })
     );
     let thread = &rolled["providerThread"];
@@ -121,15 +123,18 @@ async fn a_running_turn_blocks_a_rollback_and_a_fork() {
         .unwrap_err();
     assert_eq!(tag(&fork), Some("ProviderAdapterForkThreadError"));
     // Neither touched the running query.
-    assert_eq!(harness.sdk.query(0).sent().len(), 1);
+    assert_eq!(harness.sdk.query(0).unwrap().sent().unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn a_fork_copies_the_session_up_to_the_turn_into_a_new_one() {
     let harness = after_one_turn().await;
-    harness.sdk.answer_history(Ok(
-        json!({ "sessionId": "fork-1", "headMessageId": "head-1" }),
-    ));
+    harness
+        .sdk
+        .answer_history(Ok(
+            json!({ "sessionId": "fork-1", "headMessageId": "head-1" }),
+        ))
+        .unwrap();
     let mut source = provider_thread();
     source["nativeMetadata"] = json!({ "claudeAttachmentBudget": { "pagesUsed": 3 } });
     let forked = harness
@@ -143,7 +148,7 @@ async fn a_fork_copies_the_session_up_to_the_turn_into_a_new_one() {
         }))
         .await
         .unwrap();
-    let calls = harness.sdk.history_calls();
+    let calls = harness.sdk.history_calls().unwrap();
     let (call, target) = calls.last().unwrap();
     assert_eq!(
         *call,
@@ -177,10 +182,13 @@ async fn an_mcp_sign_in_runs_on_the_live_query() {
     assert_eq!(tag(&stopped), Some("ProviderAdapterSessionStoppedError"));
 
     let harness = after_one_turn().await;
-    harness.sdk.answer_control(
-        "request",
-        Ok(json!({ "requiresUserAction": true, "authUrl": "https://auth.example/start" })),
-    );
+    harness
+        .sdk
+        .answer_control(
+            "request",
+            Ok(json!({ "requiresUserAction": true, "authUrl": "https://auth.example/start" })),
+        )
+        .unwrap();
     let started = harness
         .session
         .mcp_sign_in(json!({ "operation": "start", "providerThread": provider_thread(), "server": "linear" }))
@@ -188,10 +196,13 @@ async fn an_mcp_sign_in_runs_on_the_live_query() {
         .unwrap();
     assert_eq!(started["authorizationUrl"], "https://auth.example/start");
 
-    harness.sdk.answer_control(
-        "mcpServerStatus",
-        Ok(json!([{ "name": "linear", "status": "needs-auth" }])),
-    );
+    harness
+        .sdk
+        .answer_control(
+            "mcpServerStatus",
+            Ok(json!([{ "name": "linear", "status": "needs-auth" }])),
+        )
+        .unwrap();
     let refused = harness
         .session
         .mcp_sign_in(json!({
@@ -214,7 +225,7 @@ async fn an_mcp_sign_in_runs_on_the_live_query() {
         }))
         .await
         .unwrap();
-    let sent = harness.sdk.query(0).sent();
+    let sent = harness.sdk.query(0).unwrap().sent().unwrap();
     // The pasted address reaches Claude whole, and the server reconnects after it.
     assert!(sent.contains(&Sent::Control(Control::Request(json!({
         "subtype": "mcp_oauth_callback_url",
@@ -240,7 +251,9 @@ async fn a_renamed_thread_renames_its_session_once() {
     let renames: Vec<Sent> = harness
         .sdk
         .query(0)
+        .unwrap()
         .sent()
+        .unwrap()
         .into_iter()
         .filter(|sent| matches!(sent, Sent::Control(Control::Request(_))))
         .collect();

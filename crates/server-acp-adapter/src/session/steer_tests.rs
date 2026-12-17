@@ -74,7 +74,7 @@ async fn steered(harness: &mut Harness, provider_turn_id: &str, text: &str) -> V
         let input = steer(provider_turn_id, text);
         async move { session.steer_turn(input).await }
     });
-    let prompt = harness.agent.expect("session/prompt").await;
+    let prompt = harness.agent.expect("session/prompt").await.unwrap();
     steering.await.unwrap().expect("the steer went out");
     prompt
 }
@@ -95,11 +95,13 @@ async fn a_steer_sends_a_prompt_that_carries_the_turn_on() {
     harness
         .agent
         .answer(&first, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     harness
         .agent
         .answer(&second, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     let terminal = harness.next("turn.terminal").await;
     assert_eq!(terminal["status"], "completed");
     // The app context the steer delivered is not sent again.
@@ -129,7 +131,8 @@ async fn a_steer_of_a_turn_that_ended_fails() {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     harness.next("turn.terminal").await;
     let error = harness
         .runtime
@@ -159,8 +162,9 @@ async fn a_hidden_failure_the_session_can_carry_on_from_is_resent_once() {
     harness
         .agent
         .answer(&first, json!({ "stopReason": "end_turn" }))
-        .await;
-    let resumed = harness.agent.expect("session/prompt").await;
+        .await
+        .unwrap();
+    let resumed = harness.agent.expect("session/prompt").await.unwrap();
     assert!(
         texts(&resumed)
             .iter()
@@ -169,7 +173,8 @@ async fn a_hidden_failure_the_session_can_carry_on_from_is_resent_once() {
     harness
         .agent
         .answer(&resumed, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     let mut retry = Vec::new();
     let terminal = loop {
         let SessionEvent::Event { event, .. } = harness.events.recv().await.expect("an event")

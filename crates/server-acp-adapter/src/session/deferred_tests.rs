@@ -113,7 +113,8 @@ async fn tool(harness: &mut Harness, update: &str, kind: &str, status: &str) {
                 "status": status,
             }),
         )
-        .await;
+        .await
+        .unwrap();
 }
 
 /// Whether no turn ends within `wait`.
@@ -130,7 +131,8 @@ async fn held(harness: &mut Harness) {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     while !harness
         .runtime
         .session
@@ -173,7 +175,8 @@ async fn a_reply_after_the_prompt_holds_the_turn_until_its_usage_update() {
                 "content": { "type": "text", "text": "The server is up." },
             }),
         )
-        .await;
+        .await
+        .unwrap();
     tool(&mut harness, "tool_call_update", "execute", "completed").await;
     // The reply is still open, so the turn waits far longer than the usual quiet spell.
     assert!(stays_open(&mut harness, Duration::from_secs(60)).await);
@@ -183,7 +186,8 @@ async fn a_reply_after_the_prompt_holds_the_turn_until_its_usage_update() {
             "s1",
             json!({ "sessionUpdate": "usage_update", "used": 10, "size": 100 }),
         )
-        .await;
+        .await
+        .unwrap();
     let ended = Instant::now();
     assert_eq!(harness.next("turn.terminal").await["status"], "completed");
     assert!(ended.elapsed() < Duration::from_secs(60));
@@ -201,7 +205,8 @@ async fn a_reply_the_agent_still_writes_holds_a_quiet_turn() {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     let terminal = harness
         .next_within("turn.terminal", Duration::from_secs(240))
         .await
@@ -284,14 +289,17 @@ async fn a_new_agent_fails_the_tools_the_old_one_was_let_go_with() {
         let session = harness.runtime.session.clone();
         async move { session.replace_native_thread("t1").await }
     });
-    let request = next.expect("initialize").await;
+    let request = next.expect("initialize").await.unwrap();
     next.answer(
         &request,
         json!({ "protocolVersion": 1, "agentCapabilities": {} }),
     )
-    .await;
-    let request = next.expect("session/new").await;
-    next.answer(&request, json!({ "sessionId": "s2" })).await;
+    .await
+    .unwrap();
+    let request = next.expect("session/new").await.unwrap();
+    next.answer(&request, json!({ "sessionId": "s2" }))
+        .await
+        .unwrap();
     replacing.await.unwrap().expect("the new agent starts");
     let item = loop {
         let event = harness.next("turn_item.updated").await;
@@ -356,7 +364,8 @@ async fn subagents_no_longer_at_work_go_idle_when_the_prompt_ends() {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     loop {
         let event = harness.next("subagent.updated").await;
         if event["subagent"]["status"] == "idle" {

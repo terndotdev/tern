@@ -73,20 +73,22 @@ async fn started_with(
         let runtime = runtime.clone();
         async move { runtime.start().await }
     });
-    let initialize = agent.expect("initialize").await;
+    let initialize = agent.expect("initialize").await.unwrap();
     agent
         .answer(
             &initialize,
             json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } }),
         )
-        .await;
-    let new = agent.expect("session/new").await;
+        .await
+        .unwrap();
+    let new = agent.expect("session/new").await.unwrap();
     agent
         .answer(
             &new,
             json!({ "sessionId": "s1", "configOptions": config_options }),
         )
-        .await;
+        .await
+        .unwrap();
     start.await.unwrap().unwrap();
     (runtime, events, agent)
 }
@@ -98,28 +100,30 @@ async fn what_the_agent_sends_while_the_session_opens_applies_after() {
         let runtime = runtime.clone();
         async move { runtime.start().await }
     });
-    let initialize = agent.expect("initialize").await;
+    let initialize = agent.expect("initialize").await.unwrap();
     assert_eq!(initialize["params"]["protocolVersion"], 2);
     agent
         .answer(
             &initialize,
             json!({ "protocolVersion": 1, "agentCapabilities": {} }),
         )
-        .await;
-    let new = agent.expect("session/new").await;
+        .await
+        .unwrap();
+    let new = agent.expect("session/new").await.unwrap();
     assert_eq!(new["params"]["cwd"], "/work");
     agent
         .update(
             "s1",
             json!({ "sessionUpdate": "config_option_update", "configOptions": [model_option("b")] }),
         )
-        .await;
+        .await.unwrap();
     agent
         .answer(
             &new,
             json!({ "sessionId": "s1", "configOptions": [model_option("a")] }),
         )
-        .await;
+        .await
+        .unwrap();
     let started = start.await.unwrap().unwrap();
     assert_eq!(started.session_id, "s1");
     assert_eq!(started.model_config_id.as_deref(), Some("model"));
@@ -133,20 +137,24 @@ async fn an_auth_required_session_signs_in_with_the_agents_method_and_retries() 
         let runtime = runtime.clone();
         async move { runtime.start().await }
     });
-    let initialize = agent.expect("initialize").await;
+    let initialize = agent.expect("initialize").await.unwrap();
     agent
         .answer(
             &initialize,
             json!({ "protocolVersion": 1, "authMethods": [{ "id": "login", "name": "Login" }] }),
         )
-        .await;
-    let new = agent.expect("session/new").await;
-    agent.fail(&new, -32000, "Please sign in").await;
-    let authenticate = agent.expect("authenticate").await;
+        .await
+        .unwrap();
+    let new = agent.expect("session/new").await.unwrap();
+    agent.fail(&new, -32000, "Please sign in").await.unwrap();
+    let authenticate = agent.expect("authenticate").await.unwrap();
     assert_eq!(authenticate["params"], json!({ "methodId": "login" }));
-    agent.answer(&authenticate, json!({})).await;
-    let new = agent.expect("session/new").await;
-    agent.answer(&new, json!({ "sessionId": "s1" })).await;
+    agent.answer(&authenticate, json!({})).await.unwrap();
+    let new = agent.expect("session/new").await.unwrap();
+    agent
+        .answer(&new, json!({ "sessionId": "s1" }))
+        .await
+        .unwrap();
     assert_eq!(start.await.unwrap().unwrap().session_id, "s1");
 }
 
@@ -161,17 +169,18 @@ async fn the_assistants_text_is_one_segment_per_run_of_text() {
             runtime.prompt(payload, PromptHooks::default()).await
         }
     });
-    let request = agent.expect("session/prompt").await;
+    let request = agent.expect("session/prompt").await.unwrap();
     assert_eq!(request["params"]["sessionId"], "s1");
     agent
         .update(
             "s1",
             json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Hello" } }),
         )
-        .await;
+        .await.unwrap();
     agent
         .answer(&request, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     assert_eq!(prompt.await.unwrap().unwrap()["stopReason"], "end_turn");
 
     let mut seen = Vec::new();
@@ -205,7 +214,7 @@ async fn complete_assistant_and_thought_updates_emit_replacements() {
         let runtime = runtime.clone();
         async move { runtime.prompt(Map::new(), PromptHooks::default()).await }
     });
-    let request = agent.expect("session/prompt").await;
+    let request = agent.expect("session/prompt").await.unwrap();
     agent
         .update(
             "s1",
@@ -214,11 +223,12 @@ async fn complete_assistant_and_thought_updates_emit_replacements() {
                 "content": { "type": "text", "text": "Draft" },
             }),
         )
-        .await;
+        .await
+        .unwrap();
     agent.update("s1", json!({
         "sessionUpdate": "agent_message", "messageId": "m",
         "content": [{ "type": "text", "text": "Final" }, { "type": "text", "text": "Answer" }],
-    })).await;
+    })).await.unwrap();
     agent
         .update(
             "s1",
@@ -227,10 +237,12 @@ async fn complete_assistant_and_thought_updates_emit_replacements() {
                 "content": [{ "type": "text", "text": "Reason" }],
             }),
         )
-        .await;
+        .await
+        .unwrap();
     agent
         .answer(&request, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     prompt.await.unwrap().unwrap();
 
     let seen: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
@@ -278,17 +290,18 @@ async fn an_update_the_agent_pushes_during_a_write_wins_over_its_answer() {
                 .await
         }
     });
-    let request = agent.expect("session/set_config_option").await;
+    let request = agent.expect("session/set_config_option").await.unwrap();
     assert_eq!(request["params"]["value"], "b");
     agent
         .update(
             "s1",
             json!({ "sessionUpdate": "config_option_update", "configOptions": [model_option("c")] }),
         )
-        .await;
+        .await.unwrap();
     agent
         .answer(&request, json!({ "configOptions": [model_option("b")] }))
-        .await;
+        .await
+        .unwrap();
     write.await.unwrap().unwrap();
     assert_eq!(runtime.config_options()[0]["currentValue"], "c");
 }
@@ -318,9 +331,9 @@ async fn a_cancel_ends_the_prompt_as_cancelled_and_tells_the_agent() {
         let runtime = runtime.clone();
         async move { runtime.prompt(Map::new(), PromptHooks::default()).await }
     });
-    agent.expect("session/prompt").await;
+    agent.expect("session/prompt").await.unwrap();
     runtime.cancel().await.unwrap();
-    let cancel = agent.expect("session/cancel").await;
+    let cancel = agent.expect("session/cancel").await.unwrap();
     assert_eq!(cancel["params"]["sessionId"], "s1");
     assert_eq!(
         prompt.await.unwrap().unwrap(),
@@ -339,21 +352,22 @@ async fn a_load_that_never_answers_is_loaded_once_its_replay_goes_quiet() {
         let runtime = runtime.clone();
         async move { runtime.start().await }
     });
-    let initialize = agent.expect("initialize").await;
+    let initialize = agent.expect("initialize").await.unwrap();
     agent
         .answer(
             &initialize,
             json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } }),
         )
-        .await;
-    let load = agent.expect("session/load").await;
+        .await
+        .unwrap();
+    let load = agent.expect("session/load").await.unwrap();
     assert_eq!(load["params"]["sessionId"], "old");
     agent
         .update(
             "old",
             json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "earlier" } }),
         )
-        .await;
+        .await.unwrap();
     let started = start.await.unwrap().unwrap();
     assert_eq!(started.session_id, "old");
     assert_eq!(
@@ -380,16 +394,18 @@ async fn a_mode_the_agent_pushes_during_a_mode_write_wins_over_its_answer() {
         let runtime = runtime.clone();
         async move { runtime.set_mode("b").await }
     });
-    let request = agent.expect("session/set_config_option").await;
+    let request = agent.expect("session/set_config_option").await.unwrap();
     agent
         .update(
             "s1",
             json!({ "sessionUpdate": "config_option_update", "configOptions": [mode("c")] }),
         )
-        .await;
+        .await
+        .unwrap();
     agent
         .answer(&request, json!({ "configOptions": [mode("b")] }))
-        .await;
+        .await
+        .unwrap();
     write.await.unwrap().unwrap();
     assert_eq!(runtime.mode_state().unwrap().current_mode_id, "c");
 }
@@ -407,18 +423,19 @@ async fn a_late_answer_to_an_earlier_load_is_not_taken_for_a_later_ones() {
             let runtime = runtime.clone();
             async move { runtime.load_session("old", None).await }
         });
-        loads.push(agent.expect("session/load").await);
+        loads.push(agent.expect("session/load").await.unwrap());
         agent
             .update(
                 "old",
                 json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "earlier" } }),
             )
-            .await;
+            .await.unwrap();
         load.await.unwrap().unwrap();
     }
     agent
         .answer(&loads[0], json!({ "configOptions": [model_option("c")] }))
-        .await;
+        .await
+        .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     assert_eq!(runtime.config_options()[0]["currentValue"], "a");
 }
@@ -435,10 +452,11 @@ async fn a_mode_written_as_an_option_is_the_sessions_mode() {
                 .await
         }
     });
-    let request = agent.expect("session/set_config_option").await;
+    let request = agent.expect("session/set_config_option").await.unwrap();
     agent
         .answer(&request, json!({ "configOptions": [mode("b")] }))
-        .await;
+        .await
+        .unwrap();
     write.await.unwrap().unwrap();
     assert_eq!(runtime.mode_state().unwrap().current_mode_id, "b");
 }
@@ -458,7 +476,7 @@ async fn a_prompt_whose_caller_stops_waiting_is_let_go() {
             let runtime = runtime.clone();
             async move { runtime.prompt(Map::new(), PromptHooks::default()).await }
         });
-        agent.expect("session/prompt").await;
+        agent.expect("session/prompt").await.unwrap();
         prompt.abort();
         let _ = prompt.await;
         assert!(runtime.inner().lock().active_prompt.is_none());
@@ -480,7 +498,7 @@ async fn a_load_its_caller_gives_up_on_does_not_hold_back_the_sessions_updates()
         let runtime = runtime.clone();
         async move { runtime.load_session("s1", None).await }
     });
-    agent.expect("session/load").await;
+    agent.expect("session/load").await.unwrap();
     load.abort();
     let _ = load.await;
     agent
@@ -488,7 +506,7 @@ async fn a_load_its_caller_gives_up_on_does_not_hold_back_the_sessions_updates()
             "s1",
             json!({ "sessionUpdate": "config_option_update", "configOptions": [model_option("c")] }),
         )
-        .await;
+        .await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     assert_eq!(runtime.config_options()[0]["currentValue"], "c");
 }
@@ -509,11 +527,12 @@ async fn a_prompt_whose_turn_stopped_before_it_went_out_is_not_sent() {
         async move { runtime.prompt(payload, PromptHooks::default()).await }
     });
     // The first message the agent reads is the next prompt: the stopped one never went out.
-    let request = agent.expect("session/prompt").await;
+    let request = agent.expect("session/prompt").await.unwrap();
     assert_eq!(request["params"]["prompt"], "next");
     agent
         .answer(&request, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     next.await.unwrap().unwrap();
 }
 

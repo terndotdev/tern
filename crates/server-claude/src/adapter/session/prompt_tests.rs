@@ -35,7 +35,12 @@ async fn an_image_goes_to_claude_and_the_thread_records_what_it_keeps() {
     let text = blocks[1]["text"].as_str().unwrap();
     assert!(text.starts_with("What is this?\n\n[Attached image \"dot.png\" is saved at: "));
 
-    harness.sdk.query(0).emit(success("A dot."));
+    harness
+        .sdk
+        .query(0)
+        .unwrap()
+        .emit(success("A dot."))
+        .unwrap();
     let events = until_terminal(&mut harness.events).await;
     let threads = of_type(&events, "provider_thread.updated");
     let budget =
@@ -48,12 +53,17 @@ async fn an_image_goes_to_claude_and_the_thread_records_what_it_keeps() {
 async fn the_budget_is_recorded_before_anything_claude_answers() {
     let mut harness = harness();
     // Node has not answered the send yet when Claude's reply comes in.
-    harness.sdk.hold_inputs();
+    harness.sdk.hold_inputs().unwrap();
     let session = harness.session.clone();
     let sending = tokio::spawn(async move { session.start_turn(turn_input("a1", "hi")).await });
-    harness.sdk.wait_started(1).await;
+    harness.sdk.wait_started(1).await.unwrap();
     prompt(&harness, 0).await;
-    harness.sdk.query(0).emit(success("Hello."));
+    harness
+        .sdk
+        .query(0)
+        .unwrap()
+        .emit(success("Hello."))
+        .unwrap();
     let events = until_terminal(&mut harness.events).await;
 
     let recorded = events
@@ -79,7 +89,7 @@ async fn the_budget_is_recorded_before_anything_claude_answers() {
     );
 
     // Once the send is answered, the budget is not recorded again over what the turn left.
-    harness.sdk.answer_inputs();
+    harness.sdk.answer_inputs().unwrap();
     sending.await.unwrap().unwrap();
     while let Ok(Some(event)) =
         tokio::time::timeout(std::time::Duration::from_millis(200), harness.events.recv()).await
@@ -104,7 +114,12 @@ async fn app_notes_go_once_until_they_change() {
             { "type": "text", "text": "hi" },
         ])
     );
-    harness.sdk.query(0).emit(success("Hello."));
+    harness
+        .sdk
+        .query(0)
+        .unwrap()
+        .emit(success("Hello."))
+        .unwrap();
     until_terminal(&mut harness.events).await;
 
     // Claude holds the note now; the same note is not sent again.
@@ -114,12 +129,17 @@ async fn app_notes_go_once_until_they_change() {
     second["providerTurnOrdinal"] = json!(2);
     second["message"]["text"] = json!("again");
     harness.session.start_turn(second.clone()).await.unwrap();
-    let sent = harness.sdk.query(0).wait_sent(2).await;
+    let sent = harness.sdk.query(0).unwrap().wait_sent(2).await.unwrap();
     let crate::pipe::fake::Sent::Input(again) = &sent[1] else {
         panic!("a prompt");
     };
     assert_eq!(content(again), "again");
-    harness.sdk.query(0).emit(success("Hello again."));
+    harness
+        .sdk
+        .query(0)
+        .unwrap()
+        .emit(success("Hello again."))
+        .unwrap();
     until_terminal(&mut harness.events).await;
 
     // A changed note goes again.
@@ -129,7 +149,7 @@ async fn app_notes_go_once_until_they_change() {
     third["providerTurnOrdinal"] = json!(3);
     third["appContext"] = json!([{ "key": "board", "text": "4 open cards" }]);
     harness.session.start_turn(third).await.unwrap();
-    let sent = harness.sdk.query(0).wait_sent(3).await;
+    let sent = harness.sdk.query(0).unwrap().wait_sent(3).await.unwrap();
     let crate::pipe::fake::Sent::Input(changed) = &sent[2] else {
         panic!("a prompt");
     };

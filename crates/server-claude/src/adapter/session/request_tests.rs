@@ -73,7 +73,7 @@ fn card(events: &[Value]) -> Value {
 async fn an_approved_command_runs_and_a_declined_one_carries_the_reason() {
     let mut harness = harness();
     asking_turn(&harness).await;
-    let callbacks = harness.sdk.query(0).callbacks();
+    let callbacks = harness.sdk.query(0).unwrap().callbacks().unwrap();
 
     let asked = tokio::spawn(callbacks.can_use_tool(json!({
         "toolName": "Bash",
@@ -143,7 +143,7 @@ async fn an_approved_command_runs_and_a_declined_one_carries_the_reason() {
 async fn an_approval_names_only_a_tool_of_terns_own() {
     let mut harness = harness();
     asking_turn(&harness).await;
-    let callbacks = harness.sdk.query(0).callbacks();
+    let callbacks = harness.sdk.query(0).unwrap().callbacks().unwrap();
     for (index, (name, own)) in [
         ("mcp__tern__tern_thread_send", Some("tern.tern_thread_send")),
         ("mcp__notion__tern_thread_send", None),
@@ -175,7 +175,7 @@ async fn an_approval_names_only_a_tool_of_terns_own() {
 async fn a_request_claude_withdraws_closes_its_card() {
     let mut harness = harness();
     asking_turn(&harness).await;
-    let callbacks = harness.sdk.query(0).callbacks();
+    let callbacks = harness.sdk.query(0).unwrap().callbacks().unwrap();
     let asked = tokio::spawn(callbacks.can_use_tool(json!({
         "toolName": "Bash",
         "input": { "command": "make" },
@@ -203,7 +203,7 @@ async fn a_request_claude_withdraws_closes_its_card() {
 async fn a_question_returns_the_answers_as_claude_reads_them() {
     let mut harness = harness();
     asking_turn(&harness).await;
-    let callbacks = harness.sdk.query(0).callbacks();
+    let callbacks = harness.sdk.query(0).unwrap().callbacks().unwrap();
     let questions = json!([
         { "question": "Which files?", "header": "Files", "multiSelect": true,
           "options": [{ "label": "src" }, { "label": "tests", "description": "The tests" }] },
@@ -248,7 +248,7 @@ async fn a_question_returns_the_answers_as_claude_reads_them() {
 async fn an_mcp_grant_for_the_session_answers_the_same_request_again() {
     let mut harness = harness();
     asking_turn(&harness).await;
-    let callbacks = harness.sdk.query(0).callbacks();
+    let callbacks = harness.sdk.query(0).unwrap().callbacks().unwrap();
     let request = json!({
         "serverName": "computer-use",
         "message": "Allow control of Finder?",
@@ -293,14 +293,19 @@ async fn an_mcp_grant_for_the_session_answers_the_same_request_again() {
 async fn a_query_that_ends_cancels_what_it_asked() {
     let mut harness = harness();
     asking_turn(&harness).await;
-    let callbacks = harness.sdk.query(0).callbacks();
+    let callbacks = harness.sdk.query(0).unwrap().callbacks().unwrap();
     let asked = tokio::spawn(callbacks.can_use_tool(json!({
         "toolName": "Write",
         "input": { "file_path": "/work/a.rs" },
         "options": { "toolUseID": "tool-1" },
     })));
     until(&mut harness.events, "runtime_request.updated", "pending").await;
-    harness.sdk.query(0).end(crate::pipe::QueryEnd::default());
+    harness
+        .sdk
+        .query(0)
+        .unwrap()
+        .end(crate::pipe::QueryEnd::default())
+        .unwrap();
     let answer = asked.await.unwrap().unwrap();
     assert_eq!(answer["behavior"], "deny");
     assert_eq!(answer["interrupt"], true);
@@ -315,7 +320,7 @@ async fn plan_mode_without_approvals_refuses_tools_and_shows_the_proposed_plan()
     input["runtimePolicy"]["approvalPolicy"] = json!("never");
     harness.session.start_turn(input).await.unwrap();
     prompt(&harness, 0).await;
-    let callbacks = harness.sdk.query(0).callbacks();
+    let callbacks = harness.sdk.query(0).unwrap().callbacks().unwrap();
     let answer = callbacks
         .can_use_tool(json!({
             "toolName": "Bash",

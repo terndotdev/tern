@@ -90,7 +90,8 @@ async fn tool(harness: &mut Harness, update: &str, status: &str) {
                 "status": status,
             }),
         )
-        .await;
+        .await
+        .unwrap();
 }
 
 /// The turn's end once the watchdog stopped it.
@@ -155,7 +156,8 @@ async fn a_failure_a_clean_stop_hid_fails_the_turn_and_breaks_the_thread() {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     let terminal = harness.next("turn.terminal").await;
     assert_eq!(terminal["status"], "failed");
     assert_eq!(terminal["failure"]["message"], "Quota exhausted");
@@ -172,7 +174,8 @@ async fn stop_after_the_prompt_ended_sends_no_cancel() {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     while !harness
         .runtime
         .session
@@ -196,5 +199,5 @@ async fn stop_after_the_prompt_ended_sends_no_cancel() {
         .expect("Stop");
     assert_eq!(harness.next("turn.terminal").await["status"], "interrupted");
     // The agent's command goes on: no cancel reached it.
-    assert!(harness.agent.try_next().is_none());
+    assert!(harness.agent.try_next().unwrap().is_none());
 }

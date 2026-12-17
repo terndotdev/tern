@@ -45,7 +45,8 @@ async fn completed_turn(harness: &mut Harness) {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     assert_eq!(harness.next("turn.terminal").await["status"], "completed");
 }
 
@@ -59,7 +60,8 @@ async fn reply(harness: &mut Harness, text: &str) {
                 "content": { "type": "text", "text": text },
             }),
         )
-        .await;
+        .await
+        .unwrap();
 }
 
 /// The next continuation offer, skipping events.
@@ -132,7 +134,7 @@ async fn a_reply_after_the_turn_is_replayed_by_one_continuation_run() {
     assert_eq!(replied, "The build finished. All green.");
     assert_eq!(terminal["status"], "completed");
     // The run replayed the wakes instead of prompting the agent.
-    assert!(harness.agent.try_next().is_none());
+    assert!(harness.agent.try_next().unwrap().is_none());
 }
 
 #[tokio::test(start_paused = true)]
@@ -155,7 +157,8 @@ async fn an_offer_dispatches_only_while_it_is_current() {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     harness.next("turn.terminal").await;
 }
 
@@ -178,7 +181,8 @@ async fn a_request_between_turns_waits_for_the_continuation_run() {
                 ],
             },
         }))
-        .await;
+        .await
+        .unwrap();
     let (_, guard) = offer(&mut harness).await;
     assert_eq!(runs(&guard, Ok(())).await, Some(Ok(())));
     harness
@@ -215,8 +219,9 @@ async fn a_request_of_another_session_is_cancelled() {
                 "options": [{ "optionId": "once", "name": "Allow", "kind": "allow_once" }],
             },
         }))
-        .await;
-    let answer = harness.agent.next().await;
+        .await
+        .unwrap();
+    let answer = harness.agent.next().await.unwrap();
     assert_eq!(answer["id"], 10);
     assert_eq!(answer["result"]["outcome"]["outcome"], "cancelled");
 }
@@ -238,14 +243,17 @@ async fn a_new_agent_drops_the_old_ones_wakes_and_offer() {
         let session = harness.runtime.session.clone();
         async move { session.replace_native_thread("t1").await }
     });
-    let request = next.expect("initialize").await;
+    let request = next.expect("initialize").await.unwrap();
     next.answer(
         &request,
         json!({ "protocolVersion": 1, "agentCapabilities": {} }),
     )
-    .await;
-    let request = next.expect("session/new").await;
-    next.answer(&request, json!({ "sessionId": "s2" })).await;
+    .await
+    .unwrap();
+    let request = next.expect("session/new").await.unwrap();
+    next.answer(&request, json!({ "sessionId": "s2" }))
+        .await
+        .unwrap();
     replacing.await.unwrap().expect("the new agent starts");
     assert_eq!(runs(&guard, Ok(())).await, None);
     assert!(harness.runtime.session.lock().wakes.buffer.is_empty());

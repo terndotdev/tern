@@ -23,14 +23,15 @@ async fn started(state: &Arc<TextState>, session_id: &str) -> (AcpRuntime, FakeA
         let runtime = runtime.clone();
         async move { runtime.start().await }
     });
-    let initialize = agent.expect("initialize").await;
+    let initialize = agent.expect("initialize").await.unwrap();
     agent
         .answer(
             &initialize,
             json!({ "protocolVersion": 1, "agentCapabilities": {} }),
         )
-        .await;
-    let new = agent.expect("session/new").await;
+        .await
+        .unwrap();
+    let new = agent.expect("session/new").await.unwrap();
     agent
         .answer(
             &new,
@@ -50,7 +51,8 @@ async fn started(state: &Arc<TextState>, session_id: &str) -> (AcpRuntime, FakeA
                 }],
             }),
         )
-        .await;
+        .await
+        .unwrap();
     start.await.unwrap().unwrap();
     (runtime, agent)
 }
@@ -79,7 +81,7 @@ where
         }
     });
     if is_native_session_id(session_id) {
-        let prompt = agent.expect("session/prompt").await;
+        let prompt = agent.expect("session/prompt").await.unwrap();
         let _agent = script(agent, prompt).await;
     }
     running.await.unwrap().map_err(|fail| match fail {
@@ -90,7 +92,7 @@ where
 
 /// The answer to request `id` and the prompt's cancel, which may come in either order.
 async fn answer_and_cancel(agent: &mut FakeAgent, id: u64) -> Value {
-    let (first, second) = (agent.next().await, agent.next().await);
+    let (first, second) = (agent.next().await.unwrap(), agent.next().await.unwrap());
     let (answer, cancel) = if first["id"] == id {
         (first, second)
     } else {
@@ -114,12 +116,19 @@ async fn only_the_sessions_own_text_is_kept_and_the_prompt_asks_for_json_alone()
             .to_owned();
         assert!(text.starts_with("Use only the input below. Do not use tools"));
         assert!(text.ends_with("Return only the requested JSON object.\n\nWrite a title."));
-        agent.update("another-session", chunk("ignored")).await;
-        agent.update(SESSION, chunk("  {\"title\":")).await;
-        agent.update(SESSION, chunk("\"Fix login\"}  ")).await;
+        agent
+            .update("another-session", chunk("ignored"))
+            .await
+            .unwrap();
+        agent.update(SESSION, chunk("  {\"title\":")).await.unwrap();
+        agent
+            .update(SESSION, chunk("\"Fix login\"}  "))
+            .await
+            .unwrap();
         agent
             .answer(&prompt, json!({ "stopReason": "end_turn" }))
-            .await;
+            .await
+            .unwrap();
         agent
     })
     .await;
@@ -136,14 +145,16 @@ async fn a_file_request_is_refused_and_fails_the_generation() {
                 "method": "fs/read_text_file",
                 "params": { "sessionId": SESSION, "path": "/etc/hosts" },
             }))
-            .await;
+            .await
+            .unwrap();
         // The generation cancels the prompt it no longer wants.
         let refusal = answer_and_cancel(&mut agent, 900).await;
         assert_eq!(refusal["error"]["code"], -32601);
         assert_eq!(refusal["error"]["message"], TOOLS_DISABLED);
         agent
             .answer(&prompt, json!({ "stopReason": "cancelled" }))
-            .await;
+            .await
+            .unwrap();
         agent
     })
     .await;
@@ -160,10 +171,10 @@ async fn a_permission_request_is_answered_cancelled_and_fails_the_generation() {
                 "method": "session/request_permission",
                 "params": { "sessionId": SESSION, "toolCall": { "toolCallId": "t" }, "options": [] },
             }))
-            .await;
+            .await.unwrap();
         let answer = answer_and_cancel(&mut agent, 901).await;
         assert_eq!(answer["result"]["outcome"]["outcome"], "cancelled");
-        agent.answer(&prompt, json!({ "stopReason": "cancelled" })).await;
+        agent.answer(&prompt, json!({ "stopReason": "cancelled" })).await.unwrap();
         agent
     })
     .await;
@@ -178,9 +189,9 @@ async fn reported_tool_work_fails_the_generation() {
                 SESSION,
                 json!({ "sessionUpdate": "tool_call", "toolCallId": "t", "title": "Read", "status": "pending" }),
             )
-            .await;
-        agent.expect("session/cancel").await;
-        agent.answer(&prompt, json!({ "stopReason": "cancelled" })).await;
+            .await.unwrap();
+        agent.expect("session/cancel").await.unwrap();
+        agent.answer(&prompt, json!({ "stopReason": "cancelled" })).await.unwrap();
         agent
     })
     .await;
@@ -192,12 +203,14 @@ async fn text_past_the_limit_fails_the_generation() {
     let answer = generation(SESSION, |mut agent, prompt| async move {
         agent
             .update(SESSION, chunk(&"x".repeat(MAX_OUTPUT_UNITS)))
-            .await;
-        agent.update(SESSION, chunk("y")).await;
-        agent.expect("session/cancel").await;
+            .await
+            .unwrap();
+        agent.update(SESSION, chunk("y")).await.unwrap();
+        agent.expect("session/cancel").await.unwrap();
         agent
             .answer(&prompt, json!({ "stopReason": "cancelled" }))
-            .await;
+            .await
+            .unwrap();
         agent
     })
     .await;

@@ -68,13 +68,15 @@ async fn stop_reaches_only_the_matching_native_task() {
     let turn = turn_input("a1", "review");
     harness.session.start_turn(turn.clone()).await.unwrap();
     prompt(&harness, 0).await;
-    let query = harness.sdk.query(0);
+    let query = harness.sdk.query(0).unwrap();
     for (launch_id, task_id) in [("agent-1", "task-1"), ("agent-2", "task-2")] {
-        query.emit(launch(
-            launch_id,
-            json!({ "prompt": "Review", "run_in_background": true }),
-        ));
-        query.emit(started(task_id, launch_id));
+        query
+            .emit(launch(
+                launch_id,
+                json!({ "prompt": "Review", "run_in_background": true }),
+            ))
+            .unwrap();
+        query.emit(started(task_id, launch_id)).unwrap();
     }
     let task = tokio::time::timeout(Duration::from_secs(5), async {
         let mut first = None;
@@ -99,9 +101,9 @@ async fn stop_reaches_only_the_matching_native_task() {
     });
     let mut stale = request.clone();
     stale["subagent"]["startedAt"] = json!("2026-12-11T00:00:00Z");
-    let before = query.sent();
+    let before = query.sent().unwrap();
     assert!(harness.session.stop_subagent(stale).await.is_err());
-    assert_eq!(query.sent(), before);
+    assert_eq!(query.sent().unwrap(), before);
 
     harness
         .session
@@ -109,13 +111,15 @@ async fn stop_reaches_only_the_matching_native_task() {
         .await
         .unwrap();
     assert_eq!(
-        &query.sent()[before.len()..],
+        &query.sent().unwrap()[before.len()..],
         &[Sent::Control(Control::StopTask("task-1".into()))]
     );
-    query.emit(json!({
-        "type": "system", "subtype": "task_notification", "task_id": "task-1",
-        "tool_use_id": "agent-1", "status": "stopped", "summary": "Stopped early",
-    }));
+    query
+        .emit(json!({
+            "type": "system", "subtype": "task_notification", "task_id": "task-1",
+            "tool_use_id": "agent-1", "status": "stopped", "summary": "Stopped early",
+        }))
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Some(SessionEvent::Event { event, .. }) = harness.events.recv().await
@@ -134,9 +138,9 @@ async fn stop_reaches_only_the_matching_native_task() {
         assert_eq!(state.subagents["task-2"].status(), "running");
         assert!(state.active_turn.is_some());
     }
-    let stopped = query.sent();
+    let stopped = query.sent().unwrap();
     harness.session.stop_subagent(request).await.unwrap();
-    assert_eq!(query.sent(), stopped);
+    assert_eq!(query.sent().unwrap(), stopped);
 }
 
 #[tokio::test]
@@ -148,11 +152,13 @@ async fn a_foreground_subagent_shows_its_work_in_its_own_thread() {
         .await
         .unwrap();
     prompt(&harness, 0).await;
-    let query = harness.sdk.query(0);
-    query.emit(launch(
-        "agent-1",
-        json!({ "description": "Review", "prompt": "Review src/" }),
-    ));
+    let query = harness.sdk.query(0).unwrap();
+    query
+        .emit(launch(
+            "agent-1",
+            json!({ "description": "Review", "prompt": "Review src/" }),
+        ))
+        .unwrap();
     // A frame the subagent sends before its task started waits for it.
     query.emit(child_reply(
         "agent-1",
@@ -162,19 +168,23 @@ async fn a_foreground_subagent_shows_its_work_in_its_own_thread() {
             { "type": "text", "text": "Reading the files." },
             { "type": "tool_use", "id": "child-tool", "name": "Bash", "input": { "command": "git diff" } },
         ]),
-    ));
-    query.emit(started("task-1", "agent-1"));
-    query.emit(result_of(
-        "child-tool",
-        Some("agent-1"),
-        json!("diff --git"),
-    ));
-    query.emit(result_of(
-        "agent-1",
-        None,
-        json!([{ "type": "text", "text": "No problems found." }]),
-    ));
-    query.emit(success("Reviewed."));
+    )).unwrap();
+    query.emit(started("task-1", "agent-1")).unwrap();
+    query
+        .emit(result_of(
+            "child-tool",
+            Some("agent-1"),
+            json!("diff --git"),
+        ))
+        .unwrap();
+    query
+        .emit(result_of(
+            "agent-1",
+            None,
+            json!([{ "type": "text", "text": "No problems found." }]),
+        ))
+        .unwrap();
+    query.emit(success("Reviewed.")).unwrap();
     let events = until_terminal(&mut harness.events).await;
 
     let task = &subagents(&events)[0];
@@ -241,27 +251,35 @@ async fn a_background_subagent_ends_with_its_notification() {
         .await
         .unwrap();
     prompt(&harness, 0).await;
-    let query = harness.sdk.query(0);
-    query.emit(launch(
-        "agent-1",
-        json!({ "prompt": "Review", "run_in_background": true }),
-    ));
-    query.emit(started("task-1", "agent-1"));
+    let query = harness.sdk.query(0).unwrap();
+    query
+        .emit(launch(
+            "agent-1",
+            json!({ "prompt": "Review", "run_in_background": true }),
+        ))
+        .unwrap();
+    query.emit(started("task-1", "agent-1")).unwrap();
     // The launch's acknowledgement settles nothing.
-    query.emit(result_of(
-        "agent-1",
-        None,
-        json!([{ "type": "text", "text": "Async agent launched successfully." }]),
-    ));
-    query.emit(json!({
-        "type": "system", "subtype": "task_progress", "task_id": "task-1",
-        "tool_use_id": "agent-1", "description": "Reading files",
-    }));
-    query.emit(json!({
-        "type": "system", "subtype": "task_notification", "task_id": "task-1",
-        "tool_use_id": "agent-1", "status": "stopped", "summary": "Stopped early",
-    }));
-    query.emit(success("Done."));
+    query
+        .emit(result_of(
+            "agent-1",
+            None,
+            json!([{ "type": "text", "text": "Async agent launched successfully." }]),
+        ))
+        .unwrap();
+    query
+        .emit(json!({
+            "type": "system", "subtype": "task_progress", "task_id": "task-1",
+            "tool_use_id": "agent-1", "description": "Reading files",
+        }))
+        .unwrap();
+    query
+        .emit(json!({
+            "type": "system", "subtype": "task_notification", "task_id": "task-1",
+            "tool_use_id": "agent-1", "status": "stopped", "summary": "Stopped early",
+        }))
+        .unwrap();
+    query.emit(success("Done.")).unwrap();
     let events = until_terminal(&mut harness.events).await;
     let statuses: Vec<(&str, Option<&str>)> = of_type(&events, "subagent.updated")
         .into_iter()
@@ -292,14 +310,18 @@ async fn background_bash_is_not_a_subagent_and_a_query_that_fails_fails_its_suba
         .await
         .unwrap();
     prompt(&harness, 0).await;
-    let query = harness.sdk.query(0);
-    query.emit(json!({
-        "type": "system", "subtype": "task_started", "task_id": "bash-1",
-        "task_type": "local_bash", "description": "npm test",
-    }));
-    query.emit(launch("agent-1", json!({ "prompt": "Review" })));
-    query.emit(started("task-1", "agent-1"));
-    query.end(crate::pipe::QueryEnd::default());
+    let query = harness.sdk.query(0).unwrap();
+    query
+        .emit(json!({
+            "type": "system", "subtype": "task_started", "task_id": "bash-1",
+            "task_type": "local_bash", "description": "npm test",
+        }))
+        .unwrap();
+    query
+        .emit(launch("agent-1", json!({ "prompt": "Review" })))
+        .unwrap();
+    query.emit(started("task-1", "agent-1")).unwrap();
+    query.end(crate::pipe::QueryEnd::default()).unwrap();
     let events = until_terminal(&mut harness.events).await;
     let tasks = subagents(&events);
     assert_eq!(tasks.len(), 1);

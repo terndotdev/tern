@@ -143,7 +143,7 @@ async fn prompt_for(harness: &mut Harness, input: Value) -> Value {
         .run(Operation::StartTurn, input)
         .await
         .expect("the turn starts");
-    harness.agent.expect("session/prompt").await
+    harness.agent.expect("session/prompt").await.unwrap()
 }
 
 #[tokio::test]
@@ -217,7 +217,8 @@ async fn the_turn_reports_its_prompts_usage_and_the_model_that_ran() {
                 },
             }),
         )
-        .await;
+        .await
+        .unwrap();
     let settled = loop {
         let event = harness.next("provider_turn.updated").await;
         if event["providerTurn"]["status"] != "running" {
@@ -247,7 +248,8 @@ async fn the_flavor_sees_the_agents_events_with_the_sessions_folder() {
                 "availableCommands": [{ "name": "goal", "description": "Set a goal" }],
             }),
         )
-        .await;
+        .await
+        .unwrap();
     while flavor.events.lock().unwrap().is_empty() {
         tokio::task::yield_now().await;
     }

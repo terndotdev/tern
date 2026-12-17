@@ -99,13 +99,14 @@ pub(super) async fn opened_on(
         "runtimePolicy": policy(runtime_mode),
     });
     let mut opening = Opening::start(input, flavor, host);
-    let request = opening.agent.expect("initialize").await;
-    opening.agent.answer(&request, initialize).await;
-    let request = opening.agent.expect("session/new").await;
+    let request = opening.agent.expect("initialize").await.unwrap();
+    opening.agent.answer(&request, initialize).await.unwrap();
+    let request = opening.agent.expect("session/new").await.unwrap();
     opening
         .agent
         .answer(&request, json!({ "sessionId": "s1" }))
-        .await;
+        .await
+        .unwrap();
     opening.opened().await
 }
 
@@ -206,7 +207,7 @@ pub(super) async fn start(
         .await
         .expect("the turn starts");
     let running = harness.next("provider_turn.updated").await;
-    let prompt = harness.agent.expect("session/prompt").await;
+    let prompt = harness.agent.expect("session/prompt").await.unwrap();
     let id = running["providerTurn"]["id"].as_str().unwrap().to_owned();
     (prompt, id)
 }
@@ -227,7 +228,8 @@ async fn a_turn_ends_as_the_agent_stopped_it() {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     let terminal = harness.next("turn.terminal").await;
     assert_eq!(terminal["status"], "completed");
     assert_eq!(terminal["threadDisposition"], "reusable");
@@ -236,7 +238,8 @@ async fn a_turn_ends_as_the_agent_stopped_it() {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "refusal" }))
-        .await;
+        .await
+        .unwrap();
     let terminal = harness.next("turn.terminal").await;
     assert_eq!(terminal["status"], "failed");
     assert_eq!(terminal["failure"]["code"], "refusal");
@@ -249,7 +252,8 @@ async fn the_agents_error_fails_the_turn_with_its_message() {
     harness
         .agent
         .fail(&prompt, -32000, "Model overloaded")
-        .await;
+        .await
+        .unwrap();
     let terminal = harness.next("turn.terminal").await;
     assert_eq!(terminal["status"], "failed");
     assert_eq!(terminal["failure"]["code"], "-32000");
@@ -274,7 +278,8 @@ async fn complete_updates_replace_streamed_text_in_the_projected_turn() {
                     "content": { "type": "text", "text": "Partial" }
                 }),
             )
-            .await;
+            .await
+            .unwrap();
         harness
             .agent
             .update(
@@ -284,12 +289,14 @@ async fn complete_updates_replace_streamed_text_in_the_projected_turn() {
                     "content": [{ "type": "text", "text": text }]
                 }),
             )
-            .await;
+            .await
+            .unwrap();
     }
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     let mut completed = Vec::new();
     while let Some(SessionEvent::Event { event, .. }) = harness.events.recv().await {
         if event["type"] == "turn.terminal" {
@@ -344,7 +351,8 @@ async fn an_approval_answers_the_agent_with_the_option_chosen() {
                 ],
             },
         }))
-        .await;
+        .await
+        .unwrap();
     let request = harness.next("runtime_request.updated").await;
     assert_eq!(request["runtimeRequest"]["kind"], "file-change");
     assert_eq!(request["runtimeRequest"]["status"], "pending");
@@ -358,7 +366,7 @@ async fn an_approval_answers_the_agent_with_the_option_chosen() {
                 .await
         }
     });
-    let answer = harness.agent.next().await;
+    let answer = harness.agent.next().await.unwrap();
     assert_eq!(answer["id"], 7);
     assert_eq!(
         answer["result"],
@@ -381,7 +389,8 @@ async fn an_approval_answers_the_agent_with_the_option_chosen() {
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     assert_eq!(harness.next("turn.terminal").await["status"], "completed");
 }
 
@@ -404,8 +413,9 @@ async fn full_access_approves_without_asking() {
                 ],
             },
         }))
-        .await;
-    let answer = harness.agent.next().await;
+        .await
+        .unwrap();
+    let answer = harness.agent.next().await.unwrap();
     assert_eq!(
         answer["result"],
         json!({ "outcome": { "outcome": "selected", "optionId": "once" } })
@@ -427,11 +437,12 @@ async fn stop_cancels_the_prompt_and_waits_for_the_turn_to_end() {
                 .await
         }
     });
-    harness.agent.expect("session/cancel").await;
+    harness.agent.expect("session/cancel").await.unwrap();
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "cancelled" }))
-        .await;
+        .await
+        .unwrap();
     stopping.await.unwrap().expect("the turn stopped");
     assert_eq!(harness.next("turn.terminal").await["status"], "interrupted");
 }
@@ -457,7 +468,8 @@ async fn compact_needs_the_agents_compact_command() {
                 "availableCommands": [{ "name": "compact", "description": "Compact" }],
             }),
         )
-        .await;
+        .await
+        .unwrap();
     let (prompt, _) = start(&mut harness, "/compact", "full-access").await;
     assert_eq!(prompt["params"]["prompt"][0]["text"], "/compact");
 }
@@ -469,13 +481,15 @@ async fn a_busy_agent_gets_the_prompt_again() {
     harness
         .agent
         .fail(&prompt, -32000, "Agent is already processing a prompt")
-        .await;
-    let again = harness.agent.expect("session/prompt").await;
+        .await
+        .unwrap();
+    let again = harness.agent.expect("session/prompt").await.unwrap();
     assert_eq!(again["params"]["prompt"], prompt["params"]["prompt"]);
     harness
         .agent
         .answer(&again, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     assert_eq!(harness.next("turn.terminal").await["status"], "completed");
 }
 
@@ -492,7 +506,8 @@ async fn instructions_ride_only_on_the_first_prompt() {
     harness
         .agent
         .answer(&first, json!({ "stopReason": "end_turn" }))
-        .await;
+        .await
+        .unwrap();
     harness.next("turn.terminal").await;
     let mut input = turn("next", "full-access");
     input["providerTurnOrdinal"] = json!(2);
@@ -501,7 +516,7 @@ async fn instructions_ride_only_on_the_first_prompt() {
         .run(Operation::StartTurn, input)
         .await
         .unwrap();
-    let second = harness.agent.expect("session/prompt").await;
+    let second = harness.agent.expect("session/prompt").await.unwrap();
     assert_eq!(
         second["params"]["prompt"],
         json!([{ "type": "text", "text": "next" }])
