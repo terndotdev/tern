@@ -73,17 +73,27 @@ fn shell_candidate_from_command(command: Option<String>) -> Option<ShellCandidat
         .next()
         .unwrap_or(&command)
         .to_ascii_lowercase();
-    let args = if name == "zsh" {
-        vec!["-o".to_owned(), "nopromptsp".to_owned()]
-    } else if cfg!(target_os = "macos") && name == "bash" {
-        vec!["-l".to_owned()]
-    } else {
-        Vec::new()
-    };
+    let args = shell_args(&name, cfg!(target_os = "macos"));
     Some(ShellCandidate {
         shell: command,
         args,
     })
+}
+
+/// The arguments a shell named `name` starts with. On macOS, zsh and bash start as login shells,
+/// as Terminal.app and iTerm2 start them, so `~/.zprofile` or `~/.bash_profile` (where Homebrew's
+/// `shellenv` usually lives) runs even when tern was opened from Finder or the Dock and inherited
+/// only launchd's `PATH`.
+pub(super) fn shell_args(name: &str, macos: bool) -> Vec<String> {
+    let login = macos.then(|| "-l".to_owned());
+    match name {
+        "zsh" => login
+            .into_iter()
+            .chain(["-o".to_owned(), "nopromptsp".to_owned()])
+            .collect(),
+        "bash" => login.into_iter().collect(),
+        _ => Vec::new(),
+    }
 }
 
 pub fn resolve_shell_candidates(
