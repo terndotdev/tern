@@ -24,7 +24,7 @@ use tern_server_acp_core::model::{
     AcpParsedSessionEvent, AcpToolCallState, AcpToolCallStatus, parse_session_update_event,
 };
 
-use crate::antigravity::normalize_antigravity_session_update;
+use crate::normalize_antigravity_session_update;
 
 /// A tool call state written as upstream's tests write one.
 fn state(value: Value) -> AcpToolCallState {

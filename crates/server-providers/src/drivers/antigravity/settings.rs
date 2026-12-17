@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tern_server_acp::antigravity::profile::AuthConfig;
+use tern_server_acp_antigravity::profile::AuthConfig;
 use tern_server_provider::instance_environment::{expand_home_path, merge_instance_environment};
 
 const AUTH_METHODS: [&str; 4] = [

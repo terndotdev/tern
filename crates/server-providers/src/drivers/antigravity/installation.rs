@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::Value;
-use tern_server_acp::antigravity::local::resolve_command_path;
+use tern_server_acp_antigravity::local::resolve_command_path;
 
 use crate::manifest::Manifest;
 

@@ -11,10 +11,10 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use tern_server_acp::antigravity::auth::{
+use tern_server_acp_antigravity::auth::{
     ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE, is_antigravity_sign_in_required_error,
 };
-use tern_server_acp::antigravity::{antigravity_model_selection, antigravity_thinking_config};
+use tern_server_acp_antigravity::{antigravity_model_selection, antigravity_thinking_config};
 use tern_server_acp_core::model::collect_session_config_option_values;
 use tern_server_acp_core::rpc::AcpError;
 use tern_server_acp_core::runtime::config::{ConfigValue, WriteOptions};

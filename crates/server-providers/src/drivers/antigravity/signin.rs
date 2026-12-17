@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tern_server_acp::antigravity::auth::{
+use tern_server_acp_antigravity::auth::{
     AuthorizationUrl, AuthorizationUrlSink, RedirectKind, antigravity_callback_url,
     antigravity_login_response, parse_authorization_url,
 };

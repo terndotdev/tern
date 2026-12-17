@@ -1,6 +1,6 @@
 //! The sign-in link agy prints, and the errors that mean "sign in first".
 
-use crate::antigravity::auth::{
+use crate::auth::{
     ANTIGRAVITY_AUTH_BROWSER_MARKER, ANTIGRAVITY_AUTH_STDOUT_PREFIX,
     ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE, AuthorizationUrlSink, RedirectKind,
     antigravity_callback_url, antigravity_login_response, antigravity_stderr_handler,

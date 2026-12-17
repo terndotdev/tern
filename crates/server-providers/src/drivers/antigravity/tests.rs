@@ -2,7 +2,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use serde_json::json;
-use tern_server_acp::antigravity::profile::BrowserHelper;
+use tern_server_acp_antigravity::profile::BrowserHelper;
 
 use super::*;
 use crate::auth::flow::StopSessions;
@@ -534,7 +534,7 @@ async fn the_users_agy_is_never_asked_to_sign_in_by_background_work() {
         &core,
         None,
         catalog::Purpose::Text,
-        Arc::new(tern_server_acp::antigravity::setup::NoClient),
+        Arc::new(tern_server_acp_antigravity::setup::NoClient),
     )
     .await
     .unwrap();

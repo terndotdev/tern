@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use tern_server_acp_core::model::merge_tool_call_state;
 
 use super::parse_tool_update;
-use crate::antigravity::{normalize_antigravity_session_update, normalize_antigravity_tool_call};
+use crate::{normalize_antigravity_session_update, normalize_antigravity_tool_call};
 
 #[test]
 fn keeps_array_inputs_and_distinguishes_clear_content_from_omitted_content() {

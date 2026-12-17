@@ -7,9 +7,9 @@ use tern_server_acp_core::model::AcpToolCallStatus;
 
 use super::assert_matches;
 use super::native_kit::{CHILD, ROOT, write_brain, write_swarm_worker, write_transcript};
-use crate::antigravity::native::AppDataDir;
-use crate::antigravity::native::child_work::read_subagent_transcript;
-use crate::antigravity::native::entries::{EntryOptions, transcript_to_subagent_entries};
+use crate::native::AppDataDir;
+use crate::native::child_work::read_subagent_transcript;
+use crate::native::entries::{EntryOptions, transcript_to_subagent_entries};
 
 fn entries(contents: &str, prompt: &str, finalize: bool) -> Vec<TranscriptEntry> {
     transcript_to_subagent_entries(

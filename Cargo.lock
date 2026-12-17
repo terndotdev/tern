@@ -8659,6 +8659,7 @@ dependencies = [
  "tempfile",
  "tern-protocol",
  "tern-server-acp",
+ "tern-server-acp-antigravity",
  "tern-server-agent-tools",
  "tern-server-assets",
  "tern-server-auth",
@@ -8702,6 +8703,26 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff",
+ "regex",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tern-server-acp-antigravity",
+ "tern-server-acp-core",
+ "tern-server-bridge",
+ "tern-server-provider",
+ "tern-server-wire",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "tern-server-acp-antigravity"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "futures-util",
  "nix 0.32.0",
  "regex",
  "rusqlite",
@@ -8709,7 +8730,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tern-server-acp-core",
- "tern-server-bridge",
  "tern-server-provider",
  "tern-server-wire",
  "tokio",
@@ -9027,6 +9047,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tern-server-acp",
+ "tern-server-acp-antigravity",
  "tern-server-acp-core",
  "tern-server-bridge",
  "tern-server-claude",

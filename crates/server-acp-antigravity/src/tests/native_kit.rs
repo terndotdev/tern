@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use url::Url;
 
-use crate::antigravity::native::AppDataDir;
-use crate::antigravity::native::launches::ChildLaunch;
+use crate::native::AppDataDir;
+use crate::native::launches::ChildLaunch;
 
 pub(super) const ROOT: &str = "7d40e54d-5977-4239-940b-246cdd81a12b";
 pub(super) const CHILD: &str = "a357bf2720914589dd1ec49f7a816115";

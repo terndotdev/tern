@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use tern_server_acp_core::rpc::AcpError;
 
-use crate::antigravity::read_antigravity_client_text_file;
+use crate::read_antigravity_client_text_file;
 
 fn read(
     path: &Path,

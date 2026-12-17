@@ -12,9 +12,9 @@ use tern_server_provider::js::{is_js_whitespace, js_trim_start};
 use super::transcript::{
     STEP_TEXT_CAP, TranscriptStep, TranscriptToolCall, cap_text, decode_steps, tool_arguments,
 };
-use crate::antigravity::payload::sanitize_antigravity_tool_payload;
-use crate::antigravity::swarm::js_spread;
-use crate::antigravity::text::bound_antigravity_tool_text;
+use crate::payload::sanitize_antigravity_tool_payload;
+use crate::swarm::js_spread;
+use crate::text::bound_antigravity_tool_text;
 
 const REASONING_TEXT_CAP: usize = 16_000;
 const ASSISTANT_TEXT_CAP: usize = 32_000;

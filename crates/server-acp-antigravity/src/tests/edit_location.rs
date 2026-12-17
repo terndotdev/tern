@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::antigravity::{
+use crate::{
     AntigravityEditPatch, PreEditFileReader, antigravity_edit_patch, read_antigravity_pre_edit_file,
 };
 

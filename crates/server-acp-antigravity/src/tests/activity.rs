@@ -8,10 +8,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::native_kit::{CHILD, ROOT, launch, write_brain, write_file, write_swarm_worker};
-use crate::antigravity::native::AppDataDir;
-use crate::antigravity::native::activity::{
-    read_children_at_work, read_executed_model, read_pending_reply,
-};
+use crate::native::AppDataDir;
+use crate::native::activity::{read_children_at_work, read_executed_model, read_pending_reply};
 
 fn at_work(profile: &Path, tool_call_ids: &[&str]) -> Vec<String> {
     let ids: Vec<String> = tool_call_ids.iter().map(|id| (*id).to_owned()).collect();

@@ -3,8 +3,8 @@
 use std::fs;
 use std::io;
 
-use crate::antigravity::native::paths::read_dir_names;
-use crate::antigravity::native::runtime_temp::{retire_runtime_temp_dirs, retire_with};
+use crate::native::paths::read_dir_names;
+use crate::native::runtime_temp::{retire_runtime_temp_dirs, retire_with};
 
 #[test]
 fn moves_leftovers_aside_at_once_and_deletes_them_plus_older_retirees_later() {

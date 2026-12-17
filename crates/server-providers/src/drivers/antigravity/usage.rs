@@ -425,7 +425,7 @@ pub(crate) fn local_environment(
     base: &HashMap<String, String>,
     home: &Path,
 ) -> HashMap<String, String> {
-    let mut env = tern_server_acp::antigravity::local::local_agy_environment(base);
+    let mut env = tern_server_acp_antigravity::local::local_agy_environment(base);
     if base.get("TERN_KEYCHAIN").map(String::as_str) == Some("off") {
         env.insert("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "true".into());
     }

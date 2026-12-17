@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tern_server_acp_core::rpc::AcpError;
 
-use crate::antigravity::{AttachmentFiles, DiskAttachments, build_antigravity_prompt};
+use crate::{AttachmentFiles, DiskAttachments, build_antigravity_prompt};
 
 const MIB: u64 = 1024 * 1024;
 

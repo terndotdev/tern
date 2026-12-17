@@ -5,8 +5,8 @@ use std::sync::{Arc, Weak};
 
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
-use tern_server_acp::antigravity::local::resolve_command_path;
-use tern_server_acp::antigravity::profile::BrowserHelper;
+use tern_server_acp_antigravity::local::resolve_command_path;
+use tern_server_acp_antigravity::profile::BrowserHelper;
 use tern_server_claude::homes::Homes;
 use tern_server_claude::pipe::{
     ClaudeSdk, HistoryCall, HistoryTarget, Probe, Query, QueryCallbacks, QueryStart, SdkAnswer,

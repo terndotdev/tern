@@ -3,7 +3,7 @@
 use serde_json::{Map, Value, json};
 
 use super::assert_matches;
-use crate::antigravity::{
+use crate::{
     AntigravityReadRepair, AntigravityUpdateStepsPlans, extract_antigravity_elicitation_form,
     normalize_antigravity_session_update,
 };

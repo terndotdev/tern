@@ -8,7 +8,7 @@ use tern_server_provider::tool_output::{MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, too
 use super::{
     assert_matches, command_completed, command_started, parse_tool_update, state, with, with_update,
 };
-use crate::antigravity::{
+use crate::{
     antigravity_tool_outlives_prompt, normalize_antigravity_session_update,
     normalize_antigravity_tool_call, normalize_antigravity_tool_call_with,
     sanitize_antigravity_tool_payload,

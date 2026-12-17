@@ -13,14 +13,14 @@ use super::native_kit::{
     CHILD, ROOT, Steps, auto_approved, invoke_step, jsonl, launch, launch_of, make_profile,
     planner_step, transcript_lines, write_brain, write_file, write_swarm_worker, write_transcript,
 };
-use crate::antigravity::native::AppDataDir;
-use crate::antigravity::native::child_work::{NativeChildWork, read_child_work};
-use crate::antigravity::native::launches::{
+use crate::native::AppDataDir;
+use crate::native::child_work::{NativeChildWork, read_child_work};
+use crate::native::launches::{
     ANTIGRAVITY_SUBAGENT_BATCH_TITLE, BatchLaunch, antigravity_subagent_launches,
     describe_antigravity_subagent_launches,
 };
-use crate::antigravity::native::paths::{EntryKind, managed_path, profile_root};
-use crate::antigravity::sanitize_antigravity_tool_payload;
+use crate::native::paths::{EntryKind, managed_path, profile_root};
+use crate::sanitize_antigravity_tool_payload;
 
 /// Steps written for the transcript's `file:` URL.
 type StepsOf<'a> = Box<dyn Fn(&str) -> Steps + 'a>;

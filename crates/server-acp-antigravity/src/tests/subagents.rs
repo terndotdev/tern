@@ -3,7 +3,7 @@
 use serde_json::json;
 
 use super::state;
-use crate::antigravity::{
+use crate::{
     AntigravitySubagentCall, antigravity_subagent_output, classify_antigravity_subagent_tool_call,
     normalize_antigravity_tool_call,
 };

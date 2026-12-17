@@ -3,7 +3,7 @@
 use serde_json::{Map, Value, json};
 
 use super::with;
-use crate::antigravity::{
+use crate::{
     antigravity_approval_options, extract_antigravity_user_input_question,
     is_antigravity_user_input_request, make_antigravity_user_input_response,
 };

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use nix::sys::signal::SigSet;
 use tern_server::own;
-use tern_server_acp::antigravity::profile::{BROWSER_HELPER_SUBCOMMAND, run_browser_helper};
+use tern_server_acp_antigravity::profile::{BROWSER_HELPER_SUBCOMMAND, run_browser_helper};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 

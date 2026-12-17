@@ -18,10 +18,6 @@ use std::time::{Duration, Instant};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{BoxStream, StreamExt};
 use serde_json::{Value, json};
-use tern_server_acp::antigravity::profile::{
-    AuthConfig, BrowserHelper, ProfileInput, prepare_profile,
-};
-use tern_server_acp::antigravity::setup::{NoClient, SetupLaunch, setup_runtime_options};
 use tern_server_provider::semver;
 use tokio::sync::watch;
 
@@ -33,6 +29,10 @@ use crate::driver::Host;
 use crate::install::{InstallError as RegistryInstallError, Installer};
 use files::{is_symlink, remove_tree};
 use release::{Asset, Platform, Releases};
+use tern_server_acp_antigravity::profile::{
+    AuthConfig, BrowserHelper, ProfileInput, prepare_profile,
+};
+use tern_server_acp_antigravity::setup::{NoClient, SetupLaunch, setup_runtime_options};
 use tern_server_acp_core::rpc::AcpError;
 use tern_server_acp_core::runtime::AcpRuntime;
 
