@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Fails when a dependency between workspace crates breaks the layer rules, or
-a crate outgrows its budget.
+"""Fails when a dependency between workspace crates breaks the layer rules, a
+crate outgrows its budget, or its integration tests build more than one binary.
 
 Every crate tags itself in its Cargo.toml:
 
@@ -19,11 +19,16 @@ warns above 12,000 and fails above 20,000. A hub, a crate that 10 or more
 others depend on, fails above 5,000, and scripts/hubs.txt lists every hub. The
 crates over budget today are in scripts/sizes-allowed.txt, one `crate #issue`
 per line. That list only shrinks as well: a crate back in budget fails, and so
-does one the base branch does not list. See docs/crates.md.
+does one the base branch does not list.
+
+Cargo links each file of a crate's tests/ as a binary of its own. A crate keeps
+one: a lone tests/<name>.rs, or the modules of tests/it/main.rs, which must name
+each file beside it, as Cargo no longer finds them itself. See docs/crates.md.
 """
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -242,6 +247,35 @@ def check_sizes(lines, dependents, hubs, allowed, base):
     return problems, warnings
 
 
+def check_tests(name, folder):
+    """Returns the problems with the integration tests of the crate at `folder`."""
+    tests = os.path.join(folder, "tests")
+    if not os.path.isdir(tests):
+        return []
+    binaries = sorted(
+        entry if entry.endswith(".rs") else f"{entry}/main.rs"
+        for entry in os.listdir(tests)
+        if entry.endswith(".rs") or os.path.isfile(os.path.join(tests, entry, "main.rs"))
+    )
+    problems = []
+    if len(binaries) > 1:
+        problems.append(
+            f"{name}: tests/ has {len(binaries)} test binaries ({', '.join(binaries)}), and each "
+            "links the crate again; make each file a module of tests/it/main.rs instead"
+        )
+    if "it/main.rs" in binaries:
+        it = os.path.join(tests, "it")
+        with open(os.path.join(it, "main.rs"), encoding="utf-8") as file:
+            modules = set(re.findall(r"^\s*(?:pub(?:\([^)]*\))? )?mod (\w+);", file.read(), re.M))
+        for entry in sorted(os.listdir(it)):
+            module, extension = os.path.splitext(entry)
+            if extension == ".rs" and module != "main" and module not in modules:
+                problems.append(
+                    f"{name}: tests/it/{entry} never runs; add `mod {module};` to tests/it/main.rs"
+                )
+    return problems
+
+
 def main():
     packages = metadata()["packages"]
     tags, problems = read_tags(packages)
@@ -278,6 +312,8 @@ def main():
         base_sizes_allowed(),
     )
     problems += size_problems
+    for package in packages:
+        problems += check_tests(package["name"], os.path.dirname(package["manifest_path"]))
 
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
