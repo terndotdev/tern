@@ -32,19 +32,21 @@ struct Case {
     bytes: Vec<u8>,
 }
 
-fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn make_zip(entries: &[(&str, &[u8])]) -> TestResult<Vec<u8>> {
     let mut cursor = std::io::Cursor::new(Vec::new());
     {
         let mut writer = ZipWriter::new(&mut cursor);
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         for (name, data) in entries {
-            writer.start_file(*name, options).unwrap();
-            writer.write_all(data).unwrap();
+            writer.start_file(*name, options)?;
+            writer.write_all(data)?;
         }
-        writer.finish().unwrap();
+        writer.finish()?;
     }
-    cursor.into_inner()
+    Ok(cursor.into_inner())
 }
 
 fn utf16le_with_bom(text: &str) -> Vec<u8> {
@@ -55,7 +57,7 @@ fn utf16le_with_bom(text: &str) -> Vec<u8> {
     out
 }
 
-fn build_cases() -> Vec<Case> {
+fn build_cases() -> TestResult<Vec<Case>> {
     let mut cases = Vec::new();
 
     // 1. DOCX: styles (localized heading, outlineLvl, vanish toggle), footnotes, tables with
@@ -156,7 +158,7 @@ fn build_cases() -> Vec<Case> {
 </w:document>"#,
             ),
         ),
-    ]);
+    ])?;
     cases.push(Case {
         name: "sample-docx",
         extension: ".docx",
@@ -224,7 +226,7 @@ fn build_cases() -> Vec<Case> {
   </sheetData>
 </worksheet>"#,
         ),
-    ]);
+    ])?;
     cases.push(Case {
         name: "sample-xlsx",
         extension: ".xlsx",
@@ -320,7 +322,7 @@ fn build_cases() -> Vec<Case> {
   </p:cSld>
 </p:sld>"#,
         ),
-    ]);
+    ])?;
     cases.push(Case {
         name: "sample-pptx",
         extension: ".pptx",
@@ -375,7 +377,7 @@ fn build_cases() -> Vec<Case> {
 </office:document-content>"#
                 .as_bytes(),
         ),
-    ]);
+    ])?;
     cases.push(Case {
         name: "sample-odt",
         extension: ".odt",
@@ -409,7 +411,7 @@ fn build_cases() -> Vec<Case> {
     </office:spreadsheet>
   </office:body>
 </office:document-content>"#,
-    )]);
+    )])?;
     cases.push(Case {
         name: "sample-ods",
         extension: ".ods",
@@ -439,7 +441,7 @@ fn build_cases() -> Vec<Case> {
     </office:presentation>
   </office:body>
 </office:document-content>"#,
-    )]);
+    )])?;
     cases.push(Case {
         name: "sample-odp",
         extension: ".odp",
@@ -520,7 +522,7 @@ fn build_cases() -> Vec<Case> {
 </html>"#
                 .as_bytes(),
         ),
-    ]);
+    ])?;
     cases.push(Case {
         name: "sample-epub",
         extension: ".epub",
@@ -580,7 +582,7 @@ fn build_cases() -> Vec<Case> {
     cases.push(Case {
         name: "sample-ipynb",
         extension: ".ipynb",
-        bytes: serde_json::to_vec_pretty(&ipynb).unwrap(),
+        bytes: serde_json::to_vec_pretty(&ipynb)?,
     });
 
     // 10. Invalid document (corrupted RTF) must be refused by both.
@@ -590,36 +592,35 @@ fn build_cases() -> Vec<Case> {
         bytes: b"not an rtf file".to_vec(),
     });
 
-    cases
+    Ok(cases)
 }
 
-async fn run_own(dir: &Path, cases: &[Case]) -> Vec<Recorded> {
+async fn run_own(dir: &Path, cases: &[Case]) -> TestResult<Vec<Recorded>> {
     let docs = DocumentText::new();
     let mut results = Vec::with_capacity(cases.len());
     for case in cases {
         let path = dir.join(format!("{}{}", case.name, case.extension));
-        std::fs::write(&path, &case.bytes).unwrap();
+        std::fs::write(&path, &case.bytes)?;
         let text = docs
-            .ensure(path.to_str().unwrap())
+            .ensure(path.to_str().ok_or("fixture document path is not UTF-8")?)
             .await
-            .map(|sidecar| std::fs::read_to_string(sidecar).unwrap());
+            .map(std::fs::read_to_string)
+            .transpose()?;
         results.push(Recorded {
             name: case.name.to_owned(),
             extension: case.extension.to_owned(),
             text,
         });
     }
-    results
+    Ok(results)
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn own_mode_matches_the_recorded_upstream() {
-    let recorded: Vec<Recorded> =
-        serde_json::from_str(&std::fs::read_to_string(FIXTURE).expect("recorded fixture"))
-            .expect("valid fixture json");
-    let dir = tempfile::tempdir().unwrap();
-    let cases = build_cases();
-    let own_results = run_own(dir.path(), &cases).await;
+async fn own_mode_matches_the_recorded_upstream() -> TestResult {
+    let recorded: Vec<Recorded> = serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?;
+    let dir = tempfile::tempdir()?;
+    let cases = build_cases()?;
+    let own_results = run_own(dir.path(), &cases).await?;
     assert_eq!(recorded.len(), own_results.len());
     for (expected, actual) in recorded.iter().zip(&own_results) {
         assert_eq!(
@@ -628,4 +629,5 @@ async fn own_mode_matches_the_recorded_upstream() {
             expected.name, expected.extension
         );
     }
+    Ok(())
 }

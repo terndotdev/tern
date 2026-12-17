@@ -74,11 +74,11 @@ fn start(env: &[(&str, &str)]) -> (Arc<Bridge>, mpsc::Receiver<Event>, Arc<Serve
     (bridge, events, server)
 }
 
-async fn next(events: &mut mpsc::Receiver<Event>) -> Event {
+async fn next(events: &mut mpsc::Receiver<Event>) -> Result<Event, &'static str> {
     tokio::time::timeout(Duration::from_secs(10), events.recv())
         .await
-        .expect("an event in time")
-        .expect("the bridge still reports")
+        .map_err(|_| "timed out waiting for a bridge event")?
+        .ok_or("the bridge stopped reporting events")
 }
 
 #[tokio::test]
@@ -111,14 +111,14 @@ async fn a_failure_keeps_its_data() {
 }
 
 #[tokio::test]
-async fn notifications_arrive_in_order_before_the_answer() {
+async fn notifications_arrive_in_order_before_the_answer() -> Result<(), &'static str> {
     let (bridge, mut events, _) = start(&[]);
     let count = bridge
         .request("notify", json!({ "method": "session.event", "count": 3 }))
         .await;
     assert_eq!(count, Ok(json!(3)));
     for index in 0..3 {
-        match next(&mut events).await {
+        match next(&mut events).await? {
             Event::Notification {
                 generation,
                 method,
@@ -132,6 +132,7 @@ async fn notifications_arrive_in_order_before_the_answer() {
         }
     }
     bridge.shutdown().await;
+    Ok(())
 }
 
 #[tokio::test]
@@ -203,7 +204,7 @@ async fn the_bridge_asks_rust_and_can_cancel_what_it_asked() {
 }
 
 #[tokio::test]
-async fn a_crash_loses_its_sessions_and_the_next_use_starts_again() {
+async fn a_crash_loses_its_sessions_and_the_next_use_starts_again() -> Result<(), &'static str> {
     let starts = Arc::new(AtomicUsize::new(0));
     let settings = Arc::new(Mutex::new(json!({ "version": 1 })));
     let mut options = options(command(&[]), Arc::new(Server::default()));
@@ -230,7 +231,7 @@ async fn a_crash_loses_its_sessions_and_the_next_use_starts_again() {
             .is_err_and(|error| error == BridgeError::Call(CallError::Closed))
     );
     assert_eq!(pending.await.unwrap(), Err(CallError::Closed));
-    match next(&mut events).await {
+    match next(&mut events).await? {
         Event::Exited { generation, status } => {
             assert_eq!(generation, 1);
             assert_eq!(status.and_then(|status| status.code()), Some(3));
@@ -253,10 +254,11 @@ async fn a_crash_loses_its_sessions_and_the_next_use_starts_again() {
         Err(CallError::Closed)
     );
     bridge.shutdown().await;
+    Ok(())
 }
 
 #[tokio::test]
-async fn a_program_speaking_another_protocol_is_refused_and_stopped() {
+async fn a_program_speaking_another_protocol_is_refused_and_stopped() -> Result<(), &'static str> {
     let (bridge, mut events, _) = start(&[("FAKE_PROTOCOL", "99")]);
     assert_eq!(
         bridge.client().await.err(),
@@ -266,14 +268,15 @@ async fn a_program_speaking_another_protocol_is_refused_and_stopped() {
         })
     );
     assert!(matches!(
-        next(&mut events).await,
+        next(&mut events).await?,
         Event::Exited { generation: 1, .. }
     ));
     assert!(bridge.running().await.is_none());
+    Ok(())
 }
 
 #[tokio::test]
-async fn a_bridge_that_does_not_initialize_in_time_is_stopped() {
+async fn a_bridge_that_does_not_initialize_in_time_is_stopped() -> Result<(), &'static str> {
     let mut options = options(
         command(&[("FAKE_INIT", "hang")]),
         Arc::new(Server::default()),
@@ -285,13 +288,14 @@ async fn a_bridge_that_does_not_initialize_in_time_is_stopped() {
         Err(StartError::Initialize(_))
     ));
     assert!(matches!(
-        next(&mut events).await,
+        next(&mut events).await?,
         Event::Exited { generation: 1, .. }
     ));
+    Ok(())
 }
 
 #[tokio::test]
-async fn shutdown_lets_the_bridge_exit_and_kills_one_that_does_not() {
+async fn shutdown_lets_the_bridge_exit_and_kills_one_that_does_not() -> Result<(), &'static str> {
     for (env, clean) in [
         (("FAKE_SHUTDOWN", ""), true),
         (("FAKE_SHUTDOWN", "hang"), false),
@@ -299,7 +303,7 @@ async fn shutdown_lets_the_bridge_exit_and_kills_one_that_does_not() {
         let (bridge, mut events, _) = start(&[env]);
         bridge.client().await.unwrap();
         bridge.shutdown().await;
-        match next(&mut events).await {
+        match next(&mut events).await? {
             Event::Exited { status, .. } => {
                 let status = status.expect("an exit status");
                 assert_eq!(status.success(), clean, "{env:?}: {status:?}");
@@ -308,4 +312,5 @@ async fn shutdown_lets_the_bridge_exit_and_kills_one_that_does_not() {
         }
         assert_eq!(bridge.client().await.err(), Some(StartError::ShutDown));
     }
+    Ok(())
 }

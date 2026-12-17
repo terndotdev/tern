@@ -14,19 +14,22 @@ use crate::common::{self, Socket, TestResult, call, open};
 async fn fixture(base: &Path, home: &Path) -> TestResult<(Arc<Own>, String)> {
     let state = base.join("userdata");
     let projects = home.join("claude/projects");
-    fs::create_dir_all(&projects).unwrap();
-    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(&projects)?;
+    fs::create_dir_all(&state)?;
     fs::write(
         projects.join("fixture.jsonl"),
-        format!("{}\n", json!({
-            "type": "assistant", "timestamp": "2026-12-10T01:00:00Z",
-            "sessionId": "synthetic-session", "requestId": "synthetic-request",
-            "message": {
-                "id": "synthetic-message", "model": "fixture-preview",
-                "usage": {"input_tokens": 1000, "cache_read_input_tokens": 500, "output_tokens": 100}
-            },
-        })),
-    ).unwrap();
+        format!(
+            "{}\n",
+            json!({
+                "type": "assistant", "timestamp": "2026-12-10T01:00:00Z",
+                "sessionId": "synthetic-session", "requestId": "synthetic-request",
+                "message": {
+                    "id": "synthetic-message", "model": "fixture-preview",
+                    "usage": {"input_tokens": 1000, "cache_read_input_tokens": 500, "output_tokens": 100}
+                },
+            })
+        ),
+    )?;
     fs::write(
         state.join("settings.json"),
         json!({"providerInstances": {
@@ -35,7 +38,7 @@ async fn fixture(base: &Path, home: &Path) -> TestResult<(Arc<Own>, String)> {
             "codex": {"driver": "codex", "enabled": false},
             "antigravity": {"driver": "antigravity", "enabled": false}
         }}).to_string(),
-    ).unwrap();
+    )?;
     // Fresh synthetic catalog so the test never tries a live price source.
     fs::write(
         state.join("usage-model-rates.json"),
@@ -43,7 +46,7 @@ async fn fixture(base: &Path, home: &Path) -> TestResult<(Arc<Own>, String)> {
             "fetchedAtMs": jiff::Timestamp::now().as_millisecond(),
             "document": {"fixture-model": {"input_cost_per_token": 0.001, "output_cost_per_token": 0.002}}
         }).to_string(),
-    ).unwrap();
+    )?;
     let (own, address) = common::start_own_with(base, common::scratch_tools(home)).await?;
     let mut command = bridge::Command::new(home.join("missing-node"))
         .env("HOME", home)

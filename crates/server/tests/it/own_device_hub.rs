@@ -1,6 +1,5 @@
 //! A running fake hub behind the Rust device route, with scratch sessions and credentials.
 
-use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,7 +17,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use serde_json::{Value, json};
 use tern_server::auth::access::{self, Issue, Issued};
-use tern_server::own::{self, Body, Own};
+use tern_server::own::{Body, Own};
 use tern_server_devices::DevicePlatform;
 use tern_server_devices::hub::{
     Discovery, HubCommands, HubEndpoint, HubOperations, HubQuery, HubReady, HubRoute,
@@ -28,14 +27,17 @@ use tern_server_devices::{
     Detail, Device, DeviceHost, DeviceService, HostKind, HostSummary, HostTask, Inventory,
     PlatformAvailability,
 };
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 use tokio_tungstenite::tungstenite::protocol::Role;
 use url::Url;
+
+use crate::common::{TestResult, serve_on_loopback};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\0\0\0\0";
 const PART: &[u8] = b"--frame\r\nContent-Length: 3\r\n\r\nabc\r\n";
@@ -58,65 +60,125 @@ fn body(bytes: impl Into<Bytes>) -> Body {
         .boxed()
 }
 
-async fn fake_hub() -> (Url, mpsc::UnboundedReceiver<Seen>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-    let (seen, incoming) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        while let Ok((connection, _)) = listener.accept().await {
-            let seen = seen.clone();
-            tokio::spawn(async move {
-                let service = service_fn(move |request| answer_hub(request, seen.clone()));
-                let _ = http1::Builder::new()
-                    .serve_connection(TokioIo::new(connection), service)
-                    .with_upgrades()
-                    .await;
-            });
+struct FakeHub {
+    origin: Url,
+    seen: mpsc::UnboundedReceiver<Result<Seen, String>>,
+    worker: JoinHandle<()>,
+}
+
+impl FakeHub {
+    async fn start() -> TestResult<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let origin = Url::parse(&format!("http://{}", listener.local_addr()?))?;
+        let (seen, incoming) = mpsc::unbounded_channel();
+        let worker = tokio::spawn(async move {
+            let mut connections = JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => match accepted {
+                        Ok((connection, _)) => {
+                            connections.spawn(serve_fake_connection(connection, seen.clone()));
+                        }
+                        Err(error) => {
+                            let _ = seen.send(Err(format!("accept fake hub connection: {error}")));
+                            break;
+                        }
+                    },
+                    finished = connections.join_next(), if !connections.is_empty() => match finished {
+                        Some(Ok(Err(error))) => { let _ = seen.send(Err(error)); }
+                        Some(Err(error)) => { let _ = seen.send(Err(format!("fake hub connection task: {error}"))); }
+                        _ => {}
+                    },
+                }
+            }
+        });
+        Ok(Self {
+            origin,
+            seen: incoming,
+            worker,
+        })
+    }
+
+    async fn observed(&mut self) -> TestResult<Seen> {
+        Ok(
+            tokio::time::timeout(Duration::from_secs(5), self.seen.recv())
+                .await
+                .map_err(|_| "timed out waiting for the fake hub to observe a request")?
+                .ok_or("fake hub stopped observing requests")??,
+        )
+    }
+}
+
+impl Drop for FakeHub {
+    fn drop(&mut self) {
+        self.worker.abort();
+    }
+}
+
+async fn serve_fake_connection(
+    connection: TcpStream,
+    seen: mpsc::UnboundedSender<Result<Seen, String>>,
+) -> Result<(), String> {
+    let (upgrade, mut upgrades) = mpsc::channel(1);
+    let service = service_fn(move |request| answer_hub(request, seen.clone(), upgrade.clone()));
+    if let Err(error) = http1::Builder::new()
+        .serve_connection(TokioIo::new(connection), service)
+        .with_upgrades()
+        .await
+    {
+        if error.is_incomplete_message() || error.is_closed() {
+            return Ok(());
         }
-    });
-    (origin, incoming)
+        return Err(format!("serve fake hub connection: {error}"));
+    }
+    if let Ok(upgrade) = upgrades.try_recv() {
+        let stream = upgrade
+            .await
+            .map_err(|error| format!("upgrade fake hub socket: {error}"))?;
+        let mut socket =
+            WebSocketStream::from_raw_socket(TokioIo::new(stream), Role::Server, None).await;
+        while let Some(Ok(message)) = socket.next().await {
+            if message.is_close() || socket.send(message).await.is_err() {
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn answer_hub(
     mut request: Request<Incoming>,
-    seen: mpsc::UnboundedSender<Seen>,
-) -> Result<Response<Body>, Infallible> {
+    seen: mpsc::UnboundedSender<Result<Seen, String>>,
+    upgrade: mpsc::Sender<hyper::upgrade::OnUpgrade>,
+) -> Result<Response<Body>, Box<dyn std::error::Error + Send + Sync>> {
     let path = request.uri().path().to_owned();
     let uri = request.uri().to_string();
     let headers = request.headers().clone();
     if path.ends_with("/ws") {
-        let mut response = create_response_with_body(&request, || body("")).unwrap();
+        let mut response = create_response_with_body(&request, || body(""))?;
         if headers.contains_key(header::SEC_WEBSOCKET_PROTOCOL) {
             response.headers_mut().insert(
                 header::SEC_WEBSOCKET_PROTOCOL,
                 HeaderValue::from_static(HUB_PROTOCOL),
             );
         }
-        let _ = seen.send(Seen {
+        let _ = seen.send(Ok(Seen {
             path: uri,
             headers,
             body: Bytes::new(),
-        });
-        let upgrade = hyper::upgrade::on(&mut request);
-        tokio::spawn(async move {
-            let Ok(stream) = upgrade.await else { return };
-            let mut socket =
-                WebSocketStream::from_raw_socket(TokioIo::new(stream), Role::Server, None).await;
-            while let Some(Ok(message)) = socket.next().await {
-                if !message.is_close() && socket.send(message).await.is_err() {
-                    break;
-                }
-            }
-        });
+        }));
+        upgrade
+            .try_send(hyper::upgrade::on(&mut request))
+            .map_err(|_| "fake hub could not hand off the WebSocket upgrade")?;
         return Ok(response);
     }
-    let bytes = request.into_body().collect().await.unwrap().to_bytes();
+    let bytes = request.into_body().collect().await?.to_bytes();
     let payload = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
-    let _ = seen.send(Seen {
+    let _ = seen.send(Ok(Seen {
         path: uri,
         headers,
         body: bytes,
-    });
+    }));
     let response = match path.as_str() {
         "/api/devices" => Response::new(body(
             json!({
@@ -152,14 +214,12 @@ async fn answer_hub(
             )
             .body(BodyExt::boxed(StreamBody::new(
                 stream::iter([Ok(Frame::data(Bytes::from_static(PART)))]).chain(stream::pending()),
-            )))
-            .unwrap(),
+            )))?,
         _ => Response::builder()
             .header(header::SET_COOKIE, "fake=hub-cookie")
             .header("clear-site-data", "\"cookies\"")
             .header(header::CONTENT_TYPE, "text/html")
-            .body(body("hub response"))
-            .unwrap(),
+            .body(body("hub response"))?,
     };
     Ok(response)
 }
@@ -221,13 +281,14 @@ impl DeviceHost for Host {
                 header::AUTHORIZATION,
                 HeaderValue::from_static("Bearer fake-routed-token"),
             );
-            let uri = self
+            let target = self
                 .origin
                 .join(upstream_path)
-                .unwrap()
+                .map_err(|error| json!({ "message": format!("fake hub route URL: {error}") }))?;
+            let uri = target
                 .as_str()
                 .parse()
-                .unwrap();
+                .map_err(|error| json!({ "message": format!("fake hub route URI: {error}") }))?;
             let protocols = if path.ends_with("/ws") {
                 vec![HUB_PROTOCOL.into()]
             } else {
@@ -279,7 +340,7 @@ fn now() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
-fn issue(own: &Own, scopes: &[&str]) -> Issued {
+fn issue(own: &Own, scopes: &[&str]) -> TestResult<Issued> {
     own.access
         .issue(
             &Issue {
@@ -296,7 +357,7 @@ fn issue(own: &Own, scopes: &[&str]) -> Issued {
             },
             now(),
         )
-        .unwrap()
+        .map_err(|error| format!("issue fake hub session: {error:?}").into())
 }
 
 struct Harness {
@@ -304,13 +365,14 @@ struct Harness {
     own: Arc<Own>,
     origin: Url,
     client: HttpClient,
-    seen: mpsc::UnboundedReceiver<Seen>,
+    hub: FakeHub,
 }
 
 impl Harness {
-    async fn start() -> Self {
-        let (origin, seen) = fake_hub().await;
-        let scratch = tempfile::tempdir().unwrap();
+    async fn start() -> TestResult<Self> {
+        let hub = FakeHub::start().await?;
+        let origin = hub.origin.clone();
+        let scratch = tempfile::tempdir()?;
         let hosts = [
             Arc::new(Host {
                 id: "local",
@@ -329,22 +391,20 @@ impl Harness {
             tern_server::orchestration::identity::Tools::system(),
             false,
             |settings, _, _| DeviceService::new(settings, hosts),
-        )
-        .unwrap();
+        )?;
         own.settings
             .update(&json!({ "patch": { "enableDeviceSupport": true } }))
             .await
-            .unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-        tokio::spawn(own::serve(listener, own.clone()));
-        Self {
+            .map_err(|error| format!("enable device support in fake hub test: {error}"))?;
+        let address = serve_on_loopback(own.clone()).await?;
+        let origin = Url::parse(&format!("http://{address}"))?;
+        Ok(Self {
             _scratch: scratch,
             own,
             origin,
-            seen,
+            hub,
             client: Client::builder(TokioExecutor::new()).build_http(),
-        }
+        })
     }
 
     async fn http(
@@ -353,7 +413,7 @@ impl Harness {
         path: &str,
         token: Option<&str>,
         payload: &'static str,
-    ) -> Response<Incoming> {
+    ) -> TestResult<Response<Incoming>> {
         let mut request = Request::builder()
             .uri(format!("{}api/device-hub{path}", self.origin))
             .method(method)
@@ -366,62 +426,56 @@ impl Harness {
         }
         let request = request
             .header(header::CONTENT_TYPE, "application/json")
-            .body(body(payload))
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), self.client.request(request))
-            .await
-            .unwrap()
-            .unwrap()
+            .body(body(payload))?;
+        Ok(
+            tokio::time::timeout(Duration::from_secs(5), self.client.request(request))
+                .await
+                .map_err(|_| "timed out waiting for a device proxy response")??,
+        )
     }
 
-    async fn observed(&mut self) -> Seen {
-        tokio::time::timeout(Duration::from_secs(5), self.seen.recv())
-            .await
-            .unwrap()
-            .unwrap()
-    }
-
-    fn websocket(&self, path: &str, token: &str) -> Request<()> {
-        let mut url = self.origin.join(&format!("api/device-hub{path}")).unwrap();
-        url.set_scheme("ws").unwrap();
-        let mut request = url.as_str().into_client_request().unwrap();
+    fn websocket(&self, path: &str, token: &str) -> TestResult<Request<()>> {
+        let mut url = self.origin.join(&format!("api/device-hub{path}"))?;
+        url.set_scheme("ws")
+            .map_err(|_| "invalid fake hub WebSocket scheme")?;
+        let mut request = url.as_str().into_client_request()?;
         request.headers_mut().insert(
             header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+            HeaderValue::from_str(&format!("Bearer {token}"))?,
         );
-        request
+        Ok(request)
     }
 }
 
 #[tokio::test]
-async fn native_proxy_admits_by_scope_and_keeps_credentials_on_their_own_hop() {
-    let mut test = Harness::start().await;
-    let viewer = issue(&test.own, &["orchestration:read"]);
-    let operator = issue(&test.own, &["orchestration:read", "orchestration:operate"]);
+async fn native_proxy_admits_by_scope_and_keeps_credentials_on_their_own_hop() -> TestResult {
+    let mut test = Harness::start().await?;
+    let viewer = issue(&test.own, &["orchestration:read"])?;
+    let operator = issue(&test.own, &["orchestration:read", "orchestration:operate"])?;
     let fold = "/vendor/serve-emu/api/fold?device=emulator-5554";
     let viewer_token = Some(viewer.token.as_str());
     let operator_token = Some(operator.token.as_str());
     assert_eq!(
         test.http(Method::POST, fold, viewer_token, "{}")
-            .await
+            .await?
             .status(),
         StatusCode::FORBIDDEN
     );
     assert_eq!(
         test.http(Method::GET, "/api/devices", None, "")
-            .await
+            .await?
             .status(),
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
         test.http(Method::POST, "/api/devices", operator_token, "{}")
-            .await
+            .await?
             .status(),
         StatusCode::METHOD_NOT_ALLOWED
     );
     assert_eq!(
         test.http(Method::POST, "/vendor/serve-sim/exec", operator_token, "{}")
-            .await
+            .await?
             .status(),
         StatusCode::NOT_FOUND
     );
@@ -432,11 +486,11 @@ async fn native_proxy_admits_by_scope_and_keeps_credentials_on_their_own_hop() {
             operator_token,
             ""
         )
-        .await
+        .await?
         .status(),
         StatusCode::NOT_FOUND
     );
-    assert!(test.seen.try_recv().is_err());
+    assert!(test.hub.seen.try_recv().is_err());
 
     let response = test
         .http(
@@ -445,7 +499,7 @@ async fn native_proxy_admits_by_scope_and_keeps_credentials_on_their_own_hop() {
             operator_token,
             r#"{"posture":"opened"}"#,
         )
-        .await;
+        .await?;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(!response.headers().contains_key(header::SET_COOKIE));
     assert!(!response.headers().contains_key("clear-site-data"));
@@ -458,16 +512,15 @@ async fn native_proxy_admits_by_scope_and_keeps_credentials_on_their_own_hop() {
         "nosniff"
     );
     assert_eq!(
-        response.into_body().collect().await.unwrap().to_bytes(),
+        response.into_body().collect().await?.to_bytes(),
         "hub response"
     );
-    let seen = test.observed().await;
+    let seen = test.hub.observed().await?;
     assert_eq!(seen.path, fold);
     assert_ne!(seen.headers[header::ORIGIN], ORIGIN);
     assert!(
         seen.headers[header::ORIGIN]
-            .to_str()
-            .unwrap()
+            .to_str()?
             .starts_with("http://127.0.0.1:")
     );
     assert_eq!(seen.headers[header::AUTHORIZATION], "Bearer fake-hub-token");
@@ -481,17 +534,19 @@ async fn native_proxy_admits_by_scope_and_keeps_credentials_on_their_own_hop() {
         .own
         .access
         .issue_ticket(&viewer.session_id, Some("media"), None, now())
-        .unwrap();
+        .map_err(|error| format!("issue fake hub ticket: {error:?}"))?;
     let ticket_url =
         format!("/api/devices?wsTicket={ticket}&hostId=local&dpop=query-proof&arg=a%2Bb");
-    let response = test.http(Method::GET, &ticket_url, None, "").await;
+    let response = test.http(Method::GET, &ticket_url, None, "").await?;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(test.observed().await.path, "/api/devices?arg=a%2Bb");
+    assert_eq!(test.hub.observed().await?.path, "/api/devices?arg=a%2Bb");
 
     let routed_path = "/vendor/serve-emu/api?hostId=pool&device=emulator-5554";
-    let routed = test.http(Method::GET, routed_path, viewer_token, "").await;
+    let routed = test
+        .http(Method::GET, routed_path, viewer_token, "")
+        .await?;
     assert_eq!(routed.status(), StatusCode::OK);
-    let seen = test.observed().await;
+    let seen = test.hub.observed().await?;
     assert_eq!(seen.path, "/routed/api");
     assert_eq!(
         seen.headers[header::AUTHORIZATION],
@@ -500,45 +555,47 @@ async fn native_proxy_admits_by_scope_and_keeps_credentials_on_their_own_hop() {
 
     for vendor in ["serve-emu", "serve-sim"] {
         let path = format!("/vendor/{vendor}/api/screenshot?hostId=pool&device=emulator-5554");
-        let response = test.http(Method::POST, &path, viewer_token, "").await;
+        let response = test.http(Method::POST, &path, viewer_token, "").await?;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
-        assert_eq!(
-            response.into_body().collect().await.unwrap().to_bytes(),
-            PNG
-        );
+        assert_eq!(response.into_body().collect().await?.to_bytes(), PNG);
     }
     assert_eq!(
         test.http(Method::GET, "/api/devices?hostId=pool", viewer_token, "")
-            .await
+            .await?
             .status(),
         StatusCode::NOT_FOUND
     );
-    assert!(test.seen.try_recv().is_err());
+    assert!(test.hub.seen.try_recv().is_err());
+    Ok(())
 }
 
 #[tokio::test]
-async fn native_proxy_repeats_a_still_and_ends_streams_and_sockets_on_revocation() {
-    let mut test = Harness::start().await;
-    let viewer = issue(&test.own, &["orchestration:read"]);
+async fn native_proxy_repeats_a_still_and_ends_streams_and_sockets_on_revocation() -> TestResult {
+    let mut test = Harness::start().await?;
+    let viewer = issue(&test.own, &["orchestration:read"])?;
     let path = "/vendor/serve-sim/helper/emulator-5554/stream.mjpeg";
-    let response = test.http(Method::GET, path, Some(&viewer.token), "").await;
+    let response = test
+        .http(Method::GET, path, Some(&viewer.token), "")
+        .await?;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(test.observed().await.path, path);
+    assert_eq!(test.hub.observed().await?.path, path);
     let mut video = response.into_body();
     let mut rendered = Vec::new();
     while rendered.len() < PART.len() * 2 {
         let frame = tokio::time::timeout(Duration::from_secs(3), video.frame())
             .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        rendered.extend_from_slice(&frame.into_data().unwrap());
+            .map_err(|_| "timed out reading fake multipart video")?
+            .ok_or("fake multipart video ended early")??;
+        let data = frame
+            .into_data()
+            .map_err(|_| "fake multipart video sent a non-data frame")?;
+        rendered.extend_from_slice(&data);
     }
     assert_eq!(rendered, [PART, PART].concat());
 
     let denied =
-        tokio_tungstenite::connect_async(test.websocket("/vendor/serve-emu/ws", &viewer.token))
+        tokio_tungstenite::connect_async(test.websocket("/vendor/serve-emu/ws", &viewer.token)?)
             .await
             .unwrap_err();
     assert!(
@@ -548,14 +605,14 @@ async fn native_proxy_repeats_a_still_and_ends_streams_and_sockets_on_revocation
     let socket = test.websocket(
         "/api/devices/ws?hostId=pool&device=emulator-5554",
         &viewer.token,
-    );
-    let (mut socket, upgrade) = tokio_tungstenite::connect_async(socket).await.unwrap();
+    )?;
+    let (mut socket, upgrade) = tokio_tungstenite::connect_async(socket).await?;
     assert!(
         !upgrade
             .headers()
             .contains_key(header::SEC_WEBSOCKET_PROTOCOL)
     );
-    let seen = test.observed().await;
+    let seen = test.hub.observed().await?;
     assert_eq!(seen.path, "/api/devices/ws");
     assert_eq!(
         seen.headers[header::AUTHORIZATION],
@@ -563,31 +620,36 @@ async fn native_proxy_repeats_a_still_and_ends_streams_and_sockets_on_revocation
     );
     assert_eq!(seen.headers[header::SEC_WEBSOCKET_PROTOCOL], HUB_PROTOCOL);
     for message in [Message::text("data"), Message::binary(b"bytes".as_slice())] {
-        socket.send(message.clone()).await.unwrap();
+        socket.send(message.clone()).await?;
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(3), socket.next())
                 .await
-                .unwrap()
-                .unwrap()
-                .unwrap(),
+                .map_err(|_| "timed out waiting for fake hub socket echo")?
+                .ok_or("fake hub socket closed before echoing")??,
             message
         );
     }
 
-    assert!(test.own.access.revoke(&viewer.session_id, now()).unwrap());
+    assert!(
+        test.own
+            .access
+            .revoke(&viewer.session_id, now())
+            .map_err(|error| format!("revoke fake hub session: {error:?}"))?
+    );
     assert!(
         tokio::time::timeout(Duration::from_secs(3), video.frame())
             .await
-            .unwrap()
+            .map_err(|_| "fake hub video stayed open after revocation")?
             .is_none()
     );
     let closed = tokio::time::timeout(Duration::from_secs(3), socket.next())
         .await
-        .unwrap();
+        .map_err(|_| "fake hub socket stayed open after revocation")?;
     assert!(!matches!(
         closed,
         Some(Ok(Message::Text(_) | Message::Binary(_)))
     ));
+    Ok(())
 }
 
 struct FakeCommands;
@@ -634,9 +696,11 @@ fn android(id: &str) -> Device {
 }
 
 #[tokio::test]
-async fn hub_operations_use_the_authoritative_boot_id_and_recover_missing_android_inventory() {
-    let (origin, mut seen) = fake_hub().await;
-    let endpoint = HubEndpoint::new(origin, Some(HUB_TOKEN)).unwrap();
+async fn hub_operations_use_the_authoritative_boot_id_and_recover_missing_android_inventory()
+-> TestResult {
+    let mut hub = FakeHub::start().await?;
+    let endpoint =
+        HubEndpoint::new(hub.origin.clone(), Some(HUB_TOKEN)).ok_or("invalid fake hub endpoint")?;
     let operations = HubOperations::new(
         "local".into(),
         endpoint,
@@ -647,7 +711,10 @@ async fn hub_operations_use_the_authoritative_boot_id_and_recover_missing_androi
             avds: true,
         },
     );
-    let inventory = operations.list().await.unwrap();
+    let inventory = operations
+        .list()
+        .await
+        .map_err(|error| format!("fake hub inventory: {error}"))?;
     assert_eq!(inventory.devices.len(), 2);
     assert_eq!(inventory.devices[0].name, "Maker Model");
     assert_eq!(inventory.devices[0].version, "Android 16.0");
@@ -655,7 +722,10 @@ async fn hub_operations_use_the_authoritative_boot_id_and_recover_missing_androi
     assert!(!inventory.devices[1].booted);
 
     assert_eq!(
-        operations.boot(&android("Pixel_API_36")).await.unwrap(),
+        operations
+            .boot(&android("Pixel_API_36"))
+            .await
+            .map_err(|error| format!("fake Android boot: {error}"))?,
         "emulator-5554"
     );
     let error = operations.boot(&android("no-space")).await.unwrap_err();
@@ -665,27 +735,37 @@ async fn hub_operations_use_the_authoritative_boot_id_and_recover_missing_androi
     operations
         .shutdown("emulator-5554", DevicePlatform::Android)
         .await
-        .unwrap();
+        .map_err(|error| format!("fake Android shutdown: {error}"))?;
     assert_eq!(
         operations
             .screenshot(&android("emulator-5554"))
             .await
-            .unwrap(),
+            .map_err(|error| format!("fake Android screenshot: {error}"))?,
         PNG
     );
     let ios = Device {
         platform: DevicePlatform::Ios,
         ..android("ios-test-id")
     };
-    assert_eq!(operations.boot(&ios).await.unwrap(), ios.id);
-    operations.attach(&ios).await.unwrap();
+    assert_eq!(
+        operations
+            .boot(&ios)
+            .await
+            .map_err(|error| format!("fake iOS boot: {error}"))?,
+        ios.id
+    );
+    operations
+        .attach(&ios)
+        .await
+        .map_err(|error| format!("fake iOS attach: {error}"))?;
     operations
         .shutdown(&ios.id, DevicePlatform::Ios)
         .await
-        .unwrap();
+        .map_err(|error| format!("fake iOS shutdown: {error}"))?;
 
     let mut paths = Vec::new();
-    while let Ok(request) = seen.try_recv() {
+    while let Ok(request) = hub.seen.try_recv() {
+        let request = request?;
         assert_eq!(
             request.headers[header::AUTHORIZATION],
             "Bearer fake-hub-token"
@@ -706,14 +786,15 @@ async fn hub_operations_use_the_authoritative_boot_id_and_recover_missing_androi
             "/vendor/serve-sim/grid/api/shutdown",
         ]
     );
+    Ok(())
 }
 
 #[tokio::test]
-async fn ios_attach_and_boot_report_a_rejected_stream() {
-    let (origin, _seen) = fake_hub().await;
+async fn ios_attach_and_boot_report_a_rejected_stream() -> TestResult {
+    let hub = FakeHub::start().await?;
     let operations = HubOperations::new(
         "local".into(),
-        HubEndpoint::new(origin, Some(HUB_TOKEN)).unwrap(),
+        HubEndpoint::new(hub.origin.clone(), Some(HUB_TOKEN)).ok_or("invalid fake hub endpoint")?,
         Arc::new(FakeCommands),
         Discovery {
             ios: true,
@@ -738,19 +819,20 @@ async fn ios_attach_and_boot_report_a_rejected_stream() {
             "The streaming helper could not attach."
         );
     }
+    Ok(())
 }
 
 #[tokio::test]
-async fn native_agent_screenshots_require_the_threads_live_device_claim() {
+async fn native_agent_screenshots_require_the_threads_live_device_claim() -> TestResult {
     use tern_server_devices::Request;
     use tern_server_wire::{Answer, encoding::base64url};
 
-    let test = Harness::start().await;
+    let test = Harness::start().await?;
     test.own
         .settings
         .update(&json!({ "patch": { "enableAgentDeviceAccess": true } }))
         .await
-        .unwrap();
+        .map_err(|error| format!("enable agent device access in fixture: {error}"))?;
     let devices = &test.own.devices;
     let open = Request::decode(
         "device.open",
@@ -759,7 +841,7 @@ async fn native_agent_screenshots_require_the_threads_live_device_claim() {
             "platform": "android", "boot": false,
         })),
     )
-    .unwrap();
+    .map_err(|error| format!("fixture device.open request failed to decode: {error:?}"))?;
     assert!(matches!(
         devices.call_agent(open, None).await,
         Answer::Exit(Ok(_))
@@ -773,14 +855,57 @@ async fn native_agent_screenshots_require_the_threads_live_device_claim() {
     let captured = devices
         .agent_screenshot("owner", "local", "emulator-5554")
         .await
-        .unwrap();
+        .map_err(|error| format!("fake agent screenshot: {error}"))?;
     assert_eq!(captured["device"]["id"], "emulator-5554");
-    assert_eq!(base64url(captured["png"].as_str().unwrap()).unwrap(), PNG);
-    devices.close_thread("owner").await.unwrap();
+    let png = captured["png"]
+        .as_str()
+        .ok_or("fake screenshot has no PNG string")?;
+    assert_eq!(
+        base64url(png).ok_or("fake screenshot is not base64url")?,
+        PNG
+    );
+    devices
+        .close_thread("owner")
+        .await
+        .map_err(|error| format!("close fake agent device: {error}"))?;
     assert!(
         devices
             .agent_screenshot("owner", "local", "emulator-5554")
             .await
             .is_err()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dropping_the_fake_hub_closes_its_listener_and_upgraded_socket() -> TestResult {
+    let mut hub = FakeHub::start().await?;
+    let mut url = hub.origin.join("api/devices/ws")?;
+    let address = url
+        .socket_addrs(|| None)?
+        .into_iter()
+        .next()
+        .ok_or("fake hub has no loopback address")?;
+    url.set_scheme("ws")
+        .map_err(|_| "invalid fake hub WebSocket scheme")?;
+    let (mut socket, _) = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio_tungstenite::connect_async(url.as_str()),
+    )
+    .await??;
+    assert_eq!(hub.observed().await?.path, "/api/devices/ws");
+
+    drop(hub);
+
+    let closed = tokio::time::timeout(Duration::from_secs(3), socket.next()).await?;
+    assert!(!matches!(
+        closed,
+        Some(Ok(Message::Text(_) | Message::Binary(_)))
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(address))
+            .await?
+            .is_err()
+    );
+    Ok(())
 }
