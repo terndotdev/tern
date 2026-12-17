@@ -58,19 +58,22 @@ jobs:
         run: python3 -I scripts/ci-macos-retry.py snapshot >> "$GITHUB_OUTPUT"
 
   # Formatting, colors from the theme only (docs/ui.md), crate layers
-  # and sizes (docs/crates.md) and the scripts' own tests. Nothing compiles.
+  # and sizes (docs/crates.md), the wire schema (docs/ci.md) and the scripts'
+  # own tests. Nothing compiles.
   lint:
     needs: changes
     if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-latest
     steps:
-      # The base commit too, which check-layers.py compares its size list with.
+      # The base commit too, which check-layers.py compares its size list with
+      # and check-schema.py the wire types.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
       - run: cargo fmt --all --check
       - run: ./scripts/check-colors.sh
       - run: ./scripts/check-layers.py
+      - run: ./scripts/check-schema.py
       - run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
   # tern-server and its areas on Linux: clippy with -D warnings and every

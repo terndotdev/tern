@@ -92,6 +92,16 @@ class Rules(unittest.TestCase):
         for name in ("check-layers.py", "crate_size.py", "hubs.txt", "sizes-allowed.txt"):
             self.assertEqual(ci_changes.jobs_for(f"scripts/{name}"), {"lint"})
 
+    def test_the_schema_check_runs_lint_and_so_do_the_crates_it_reads(self):
+        for name in ("base_commit.py", "check-schema.py", "wire_compat.py", "wire_schema.py"):
+            self.assertEqual(ci_changes.jobs_for(f"scripts/{name}"), {"lint"})
+        for path in (
+            "crates/protocol/src/rpc.rs",
+            "crates/protocol/schema/protocol.txt",
+            "crates/server-wire/src/envelope.rs",
+        ):
+            self.assertIn("lint", ci_changes.jobs_for(path))
+
     def test_the_scripts_tests_run_in_lint(self):
         self.assertEqual(ci_changes.jobs_for("scripts/test_ci_changes.py"), {"lint"})
 

@@ -458,7 +458,7 @@ def left_to_ci(owned, others, changed, nextest):
             skipped.append({"what": "doc tests", "jobs": [j for j in compiling if j != "macos"]})
         if "tern-server" in changed:
             skipped.append({"what": "tern-server's tests that need Node", "jobs": ["server"]})
-        skipped.append({"what": "colors and crate layers", "jobs": ["lint"]})
+        skipped.append({"what": "colors, crate layers and the wire schema", "jobs": ["lint"]})
         if "bridge" in jobs:
             skipped.append({"what": "tern-server started with the adapter", "jobs": ["bridge"]})
     groups = {}
