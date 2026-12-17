@@ -3,10 +3,10 @@
 //! run's rows (`rows`), from the handoffs, transfers and points that `tern-server-threads`'
 //! `turns::intake` reads and prepares in the command's transaction and hands in.
 //!
-//! What reads the store, and what may still refuse the message, stays there: the pending fork
-//! and its source, a provider switch and its points, an imported thread's handoff, a side chat's
-//! context, whether an agent's message reaches a task it delegated, a delegated wake's notice,
-//! and the sessions a switch or a fresh session releases.
+//! What reads the store stays there: the pending fork and its source, a provider switch and its
+//! points, whether an imported thread needs a handoff, a side chat's context, whether an agent's
+//! message reaches a task it delegated, and a delegated wake's notice. What may still refuse the
+//! message, and the sessions a switch or a fresh session releases, are decided in `admit`.
 
 use serde_json::{Map, Value, json};
 

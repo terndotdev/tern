@@ -1,15 +1,16 @@
 //! Threads' and turns' invariants, each checked on many inputs drawn from a fixed seed, so a
 //! failure names the input and runs again the same way. What a thread command decides is in
 //! `decide`, what the queue commands decide in `control`, the queue branch of a dispatch in
-//! `queue`, what a run started from a message writes in `begin`, how a run's turn starts in
-//! `start`, what stopping a thread's work decides in `stop`, and what answering a runtime
-//! request decides in `respond`.
+//! `queue`, what a message checks and records on its way to a run in `admit`, what a run started
+//! from a message writes in `begin`, how a run's turn starts in `start`, what stopping a thread's
+//! work decides in `stop`, and what answering a runtime request decides in `respond`.
 
 use serde_json::{Value, json};
 
 use crate::threads::opens::record_open;
 use crate::turns::stream::{Filter, Mode};
 
+mod admit;
 mod begin;
 mod control;
 mod decide;

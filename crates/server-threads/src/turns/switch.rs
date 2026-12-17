@@ -233,23 +233,7 @@ pub fn source_point(
 }
 
 /// A switch's handoff, prepared before the message is decided.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Prepared {
-    /// The ordinal of the run it was prepared for.
-    pub ordinal: i64,
-    pub covered: Vec<String>,
-    /// The provider thread it hands the conversation to.
-    pub target: String,
-    pub transfer_id: Value,
-    pub handoff: Value,
-}
-
-impl Prepared {
-    /// Whether it still fits the run the message makes.
-    pub fn matches(&self, ordinal: i64, switch: &Switch, target: &str) -> bool {
-        self.ordinal == ordinal && self.covered == switch.covered_ids() && self.target == target
-    }
-}
+pub use tern_server_threads_model::turns::admit::PreparedSwitch as Prepared;
 
 /// What preparing reads: the switch, the next run's ordinal and the covered runs' items.
 struct Reading {

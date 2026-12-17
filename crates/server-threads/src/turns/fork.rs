@@ -676,18 +676,7 @@ pub(super) fn inherited_items(
 }
 
 /// A fork's first message's handoff, prepared before the message is decided.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Prepared {
-    /// The ordinal of the run it was prepared for.
-    pub ordinal: i64,
-    pub transfer_id: String,
-    /// The provider thread it hands the conversation to.
-    pub target: String,
-    pub handoff: Value,
-    /// The provider forks its own thread when the destination run starts.
-    pub native: bool,
-    pub native_available: bool,
-}
+pub use tern_server_threads_model::turns::admit::PreparedFork as Prepared;
 
 /// What preparing reads.
 struct Reading {

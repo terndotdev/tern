@@ -18,14 +18,7 @@ fn text<'a>(record: &'a Record, key: &str) -> Option<&'a str> {
 }
 
 /// A handoff prepared for a message to an imported thread.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Prepared {
-    /// The ordinal of the run it was prepared for.
-    pub ordinal: i64,
-    /// The provider thread it was prepared for.
-    pub target: String,
-    pub handoff: Value,
-}
+pub use tern_server_threads_model::turns::admit::PreparedImport as Prepared;
 
 /// What a message to an imported thread needs handed over, when it starts a turn now.
 pub struct Need {
