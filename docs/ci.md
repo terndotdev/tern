@@ -71,9 +71,11 @@ A push to `main` runs every job in `ci.yml` but **macos**: the merge queue alrea
 | `bridge/` | bridge, server |
 | `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | bridge |
 | `scripts/fetch-upstream.sh`, `UPSTREAM_REF` | none; only porting reads them |
-| `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/cargo_path.py`, `scripts/layers-allowed.txt`, `scripts/test_*.py` | lint |
+| `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/cargo_path.py`, `scripts/layers-allowed.txt`, `scripts/test_*.py`, `scripts/verify`, `scripts/claude-cargo-guard.py`, `.claude/` | lint |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-gpui-packages.sh` | every job |
 | anything else | every job |
+
+Before a push, `scripts/verify` checks only the crates a change affects and names the jobs above that check the rest ([Checks](../CONTRIBUTING.md#checks)).
 
 The heavy jobs run beside the others, not after them. Install only a `main` commit or release tag whose CI passed.
 
