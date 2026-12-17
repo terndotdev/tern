@@ -5,6 +5,8 @@
 //! client use.
 //! `docs/server.md` has the plan.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 pub mod orchestration;
 pub mod own;
 

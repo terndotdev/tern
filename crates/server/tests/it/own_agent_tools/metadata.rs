@@ -54,13 +54,13 @@ async fn title_updates_are_persisted_and_retries_do_not_restore_stale_titles() -
         .turns
         .mcp
         .issue("agent", fake_provider::INSTANCE, false, false, false);
-    let mut agent = McpClient::new(port(&address), &token);
-    agent.open().await;
+    let mut agent = McpClient::new(port(&address)?, &token);
+    agent.open().await?;
 
     let proxy = [("tern-tool-exposure", "deferred-proxy")];
     let discovered = agent
         .invoke("tool_search", json!({"query": UPDATE}), &proxy)
-        .await;
+        .await?;
     assert_eq!(success(&discovered)["tools"][0]["name"], UPDATE);
     let rename = json!({
         "action": "rename", "title": "   \r\n  Updated title  \u{2028}Second line  ",
@@ -72,7 +72,7 @@ async fn title_updates_are_persisted_and_retries_do_not_restore_stale_titles() -
             json!({"name": UPDATE, "arguments": rename}),
             &proxy,
         )
-        .await;
+        .await?;
     let renamed = success(&renamed);
     assert_eq!(renamed["threadId"], "agent");
     assert_eq!(renamed["action"], "rename");
@@ -95,7 +95,7 @@ async fn title_updates_are_persisted_and_retries_do_not_restore_stale_titles() -
     );
 
     let regenerate = json!({"action": "regenerate_title", "clientRequestId": "retry:한글/1"});
-    let regen = agent.invoke(UPDATE, regenerate.clone(), &[]).await;
+    let regen = agent.invoke(UPDATE, regenerate.clone(), &[]).await?;
     let regen = success(&regen);
     assert_eq!(regen["action"], "regenerate_title");
     assert_eq!(regen["title"], "Updated title");
@@ -105,7 +105,7 @@ async fn title_updates_are_persisted_and_retries_do_not_restore_stale_titles() -
 
     dispatch(&mut socket, desktop_rename("agent", "Newer desktop title")).await?;
     for (request, original) in [(rename, renamed), (regenerate, regen)] {
-        let retry = agent.invoke(UPDATE, request, &[]).await;
+        let retry = agent.invoke(UPDATE, request, &[]).await?;
         assert_eq!(success(&retry), original);
     }
     let other = agent
@@ -117,7 +117,7 @@ async fn title_updates_are_persisted_and_retries_do_not_restore_stale_titles() -
             }),
             &[],
         )
-        .await;
+        .await?;
     assert_eq!(success(&other)["title"], "Another title");
     assert_ne!(success(&other)["commandId"], renamed["commandId"]);
     replay::effects_done(own.db.path(), "agent").await;
@@ -182,12 +182,12 @@ async fn title_updates_validate_inputs_and_require_live_write_access() -> TestRe
         }),
     )
     .await?;
-    let port = port(&address);
+    let port = port(&address)?;
     let rename = |id| json!({"threadId": id, "action": "rename", "title": "Rename"});
-    let mut readonly = read_only_client(&own, port);
-    readonly.open().await;
+    let mut readonly = read_only_client(&own, port)?;
+    readonly.open().await?;
     assert_eq!(
-        refusal(&readonly.invoke(UPDATE, rename("plan"), &[]).await)["code"],
+        refusal(&readonly.invoke(UPDATE, rename("plan"), &[]).await?)?["code"],
         "capability_denied"
     );
     let (token, _) = own
@@ -195,9 +195,9 @@ async fn title_updates_validate_inputs_and_require_live_write_access() -> TestRe
         .mcp
         .issue("plan", fake_provider::INSTANCE, false, false, false);
     let mut agent = McpClient::new(port, &token);
-    agent.open().await;
+    agent.open().await?;
     assert_eq!(
-        refusal(&agent.invoke(UPDATE, rename("plan"), &[]).await)["code"],
+        refusal(&agent.invoke(UPDATE, rename("plan"), &[]).await?)?["code"],
         "parent_not_active"
     );
     start_run(&own, &mut socket, "plan").await?;
@@ -206,15 +206,15 @@ async fn title_updates_validate_inputs_and_require_live_write_access() -> TestRe
         .mcp
         .issue("plan", fake_provider::INSTANCE, false, false, false);
     let mut agent = McpClient::new(port, &token);
-    agent.open().await;
+    agent.open().await?;
     let (token, _) = own
         .turns
         .mcp
         .issue("plan", "other-provider", false, false, false);
     let mut wrong_provider = McpClient::new(port, &token);
-    wrong_provider.open().await;
+    wrong_provider.open().await?;
     assert_eq!(
-        refusal(&wrong_provider.invoke(UPDATE, rename("plan"), &[]).await)["code"],
+        refusal(&wrong_provider.invoke(UPDATE, rename("plan"), &[]).await?)?["code"],
         "parent_not_active"
     );
     for (id, code) in [
@@ -223,7 +223,7 @@ async fn title_updates_validate_inputs_and_require_live_write_access() -> TestRe
         ("deleted", "thread_not_found"),
     ] {
         assert_eq!(
-            refusal(&agent.invoke(UPDATE, rename(id), &[]).await)["code"],
+            refusal(&agent.invoke(UPDATE, rename(id), &[]).await?)?["code"],
             code
         );
     }
@@ -237,7 +237,7 @@ async fn title_updates_validate_inputs_and_require_live_write_access() -> TestRe
         json!({"action": "rename", "title": "Valid", "worktreePath": "/fixture"}),
         json!({"action": "rename", "title": "Valid", "threadId": ""}),
     ] {
-        let response = agent.invoke(UPDATE, invalid, &[]).await;
+        let response = agent.invoke(UPDATE, invalid, &[]).await?;
         assert_eq!(response["error"]["code"], -32602, "{response}");
     }
     assert_eq!(own.shell.thread_shell("plan").unwrap()["title"], "plan");
@@ -251,29 +251,29 @@ async fn title_updates_validate_inputs_and_require_live_write_access() -> TestRe
     );
 
     let mut outside = operator(&own, port)?;
-    outside.open().await;
+    outside.open().await?;
     let omitted = outside
         .invoke(UPDATE, json!({"action": "regenerate_title"}), &[])
-        .await;
-    assert_eq!(refusal(&omitted)["code"], "target_required");
+        .await?;
+    assert_eq!(refusal(&omitted)?["code"], "target_required");
     let narrowed = outside
         .invoke(
             UPDATE,
             rename("default"),
             &[("tern-mode-limit", "approval-required/plan")],
         )
-        .await;
+        .await?;
     assert_eq!(
-        refusal(&narrowed)["code"],
+        refusal(&narrowed)?["code"],
         "interaction_mode_escalation_denied"
     );
     let mut remote = rename("default");
     remote["environmentId"] = json!("elsewhere");
     assert_eq!(
-        outside.invoke(UPDATE, remote, &[]).await["result"]["isError"],
+        outside.invoke(UPDATE, remote, &[]).await?["result"]["isError"],
         true
     );
-    let allowed = outside.invoke(UPDATE, rename("default"), &[]).await;
+    let allowed = outside.invoke(UPDATE, rename("default"), &[]).await?;
     assert_eq!(success(&allowed)["title"], "Rename");
 
     // Exercise a link origin retained in an existing database. New peer sessions are unavailable.
@@ -287,10 +287,10 @@ async fn title_updates_validate_inputs_and_require_live_write_access() -> TestRe
             )
         })
         .unwrap();
-    let fenced = agent.invoke(UPDATE, rename("local"), &[]).await;
-    assert_eq!(refusal(&fenced)["code"], "capability_denied");
+    let fenced = agent.invoke(UPDATE, rename("local"), &[]).await?;
+    assert_eq!(refusal(&fenced)?["code"], "capability_denied");
     assert_eq!(own.shell.thread_shell("local").unwrap()["title"], "local");
-    let same_link = agent.invoke(UPDATE, rename("same-link"), &[]).await;
+    let same_link = agent.invoke(UPDATE, rename("same-link"), &[]).await?;
     assert_eq!(success(&same_link)["title"], "Rename");
     Ok(())
 }

@@ -5,7 +5,7 @@ const LIST: &str = "tools/list";
 
 async fn lists_wait(client: &mut McpClient, headers: &[(&str, &str)]) -> TestResult<bool> {
     let request = json!({ "jsonrpc": "2.0", "id": 4, "method": LIST });
-    let (status, response) = client.post(&request, headers).await;
+    let (status, response) = client.post(&request, headers).await?;
     assert_eq!(status, 200, "{response}");
     Ok(response["result"]["tools"]
         .as_array()
@@ -51,14 +51,14 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
         .authorization_header
         .strip_prefix("Bearer ")
         .unwrap();
-    let mut agent = McpClient::new(port(&address), token);
-    agent.open().await;
+    let mut agent = McpClient::new(port(&address)?, token);
+    agent.open().await?;
     assert!(lists_wait(&mut agent, &[]).await?);
 
     let proxy = [("tern-tool-exposure", "deferred-proxy")];
     let search = agent
         .invoke("tool_search", json!({"query": TOOL}), &proxy)
-        .await;
+        .await?;
     assert_eq!(success(&search)["tools"][0]["name"], TOOL);
     let marked = agent
         .invoke(
@@ -68,7 +68,7 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
             }}),
             &proxy,
         )
-        .await;
+        .await?;
     assert_eq!(
         success(&marked),
         &json!({"matched": ["agent-checks"], "unmatched": ["other-checks", "gone"]}),
@@ -83,21 +83,21 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
     );
 
     let wait = json!({"threadId": "agent", "timeoutMs": 5, "untilDelegatedWorkSettled": true});
-    let held = agent.invoke("tern_thread_wait", wait.clone(), &[]).await;
+    let held = agent.invoke("tern_thread_wait", wait.clone(), &[]).await?;
     assert_eq!(success(&held)["timedOut"], true);
     assert!(success(&held).get("resultRun").is_none());
 
     let unmatched = agent
         .invoke(TOOL, json!({"taskIds": ["other-checks"]}), &[])
-        .await;
-    assert_eq!(refusal(&unmatched)["code"], "invalid_request");
+        .await?;
+    assert_eq!(refusal(&unmatched)?["code"], "invalid_request");
     let cleared = agent
         .invoke(
             TOOL,
             json!({"taskIds": ["agent-checks"], "waiting": false}),
             &[],
         )
-        .await;
+        .await?;
     assert_eq!(
         success(&cleared),
         &json!({"matched": ["agent-checks"], "unmatched": []})
@@ -107,7 +107,7 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
             && shell["pendingBackgroundTasks"][0]["awaited"] != true
     })
     .await?;
-    let released = agent.invoke("tern_thread_wait", wait, &[]).await;
+    let released = agent.invoke("tern_thread_wait", wait, &[]).await?;
     let result = success(&released);
     assert_eq!(result["timedOut"], false);
     assert_eq!(
@@ -117,7 +117,7 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
 
     let gone = agent
         .invoke(TOOL, json!({"taskIds": ["gone"], "waiting": false}), &[])
-        .await;
+        .await?;
     assert_eq!(
         success(&gone),
         &json!({"matched": [], "unmatched": ["gone"]})
@@ -128,7 +128,7 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
             json!({"taskIds": ["agent-checks"], "waiting": null}),
             &[],
         )
-        .await;
+        .await?;
     assert_eq!(success(&marked_again)["matched"], json!(["agent-checks"]));
 
     for invalid in [
@@ -139,7 +139,7 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
         json!({"taskIds": ["other-checks"], "threadId": "other"}),
     ] {
         assert_eq!(
-            agent.invoke(TOOL, invalid, &[]).await["error"]["code"],
+            agent.invoke(TOOL, invalid, &[]).await?["error"]["code"],
             -32602
         );
     }
@@ -149,7 +149,7 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
         .release_session(sessions[0]["id"].as_str().unwrap())
         .await;
     let list = json!({ "jsonrpc": "2.0", "id": 5, "method": LIST });
-    assert_eq!(agent.post(&list, &[]).await.0, 401);
+    assert_eq!(agent.post(&list, &[]).await?.0, 401);
     Ok(())
 }
 
@@ -159,13 +159,13 @@ async fn background_wait_is_hidden_from_other_clients_and_refuses_a_replaced_cre
     let base = tempfile::tempdir().unwrap();
     let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     fake_provider::attach_with_background_wait(&own);
-    let port = port(&address);
-    let mut outside = read_only_client(&own, port);
-    outside.open().await;
+    let port = port(&address)?;
+    let mut outside = read_only_client(&own, port)?;
+    outside.open().await?;
     assert!(!lists_wait(&mut outside, &[]).await?);
     let args = json!({"taskIds": ["agent-checks"]});
     assert_eq!(
-        outside.invoke(TOOL, args.clone(), &[]).await["error"]["code"],
+        outside.invoke(TOOL, args.clone(), &[]).await?["error"]["code"],
         -32602
     );
 
@@ -183,12 +183,12 @@ async fn background_wait_is_hidden_from_other_clients_and_refuses_a_replaced_cre
         .mcp
         .issue("agent", fake_provider::INSTANCE, false, false, false);
     let mut unsupported = McpClient::new(port, &token);
-    unsupported.open().await;
+    unsupported.open().await?;
     assert!(!lists_wait(&mut unsupported, &[]).await?);
     let proxy = [("tern-tool-exposure", "deferred-proxy")];
     let search = unsupported
         .invoke("tool_search", json!({"query": TOOL}), &proxy)
-        .await;
+        .await?;
     assert_eq!(success(&search)["tools"], json!([]));
     let denied = unsupported
         .invoke(
@@ -196,7 +196,7 @@ async fn background_wait_is_hidden_from_other_clients_and_refuses_a_replaced_cre
             json!({"name": TOOL, "arguments": args}),
             &proxy,
         )
-        .await;
+        .await?;
     assert_eq!(denied["error"]["code"], -32602);
 
     let replacement = own
@@ -216,12 +216,12 @@ async fn background_wait_is_hidden_from_other_clients_and_refuses_a_replaced_cre
         .strip_prefix("Bearer ")
         .unwrap();
     let mut replacement = McpClient::new(port, token);
-    replacement.open().await;
+    replacement.open().await?;
     assert!(lists_wait(&mut replacement, &[]).await?);
-    let refused = replacement.invoke(TOOL, args, &[]).await;
-    assert_eq!(refusal(&refused)["code"], "orchestration_error");
+    let refused = replacement.invoke(TOOL, args, &[]).await?;
+    assert_eq!(refusal(&refused)?["code"], "orchestration_error");
     assert_eq!(
-        refusal(&refused)["message"],
+        refusal(&refused)?["message"],
         "This thread has no live provider session."
     );
     Ok(())

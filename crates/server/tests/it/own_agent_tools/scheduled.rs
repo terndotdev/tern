@@ -9,11 +9,11 @@ const RUN: &str = "run_scheduled_task_now";
 const MAIN: &str = "p-main";
 const OTHER: &str = "p-other";
 
-async fn agent(own: &Own, address: &str, id: &str, instance: &str) -> McpClient {
+async fn agent(own: &Own, address: &str, id: &str, instance: &str) -> TestResult<McpClient> {
     let (token, _) = own.turns.mcp.issue(id, instance, false, false, false);
-    let mut client = McpClient::new(port(address), &token);
-    client.open().await;
-    client
+    let mut client = McpClient::new(port(address)?, &token);
+    client.open().await?;
+    Ok(client)
 }
 
 async fn start_caller(own: &Own, socket: &mut Socket, id: &str, mode: &str) -> TestResult {
@@ -61,17 +61,17 @@ async fn schedules_discover_create_edit_run_and_delete_on_the_native_service() -
     project(&mut socket, base.path(), MAIN, "Scheduler fixture").await?;
     project(&mut socket, base.path(), OTHER, "Other project").await?;
     start_caller(&own, &mut socket, "scheduler", "full-access").await?;
-    let mut caller = agent(&own, &address, "scheduler", fake_provider::INSTANCE).await;
+    let mut caller = agent(&own, &address, "scheduler", fake_provider::INSTANCE).await?;
     let proxy = [("tern-tool-exposure", "deferred-proxy")];
     for name in [SAVE, LIST, DELETE, RUN] {
         let found = caller
             .invoke("tool_search", json!({"query": name}), &proxy)
-            .await;
+            .await?;
         assert_eq!(success(&found)["tools"][0]["name"], name);
     }
     let capabilities = caller
         .invoke("orchestrator_capabilities", json!({}), &[])
-        .await;
+        .await?;
     assert_eq!(success(&capabilities)["features"]["scheduledTasks"], true);
 
     let mut request = new_task("shared-key");
@@ -82,7 +82,7 @@ async fn schedules_discover_create_edit_run_and_delete_on_the_native_service() -
             json!({"name": SAVE, "arguments": request}),
             &proxy,
         )
-        .await;
+        .await?;
     let task = success(&created);
     let id = &task["scheduledTaskId"];
     assert_eq!(task["title"], "Synthetic scheduled prompt");
@@ -98,22 +98,22 @@ async fn schedules_discover_create_edit_run_and_delete_on_the_native_service() -
 
     let update = caller.invoke(
         SAVE, json!({"scheduledTaskId": id, "title": "  Revised title\nSecond line", "freshSession": true}), &[],
-    ).await;
+    ).await?;
     assert_eq!(success(&update)["title"], "Revised title");
     assert_eq!(success(&update)["freshSession"], true);
     assert_eq!(success(&update)["prompt"], task["prompt"]);
     assert_eq!(success(&update)["schedule"], task["schedule"]);
     assert_eq!(stored(&own, id)?["threadMode"], "fresh_session");
-    let retried = caller.invoke(SAVE, request, &[]).await;
+    let retried = caller.invoke(SAVE, request, &[]).await?;
     assert_eq!(success(&retried), success(&update));
 
     let mut other = new_task("other-project");
     other["projectId"] = json!(OTHER);
-    let other = caller.invoke(SAVE, other, &[]).await;
+    let other = caller.invoke(SAVE, other, &[]).await?;
     let other = success(&other);
     assert_eq!(other["boundThreadId"], Value::Null);
     assert_eq!(other["projectId"], OTHER);
-    let list = caller.invoke(LIST, json!({}), &[]).await;
+    let list = caller.invoke(LIST, json!({}), &[]).await?;
     assert_eq!(success(&list)["tasks"], json!([success(&update)]));
     let list = caller
         .invoke(
@@ -121,16 +121,16 @@ async fn schedules_discover_create_edit_run_and_delete_on_the_native_service() -
             json!({"projectId": OTHER, "scheduledTaskId": other["scheduledTaskId"]}),
             &[],
         )
-        .await;
+        .await?;
     assert_eq!(success(&list)["tasks"], json!([other]));
-    let mut outside = read_only_client(&own, port(&address));
-    outside.open().await;
-    let list = outside.invoke(LIST, json!({}), &[]).await;
+    let mut outside = read_only_client(&own, port(&address)?)?;
+    outside.open().await?;
+    let list = outside.invoke(LIST, json!({}), &[]).await?;
     assert_eq!(success(&list)["tasks"].as_array().unwrap().len(), 2);
 
     let ran = caller
         .invoke(RUN, json!({"taskId": other["scheduledTaskId"]}), &[])
-        .await;
+        .await?;
     let ran = success(&ran);
     assert_eq!(ran["taskId"], other["scheduledTaskId"]);
     assert_eq!(ran["lastRunStatus"], "succeeded", "{ran}");
@@ -145,16 +145,16 @@ async fn schedules_discover_create_edit_run_and_delete_on_the_native_service() -
     assert_eq!(stored(&own, &other["scheduledTaskId"])?["runCount"], 1);
 
     let delete = json!({"scheduledTaskId": id});
-    let removed = caller.invoke(DELETE, delete.clone(), &[]).await;
+    let removed = caller.invoke(DELETE, delete.clone(), &[]).await?;
     assert_eq!(
         success(&removed),
         &json!({"scheduledTaskId": id, "deleted": true})
     );
-    let repeated = caller.invoke(DELETE, delete, &[]).await;
-    assert_eq!(refusal(&repeated)["code"], "task_not_found");
-    let missing = caller.invoke(RUN, json!({"taskId": id}), &[]).await;
-    assert_eq!(refusal(&missing)["code"], "invalid_request");
-    let list = caller.invoke(LIST, json!({}), &[]).await;
+    let repeated = caller.invoke(DELETE, delete, &[]).await?;
+    assert_eq!(refusal(&repeated)?["code"], "task_not_found");
+    let missing = caller.invoke(RUN, json!({"taskId": id}), &[]).await?;
+    assert_eq!(refusal(&missing)?["code"], "invalid_request");
+    let list = caller.invoke(LIST, json!({}), &[]).await?;
     assert_eq!(success(&list)["tasks"], json!([]));
     Ok(())
 }
@@ -179,14 +179,16 @@ async fn schedules_refuse_unauthorized_mutations_and_scope_concurrent_create_key
         .turns
         .mcp
         .issue("broad", fake_provider::INSTANCE, false, false, false);
-    let mut broad = McpClient::new(port(&address), &token);
-    let mut concurrent = McpClient::new(port(&address), &token);
-    broad.open().await;
-    concurrent.open().await;
+    let mut broad = McpClient::new(port(&address)?, &token);
+    let mut concurrent = McpClient::new(port(&address)?, &token);
+    broad.open().await?;
+    concurrent.open().await?;
     let (created, repeated) = tokio::join!(
         broad.invoke(SAVE, new_task("same-key"), &[]),
         concurrent.invoke(SAVE, new_task("same-key"), &[]),
     );
+    let created = created?;
+    let repeated = repeated?;
     let id = &success(&created)["scheduledTaskId"];
     assert_eq!(success(&repeated)["scheduledTaskId"], *id);
     assert_eq!(
@@ -197,8 +199,8 @@ async fn schedules_refuse_unauthorized_mutations_and_scope_concurrent_create_key
         1
     );
 
-    let mut limited = agent(&own, &address, "limited", fake_provider::INSTANCE).await;
-    let distinct = limited.invoke(SAVE, new_task("same-key"), &[]).await;
+    let mut limited = agent(&own, &address, "limited", fake_provider::INSTANCE).await?;
+    let distinct = limited.invoke(SAVE, new_task("same-key"), &[]).await?;
     let limited_id = &success(&distinct)["scheduledTaskId"];
     assert_ne!(limited_id, id);
     let before = own.scheduled_tasks.list().unwrap();
@@ -207,9 +209,9 @@ async fn schedules_refuse_unauthorized_mutations_and_scope_concurrent_create_key
         "approval-required"
     );
 
-    let mut read_only = read_only_client(&own, port(&address));
-    read_only.open().await;
-    let mut wrong_provider = agent(&own, &address, "limited", "fake-unowned-instance").await;
+    let mut read_only = read_only_client(&own, port(&address)?)?;
+    read_only.open().await?;
+    let mut wrong_provider = agent(&own, &address, "limited", "fake-unowned-instance").await?;
     for (name, arguments) in [
         (SAVE, new_task("denied")),
         (
@@ -219,25 +221,25 @@ async fn schedules_refuse_unauthorized_mutations_and_scope_concurrent_create_key
         (DELETE, json!({"scheduledTaskId": id})),
         (RUN, json!({"taskId": id})),
     ] {
-        let denied = read_only.invoke(name, arguments.clone(), &[]).await;
-        assert_eq!(refusal(&denied)["code"], "capability_denied");
-        let denied = wrong_provider.invoke(name, arguments, &[]).await;
-        assert_eq!(refusal(&denied)["code"], "parent_not_active");
+        let denied = read_only.invoke(name, arguments.clone(), &[]).await?;
+        assert_eq!(refusal(&denied)?["code"], "capability_denied");
+        let denied = wrong_provider.invoke(name, arguments, &[]).await?;
+        assert_eq!(refusal(&denied)?["code"], "parent_not_active");
     }
 
     for (name, arguments) in [
         (SAVE, json!({"scheduledTaskId": id, "enabled": true})),
         (DELETE, json!({"scheduledTaskId": id})),
     ] {
-        let denied = limited.invoke(name, arguments, &[]).await;
-        assert_eq!(refusal(&denied)["code"], "runtime_mode_escalation_denied");
+        let denied = limited.invoke(name, arguments, &[]).await?;
+        assert_eq!(refusal(&denied)?["code"], "runtime_mode_escalation_denied");
     }
     let denied = limited
         .invoke(RUN, json!({"taskId": limited_id}), &[])
-        .await;
-    assert_eq!(refusal(&denied)["code"], "capability_denied");
-    let mut narrowed = client_with_scope(&own, port(&address), "orchestration:operate");
-    narrowed.open().await;
+        .await?;
+    assert_eq!(refusal(&denied)?["code"], "capability_denied");
+    let mut narrowed = client_with_scope(&own, port(&address)?, "orchestration:operate")?;
+    narrowed.open().await?;
     // Outside clients set up before #910 send the second.
     for header in ["tern-mode-limit", "t3-mode-limit"] {
         let denied = narrowed
@@ -246,9 +248,9 @@ async fn schedules_refuse_unauthorized_mutations_and_scope_concurrent_create_key
                 json!({"scheduledTaskId": limited_id}),
                 &[(header, "approval-required/plan")],
             )
-            .await;
+            .await?;
         assert_eq!(
-            refusal(&denied)["code"],
+            refusal(&denied)?["code"],
             "interaction_mode_escalation_denied",
             "{header}"
         );
@@ -259,20 +261,20 @@ async fn schedules_refuse_unauthorized_mutations_and_scope_concurrent_create_key
             json!({"scheduledTaskId": "missing", "enabled": true}),
             &[],
         )
-        .await;
-    assert_eq!(refusal(&denied)["code"], "task_not_found");
+        .await?;
+    assert_eq!(refusal(&denied)?["code"], "task_not_found");
     let mut cross_project = new_task("cross-project");
     cross_project["projectId"] = json!(OTHER);
     cross_project["bindToCurrentThread"] = json!(true);
-    let denied = broad.invoke(SAVE, cross_project, &[]).await;
-    assert_eq!(refusal(&denied)["code"], "invalid_request");
+    let denied = broad.invoke(SAVE, cross_project, &[]).await?;
+    assert_eq!(refusal(&denied)?["code"], "invalid_request");
     let invalid = broad
         .invoke(
             SAVE,
             json!({"prompt": "No webhook", "schedule": {"type": "webhook"}}),
             &[],
         )
-        .await;
+        .await?;
     assert_eq!(invalid["error"]["code"], -32602);
     assert_eq!(own.scheduled_tasks.list().unwrap(), before);
     Ok(())
@@ -296,11 +298,11 @@ async fn scheduled_task_writes_recheck_task_and_caller_at_the_transaction() -> T
         own.turns
             .mcp
             .issue("writer", fake_provider::INSTANCE, false, false, false);
-    let mut writer = McpClient::new(port(&address), &token);
-    writer.open().await;
+    let mut writer = McpClient::new(port(&address)?, &token);
+    writer.open().await?;
     let mut request = new_task("edit-conflict");
     request["bindToCurrentThread"] = json!(false);
-    let created = writer.invoke(SAVE, request, &[]).await;
+    let created = writer.invoke(SAVE, request, &[]).await?;
     let id = success(&created)["scheduledTaskId"].as_str().unwrap();
     let scheduler = &own.scheduled_tasks;
     let snapshot = scheduler.agent_task(id.to_owned()).await.unwrap().unwrap();
@@ -321,7 +323,7 @@ async fn scheduled_task_writes_recheck_task_and_caller_at_the_transaction() -> T
             json!({"scheduledTaskId": id, "title": "Newer title"}),
             &[],
         )
-        .await;
+        .await?;
     assert_eq!(success(&newer)["title"], "Newer title");
     let stale = scheduler
         .save_agent_task(&stale_update, access(), Some(snapshot))

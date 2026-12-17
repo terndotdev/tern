@@ -1,10 +1,10 @@
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use futures_util::FutureExt;
 use http_body_util::Limited;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -31,11 +31,13 @@ const CREATED: &str = "2026-12-06T01:00:00Z";
 const THREAD: &str = "issue-owner";
 const PROJECT: &str = "issue-project";
 
+type FixtureResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
 struct FakeGitHub {
     host: String,
     requests: Arc<Mutex<Vec<Value>>>,
     rest: Arc<Mutex<RestFixture>>,
-    worker: tokio::task::JoinHandle<()>,
+    worker: tokio::task::JoinHandle<FixtureResult<()>>,
     auth_log: std::path::PathBuf,
 }
 
@@ -123,9 +125,9 @@ printf '%s\n' issue-fixture-token
         let web_host = host.clone();
         let worker = tokio::spawn(async move {
             loop {
-                let (stream, _) = listener.accept().await.unwrap();
+                let (stream, _) = listener.accept().await?;
                 let serve = async {
-                    let stream = acceptor.accept(stream).await.unwrap();
+                    let stream = acceptor.accept(stream).await?;
                     http1::Builder::new()
                         .keep_alive(false)
                         .serve_connection(
@@ -140,12 +142,12 @@ printf '%s\n' issue-fixture-token
                                 )
                             }),
                         )
-                        .await
-                        .unwrap();
+                        .await?;
+                    Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
                 };
                 tokio::time::timeout(Duration::from_secs(5), serve)
                     .await
-                    .unwrap();
+                    .map_err(|_| "fake GitHub connection timed out")??;
             }
         });
         Ok(Self {
@@ -177,6 +179,14 @@ printf '%s\n' issue-fixture-token
 
 impl Drop for FakeGitHub {
     fn drop(&mut self) {
+        if !std::thread::panicking()
+            && let Some(result) = (&mut self.worker).now_or_never()
+        {
+            assert!(
+                matches!(result, Ok(Ok(()))),
+                "fake GitHub worker failed: {result:?}"
+            );
+        }
         self.worker.abort();
     }
 }
@@ -187,18 +197,18 @@ async fn fixture_response(
     observed: &Mutex<Vec<Value>>,
     rest: &Mutex<RestFixture>,
     pause: Option<&PauseLookup>,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+) -> FixtureResult<Response<Full<Bytes>>> {
     assert_eq!(
         request.headers()["authorization"],
         "Bearer issue-fixture-token"
     );
     let (parts, body) = request.into_parts();
-    let body = Limited::new(body, 70 * 1024).collect().await.unwrap();
+    let body = Limited::new(body, 70 * 1024).collect().await?;
     let body = body.to_bytes();
     let payload: Value = if body.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&body).unwrap()
+        serde_json::from_slice(&body)?
     };
     if parts.uri.path() != "/api/graphql" {
         if parts.method == Method::GET
@@ -207,13 +217,16 @@ async fn fixture_response(
             pause.requested.notify_one();
             pause.resume.notified().await;
         }
-        return Ok(rest
+        return rest
             .lock()
-            .unwrap()
-            .answer(parts.method, parts.uri.path(), payload, host));
+            .map_err(|_| "fake GitHub REST lock is poisoned")?
+            .answer(parts.method, parts.uri.path(), payload, host);
     }
     assert_eq!(parts.method, Method::POST);
-    observed.lock().unwrap().push(payload.clone());
+    observed
+        .lock()
+        .map_err(|_| "fake GitHub request log lock is poisoned")?
+        .push(payload.clone());
     let variables = &payload["variables"];
     let issue = json!({
         "number": 7, "title": "Synthetic issue", "body": "Synthetic body",
@@ -236,11 +249,10 @@ async fn fixture_response(
             }],
         },
     });
-    let data = if payload["query"]
+    let query = payload["query"]
         .as_str()
-        .unwrap()
-        .starts_with("query WorkspaceIssues")
-    {
+        .ok_or("missing fake GitHub query")?;
+    let data = if query.starts_with("query WorkspaceIssues") {
         // Simulate a result outside the search's repository, which must be discarded.
         let mut foreign = issue.clone();
         foreign["repository"]["nameWithOwner"] = json!("acme/unbound");
@@ -249,7 +261,6 @@ async fn fixture_response(
             "pageInfo": {"hasNextPage": true, "endCursor": "issue-page-2"},
         }})
     } else {
-        let query = payload["query"].as_str().unwrap();
         let link = query.starts_with("query IssueLinkMetadata");
         if link {
             assert!(variables.get("comments").is_none());
@@ -293,29 +304,27 @@ impl RestFixture {
         path: &str,
         body: Value,
         host: &str,
-    ) -> Response<Full<Bytes>> {
+    ) -> FixtureResult<Response<Full<Bytes>>> {
         self.requests
             .push((method.clone(), path.to_owned(), body.clone()));
         let response = |status, body: Value| {
-            Response::builder()
-                .status(status)
-                .body(Full::new(Bytes::from(body.to_string())))
-                .unwrap()
+            let mut response = Response::new(Full::new(Bytes::from(body.to_string())));
+            *response.status_mut() = status;
+            Ok(response)
         };
         let repo = "/api/v3/repos/acme/demo";
         let suffix = path
             .strip_prefix(repo)
-            .expect("request to the bound repository");
+            .ok_or_else(|| format!("fake GitHub expected the bound repository, got {path}"))?;
         if method != Method::GET
             && let Some(next) = self.response.take()
         {
             return match next {
                 WriteResponse::Status(status, body) => response(status, body),
-                WriteResponse::Redirect(url) => Response::builder()
+                WriteResponse::Redirect(url) => Ok(Response::builder()
                     .status(StatusCode::TEMPORARY_REDIRECT)
                     .header("location", url)
-                    .body(Full::new(Bytes::new()))
-                    .unwrap(),
+                    .body(Full::new(Bytes::new()))?),
             };
         }
         if method == Method::GET && suffix.is_empty() {
@@ -332,7 +341,7 @@ impl RestFixture {
             created["labels"] = json!(
                 body["labels"]
                     .as_array()
-                    .unwrap()
+                    .ok_or("fake issue create request has no labels array")?
                     .iter()
                     .map(|name| json!({"name": name}))
                     .collect::<Vec<_>>()
@@ -340,7 +349,7 @@ impl RestFixture {
             created["assignees"] = json!(
                 body["assignees"]
                     .as_array()
-                    .unwrap()
+                    .ok_or("fake issue create request has no assignees array")?
                     .iter()
                     .map(|login| json!({"login": login}))
                     .collect::<Vec<_>>()
@@ -348,11 +357,13 @@ impl RestFixture {
             self.issues.insert(number, created.clone());
             return response(StatusCode::CREATED, created);
         }
-        let suffix = suffix.strip_prefix("/issues/").expect("issue endpoint");
+        let suffix = suffix
+            .strip_prefix("/issues/")
+            .ok_or_else(|| format!("fake GitHub expected an issue endpoint, got {path}"))?;
         let (key, comments) = suffix
             .strip_suffix("/comments")
             .map_or((suffix, false), |key| (key, true));
-        let number = key.parse::<u64>().unwrap();
+        let number = key.parse::<u64>()?;
         if method == Method::GET && number == 9 && !self.issues.contains_key(&number) {
             return response(
                 StatusCode::OK,
@@ -388,7 +399,7 @@ impl RestFixture {
                     "html_url": format!("{}#issuecomment-101", issue_url(number))
                 }),
             ),
-            _ => panic!("unexpected issue request"),
+            _ => Err(format!("unexpected fake issue request for {path}").into()),
         }
     }
 }
@@ -435,19 +446,19 @@ async fn live_agent(own: &Own, address: &str, socket: &mut Socket) -> TestResult
         .turns
         .mcp
         .issue(THREAD, fake_provider::INSTANCE, false, false, false);
-    let mut client = McpClient::new(port(address), &token);
-    client.open().await;
+    let mut client = McpClient::new(port(address)?, &token);
+    client.open().await?;
     Ok(client)
 }
 
-async fn agent(own: &Own, address: &str, id: &str) -> McpClient {
+async fn agent(own: &Own, address: &str, id: &str) -> TestResult<McpClient> {
     let (token, _) = own
         .turns
         .mcp
         .issue(id, "fixture-provider", false, false, false);
-    let mut client = McpClient::new(port(address), &token);
-    client.open().await;
-    client
+    let mut client = McpClient::new(port(address)?, &token);
+    client.open().await?;
+    Ok(client)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -489,9 +500,9 @@ async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract()
         )
         .unwrap();
     }
-    let mut client = agent(&own, &address, "issue-reader").await;
-    let mut outside = read_only_client(&own, port(&address));
-    outside.open().await;
+    let mut client = agent(&own, &address, "issue-reader").await?;
+    let mut outside = read_only_client(&own, port(&address)?)?;
+    outside.open().await?;
     let url = forge.url("acme/demo/issues/7#issuecomment-7");
     for input in [
         json!({"url": url, "projectId": "different"}),
@@ -503,24 +514,24 @@ async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract()
         json!({"key": "0"}),
     ] {
         assert_eq!(
-            refusal(&client.invoke(READ, input, &[]).await)["_tag"],
+            refusal(&client.invoke(READ, input, &[]).await?)?["_tag"],
             "IssueOperationError"
         );
     }
     assert_eq!(
-        refusal(&outside.invoke(LIST, json!({}), &[]).await)["_tag"],
+        refusal(&outside.invoke(LIST, json!({}), &[]).await?)?["_tag"],
         "IssueProjectRequiredError"
     );
     assert_eq!(
-        refusal(&outside.invoke(READ, json!({"key": "7"}), &[]).await)["_tag"],
+        refusal(&outside.invoke(READ, json!({"key": "7"}), &[]).await?)?["_tag"],
         "IssueProjectRequiredError"
     );
     assert_eq!(
         refusal(
             &client
                 .invoke(LIST, json!({"projectId": "unknown"}), &[])
-                .await
-        )["_tag"],
+                .await?
+        )?["_tag"],
         "IssueProjectNotFoundError"
     );
     assert_eq!(
@@ -533,11 +544,11 @@ async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract()
     for name in [LIST, READ, LINKS] {
         let found = client
             .invoke("tool_search", json!({"query": name}), &proxy)
-            .await;
+            .await?;
         assert_eq!(success(&found)["tools"][0]["name"], name);
         assert_eq!(success(&found)["tools"][0]["inputSchema"]["type"], "object");
     }
-    let missing_write = client.invoke("create_issue", json!({}), &[]).await;
+    let missing_write = client.invoke("create_issue", json!({}), &[]).await?;
     assert_eq!(missing_write["error"]["code"], -32602);
 
     let listed = client
@@ -548,7 +559,7 @@ async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract()
             }),
             &proxy,
         )
-        .await;
+        .await?;
     let page = success(&listed);
     assert_eq!(page["issues"].as_array().unwrap().len(), 1);
     assert_eq!(page["issues"][0]["projectId"], "caller-project");
@@ -568,10 +579,10 @@ async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract()
             }),
             &[("tern-mode-limit", "approval-required/plan")],
         )
-        .await;
+        .await?;
     assert_eq!(success(&next)["issues"][0]["projectId"], "same-repo");
 
-    let found = client.invoke(READ, json!({"url": url}), &[]).await;
+    let found = client.invoke(READ, json!({"url": url}), &[]).await?;
     let detail = success(&found);
     assert_eq!(detail["projectId"], "caller-project");
     assert_eq!(detail["key"], "7");
@@ -584,16 +595,16 @@ async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract()
     assert_eq!(detail["linkedPullRequests"][0]["closesIssue"], true);
     assert_eq!(detail["writable"], false);
     assert_eq!(detail["capabilities"]["comment"], false);
-    let by_key = client.invoke(READ, json!({"key": "  #7  "}), &[]).await;
+    let by_key = client.invoke(READ, json!({"key": "  #7  "}), &[]).await?;
     assert_eq!(success(&by_key), detail);
     let explicit = outside
         .invoke(READ, json!({"url": url, "projectId": "same-repo"}), &[])
-        .await;
+        .await?;
     assert_eq!(success(&explicit)["projectId"], "same-repo");
-    let fallback = outside.invoke(READ, json!({"url": url}), &[]).await;
+    let fallback = outside.invoke(READ, json!({"url": url}), &[]).await?;
     assert_eq!(success(&fallback)["projectId"], "same-repo");
-    let missing = client.invoke(READ, json!({"key": "404"}), &[]).await;
-    assert_eq!(refusal(&missing)["reason"], "not-found");
+    let missing = client.invoke(READ, json!({"key": "404"}), &[]).await?;
+    assert_eq!(refusal(&missing)?["reason"], "not-found");
 
     let requests = forge.requests.lock().unwrap();
     assert_eq!(requests.len(), 7);
@@ -634,24 +645,24 @@ async fn stored_issue_links_need_no_forge_and_cannot_be_read_with_a_foreign_thre
         [json!([stored]).to_string()],
     )).unwrap();
 
-    let mut caller = agent(&own, &address, "with-link").await;
-    let mut foreign = agent(&own, &address, "empty").await;
-    let mut outside = read_only_client(&own, port(&address));
-    outside.open().await;
-    let own_links = caller.invoke(LINKS, json!({}), &[]).await;
+    let mut caller = agent(&own, &address, "with-link").await?;
+    let mut foreign = agent(&own, &address, "empty").await?;
+    let mut outside = read_only_client(&own, port(&address)?)?;
+    outside.open().await?;
+    let own_links = caller.invoke(LINKS, json!({}), &[]).await?;
     assert_eq!(success(&own_links), &json!({"issues": [link]}));
-    let legacy = foreign.invoke(LINKS, json!({}), &[]).await;
+    let legacy = foreign.invoke(LINKS, json!({}), &[]).await?;
     assert_eq!(success(&legacy), &json!({"issues": []}));
     let denied = foreign
         .invoke(LINKS, json!({"threadId": "with-link"}), &[])
-        .await;
-    assert_eq!(refusal(&denied)["_tag"], "IssueThreadNotFoundError");
+        .await?;
+    assert_eq!(refusal(&denied)?["_tag"], "IssueThreadNotFoundError");
     let explicit = outside
         .invoke(LINKS, json!({"threadId": "with-link"}), &[])
-        .await;
+        .await?;
     assert_eq!(success(&explicit), success(&own_links));
     assert_eq!(
-        refusal(&outside.invoke(LINKS, json!({}), &[]).await)["_tag"],
+        refusal(&outside.invoke(LINKS, json!({}), &[]).await?)?["_tag"],
         "IssueThreadRequiredError"
     );
     assert_eq!(forge.counts()?, (0, 0));

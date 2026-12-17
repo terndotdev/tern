@@ -49,7 +49,7 @@ async fn link_and_unlink_preserve_copied_links_and_commit_only_changes() -> Test
     for name in [LINK, UNLINK] {
         let found = client
             .invoke("tool_search", json!({"query": name}), &proxy)
-            .await;
+            .await?;
         let tool = &success(&found)["tools"][0];
         assert_eq!(tool["name"], name);
         assert_eq!(tool["inputSchema"]["type"], "object");
@@ -63,7 +63,7 @@ async fn link_and_unlink_preserve_copied_links_and_commit_only_changes() -> Test
             }),
             &proxy,
         )
-        .await;
+        .await?;
     assert_eq!(
         success(&linked),
         &json!({
@@ -78,20 +78,20 @@ async fn link_and_unlink_preserve_copied_links_and_commit_only_changes() -> Test
     assert_eq!(before[1]["displayKey"], "#7");
     let repeat = client
         .invoke(LINK, json!({"key": " #7 ", "projectId": "same"}), &[])
-        .await;
+        .await?;
     assert_eq!(success(&repeat)["alreadyLinked"], true);
     assert_eq!(own.shell.thread_shell(THREAD).unwrap()["issues"], before);
     assert_eq!(events(&own)?.len(), 1);
 
     let before_unlink = forge.counts()?.1;
-    let removed = client.invoke(UNLINK, json!({"key": "7"}), &[]).await;
+    let removed = client.invoke(UNLINK, json!({"key": "7"}), &[]).await?;
     assert_eq!(success(&removed)["wasLinked"], true);
     assert_eq!(success(&removed)["url"], url);
-    let missing = client.invoke(UNLINK, json!({"key": "7"}), &[]).await;
+    let missing = client.invoke(UNLINK, json!({"key": "7"}), &[]).await?;
     assert_eq!(success(&missing)["wasLinked"], false);
     assert!(success(&missing).get("url").is_none());
     assert_eq!(forge.counts()?.1, before_unlink);
-    let listed = client.invoke(LINKS, json!({}), &[]).await;
+    let listed = client.invoke(LINKS, json!({}), &[]).await?;
     assert_eq!(success(&listed)["issues"][0]["title"], "Original title");
     assert_eq!(success(&listed)["issues"].as_array().unwrap().len(), 1);
 
@@ -113,9 +113,11 @@ async fn link_and_unlink_preserve_copied_links_and_commit_only_changes() -> Test
         .unwrap();
     let (reopened, address) =
         start_own_with(restored.path(), scratch_tools(restored.path())).await?;
-    let mut reader = read_only_client(&reopened, port(&address));
-    reader.open().await;
-    let restored = reader.invoke(LINKS, json!({"threadId": THREAD}), &[]).await;
+    let mut reader = read_only_client(&reopened, port(&address)?)?;
+    reader.open().await?;
+    let restored = reader
+        .invoke(LINKS, json!({"threadId": THREAD}), &[])
+        .await?;
     assert_eq!(success(&restored), success(&listed));
     Ok(())
 }
@@ -124,25 +126,25 @@ async fn link_and_unlink_preserve_copied_links_and_commit_only_changes() -> Test
 async fn mutations_enforce_owner_client_modes_and_repository_before_issue_lookup() -> TestResult {
     let base = tempfile::tempdir().unwrap();
     let (own, address, mut socket, forge) = setup(base.path(), None).await?;
-    let mut reader = read_only_client(&own, port(&address));
-    reader.open().await;
-    let mut writer = client_with_scope(&own, port(&address), "orchestration:operate");
-    writer.open().await;
+    let mut reader = read_only_client(&own, port(&address)?)?;
+    reader.open().await?;
+    let mut writer = client_with_scope(&own, port(&address)?, "orchestration:operate")?;
+    writer.open().await?;
     let mut owner = live_agent(&own, &address, &mut socket).await?;
-    let mut non_owner = agent(&own, &address, THREAD).await;
+    let mut non_owner = agent(&own, &address, THREAD).await?;
 
     for tool in [LINK, UNLINK] {
         let target = json!({"threadId": THREAD, "key": "7"});
         assert_eq!(
-            refusal(&reader.invoke(tool, target.clone(), &[]).await)["code"],
+            refusal(&reader.invoke(tool, target.clone(), &[]).await?)?["code"],
             "capability_denied"
         );
         assert_eq!(
-            refusal(&non_owner.invoke(tool, target, &[]).await)["code"],
+            refusal(&non_owner.invoke(tool, target, &[]).await?)?["code"],
             "parent_not_active"
         );
         assert_eq!(
-            refusal(&writer.invoke(tool, json!({"key": "7"}), &[]).await)["_tag"],
+            refusal(&writer.invoke(tool, json!({"key": "7"}), &[]).await?)?["_tag"],
             "IssueThreadRequiredError"
         );
         assert_eq!(
@@ -153,16 +155,16 @@ async fn mutations_enforce_owner_client_modes_and_repository_before_issue_lookup
                         json!({"threadId": THREAD,"key":"7"}),
                         &[("tern-mode-limit", "approval-required/plan")]
                     )
-                    .await
-            )["code"],
+                    .await?
+            )?["code"],
             "interaction_mode_escalation_denied",
         );
         assert_eq!(
             refusal(
                 &owner
                     .invoke(tool, json!({"threadId":"other-thread","key":"7"}), &[])
-                    .await
-            )["_tag"],
+                    .await?
+            )?["_tag"],
             "IssueThreadNotFoundError",
         );
         for input in [
@@ -172,7 +174,7 @@ async fn mutations_enforce_owner_client_modes_and_repository_before_issue_lookup
             json!({"key": "0"}),
         ] {
             assert_eq!(
-                refusal(&owner.invoke(tool, input, &[]).await)["_tag"],
+                refusal(&owner.invoke(tool, input, &[]).await?)?["_tag"],
                 "IssueOperationError"
             );
         }
@@ -180,31 +182,31 @@ async fn mutations_enforce_owner_client_modes_and_repository_before_issue_lookup
     assert_eq!(forge.counts()?, (0, 0));
     assert!(events(&own)?.is_empty());
     assert_eq!(
-        refusal(&owner.invoke(LINK, json!({"key": "9"}), &[]).await)["reason"],
+        refusal(&owner.invoke(LINK, json!({"key": "9"}), &[]).await?)?["reason"],
         "unavailable"
     );
     assert_eq!(
-        refusal(&owner.invoke(LINK, json!({"key": "404"}), &[]).await)["reason"],
+        refusal(&owner.invoke(LINK, json!({"key": "404"}), &[]).await?)?["reason"],
         "not-found"
     );
     assert!(events(&own)?.is_empty());
 
-    let mut other_writer = client_with_scope(&own, port(&address), "orchestration:operate");
-    other_writer.open().await;
+    let mut other_writer = client_with_scope(&own, port(&address)?, "orchestration:operate")?;
+    other_writer.open().await?;
     let target = json!({"threadId": THREAD, "key": "7"});
     let (one, two) = tokio::join!(
         writer.invoke(LINK, target.clone(), &[]),
         other_writer.invoke(LINK, target.clone(), &[])
     );
     assert_ne!(
-        success(&one)["alreadyLinked"],
-        success(&two)["alreadyLinked"]
+        success(&one?)["alreadyLinked"],
+        success(&two?)["alreadyLinked"]
     );
     let (one, two) = tokio::join!(
         writer.invoke(UNLINK, target.clone(), &[]),
         other_writer.invoke(UNLINK, target, &[])
     );
-    assert_ne!(success(&one)["wasLinked"], success(&two)["wasLinked"]);
+    assert_ne!(success(&one?)["wasLinked"], success(&two?)["wasLinked"]);
     assert_eq!(events(&own)?.len(), 2);
     Ok(())
 }
@@ -216,8 +218,8 @@ async fn link_rechecks_live_access_and_binding_after_issue_lookup() -> TestResul
         let pause = Arc::new(PauseLookup::default());
         let (own, address, mut socket, forge) = setup(base.path(), Some(pause.clone())).await?;
         let mut caller = if interruption == "client-session" {
-            let mut client = client_with_scope(&own, port(&address), "orchestration:operate");
-            client.open().await;
+            let mut client = client_with_scope(&own, port(&address)?, "orchestration:operate")?;
+            client.open().await?;
             client
         } else {
             live_agent(&own, &address, &mut socket).await?
@@ -257,7 +259,7 @@ async fn link_rechecks_live_access_and_binding_after_issue_lookup() -> TestResul
             .unwrap(),
         };
         pause.resume.notify_one();
-        let rejected = refusal(&pending.await.unwrap());
+        let rejected = refusal(&pending.await??)?;
         match interruption {
             "repository" => assert_eq!(rejected["_tag"], "IssueLinkFailedError"),
             "mode" => assert_eq!(rejected["code"], "runtime_mode_escalation_denied"),

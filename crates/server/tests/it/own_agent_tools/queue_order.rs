@@ -108,11 +108,14 @@ fn background_wake(own: &Own) {
     );
 }
 
-fn queue_message(number: usize) -> Value {
+fn queue_message(number: usize) -> TestResult<Value> {
     let mut message = replay::message(TARGET, number);
     message["dispatchMode"] = json!({"type": "queue_after_active"});
-    message.as_object_mut().unwrap().remove("deliveryIntent");
     message
+        .as_object_mut()
+        .ok_or("queued message fixture must be an object")?
+        .remove("deliveryIntent");
+    Ok(message)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -126,37 +129,37 @@ async fn messages_behind_automatic_ones_run_in_the_order_they_were_sent() -> Tes
         dispatch(&mut socket, thread(id, "p-main", id)).await?;
     }
     dispatch(&mut socket, replay::message("sender", 0)).await?;
-    let _sender = turn(&mut turns, "sender").await;
-    wait_run(&own, "sender", 1, "running").await;
+    let _sender = turn(&mut turns, "sender").await?;
+    wait_run(&own, "sender", 1, "running").await?;
     dispatch(&mut socket, replay::message(TARGET, 0)).await?;
-    let mut running = turn(&mut turns, TARGET).await;
-    wait_run(&own, TARGET, 1, "running").await;
+    let mut running = turn(&mut turns, TARGET).await?;
+    wait_run(&own, TARGET, 1, "running").await?;
 
     watch_wake(&own, 12).await?;
-    wait_run(&own, TARGET, 2, "queued").await;
-    dispatch(&mut socket, queue_message(1)).await?;
-    wait_run(&own, TARGET, 3, "queued").await;
+    wait_run(&own, TARGET, 2, "queued").await?;
+    dispatch(&mut socket, queue_message(1)?).await?;
+    wait_run(&own, TARGET, 3, "queued").await?;
     background_wake(&own);
-    wait_run(&own, TARGET, 4, "queued").await;
-    let mut scheduled = queue_message(2);
+    wait_run(&own, TARGET, 4, "queued").await?;
+    let mut scheduled = queue_message(2)?;
     scheduled["scheduledTaskId"] = json!("nightly");
     dispatch(&mut socket, scheduled).await?;
-    wait_run(&own, TARGET, 5, "queued").await;
+    wait_run(&own, TARGET, 5, "queued").await?;
     let (token, _) = own
         .turns
         .mcp
         .issue("sender", fake_provider::INSTANCE, false, false, false);
-    let mut agent = McpClient::new(port(&address), &token);
-    agent.open().await;
+    let mut agent = McpClient::new(port(&address)?, &token);
+    agent.open().await?;
     let sent = agent
         .invoke(
             "tern_thread_send",
             json!({"threadId": TARGET, "message": "The release is ready.", "mode": "queue"}),
             &[],
         )
-        .await;
+        .await?;
     success(&sent);
-    wait_run(&own, TARGET, 6, "queued").await;
+    wait_run(&own, TARGET, 6, "queued").await?;
 
     // A wake stored with its notice starts in its turn too.
     own.db
@@ -175,9 +178,9 @@ async fn messages_behind_automatic_ones_run_in_the_order_they_were_sent() -> Tes
         .unwrap();
 
     for ordinal in 2..=6 {
-        running.finish("completed").await;
-        running = turn(&mut turns, TARGET).await;
-        let run = wait_run(&own, TARGET, ordinal, "running").await;
+        running.finish("completed").await?;
+        running = turn(&mut turns, TARGET).await?;
+        let run = wait_run(&own, TARGET, ordinal, "running").await?;
         let message = record(
             &own,
             "SELECT payload_json FROM orchestration_v2_projection_messages WHERE message_id = ?1",
@@ -192,11 +195,11 @@ async fn messages_behind_automatic_ones_run_in_the_order_they_were_sent() -> Tes
             _ => assert_eq!(message["text"], "The release is ready."),
         }
         for later in ordinal + 1..=6 {
-            wait_run(&own, TARGET, later, "queued").await;
+            wait_run(&own, TARGET, later, "queued").await?;
         }
     }
-    running.finish("completed").await;
-    wait_run(&own, TARGET, 6, "completed").await;
+    running.finish("completed").await?;
+    wait_run(&own, TARGET, 6, "completed").await?;
     Ok(())
 }
 
@@ -209,21 +212,24 @@ async fn a_message_after_stop_runs_though_a_watch_wake_was_held() -> TestResult 
     project(&mut socket, base.path(), "p-main", "Stopped queue").await?;
     dispatch(&mut socket, thread(TARGET, "p-main", TARGET)).await?;
     dispatch(&mut socket, replay::message(TARGET, 0)).await?;
-    let _stopped = turn(&mut turns, TARGET).await;
-    wait_run(&own, TARGET, 1, "running").await;
+    let _stopped = turn(&mut turns, TARGET).await?;
+    wait_run(&own, TARGET, 1, "running").await?;
     watch_wake(&own, 12).await?;
-    wait_run(&own, TARGET, 2, "queued").await;
+    wait_run(&own, TARGET, 2, "queued").await?;
     let stop = json!({"type": "thread.stop", "commandId": "stop", "threadId": TARGET});
     dispatch(&mut socket, stop).await?;
-    wait_run(&own, TARGET, 1, "interrupted").await;
-    assert_eq!(wait_run(&own, TARGET, 2, "queued").await["queueHeld"], true);
+    wait_run(&own, TARGET, 1, "interrupted").await?;
+    assert_eq!(
+        wait_run(&own, TARGET, 2, "queued").await?["queueHeld"],
+        true
+    );
 
     dispatch(&mut socket, replay::message(TARGET, 1)).await?;
-    let sent = turn(&mut turns, TARGET).await;
-    let run = wait_run(&own, TARGET, 3, "running").await;
+    let sent = turn(&mut turns, TARGET).await?;
+    let run = wait_run(&own, TARGET, 3, "running").await?;
     assert_eq!(run["userMessageId"], "m-target-1");
     // Stop ended the watch, so the queue drops its wake instead of running it.
-    sent.finish("completed").await;
-    wait_run(&own, TARGET, 2, "cancelled").await;
+    sent.finish("completed").await?;
+    wait_run(&own, TARGET, 2, "cancelled").await?;
     Ok(())
 }

@@ -83,8 +83,8 @@ pub(super) async fn running_agent(
         .turns
         .mcp
         .issue(thread, fake_provider::INSTANCE, false, false, false);
-    let mut agent = McpClient::new(port(address), &token);
-    agent.open().await;
+    let mut agent = McpClient::new(port(address)?, &token);
+    agent.open().await?;
     Ok(agent)
 }
 
@@ -93,10 +93,10 @@ pub(super) fn invoke(
     mut agent: McpClient,
     name: &'static str,
     arguments: Value,
-) -> tokio::task::JoinHandle<(McpClient, Value)> {
+) -> tokio::task::JoinHandle<McpResult<(McpClient, Value)>> {
     tokio::spawn(async move {
-        let response = agent.invoke(name, arguments, &[]).await;
-        (agent, response)
+        let response = agent.invoke(name, arguments, &[]).await?;
+        Ok((agent, response))
     })
 }
 
@@ -119,11 +119,11 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() -> TestResu
         .turns
         .mcp
         .issue(THREAD, fake_provider::INSTANCE, false, false, false);
-    let mut agent = McpClient::new(port(&address), &token);
-    agent.open().await;
+    let mut agent = McpClient::new(port(&address)?, &token);
+    agent.open().await?;
 
     // No app is connected: the failure says what to do.
-    let alone = agent.invoke("preview_status", json!({}), &[]).await;
+    let alone = agent.invoke("preview_status", json!({}), &[]).await?;
     assert!(
         says(&alone)?.contains("No tern app is connected"),
         "{alone}"
@@ -134,7 +134,7 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() -> TestResu
 
     // Opening a page needs a run of the thread under way.
     let url = json!({ "url": "http://localhost:5173" });
-    let idle = agent.invoke("preview_open", url.clone(), &[]).await;
+    let idle = agent.invoke("preview_open", url.clone(), &[]).await?;
     assert!(says(&idle)?.contains("no longer owns"), "{idle}");
     let agent = running_agent(&own, &mut socket, &address, THREAD).await?;
 
@@ -154,7 +154,7 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() -> TestResu
     let refused = call(&mut elsewhere, 3, "previewAutomation.respond", &forged).await?;
     assert_eq!(refused["_tag"], "Failure", "{refused}");
     answer(&mut app, &request, status("tab-1")).await?;
-    let (agent, opened) = opening.await.unwrap();
+    let (agent, opened) = opening.await??;
     assert_eq!(success(&opened)["tabId"], "tab-1");
 
     // A saved snapshot is a file of the server's, and no picture unless asked for.
@@ -170,7 +170,7 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() -> TestResu
         "screenshot": { "data": PNG, "width": 1600, "height": 1200 },
     });
     answer(&mut app, &request, page.clone()).await?;
-    let (agent, snapped) = snapping.await.unwrap();
+    let (agent, snapped) = snapping.await??;
     let saved = success(&snapped);
     assert_eq!(saved["visibleText"], "Hello");
     assert_eq!(saved["screenshot"]["width"], 1600);
@@ -184,7 +184,7 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() -> TestResu
     let mut broken = page;
     broken["screenshot"]["data"] = json!("bm90IGEgcG5n");
     answer(&mut app, &request, broken).await?;
-    let (agent, snapped) = snapping.await.unwrap();
+    let (agent, snapped) = snapping.await??;
     assert!(says(&snapped)?.contains("PNG"), "{snapped}");
 
     // A page of the agent's own goes to the app with its images in it. A thread without
@@ -207,14 +207,14 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() -> TestResu
         "screenshot": { "data": PNG, "width": 1600, "height": 1200 },
     });
     answer(&mut app, &request, drawn).await?;
-    let (mut agent, previewed) = previewing.await.unwrap();
+    let (mut agent, previewed) = previewing.await??;
     let said = success(&previewed);
     assert_eq!(said["contentHeight"], 5000);
     assert_eq!(said["missingImages"], json!(["/nowhere.png"]));
     assert_eq!(said["consoleMessages"][0]["text"], "Oops");
     assert_eq!(previewed["result"]["content"][1]["data"], PNG);
     let page = json!({ "path": base.path().join("page.html") });
-    let denied = agent.invoke("html_preview", page, &[]).await;
+    let denied = agent.invoke("html_preview", page, &[]).await?;
     assert!(says(&denied)?.contains("full-access"), "{denied}");
 
     // A page to show is kept with its thread, its images in it. One that misses an image
@@ -225,13 +225,13 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() -> TestResu
     };
     let before = kept();
     let page = json!({ "html": html, "title": "Cat", "height": 5000 });
-    let missed = agent.invoke("html_render", page, &[]).await;
+    let missed = agent.invoke("html_render", page, &[]).await?;
     assert!(says(&missed)?.contains("/nowhere.png"), "{missed}");
     assert_eq!(kept(), before);
     let page = json!({
         "html": format!("<img src='{}'>", image.display()), "title": " Cat ", "height": 5000,
     });
-    let rendered = agent.invoke("html_render", page, &[]).await;
+    let rendered = agent.invoke("html_render", page, &[]).await?;
     let shown = &success(&rendered)["htmlRender"];
     assert_eq!(
         (&shown["title"], &shown["height"]),
@@ -248,13 +248,13 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() -> TestResu
     let closing = invoke(agent, "tern_preview_close", json!({ "tabId": "tab-1" }));
     next_request(&mut app).await?;
     drop(app);
-    let (_, gone) = closing.await.unwrap();
+    let (_, gone) = closing.await??;
     assert!(says(&gone)?.contains("disconnected"), "{gone}");
 
     // Clients outside tern's threads do not see the tools.
-    let mut outside = read_only_client(&own, port(&address));
-    outside.open().await;
-    let hidden = outside.invoke("preview_status", json!({}), &[]).await;
+    let mut outside = read_only_client(&own, port(&address)?)?;
+    outside.open().await?;
+    let hidden = outside.invoke("preview_status", json!({}), &[]).await?;
     assert_eq!(hidden["error"]["code"], -32602, "{hidden}");
     Ok(())
 }

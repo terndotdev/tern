@@ -1,6 +1,6 @@
 //! A running fake hub behind the Rust device route, with scratch sessions and credentials.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -652,7 +652,25 @@ async fn native_proxy_repeats_a_still_and_ends_streams_and_sockets_on_revocation
     Ok(())
 }
 
-struct FakeCommands;
+#[derive(Default)]
+struct FakeCommands {
+    unexpected: Mutex<Option<String>>,
+}
+
+impl FakeCommands {
+    fn check(&self) -> TestResult {
+        // Discovery can tolerate individual probe failures. An unexpected fixture command
+        // must still fail the test even if discovery continued.
+        let unexpected = self
+            .unexpected
+            .lock()
+            .map_err(|_| "fake command log lock is poisoned")?;
+        if let Some(message) = unexpected.as_ref() {
+            return Err(message.clone().into());
+        }
+        Ok(())
+    }
+}
 
 impl HubCommands for FakeCommands {
     fn run<'a>(
@@ -673,7 +691,13 @@ impl HubCommands for FakeCommands {
                 }
                 ("adb", ["devices"]) => "List of devices attached\n",
                 ("emulator", ["-list-avds"]) => "Pixel_API_36\n",
-                _ => panic!("unexpected fake process {command} {args:?}"),
+                _ => {
+                    let message = format!("unexpected fake process {command} {args:?}");
+                    *self.unexpected.lock().map_err(|_| {
+                        std::io::Error::other("fake command log lock is poisoned")
+                    })? = Some(message.clone());
+                    return Err(std::io::Error::other(message));
+                }
             };
             Ok(ProcessOutput {
                 stdout: stdout.into(),
@@ -701,10 +725,11 @@ async fn hub_operations_use_the_authoritative_boot_id_and_recover_missing_androi
     let mut hub = FakeHub::start().await?;
     let endpoint =
         HubEndpoint::new(hub.origin.clone(), Some(HUB_TOKEN)).ok_or("invalid fake hub endpoint")?;
+    let commands = Arc::new(FakeCommands::default());
     let operations = HubOperations::new(
         "local".into(),
         endpoint,
-        Arc::new(FakeCommands),
+        commands.clone(),
         Discovery {
             ios: false,
             android: true,
@@ -786,16 +811,17 @@ async fn hub_operations_use_the_authoritative_boot_id_and_recover_missing_androi
             "/vendor/serve-sim/grid/api/shutdown",
         ]
     );
-    Ok(())
+    commands.check()
 }
 
 #[tokio::test]
 async fn ios_attach_and_boot_report_a_rejected_stream() -> TestResult {
     let hub = FakeHub::start().await?;
+    let commands = Arc::new(FakeCommands::default());
     let operations = HubOperations::new(
         "local".into(),
         HubEndpoint::new(hub.origin.clone(), Some(HUB_TOKEN)).ok_or("invalid fake hub endpoint")?,
-        Arc::new(FakeCommands),
+        commands.clone(),
         Discovery {
             ios: true,
             android: false,
@@ -819,7 +845,7 @@ async fn ios_attach_and_boot_report_a_rejected_stream() -> TestResult {
             "The streaming helper could not attach."
         );
     }
-    Ok(())
+    commands.check()
 }
 
 #[tokio::test]

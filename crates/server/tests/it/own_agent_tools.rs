@@ -31,6 +31,8 @@ use tern_server::own::{
 
 use crate::common::*;
 
+type McpResult<T> = std::io::Result<T>;
+
 /// An MCP session on one server: `initialize`, then requests with its session id.
 struct McpClient {
     port: u16,
@@ -50,7 +52,7 @@ impl McpClient {
     }
 
     /// Posts one message; the status and the JSON body, `null` for none.
-    async fn post(&mut self, message: &Value, headers: &[(&str, &str)]) -> (u16, Value) {
+    async fn post(&mut self, message: &Value, headers: &[(&str, &str)]) -> McpResult<(u16, Value)> {
         let mut request = hyper::Request::post(format!("http://127.0.0.1:{}/mcp", self.port))
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream");
@@ -67,46 +69,55 @@ impl McpClient {
         }
         let request = request
             .body(Full::new(Bytes::from(message.to_string())))
-            .unwrap();
+            .map_err(std::io::Error::other)?;
         let response = tokio::time::timeout(Duration::from_secs(15), self.client.request(request))
             .await
-            .unwrap()
-            .unwrap();
+            .map_err(|_| {
+                std::io::Error::other(format!("MCP {} request timed out", message["method"]))
+            })?
+            .map_err(std::io::Error::other)?;
         let status = response.status().as_u16();
         if let Some(session) = response.headers().get("mcp-session-id") {
-            self.session = Some(session.to_str().unwrap().to_owned());
+            self.session = Some(session.to_str().map_err(std::io::Error::other)?.to_owned());
         }
         let body = tokio::time::timeout(Duration::from_secs(15), response.into_body().collect())
             .await
-            .unwrap()
-            .unwrap()
+            .map_err(|_| {
+                std::io::Error::other(format!("MCP {} response body timed out", message["method"]))
+            })?
+            .map_err(std::io::Error::other)?
             .to_bytes();
         let body = if body.is_empty() {
             Value::Null
         } else {
             serde_json::from_slice(&body).unwrap_or_else(|_| json!(String::from_utf8_lossy(&body)))
         };
-        (status, body)
+        Ok((status, body))
     }
 
-    async fn open(&mut self) -> Value {
+    async fn open(&mut self) -> McpResult<Value> {
         let (_, initialized) = self
             .post(
                 &json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "harness", "version": "1" } } }),
                 &[],
             )
-            .await;
+            .await?;
         let (status, _) = self
             .post(
                 &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
                 &[],
             )
-            .await;
+            .await?;
         assert_eq!(status, 202, "port {}: {initialized}", self.port);
-        initialized
+        Ok(initialized)
     }
 
-    async fn invoke(&mut self, name: &str, arguments: Value, headers: &[(&str, &str)]) -> Value {
+    async fn invoke(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        headers: &[(&str, &str)],
+    ) -> McpResult<Value> {
         let (status, response) = self
             .post(
                 &json!({
@@ -115,27 +126,24 @@ impl McpClient {
                 }),
                 headers,
             )
-            .await;
+            .await?;
         assert_eq!(status, 200, "{response}");
-        response
+        Ok(response)
     }
 }
 
-fn port(address: &str) -> u16 {
+fn port(address: &str) -> TestResult<u16> {
     address
-        .trim_start_matches("ws://127.0.0.1:")
-        .split('/')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap()
+        .parse::<hyper::Uri>()?
+        .port_u16()
+        .ok_or_else(|| format!("server address has no port: {address}").into())
 }
 
-fn read_only_client(own: &Own, port: u16) -> McpClient {
+fn read_only_client(own: &Own, port: u16) -> TestResult<McpClient> {
     client_with_scope(own, port, "orchestration:read")
 }
 
-fn client_with_scope(own: &Own, port: u16, scope: &str) -> McpClient {
+fn client_with_scope(own: &Own, port: u16, scope: &str) -> TestResult<McpClient> {
     let issued = own
         .access
         .issue(
@@ -150,8 +158,8 @@ fn client_with_scope(own: &Own, port: u16, scope: &str) -> McpClient {
             },
             jiff::Timestamp::now().as_millisecond(),
         )
-        .unwrap();
-    McpClient::new(port, &issued.token)
+        .map_err(|error| format!("could not issue MCP token for {scope}: {error:?}"))?;
+    Ok(McpClient::new(port, &issued.token))
 }
 
 fn success(response: &Value) -> &Value {
@@ -159,9 +167,12 @@ fn success(response: &Value) -> &Value {
     &response["result"]["structuredContent"]
 }
 
-fn refusal(response: &Value) -> Value {
+fn refusal(response: &Value) -> TestResult<Value> {
     assert_eq!(response["result"]["isError"], true, "{response}");
-    serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or_else(|| format!("MCP refusal has no text: {response}"))?;
+    Ok(serde_json::from_str(text)?)
 }
 
 async fn project(socket: &mut Socket, root: &std::path::Path, id: &str, title: &str) -> TestResult {
@@ -228,7 +239,7 @@ async fn recorded_tool_catalog() -> TestResult {
     let base = tempfile::tempdir().unwrap();
     let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     let _socket = open(&address).await?;
-    let port = port(&address);
+    let port = port(&address)?;
     let prepared = own
         .turns
         .mcp
@@ -246,7 +257,7 @@ async fn recorded_tool_catalog() -> TestResult {
         .strip_prefix("Bearer ")
         .unwrap();
     let mut client = McpClient::new(port, token);
-    client.open().await;
+    client.open().await?;
     let list = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" });
     let recorded = [
         include_str!("../../../server-agent-tools/fixtures/tools-list.json"),
@@ -266,12 +277,12 @@ async fn recorded_tool_catalog() -> TestResult {
                 matches!(name, "tool_call" | "tool_search") == deferred
             })
             .collect::<Vec<_>>();
-        let (status, reply) = client.post(&list, &header).await;
+        let (status, reply) = client.post(&list, &header).await?;
         assert_eq!(status, 200, "{reply}");
         assert!(same_text(&reply["result"]["tools"], &json!(expected)));
     }
     own.turns.mcp.revoke_thread("recorded-catalog");
-    assert_eq!(client.post(&list, &[]).await.0, 401);
+    assert_eq!(client.post(&list, &[]).await?.0, 401);
     Ok(())
 }
 
@@ -304,15 +315,15 @@ async fn thread_search_defaults_to_the_callers_project_and_includes_messages() -
     message["text"] = json!("The jade release passed the checks.");
     dispatch(&mut socket, message).await?;
     let (token, _) = own.turns.mcp.issue("title", "codex", false, false, false);
-    let mut agent = McpClient::new(port(&address), &token);
-    agent.open().await;
+    let mut agent = McpClient::new(port(&address)?, &token);
+    agent.open().await?;
     let response = agent
         .invoke(
             "tern_thread_search",
             json!({"query": " jade release "}),
             &[],
         )
-        .await;
+        .await?;
     let result = success(&response);
     assert_eq!(result["currentThreadId"], "title");
     let matches = result["matches"].as_array().unwrap();
@@ -334,11 +345,11 @@ async fn thread_search_defaults_to_the_callers_project_and_includes_messages() -
             .contains("tern-thread:")
     );
 
-    let mut outside = read_only_client(&own, port(&address));
-    outside.open().await;
+    let mut outside = read_only_client(&own, port(&address)?)?;
+    outside.open().await?;
     let response = outside
         .invoke("tern_thread_search", json!({"query": "jade release"}), &[])
-        .await;
+        .await?;
     let result = success(&response);
     assert!(result["currentThreadId"].is_null());
     assert_eq!(result["matches"].as_array().unwrap().len(), 3);
@@ -349,7 +360,7 @@ async fn thread_search_defaults_to_the_callers_project_and_includes_messages() -
             json!({"query": "tern_thread_search"}),
             &proxy,
         )
-        .await;
+        .await?;
     assert_eq!(success(&found)["tools"][0]["name"], "tern_thread_search");
     let response = agent
         .invoke(
@@ -360,7 +371,7 @@ async fn thread_search_defaults_to_the_callers_project_and_includes_messages() -
             }),
             &proxy,
         )
-        .await;
+        .await?;
     assert_eq!(success(&response)["matches"][0]["threadId"], "other");
     Ok(())
 }
@@ -386,20 +397,20 @@ async fn thread_configuration_checks_write_access_live_runs_and_mode_ceilings() 
     let tool = "tern_thread_configure";
     let selection = json!({ "instanceId": "codex", "model": "gpt-5.5" });
     let change = |thread_id| json!({ "threadId": thread_id, "modelSelection": selection });
-    let mut outside = read_only_client(&own, port(&address));
-    outside.open().await;
+    let mut outside = read_only_client(&own, port(&address)?)?;
+    outside.open().await?;
     let read = outside
         .invoke(tool, json!({"threadId": "target"}), &[])
-        .await;
+        .await?;
     assert_eq!(success(&read)["modelSelection"], fake_provider::selection());
     assert_eq!(success(&read)["interactionMode"], "plan");
-    let denied = refusal(&outside.invoke(tool, change("target"), &[]).await);
+    let denied = refusal(&outside.invoke(tool, change("target"), &[]).await?)?;
     assert_eq!(denied["message"], "This MCP client has read-only access.");
 
     let (token, _) = own.turns.mcp.issue("agent", "codex", false, false, false);
-    let mut agent = McpClient::new(port(&address), &token);
-    agent.open().await;
-    let denied = refusal(&agent.invoke(tool, change("target"), &[]).await);
+    let mut agent = McpClient::new(port(&address)?, &token);
+    agent.open().await?;
+    let denied = refusal(&agent.invoke(tool, change("target"), &[]).await?)?;
     assert_eq!(denied["code"], "parent_not_active");
 
     let mut changes = own.db.changes();
@@ -416,22 +427,22 @@ async fn thread_configuration_checks_write_access_live_runs_and_mode_ceilings() 
     .await
     .expect("the fake provider starts a run");
     let (token, _) = own.turns.mcp.issue("agent", "codex", false, false, false);
-    let mut agent = McpClient::new(port(&address), &token);
-    agent.open().await;
-    let denied = refusal(&agent.invoke(tool, change("broad"), &[]).await);
+    let mut agent = McpClient::new(port(&address)?, &token);
+    agent.open().await?;
+    let denied = refusal(&agent.invoke(tool, change("broad"), &[]).await?)?;
     assert_eq!(denied["code"], "runtime_mode_escalation_denied");
-    let denied = refusal(&agent.invoke(tool, change("default"), &[]).await);
+    let denied = refusal(&agent.invoke(tool, change("default"), &[]).await?)?;
     assert_eq!(denied["code"], "interaction_mode_escalation_denied");
     let denied = refusal(&agent.invoke(tool, json!({"threadId": "target", "modelSelection": {
         "instanceId": "codex", "model": "gpt-5.5", "options": {"_t3/session-mode": "unrestricted"},
-    }}), &[]).await);
+    }}), &[]).await?)?;
     assert_eq!(denied["code"], "runtime_mode_escalation_denied");
 
-    let response = agent.invoke(tool, change("target"), &[]).await;
+    let response = agent.invoke(tool, change("target"), &[]).await?;
     assert!(success(&response)["sequence"].is_u64());
     let read = outside
         .invoke(tool, json!({"threadId": "target"}), &[])
-        .await;
+        .await?;
     assert_eq!(success(&read)["modelSelection"], selection);
     assert_eq!(success(&read)["runtimeMode"], "approval-required");
     assert_eq!(success(&read)["interactionMode"], "plan");
