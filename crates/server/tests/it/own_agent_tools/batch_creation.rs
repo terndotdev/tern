@@ -18,6 +18,11 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) async fn open() -> TestResult<Self> {
+        Self::open_with_runtime("approval-required").await
+    }
+
+    /// A fixture whose calling thread runs in `runtime`, the ceiling of what it launches.
+    pub(super) async fn open_with_runtime(runtime: &str) -> TestResult<Self> {
         let base = tempfile::tempdir()?;
         let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
         fake_provider::attach_paused(&own);
@@ -29,6 +34,7 @@ impl Fixture {
         create["branch"] = json!("fixture-branch");
         create["worktreePath"] = json!(worktree);
         create["interactionMode"] = json!("plan");
+        create["runtimeMode"] = json!(runtime);
         dispatch(&mut socket, create).await?;
         let (_, caller) = own
             .turns
@@ -63,6 +69,27 @@ impl Fixture {
 
     // Own mode's listener has no live provider catalog in this fixture. Give the MCP dispatcher
     // a synthetic catalog and use the same authenticated caller and native command path.
+    /// Saves `defaults` as the calling thread's project's own new-thread defaults.
+    pub(super) async fn project_defaults(&mut self, defaults: Value) -> TestResult {
+        let reply = call(
+            &mut self.socket,
+            3,
+            "projects.mutate",
+            &json!({
+                "type": "project.updateThreadDefaults", "commandId": "project-defaults",
+                "projectId": PROJECT, "defaults": defaults,
+            }),
+        )
+        .await?;
+        assert_eq!(reply["_tag"], "Success", "{reply}");
+        Ok(())
+    }
+
+    /// The project folder the calling thread's project works in.
+    pub(super) fn project_root(&self) -> std::path::PathBuf {
+        self.base.path().join(PROJECT)
+    }
+
     pub(super) async fn invoke(&self, name: &str, arguments: Value) -> Value {
         let tools = AgentTools {
             threads: &self.own.threads,
