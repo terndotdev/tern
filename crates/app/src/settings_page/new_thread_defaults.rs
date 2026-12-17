@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_connections::servers::{ServerKey, ServerProject};
@@ -66,6 +67,8 @@ enum Change {
     Model(ModelRow, Option<ModelSelection>),
     Workspace(Option<ThreadEnvMode>),
     Permissions(Option<String>),
+    /// Server only: whether agent-launched threads take the default model over their own.
+    EnforceForAgents(bool),
 }
 
 impl Change {
@@ -80,6 +83,9 @@ impl Change {
             }
             Self::Workspace(mode) => patch.default_thread_env_mode = Some(*mode),
             Self::Permissions(mode) => patch.default_runtime_mode = Some(mode.clone()),
+            Self::EnforceForAgents(enforce) => {
+                patch.enforce_new_thread_defaults_for_agents = Some(*enforce);
+            }
         }
         patch
     }
@@ -93,6 +99,9 @@ impl Change {
                 .is_some_and(|actual| same_selection(actual.as_ref(), wanted.as_ref())),
             Self::Workspace(mode) => &defaults.default_thread_env_mode == mode,
             Self::Permissions(mode) => &defaults.default_runtime_mode == mode,
+            Self::EnforceForAgents(enforce) => {
+                defaults.enforce_new_thread_defaults_for_agents == Some(*enforce)
+            }
         }
     }
 
@@ -103,6 +112,8 @@ impl Change {
             }
             Self::Workspace(mode) => &project.default_thread_env_mode == mode,
             Self::Permissions(mode) => &project.default_runtime_mode == mode,
+            // Projects have no override of it, so a project never confirms it.
+            Self::EnforceForAgents(_) => false,
         }
     }
 }
