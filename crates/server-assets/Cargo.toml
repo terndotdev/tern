@@ -26,7 +26,7 @@ serde.workspace = true
 serde_json.workspace = true
 tern-server-files.workspace = true
 tern-server-store.workspace = true
-tern-server-wire.workspace = true
+tern-server-wire = { workspace = true, features = ["http"] }
 tokio = { workspace = true, features = ["fs", "io-util", "rt-multi-thread"] }
 tracing.workspace = true
 unicode-width.workspace = true

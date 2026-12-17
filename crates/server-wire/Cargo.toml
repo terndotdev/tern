@@ -11,10 +11,15 @@ publish.workspace = true
 layer = "server"
 tier = "core"
 
+[features]
+# The HTTP body own mode answers with (`Body`), for the crates that serve HTTP. Without it the
+# crate pulls in neither hyper nor tokio.
+http = ["dep:bytes", "dep:http-body-util", "dep:hyper"]
+
 [dependencies]
-bytes.workspace = true
-http-body-util.workspace = true
-hyper.workspace = true
+bytes = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
 jiff.workspace = true
 regex = "1"
 ring = "0.17"

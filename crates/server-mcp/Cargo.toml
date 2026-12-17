@@ -21,7 +21,7 @@ ring = "0.17"
 regex = "1"
 serde_json.workspace = true
 tern-server-store.workspace = true
-tern-server-wire.workspace = true
+tern-server-wire = { workspace = true, features = ["http"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
 uuid.workspace = true
