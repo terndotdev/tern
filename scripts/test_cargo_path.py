@@ -154,7 +154,7 @@ class EveryScript(unittest.TestCase):
                     self.assertIn('source "$root/scripts/cargo-path.sh"', text)
 
     def test_python_scripts_call_the_helper(self):
-        for script in sorted(SCRIPTS.glob("*.py")):
+        for script in [*sorted(SCRIPTS.glob("*.py")), SCRIPTS / "verify"]:
             text = script.read_text()
             if '"cargo"' in text and script.name != "cargo_path.py":
                 with self.subTest(script=script.name):

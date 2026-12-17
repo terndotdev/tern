@@ -95,6 +95,9 @@ class Rules(unittest.TestCase):
         self.assertEqual(ci_changes.jobs_for("bridge/src/claude/main.ts"), {"bridge", "server"})
         self.assertEqual(ci_changes.jobs_for("scripts/bundle-bridge.sh"), {"bridge"})
 
+    def test_the_local_check_runs_its_tests(self):
+        self.assertEqual(ci_changes.jobs_for("scripts/verify"), {"lint"})
+
     def test_upstream_needs_no_job(self):
         self.assertEqual(ci_changes.jobs_for("UPSTREAM_REF"), set())
         self.assertEqual(ci_changes.jobs_for("scripts/fetch-upstream.sh"), set())

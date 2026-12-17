@@ -53,6 +53,8 @@ RULES = [
             "scripts/cargo_path.py",
             "scripts/layers-allowed.txt",
             "scripts/test_*.py",
+            # What agents run before a push.
+            "scripts/verify",
         ),
         ("lint",),
     ),

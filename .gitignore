@@ -3,3 +3,4 @@
 .DS_Store
 /bridge/node_modules
 /bridge/dist
+__pycache__/
