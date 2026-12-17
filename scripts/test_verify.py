@@ -196,6 +196,10 @@ class Verify(unittest.TestCase):
             mock.patch.object(verify, "has_nextest", lambda: self.nextest),
             mock.patch.object(verify, "workspace_crates", lambda: CRATES),
             mock.patch.object(verify.cargo_path, "ensure"),
+            # A run of these tests must not wait for the machine's own slots.
+            mock.patch.object(
+                verify.cargo_slot, "held", lambda *_args: contextlib.nullcontext({})
+            ),
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -308,6 +312,27 @@ class Verify(unittest.TestCase):
         self.assertEqual(stopped.exception.code, 1)
         report = json.loads(output.getvalue())
         self.assertEqual(self.results(report), ["passed", "failed", "skipped"])
+
+
+class Build(unittest.TestCase):
+    def test_a_build_runs_in_a_slot_with_the_environment_it_was_given(self):
+        with tempfile.TemporaryDirectory() as folder:
+            slots = {"TERN_CARGO_SLOTS": "1", "TERN_CARGO_SLOTS_DIR": folder}
+            seen = []
+
+            def run(command, env=None):
+                holder = json.loads(Path(folder, "slot-1").read_text())
+                seen.append((env["HOME"], env["CARGO_BUILD_JOBS"], holder["command"]))
+                return True, ""
+
+            with mock.patch.dict(os.environ, {**slots, "CARGO_BUILD_JOBS": ""}):
+                os.environ.pop(verify.cargo_slot.HOLDING, None)
+                with mock.patch.object(verify, "run", run), mock.patch.object(
+                    verify.cargo_slot, "performance_cores", return_value=10
+                ):
+                    self.assertTrue(verify.build(["build", "it"], env={"HOME": "/scratch"}))
+            self.assertEqual(seen, [("/scratch", "6", "build it")])
+            self.assertEqual(Path(folder, "slot-1").read_text(), "")
 
 
 class Cache(unittest.TestCase):

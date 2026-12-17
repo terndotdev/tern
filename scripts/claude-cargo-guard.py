@@ -26,8 +26,8 @@ BUILDS = {"build", "b", "check", "c", "clippy", "test", "t"}
 # cargo's options that take the next word, when they come before its command.
 CARGO_VALUES = {"-C", "-Z", "--color", "--config"}
 # Commands and shell words that run the command after them.
-WRAPPERS = {"!", "{", "caffeinate", "command", "do", "else", "elif", "env", "exec", "if", "nice"}
-WRAPPERS |= {"nohup", "proxy", "rtk", "then", "time", "timeout", "until", "while"}
+WRAPPERS = {"!", "{", "caffeinate", "cargo-slot", "command", "do", "else", "elif", "env", "exec"}
+WRAPPERS |= {"if", "nice", "nohup", "proxy", "rtk", "then", "time", "timeout", "until", "while"}
 SHELLS = {"bash", "sh", "zsh"}
 ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)=(.*)", re.DOTALL)
 HEREDOC = re.compile(r"(<<-?\s*(['\"]?)(\w+)\2[^\n]*\n).*?^\s*\3$", re.DOTALL | re.MULTILINE)
