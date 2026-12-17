@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Fails when a dependency between workspace crates breaks the layer rules.
+"""Fails when a dependency between workspace crates breaks the layer rules, or
+a crate outgrows its budget.
 
 Every crate tags itself in its Cargo.toml:
 
@@ -11,18 +12,40 @@ Every crate tags itself in its Cargo.toml:
 
 Edges that break a rule today are listed in scripts/layers-allowed.txt, one
 `from -> to` per line. The list only shrinks: a listed edge that no longer
-breaks a rule fails the check too. See docs/crates.md.
+breaks a rule fails the check too.
+
+A crate has a budget of non-test lines under src/ (scripts/crate_size.py): it
+warns above 12,000 and fails above 20,000. A hub, a crate that 10 or more
+others depend on, fails above 5,000, and scripts/hubs.txt lists every hub. The
+crates over budget today are in scripts/sizes-allowed.txt, one `crate #issue`
+per line. That list only shrinks as well: a crate back in budget fails, and so
+does one the base branch does not list. See docs/crates.md.
 """
 
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 
 import cargo_path
+import crate_size
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALLOWED = os.path.join(ROOT, "scripts", "layers-allowed.txt")
+HUBS = os.path.join(ROOT, "scripts", "hubs.txt")
+SIZES_ALLOWED = "scripts/sizes-allowed.txt"
+
+spec = importlib.util.spec_from_file_location(
+    "ci_changes", os.path.join(ROOT, "scripts", "ci-changes.py")
+)
+ci_changes = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ci_changes)
+
+WARN_LINES = 12_000
+MAX_LINES = 20_000
+HUB_DEPENDENTS = 10
+HUB_LINES = 5_000
 
 RANK = {"foundation": 0, "core": 1, "feature": 2, "app": 3}
 LAYERS = set(RANK) | {"server"}
@@ -134,6 +157,123 @@ def read_allowed():
     return allowed
 
 
+def read_hubs():
+    with open(HUBS, encoding="utf-8") as file:
+        lines = (line.split("#", 1)[0].strip() for line in file)
+        return {line for line in lines if line}
+
+
+def parse_sizes_allowed(text, source):
+    """Returns the issue that will split each crate allowed over its budget."""
+    allowed = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) != 2 or not (parts[1].startswith("#") and parts[1][1:].isdecimal()):
+            sys.exit(f"{source}:{number}: expected `crate #issue`")
+        allowed[parts[0]] = parts[1]
+    return allowed
+
+
+def git(*args):
+    return subprocess.run(
+        ["git", *args], cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+
+
+def base_commit():
+    """The commit the change is compared with, or None when there is none."""
+    event_name = os.environ.get("GITHUB_EVENT_NAME")
+    if not event_name:
+        result = git("merge-base", "origin/main", "HEAD")
+        if result.returncode != 0:
+            print(
+                f"Found no origin/main to compare {SIZES_ALLOWED} with, so CI checks that it "
+                "gained no crate. To check it here: git fetch origin main",
+                file=sys.stderr,
+            )
+            return None
+        return result.stdout.strip()
+    commits = ci_changes.diff_range(event_name, ci_changes.read_event())
+    if commits is None:
+        return None  # A push to main, which the merge queue checked.
+    ci_changes.fetch_missing(commits[0])
+    return commits[0]
+
+
+def base_sizes_allowed():
+    """The base branch's sizes-allowed.txt, or None when there is none to compare with."""
+    base = base_commit()
+    if base is None:
+        return None
+    listed = git("ls-tree", "--name-only", base, "--", SIZES_ALLOWED)
+    if listed.returncode != 0:
+        sys.exit(f"git could not read {base}: {listed.stderr.strip()}")
+    if not listed.stdout:
+        return None
+    return parse_sizes_allowed(
+        git("show", f"{base}:{SIZES_ALLOWED}").stdout, f"{base}:{SIZES_ALLOWED}"
+    )
+
+
+def count_dependents(packages):
+    """How many workspace crates name each crate as a normal or build dependency."""
+    users = {package["name"]: set() for package in packages}
+    for source, target, dev in edges(packages):
+        if not dev:
+            users[target].add(source)
+    return {name: len(sources) for name, sources in users.items()}
+
+
+def check_sizes(lines, dependents, hubs, allowed, base):
+    """Returns the problems and the warnings with each crate's size and the two lists.
+
+    `base` is the base branch's `allowed`, or None when there is nothing to compare with.
+    """
+    problems, warnings = [], []
+    for name in sorted(lines):
+        size, users = lines[name], dependents[name]
+        hub = users >= HUB_DEPENDENTS
+        if hub and name not in hubs:
+            problems.append(
+                f"{name} is a new hub, with {users} dependents: an edit to it rebuilds them all. "
+                "Depend on a smaller crate instead, or add it to scripts/hubs.txt"
+            )
+        elif not hub and name in hubs:
+            problems.append(
+                f"{name} is listed in scripts/hubs.txt but has only {users} dependents; "
+                "delete the line"
+            )
+        budget = HUB_LINES if hub else MAX_LINES
+        what = "a hub's budget" if hub else "the budget"
+        if size > budget:
+            if name not in allowed:
+                problems.append(
+                    f"{name}: {size:,} non-test lines, over {what} of {budget:,}; split it"
+                )
+        elif name in allowed:
+            problems.append(
+                f"{name} is listed in {SIZES_ALLOWED} but its {size:,} non-test lines fit "
+                f"{what} of {budget:,}; delete the line"
+            )
+        elif size > WARN_LINES:
+            warnings.append(
+                f"{name}: {size:,} non-test lines; it fails above {budget:,}, so put new code "
+                "in another crate or split it"
+            )
+    for listed, path in ((hubs, "scripts/hubs.txt"), (allowed, SIZES_ALLOWED)):
+        for name in sorted(set(listed) - set(lines)):
+            problems.append(f"{name} is listed in {path} but is no crate; delete the line")
+    if base is not None:
+        for name in sorted(set(allowed) - set(base)):
+            problems.append(
+                f"{name} was added to {SIZES_ALLOWED}, which only shrinks; split the crate instead"
+            )
+    return problems, warnings
+
+
 def main():
     packages = metadata()["packages"]
     tags, problems = read_tags(packages)
@@ -157,12 +297,31 @@ def main():
             "but no longer breaks a rule; delete the line"
         )
 
+    with open(os.path.join(ROOT, SIZES_ALLOWED), encoding="utf-8") as file:
+        sizes_allowed = parse_sizes_allowed(file.read(), SIZES_ALLOWED)
+    size_problems, warnings = check_sizes(
+        {
+            package["name"]: crate_size.non_test_lines(os.path.dirname(package["manifest_path"]))
+            for package in packages
+        },
+        count_dependents(packages),
+        read_hubs(),
+        sizes_allowed,
+        base_sizes_allowed(),
+    )
+    problems += size_problems
+
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
     if problems:
         print("Crate layers (docs/crates.md):", file=sys.stderr)
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)
         return 1
-    print(f"Crate layers: {len(packages)} crates, {len(allowed)} allowed edges left.")
+    print(
+        f"Crate layers: {len(packages)} crates, {len(allowed)} allowed edges left, "
+        f"{len(sizes_allowed)} crates allowed over budget."
+    )
     return 0
 
 

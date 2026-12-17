@@ -58,13 +58,16 @@ jobs:
         run: python3 -I scripts/ci-macos-retry.py snapshot >> "$GITHUB_OUTPUT"
 
   # Formatting, colors from the theme only (docs/ui.md), crate layers
-  # (docs/crates.md) and the scripts' own tests. Nothing compiles.
+  # and sizes (docs/crates.md) and the scripts' own tests. Nothing compiles.
   lint:
     needs: changes
     if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-latest
     steps:
+      # The base commit too, which check-layers.py compares its size list with.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
       - run: cargo fmt --all --check
       - run: ./scripts/check-colors.sh
       - run: ./scripts/check-layers.py

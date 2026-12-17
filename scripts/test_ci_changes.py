@@ -88,6 +88,10 @@ class Rules(unittest.TestCase):
         self.assertEqual(ci_changes.jobs_for("scripts/cargo-path.sh"), {"lint"})
         self.assertEqual(ci_changes.jobs_for("scripts/cargo_path.py"), {"lint"})
 
+    def test_the_layer_check_and_its_lists_run_lint(self):
+        for name in ("check-layers.py", "crate_size.py", "hubs.txt", "sizes-allowed.txt"):
+            self.assertEqual(ci_changes.jobs_for(f"scripts/{name}"), {"lint"})
+
     def test_the_scripts_tests_run_in_lint(self):
         self.assertEqual(ci_changes.jobs_for("scripts/test_ci_changes.py"), {"lint"})
 

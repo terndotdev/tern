@@ -1,0 +1,10 @@
+# Crates that 10 or more workspace crates depend on (docs/crates.md, "Budgets").
+# An edit to one rebuilds all of them, so a hub has a smaller size budget, and
+# scripts/check-layers.py fails until a new hub is listed here.
+tern-backend
+tern-core
+tern-l10n
+tern-protocol
+tern-server-store
+tern-server-wire
+tern-ui

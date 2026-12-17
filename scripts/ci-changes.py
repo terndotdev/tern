@@ -51,7 +51,10 @@ RULES = [
             "scripts/check-colors.sh",
             "scripts/check-layers.py",
             "scripts/cargo_path.py",
+            "scripts/crate_size.py",
+            "scripts/hubs.txt",
             "scripts/layers-allowed.txt",
+            "scripts/sizes-allowed.txt",
             "scripts/test_*.py",
             # What agents run before a push, and the hook that points them at it.
             "scripts/verify",
@@ -120,26 +123,33 @@ def git(*args, capture=False):
     return result.stdout if capture else None
 
 
+def fetch_missing(commit):
+    # The checkout is shallow, so a queue's base, which is not the head's
+    # parent once several pull requests are queued, may need fetching.
+    present = subprocess.run(
+        ["git", "cat-file", "-e", f"{commit}^{{commit}}"], stderr=subprocess.DEVNULL
+    )
+    if present.returncode != 0:
+        git("fetch", "--no-tags", "--depth=1", "origin", commit)
+
+
 def changed_paths(base, head):
     for commit in (base, head):
-        # The checkout is shallow, so a queue's base, which is not the head's
-        # parent once several pull requests are queued, may need fetching.
-        present = subprocess.run(
-            ["git", "cat-file", "-e", f"{commit}^{{commit}}"], stderr=subprocess.DEVNULL
-        )
-        if present.returncode != 0:
-            git("fetch", "--no-tags", "--depth=1", "origin", commit)
+        fetch_missing(commit)
     return git("diff", "--name-only", base, head, capture=True).splitlines()
+
+
+def read_event():
+    event_path = os.environ.get("GITHUB_EVENT_PATH")
+    if not event_path:
+        return {}
+    with open(event_path, encoding="utf-8") as file:
+        return json.load(file)
 
 
 def jobs_for_event():
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
-    event_path = os.environ.get("GITHUB_EVENT_PATH")
-    event = {}
-    if event_path:
-        with open(event_path, encoding="utf-8") as file:
-            event = json.load(file)
-    commits = diff_range(event_name, event)
+    commits = diff_range(event_name, read_event())
     if commits is None:
         print(f"{event_name or 'This event'} runs every job", file=sys.stderr)
         return set(JOBS)
