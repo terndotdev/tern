@@ -13,3 +13,6 @@
 
 pub mod threads;
 pub mod turns;
+
+#[cfg(test)]
+mod invariants;

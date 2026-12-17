@@ -12,3 +12,6 @@
 pub mod composer_context;
 pub mod search;
 pub mod shell;
+
+#[cfg(test)]
+mod invariants;
