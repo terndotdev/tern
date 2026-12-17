@@ -114,6 +114,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(ci_changes.jobs_for("scripts/cargo-slot"), {"lint"})
         self.assertEqual(ci_changes.jobs_for("scripts/cargo_slot.py"), {"lint"})
         self.assertEqual(ci_changes.jobs_for("scripts/claude-cargo-guard.py"), {"lint"})
+        self.assertEqual(ci_changes.jobs_for("scripts/seed-target.py"), {"lint"})
         self.assertEqual(ci_changes.jobs_for(".claude/settings.json"), {"lint"})
 
     def test_upstream_needs_no_job(self):
