@@ -22,9 +22,9 @@ use tern_core::menus::relative_path;
 use tern_ui::copy_feedback::copy_from_menu;
 use tern_ui::look::{self, Lucide, Spinner};
 
-/// The largest image read from the web, so a huge download cannot fill
-/// memory.
-const WEB_LIMIT: u64 = 64 * 1024 * 1024;
+/// The largest image read from the web or a file, so a huge one cannot
+/// fill memory.
+const READ_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// The longest a web image is waited for, so one that never comes, among a
 /// README's many badges, does not hold a thread for good.
@@ -248,13 +248,31 @@ pub fn load(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Task<Optio
         },
         Source::File(path) => {
             let path = path.clone();
-            executor.spawn(async move { std::fs::read(path).ok().and_then(decode) })
+            executor.spawn(async move { read_file(&path).and_then(decode) })
         }
         Source::Web(url) => {
             let url = url.to_string();
             executor.spawn(async move { fetch(&url).and_then(decode) })
         }
     })
+}
+
+/// The bytes of the image file at `path`, at most [`READ_LIMIT`] of them.
+/// The path can come from what a document says, so only a regular file is
+/// opened: a device such as `/dev/zero` would never end, and a pipe would
+/// hold the thread until something writes to it.
+fn read_file(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(READ_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= READ_LIMIT).then_some(bytes)
 }
 
 /// The bytes of a web image. ureq blocks, so it runs on a background
@@ -269,7 +287,7 @@ fn fetch(url: &str) -> Option<Vec<u8>> {
     response
         .body_mut()
         .with_config()
-        .limit(WEB_LIMIT)
+        .limit(READ_LIMIT)
         .read_to_vec()
         .ok()
 }
@@ -880,4 +898,22 @@ fn media_state(item: &ViewerItem, cx: &mut App) -> Option<MediaState> {
     })
     .detach();
     Some(MediaState::Loading)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::read_file;
+
+    #[test]
+    fn only_a_regular_file_is_read_as_an_image() {
+        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(read_file(&crate_dir.join("Cargo.toml")).is_some());
+        assert_eq!(read_file(crate_dir), None);
+        assert_eq!(read_file(&crate_dir.join("missing.png")), None);
+        // A device that never ends is refused before it is opened.
+        #[cfg(unix)]
+        assert_eq!(read_file(Path::new("/dev/zero")), None);
+    }
 }
