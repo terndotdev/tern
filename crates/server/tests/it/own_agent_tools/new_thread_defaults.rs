@@ -132,25 +132,16 @@ async fn a_saved_worktree_workspace_applies_inside_a_thread() -> TestResult {
     let mut fixture = Fixture::open().await?;
     fixture.start().await?;
     let root = fixture.project_root();
-    let git = |args: &[&str]| -> TestResult {
-        let status = std::process::Command::new("git")
-            .args([
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-            ])
-            .args(args)
-            .current_dir(&root)
-            .status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("git {args:?} failed in the fixture project").into())
-        }
-    };
-    git(&["init", "--quiet", "--initial-branch=main"])?;
-    git(&["commit", "--quiet", "--allow-empty", "-m", "Fixture"])?;
+    // Bounded, and off the runtime so a stalled Git cannot hold a worker.
+    let repository = root.clone();
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        git(&repository, &["init", "--quiet"])?;
+        git(
+            &repository,
+            &["commit", "--quiet", "--allow-empty", "-m", "Fixture"],
+        )
+    })
+    .await??;
 
     let shell = launched(&fixture, omitted()).await?;
     assert!(shell["worktreePath"].is_null(), "{shell}");
@@ -175,5 +166,24 @@ async fn a_saved_worktree_workspace_applies_inside_a_thread() -> TestResult {
     root_strategy["workspaceStrategy"] = json!({"type": "root"});
     let shell = launched(&fixture, root_strategy).await?;
     assert!(shell["worktreePath"].is_null(), "{shell}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_mode_option_cannot_reach_past_the_callers_ceiling() -> TestResult {
+    let mut fixture = Fixture::open().await?;
+    fixture.start().await?;
+    fixture.providers[0]["models"][1]["capabilities"] = json!({"optionDescriptors": [
+        {"id": "mode", "role": "mode", "type": "select", "options": [{"id": "unrestricted"}]},
+    ]});
+    let mut saved = model(DEFAULT);
+    saved["options"] = json!([{"id": "mode", "value": "unrestricted"}]);
+    save(&fixture, json!({"defaultModelSelection": saved})).await?;
+    let refused = fixture.invoke("tern_thread_launch", omitted()).await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert!(
+        refused.to_string().contains("Settings / New Thread"),
+        "{refused}"
+    );
     Ok(())
 }

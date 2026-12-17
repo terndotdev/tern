@@ -209,9 +209,21 @@ impl AgentTools<'_> {
                     })
                     .unwrap_or("approval-required");
             }
-            if requested_used {
+            // A saved default is held to the caller's ceiling as a named model is, so an option
+            // that sets the agent's own mode cannot reach past the caller through it.
+            if chosen.is_some() {
                 let held = model_selection(caller.get("modelSelection")).ok();
-                check_model(&model, provider, held.as_ref(), &limit.runtime_mode)?;
+                check_model(&model, provider, held.as_ref(), &limit.runtime_mode).map_err(
+                    |error| {
+                        if requested_used {
+                            error
+                        } else {
+                            format!(
+                                "The model in Settings / New Thread cannot start this thread: {error}"
+                            )
+                        }
+                    },
+                )?;
             }
             remembered_options::fill(&mut model, self.settings, provider);
         }
