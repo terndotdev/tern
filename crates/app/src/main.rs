@@ -469,7 +469,7 @@ fn main() -> std::process::ExitCode {
             tern_terminal_view::terminal_view::init(cx);
             tern_preview_view::panel::init(cx);
             thread_view::init(cx);
-            workspace::model_picker::init(cx);
+            tern_providers_view::model_picker::init(cx);
             workspace::install_scheduled(cx);
             workspace::install_listings(cx);
             workspace::install_usage(cx);

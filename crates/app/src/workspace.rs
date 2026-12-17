@@ -37,7 +37,6 @@ use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, RunId, ThreadId};
 use tern_protocol::project::ProjectMutation;
 use tern_protocol::search::ThreadSearchMatch;
-use tern_protocol::server::{OptionDescriptor, OptionKind};
 use tern_protocol::server::{ServerConfig, ServerSettings, SettingsPatch};
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::shell::ThreadShell;
@@ -110,7 +109,7 @@ mod mcp_sign_in;
 mod menus;
 mod mini_player;
 mod model_options;
-pub mod model_picker;
+mod model_picker;
 mod open_files;
 mod open_in_editor;
 mod own_panel;
@@ -280,7 +279,7 @@ pub struct Workspace {
     /// Ends the undo notice a while after the latest action.
     _undo_expiry: Option<Task<()>>,
     /// The composer's model picker.
-    model_picker: model_picker::ModelPicker,
+    model_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
     /// The composer's permissions picker, which a shortcut opens.
     mode_picker_focus: FocusHandle,
     /// The picker open now, if any.
@@ -469,7 +468,7 @@ impl Workspace {
             }));
         });
         let git = git::DraftGit::new(window, cx);
-        let model_picker = model_picker::ModelPicker::new(window, cx);
+        let model_picker = model_picker::new(window, cx);
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let saved_panels = prefs::get(cx).panels;
@@ -907,7 +906,6 @@ impl Workspace {
             return;
         }
         self.locale = locale;
-        let strings = l10n::strings(locale);
         self.connect_form.relocalize(locale, window, cx);
         self.search.update(cx, |input, cx| {
             input.set_placeholder(sidebar_text(cx).search_placeholder, window, cx)
@@ -918,7 +916,7 @@ impl Workspace {
             cx,
         );
         self.model_picker
-            .relocalize(strings.search_models, window, cx);
+            .update(cx, |picker, cx| picker.relocalize(locale, window, cx));
         self.thread_view
             .update(cx, |view, cx| view.relocalize(locale, window, cx));
         cx.notify();

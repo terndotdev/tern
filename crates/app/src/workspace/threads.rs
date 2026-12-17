@@ -104,7 +104,7 @@ impl Workspace {
         // While the model picker is open, the same keys pick its models, as
         // upstream binds them only while it is closed. A shortcut with no
         // context outranks the picker's own in GPUI, so it hands them over.
-        if self.model_picker.open {
+        if self.model_picker.read(cx).is_open() {
             self.picker_jump(index + 1, cx);
             return;
         }
@@ -374,7 +374,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if picker == Picker::Model {
-            let open = !self.model_picker.open;
+            let open = !self.model_picker.read(cx).is_open();
             self.set_model_picker_open(open, window, cx);
             return;
         }

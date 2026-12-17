@@ -54,7 +54,10 @@ const FIND_CONTEXTS: &[(&str, FindSurface)] = &[
     ("Dialog", FindSurface::Blocked),
     ("Sheet", FindSurface::Blocked),
     (launcher::CONTEXT, FindSurface::Blocked),
-    (model_picker::CONTEXT, FindSurface::Blocked),
+    (
+        tern_providers_view::model_picker::CONTEXT,
+        FindSurface::Blocked,
+    ),
     (
         tern_search_view::palette::FILE_PICKER_CONTEXT,
         FindSurface::Blocked,
@@ -326,7 +329,7 @@ mod tests {
             "PopupMenu",
             "PopoverContent",
             super::launcher::CONTEXT,
-            super::model_picker::CONTEXT,
+            tern_providers_view::model_picker::CONTEXT,
             tern_search_view::palette::FILE_PICKER_CONTEXT,
         ] {
             assert_eq!(
