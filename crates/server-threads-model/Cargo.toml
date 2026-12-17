@@ -17,6 +17,8 @@ pure = true
 # NFC and NFKD for the palette queries a thread visit records, as upstream's
 # `String.prototype.normalize`; already in the lock through `url`.
 icu_normalizer.workspace = true
+# `withMessageSenderNote`'s leading command, as the server crates match it.
+regex = "1"
 serde_json.workspace = true
 tern-server-projection-model.workspace = true
 tern-server-wire.workspace = true

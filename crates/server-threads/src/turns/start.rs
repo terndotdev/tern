@@ -3,7 +3,8 @@
 //! (`provider-session.attached`), loads the provider thread (`ensureThread` the first time,
 //! `resumeThread` once the session lost it), writes the running transition in one transaction
 //! guarded by the run still starting, starts ingesting the session's events, then starts the turn.
-//! The effect succeeds once the adapter accepted the turn.
+//! The effect succeeds once the adapter accepted the turn. What it decides from what it reads is
+//! `tern_server_threads_model`'s `turns::start`.
 
 use std::sync::Arc;
 
@@ -14,7 +15,7 @@ use serde_json::{Map, Value, json};
 use super::batch::Batch;
 use super::ids;
 use super::run::{self, Run};
-use super::schemas::{self, PROVIDER_THREAD};
+use super::schemas;
 use super::write::{self, Domain, Writer};
 use super::{Session, Turns};
 use crate::threads::thread::{self, iso};
@@ -22,7 +23,17 @@ use tern_server_provider::failure::{
     ProviderFailureInput, make_provider_failure, terminal_failure,
 };
 use tern_server_provider::{AdapterError, Operation};
-use tern_server_wire::schema::js_trim;
+use tern_server_threads_model::turns::start::{
+    Command, CommandTarget, FailureOf, PendingContext, PromptFacts, RESUME_UNSUPPORTED, Running,
+    RunningEvents, RunningFacts, Settle, SettleFacts, TurnFacts, TurnOperation, Usage, attached,
+    budget_text, carry_missed, command_settle, compacts_empty_thread, compacts_without_history,
+    empty_compaction, failed_start_terminal, handoff_usage, latest_measured, load_key, open_input,
+    outcome_unknown, prompt, resume_unsupported, resume_unsupported_settle, retired_side_chat,
+    running, running_events, session_driver, settle_events, side_chat_context, start_failure,
+    turn_input, turn_operation, windowed_usage,
+};
+
+pub(super) use tern_server_threads_model::turns::start::with_sender_note;
 
 /// What the start reads of a starting run.
 pub(super) struct Context {
@@ -209,75 +220,6 @@ pub(super) fn write_events(
         batch.projected = Some(sequence);
     }
     Ok(())
-}
-
-/// `providerThreadLoadKey`: the provider thread as the runtime knows it, with the model and the
-/// runtime policy it was loaded with. A turn with another model, mode or folder loads the thread
-/// again (`resumeThread`), which hands the adapter the new ones.
-fn load_key(
-    provider_thread: &Map<String, Value>,
-    model_selection: &Value,
-    policy: &Value,
-) -> String {
-    let native = &provider_thread
-        .get("nativeThreadRef")
-        .unwrap_or(&Value::Null);
-    let thread = match (native["driver"].as_str(), native["nativeId"].as_str()) {
-        (Some(driver), Some(id)) => format!("{driver}:{id}"),
-        _ => text(provider_thread, "id").to_owned(),
-    };
-    json!([thread, model_selection, policy]).to_string()
-}
-
-/// The provider thread a running turn writes: the loaded one with the stored one's identity,
-/// in schema order. Fields neither has stay absent.
-fn running_provider_thread(
-    loaded: &Map<String, Value>,
-    stored: &Map<String, Value>,
-    context_usage: Value,
-    session: &Session,
-    run: &Map<String, Value>,
-    app_thread_id: &str,
-    now: &str,
-) -> Map<String, Value> {
-    let first = stored
-        .get("firstRunOrdinal")
-        .filter(|ordinal| !ordinal.is_null())
-        .cloned()
-        .unwrap_or_else(|| run["ordinal"].clone());
-    let overrides: [(&str, Value); 14] = [
-        ("contextUsage", context_usage),
-        ("id", stored["id"].clone()),
-        ("driver", json!(session.driver)),
-        ("providerInstanceId", run["providerInstanceId"].clone()),
-        ("providerSessionId", json!(session.id)),
-        ("appThreadId", json!(app_thread_id)),
-        ("ownerNodeId", stored["ownerNodeId"].clone()),
-        ("firstRunOrdinal", first),
-        ("lastRunOrdinal", run["ordinal"].clone()),
-        ("handoffIds", stored["handoffIds"].clone()),
-        (
-            "forkedFrom",
-            loaded
-                .get("forkedFrom")
-                .filter(|from| !from.is_null())
-                .or_else(|| stored.get("forkedFrom"))
-                .cloned()
-                .unwrap_or_default(),
-        ),
-        ("status", json!("active")),
-        ("createdAt", stored["createdAt"].clone()),
-        ("updatedAt", json!(now)),
-    ];
-    let mut out = Map::new();
-    for (key, _) in PROVIDER_THREAD {
-        if let Some((_, value)) = overrides.iter().find(|(field, _)| field == key) {
-            out.insert((*key).to_owned(), value.clone());
-        } else if let Some(value) = loaded.get(*key) {
-            out.insert((*key).to_owned(), value.clone());
-        }
-    }
-    out
 }
 
 /// `RuntimePolicyV2.resolve`'s `workspace`: the tracked folders the thread reaches, which
@@ -492,39 +434,16 @@ impl Turns {
             .map_err(|error| Failure::from(error.to_string()))?;
         // A compaction carries no inline history, so with a full summary still pending the native
         // session holds none of the conversation: compacting it would summarize nothing.
-        let native_id = context.provider_thread["nativeThreadRef"]["nativeId"].as_str();
-        if compact
-            && !session.has_operation(Operation::InjectHistory)
-            && pending_handoffs.iter().any(|handoff| {
-                let delivery = &handoff["delivery"];
-                handoff["strategy"] == "full_thread_summary"
-                    && (native_id.is_none()
-                        || delivery["nativeThreadId"].as_str() != native_id
-                        || delivery["status"] == "pending")
-            })
-        {
+        if compacts_without_history(
+            compact,
+            session.has_operation(Operation::InjectHistory),
+            &pending_handoffs,
+            context.provider_thread["nativeThreadRef"]["nativeId"].as_str(),
+        ) {
             self.settle_before_start(
                 &thread_id,
                 text(&context.run, "id"),
-                Settle {
-                    signal: "empty-compaction",
-                    status: "failed",
-                    started: true,
-                    provider_instance_id: None,
-                    item_provider_thread_id: None,
-                    item: vec![
-                        ("title", json!("Nothing to compact yet")),
-                        ("type", json!("compaction")),
-                        ("driver", json!(session.driver)),
-                        (
-                            "summary",
-                            json!(
-                                "This thread's earlier conversation reaches the agent with your next message. Send a message before compacting."
-                            ),
-                        ),
-                    ],
-                    provider_thread_update: true,
-                },
+                empty_compaction(&session.driver),
             )
             .await;
             return Err(Failure::Settled { failed: true });
@@ -697,33 +616,24 @@ impl Turns {
             None
         };
         // A Resume with no pending context to prompt with needs the provider's native resume.
-        let carries_pending_context = !pending_handoffs.is_empty()
-            || side_chat_handoff.is_some()
-            || recovery.is_some()
-            || !context.restart_note.is_empty()
-            || missed
+        let pending = PendingContext {
+            handoffs: !pending_handoffs.is_empty(),
+            side_chat: side_chat_handoff.is_some(),
+            recovery: recovery.is_some(),
+            restart_note: !context.restart_note.is_empty(),
+            missed: missed
                 .as_ref()
-                .is_some_and(|missed| !missed.items.is_empty() || !missed.attachments.is_empty());
-        if context.resume
-            && !session.has_operation(Operation::ResumeTurn)
-            && !carries_pending_context
-        {
+                .is_some_and(|missed| !missed.items.is_empty() || !missed.attachments.is_empty()),
+        };
+        if resume_unsupported(
+            context.resume,
+            session.has_operation(Operation::ResumeTurn),
+            pending,
+        ) {
             self.settle_before_start(
                 &thread_id,
                 text(&context.run, "id"),
-                Settle {
-                    signal: "resume-unsupported",
-                    status: "failed",
-                    started: false,
-                    provider_instance_id: None,
-                    item_provider_thread_id: None,
-                    item: vec![
-                        ("title", json!("Native resume is unavailable")),
-                        ("type", json!("error")),
-                        ("failure", failure(RESUME_UNSUPPORTED)),
-                    ],
-                    provider_thread_update: false,
-                },
+                resume_unsupported_settle(failure(RESUME_UNSUPPORTED)),
             )
             .await;
             return Err(Failure::Settled { failed: true });
@@ -735,106 +645,46 @@ impl Turns {
             .await
             .map_err(Failure::from)?;
         let now = iso(Timestamp::now().as_millisecond());
-        let running_thread = running_provider_thread(
-            &loaded,
-            &context.provider_thread,
+        let running = running(
+            &RunningFacts {
+                thread: &context.thread,
+                run: &context.run,
+                attempt: &context.attempt,
+                root_node: &context.root_node,
+                stored: &context.provider_thread,
+                loaded: &loaded,
+                driver: &session.driver,
+                session_id: &session.id,
+                now: &now,
+            },
             context_usage,
-            &session,
-            &context.run,
-            &thread_id,
-            &now,
         );
-        let mut running_run = context.run.clone();
-        running_run.insert("status".into(), json!("running"));
-        if running_run.get("startedAt").is_none_or(Value::is_null) {
-            running_run.insert("startedAt".into(), json!(now));
-        }
-        let native_thread_id = running_thread
-            .get("nativeThreadRef")
-            .and_then(|reference| reference["nativeId"].as_str())
-            .map(str::to_owned);
-        let mut running_attempt = Map::new();
-        for (key, value) in &context.attempt {
-            running_attempt.insert(key.clone(), value.clone());
-            if key == "id"
-                && let Some(native) = &native_thread_id
-            {
-                running_attempt.insert("nativeThreadId".into(), json!(native));
-            }
-        }
-        running_attempt.insert("status".into(), json!("running"));
-        running_attempt.insert("startedAt".into(), json!(now));
-        running_attempt.insert(
-            "startedModes".into(),
-            json!({
-                "runtimeMode": context.thread["runtimeMode"],
-                "interactionMode": context.thread["interactionMode"],
-            }),
-        );
-        let mut running_root = context.root_node.clone();
-        running_root.insert("status".into(), json!("running"));
-        running_root.insert("startedAt".into(), json!(now));
-
         let run_id = text(&context.run, "id").to_owned();
         let attempt_id = text(&context.attempt, "id").to_owned();
         let root_id = text(&context.root_node, "id").to_owned();
-        let run_scoped = |kind: &'static str, payload: &Map<String, Value>| Domain {
-            kind,
-            thread_id: thread_id.clone(),
-            run_id: Some(run_id.clone()),
-            node_id: Some(root_id.clone()),
-            provider_instance_id: Some(instance_id.clone()),
-            occurred_at: now.clone(),
-            payload: payload.clone(),
-            ..Domain::default()
-        };
-        let mut events = vec![
-            Domain {
-                kind: "provider-session.updated",
-                thread_id: thread_id.clone(),
-                driver: Some(session.driver.clone()),
-                provider_instance_id: Some(instance_id.clone()),
-                occurred_at: now.clone(),
-                payload: session.reported()?,
-                ..Domain::default()
+        let mut events = running_events(
+            &running,
+            RunningEvents {
+                thread_id: &thread_id,
+                instance_id: &instance_id,
+                driver: &session.driver,
+                now: &now,
+                session: session.reported()?,
+                fork_consumed: native_fork
+                    .as_ref()
+                    .map(|fork| fork.consumed(&running.provider_thread, &now)),
+                recovered_item: recovery
+                    .as_ref()
+                    .map(|(_, recovered)| recovered.item.clone()),
             },
-            Domain {
-                kind: "provider-thread.updated",
-                thread_id: thread_id.clone(),
-                driver: Some(session.driver.clone()),
-                provider_instance_id: Some(instance_id.clone()),
-                occurred_at: now.clone(),
-                payload: running_thread.clone(),
-                ..Domain::default()
-            },
-            run_scoped("run.updated", &running_run),
-            run_scoped("run-attempt.updated", &running_attempt),
-            run_scoped("node.updated", &running_root),
-        ];
-        if let Some(fork) = &native_fork {
-            events.insert(
-                2,
-                run_scoped(
-                    "context-transfer.updated",
-                    &fork.consumed(&running_thread, &now),
-                ),
-            );
-        }
-        // Shown only once the replacement session commits with the running transition.
-        if let Some((_, recovered)) = &recovery {
-            events.insert(
-                2,
-                Domain {
-                    kind: "turn-item.updated",
-                    thread_id: thread_id.clone(),
-                    run_id: Some(run_id.clone()),
-                    provider_instance_id: Some(instance_id.clone()),
-                    occurred_at: now.clone(),
-                    payload: recovered.item.clone(),
-                    ..Domain::default()
-                },
-            );
-        }
+        );
+        let Running {
+            provider_thread: running_thread,
+            run: running_run,
+            attempt: running_attempt,
+            root_node: running_root,
+            native_thread_id,
+        } = running;
         let session_writer = Writer {
             command_id: None,
             event_command_id: None,
@@ -910,21 +760,15 @@ impl Turns {
 
         // The turn starts once the baseline is captured.
         let _ = baseline.await;
-        let message = &context.message;
         // `startWithHandoffs`: the handed over conversation rides ahead of the user's text; a
         // command's turn leaves it for the next turn.
         let user_text = with_sender_note(
             provider_message,
             &crate::composer_context::message_for_provider(provider_message),
         );
-        let mut prompt = user_text.clone();
         // The note of work a restart cut rides ahead of the message, in the budget too.
         let restart_note = context.restart_note.as_str();
-        let budget_text = if restart_note.is_empty() {
-            user_text.clone()
-        } else {
-            format!("{restart_note}\n\n{user_text}")
-        };
+        let budget_text = budget_text(&user_text, restart_note);
         let mut delivered_context = String::new();
         let mut delivered = Vec::new();
         let (mut handoffs, delivered_items) = self
@@ -963,18 +807,7 @@ impl Turns {
             }
             // Missed images ride on the prompt, as history delivery is text only.
             if !compact && !slash_command {
-                let current: Vec<Value> = attachments
-                    .iter()
-                    .map(|attachment| attachment["id"].clone())
-                    .collect();
-                let mut carried: Vec<Value> = missed
-                    .attachments
-                    .into_iter()
-                    .filter(|attachment| !current.contains(&attachment["id"]))
-                    .collect();
-                carried_missed = !carried.is_empty();
-                carried.append(&mut attachments);
-                attachments = carried;
+                (attachments, carried_missed) = carry_missed(missed.attachments, attachments);
             }
         }
         if !handoffs.is_empty() {
@@ -1007,92 +840,66 @@ impl Turns {
             }
         }
         // Like history, the side chat context waits for a turn that sends a prompt.
-        let side_chat_context = match &side_chat_handoff {
-            Some(handoff) if !compact && !slash_command => text(handoff, "summaryText"),
-            _ => "",
-        };
-        let inline = [delivered_context.as_str(), side_chat_context, restart_note]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        // Pending context or images turn a Resume into a prompted turn, which needs a request.
-        let prompted = !inline.is_empty() || carried_missed;
-        let resume = context.resume && !prompted;
-        if !slash_command {
-            let request = if context.resume && prompted && user_text.is_empty() {
-                super::manual::RESUME_PROMPT
-            } else {
-                user_text.as_str()
-            };
-            prompt = super::handoff::with_inline_context(&inline, request);
-        }
-        let mut input = json!({
-            "appThread": app_thread.map(Value::Object).unwrap_or(Value::Null),
-            "threadId": thread_id,
-            "runId": run_id,
-            "runOrdinal": context.run["ordinal"],
-            "providerTurnOrdinal": context.provider_turn_ordinal,
-            "nativeThreadHasTurns": native_thread_has_turns,
-            "attemptId": attempt_id,
-            "rootNodeId": root_id,
-            "providerThread": running_thread,
-            "message": {
-                "messageId": message["id"],
-                "text": prompt,
-                "attachments": attachments,
-                "createdBy": message["createdBy"],
-                "creationSource": message["creationSource"],
-            },
-            "modelSelection": model_selection,
-            "runtimePolicy": runtime_policy,
+        let side_chat_context =
+            side_chat_context(side_chat_handoff.as_ref(), compact, slash_command);
+        let prompt = prompt(&PromptFacts {
+            user_text: &user_text,
+            delivered_context: &delivered_context,
+            side_chat_context,
+            restart_note,
+            carried_missed,
+            resume: context.resume,
+            slash_command,
         });
-        if prompt != user_text {
-            input["inlineContextLength"] =
-                json!(prompt.encode_utf16().count() - user_text.encode_utf16().count());
-        }
-        // A native resume sends no message, only the id of the one that asked for it.
-        if resume && let Some(fields) = input.as_object_mut() {
-            fields.shift_remove("message");
-            fields.insert("messageId".into(), message["id"].clone());
-        }
-        // `/compact` alone runs the provider's compaction, which a session may not have.
-        let operation = if resume {
-            Some(Operation::ResumeTurn)
-        } else if !compact {
-            Some(Operation::StartTurn)
-        } else {
-            session
-                .has_operation(Operation::CompactThread)
-                .then_some(Operation::CompactThread)
-        };
+        let input = turn_input(&TurnFacts {
+            app_thread: app_thread.as_ref(),
+            thread_id: &thread_id,
+            run_id: &run_id,
+            run_ordinal: &context.run["ordinal"],
+            provider_turn_ordinal: context.provider_turn_ordinal,
+            native_thread_has_turns,
+            attempt_id: &attempt_id,
+            root_node_id: &root_id,
+            provider_thread: &running_thread,
+            message: &context.message,
+            prompt: &prompt,
+            user_text: &user_text,
+            attachments: &attachments,
+            model_selection: &model_selection,
+            runtime_policy: &runtime_policy,
+        });
+        let operation = turn_operation(
+            prompt.resume,
+            compact,
+            session.has_operation(Operation::CompactThread),
+            session.has_operation(Operation::ResumeTurn),
+        );
         let started = match operation {
-            // Pending context that ended up delivered natively leaves a resume to the provider.
-            Some(Operation::ResumeTurn) if !session.has_operation(Operation::ResumeTurn) => {
-                Err(failure(RESUME_UNSUPPORTED))
-            }
-            Some(operation) => session
+            Ok(operation) => session
                 .runtime
-                .run(operation, input)
+                .run(
+                    match operation {
+                        TurnOperation::ResumeTurn => Operation::ResumeTurn,
+                        TurnOperation::StartTurn => Operation::StartTurn,
+                        TurnOperation::CompactThread => Operation::CompactThread,
+                    },
+                    input,
+                )
                 .await
                 .map(|_| ())
                 .map_err(|error| described(&error).unwrap_or_else(|| failure(&error.to_string()))),
-            None => Err(failure(COMPACTION_UNSUPPORTED)),
+            Err(unsupported) => Err(failure(unsupported)),
         };
         if let Err(failure) = started {
             // The run is running: end it through its stream, as a turn that failed, the failure
             // written when the run settles. The effect that started it succeeded.
-            let terminal = json!({
-                "type": "turn.terminal",
-                "driver": session.driver,
-                "status": "failed",
-                "providerThreadId": provider_thread_id,
-                "providerTurnId": ids::failed_provider_turn(&session.driver, &context.attempt),
-                "failureItemOrdinal": context.provider_turn_ordinal * 100 + 1,
-                "threadDisposition": "reusable",
-                "failure": failure,
-                "failureItemPersisted": false,
-            });
+            let terminal = failed_start_terminal(
+                &session.driver,
+                &provider_thread_id,
+                &ids::failed_provider_turn(&session.driver, &context.attempt),
+                context.provider_turn_ordinal,
+                failure,
+            );
             session.hub.publish(&terminal);
             return Ok(true);
         }
@@ -1146,22 +953,7 @@ impl Turns {
             return Ok(Some(None));
         }
         let updated_at = iso(Timestamp::now().as_millisecond());
-        let mut events: Vec<Domain> = carried
-            .into_iter()
-            .map(|mut handoff| {
-                handoff.insert("status".into(), json!("superseded"));
-                handoff.insert("updatedAt".into(), json!(updated_at));
-                Domain {
-                    kind: "context-handoff.updated",
-                    thread_id: thread_id.to_owned(),
-                    run_id: Some(text(&context.run, "id").to_owned()),
-                    provider_instance_id: Some(text(&context.run, "providerInstanceId").to_owned()),
-                    occurred_at: updated_at.clone(),
-                    payload: handoff,
-                    ..Domain::default()
-                }
-            })
-            .collect();
+        let mut events = retired_side_chat(carried, thread_id, &context.run, &updated_at);
         let retired = self
             .write_if_starting(
                 thread_id,
@@ -1275,24 +1067,13 @@ impl Turns {
             })?;
             routes.insert(session_id.clone(), hub.clone());
         }
-        let mut input = json!({
-            "threadId": thread_id,
-            "providerSessionId": session_id,
-            "modelSelection": model_selection,
-            "runtimePolicy": runtime_policy,
-        });
-        // A session opened again for a thread it served before, once a detach or the idle
-        // release closed it, loads the native thread as it opens. The ACP drivers read no
-        // `resumeFromSession`, so it is not sent.
-        if provider_thread["status"] != "error"
-            && let Some(native) = provider_thread["nativeThreadRef"]["nativeId"].as_str()
-        {
-            input["initialNativeThreadId"] = json!(native);
-        }
-        let version = &provider_thread["nativeMetadata"]["itemIdentityVersion"];
-        if !version.is_null() {
-            input["initialProviderItemIdentityVersion"] = version.clone();
-        }
+        let mut input = open_input(
+            &thread_id,
+            &session_id,
+            model_selection,
+            runtime_policy,
+            provider_thread,
+        );
         if let (Some(session), Some((project, overrides, _))) = (&prepared, facts) {
             let settings = self.settings.clone();
             let mcp = self.mcp.clone();
@@ -1323,11 +1104,7 @@ impl Turns {
             }
         };
         let provider_session = runtime.opened().provider_session.clone();
-        let driver = provider_session
-            .get("driver")
-            .and_then(Value::as_str)
-            .unwrap_or("acpRegistry")
-            .to_owned();
+        let driver = session_driver(&provider_session);
         let session = Arc::new(Session {
             id: session_id.clone(),
             thread_id: thread_id.clone(),
@@ -1349,15 +1126,13 @@ impl Turns {
             ),
         });
         let now = iso(Timestamp::now().as_millisecond());
-        let mut attached = [Domain {
-            kind: "provider-session.attached",
-            thread_id: thread_id.clone(),
-            driver: Some(driver),
-            provider_instance_id: Some(instance_id.to_owned()),
-            occurred_at: now,
-            payload: provider_session,
-            ..Domain::default()
-        }];
+        let mut attached = [attached(
+            &thread_id,
+            &driver,
+            instance_id,
+            &now,
+            provider_session,
+        )];
         let writer = [Writer {
             command_id: None,
             event_command_id: None,
@@ -1408,32 +1183,10 @@ impl Turns {
     /// `settleRunBeforeStart` for a turn that could not start: an error item, then the run, its
     /// attempt and its root node failed, if the run is still starting.
     async fn settle_start_failure(&self, thread_id: &str, run_id: &str, not_started: NotStarted) {
-        let failure = not_started.failure.unwrap_or_else(|| {
-            json!({
-                "class": "unknown", "message": not_started.message, "code": null, "retryable": null,
-            })
-        });
-        let title = if failure["class"] == "usage_limit" {
-            "Usage limit reached"
-        } else {
-            "Turn failed to start"
-        };
         self.settle_before_start(
             thread_id,
             run_id,
-            Settle {
-                signal: "provider-turn-start-failure",
-                status: "failed",
-                started: false,
-                provider_instance_id: None,
-                item_provider_thread_id: None,
-                item: vec![
-                    ("title", json!(title)),
-                    ("type", json!("error")),
-                    ("failure", failure),
-                ],
-                provider_thread_update: false,
-            },
+            start_failure(not_started.failure, &not_started.message),
         )
         .await;
     }
@@ -1455,96 +1208,31 @@ impl Turns {
                          FROM orchestration_v2_projection_turn_items WHERE run_id = ?1",
                     )?
                     .query_row([&run_id], |row| row.get(0))?;
-                let root_id = text(&context.root_node, "id").to_owned();
-                let mut item = vec![
-                    ("id", json!(ids::run_signal_item(&run_id, settle.signal))),
-                    ("threadId", json!(thread_id)),
-                    ("runId", json!(run_id)),
-                    ("nodeId", json!(root_id)),
-                    (
-                        "providerThreadId",
-                        settle
-                            .item_provider_thread_id
-                            .clone()
-                            .map_or_else(|| context.run["providerThreadId"].clone(), Value::from),
-                    ),
-                    ("providerTurnId", Value::Null),
-                    ("nativeItemRef", Value::Null),
-                    ("parentItemId", Value::Null),
-                    ("ordinal", json!(ordinal)),
-                    ("status", json!(settle.status)),
-                    ("startedAt", json!(now)),
-                    ("completedAt", json!(now)),
-                    ("updatedAt", json!(now)),
-                ];
-                // The item's own fields follow, its title where upstream's spread puts it.
-                for (key, value) in &settle.item {
-                    if *key == "title" {
-                        item.insert(10, (key, value.clone()));
-                    } else {
-                        item.push((key, value.clone()));
-                    }
-                }
-                let mut item = schemas::ordered(&item);
-                let settled = |mut payload: Map<String, Value>| {
-                    payload.insert("status".into(), json!(settle.status));
-                    if settle.started {
-                        payload.insert("startedAt".into(), json!(now));
-                    }
-                    payload.insert("completedAt".into(), json!(now));
-                    payload
-                };
-                let instance = settle.provider_instance_id.clone().or_else(|| {
-                    context.run["providerInstanceId"]
-                        .as_str()
-                        .map(str::to_owned)
-                });
-                let event = |kind: &'static str, payload: Map<String, Value>| Domain {
-                    kind,
-                    thread_id: thread_id.clone(),
-                    run_id: Some(run_id.clone()),
-                    node_id: Some(root_id.clone()),
-                    provider_instance_id: instance.clone(),
-                    occurred_at: now.clone(),
-                    payload,
-                    ..Domain::default()
-                };
-                let mut run = settled(context.run.clone());
-                if settle.status == "failed" {
-                    let failure = if item.get("type").and_then(Value::as_str) == Some("compaction")
-                    {
-                        make_provider_failure(&ProviderFailureInput {
-                            class: Some("validation_error"),
-                            message: item.get("summary").and_then(Value::as_str),
-                            ..ProviderFailureInput::default()
-                        })
-                    } else {
-                        let failure = terminal_failure(item.get("failure").unwrap_or(&Value::Null))
-                            .into_owned();
-                        item.insert("failure".into(), failure.clone());
-                        failure
-                    };
-                    run.insert("failure".into(), failure);
-                }
-                let mut events = vec![
-                    event("turn-item.updated", item),
-                    event("run.updated", run),
-                    event("run-attempt.updated", settled(context.attempt.clone())),
-                    event("node.updated", settled(context.root_node.clone())),
-                ];
-                if settle.provider_thread_update {
-                    let mut thread = context.provider_thread.clone();
-                    let status = if thread.get("status") == Some(&json!("error")) {
-                        "error"
-                    } else if thread.get("nativeThreadRef").is_none_or(Value::is_null) {
-                        "not_loaded"
-                    } else {
-                        "idle"
-                    };
-                    thread.insert("status".into(), json!(status));
-                    thread.insert("updatedAt".into(), json!(now));
-                    events.push(event("provider-thread.updated", thread));
-                }
+                let item_id = ids::run_signal_item(&run_id, settle.signal);
+                let mut events = settle_events(
+                    &SettleFacts {
+                        item_id: &item_id,
+                        thread_id: &thread_id,
+                        run_id: &run_id,
+                        run: &context.run,
+                        attempt: &context.attempt,
+                        root_node: &context.root_node,
+                        provider_thread: &context.provider_thread,
+                        ordinal,
+                        now: &now,
+                    },
+                    &settle,
+                    &FailureOf {
+                        compaction: &|summary| {
+                            make_provider_failure(&ProviderFailureInput {
+                                class: Some("validation_error"),
+                                message: summary,
+                                ..ProviderFailureInput::default()
+                            })
+                        },
+                        terminal: &|failure| terminal_failure(failure).into_owned(),
+                    },
+                );
                 let writers = vec![Writer::default(); events.len()];
                 let mut batch = Batch::default();
                 write_events(transaction, &mut batch, &mut events, &writers)?;
@@ -1602,35 +1290,6 @@ fn should_recover_resume_failure(error: &AdapterError) -> bool {
     }
     !error.data().is_some_and(outcome_unknown)
 }
-
-/// `outcomeUnknown`: the provider may have acted on a request it never answered, so a replacement
-/// session would split the conversation.
-fn outcome_unknown(value: &Value) -> bool {
-    if value.get("outcomeUnknown") == Some(&Value::Bool(true)) {
-        return true;
-    }
-    if value.get("_tag").and_then(Value::as_str) == Some("CodexAppServerUnresponsiveError") {
-        return true;
-    }
-    if value
-        .get("name")
-        .and_then(Value::as_str)
-        .is_some_and(|name| {
-            name == "CodexAppServerUnresponsiveError" || name == "(CodexAppServerUnresponsiveError)"
-        })
-    {
-        return true;
-    }
-    value.get("cause").is_some_and(outcome_unknown)
-}
-
-/// `ProviderResumeUnsupportedError`.
-const RESUME_UNSUPPORTED: &str =
-    "This provider cannot resume without a new message. Send a message to continue.";
-
-/// `ProviderCompactionUnsupportedError`.
-const COMPACTION_UNSUPPORTED: &str =
-    "This provider does not support /compact. Start a new thread to continue with a fresh context.";
 
 /// Whether the thread has a user message other than `/compact`.
 fn has_conversation(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Result<bool> {
@@ -1695,9 +1354,6 @@ fn command_target(
 }
 
 impl Turns {
-    /// What the server does itself with a turn whose message opens with `/`, before it starts: an
-    /// empty thread's `/compact` fails, and a provider's sign-out command signs it out
-    /// (`tryHandlePromptCommand`). `None` when the provider takes the command.
     /// The context usage the running provider thread carries (`contextUsageForHandoff`): what
     /// the native thread measured last (`latestNativeContextUsage`) over the usage the thread
     /// holds, while the session runs the same native thread. On another model only the tokens
@@ -1710,49 +1366,20 @@ impl Turns {
         loaded: &Map<String, Value>,
     ) -> Result<Value, String> {
         let stored = &context.provider_thread;
-        let native_id = |thread: &Map<String, Value>| {
-            thread
-                .get("nativeThreadRef")
-                .and_then(|reference| reference.get("nativeId"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        };
         let thread_id = text(&context.thread, "id");
         let (measured, earlier_selection) = self
             .db
             .read(|transaction| measured_usage(transaction, thread_id, stored, &context.run))
             .map_err(|error| error.to_string())?;
-        let thread_usage = [loaded.get("contextUsage"), stored.get("contextUsage")]
-            .into_iter()
-            .flatten()
-            .find(|usage| !usage.is_null())
-            .cloned();
-        let previous_selection = measured
-            .as_ref()
-            .map(|(_, selection)| selection.clone())
-            .or(earlier_selection);
-        let previous_usage = match (measured, thread_usage) {
-            (Some((usage, _)), thread_usage) => {
-                let mut merged = match thread_usage {
-                    Some(Value::Object(thread_usage)) => thread_usage,
-                    _ => Map::new(),
-                };
-                merged.extend(usage);
-                Some(Value::Object(merged))
-            }
-            (None, thread_usage) => thread_usage,
-        };
-        let Some(previous_usage) =
-            previous_usage.filter(|_| native_id(loaded) == native_id(stored))
-        else {
-            return Ok(Value::Null);
-        };
         let selection = &context.run["modelSelection"];
-        let Some(previous_selection) = previous_selection
-            .filter(|previous| !super::selection::selections_equal(previous, selection))
-        else {
-            return Ok(previous_usage);
-        };
+        let (previous_usage, previous_selection) =
+            match handoff_usage(loaded, stored, measured, earlier_selection, selection) {
+                Usage::Carry(usage) => return Ok(usage),
+                Usage::Ask {
+                    usage,
+                    previous_selection,
+                } => (usage, previous_selection),
+            };
         let answer = session
             .runtime
             .context_window(json!({
@@ -1762,24 +1389,12 @@ impl Turns {
             }))
             .await
             .map_err(|error| error.to_string())?;
-        let reported = previous_usage["maxTokens"]
-            .as_f64()
-            .filter(|max| *max > 0.0)
-            .map(|_| previous_usage["maxTokens"].clone());
-        let max_tokens = if answer["reuse"] == true {
-            reported
-        } else {
-            Some(answer["window"].clone())
-                .filter(|window| !window.is_null())
-                .or(reported)
-        };
-        let mut usage = json!({ "usedTokens": previous_usage["usedTokens"] });
-        if let Some(max_tokens) = max_tokens {
-            usage["maxTokens"] = max_tokens;
-        }
-        Ok(usage)
+        Ok(windowed_usage(&previous_usage, &answer))
     }
 
+    /// What the server does itself with a turn whose message opens with `/`, before it starts: an
+    /// empty thread's `/compact` fails, and a provider's sign-out command signs it out
+    /// (`tryHandlePromptCommand`). `None` when the provider takes the command.
     async fn command_before_start(
         &self,
         context: &Context,
@@ -1797,39 +1412,14 @@ impl Turns {
             .map_err(|error| Failure::from(error.to_string()))?;
         let instance =
             native_instance.unwrap_or_else(|| text(&context.run, "providerInstanceId").to_owned());
-        let settle = |signal, status, item| Settle {
-            signal,
-            status,
-            started: true,
-            provider_instance_id: Some(instance.clone()),
-            item_provider_thread_id: Some(
-                native_thread
-                    .clone()
-                    .unwrap_or_else(|| text(&context.provider_thread, "id").to_owned()),
-            ),
-            item,
-            provider_thread_update: true,
+        let provider_thread_id = text(&context.provider_thread, "id");
+        let target = CommandTarget {
+            instance: &instance,
+            native_thread: native_thread.as_deref(),
+            provider_thread_id,
         };
-        let failure = |title: &str, class: &str, message: &str| {
-            vec![
-                ("title", json!(title)),
-                ("type", json!("error")),
-                (
-                    "failure",
-                    json!({ "class": class, "message": message, "code": null, "retryable": null }),
-                ),
-            ]
-        };
-        if super::commands::is_compaction(user_text, &[]) && !conversation {
-            return Ok(Some(settle(
-                "empty-compaction",
-                "failed",
-                failure(
-                    "Cannot compact an empty thread",
-                    "validation_error",
-                    "Start a conversation before compacting this thread.",
-                ),
-            )));
+        if compacts_empty_thread(user_text, conversation) {
+            return Ok(Some(command_settle(target, Command::EmptyThread)));
         }
         let message = context
             .provider_message
@@ -1853,40 +1443,13 @@ impl Turns {
             None => Ok(false),
         };
         if let Err(detail) = &handled {
-            return Ok(Some(settle(
-                "provider-sign-out",
-                "failed",
-                failure("Provider sign-out failed", "permission_error", detail),
-            )));
+            return Ok(Some(command_settle(target, Command::SignOutFailed(detail))));
         }
         if handled == Ok(true) {
-            return Ok(Some(settle(
-                "provider-sign-out",
-                "completed",
-                vec![
-                    ("title", json!("Provider signed out")),
-                    ("type", json!("command_execution")),
-                    ("input", json!(js_trim(user_text))),
-                    ("output", json!("Provider signed out")),
-                    ("exitCode", json!(0)),
-                ],
-            )));
+            return Ok(Some(command_settle(target, Command::SignedOut(user_text))));
         }
         Ok(None)
     }
-}
-
-/// How `settle_before_start` settles a run.
-struct Settle {
-    signal: &'static str,
-    status: &'static str,
-    /// The run, attempt and node get `startedAt`.
-    started: bool,
-    provider_instance_id: Option<String>,
-    item_provider_thread_id: Option<String>,
-    /// The item's type and its own fields.
-    item: Vec<(&'static str, Value)>,
-    provider_thread_update: bool,
 }
 
 /// How a start failed: before the running transition, which settles the run here, or after,
@@ -1929,61 +1492,6 @@ impl From<String> for NotStarted {
 impl<T: Into<NotStarted>> From<T> for Failure {
     fn from(error: T) -> Self {
         Self::BeforeRunning(error.into())
-    }
-}
-
-/// `LEADING_COMMAND`: a slash command or a skill mention such as `$deploy`, which providers read
-/// from the start of a prompt.
-#[expect(
-    clippy::expect_used,
-    reason = "this fixed pattern uses supported character classes and has balanced groups"
-)]
-static LEADING_COMMAND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"^\s*(?:/|\p{Sc}[a-zA-Z0-9:_-]*[a-zA-Z])").expect("a valid pattern")
-});
-
-/// `withMessageSenderNote`: a message an agent or a scheduled task sent tells the model who sent
-/// it, in a line before its text. Upstream's lines name its product; tern's name none.
-pub(super) fn with_sender_note(message: &Map<String, Value>, text: &str) -> String {
-    let field = |key: &str| message.get(key).and_then(Value::as_str);
-    let agent = field("createdBy") == Some("agent");
-    let quoted = |id: &str| serde_json::to_string(id).unwrap_or_default();
-    let linked_sender = message.get("linkedSender").and_then(Value::as_object);
-    let note = if agent
-        && let Some(linked) = linked_sender
-        && let (Some(sender), Some(env_id)) = (
-            linked.get("threadId").and_then(Value::as_str),
-            linked.get("environmentId").and_then(Value::as_str),
-        ) {
-        format!(
-            "[The agent in thread {} on linked environment {} sent this message, not the user.]",
-            quoted(sender),
-            quoted(env_id),
-        )
-    } else {
-        match (agent, field("senderThreadId"), field("scheduledTaskId")) {
-            (true, Some(sender), _) => format!(
-                "[The agent in thread {} sent this message, not the user.]",
-                quoted(sender)
-            ),
-            (_, _, Some(task)) => format!(
-                "[Scheduled task {} sent this prompt, not the user typing in this chat.]",
-                quoted(task)
-            ),
-            (true, None, None) if field("creationSource") == Some("mcp") => {
-                "[This message came through the app's tools, not from the user typing in this chat.]"
-                    .to_owned()
-            }
-            _ => return text.to_owned(),
-        }
-    };
-    if LEADING_COMMAND.is_match(text) {
-        return text.to_owned();
-    }
-    if text.is_empty() {
-        note
-    } else {
-        format!("{note}\n\n{text}")
     }
 }
 
@@ -2031,7 +1539,6 @@ fn measured_usage(
     {
         None => None,
         Some(native_id) => {
-            let mut latest: Option<(String, Map<String, Value>, Value)> = None;
             let mut statement = transaction.prepare_cached(
                 "SELECT json_extract(t.payload_json, '$.tokenUsage'), r.payload_json \
                  FROM orchestration_v2_projection_provider_turns t \
@@ -2043,33 +1550,19 @@ fn measured_usage(
                    AND a.provider_thread_id = ?2 AND a.root_node_id = t.node_id \
                  ORDER BY t.rowid",
             )?;
-            let rows = statement.query_map(
-                rusqlite::params![thread_id, provider_thread_id, native_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )?;
-            for row in rows {
-                let (usage, run) = row?;
-                let (Ok(usage), Ok(run)) = (
-                    serde_json::from_str::<Value>(&usage),
-                    serde_json::from_str::<Value>(&run),
-                ) else {
-                    continue;
-                };
-                let reported_at = usage["updatedAt"].as_str().unwrap_or_default().to_owned();
-                if latest
-                    .as_ref()
-                    .is_some_and(|(latest, _, _)| latest.as_str() >= reported_at.as_str())
-                {
-                    continue;
-                }
-                let mut measured = Map::new();
-                measured.insert("usedTokens".into(), usage["usedTokens"].clone());
-                if usage["maxTokens"].as_f64().is_some_and(|max| max > 0.0) {
-                    measured.insert("maxTokens".into(), usage["maxTokens"].clone());
-                }
-                latest = Some((reported_at, measured, run["modelSelection"].clone()));
-            }
-            latest.map(|(_, usage, selection)| (usage, selection))
+            let rows = statement
+                .query_map(
+                    rusqlite::params![thread_id, provider_thread_id, native_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            // A row that does not parse is passed over.
+            latest_measured(rows.into_iter().filter_map(|(usage, run)| {
+                Some((
+                    serde_json::from_str::<Value>(&usage).ok()?,
+                    serde_json::from_str::<Value>(&run).ok()?,
+                ))
+            }))
         }
     };
     let ordinal = run["ordinal"].as_i64().unwrap_or(i64::MAX);

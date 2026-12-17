@@ -561,15 +561,6 @@ pub(super) fn pending(
     Ok((pending, delivered))
 }
 
-/// `withInlineContext`.
-pub(super) fn with_inline_context(context: &str, user_text: &str) -> String {
-    if context.is_empty() {
-        user_text.to_owned()
-    } else {
-        format!("{context}\n\nUser message:\n{user_text}")
-    }
-}
-
 /// What a run hands its provider thread of earlier runs that never reached it
 /// (`prepareRetryHandoff`): the items of runs that failed, were interrupted, or were cancelled
 /// with their prompt dropped, before the provider took them, less what handoffs already gave the
