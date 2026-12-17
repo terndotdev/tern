@@ -81,8 +81,9 @@ pub struct Text {
     pub offline: &'static str,
     pub loading_pull_requests: &'static str,
     pub loading_issues: &'static str,
-    pub load_more_pull_requests: &'static str,
-    pub load_more_issues: &'static str,
+    /// The button that ends either list while the server has more.
+    pub load_more: &'static str,
+    /// The spinner's accessible label while more is read; it shows no text.
     pub loading_more: &'static str,
     pub showing_last: fn(&str) -> String,
     pub open_on_github: &'static str,
@@ -256,8 +257,7 @@ static EN: Text = Text {
     offline: "Connect to a server to see them.",
     loading_pull_requests: "Loading pull requests",
     loading_issues: "Loading issues",
-    load_more_pull_requests: "Load more pull requests",
-    load_more_issues: "Load more issues",
+    load_more: "Load more",
     loading_more: "Loading more",
     showing_last: |error| {
         format!("{error} Showing the last results. Use Refresh in the toolbar to try again.")
@@ -376,8 +376,7 @@ static KO: Text = Text {
     offline: "서버에 연결하면 보여요.",
     loading_pull_requests: "풀 리퀘스트를 불러오는 중",
     loading_issues: "이슈를 불러오는 중",
-    load_more_pull_requests: "풀 리퀘스트 더 불러오기",
-    load_more_issues: "이슈 더 불러오기",
+    load_more: "더 불러오기",
     loading_more: "더 불러오는 중",
     showing_last: |error| {
         format!(

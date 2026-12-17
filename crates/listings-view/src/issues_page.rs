@@ -539,20 +539,16 @@ impl IssuesPage {
             list = list.child(section);
         }
         if self.issues.has_more() {
-            let footer = if self.reads.loading_more() {
-                h_flex()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(tern_ui::look::Spinner::new().small())
-                    .child(text.loading_more)
-                    .into_any_element()
-            } else {
-                let page = cx.weak_entity();
-                common::small_button("issues-more", text.load_more_issues, move |_, cx| {
+            let page = cx.weak_entity();
+            let footer = common::load_more(
+                "issues-more",
+                self.reads.loading_more(),
+                text,
+                move |_, cx| {
                     let _ = page.update(cx, |page, cx| page.read(true, cx));
-                })
-            };
+                },
+                cx,
+            );
             list = list.child(h_flex().w_full().justify_center().py_3().child(footer));
         }
         list.into_any_element()
