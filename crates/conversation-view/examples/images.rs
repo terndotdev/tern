@@ -4,8 +4,6 @@
 //! the image's menu, as in a thread. The second file is an SVG, drawn with
 //! its code a toggle away.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use std::io::Cursor;
 use std::sync::Arc;
 

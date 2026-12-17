@@ -12,8 +12,6 @@
 //! never run, since their route, relay and deliveries are not ported; and managed policies, which
 //! own mode has none of.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod agent;
 pub mod schedule;
 

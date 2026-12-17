@@ -3,8 +3,6 @@
 //! panel`. A click on a thread selects its row, and the filter switches
 //! between all issues and the viewer's. The rest prints what it would do.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use std::collections::BTreeMap;
 
 use gpui_kit::component::Theme;

@@ -21,8 +21,6 @@
 //! - [`session_config`]: the session's options as the composer offers them.
 //! - [`stderr`]: what the agent writes to stderr, as error reports show it.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod capabilities;
 pub mod elicitation;
 pub mod errors;

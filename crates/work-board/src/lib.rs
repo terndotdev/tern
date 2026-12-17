@@ -4,8 +4,6 @@
 //! them (`summary`), and where the board shows (`spot`). It knows nothing
 //! about the UI.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod issues;
 pub mod read;
 pub mod spot;

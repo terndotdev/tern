@@ -9,8 +9,6 @@
 //! the client decides: which terminals a thread has, what keys send, how
 //! many cells fit, how output is batched, and the emulated screen.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod batch;
 pub mod emulator;
 pub mod grid;

@@ -2,8 +2,6 @@
 //! nine threads it lists, whose shortcuts the command palette shows beside
 //! those threads. The app binds them and the workspace handles them.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use gpui_kit::Action;
 
 gpui_kit::actions!(

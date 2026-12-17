@@ -5,8 +5,6 @@
 //! whatever listens on their ports. Stopping one reaches no server.
 //! `TERN_EXAMPLE_ORIGIN=<x>,<y>` opens it there, in screen points.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex};
 use gpui_kit::*;
 use tern_preview_view::panel::{PreviewPanel, Surroundings};

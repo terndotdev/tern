@@ -6,8 +6,6 @@
 //! The scan is tested on fake transcripts in a temporary folder. API estimates use the public
 //! LiteLLM price table, fetched independently of the scan and cached in server state.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod aggregate;
 pub mod antigravity;
 mod cache;

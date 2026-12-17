@@ -2,8 +2,6 @@
 //! `cargo run -p tern-terminal-view --example terminal`. It shows the
 //! shell's history in color; what is typed reaches no server.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use gpui_kit::component::Theme;
 use gpui_kit::*;
 use tern_backend::Backend;

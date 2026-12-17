@@ -6,8 +6,6 @@
 //! Upstream's expressions use lookbehind, lookahead and backreferences, which Rust's `regex` has
 //! none of; the checks they make are written out around plainer expressions.
 
-#![warn(clippy::expect_used)]
-
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 

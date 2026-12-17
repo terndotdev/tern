@@ -1,5 +1,3 @@
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! Attachments and asset URLs in own mode: `attachments.createUploadUrl` with its upload route
 //! (`assets/AttachmentUpload.ts`), `assets.createUrl` with the asset route
 //! (`assets/AssetAccess.ts`, `http.ts`), and claiming a message's uploads for its thread

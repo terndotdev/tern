@@ -14,8 +14,6 @@
 //! `ProjectMutationError` and nothing is written. Deleting a project that
 //! still has threads waits for thread deletion (PR 7b) and is refused too.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod folders;
 pub mod known;
 pub mod scratch;

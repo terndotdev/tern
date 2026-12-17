@@ -11,8 +11,6 @@
 //! rebuilds only it and the crates that show it. [`view`] draws it as GPUI
 //! text highlights, behind the `view` feature.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 mod line;
 mod pen;
 mod screen;

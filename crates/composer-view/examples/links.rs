@@ -3,8 +3,6 @@
 //! address and it turns into a link; ⌘-click one to open it in the browser,
 //! and click or drag anywhere to edit as usual.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;

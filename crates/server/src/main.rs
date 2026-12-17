@@ -1,8 +1,6 @@
 //! `tern-server --own <dir>` serves its own base folder, or
 //! `tern-server auth pairing create --base-dir <dir>` mints a pairing code for it.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use std::io::{ErrorKind, IsTerminal, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

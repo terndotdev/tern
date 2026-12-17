@@ -13,8 +13,6 @@
 //! address or at the server tern runs on this Mac, and moves the connection
 //! when the route changes.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;

@@ -7,8 +7,6 @@
 //! (`remembered`), with the rest the tab keeps between launches (`kept`). The tab previews a file beside the tree, with the path
 //! to it as breadcrumbs (`location`).
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 mod icon_tables;
 pub mod icons;
 pub mod kept;

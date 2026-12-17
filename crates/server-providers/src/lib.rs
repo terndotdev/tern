@@ -18,8 +18,6 @@
 //!
 //! `tern-server` runs it in own mode (`own/providers.rs`); the provider bridge keeps no registry.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod auth;
 pub mod background;
 pub mod driver;

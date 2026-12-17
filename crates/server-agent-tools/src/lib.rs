@@ -1,7 +1,5 @@
 //! The agent tool catalog and handlers for the native MCP endpoint.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 mod background_wait;
 mod batch_creation;
 mod delegation;

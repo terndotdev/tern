@@ -1,5 +1,3 @@
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! The baseline check own mode opens a database with, against databases built
 //! from the schema recorded from a scratch upstream
 //! (`src/baseline/statev2-baseline.sql`).

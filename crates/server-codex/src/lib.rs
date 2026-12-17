@@ -1,8 +1,6 @@
 //! The Codex app-server client. Its newline framing is shared with the
 //! provider bridge, while its child process and request lifetime are its own.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 mod account;
 mod adapter;
 pub use adapter::{

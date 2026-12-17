@@ -3,8 +3,6 @@
 //! request, a thread's pull request, the stashes of its folder, and the local
 //! `git` CLI that runs the stash commands.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod branches;
 pub mod changes;
 pub mod cli;

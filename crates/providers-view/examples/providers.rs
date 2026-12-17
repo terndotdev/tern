@@ -3,8 +3,6 @@
 //! providers`. Dragging an account reorders the list; signing in,
 //! switching accounts or changing a setting does nothing.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use jiff::{Timestamp, ToSpan as _};

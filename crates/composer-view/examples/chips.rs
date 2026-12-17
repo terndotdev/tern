@@ -3,8 +3,6 @@
 //! mention, an image with its preview, an image still being read, and a
 //! file with its size, as the composer shows them.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::rc::Rc;

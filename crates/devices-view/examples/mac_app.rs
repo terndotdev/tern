@@ -3,8 +3,6 @@
 //! A folder with an Xcode project offers to build its Mac app. `--denied`
 //! shows the tab as it is before macOS allows Screen Recording.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 #[cfg(target_os = "macos")]
 fn main() {
     use gpui_kit::component::Theme;

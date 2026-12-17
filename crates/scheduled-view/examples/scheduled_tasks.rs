@@ -2,8 +2,6 @@
 //! `cargo run -p tern-scheduled-view --example scheduled_tasks`. The form
 //! opens, but saving, running or changing a task does nothing.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use serde_json::json;

@@ -2,8 +2,6 @@
 //! baseline in `UPSTREAM_REF`: an empty project with two threads, then a
 //! rename, an archive, a delete, and the project's rename and removal.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use tern_protocol::rpc::{ServerMessage, decode_frame};
 use tern_protocol::shell::{ShellStreamItem, ShellThreadStatus, ThreadLocation};
 

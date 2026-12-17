@@ -3,8 +3,6 @@
 //! way, starting a new thread and moving one to another project, `/side`, and
 //! the commands it sends.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod attachments;
 pub mod command;
 pub mod composer_attachments;

@@ -18,8 +18,6 @@
 //! - `shutdown` answers, then the process exits when its input closes, or
 //!   never with `FAKE_SHUTDOWN=hang`.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 

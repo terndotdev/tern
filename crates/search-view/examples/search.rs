@@ -5,8 +5,6 @@
 //! server answers. The Search tab finds the fake project's lines. A row the
 //! user picks only closes the picker.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use jiff::Timestamp;

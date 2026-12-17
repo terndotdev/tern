@@ -14,8 +14,6 @@
 //!
 //! `tern-server` routes every Claude instance to it.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod adapter;
 pub mod homes;
 pub mod model;

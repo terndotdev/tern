@@ -3,8 +3,6 @@
 //! were recorded with `docker inspect`, and their actions and logs reach no
 //! CLI.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use tern_docker_view::docker_panel::DockerPanel;
