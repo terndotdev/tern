@@ -154,9 +154,11 @@ class EveryScript(unittest.TestCase):
                     self.assertIn('source "$root/scripts/cargo-path.sh"', text)
 
     def test_python_scripts_call_the_helper(self):
+        # The helper itself, and the hook that reads cargo commands but runs none.
+        others = {"cargo_path.py", "claude-cargo-guard.py"}
         for script in [*sorted(SCRIPTS.glob("*.py")), SCRIPTS / "verify"]:
             text = script.read_text()
-            if '"cargo"' in text and script.name != "cargo_path.py":
+            if '"cargo"' in text and script.name not in others:
                 with self.subTest(script=script.name):
                     self.assertIn("cargo_path.ensure()", text)
 
