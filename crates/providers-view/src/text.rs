@@ -3,11 +3,56 @@
 //! provider cannot run. `docs/l10n.md` governs how it reads.
 
 use gpui_kit::App;
+use tern_l10n::Locale;
 use tern_providers_interface::provider_status::NoticeKind;
 
 /// The providers' text in the language the window shows.
 pub fn t(cx: &App) -> &'static Text {
     tern_ui::text::pick(cx, &EN, &KO)
+}
+
+/// The providers' text in `locale`.
+pub fn text(locale: Locale) -> &'static Text {
+    tern_l10n::pick(locale, &EN, &KO)
+}
+
+/// The name of a model option, such as its reasoning effort. The server names
+/// options in English; known ones get the user's language, the rest keep the
+/// server's name.
+pub fn option_name(cx: &App, id: &str, label: &str) -> String {
+    let korean = match (tern_ui::text::locale(cx), id) {
+        (Locale::Korean, "effort" | "reasoningEffort") => Some("추론 강도"),
+        (Locale::Korean, "serviceTier") => Some("처리 속도"),
+        (Locale::Korean, "fastMode") => Some("빠른 모드"),
+        (Locale::Korean, "thinking") => Some("생각하기"),
+        _ => None,
+    };
+    korean.map_or_else(|| label.to_owned(), str::to_owned)
+}
+
+/// The name of one choice of a model option, as [`option_name`] does for the
+/// option.
+pub fn choice_name(cx: &App, option: &str, id: &str, label: &str) -> String {
+    choice_name_in(tern_ui::text::locale(cx), option, id, label)
+}
+
+pub fn choice_name_in(locale: Locale, option: &str, id: &str, label: &str) -> String {
+    let korean = match (locale, option, id) {
+        (Locale::Korean, "effort" | "reasoningEffort", choice) => match choice {
+            "default" => Some("기본"),
+            "none" => Some("없음"),
+            "minimal" => Some("최소"),
+            "low" => Some("낮음"),
+            "medium" => Some("보통"),
+            "high" => Some("높음"),
+            "xhigh" => Some("매우 높음"),
+            "max" => Some("최대"),
+            _ => None,
+        },
+        (Locale::Korean, "serviceTier", "default") => Some("표준"),
+        _ => None,
+    };
+    korean.map_or_else(|| label.to_owned(), str::to_owned)
 }
 
 pub struct Text {
@@ -19,6 +64,7 @@ pub struct Text {
     pub providers: ProviderStrings,
     pub accounts: &'static AccountStrings,
     pub comparison: &'static UsageComparison,
+    pub model_picker: &'static ModelPickerStrings,
     /// Words other features show too.
     pub cancel: &'static str,
     pub remove: &'static str,
@@ -489,6 +535,7 @@ static EN: Text = Text {
         unavailable: "Usage could not be read",
         missing: "No usage reading yet",
     },
+    model_picker: &EN_MODEL_PICKER,
     cancel: "Cancel",
     remove: "Remove",
     choose_ellipsis: "Choose…",
@@ -751,6 +798,7 @@ static KO: Text = Text {
         unavailable: "사용량을 확인하지 못했어요",
         missing: "아직 확인한 사용량이 없어요",
     },
+    model_picker: &KO_MODEL_PICKER,
     cancel: "취소",
     remove: "제거",
     choose_ellipsis: "선택…",
@@ -1052,4 +1100,67 @@ static KO_ACCOUNTS: AccountStrings = AccountStrings {
         format!("Claude Code가 계정 폴더에서 로그아웃하지 못해서 계정을 남겨 두었어요. {error}")
     },
     error_failed: |error| format!("계정을 바꾸지 못했어요. {error}"),
+};
+
+/// The composer's model picker.
+pub struct ModelPickerStrings {
+    pub choose_a_model: &'static str,
+    pub search_models: &'static str,
+    pub favorites: &'static str,
+    pub add_to_favorites: &'static str,
+    pub remove_from_favorites: &'static str,
+    pub no_favorites_yet: &'static str,
+    pub no_models_found: &'static str,
+    pub show_more: &'static str,
+    pub show_less: &'static str,
+    /// Marks the choice a model uses unless told otherwise.
+    pub default_choice: &'static str,
+    /// Heads the option column of a model without a reasoning control.
+    pub options_heading: &'static str,
+    pub effort_heading: &'static str,
+    pub no_effort_levels: &'static str,
+    pub option_on: &'static str,
+    pub option_off: &'static str,
+    pub speed_standard: &'static str,
+    pub speed_fast: &'static str,
+}
+
+static EN_MODEL_PICKER: ModelPickerStrings = ModelPickerStrings {
+    choose_a_model: "Choose a model",
+    search_models: "Search models...",
+    favorites: "Favorites",
+    add_to_favorites: "Add to favorites",
+    remove_from_favorites: "Remove from favorites",
+    no_favorites_yet: "No favorites yet",
+    no_models_found: "No models found",
+    show_more: "Show more",
+    show_less: "Show less",
+    default_choice: "Default",
+    options_heading: "Options",
+    effort_heading: "Effort",
+    no_effort_levels: "No effort levels",
+    option_on: "On",
+    option_off: "Off",
+    speed_standard: "Standard",
+    speed_fast: "Fast",
+};
+
+static KO_MODEL_PICKER: ModelPickerStrings = ModelPickerStrings {
+    choose_a_model: "모델 선택",
+    search_models: "모델 검색...",
+    favorites: "즐겨찾기",
+    add_to_favorites: "즐겨찾기에 추가",
+    remove_from_favorites: "즐겨찾기에서 제거",
+    no_favorites_yet: "아직 즐겨찾기가 없어요",
+    no_models_found: "일치하는 모델이 없어요",
+    show_more: "더 보기",
+    show_less: "간략히 보기",
+    default_choice: "기본값",
+    options_heading: "옵션",
+    effort_heading: "추론 강도",
+    no_effort_levels: "추론 강도 없음",
+    option_on: "켜짐",
+    option_off: "꺼짐",
+    speed_standard: "표준",
+    speed_fast: "빠름",
 };

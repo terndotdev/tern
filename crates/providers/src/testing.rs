@@ -4,7 +4,8 @@
 
 use jiff::{Timestamp, ToSpan as _};
 use tern_protocol::server::{
-    AuthStatus, ProviderAuth, ProviderModel, ProviderStatus, ServerProvider,
+    AuthStatus, ModelCapabilities, ModelFavorite, OptionChoice, OptionDescriptor, OptionKind,
+    ProviderAuth, ProviderModel, ProviderStatus, ServerProvider,
 };
 
 use crate::claude_accounts::{Account, Home, KnownLimits, KnownWindow};
@@ -92,6 +93,110 @@ pub fn providers() -> Vec<ServerProvider> {
             ..provider("claudeAgent", "Claude Code")
         },
         provider("antigravity", "Antigravity"),
+    ]
+}
+
+/// Providers with rich model options (reasoning effort, speed, Ultracode, and
+/// a legacy model) for the standalone `model_picker` example and tests.
+pub fn model_picker_providers() -> Vec<ServerProvider> {
+    let choice = |id: &str, label: &str, is_default| OptionChoice {
+        id: id.into(),
+        label: label.into(),
+        is_default,
+        description: None,
+    };
+    let select = |id: &str, label: &str, options: Vec<OptionChoice>| OptionDescriptor {
+        id: id.into(),
+        label: label.into(),
+        kind: OptionKind::Select {
+            options,
+            prompt_injected_values: Vec::new(),
+        },
+        description: None,
+        current_value: None,
+        role: None,
+    };
+    let flag = |id: &str, label: &str| OptionDescriptor {
+        id: id.into(),
+        label: label.into(),
+        kind: OptionKind::Boolean,
+        description: None,
+        current_value: None,
+        role: None,
+    };
+
+    let mut list = providers();
+    if let Some(codex) = list.iter_mut().find(|p| p.instance_id == "codex") {
+        if let Some(gpt) = codex.models.iter_mut().find(|m| m.slug == "gpt-5.5") {
+            gpt.capabilities = Some(ModelCapabilities {
+                option_descriptors: vec![
+                    select(
+                        "effort",
+                        "Reasoning Effort",
+                        vec![
+                            choice("low", "Low", None),
+                            choice("medium", "Medium", Some(true)),
+                            choice("high", "High", None),
+                            choice("xhigh", "Extra High", None),
+                        ],
+                    ),
+                    select(
+                        "serviceTier",
+                        "Service Tier",
+                        vec![
+                            choice("default", "Standard", Some(true)),
+                            choice("fast", "Fast", None),
+                        ],
+                    ),
+                ],
+            });
+        }
+        codex.models.push(ProviderModel {
+            slug: "gpt-5.1".into(),
+            name: "GPT-5.1".into(),
+            short_name: Some("GPT-5.1".into()),
+            is_default: None,
+            is_legacy: Some(true),
+            capabilities: None,
+        });
+    }
+    if let Some(claude) = list.iter_mut().find(|p| p.instance_id == "claudeAgent")
+        && let Some(opus) = claude
+            .models
+            .iter_mut()
+            .find(|m| m.slug == "claude-opus-5-5")
+    {
+        opus.capabilities = Some(ModelCapabilities {
+            option_descriptors: vec![
+                select(
+                    "effort",
+                    "Effort",
+                    vec![
+                        choice("low", "Low", None),
+                        choice("medium", "Medium", None),
+                        choice("high", "High", Some(true)),
+                        choice("max", "Max", None),
+                    ],
+                ),
+                flag("fastMode", "Fast Mode"),
+                flag("ultracode", "Ultracode"),
+            ],
+        });
+    }
+    list
+}
+
+/// Default starred models matching [`model_picker_providers`].
+pub fn model_picker_favorites() -> Vec<ModelFavorite> {
+    vec![
+        ModelFavorite {
+            provider: "codex".into(),
+            model: "gpt-5.5".into(),
+        },
+        ModelFavorite {
+            provider: "claudeAgent".into(),
+            model: "claude-opus-5-5".into(),
+        },
     ]
 }
 
