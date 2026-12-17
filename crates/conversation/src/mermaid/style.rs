@@ -4,8 +4,58 @@
 /// The radius of a box's corners.
 const CORNER: &str = "6";
 
-/// `svg`, a flowchart, with rounded boxes and outlines of one width.
+/// How far short of its port a routed edge's line stops, inside its
+/// arrowhead.
+pub(super) const INSET: f64 = 5.;
+
+/// The renderer's arrowheads, as an edge names them.
+pub(super) const END_ARROW: &str = "url(#arrow_point)";
+pub(super) const START_ARROW: &str = "url(#arrow_point_start)";
+
+/// The arrowheads of a routed edge, whose line stops [`INSET`] short.
+pub(super) const END_ARROW_INSET: &str = "url(#tern-arrow)";
+pub(super) const START_ARROW_INSET: &str = "url(#tern-arrow-start)";
+
+/// An arrowhead as draw.io draws one: longer than wide, its tip sharp and
+/// its back notched, filled with no outline, so nothing is cut off at the
+/// edge of its box. `ref_x` is where on it the line's end falls; the tip
+/// is at 9.
+fn arrowhead(id: &str, ref_x: f64) -> String {
+    format!(
+        "<marker id=\"{id}\" viewBox=\"0 0 10 8\" refX=\"{ref_x}\" refY=\"4\" markerWidth=\"10\" \
+         markerHeight=\"8\" orient=\"auto-start-reverse\" markerUnits=\"userSpaceOnUse\">\
+         <path d=\"M 0 0.5 L 9 4 L 0 7.5 L 2 4 z\" style=\"stroke: none\"/></marker>"
+    )
+}
+
+/// `svg`, a flowchart, with rounded boxes, outlines of one width and sharp
+/// arrowheads.
 pub(super) fn flowchart(svg: String) -> String {
+    // The renderer's arrowheads are outlined squares of 8px whose stroke
+    // is cut at the tip. An edge it draws ends at its port, so its head's
+    // tip stays there; a routed edge's stops short, so its head reaches.
+    let svg = replace_marker(svg, "arrow_point", &arrowhead("arrow_point", 9.));
+    let svg = replace_marker(
+        svg,
+        "arrow_point_start",
+        &arrowhead("arrow_point_start", 9.),
+    );
+    let svg = match svg.find("</defs>") {
+        Some(end) => {
+            let mut svg = svg;
+            let inset = 9. - INSET;
+            svg.insert_str(
+                end,
+                &format!(
+                    "{}{}",
+                    arrowhead("tern-arrow", inset),
+                    arrowhead("tern-arrow-start", inset)
+                ),
+            );
+            svg
+        }
+        None => svg,
+    };
     let svg = with_css(
         svg,
         ".node rect, .node polygon, .node path, .node circle, .node ellipse \
@@ -67,6 +117,22 @@ fn round_rects(svg: &str, marker: &str) -> String {
     out
 }
 
+/// `svg` with the marker `id` replaced by `marker`. Without one it is left
+/// as it is.
+fn replace_marker(mut svg: String, id: &str, marker: &str) -> String {
+    let Some(start) = svg.find(&format!("<marker id=\"{id}\"")) else {
+        return svg;
+    };
+    let Some(end) = svg[start..]
+        .find("</marker>")
+        .map(|at| start + at + "</marker>".len())
+    else {
+        return svg;
+    };
+    svg.replace_range(start..end, marker);
+    svg
+}
+
 /// `svg` with `css` at the end of its style sheet, where it wins over the
 /// renderer's own rules. Without a style sheet it is left as it is.
 fn with_css(mut svg: String, css: &str) -> String {
@@ -107,6 +173,25 @@ mod tests {
         let svg = flowchart(svg);
         assert!(svg.contains("<rect x=\"1\" class=\"edge-label-bg\"/>"));
         assert!(svg.contains("<rect rx=\"6\" ry=\"6\" x=\"2\"/>"));
+    }
+
+    #[test]
+    fn a_flowchart_gets_sharp_arrowheads_with_no_outline() {
+        let svg =
+            "<style></style><defs><marker id=\"arrow_point\" viewBox=\"0 0 10 10\" refX=\"10\">\
+                   <path d=\"M 0 0 L 10 5 L 0 10 z\"/></marker><marker id=\"arrow_point_start\">\
+                   <path d=\"M 0 5 L 10 10 L 10 0 z\"/></marker><marker id=\"arrow_cross\">\
+                   <path d=\"M 1 1 L 10 10\" stroke-width=\"2\"/></marker></defs>"
+                .to_owned();
+        let svg = flowchart(svg);
+        assert!(!svg.contains("M 0 0 L 10 5 L 0 10 z"));
+        assert!(!svg.contains("M 0 5 L 10 10 L 10 0 z"));
+        assert!(svg.contains("<marker id=\"arrow_point\" viewBox=\"0 0 10 8\" refX=\"9\""));
+        assert!(svg.contains("<marker id=\"tern-arrow\" viewBox=\"0 0 10 8\" refX=\"4\""));
+        assert!(svg.contains("<marker id=\"tern-arrow-start\""));
+        assert_eq!(svg.matches("style=\"stroke: none\"").count(), 4);
+        // A cross is drawn with lines, so it keeps its outline.
+        assert!(svg.contains("<path d=\"M 1 1 L 10 10\" stroke-width=\"2\"/>"));
     }
 
     #[test]

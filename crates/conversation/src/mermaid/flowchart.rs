@@ -12,6 +12,8 @@ use selkie::layout::{
 };
 use selkie::render::{RenderConfig, SvgRenderer};
 
+use super::style;
+
 /// The radius of a turn.
 const RADIUS: f64 = 7.;
 
@@ -615,26 +617,68 @@ pub(super) fn rounded_path(points: &[Point]) -> String {
 }
 
 /// `svg` with each routed edge drawn along its route, its corners rounded.
+/// An end with an arrowhead stops inside it, [`style::INSET`] short of
+/// the port, and takes the arrowhead whose tip reaches the port, so the
+/// line's square end never shows past the point.
 fn draw_routes(mut svg: String, routes: &[Route]) -> String {
     for route in routes {
         let id = format!("id=\"edge-{}\"", escape(&route.id));
         let Some(group) = svg.find(&id) else {
             continue;
         };
-        let Some(start) = svg[group..].find(" d=\"").map(|at| group + at + 4) else {
+        let Some(start) = svg[group..].find("<path ").map(|at| group + at) else {
             continue;
         };
-        let Some(end) = svg[start..].find('"').map(|at| start + at) else {
+        let Some(end) = svg[start..].find("/>").map(|at| start + at) else {
             continue;
         };
-        svg.replace_range(start..end, &rounded_path(&route.points));
-        // A plain edge as thick as the nodes' outlines.
-        if let Some(tag_end) = svg[start..].find("/>").map(|at| start + at) {
-            let tag = svg[start..tag_end].replace(" stroke-width=\"1\"", " stroke-width=\"1.5\"");
-            svg.replace_range(start..tag_end, &tag);
-        }
+        let tag = &svg[start..end];
+        let (head, tail) = (
+            tag.contains(style::START_ARROW),
+            tag.contains(style::END_ARROW),
+        );
+        let points = inset(&route.points, head, tail);
+        let Some(d) = tag.find(" d=\"").map(|at| at + 4) else {
+            continue;
+        };
+        let Some(d_end) = tag[d..].find('"').map(|at| d + at) else {
+            continue;
+        };
+        let tag = format!("{}{}{}", &tag[..d], rounded_path(&points), &tag[d_end..])
+            // A plain edge as thick as the nodes' outlines.
+            .replace(" stroke-width=\"1\"", " stroke-width=\"1.5\"")
+            .replace(style::START_ARROW, style::START_ARROW_INSET)
+            .replace(style::END_ARROW, style::END_ARROW_INSET);
+        svg.replace_range(start..end, &tag);
     }
     svg
+}
+
+/// `points` with their first run cut short by [`style::INSET`] when
+/// `head`, and their last when `tail`, each leaving some of its run.
+fn inset(points: &[Point], head: bool, tail: bool) -> Vec<Point> {
+    let mut points = points.to_vec();
+    let cut = |end: Point, toward: Point| {
+        let len = length(end, toward);
+        if len <= 0. {
+            return end;
+        }
+        let by = style::INSET.min(len / 2.);
+        Point::new(
+            end.x + (toward.x - end.x) * by / len,
+            end.y + (toward.y - end.y) * by / len,
+        )
+    };
+    if points.len() >= 2 {
+        if head {
+            points[0] = cut(points[0], points[1]);
+        }
+        if tail {
+            let last = points.len() - 1;
+            points[last] = cut(points[last], points[last - 1]);
+        }
+    }
+    points
 }
 
 /// `text` as the renderer writes it in an attribute.
@@ -881,5 +925,33 @@ mod tests {
             "<g class=\"edge\" id=\"edge-L-A-B-0\"><path d=\"M 0.00 0.00 L 10.00 0.00\" \
              class=\"edge-path\" stroke-width=\"1.5\"/></g>"
         );
+    }
+
+    #[test]
+    fn an_arrowhead_end_stops_inside_the_head_whose_tip_meets_the_port() {
+        let svg = "<g class=\"edge\" id=\"edge-L-A-B-0\"><path d=\"M 0 0\" class=\"edge-path\" \
+                   marker-start=\"url(#arrow_point_start)\" marker-end=\"url(#arrow_point)\"/></g>"
+            .to_owned();
+        let route = Route {
+            id: "L-A-B-0".to_owned(),
+            points: vec![
+                Point::new(0., 0.),
+                Point::new(0., 40.),
+                Point::new(30., 40.),
+            ],
+        };
+        let svg = draw_routes(svg, &[route]);
+        assert!(
+            svg.contains("d=\"M 0.00 5.00 L 0.00 33.00 Q 0.00 40.00 7.00 40.00 L 25.00 40.00\""),
+            "{svg}"
+        );
+        assert!(
+            svg.contains("marker-start=\"url(#tern-arrow-start)\""),
+            "{svg}"
+        );
+        assert!(svg.contains("marker-end=\"url(#tern-arrow)\""), "{svg}");
+        // A run shorter than the cut keeps half of itself.
+        let short = inset(&[Point::new(0., 0.), Point::new(4., 0.)], false, true);
+        assert_eq!(short, vec![Point::new(0., 0.), Point::new(2., 0.)]);
     }
 }
