@@ -163,7 +163,7 @@ impl super::Turns {
         };
         let created_at = iso(jiff::Timestamp::now().as_millisecond());
         let item_values: Vec<Value> = need.items.into_iter().map(Value::Object).collect();
-        let handoff = super::handoff_budget::prepare_legacy_import(
+        let handoff = super::handoff::prepare_legacy_import(
             thread_id,
             &run_id,
             &target,

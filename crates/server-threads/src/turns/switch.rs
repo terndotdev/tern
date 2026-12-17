@@ -351,28 +351,27 @@ impl Turns {
         let created_at = iso(jiff::Timestamp::now().as_millisecond());
         let run_values: Vec<Value> = switch.runs.iter().cloned().map(Value::Object).collect();
         let item_values: Vec<Value> = items.into_iter().map(Value::Object).collect();
-        let prepared =
-            super::handoff_budget::prepare_provider_handoff(super::handoff_budget::PrepareInput {
-                thread_id,
-                source_thread_id: None,
-                target_run_id: &run_id,
-                transfer_type: Some("provider_handoff"),
-                transfer_id: None,
-                from_provider_thread_ids: switch
-                    .from_provider_thread_ids()
-                    .into_iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect(),
-                to_provider_thread_id: &target,
-                from_provider_instance_id: text(latest, "providerInstanceId").unwrap_or_default(),
-                to_provider_instance_id: &instance,
-                covered_from: first,
-                covered_to: last,
-                strategy: switch.strategy(),
-                runs: &run_values,
-                items: &item_values,
-                created_at: &created_at,
-            });
+        let prepared = super::handoff::prepare_provider_handoff(super::handoff::PrepareInput {
+            thread_id,
+            source_thread_id: None,
+            target_run_id: &run_id,
+            transfer_type: Some("provider_handoff"),
+            transfer_id: None,
+            from_provider_thread_ids: switch
+                .from_provider_thread_ids()
+                .into_iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+            to_provider_thread_id: &target,
+            from_provider_instance_id: text(latest, "providerInstanceId").unwrap_or_default(),
+            to_provider_instance_id: &instance,
+            covered_from: first,
+            covered_to: last,
+            strategy: switch.strategy(),
+            runs: &run_values,
+            items: &item_values,
+            created_at: &created_at,
+        });
         Ok(Some(Prepared {
             ordinal,
             covered: switch.covered_ids(),

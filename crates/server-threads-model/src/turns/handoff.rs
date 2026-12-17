@@ -1,15 +1,23 @@
-//! Context handoff budgeting, history selection, preparation, and delivery, ported from:
+//! What a context handoff carries and how it fits a turn, ported from:
 //! - `upstream/packages/provider-core/src/server/handoffBudget.ts`
 //! - `upstream/apps/server/src/orchestration-v2/ContextHandoffService.ts`
 //! - `upstream/apps/server/src/orchestration-v2/ContextHandoffDelivery.ts`
+//!
+//! The budget a turn leaves for history, the history a handoff selects and renders, the records
+//! a provider switch, a fork or an import prepares, and what delivering them decides: which a
+//! native thread still needs, whether they fit, and what each records of its delivery.
+//! `tern-server-threads` reads the configured cap, allocates the ids, asks the session for its
+//! context window and for injection, and writes the records (`turns::handoff`). What a run
+//! recovers when its native session is replaced, and which handoffs it delivers, is in
+//! [`recover`].
+
+pub mod recover;
 
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
-use tern_server_provider::{Operation, SessionRuntime};
 use tern_server_wire::schema::utf16_len;
 
-use super::ids;
 use super::schemas::ordered;
 
 pub const DEFAULT_HANDOFF_TOKEN_CAP: i64 = 16_000;
@@ -18,11 +26,10 @@ const HANDOFF_BYTE_CAP: i64 = 64_000;
 const MAX_LISTED_OMITTED_ITEMS: usize = 20;
 const LEGACY_IMPORT_MAX_CHARS: usize = 32_000;
 
-/// `handoffTokenCapConfig`: reads `TERN_CONTEXT_HANDOFF_TOKEN_CAP`, defaulting to 16,000 and
-/// clamping to `[1024, 64000]`.
-pub fn handoff_token_cap() -> i64 {
-    std::env::var("TERN_CONTEXT_HANDOFF_TOKEN_CAP")
-        .ok()
+/// `handoffTokenCapConfig` of `TERN_CONTEXT_HANDOFF_TOKEN_CAP`'s value: 16,000 when it is unset
+/// or not a whole number, clamped to `[1024, 64000]`.
+pub fn token_cap(configured: Option<&str>) -> i64 {
+    configured
         .and_then(|v| v.trim().parse::<i64>().ok())
         .unwrap_or(DEFAULT_HANDOFF_TOKEN_CAP)
         .clamp(MIN_HANDOFF_TOKEN_CAP, HANDOFF_BYTE_CAP)
@@ -498,7 +505,8 @@ pub fn make_legacy_import_summary(items: &[Value]) -> String {
     out.join("\n\n")
 }
 
-/// Input to `prepare_provider_handoff` (replaces `handoffs.prepare`).
+/// Input to `prepare_provider_handoff` (replaces `handoffs.prepare`). The transfer's id comes
+/// from `transfer_id` and `transfer_type` (see [`transfer_id`]).
 pub struct PrepareInput<'a> {
     pub thread_id: &'a str,
     pub source_thread_id: Option<&'a str>,
@@ -523,24 +531,31 @@ pub struct PreparedHandoff {
     pub handoff: Value,
 }
 
-/// `ContextHandoffService.prepareProviderHandoff` + `transferId` allocation.
-pub fn prepare_provider_handoff(input: PrepareInput<'_>) -> PreparedHandoff {
-    let transfer_id = match input.transfer_id {
+/// The transfer a prepared handoff belongs to: the one it was given, else a new one of
+/// `transfer_type` (`allocate`, `ids::context_transfer` of the kind), else none.
+pub fn transfer_id(
+    given: Option<String>,
+    transfer_type: Option<&str>,
+    allocate: impl FnOnce(&str) -> String,
+) -> Value {
+    match given {
         Some(id) => Value::String(id),
-        None => match input.transfer_type {
-            Some(kind) => Value::String(ids::context_transfer(
-                kind,
-                input.thread_id,
-                input.thread_id,
-            )),
+        None => match transfer_type {
+            Some(kind) => Value::String(allocate(kind)),
             None => Value::Null,
         },
-    };
-    let handoff_id = ids::allocate_context_handoff(
-        input.thread_id,
-        input.from_provider_instance_id,
-        input.to_provider_instance_id,
-    );
+    }
+}
+
+/// `ContextHandoffService.prepareProviderHandoff`, with the transfer's id ([`transfer_id`]), the
+/// handoff's (`ids::allocate_context_handoff`) and the history's byte budget
+/// (`handoff_byte_cap` of the configured cap).
+pub fn prepare_provider_handoff(
+    input: PrepareInput<'_>,
+    transfer_id: Value,
+    handoff_id: String,
+    history_budget: i64,
+) -> PreparedHandoff {
     let run_statuses: HashMap<&str, &str> = input
         .runs
         .iter()
@@ -555,7 +570,6 @@ pub fn prepare_provider_handoff(input: PrepareInput<'_>) -> PreparedHandoff {
         input.covered_to,
         input.items,
     );
-    let history_budget = handoff_byte_cap(handoff_token_cap());
     let messages: Vec<HistoricalMessage> = input
         .items
         .iter()
@@ -618,18 +632,18 @@ pub fn prepare_provider_handoff(input: PrepareInput<'_>) -> PreparedHandoff {
     }
 }
 
-/// `ContextHandoffService.prepareLegacyImport` (replaces `handoffs.prepareLegacyImport`).
+/// `ContextHandoffService.prepareLegacyImport` (replaces `handoffs.prepareLegacyImport`), with
+/// the handoff's id (`ids::allocate_context_handoff` from `legacy`) and the history's byte budget.
 pub fn prepare_legacy_import(
     thread_id: &str,
     target_run_id: &str,
     to_provider_thread_id: &str,
-    to_provider_instance_id: &str,
     items: &[Value],
     created_at: &str,
+    handoff_id: String,
+    history_budget: i64,
 ) -> Value {
-    let handoff_id = ids::allocate_context_handoff(thread_id, "legacy", to_provider_instance_id);
     let coverage = handoff_coverage(thread_id, 1, 1, items);
-    let history_budget = handoff_byte_cap(handoff_token_cap());
     let messages: Vec<HistoricalMessage> = items
         .iter()
         .filter_map(|item| historical_message(item.as_object()?))
@@ -672,14 +686,16 @@ pub fn prepare_legacy_import(
     ]))
 }
 
-/// Result of `deliver_context_handoffs`.
-#[derive(Default)]
-pub struct DeliveredHandoffs {
-    pub context: String,
-    pub delivered: Vec<Value>,
-}
+/// Why a turn refuses its handoffs: their history does not fit what the prompt leaves.
+pub const EXCEEDED: &str = "Context handoff exceeded the remaining prompt budget.";
 
-pub(super) const CONTEXT_HANDOFF_FIELDS: &[&str] = &[
+/// Why a turn refuses its handoffs: one is still `pending` on the native thread, so an earlier
+/// injection may or may not have reached it.
+pub const UNCERTAIN: &str =
+    "Historical context delivery is uncertain; replace the native thread before retrying.";
+
+/// A context handoff's fields, in its schema's order.
+pub const CONTEXT_HANDOFF_FIELDS: &[&str] = &[
     "id",
     "transferId",
     "threadId",
@@ -753,33 +769,18 @@ fn with_delivery(
     ))
 }
 
-/// Input to `deliver_context_handoffs` (replaces `handoffs.deliver`).
-pub struct DeliverInput<'a> {
-    pub handoffs: &'a [Value],
-    pub provider_thread: &'a Map<String, Value>,
-    pub model_selection: &'a Value,
-    pub cwd: &'a str,
-    pub user_text: &'a str,
-    pub attachments: &'a [Value],
-    pub native_context_estimate: i64,
-    pub already_delivered_item_ids: &'a [Value],
-    pub defer_inline: bool,
-}
-
-/// `deliverContextHandoffs` on the session's runtime, with `handoffBudget`.
-/// Calls `persist` around native injection and before inline prompt delivery.
-pub async fn deliver_context_handoffs(
-    runtime: &dyn SessionRuntime,
-    input: DeliverInput<'_>,
-    persist: impl Fn(&[Value]),
-) -> Result<DeliveredHandoffs, String> {
-    let native_thread_id = input
-        .provider_thread
+/// The native thread a provider thread runs on (`nativeThreadRef.nativeId`).
+pub fn native_thread_id(provider_thread: &Map<String, Value>) -> Option<&str> {
+    provider_thread
         .get("nativeThreadRef")
         .and_then(|r| r.get("nativeId"))
-        .and_then(Value::as_str);
-    let pending: Vec<&Value> = input
-        .handoffs
+        .and_then(Value::as_str)
+}
+
+/// The handoffs a turn still delivers: every one while the provider thread has no native thread,
+/// else those not delivered to it yet and those left `pending` there.
+pub fn undelivered<'a>(handoffs: &'a [Value], native_thread_id: Option<&str>) -> Vec<&'a Value> {
+    handoffs
         .iter()
         .filter(|handoff| {
             let Some(native_id) = native_thread_id else {
@@ -795,30 +796,30 @@ pub async fn deliver_context_handoffs(
                     .and_then(Value::as_str)
                     == Some("pending")
         })
-        .collect();
-    let supports_inject = runtime.supports(Operation::InjectHistory);
-    if pending.is_empty() || (input.defer_inline && !supports_inject) {
-        return Ok(DeliveredHandoffs::default());
-    }
+        .collect()
+}
 
-    let model_context_window = runtime
-        .context_window(json!({
-            "modelSelection": input.model_selection,
-            "previousSelection": input.model_selection,
-            "cwd": input.cwd,
-        }))
-        .await
-        .ok()
-        .and_then(|answer| answer.get("window").and_then(value_as_i64));
-    let budget = handoff_budget(
-        handoff_token_cap(),
-        input.user_text,
-        input.attachments,
-        input.provider_thread,
-        input.native_context_estimate,
-        model_context_window,
-    );
+/// Whether the turn delivers nothing now, before it asks for the model's context window: no
+/// handoff waits, or an inline delivery is deferred and the session cannot inject history.
+pub fn nothing_to_deliver(pending: &[&Value], defer_inline: bool, supports_inject: bool) -> bool {
+    pending.is_empty() || (defer_inline && !supports_inject)
+}
 
+/// The window a `contextWindow` answer reports.
+pub fn answered_window(answer: &Value) -> Option<i64> {
+    answer.get("window").and_then(value_as_i64)
+}
+
+/// The history the pending handoffs deliver within `budget`: their coverage (one line for all of
+/// them when the lines would take more than 4,000 bytes or half the budget), the summaries of
+/// handoffs without history while they fit, and their messages less the items the native thread
+/// already has. `None` when even that selection costs more than the budget.
+pub fn fit(
+    pending: &[&Value],
+    provider_thread: &Map<String, Value>,
+    already_delivered_item_ids: &[Value],
+    budget: i64,
+) -> Option<SelectedHistory> {
     let mut coverage = pending
         .iter()
         .map(|handoff| {
@@ -860,15 +861,14 @@ pub async fn deliver_context_handoffs(
 
     if (history_cost(&[], &coverage) as f64) > 4_000.0_f64.min(budget as f64 / 2.0) {
         let mut strategies = Vec::new();
-        for handoff in &pending {
+        for handoff in pending {
             if let Some(s) = handoff.get("strategy").and_then(Value::as_str)
                 && !strategies.contains(&s)
             {
                 strategies.push(s);
             }
         }
-        let thread_id = input
-            .provider_thread
+        let thread_id = provider_thread
             .get("appThreadId")
             .and_then(Value::as_str)
             .or_else(|| pending[0].get("threadId").and_then(Value::as_str))
@@ -880,13 +880,12 @@ pub async fn deliver_context_handoffs(
         );
     }
 
-    let mut seen: HashSet<String> = input
-        .already_delivered_item_ids
+    let mut seen: HashSet<String> = already_delivered_item_ids
         .iter()
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
     let mut messages = Vec::new();
-    for handoff in &pending {
+    for handoff in pending {
         if let Some(list) = handoff
             .get("history")
             .and_then(|h| h.get("messages"))
@@ -948,73 +947,52 @@ pub async fn deliver_context_handoffs(
         &prior_omitted_ids,
         budget,
     );
-    if history_cost(&selected.messages, &selected.context) > budget {
-        if input.defer_inline {
-            return Ok(DeliveredHandoffs::default());
-        }
-        return Err("Context handoff exceeded the remaining prompt budget.".to_owned());
-    }
+    (history_cost(&selected.messages, &selected.context) <= budget).then_some(selected)
+}
 
+/// Whether a handoff is still `pending` on this native thread: an earlier injection may or may
+/// not have reached it ([`UNCERTAIN`]).
+pub fn uncertain(pending: &[&Value], native_thread_id: Option<&str>) -> bool {
+    pending.iter().any(|h| {
+        h.get("delivery")
+            .and_then(|d| d.get("nativeThreadId"))
+            .and_then(Value::as_str)
+            == native_thread_id
+            && h.get("delivery")
+                .and_then(|d| d.get("status"))
+                .and_then(Value::as_str)
+                == Some("pending")
+    })
+}
+
+/// The pending handoffs' records once delivered to the native thread with `status`: the items
+/// of their history the selection carries and the ones it omits. Unchanged without a native
+/// thread.
+pub fn delivery_records(
+    pending: &[&Value],
+    native_thread_id: Option<&str>,
+    status: &str,
+    selected: &SelectedHistory,
+) -> Vec<Value> {
     let omitted_set: HashSet<&str> = selected
         .omitted_item_ids
         .iter()
         .map(String::as_str)
         .collect();
-    let make_records = |status: &str| -> Vec<Value> {
-        pending
-            .iter()
-            .map(|h| with_delivery(h, native_thread_id, status, &selected, &omitted_set))
-            .collect()
-    };
+    pending
+        .iter()
+        .map(|h| with_delivery(h, native_thread_id, status, selected, &omitted_set))
+        .collect()
+}
 
-    if supports_inject && native_thread_id.is_some() {
-        let uncertain = pending.iter().any(|h| {
-            h.get("delivery")
-                .and_then(|d| d.get("nativeThreadId"))
-                .and_then(Value::as_str)
-                == native_thread_id
-                && h.get("delivery")
-                    .and_then(|d| d.get("status"))
-                    .and_then(Value::as_str)
-                    == Some("pending")
-        });
-        if uncertain {
-            return Err(
-                "Historical context delivery is uncertain; replace the native thread before retrying."
-                    .to_owned(),
-            );
-        }
-        persist(&make_records("pending"));
-        let injected = runtime
-            .run(
-                Operation::InjectHistory,
-                json!({
-                    "providerThread": Value::Object(input.provider_thread.clone()),
-                    "messages": Value::Array(
-                        selected.messages.iter().map(HistoricalMessage::to_value).collect()
-                    ),
-                    "context": selected.context,
-                }),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        if injected == Value::Bool(true) {
-            persist(&make_records("injected"));
-            return Ok(DeliveredHandoffs::default());
-        }
-    } else {
-        persist(&make_records("pending"));
-    }
-
-    if input.defer_inline {
-        let restored: Vec<Value> = pending.iter().map(|h| (*h).clone()).collect();
-        persist(&restored);
-        return Ok(DeliveredHandoffs::default());
-    }
-
-    Ok(DeliveredHandoffs {
-        context: render_history(&selected.messages, &selected.context),
-        delivered: make_records("inline"),
+/// The `injectHistory` input: the selected messages and their context for the provider thread.
+pub fn inject_input(provider_thread: &Map<String, Value>, selected: &SelectedHistory) -> Value {
+    json!({
+        "providerThread": Value::Object(provider_thread.clone()),
+        "messages": Value::Array(
+            selected.messages.iter().map(HistoricalMessage::to_value).collect()
+        ),
+        "context": selected.context,
     })
 }
 

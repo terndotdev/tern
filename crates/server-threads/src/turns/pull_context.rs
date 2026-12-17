@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tern_server_projection::reads::{full_projection, thread_runs};
 use tern_server_store::db::Database;
 
-use super::handoff_budget::{historical_message, render_history, select_history};
+use super::handoff::{historical_message, render_history, select_history};
 
 pub fn pull_context(db: &Database, thread: &str, settings: &Value) -> Value {
     let Ok(projection) = full_projection(db, thread) else {
