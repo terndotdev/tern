@@ -13,7 +13,7 @@ use super::local::antigravity_instance;
 
 /// The `antigravity` instances of the ACP adapter. A managed instance's spawn comes from the
 /// provider registry, which keeps its profile, installation and sign-in ([`AntigravityHost`]).
-pub struct AntigravityDriver {
+pub struct AntigravityFlavorDriver {
     /// The provider registry's side of the instances.
     pub host: Arc<dyn AntigravityHost>,
     /// `host.paths.attachmentsDir`, which the agent may read through tern.
@@ -22,7 +22,7 @@ pub struct AntigravityDriver {
     pub server_version: String,
 }
 
-impl FlavorDriver for AntigravityDriver {
+impl FlavorDriver for AntigravityFlavorDriver {
     fn instance(
         &self,
         instance_id: &str,

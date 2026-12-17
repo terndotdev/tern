@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tern_server_acp_antigravity::auth::{
     ANTIGRAVITY_AUTH_STDOUT_PREFIX, ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
 };
-use tern_server_acp_antigravity::driver::AntigravityDriver;
+use tern_server_acp_antigravity::driver::AntigravityFlavorDriver;
 use tern_server_acp_antigravity::host::{AntigravityHost, NoAntigravityHost, PreparedSpawn};
 use tern_server_acp_core::errors::{self, Failure};
 use tern_server_acp_core::flavor::{Flavor, FlavorDriver};
@@ -69,8 +69,8 @@ fn agy_folder() -> tempfile::TempDir {
     dir
 }
 
-fn driver(host: Arc<dyn AntigravityHost>) -> AntigravityDriver {
-    AntigravityDriver {
+fn driver(host: Arc<dyn AntigravityHost>) -> AntigravityFlavorDriver {
+    AntigravityFlavorDriver {
         host,
         attachments_dir: "/attachments".into(),
         server_version: "1.2.3".into(),
