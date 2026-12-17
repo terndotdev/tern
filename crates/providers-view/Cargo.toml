@@ -26,8 +26,9 @@ tern-ui.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-# The examples show the settings, the model picker and the usage limits on a
-# fake server's providers.
+# The examples show the settings, the model picker, the usage limits and the
+# new-thread defaults on a fake server's providers, with no server behind them.
+tern-backend = { workspace = true, features = ["testing"] }
 tern-providers = { workspace = true, features = ["testing"] }
 
 [lints]
