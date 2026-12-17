@@ -12,6 +12,8 @@ use serde_json::{Map, Value, json};
 use crate::threads::control;
 use crate::threads::thread::Thread;
 
+pub use tern_server_threads_model::turns::start::RESUME_PROMPT;
+
 /// The refusal of a Resume the thread can no longer take.
 pub const REFUSED: &str = "This thread can no longer be resumed from that run.";
 
@@ -23,9 +25,6 @@ pub fn notification() -> Value {
         "summary": "Resumed thread",
     })
 }
-
-/// `RESUME_PROMPT`: the request a resume sends when pending context makes it a prompted turn.
-pub const RESUME_PROMPT: &str = "Continue where you left off.";
 
 fn text<'a>(record: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     record.get(key).and_then(Value::as_str)

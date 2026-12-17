@@ -9205,6 +9205,7 @@ name = "tern-server-threads-model"
 version = "0.0.0"
 dependencies = [
  "icu_normalizer",
+ "regex",
  "serde_json",
  "tern-server-projection-model",
  "tern-server-wire",

@@ -1,7 +1,7 @@
 //! Threads' and turns' invariants, each checked on many inputs drawn from a fixed seed, so a
 //! failure names the input and runs again the same way. What a thread command decides is in
-//! `decide`, what the queue commands decide in `control`, and the queue branch of a dispatch in
-//! `queue`.
+//! `decide`, what the queue commands decide in `control`, the queue branch of a dispatch in
+//! `queue`, and how a run's turn starts in `start`.
 
 use serde_json::{Value, json};
 
@@ -12,6 +12,7 @@ mod control;
 mod decide;
 mod intake;
 mod queue;
+mod start;
 
 const CASES: usize = 1_000;
 /// The least time between two deliveries of one message (`stream`'s `THROTTLE_MS`).
