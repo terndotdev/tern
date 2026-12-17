@@ -3,13 +3,18 @@
 //! feature.
 
 use jiff::{Timestamp, ToSpan as _};
+use serde_json::json;
+use tern_protocol::ids::ProjectId;
 use tern_protocol::server::{
-    AuthStatus, ModelCapabilities, ModelFavorite, OptionChoice, OptionDescriptor, OptionKind,
-    ProviderAuth, ProviderModel, ProviderStatus, ServerProvider,
+    AuthStatus, EnvironmentCapabilities, EnvironmentDescriptor, ModelCapabilities, ModelFavorite,
+    NewThreadDefaults, OptionChoice, OptionDescriptor, OptionKind, ProviderAuth, ProviderModel,
+    ProviderStatus, ServerConfig, ServerProvider, ServerSettings, ThreadEnvMode,
 };
+use tern_protocol::shell::{ModelSelection, ProjectShell};
 use tern_protocol::usage_limits::UsageLimits;
 
 use crate::claude_accounts::{Account, Home, KnownLimits, KnownWindow};
+use crate::models::{self, OptionValue};
 
 /// A server's providers: Codex and Claude Code signed in and ready, each
 /// with a few models, and the Antigravity runtime not installed.
@@ -199,6 +204,62 @@ pub fn model_picker_favorites() -> Vec<ModelFavorite> {
             model: "claude-opus-5-5".into(),
         },
     ]
+}
+
+/// A server that keeps new-thread defaults for itself and its projects, on
+/// the [`model_picker_providers`]: new threads start on Claude Opus with high
+/// effort, fall back to GPT-5.5, work in a new worktree and accept edits on
+/// their own, and agents' threads may pick their own model.
+pub fn new_thread_config() -> ServerConfig {
+    let opus = ModelSelection(json!({ "instanceId": "claudeAgent", "model": "claude-opus-5-5" }));
+    let gpt = ModelSelection(json!({ "instanceId": "codex", "model": "gpt-5.5" }));
+    ServerConfig {
+        providers: model_picker_providers(),
+        settings: ServerSettings {
+            new_thread_defaults: NewThreadDefaults {
+                default_model_selection: Some(Some(models::with_option(
+                    &opus,
+                    "effort",
+                    OptionValue::Choice("high".into()),
+                ))),
+                fallback_model_selection: Some(Some(gpt)),
+                default_runtime_mode: Some("auto-accept-edits".into()),
+                default_thread_env_mode: Some(ThreadEnvMode::Worktree),
+                enforce_new_thread_defaults_for_agents: Some(false),
+            },
+            ..ServerSettings::default()
+        },
+        environment: Some(EnvironmentDescriptor {
+            environment_id: "studio".into(),
+            label: Some("Studio Mac".into()),
+            capabilities: EnvironmentCapabilities {
+                new_thread_defaults: true,
+                project_thread_defaults: true,
+                ..EnvironmentCapabilities::default()
+            },
+        }),
+        ..ServerConfig::default()
+    }
+}
+
+/// A project on [`new_thread_config`]'s server whose new threads work in its
+/// own folder and start on GPT-5.5, and take the rest from the server.
+pub fn new_thread_project() -> ProjectShell {
+    ProjectShell {
+        id: ProjectId("project-demo".into()),
+        title: "demo".into(),
+        workspace_root: "/Users/me/Projects/demo".into(),
+        archived_at: None,
+        default_model_selection: Some(ModelSelection(
+            json!({ "instanceId": "codex", "model": "gpt-5.5" }),
+        )),
+        default_thread_env_mode: Some(ThreadEnvMode::Local),
+        fallback_model_selection: None,
+        default_runtime_mode: None,
+        repository_identity: None,
+        created_at: "2026-12-01T09:00:00.000Z".into(),
+        updated_at: "2026-12-01T09:00:00.000Z".into(),
+    }
 }
 
 /// A server's providers with usage limits read three minutes before `now`,

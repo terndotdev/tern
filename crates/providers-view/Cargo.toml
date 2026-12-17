@@ -1,6 +1,6 @@
 [package]
 name = "tern-providers-view"
-description = "Providers views: the model picker, the AI services settings, the Claude accounts, the switch between them, and the thread panel's usage limits"
+description = "Providers views: the model picker, the AI services settings, the Claude accounts, the switch between them, the thread panel's usage limits, and the new-thread defaults"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -26,8 +26,9 @@ tern-ui.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-# The examples show the settings, the model picker and the usage limits on a
-# fake server's providers.
+# The examples show the settings, the model picker, the usage limits and the
+# new-thread defaults on a fake server's providers, with no server behind them.
+tern-backend = { workspace = true, features = ["testing"] }
 tern-providers = { workspace = true, features = ["testing"] }
 
 [lints]
