@@ -13,16 +13,15 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 
 use super::ids;
-use super::schemas;
 use crate::threads::control;
 use crate::threads::decide::{Effect, Event, Plan, Refusal};
 use crate::threads::thread::{self, Thread, iso};
-use tern_server_threads_model::turns::begin;
 use tern_server_threads_model::turns::intake::{
-    ACTORS, FRESH_CONTEXT_DETACH_REASON, MAX_INPUT_CHARS, QueueFacts, QueueMessage, Queued,
-    QueuedIds, RunSelection, SOURCES, ShownMessage, Steer, SteerFacts, SteerMessage,
-    UsageLimitFacts, literal, reserved_provider_thread, title_set_before_first_message, trimmed,
+    ACTORS, FRESH_CONTEXT_DETACH_REASON, QueueFacts, QueueMessage, Queued, QueuedIds, RunSelection,
+    SOURCES, ShownMessage, Steer, SteerFacts, SteerMessage, UsageLimitFacts, literal,
+    reserved_provider_thread, title_set_before_first_message, trimmed,
 };
+use tern_server_threads_model::turns::{admit, begin};
 
 pub use tern_server_threads_model::turns::intake::{
     Create, Limit, Undecoded, WORKSPACE_PREPARATION_INPUT, decode_create, model_selection,
@@ -41,45 +40,28 @@ fn delegated_completion(
     requested: &Value,
 ) -> rusqlite::Result<Result<(Value, String), Refusal>> {
     use crate::threads::delegation::completion;
-    if message.created_by != "agent" || message.creation_source != "server" || !message.queue {
-        return Ok(Err(Refusal::Dispatch(
-            "Delegated completion delivery must be a server-created queued message.".to_owned(),
-        )));
-    }
-    let parent_run = control::runs(transaction, thread_id)?
-        .into_iter()
-        .find(|run| run.get("id") == requested.get("parentRunId"));
-    let cohort = parent_run
-        .as_ref()
-        .and_then(|run| run.get("delegatedCompletion"))
-        .cloned()
-        .unwrap_or_default();
-    let delivery = &cohort["delivery"];
-    if cohort["disposition"] != "open"
-        || !delivery.is_object()
-        || delivery["generation"] != requested["generation"]
-        || delivery["messageId"].as_str() != Some(message.message_id.as_str())
-        || control::message(transaction, thread_id, &message.message_id)?.is_some()
+    if let Err(refusal) =
+        admit::completion_sender(&message.created_by, &message.creation_source, message.queue)
     {
-        return Ok(Err(Refusal::Dispatch(
-            "Delegated completion delivery is no longer dispatchable.".to_owned(),
-        )));
+        return Ok(Err(refusal));
     }
-    let task_ids: Vec<String> = delivery["taskIds"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|id| id.as_str().map(str::to_owned))
-        .collect();
+    let runs = control::runs(transaction, thread_id)?;
+    let parent_run = runs
+        .iter()
+        .find(|run| run.get("id") == requested.get("parentRunId"));
+    let delivery = match admit::open_delivery(parent_run, requested, &message.message_id) {
+        Some(delivery)
+            if control::message(transaction, thread_id, &message.message_id)?.is_none() =>
+        {
+            delivery
+        }
+        _ => {
+            return Ok(Err(Refusal::Dispatch(admit::COMPLETION_GONE.to_owned())));
+        }
+    };
+    let (record, task_ids) = admit::completion(requested, delivery);
     let tasks = completion::tasks_of(transaction, thread_id)?;
-    Ok(Ok((
-        json!({
-            "parentRunId": requested["parentRunId"],
-            "generation": delivery["generation"],
-            "taskIds": task_ids,
-        }),
-        completion::wake_detail(&task_ids, &tasks),
-    )))
+    Ok(Ok((record, completion::wake_detail(&task_ids, &tasks))))
 }
 
 /// `message.dispatch`, with the fields own mode applies.
@@ -225,25 +207,17 @@ fn steer_mode(
     ))
 }
 
-/// Whether an agent sent the message from a thread through the tools (`wakeWorkStartedAt`).
-fn agent_sent(message: &Message) -> bool {
-    message.created_by == "agent"
-        && message.creation_source == "mcp"
-        && message.sender_thread_id.is_some()
-}
-
-/// Whether the message is a report an agent queued from another thread
-/// (`tern_thread_send(mode: "queue")`). Unlike upstream, it does not wait behind a turn that runs
-/// and can take it without stopping: that turn may be the one waiting for the report, which
-/// then waits for the turn, and only a person's Send now would part them. An agent queueing to
-/// its own thread asks for the next turn, and a scheduled prompt is its own turn by design.
-fn queued_report(message: &Message, thread_id: &str) -> bool {
-    message.explicit_queue
-        && agent_sent(message)
-        && message.sender_thread_id.as_deref() != Some(thread_id)
-        && message.scheduled_task_id.is_none()
-        && message.explicit_steer.is_none()
-        && !message.fresh_context
+/// Who sent `message`, and how it asked to be delivered.
+fn sender(message: &Message) -> admit::Sender<'_> {
+    admit::Sender {
+        created_by: &message.created_by,
+        creation_source: &message.creation_source,
+        sender_thread_id: message.sender_thread_id.as_deref(),
+        explicit_queue: message.explicit_queue,
+        scheduled: message.scheduled_task_id.is_some(),
+        explicit_steer: message.explicit_steer.is_some(),
+        fresh_context: message.fresh_context,
+    }
 }
 
 /// Whether the sender is a child thread this thread delegated a task to.
@@ -734,50 +708,23 @@ pub fn message(
     {
         return Ok(plan);
     }
-    if thread.deleted() || thread.archived() {
-        return Ok(Err(not_applied(
-            "a message to a deleted or archived thread",
-        )));
-    }
     // A fork of a run takes messages, and so does a side chat; child threads do not yet.
-    let lineage = thread.get("lineage").cloned().unwrap_or(Value::Null);
-    let side_chat = lineage["relationshipToParent"] == "fork" && lineage["sideChat"] == true;
-    let run_fork = lineage["relationshipToParent"] == "fork"
-        && (side_chat
-            || thread
-                .get("forkedFrom")
-                .is_some_and(|forked| forked["type"] == "run"));
-    if thread
-        .text("historyOrigin")
-        .is_some_and(|origin| origin != "v1_import")
-    {
-        return Ok(Err(not_applied(
-            "a message to a thread imported from a provider's session (not ported)",
-        )));
-    }
+    let lineage = match admit::standing(&thread, super::ids::is_delegated_task_thread(thread_id)) {
+        Ok(lineage) => lineage,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let side_chat = lineage.side_chat;
     // A task an agent delegated (`delegate_task`) runs in a child thread of its own, which takes
-    // the task as its first message. Later messages there continue the task as a follow-up,
-    // which the delegation tools record; own mode does not record follow-ups yet.
-    let delegated_child = lineage["relationshipToParent"] == "subagent"
-        && super::ids::is_delegated_task_thread(thread_id);
-    // A server's wake that reports the child's own delegated tasks is not a follow-up: a
-    // delegated agent may delegate in turn, and its results must reach it.
-    if delegated_child
+    // the task as its first message. Later messages there continue the task as a follow-up. A
+    // server's wake that reports the child's own delegated tasks is not a follow-up: a delegated
+    // agent may delegate in turn, and its results must reach it.
+    let follow_up = lineage.delegated_child
         && message.delegated_completion.is_none()
         && transaction
             .prepare_cached("SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ?1")?
-            .exists([thread_id])?
-    {
-        return Ok(Err(not_applied(
-            "a follow-up message to a delegated task's thread (follow-ups of the delegation \
-             tools are not ported)",
-        )));
-    }
-    if !run_fork
-        && !delegated_child
-        && (!lineage["relationshipToParent"].is_null() || thread.has("forkedFrom"))
-    {
-        return Ok(Err(not_applied("a message to a child thread (PR 13)")));
+            .exists([thread_id])?;
+    if let Err(refusal) = lineage.admits(follow_up) {
+        return Ok(Err(refusal));
     }
     // A delegated completion's wake reports the results of the tasks its delivery names, while
     // that delivery is still the cohort's.
@@ -800,11 +747,8 @@ pub fn message(
         Some(_) => ("", Some(super::manual::notification())),
         None => (text, message.notification.clone()),
     };
-    let length = text.encode_utf16().count();
-    if length > MAX_INPUT_CHARS {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "The message is {length} characters long, and a message holds at most {MAX_INPUT_CHARS}. Shorten it, then send it again."
-        ))));
+    if let Err(refusal) = admit::length(text) {
+        return Ok(Err(refusal));
     }
 
     let runs = control::runs(transaction, thread_id)?;
@@ -813,62 +757,44 @@ pub fn message(
     };
     let ordinal_of =
         |run: &Map<String, Value>| run.get("ordinal").and_then(Value::as_i64).unwrap_or(0);
+    let sender = sender(message);
     let fresh = message.fresh_context;
     // `resolveMessageDispatch`: a message to a thread with a run under way queues behind it,
     // unless its delivery intent steers the run's turn.
     let active_run = runs.iter().find(|run| control::is_active(run));
-    let mut steer_target = None;
-    // `steerWhenReadyRunId`: a steer for a turn that has not started waits for it in the queue.
-    let mut park_on = None;
-    let mut selection_changed = false;
     // A delivery intent decides how the message joins the active run; without one, an agent's
     // explicit `steer_active` or `restart_active` names the run it steers. A fresh send never
     // joins a running turn.
-    let explicit = match (&message.delivery_intent, &message.explicit_steer) {
-        (None, Some((restart, target))) => {
-            let Some(run) = runs
-                .iter()
-                .find(|run| run_text(run, "id").as_deref() == Some(target))
-            else {
-                return Ok(Err(Refusal::Dispatch(format!(
-                    "Target run {target} was not found."
-                ))));
-            };
-            // The client may still show a running turn while its completion is being projected:
-            // steering is too late, so the message is a new turn.
-            let status = run_text(run, "status").unwrap_or_default();
-            let late = status == "completed" || (*restart && !control::is_active(run));
-            (!late).then_some((if *restart { "restart" } else { "steer" }, run))
-        }
-        _ => None,
+    let explicit = match admit::explicit(
+        &runs,
+        message.delivery_intent.as_deref(),
+        message.explicit_steer.as_ref(),
+    ) {
+        Ok(explicit) => explicit,
+        Err(refusal) => return Ok(Err(refusal)),
     };
-    let steering = match (&message.delivery_intent, active_run) {
-        (Some(intent), Some(run)) => Some((intent.as_str(), run)),
-        (None, Some(run)) if queued_report(message, thread_id) => Some(("queue", run)),
-        _ => explicit,
-    };
+    let steering = admit::steering(
+        message.delivery_intent.as_deref(),
+        active_run,
+        sender.queued_report(thread_id),
+        explicit,
+    );
+    let mut join = admit::Join::default();
     if let (Some((intent, run)), false) = (steering, fresh) {
         let selection = thread.get("modelSelection").cloned().unwrap_or(Value::Null);
-        match steer_mode(transaction, thread_id, message, intent, run, &selection)? {
-            Ok(Steer::Queue) => {}
-            // A queued report only joins a turn as it runs: it never parks for a turn that has
-            // not started, nor restarts one.
-            Ok(Steer::Park) if intent == "queue" => {}
-            Ok(Steer::Restart { policy, .. })
-                if intent == "queue" && policy != super::steer::Policy::Active => {}
-            Ok(Steer::Park) => park_on = run_text(run, "id"),
-            Ok(Steer::Restart {
-                selection_changed: changed,
-                policy,
-            }) => {
-                steer_target = Some((run, policy));
-                selection_changed = changed;
-            }
-            // A report the running turn cannot take now waits for its own turn, as it asked.
-            Err(_) if intent == "queue" => {}
+        let steer = steer_mode(transaction, thread_id, message, intent, run, &selection)?;
+        join = match admit::join(intent, run, steer) {
+            Ok(join) => join,
             Err(refusal) => return Ok(Err(refusal)),
-        }
+        };
     }
+    let admit::Join {
+        restart: steer_target,
+        // `steerWhenReadyRunId`: a steer for a turn that has not started waits for it in the
+        // queue.
+        park_on,
+        selection_changed,
+    } = join;
     let queue_behind = if steer_target.is_some() {
         None
     } else {
@@ -970,7 +896,6 @@ pub fn message(
     // (`dispatchProviderThread`); after a provider switch the run goes to a provider thread of
     // the selected instance (`switch`). A fresh run starts a new one, and releases the session of
     // the active one.
-    let mut instance_changed = false;
     let dispatched = if fresh {
         match thread.text("activeProviderThreadId") {
             None => None,
@@ -983,22 +908,9 @@ pub fn message(
             thread.text("activeProviderThreadId"),
         )?
     };
-    let active = match &dispatched {
-        None => None,
-        Some(stored) => match schemas::provider_thread(stored) {
-            Some(decoded) if decoded["providerInstanceId"].as_str() == Some(&instance) => {
-                (!fresh).then_some(decoded)
-            }
-            Some(_) => {
-                instance_changed = true;
-                None
-            }
-            None => {
-                return Ok(Err(not_applied(
-                    "a provider thread Rust cannot write back exactly",
-                )));
-            }
-        },
+    let (active, instance_changed) = match admit::reused(dispatched.as_ref(), &instance, fresh) {
+        Ok(reused) => reused,
+        Err(refusal) => return Ok(Err(refusal)),
     };
 
     let switching = instance_changed && !fresh;
@@ -1008,86 +920,28 @@ pub fn message(
             "a provider switch on an imported thread before its first completed turn",
         )));
     }
-    let mut events = Vec::new();
-    if !thread.has("lastVisitedAt") && !maintenance {
-        // Offset so a completion in the same millisecond is still unread.
-        let visited = iso(now - 1);
-        thread.set("lastVisitedAt", json!(visited));
-        let Ok(payload) = thread.encode() else {
-            return Ok(Err(not_applied("a thread Rust cannot write exactly")));
-        };
-        events.push(Event {
-            kind: "thread.metadata-updated",
-            thread_id: thread_id.to_owned(),
-            provider_instance_id: thread.provider_instance_id().map(str::to_owned),
-            occurred_at: iso(now),
-            thread: Some(payload.clone()),
-            payload,
-            ..Event::default()
-        });
-    }
     // A message wakes a settled thread, and one someone sent ends its snooze; background wakes
     // and scheduled runs continue work the user snoozed.
     let automatic_wake = message.notification.is_some()
         || message.delegated_completion.is_some()
         || message.scheduled_task_id.is_some();
-    for (kind, wakes) in [
-        ("thread.unsettled", thread.has("settledOverride")),
-        (
-            "thread.unsnoozed",
-            thread.has("snoozedUntil") && !automatic_wake,
-        ),
-    ] {
-        if !wakes {
-            continue;
-        }
-        if kind == "thread.unsettled" {
-            let unsettled_at = if thread.settled_override() == Some("active") {
-                thread.get("unsettledAt").cloned().unwrap_or(Value::Null)
-            } else {
-                json!(iso(now))
-            };
-            thread.set("settledOverride", Value::Null);
-            thread.set("settledAt", Value::Null);
-            thread.set("unsettledAt", unsettled_at);
-        } else {
-            thread.set("snoozedUntil", Value::Null);
-            thread.set("snoozedAt", Value::Null);
-        }
-        thread.set("updatedAt", json!(iso(now)));
-        let Ok(payload) = thread.encode() else {
-            return Ok(Err(not_applied("a thread Rust cannot write exactly")));
+    let mut events =
+        match admit::visit_and_wake(&mut thread, thread_id, !maintenance, automatic_wake, now) {
+            Ok(events) => events,
+            Err(refusal) => return Ok(Err(refusal)),
         };
-        events.push(Event {
-            kind,
-            thread_id: thread_id.to_owned(),
-            provider_instance_id: thread.provider_instance_id().map(str::to_owned),
-            occurred_at: iso(now),
-            thread: Some(payload.clone()),
-            payload,
-            ..Event::default()
-        });
-    }
     if let Some((target, policy)) = steer_target {
         let at = iso(jiff::Timestamp::now().as_millisecond().max(now));
-        let selection_event = if selection_changed {
-            thread.set("providerInstanceId", model_selection["instanceId"].clone());
-            thread.set("modelSelection", model_selection.clone());
-            thread.set("updatedAt", json!(at));
-            let Ok(payload) = thread.encode() else {
-                return Ok(Err(not_applied("a thread Rust cannot write exactly")));
-            };
-            Some(Event {
-                kind: "thread.model-selection-updated",
-                thread_id: thread_id.to_owned(),
-                provider_instance_id: Some(instance.clone()),
-                occurred_at: at.clone(),
-                thread: Some(payload.clone()),
-                payload,
-                ..Event::default()
-            })
-        } else {
-            None
+        let selection_event = match admit::selection_event(
+            &mut thread,
+            thread_id,
+            selection_changed,
+            &model_selection,
+            &instance,
+            &at,
+        ) {
+            Ok(event) => event,
+            Err(refusal) => return Ok(Err(refusal)),
         };
         return super::steer::restart(
             transaction,
@@ -1124,61 +978,43 @@ pub fn message(
                 && thread.get("titleRenamed") != Some(&json!(true))
                 && only_maintenance_history(transaction, thread_id)?))
     {
-        if let Some(seed) = &message.title_seed {
-            thread.set("title", json!(seed));
+        match admit::retitle(
+            &mut thread,
+            thread_id,
+            command_id,
+            &message.message_id,
+            message.title_seed.as_deref(),
+            now,
+        ) {
+            Ok((event, effect)) => {
+                events.push(event);
+                effects.push(effect);
+            }
+            Err(refusal) => return Ok(Err(refusal)),
         }
-        thread.set(
-            "titleRegeneration",
-            json!({ "requestId": command_id, "startedAt": iso(now) }),
-        );
-        thread.set("updatedAt", json!(iso(now)));
-        let Ok(payload) = thread.encode() else {
-            return Ok(Err(not_applied("a thread Rust cannot write exactly")));
-        };
-        events.push(Event {
-            kind: "thread.metadata-updated",
-            thread_id: thread_id.to_owned(),
-            provider_instance_id: thread.provider_instance_id().map(str::to_owned),
-            occurred_at: iso(now),
-            thread: Some(payload.clone()),
-            payload,
-            ..Event::default()
-        });
-        effects.push(Effect {
-            id: format!("effect:{command_id}:thread-title.generate"),
-            request: json!({
-                "type": "thread-title.generate",
-                "kind": { "type": "initial", "messageId": message.message_id },
-            }),
-        });
     }
     let at = jiff::Timestamp::now().as_millisecond().max(now);
     let now = iso(at);
     let ordinal = runs.iter().map(ordinal_of).max().unwrap_or(0) + 1;
     let run_id = ids::run(thread_id, ordinal);
-    // A user's message from a client releases the held queue.
-    let sent_by_user = message.created_by == "user"
-        && matches!(message.creation_source.as_str(), "web" | "mobile")
-        && message.scheduled_task_id.is_none();
-    let held = |run: &Map<String, Value>| run.get("queueHeld") == Some(&json!(true));
-    let mut released = 0;
-    if sent_by_user {
-        for (run, _) in queued_messages.iter().filter(|(run, _)| held(run)) {
-            events.push(control::hold_event(thread_id, run, false, &now));
-            released += 1;
-        }
-    }
-    if switching && (queue_behind.is_some() || message.prepare.is_some()) {
-        return Ok(Err(not_applied(
-            "a provider switch for a message that waits",
-        )));
+    // A person's message from a client releases the held queue.
+    let releases = admit::releases(
+        thread_id,
+        queued_messages.iter().map(|(run, _)| *run),
+        sender.person(),
+        &now,
+    );
+    let released = releases.len();
+    events.extend(releases);
+    if let Err(refusal) = admit::waits(
+        switching,
+        queue_behind.is_some(),
+        message.prepare.is_some(),
+        message.restart_continuation_of.is_some(),
+    ) {
+        return Ok(Err(refusal));
     }
     if let Some(behind) = queue_behind {
-        if message.restart_continuation_of.is_some() {
-            return Ok(Err(not_applied(
-                "a restart continuation behind a run under way",
-            )));
-        }
         let attempt_id = ids::run_attempt(&run_id, 1);
         let root_node_id = ids::root_node(&run_id);
         let scope_id = ids::root_scope(thread_id);
@@ -1193,17 +1029,9 @@ pub fn message(
             run_id: &run_id,
             ordinal,
             driver: &driver,
-            held: released == 0 && queued_messages.iter().any(|(run, _)| held(run)),
+            held: released == 0 && queued_messages.iter().any(|(run, _)| admit::held(run)),
             park_on: park_on.as_deref(),
-            position: queued_messages
-                .iter()
-                .map(|(run, _)| {
-                    run.get("queuePosition")
-                        .and_then(Value::as_i64)
-                        .unwrap_or_else(|| ordinal_of(run))
-                })
-                .fold(0, i64::max)
-                + 1,
+            position: admit::queue_position(queued_messages.iter().map(|(run, _)| *run)),
             now: &now,
             text,
             completion: delegated_completion
@@ -1218,10 +1046,8 @@ pub fn message(
         };
         return queue(transaction, &queued, active, events, effects);
     }
-    if fresh && pending_fork.is_some() {
-        return Ok(Err(Refusal::Dispatch(
-            "A fresh session can't start while a fork or merge is still being applied.".to_owned(),
-        )));
+    if let Err(refusal) = admit::fresh_over_fork(fresh, pending_fork.is_some()) {
+        return Ok(Err(refusal));
     }
     let switch = if switching {
         let switch = super::switch::read(transaction, thread_id, &instance)?;
@@ -1229,14 +1055,15 @@ pub fn message(
             Some(target) => target["id"].as_str().unwrap_or_default().to_owned(),
             None => ids::provider_thread(&driver, &format!("pending:{run_id}")),
         };
-        let prepared = match &message.switch {
-            _ if switch.covered.is_empty() => None,
-            Some(prepared) if prepared.matches(ordinal, &switch, &target_id) => Some(prepared),
-            _ => {
-                return Ok(Err(not_applied(
-                    "a provider switch whose thread changed while its handoff was prepared",
-                )));
-            }
+        let prepared = match admit::switch_handoff(
+            message.switch.as_ref(),
+            !switch.covered.is_empty(),
+            ordinal,
+            &switch.covered_ids(),
+            &target_id,
+        ) {
+            Ok(prepared) => prepared,
+            Err(refusal) => return Ok(Err(refusal)),
         };
         Some((switch, prepared))
     } else {
@@ -1244,18 +1071,10 @@ pub fn message(
     };
     // A side chat opened during its parent's first turn has no source run: the digest of the
     // parent's history is its whole context.
-    let without_source = side_chat
-        && pending_fork
-            .as_ref()
-            .is_some_and(|transfer| transfer["sourcePoint"]["runId"].is_null());
-    if let Some(transfer) = pending_fork.as_ref().filter(|_| without_source)
-        && transfer["sourceProviderInstanceId"].is_null()
-    {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Pending fork transfer {} has no source provider.",
-            transfer["id"].as_str().unwrap_or_default()
-        ))));
-    }
+    let without_source = match admit::sourceless(side_chat, pending_fork.as_ref()) {
+        Ok(without_source) => without_source,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
     let fork = match &pending_fork {
         None => None,
         Some(_) if without_source => None,
@@ -1265,38 +1084,21 @@ pub fn message(
                 Err(cause) => return Ok(Err(Refusal::Dispatch(cause))),
             };
             let transfer_id = transfer["id"].as_str().unwrap_or_default();
-            match &message.fork {
-                Some(prepared) if prepared.native && !prepared.native_available => {
-                    return Ok(Err(not_applied("a native fork")));
-                }
-                Some(prepared)
-                    if prepared.ordinal == ordinal && prepared.transfer_id == transfer_id =>
-                {
-                    Some((transfer, source, prepared))
-                }
-                _ => {
-                    return Ok(Err(not_applied(
-                        "a fork whose source changed while its handoff was prepared",
-                    )));
-                }
+            match admit::fork_handoff(message.fork.as_ref(), ordinal, transfer_id) {
+                Ok(prepared) => Some((transfer, source, prepared)),
+                Err(refusal) => return Ok(Err(refusal)),
             }
         }
     };
     // `switching` or a fork: the path that hands context over.
     let handing_over = switching || fork.is_some() || without_source;
-    let target = match switch
-        .as_ref()
-        .and_then(|(switch, _)| switch.target.as_ref())
-    {
-        None => None,
-        Some(target) => match schemas::provider_thread(target) {
-            Some(decoded) => Some(decoded),
-            None => {
-                return Ok(Err(not_applied(
-                    "a provider thread Rust cannot write back exactly",
-                )));
-            }
-        },
+    let target = match admit::decoded(
+        switch
+            .as_ref()
+            .and_then(|(switch, _)| switch.target.as_ref()),
+    ) {
+        Ok(target) => target,
+        Err(refusal) => return Ok(Err(refusal)),
     };
     let session = ids::provider_session(&instance, thread_id);
     let pending = ids::provider_thread(&driver, &format!("pending:{run_id}"));
@@ -1320,21 +1122,14 @@ pub fn message(
     let legacy = if handing_over || fresh {
         None
     } else {
-        match (
-            super::imported::need(transaction, thread_id)?,
-            &message.import,
+        match admit::import_handoff(
+            super::imported::need(transaction, thread_id)?.is_some(),
+            message.import.as_ref(),
+            ordinal,
+            &provider_thread_id,
         ) {
-            (None, _) => None,
-            (Some(_), Some(prepared))
-                if prepared.ordinal == ordinal && prepared.target == provider_thread_id =>
-            {
-                Some(prepared.handoff.clone())
-            }
-            (Some(_), _) => {
-                return Ok(Err(not_applied(
-                    "an imported thread that changed while its handoff was prepared",
-                )));
-            }
+            Ok(legacy) => legacy,
+            Err(refusal) => return Ok(Err(refusal)),
         }
     };
     if let Some(legacy) = &legacy
@@ -1400,7 +1195,7 @@ pub fn message(
     let wakes = message.restart_continuation_of.is_some()
         || message.notification.is_some()
         || message.delegated_completion.is_some()
-        || (agent_sent(message) && delegated_to_sender(transaction, thread_id, message)?);
+        || (sender.agent_sent() && delegated_to_sender(transaction, thread_id, message)?);
     let wake_notice = match &delegated_completion {
         Some((completion, _)) => crate::threads::delegation::completion::wake_notification(
             transaction,
@@ -1479,89 +1274,52 @@ pub fn message(
     }));
     if message.prepare.is_none() {
         if switching {
-            // `create_with_handoff` releases the live sessions of other instances. Upstream keeps
-            // one that runs background work; own mode reads that work from the projection, for
-            // the thread as a whole.
             let background = crate::threads::records::read(transaction, thread_id)?.background_work;
-            let reason = "Provider or model selection changed.";
-            for session in crate::threads::records::bound_sessions(transaction, thread_id)?
-                .iter()
-                .filter(|session| {
-                    session.provider_instance_id != instance
-                        && session.status != "stopped"
-                        && session.status != "error"
-                })
-                .filter(|_| !background)
-            {
-                events.push(crate::threads::decide::detached_event(
-                    thread_id, session, &now, reason,
-                ));
-                effects.push(crate::threads::decide::detach_effect(
-                    command_id, session, reason, false,
-                ));
-            }
+            let bound = crate::threads::records::bound_sessions(transaction, thread_id)?;
+            let released = admit::switch_releases(&bound, &instance, background);
+            let (detached, detaches) = admit::detaches(
+                thread_id,
+                command_id,
+                &released,
+                &now,
+                "Provider or model selection changed.",
+            );
+            events.extend(detached);
+            effects.extend(detaches);
         }
         if fresh {
-            // The other instances' live sessions after a switch, and the session of the active
-            // provider thread when it hosts one native thread (`sessionsReleasedByFreshContext`).
             let active_session = dispatched
                 .as_ref()
                 .and_then(|thread| thread.get("providerSessionId"))
                 .and_then(Value::as_str);
-            let live = |session: &&crate::threads::records::BoundSession| {
-                session.status != "stopped" && session.status != "error"
-            };
             let bound = crate::threads::records::bound_sessions(transaction, thread_id)?;
-            let mut released: Vec<&crate::threads::records::BoundSession> = Vec::new();
-            for session in bound
-                .iter()
-                .filter(live)
-                .filter(|session| instance_changed && session.provider_instance_id != instance)
-                .chain(bound.iter().filter(live).filter(|session| {
-                    Some(session.id.as_str()) == active_session && !session.hosts_many_threads
-                }))
-            {
-                if !released.iter().any(|kept| kept.id == session.id) {
-                    released.push(session);
-                }
-            }
-            if crate::threads::records::ends_background_work(
+            let candidates =
+                admit::fresh_candidates(&bound, instance_changed, &instance, active_session);
+            let ends_background = crate::threads::records::ends_background_work(
                 transaction,
                 thread_id,
-                released.iter().map(|session| &*session.id),
-            )? {
-                // A schedule has nobody to wait or press Stop, so it leaves the session running.
-                if message.scheduled_task_id.is_some() {
-                    released.clear();
-                } else {
-                    return Ok(Err(Refusal::Dispatch(
-                        "The current session is still running background agents or commands, and a fresh session would end them. Wait for them to finish, or press Stop, then send the message again.".to_owned(),
-                    )));
-                }
-            }
-            let new_session = provider_thread_session.as_deref();
-            for session in released
-                .into_iter()
-                .filter(|session| Some(session.id.as_str()) != new_session)
-            {
-                events.push(crate::threads::decide::detached_event(
-                    thread_id,
-                    session,
-                    &now,
-                    FRESH_CONTEXT_DETACH_REASON,
-                ));
-                effects.push(crate::threads::decide::detach_effect(
-                    command_id,
-                    session,
-                    FRESH_CONTEXT_DETACH_REASON,
-                    false,
-                ));
-            }
+                candidates.iter().map(|session| &*session.id),
+            )?;
+            let released = match admit::fresh_releases(
+                candidates,
+                ends_background,
+                message.scheduled_task_id.is_some(),
+                provider_thread_session.as_deref(),
+            ) {
+                Ok(released) => released,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
+            let (detached, detaches) = admit::detaches(
+                thread_id,
+                command_id,
+                &released,
+                &now,
+                FRESH_CONTEXT_DETACH_REASON,
+            );
+            events.extend(detached);
+            effects.extend(detaches);
         }
-        effects.push(Effect {
-            id: format!("effect:{command_id}:provider-turn.start:{run_id}"),
-            request: json!({ "type": "provider-turn.start", "runId": run_id }),
-        });
+        effects.push(admit::start_effect(command_id, &run_id));
     }
     Ok(Ok(Plan {
         events,
