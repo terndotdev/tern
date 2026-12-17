@@ -5,7 +5,7 @@ use tern_server_threads::{threads::Answer, turns::intake::model_selection};
 use tern_server_vcs::worktrees::project_setting;
 use tern_server_wire::encoding::sha256_hex;
 
-use super::{AgentTools, ToolResult, answer, command_id, text};
+use super::{AgentTools, ToolResult, answer, command_id, remembered_options, text};
 
 impl AgentTools<'_> {
     pub(crate) async fn launch(&self, input: &Value) -> ToolResult {
@@ -158,7 +158,7 @@ impl AgentTools<'_> {
         }
         // Check the same option IDs and values the launch service will consume, including
         // selections expressed as an object by MCP clients.
-        let model = model_selection(Some(model))
+        let mut model = model_selection(Some(model))
             .map_err(|_| "The model selection is invalid.".to_owned())?;
         let provider = self
             .providers
@@ -202,6 +202,7 @@ impl AgentTools<'_> {
                 let held = model_selection(caller.get("modelSelection")).ok();
                 check_model(&model, provider, held.as_ref(), &limit.runtime_mode)?;
             }
+            remembered_options::fill(&mut model, self.settings, provider);
         }
         let title = text(input, "title")
             .lines()

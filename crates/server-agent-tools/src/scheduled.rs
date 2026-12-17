@@ -11,7 +11,7 @@ use tern_server_wire::schema::{js_trim, utf16_len};
 use super::{
     AgentTools, Caller, ToolResult,
     delegation::{failure, stable_command_id},
-    text,
+    remembered_options, text,
 };
 
 const SAVE: &str = "schedule_task";
@@ -216,11 +216,21 @@ impl AgentTools<'_> {
                     .filter(|model| !model.is_null())
             })
             .or_else(|| self.settings.get("defaultModelSelection"));
-        let model = model_selection(model).map_err(|_| {
+        let mut model = model_selection(model).map_err(|_| {
             invalid(format!(
                 "Project {project_id} has no usable default model for this scheduled task."
             ))
         })?;
+        // A bound run goes to the thread that is there, whose options stay as they are.
+        if thread_id.is_none() {
+            let provider = self
+                .providers
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|provider| provider["instanceId"] == model["instanceId"]);
+            remembered_options::fill(&mut model, self.settings, provider);
+        }
         let derived_title = first_line(prompt).unwrap_or("Scheduled task");
         let derived_title = truncate_utf16(derived_title, 80);
         let title = input["title"]

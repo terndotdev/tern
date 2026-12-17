@@ -795,15 +795,18 @@ pub fn set_follow_up(choice: FollowUp, cx: &mut App) {
 }
 
 /// Remembers the options `selection` sets for its model, so picking the
-/// model again brings them back, and keeps them for the next launch.
-pub fn remember_model_options(selection: &ModelSelection, cx: &mut App) {
+/// model again brings them back, and keeps them for the next launch. Returns
+/// whether they changed.
+pub fn remember_model_options(selection: &ModelSelection, cx: &mut App) -> bool {
     let mut prefs = get(cx);
     // Saved only when they change, as a pick that sets nothing new is
     // common.
-    if prefs.model_options.remember(selection) {
+    let changed = prefs.model_options.remember(selection);
+    if changed {
         let _ = save(&prefs);
         install(prefs, cx);
     }
+    changed
 }
 
 /// Sets the Xcode to read simulator art from, or `None` to find it as

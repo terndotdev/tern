@@ -169,6 +169,7 @@ impl Workspace {
                 limits::add_debug_limits(&mut config.providers);
                 server.remember_usage(&config.providers);
                 server.config = Some(config);
+                self.sync_model_options(from);
                 self.limits_arrived(from, cx);
                 self.sidebar_epoch += 1;
                 if active {

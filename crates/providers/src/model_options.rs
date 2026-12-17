@@ -61,13 +61,7 @@ impl RememberedOptions {
             .map(|(instance, models)| {
                 let models: Map<String, Value> = models
                     .iter()
-                    .map(|(model, options)| {
-                        let options = options
-                            .iter()
-                            .map(|(id, value)| json!({ "id": id, "value": value.to_json() }))
-                            .collect();
-                        (model.clone(), Value::Array(options))
-                    })
+                    .map(|(model, options)| (model.clone(), encode(options)))
                     .collect();
                 (instance.clone(), Value::Object(models))
             })
@@ -108,6 +102,25 @@ impl RememberedOptions {
         }
         models.insert(model.to_owned(), options);
         true
+    }
+
+    /// The selections that bring `saved`, what a server keeps, up to date
+    /// with these options: one for each model whose options differ. A model
+    /// only the server has options for is left to it, since another client
+    /// may have chosen them.
+    pub fn missing_from(&self, saved: &Self) -> Vec<ModelSelection> {
+        let mut missing = Vec::new();
+        for (instance, models) in &self.0 {
+            for (model, options) in models {
+                let held = saved.0.get(instance).and_then(|models| models.get(model));
+                if held != Some(options) {
+                    missing.push(ModelSelection(json!({
+                        "instanceId": instance, "model": model, "options": encode(options),
+                    })));
+                }
+            }
+        }
+        missing
     }
 
     /// The selection that picks `choice`: with the options last chosen for
@@ -159,6 +172,14 @@ impl RememberedOptions {
             None => selection,
         }
     }
+}
+
+/// `options` as a list of `{ id, value }`.
+fn encode(options: &[(String, OptionValue)]) -> Value {
+    options
+        .iter()
+        .map(|(id, value)| json!({ "id": id, "value": value.to_json() }))
+        .collect()
 }
 
 /// Whether `choice` offers option `id` with `value`: a choice the picker
@@ -392,6 +413,29 @@ mod tests {
             remembered.restore(latest, &[opus]).0["options"],
             json!([{ "id": "serviceTier", "value": true }])
         );
+    }
+
+    #[test]
+    fn a_server_is_sent_only_the_models_whose_options_differ() {
+        let on = |model: &str, effort: &str| {
+            ModelSelection(json!({
+                "instanceId": "claude", "model": model,
+                "options": [{ "id": "effort", "value": effort }],
+            }))
+        };
+        let mut here = RememberedOptions::default();
+        for selection in [on("haiku", "low"), on("opus", "high"), on("sonnet", "low")] {
+            here.remember(&selection);
+        }
+        let mut server = RememberedOptions::default();
+        for selection in [on("opus", "low"), on("sonnet", "low"), on("fable", "max")] {
+            server.remember(&selection);
+        }
+        assert_eq!(
+            here.missing_from(&server),
+            [on("haiku", "low"), on("opus", "high")]
+        );
+        assert_eq!(here.missing_from(&here), []);
     }
 
     #[test]

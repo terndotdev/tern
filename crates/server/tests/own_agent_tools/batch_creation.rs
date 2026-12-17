@@ -6,18 +6,18 @@ const TOOL: &str = "create_threads";
 const PARENT: &str = "batch-parent";
 const PROJECT: &str = "batch-project";
 
-struct Fixture {
+pub(super) struct Fixture {
     base: tempfile::TempDir,
-    own: std::sync::Arc<Own>,
+    pub(super) own: std::sync::Arc<Own>,
     socket: Socket,
     port: u16,
     caller: ThreadCaller,
-    providers: Value,
+    pub(super) providers: Value,
     exposure: Exposure,
 }
 
 impl Fixture {
-    async fn open() -> Self {
+    pub(super) async fn open() -> Self {
         let base = tempfile::tempdir().unwrap();
         let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
         fake_provider::attach_paused(&own);
@@ -51,7 +51,7 @@ impl Fixture {
         }
     }
 
-    async fn start(&mut self) {
+    pub(super) async fn start(&mut self) {
         let mut changes = self.own.db.changes();
         dispatch(&mut self.socket, replay::message(PARENT, 1)).await;
         tokio::time::timeout(Duration::from_secs(15), async {
@@ -65,7 +65,7 @@ impl Fixture {
 
     // Own mode's listener has no live provider catalog in this fixture. Give the MCP dispatcher
     // a synthetic catalog and use the same authenticated caller and native command path.
-    async fn invoke(&self, name: &str, arguments: Value) -> Value {
+    pub(super) async fn invoke(&self, name: &str, arguments: Value) -> Value {
         let tools = AgentTools {
             threads: &self.own.threads,
             shell: &self.own.shell,

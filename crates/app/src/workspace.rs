@@ -109,6 +109,7 @@ mod mac_app;
 mod mcp_sign_in;
 mod menus;
 mod mini_player;
+mod model_options;
 pub mod model_picker;
 mod open_files;
 mod open_in_editor;

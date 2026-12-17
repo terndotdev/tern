@@ -26,6 +26,7 @@ use tokio::sync::broadcast;
 use super::{secrets, settings_secrets};
 
 mod mcp_servers;
+mod model_options;
 pub mod new_thread_defaults;
 mod source_control;
 mod usage_prices;
@@ -38,6 +39,7 @@ const TEXT_GENERATION: &str = include_str!("baseline/text-generation.json");
 const APPLIED: &[&str] = &[
     "promptSuggestionsEnabled",
     "setModelFavorites",
+    "setModelOptions",
     "enableDeviceSupport",
     "enableAgentDeviceAccess",
     "enableAgentMacAppAccess",
@@ -147,6 +149,9 @@ impl Settings {
         // tern install with no saved mode should still inherit a recent
         // thread's permissions, so only an explicit setting fixes the mode.
         defaults.remove("defaultRuntimeMode");
+        // tern's own setting, so the recorded defaults lack it. Clients tell by it that this
+        // server takes `setModelOptions`.
+        defaults.insert(model_options::SETTING.to_owned(), json!({}));
         let secrets_dir = secrets::dir(path.parent().unwrap_or(Path::new(".")));
         let mut file = read(&path);
         let settings = Arc::new(Self {
@@ -408,6 +413,11 @@ impl Settings {
                 .map_err(|cause| self.error("normalize", Some(cause.to_string()), None))?;
             let favorites = apply_favorites(&current["favorites"], &changes);
             self.set(&mut file, "favorites", favorites);
+        }
+        if let Some(changes) = patch.get("setModelOptions") {
+            let options =
+                model_options::apply(&current[model_options::SETTING], changes).map_err(invalid)?;
+            self.set(&mut file, model_options::SETTING, options);
         }
         if let Some(mutation) = input.provider_instance_mutation {
             let instances = current["providerInstances"]
@@ -1306,6 +1316,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(file(&settings), json!({}));
+    }
+
+    #[tokio::test]
+    async fn model_options_follow_each_models_last_choice() {
+        let (_dir, settings) = settings();
+        assert_eq!(settings.current()["modelOptionsByModel"], json!({}));
+        let high =
+            json!([{ "id": "effort", "value": "high" }, { "id": "fastMode", "value": true }]);
+        let low = json!([{ "id": "effort", "value": "low" }]);
+        let choose = |model: &str, options: &Value| json!({ "instanceId": "claude", "model": model, "options": options });
+        settings
+            .update(&json!({ "patch": { "setModelOptions": [
+                choose("opus", &high), choose("sonnet", &high),
+            ] } }))
+            .await
+            .unwrap();
+        // One model's change leaves the others, so clients do not undo each other.
+        let after = settings
+            .update(&json!({ "patch": { "setModelOptions": [choose("opus", &low)] } }))
+            .await
+            .unwrap();
+        let saved = json!({ "claude": { "opus": low, "sonnet": high } });
+        assert_eq!(after["modelOptionsByModel"], saved);
+        assert_eq!(file(&settings), json!({ "modelOptionsByModel": saved }));
+
+        // A selection without options forgets its model.
+        let after = settings
+            .update(&json!({ "patch": { "setModelOptions": [
+                { "instanceId": "claude", "model": "opus" }, choose("sonnet", &json!([])),
+            ] } }))
+            .await
+            .unwrap();
+        assert_eq!(after["modelOptionsByModel"], json!({}));
+        assert_eq!(file(&settings), json!({}));
+
+        // One bad entry refuses the whole change.
+        for bad in [
+            json!({ "model": "opus", "options": low }),
+            choose("opus", &json!([{ "id": "effort", "value": 3 }])),
+            choose("opus", &json!({ "effort": "low" })),
+        ] {
+            let patch = json!({ "patch": { "setModelOptions": [choose("sonnet", &low), bad] } });
+            let error = settings.update(&patch).await.unwrap_err();
+            assert_eq!(error["operation"], "normalize");
+            assert_eq!(file(&settings), json!({}));
+        }
     }
 
     #[tokio::test]

@@ -35,7 +35,8 @@ pub fn changes(patch: &Map<String, Value>) -> Result<Vec<(&'static str, Value)>,
     Ok(changes)
 }
 
-fn selection(value: &Value) -> Result<Value, &'static str> {
+/// `value` as a model selection with its names trimmed, or null as it is.
+pub(super) fn selection(value: &Value) -> Result<Value, &'static str> {
     if value.is_null() {
         return Ok(Value::Null);
     }

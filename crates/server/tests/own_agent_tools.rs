@@ -23,6 +23,8 @@ mod preview;
 mod queue_order;
 #[path = "own_agent_tools/queued_wake.rs"]
 mod queued_wake;
+#[path = "own_agent_tools/remembered_options.rs"]
+mod remembered_options;
 #[path = "own_agent_tools/scheduled.rs"]
 mod scheduled;
 #[path = "own_agent_tools/wait_hint.rs"]
