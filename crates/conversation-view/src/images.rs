@@ -22,9 +22,13 @@ use tern_core::menus::relative_path;
 use tern_ui::copy_feedback::copy_from_menu;
 use tern_ui::look::{self, Lucide, Spinner};
 
-/// The largest image read from the web, so a huge download cannot fill
-/// memory.
-const WEB_LIMIT: u64 = 64 * 1024 * 1024;
+/// The largest image read from the web or a file, so a huge one cannot
+/// fill memory.
+const READ_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// The longest a web image is waited for, so one that never comes, among a
+/// README's many badges, does not hold a thread for good.
+const WEB_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Where an image's bytes are read from.
 #[derive(Clone)]
@@ -244,7 +248,7 @@ pub fn load(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Task<Optio
         },
         Source::File(path) => {
             let path = path.clone();
-            executor.spawn(async move { std::fs::read(path).ok().and_then(decode) })
+            executor.spawn(async move { read_file(&path).and_then(decode) })
         }
         Source::Web(url) => {
             let url = url.to_string();
@@ -253,13 +257,37 @@ pub fn load(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Task<Optio
     })
 }
 
-/// The bytes of a web image. ureq blocks, so it runs on a background thread.
+/// The bytes of the image file at `path`, at most [`READ_LIMIT`] of them.
+/// The path can come from what a document says, so only a regular file is
+/// opened: a device such as `/dev/zero` would never end, and a pipe would
+/// hold the thread until something writes to it.
+fn read_file(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(READ_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= READ_LIMIT).then_some(bytes)
+}
+
+/// The bytes of a web image. ureq blocks, so it runs on a background
+/// thread, and a server that stops answering frees that thread after
+/// [`WEB_TIME_LIMIT`].
 fn fetch(url: &str) -> Option<Vec<u8>> {
-    let mut response = ureq::get(url).call().ok()?;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(WEB_TIME_LIMIT))
+        .build()
+        .into();
+    let mut response = agent.get(url).call().ok()?;
     response
         .body_mut()
         .with_config()
-        .limit(WEB_LIMIT)
+        .limit(READ_LIMIT)
         .read_to_vec()
         .ok()
 }
@@ -777,6 +805,70 @@ fn cached(item: &ViewerItem, cx: &App) -> Option<MediaState> {
         .cloned()
 }
 
+/// What a Markdown preview draws its image `src` from, so its images read
+/// as the conversation's do, where the text view would fetch them over a
+/// network it does not have: a web image fetched by tern, a file read from
+/// `folder` when relative, the Markdown file's folder, and the bytes of a
+/// `data:` URL. Files are read only when `local` says the Markdown is on
+/// this Mac. Each is read once, off the UI thread, and the window draws
+/// again when it is; one that cannot be read draws nothing.
+pub fn markdown_image(src: &str, folder: Option<&str>, local: bool) -> ImageSource {
+    let src = src.trim();
+    if src
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+    {
+        let key = src.to_owned();
+        return ImageSource::Custom(Arc::new(move |window, cx| {
+            let state = cx
+                .default_global::<MediaCache>()
+                .0
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    tern_conversation::html_images::data_url(&key)
+                        .and_then(decode)
+                        .map_or(MediaState::Failed, MediaState::Ready)
+                })
+                .clone();
+            render_state(state, window, cx)
+        }));
+    }
+    let source = match logic::locate(src, folder) {
+        Some(ImageLocation::Web(url)) => Some(Source::Web(url.into())),
+        Some(ImageLocation::File(path)) if local => Some(Source::File(path.into())),
+        _ => None,
+    };
+    let Some(source) = source else {
+        return ImageSource::Custom(Arc::new(|_, _| Some(Err(unreadable()))));
+    };
+    let item = ViewerItem {
+        name: logic::file_name(src, "image").into(),
+        source,
+        location: None,
+    };
+    ImageSource::Custom(Arc::new(move |window, cx| {
+        let state = media_state(&item, cx)?;
+        render_state(state, window, cx)
+    }))
+}
+
+/// An image as GPUI draws it once read: `None` while it is read.
+fn render_state(
+    state: MediaState,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+    match state {
+        MediaState::Loading => None,
+        MediaState::Ready(loaded) => loaded.image.use_render_image(window, cx).map(Ok),
+        MediaState::Failed => Some(Err(unreadable())),
+    }
+}
+
+fn unreadable() -> ImageCacheError {
+    ImageCacheError::Asset("the image could not be read".into())
+}
+
 /// Starts reading `item` for its thumbnail, unless it was.
 pub fn preload(item: &ViewerItem, cx: &mut App) {
     media_state(item, cx);
@@ -806,4 +898,22 @@ fn media_state(item: &ViewerItem, cx: &mut App) -> Option<MediaState> {
     })
     .detach();
     Some(MediaState::Loading)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::read_file;
+
+    #[test]
+    fn only_a_regular_file_is_read_as_an_image() {
+        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(read_file(&crate_dir.join("Cargo.toml")).is_some());
+        assert_eq!(read_file(crate_dir), None);
+        assert_eq!(read_file(&crate_dir.join("missing.png")), None);
+        // A device that never ends is refused before it is opened.
+        #[cfg(unix)]
+        assert_eq!(read_file(Path::new("/dev/zero")), None);
+    }
 }

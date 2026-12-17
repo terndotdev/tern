@@ -15,6 +15,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_conversation::file_preview::{self, Preview, Unavailable};
 use tern_conversation::file_save::SaveTarget;
+use tern_conversation::html_images;
 use tern_conversation::open_in::{self, FILE_MANAGER, LaunchError};
 use tern_core::RpcError;
 use tern_core::label_text::composed;
@@ -118,6 +119,10 @@ pub struct FilePanel {
     save_failure: Option<String>,
     /// Where the file was read, to open it in an editor there.
     source: Option<FileSource>,
+    /// The markdown last shown rendered, as it was and as the text view
+    /// reads it in the dark theme or not, so it is not prepared again for
+    /// every frame.
+    prepared: Option<(String, bool, SharedString)>,
     _changes: Option<Subscription>,
 }
 
@@ -143,6 +148,7 @@ impl FilePanel {
             save: None,
             save_failure: None,
             source: None,
+            prepared: None,
             _changes: None,
         }
     }
@@ -199,6 +205,21 @@ impl FilePanel {
     pub fn show_rendered(mut self, rendered: bool) -> Self {
         self.showing_markdown = self.markdown && rendered && self.line.is_none();
         self
+    }
+
+    /// `text`, the markdown, as the text view reads it in the `dark` theme
+    /// or not: its pictures as the theme picks them and the links around
+    /// its images kept ([`html_images::prepare`]).
+    fn markdown_text(&mut self, text: String, dark: bool) -> SharedString {
+        if let Some((last, last_dark, prepared)) = &self.prepared
+            && *last == text
+            && *last_dark == dark
+        {
+            return prepared.clone();
+        }
+        let prepared = SharedString::from(html_images::prepare(&text, dark).into_owned());
+        self.prepared = Some((text, dark, prepared.clone()));
+        prepared
     }
 
     /// Switches a picture or markdown between how it looks and its code.
@@ -531,7 +552,11 @@ impl FilePanel {
             }
         } else if self.showing_markdown {
             let text = file_preview::mask_front_matter(&editor.read(cx).value());
-            markdown_view(&self.path, text, cx)
+            let text = self.markdown_text(text, cx.theme().is_dark());
+            // Files beside the markdown are read only when it is on this
+            // Mac, by its absolute path.
+            let local = file_menu.on_this_mac && Path::new(self.path.as_ref()).is_absolute();
+            markdown_view(&self.path, text, local, cx)
         } else {
             let menu_editor = editor.clone();
             Editor::new(&editor)
@@ -670,12 +695,18 @@ pub fn open_in_refusal(error: &RpcError, editor: &str, name: &str, cx: &App) -> 
 }
 
 /// The markdown at `path`, rendered as the conversation renders it, in a
-/// centered column that scrolls, as upstream's `FileMarkdownPreview`.
-fn markdown_view(path: &SharedString, text: String, cx: &App) -> AnyElement {
+/// centered column that scrolls, as upstream's `FileMarkdownPreview`. Its
+/// images are read by tern, files beside it too when `local`
+/// ([`crate::images::markdown_image`]).
+fn markdown_view(path: &SharedString, text: SharedString, local: bool, cx: &App) -> AnyElement {
     let id = SharedString::from(format!("file-markdown:{path}"));
     let foreground = cx.theme().foreground;
     let code_id = id.clone();
+    let folder = Path::new(path.as_ref())
+        .parent()
+        .map(|folder| folder.to_string_lossy().into_owned());
     let view = base::text::TextView::markdown(id, text)
+        .image_source(move |uri| crate::images::markdown_image(uri, folder.as_deref(), local))
         .selectable(true)
         .style(crate::markdown_style::chat_style(foreground, cx))
         .list_style(StyleRefinement::default().text_color(foreground))
