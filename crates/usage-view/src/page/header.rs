@@ -12,7 +12,7 @@ use tern_usage::metric::Metric;
 use tern_usage::period::Period;
 use tern_usage::providers;
 use tern_usage::read::{Body, Problem};
-use tern_usage::servers::{Listed, Status};
+use tern_usage::servers::Status;
 
 use super::{PANEL_WIDTH, UsagePage, panel_inset, reason};
 use crate::text::t;
@@ -272,9 +272,92 @@ impl UsagePage {
     fn server_menu(&self, cx: &Context<Self>) -> impl IntoElement {
         let text = t(cx);
         let theme = cx.theme();
-        let listed = self.reads.listed().to_vec();
-        let selection = self.reads.selection().clone();
-        let label = (text.servers_label)(&selection.label(&listed));
+        let listed = self.reads.listed();
+        let selection = self.reads.selection();
+        let label = (text.servers_label)(&selection.label(listed));
+        let warning = theme.warning;
+        let issue = self.metric.has_period()
+            && (!self.reads.problems().is_empty()
+                || self
+                    .reads
+                    .coverage()
+                    .is_some_and(|coverage| !coverage.mismatches.is_empty()));
+        let page = cx.weak_entity();
+        Button::new("usage-server")
+            .ghost()
+            .small()
+            .h(px(20.))
+            .px_0()
+            .min_w(px(40.))
+            .max_w_full()
+            .flex_shrink(1.)
+            .label(label)
+            // Upstream shows the warning in the caret's place.
+            .when(issue, |this| {
+                this.child(
+                    Icon::new(IconName::CircleAlert)
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(warning),
+                )
+                .tooltip(text.server_issue)
+            })
+            .when(!issue, |this| this.dropdown_caret(true))
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu: PopupMenu, window, cx| {
+                let Some(page) = page.upgrade() else {
+                    return menu;
+                };
+                let mut shown = page.read(cx).server_menu_state(cx);
+                let menu = shown.fill(menu, page.downgrade(), cx);
+                // The dropdown caches the popup. Redraw its live status labels
+                // in place: rebuilding clears the keyboard selection. Only
+                // replace items when the rows, checks or notes change.
+                let subscription = cx.observe_in(&page, window, move |menu, page, window, cx| {
+                    let next = page.read(cx).server_menu_state(cx);
+                    if next == shown {
+                        cx.notify();
+                    } else {
+                        shown = next;
+                        menu.rebuild(window, cx, |menu, _, cx| {
+                            shown.fill(menu, page.downgrade(), cx)
+                        });
+                    }
+                });
+                cx.on_release(move |_, _| drop(subscription)).detach();
+                menu
+            })
+    }
+
+    fn server_status(&self, index: usize, key: &str, cx: &App) -> Option<Div> {
+        let server = self
+            .reads
+            .listed()
+            .get(index)
+            .filter(|server| server.key == key)?;
+        let status = self.reads.status(server);
+        let names: Vec<&str> = match &status {
+            Status::Updating(providers) => providers.iter().map(|p| providers::label(p)).collect(),
+            _ => Vec::new(),
+        };
+        let theme = cx.theme();
+        Some(
+            div()
+                .flex_none()
+                .text_xs()
+                .text_color(if status == Status::Unavailable {
+                    theme.danger
+                } else {
+                    theme.muted_foreground
+                })
+                .debug_selector(|| format!("usage-status-{status:?}"))
+                .child((t(cx).server_status)(&status, &names)),
+        )
+    }
+
+    fn server_menu_state(&self, cx: &App) -> ServerMenu {
+        let text = t(cx);
+        let listed = self.reads.listed();
+        let selection = self.reads.selection();
         // The statuses are about the usage read, which the limits do not
         // show, as upstream's `showUsageStatus`.
         let show_status = self.metric.has_period();
@@ -284,22 +367,13 @@ impl UsagePage {
             .coverage()
             .map(|coverage| coverage.mismatches.clone())
             .unwrap_or_default();
-        let issue = show_status && (!problems.is_empty() || !mismatches.is_empty());
-        let rows: Vec<(Listed, bool, String, bool)> = listed
+        let rows = listed
             .iter()
             .map(|server| {
-                let status = self.reads.status(server);
-                let names: Vec<&str> = match &status {
-                    Status::Updating(providers) => {
-                        providers.iter().map(|p| providers::label(p)).collect()
-                    }
-                    _ => Vec::new(),
-                };
                 (
-                    server.clone(),
+                    server.key.clone(),
+                    server.label.clone(),
                     selection.includes(&server.key),
-                    (text.server_status)(&status, &names),
-                    status == Status::Unavailable,
                 )
             })
             .collect();
@@ -338,106 +412,12 @@ impl UsagePage {
                 notes.push((text.counted_once)(&coverage.duplicates.join(", ")));
             }
         }
-        let page = cx.weak_entity();
-        let model_prices = crate::prices::menu_label(cx);
-        let (warning, muted, danger) = (theme.warning, theme.muted_foreground, theme.danger);
-        Button::new("usage-server")
-            .ghost()
-            .small()
-            .h(px(20.))
-            .px_0()
-            .min_w(px(40.))
-            .max_w_full()
-            .flex_shrink(1.)
-            .label(label)
-            // Upstream shows the warning in the caret's place.
-            .when(issue, |this| {
-                this.child(
-                    Icon::new(IconName::CircleAlert)
-                        .size(px(14.))
-                        .flex_none()
-                        .text_color(warning),
-                )
-                .tooltip(text.server_issue)
-            })
-            .when(!issue, |this| this.dropdown_caret(true))
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu: PopupMenu, _, _| {
-                let all = selection.all();
-                let page_all = page.clone();
-                let mut menu = menu
-                    .max_w(px(NOTE_WIDTH + 48.))
-                    .item(PopupMenuItem::new(text.all_servers).checked(all).on_click(
-                        move |_, _, cx| {
-                            let _ = page_all.update(cx, |page, cx| {
-                                page.change_servers(|s, _| s.set_all(!all), cx)
-                            });
-                        },
-                    ))
-                    .separator();
-                for (server, picked, status, failed) in &rows {
-                    let page = page.clone();
-                    let key = server.key.clone();
-                    let name = server.label.clone();
-                    let status = status.clone();
-                    let (failed, picked) = (*failed, *picked);
-                    menu = menu.item(
-                        PopupMenuItem::element(move |_, _| {
-                            h_flex()
-                                .flex_1()
-                                .min_w(px(240.))
-                                .gap_3()
-                                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                                // A server left out is not read, so it
-                                // has no status to show.
-                                .when(show_status && picked, |this| {
-                                    this.child(
-                                        div()
-                                            .flex_none()
-                                            .text_xs()
-                                            .text_color(if failed { danger } else { muted })
-                                            .child(status.clone()),
-                                    )
-                                })
-                        })
-                        .checked(picked)
-                        .on_click(move |_, _, cx| {
-                            let _ = page.update(cx, |page, cx| {
-                                page.change_servers(|s, listed| s.toggle(&key, listed), cx)
-                            });
-                        }),
-                    );
-                }
-                if rows.is_empty() {
-                    menu = menu.label(text.no_servers);
-                }
-                if !notes.is_empty() {
-                    menu = menu.separator();
-                    for note in &notes {
-                        let note = note.clone();
-                        menu = menu.item(
-                            PopupMenuItem::element(move |_, _| {
-                                // A fixed width so a long line wraps
-                                // inside the menu.
-                                div()
-                                    .w(px(NOTE_WIDTH))
-                                    .py_1()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .whitespace_normal()
-                                    .child(note.clone())
-                            })
-                            .disabled(true),
-                        );
-                    }
-                }
-                let page = page.clone();
-                menu.separator()
-                    .item(
-                        PopupMenuItem::new(model_prices).on_click(move |_, window, cx| {
-                            crate::prices::open(page.clone(), None, window, cx);
-                        }),
-                    )
-            })
+        ServerMenu {
+            all: selection.all(),
+            rows,
+            notes,
+            show_status,
+        }
     }
 
     fn provider_picker(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -499,6 +479,97 @@ impl UsagePage {
             })
     }
 }
+
+#[derive(PartialEq, Eq)]
+struct ServerMenu {
+    all: bool,
+    rows: Vec<(String, String, bool)>,
+    notes: Vec<String>,
+    show_status: bool,
+}
+
+impl ServerMenu {
+    fn fill(&self, menu: PopupMenu, page: WeakEntity<UsagePage>, cx: &App) -> PopupMenu {
+        let text = t(cx);
+        let theme = cx.theme();
+        let model_prices = crate::prices::menu_label(cx);
+        let muted = theme.muted_foreground;
+        let all = self.all;
+        let show_status = self.show_status;
+        let page_all = page.clone();
+        let mut menu =
+            menu.max_w(px(NOTE_WIDTH + 48.))
+                .item(PopupMenuItem::new(text.all_servers).checked(all).on_click(
+                    move |_, _, cx| {
+                        let _ = page_all.update(cx, |page, cx| {
+                            page.change_servers(|s, _| s.set_all(!all), cx)
+                        });
+                    },
+                ))
+                .separator();
+        for (index, (key, name, picked)) in self.rows.iter().enumerate() {
+            let page = page.clone();
+            let row = page.clone();
+            let key = key.clone();
+            let server_key = key.clone();
+            let name = name.clone();
+            let picked = *picked;
+            menu = menu.item(
+                PopupMenuItem::element(move |_, cx| {
+                    h_flex()
+                        .flex_1()
+                        .min_w(px(240.))
+                        .gap_3()
+                        .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                        // A server left out is not read, so it
+                        // has no status to show.
+                        .when(show_status && picked, |this| {
+                            this.children(row.upgrade().and_then(|page| {
+                                page.read(cx).server_status(index, &server_key, cx)
+                            }))
+                        })
+                })
+                .checked(picked)
+                .on_click(move |_, _, cx| {
+                    let _ = page.update(cx, |page, cx| {
+                        page.change_servers(|s, listed| s.toggle(&key, listed), cx)
+                    });
+                }),
+            );
+        }
+        if self.rows.is_empty() {
+            menu = menu.label(text.no_servers);
+        }
+        if !self.notes.is_empty() {
+            menu = menu.separator();
+            for note in &self.notes {
+                let note = note.clone();
+                menu = menu.item(
+                    PopupMenuItem::element(move |_, _| {
+                        // A fixed width so a long line wraps
+                        // inside the menu.
+                        div()
+                            .w(px(NOTE_WIDTH))
+                            .py_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .whitespace_normal()
+                            .child(note.clone())
+                    })
+                    .disabled(true),
+                );
+            }
+        }
+        menu.separator().item(
+            PopupMenuItem::new(model_prices).on_click(move |_, window, cx| {
+                crate::prices::open(page.clone(), None, window, cx);
+            }),
+        )
+    }
+}
+
+#[cfg(test)]
+mod picker_tests;
 
 #[cfg(test)]
 mod tests {
