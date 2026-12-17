@@ -484,12 +484,7 @@ impl PreviewPanel {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
-        let primary_only = if cfg!(target_os = "linux") {
-            modifiers.control && !modifiers.platform
-        } else {
-            modifiers.platform && !modifiers.control
-        };
-        if primary_only && !modifiers.alt && !modifiers.shift {
+        if tern_ui::shortcut::primary_only(modifiers) && !modifiers.alt && !modifiers.shift {
             match keystroke.key.as_str() {
                 "f" => self.open_find(window, cx),
                 "l" => self.focus_address_bar(window, cx),

@@ -17,7 +17,6 @@ pub mod hover_card;
 pub mod look;
 pub mod redraw;
 pub mod scroller;
-#[cfg(target_os = "linux")]
 pub mod shortcut;
 pub mod surfaces;
 pub mod text;
