@@ -9,7 +9,7 @@ use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, IconNamed as _, Sizable, Size,
-    StyledExt as _, h_flex, resolve_icon_path,
+    StyledExt as _, h_flex, resolve_icon_path, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -219,6 +219,52 @@ pub fn thread_panel_row(lead: AnyElement, label: impl IntoElement, cx: &App) -> 
 
 /// The height of [`thread_panel_row`], upstream's `h-8`.
 pub const THREAD_PANEL_ROW_HEIGHT: f32 = 32.;
+
+/// One setting of the settings page: its label and what it does on the
+/// left, its control against the right edge, and a line under it, as
+/// Orca's settings rows. The settings page and the sections the features
+/// draw for it share it.
+pub fn setting_row(
+    label: &'static str,
+    help: Option<StyledText>,
+    control: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .w_full()
+        .min_h(px(if help.is_some() {
+            SETTING_ROW_HEIGHT
+        } else {
+            SETTING_SHORT_ROW_HEIGHT
+        }))
+        .gap_6()
+        .py_2()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(div().text_sm().font_medium().child(label))
+                .children(help.map(|help| {
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(help)
+                })),
+        )
+        .child(div().flex_none().child(control))
+        .into_any_element()
+}
+
+/// The least height of a [`setting_row`] with what it does under its label,
+/// so rows keep one height whichever control they hold.
+pub const SETTING_ROW_HEIGHT: f32 = 64.;
+
+/// The least height of a [`setting_row`] with a label alone, as a shortcut.
+pub const SETTING_SHORT_ROW_HEIGHT: f32 = 44.;
 
 /// A loading spinner, drawn as gpui-component's: its loader icon turning
 /// once every 0.8s, easing in and out. The window turns it between frames,
