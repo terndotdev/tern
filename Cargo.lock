@@ -8983,7 +8983,6 @@ name = "tern-server-projection"
 version = "0.0.0"
 dependencies = [
  "jiff",
- "markdown",
  "regex",
  "rusqlite",
  "rustix",
@@ -8991,13 +8990,26 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tern-server-files",
+ "tern-server-projection-model",
  "tern-server-store",
  "tern-server-wire",
  "tokio",
  "tracing",
+ "url",
+]
+
+[[package]]
+name = "tern-server-projection-model"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "markdown",
+ "regex",
+ "serde_json",
+ "tern-server-wire",
+ "tracing",
  "unicode-normalization",
  "unicode-properties",
- "url",
 ]
 
 [[package]]

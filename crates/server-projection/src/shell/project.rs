@@ -56,7 +56,7 @@ pub struct ProjectRow {
 
 impl ProjectRow {
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
-        let cell = |index| Cell::read_at(row, index);
+        let cell = |index| super::rows::read_cell(row, index);
         Ok(Self {
             project_id: cell(0)?,
             title: cell(1)?,

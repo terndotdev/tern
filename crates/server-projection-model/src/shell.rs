@@ -1,0 +1,16 @@
+//! The shell's read model, apart from the tables it is read from: a shell row turned into the
+//! thread shell (`thread`, over `rows`), the schemas its values are checked with (`schemas`), the
+//! tools a tern thread names (`tools`), and the items the shell stream sends for the application
+//! events it follows (`items`, over `events`).
+
+pub mod events;
+pub mod items;
+pub mod rows;
+pub mod schemas;
+pub mod thread;
+pub mod tools;
+
+/// `ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION`, which every shell snapshot names.
+/// `tern-server-projection` checks at compile time that it is `tern-server-store`'s
+/// `baseline::SCHEMA_VERSION`.
+pub const SCHEMA_VERSION: i64 = 2;

@@ -4,13 +4,11 @@
 //! and the shell stream.
 
 pub mod events;
-pub mod items;
 pub mod project;
 pub mod rows;
-pub mod schemas;
 pub mod stream;
-pub mod thread;
-pub(crate) mod tools;
+
+pub use tern_server_projection_model::shell::{items, schemas, thread, tools};
 
 use std::collections::{HashMap, HashSet};
 
@@ -33,6 +31,9 @@ pub(crate) fn refused(table: &str, id: &str, why: Unported) {
 }
 
 pub use tern_server_store::baseline::SCHEMA_VERSION;
+
+// The snapshots the read model builds name the version the database's projections are at.
+const _: () = assert!(SCHEMA_VERSION == tern_server_projection_model::shell::SCHEMA_VERSION);
 
 /// `OrchestrationV2ThreadShellSnapshot`.
 #[derive(Debug, Clone, PartialEq)]
