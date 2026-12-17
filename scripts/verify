@@ -14,6 +14,9 @@ folder holds it.
            through another, only when the change touches a `pub` item, a
            `src/lib.rs` or a crate's Cargo.toml.
 
+Each cargo command that builds waits for one of the machine's build slots
+(scripts/cargo-slot).
+
 A stage that fails stops the ones after it. Files outside the crates run
 nothing here: it names the CI jobs that check them.
 
@@ -41,6 +44,7 @@ SCRIPTS = os.path.join(ROOT, "scripts")
 sys.path.insert(0, SCRIPTS)
 
 import cargo_path  # noqa: E402
+import cargo_slot  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("ci_changes", os.path.join(SCRIPTS, "ci-changes.py"))
 ci_changes = importlib.util.module_from_spec(spec)
@@ -358,6 +362,12 @@ def run(command, env=None, capture=False):
     return result.returncode == 0, os.fsdecode(result.stdout or b"")
 
 
+def build(command, env=None):
+    """Runs a cargo command that builds in a slot, and returns whether it passed."""
+    with cargo_slot.held(command, ROOT) as variables:
+        return run(command, env={**(os.environ if env is None else env), **variables})[0]
+
+
 def test_environment(home, env=None):
     """This environment with a scratch HOME, and cargo and rustup still where they are."""
     env = os.environ if env is None else env
@@ -395,10 +405,10 @@ def lint(files, changed, notes):
             notes.append(f"rustfmt changed {os.path.relpath(path, ROOT)}; commit it")
         if not passed:
             return False
-    return run(
+    return build(
         [cargo(), "clippy", *packages(changed), "--all-targets", "--locked"]
         + ["--", "-D", "warnings"]
-    )[0]
+    )
 
 
 def test(changed, nextest):
@@ -409,13 +419,13 @@ def test(changed, nextest):
         command = [cargo(), "test", *packages(changed), "--locked", "--no-fail-fast"]
     home = tempfile.mkdtemp(prefix="tern-verify-")
     try:
-        return run(command, env=test_environment(home))[0]
+        return build(command, env=test_environment(home))
     finally:
         shutil.rmtree(home, ignore_errors=True)
 
 
 def check(users):
-    return run([cargo(), "check", *packages(users), "--locked"])[0]
+    return build([cargo(), "check", *packages(users), "--locked"])
 
 
 def run_stages(stages):

@@ -28,6 +28,7 @@ DENIED = [
     "cd crates/app && (cargo test --workspace)",
     "cargo fmt --all\ncargo test \\\n  --workspace",
     "timeout 600 cargo test --workspace",
+    "scripts/cargo-slot cargo test --workspace",
     "env -i PATH=/bin cargo test --workspace",
     "if cargo check --workspace; then echo ok; fi",
     "# don't stop here\ncargo test --workspace",
@@ -40,6 +41,7 @@ DENIED = [
 
 ALLOWED = [
     "scripts/verify",
+    "scripts/cargo-slot cargo test -p tern-git --locked",
     "cargo test -p tern-git --locked",
     "cargo fmt --all",
     "cargo metadata --no-deps",
