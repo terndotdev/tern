@@ -661,7 +661,21 @@ impl ThreadView {
                 &composer,
                 window,
                 |this, _, event, window, cx| match event {
-                    InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                    InputEvent::PressEnter {
+                        shift: false,
+                        secondary,
+                    } => {
+                        // The input component also submits on Ctrl+Enter on Linux.
+                        // Once Alternate Send moves off that chord, ignore the
+                        // input fallback. Other commands get the key first.
+                        if !cfg!(target_os = "linux")
+                            || !secondary
+                            || crate::keymap::keys_for("composer.sendAlternate", cx)
+                                == crate::keybindings::Keys::parse("ctrl-enter")
+                        {
+                            this.send(window, cx);
+                        }
+                    }
                     // An attachment follows its chip, and the send button
                     // whether there is anything to send.
                     InputEvent::Change => {
