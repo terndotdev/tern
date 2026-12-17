@@ -5,7 +5,8 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use markdown::mdast::Node;
-use mermaid_rs_renderer::{RenderOptions, Theme, render_strict};
+use selkie::diagrams::{detect_type, parse, remove_directives};
+use selkie::render::{RenderConfig, Theme, render_with_config};
 
 /// The longest diagram source drawn, so a huge one cannot hold a thread on
 /// its layout for long. One past it shows as its code.
@@ -53,15 +54,20 @@ pub fn render(source: &str, palette: &Palette) -> Option<String> {
     if source.len() > MAX_SOURCE || source.trim().is_empty() {
         return None;
     }
-    let options = RenderOptions {
+    let config = RenderConfig {
         theme: theme(palette),
-        ..RenderOptions::default()
+        ..RenderConfig::default()
     };
     // The renderer is another project's code: a diagram it cannot lay out
     // must not take the app down with it.
-    catch_unwind(AssertUnwindSafe(|| render_strict(source, options)))
-        .ok()?
-        .ok()
+    catch_unwind(AssertUnwindSafe(|| {
+        // An `%%{init}%%` directive would pick Mermaid's own colors over
+        // the app's, so directives are left out.
+        let source = remove_directives(source);
+        let diagram = parse(detect_type(&source).ok()?, &source).ok()?;
+        render_with_config(&diagram, &config).ok()
+    }))
+    .ok()?
 }
 
 /// The renderer's theme for `palette`: Mermaid's own light or dark one for
@@ -70,7 +76,7 @@ fn theme(palette: &Palette) -> Theme {
     let mut theme = if palette.dark {
         Theme::dark()
     } else {
-        Theme::modern()
+        Theme::default()
     };
     let Palette {
         text,
@@ -83,13 +89,16 @@ fn theme(palette: &Palette) -> Theme {
     } = palette;
     for color in [
         &mut theme.primary_text_color,
-        &mut theme.text_color,
+        &mut theme.actor_text_color,
+        &mut theme.signal_color,
+        &mut theme.signal_text_color,
+        &mut theme.note_text_color,
         &mut theme.pie_title_text_color,
         &mut theme.pie_legend_text_color,
     ] {
         color.clone_from(text);
     }
-    for color in [&mut theme.line_color, &mut theme.sequence_actor_line] {
+    for color in [&mut theme.line_color, &mut theme.actor_line_color] {
         color.clone_from(line);
     }
     for color in [
@@ -101,26 +110,27 @@ fn theme(palette: &Palette) -> Theme {
     }
     for color in [
         &mut theme.primary_color,
-        &mut theme.sequence_actor_fill,
         &mut theme.tertiary_color,
+        &mut theme.actor_bkg,
+        &mut theme.label_box_bkg_color,
     ] {
         color.clone_from(fill);
     }
     for color in [
         &mut theme.primary_border_color,
-        &mut theme.cluster_border,
-        &mut theme.sequence_actor_border,
-        &mut theme.sequence_note_border,
-        &mut theme.sequence_activation_border,
+        &mut theme.cluster_border_color,
+        &mut theme.actor_border,
+        &mut theme.note_border_color,
+        &mut theme.activation_border_color,
+        &mut theme.label_box_border_color,
         &mut theme.pie_outer_stroke_color,
     ] {
         color.clone_from(border);
     }
     for color in [
         &mut theme.secondary_color,
-        &mut theme.cluster_background,
-        &mut theme.sequence_note_fill,
-        &mut theme.sequence_activation_fill,
+        &mut theme.note_bkg_color,
+        &mut theme.activation_bkg_color,
     ] {
         color.clone_from(group);
     }
