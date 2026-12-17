@@ -6,10 +6,11 @@
 //!
 //! Each decision reads the projection in the command's transaction, as `decide` does; what the
 //! queue commands decide from those reads is `tern-server-threads-model`'s `threads::control`,
-//! whose run helpers are re-exported here where the other decisions use them, and what Stop,
-//! an interrupt and the settles after them decide is its `threads::stop`. Stop ends a provider's
-//! native subagents with the run (`endNativeSubagentTrees`) and ends the thread's pull request
-//! watches while holding its queue.
+//! whose run helpers are re-exported here where the other decisions use them, what Stop, an
+//! interrupt and the settles after them decide is its `threads::stop`, and what answering a
+//! runtime request decides is its `threads::respond`. Stop ends a provider's native subagents
+//! with the run (`endNativeSubagentTrees`) and ends the thread's pull request watches while
+//! holding its queue.
 
 use std::collections::HashSet;
 
@@ -17,14 +18,12 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 
 use super::command::{Command, Kind};
-use super::decide::{
-    Effect, Event, Plan, Refusal, load, not_applied, not_applied_yet, thread_event,
-};
+use super::decide::{Effect, Event, Plan, Refusal, load};
 use super::thread::{Thread, iso};
 use crate::turns::ids;
-use crate::turns::schemas::{self, ordered};
+use crate::turns::schemas;
 use tern_server_threads_model::threads::control as model;
-use tern_server_threads_model::threads::control::{scoped, settled};
+use tern_server_threads_model::threads::respond;
 use tern_server_threads_model::threads::stop;
 use tern_server_threads_model::threads::stop::STOPPED_BY_USER;
 
@@ -33,9 +32,6 @@ pub(crate) use tern_server_threads_model::threads::control::{
 };
 
 type Decided = Result<Plan, Refusal>;
-
-/// `RUNTIME_REQUEST_DELIVERY_FAILED_MESSAGE`, which names upstream's app; tern's names tern.
-const DELIVERY_FAILED: &str = "tern could not confirm that your answer reached the agent. If the run stays stuck, stop it and try again.";
 
 fn text<'a>(payload: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     payload.get(key).and_then(Value::as_str)
@@ -228,7 +224,8 @@ pub(crate) fn usage_limit_holds_queue(
         && latest_executed(runs).and_then(|run| text(run, "id")) == text(limited, "id"))
 }
 
-/// `dispatchRuntimeRequestRespond` for a live approval or question.
+/// `dispatchRuntimeRequestRespond` for a live approval or question: the request, its session and
+/// what the answer settles, read for `tern-server-threads-model`'s `threads::respond`.
 pub fn respond(
     transaction: &Transaction<'_>,
     command: &Command,
@@ -242,79 +239,30 @@ pub fn respond(
         Err(refusal) => return Ok(Err(refusal)),
     };
     let thread_id = &command.thread_id;
-    let dispatch = |cause: String| Ok(Err(Refusal::Dispatch(cause)));
-    let Some(request) = payload(
+    let request = payload(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_runtime_requests \
          WHERE thread_id = ?1 AND runtime_request_id = ?2",
         [thread_id.as_str(), request_id],
-    )?
-    else {
-        return dispatch(format!("Runtime request {request_id} was not found."));
+    )?;
+    let live = match respond::live(request_id, request.as_ref()) {
+        Ok(live) => live,
+        Err(refusal) => return Ok(Err(refusal)),
     };
-    let status = text(&request, "status").unwrap_or_default();
-    if status != "pending" {
-        return dispatch(format!("Runtime request {request_id} is {status}."));
-    }
-    let capability = request
-        .get("responseCapability")
-        .cloned()
-        .unwrap_or(Value::Null);
-    match capability["type"].as_str() {
-        Some("not_resumable") => {
-            return dispatch(capability["reason"].as_str().unwrap_or_default().to_owned());
-        }
-        Some("live") => {}
-        _ => {
-            return Ok(Err(not_applied_yet(
-                "an answer the provider takes as a message",
-            )));
-        }
-    }
-    let session_id = capability["providerSessionId"].as_str().unwrap_or_default();
-    let node_id = text(&request, "nodeId").unwrap_or_default().to_owned();
     let session = payload(
         transaction,
         "SELECT session.payload_json FROM orchestration_v2_projection_provider_sessions AS session \
          JOIN orchestration_v2_projection_provider_session_bindings AS binding \
            ON binding.provider_session_id = session.provider_session_id \
          WHERE binding.thread_id = ?1 AND session.provider_session_id = ?2",
-        [thread_id.as_str(), session_id],
+        [thread_id.as_str(), live.session_id],
     )?;
-    let Some(session) = session else {
-        return dispatch(format!("Provider session {session_id} was not found."));
+    let (session, answers) = match respond::answers(&live, session.as_ref(), answers) {
+        Ok(answered) => answered,
+        Err(refusal) => return Ok(Err(refusal)),
     };
-    // `decodeUserInputAnswers`: text, a list of choices, or `{ answers }`, which is unwrapped.
-    let mut answers = answers.cloned();
-    if text(&request, "kind") == Some("user_input")
-        && let Some(Value::Object(given)) = &answers
-    {
-        let mut decoded = Map::new();
-        for (question, answer) in given {
-            let answer = match answer {
-                Value::String(_) => answer.clone(),
-                Value::Array(items) if items.iter().all(Value::is_string) => answer.clone(),
-                Value::Object(wrapped)
-                    if wrapped
-                        .get("answers")
-                        .and_then(Value::as_array)
-                        .is_some_and(|items| items.iter().all(Value::is_string)) =>
-                {
-                    wrapped["answers"].clone()
-                }
-                _ => {
-                    return Ok(Err(not_applied(
-                        "an answer that is not text or a list of choices",
-                        "upstream refuses it with its schema's message",
-                    )));
-                }
-            };
-            decoded.insert(question.clone(), answer);
-        }
-        answers = Some(Value::Object(decoded));
-    }
-    let request_node = node(transaction, &node_id)?
-        .filter(|node| text(node, "threadId") == Some(thread_id.as_str()));
+    let node_id = text(live.request, "nodeId").unwrap_or_default();
+    let request_node = node(transaction, node_id)?;
     let item = payload(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_turn_items \
@@ -322,133 +270,25 @@ pub fn respond(
            AND type IN ('approval_request', 'user_input_request') \
            AND json_extract(payload_json, '$.requestId') = ?3 \
          ORDER BY ordinal ASC LIMIT 1",
-        [thread_id.as_str(), node_id.as_str(), request_id],
+        [thread_id.as_str(), node_id, request_id],
     )?;
-    let resolved_status = if matches!(decision, Some("decline" | "cancel")) {
-        "cancelled"
-    } else {
-        "completed"
-    };
-    let now_iso = iso(now);
-    let driver = text(&session, "driver").map(str::to_owned);
-    let instance = text(&session, "providerInstanceId").map(str::to_owned);
-    let with_session = |mut event: Event| {
-        event.driver = driver.clone();
-        event.provider_instance_id = instance.clone();
-        event
-    };
-    let mut resolved = request.clone();
-    resolved.insert("status".into(), json!("resolved"));
-    resolved.insert("resolvedAt".into(), json!(now_iso));
-    if let Some(decision) = decision {
-        resolved.insert("decision".into(), json!(decision));
-    }
-    if let Some(answers) = &answers {
-        resolved.insert("answers".into(), answers.clone());
-    }
-    let run_id = request_node
-        .as_ref()
-        .and_then(|node| text(node, "runId"))
-        .map(str::to_owned);
-    let mut events = vec![with_session(scoped(
-        "runtime-request.updated",
+    Ok(respond::respond(respond::Respond {
         thread_id,
-        run_id.as_deref(),
-        Some(&node_id),
-        None,
-        &now_iso,
-        resolved,
-    ))];
-    if let Some(request_node) = &request_node {
-        events.push(with_session(scoped(
-            "node.updated",
-            thread_id,
-            text(request_node, "runId"),
-            text(request_node, "id"),
-            None,
-            &now_iso,
-            settled(request_node, resolved_status, &now_iso),
-        )));
-    }
-    if let Some(item) = &item {
-        let mut updated = item.clone();
-        if text(item, "type") == Some("user_input_request")
-            && let Some(answers) = &answers
-        {
-            let questions: Map<String, Value> = item
-                .get("questions")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|question| {
-                    Some((
-                        question["id"].as_str()?.to_owned(),
-                        question["question"].clone(),
-                    ))
-                })
-                .collect();
-            updated.insert(
-                "questionAnswer".into(),
-                json!({
-                    "requestId": request_id,
-                    "questionTextById": questions,
-                    "answers": answers,
-                    "attachmentsByQuestionId": {},
-                }),
-            );
-        }
-        updated.insert("status".into(), json!(resolved_status));
-        updated.insert("completedAt".into(), json!(now_iso));
-        updated.insert("updatedAt".into(), json!(now_iso));
-        events.push(with_session(scoped(
-            "turn-item.updated",
-            thread_id,
-            text(item, "runId"),
-            text(item, "nodeId"),
-            None,
-            &now_iso,
-            updated,
-        )));
-    }
-    if text(&request, "kind") == Some("user_input")
-        && resolved_status == "completed"
-        && thread.has("snoozedUntil")
-    {
-        let mut awake = thread.clone();
-        awake.set("snoozedUntil", Value::Null);
-        awake.set("snoozedAt", Value::Null);
-        awake.set("updatedAt", json!(now_iso));
-        match thread_event("thread.unsnoozed", &awake, &now_iso) {
-            Ok(event) => events.push(event),
-            Err(refusal) => return Ok(Err(refusal)),
-        }
-    }
-    let mut effect_request = json!({
-        "type": "runtime-request.respond",
-        "providerSessionId": session_id,
-        "requestId": request_id,
-    });
-    if let Some(decision) = decision {
-        effect_request["decision"] = json!(decision);
-    }
-    if let Some(answers) = answers {
-        effect_request["answers"] = answers;
-    }
-    Ok(Ok(Plan {
-        events,
-        effects: vec![Effect {
-            id: format!(
-                "effect:{}:runtime-request.respond:{request_id}",
-                command.command_id
-            ),
-            request: effect_request,
-        }],
-        ..Plan::default()
+        thread: &thread,
+        command_id: &command.command_id,
+        request_id,
+        live,
+        session,
+        decision,
+        answers,
+        node: request_node,
+        item,
+        now,
     }))
 }
 
-/// `runtime-request.delivery.fail`: an error item on the request's node, as the answer may not
-/// have reached the agent.
+/// `runtime-request.delivery.fail`: the request's node, read for `threads::respond`'s error item,
+/// as the answer may not have reached the agent.
 pub fn delivery_fail(
     transaction: &Transaction<'_>,
     command: &Command,
@@ -475,51 +315,13 @@ pub fn delivery_fail(
     }) else {
         return Ok(Ok(Plan::default()));
     };
-    let now_iso = iso(now);
-    let item = ordered(&[
-        (
-            "id",
-            json!(format!(
-                "turn-item:runtime-request-delivery-failure:{request_id}"
-            )),
-        ),
-        ("threadId", json!(command.thread_id)),
-        ("runId", node.get("runId").cloned().unwrap_or(Value::Null)),
-        ("nodeId", node["id"].clone()),
-        (
-            "providerThreadId",
-            node.get("providerThreadId").cloned().unwrap_or(Value::Null),
-        ),
-        (
-            "providerTurnId",
-            node.get("providerTurnId").cloned().unwrap_or(Value::Null),
-        ),
-        ("nativeItemRef", Value::Null),
-        ("parentItemId", Value::Null),
-        ("ordinal", json!(0)),
-        ("status", json!("failed")),
-        ("title", json!("Answer delivery not confirmed")),
-        ("startedAt", json!(now_iso)),
-        ("completedAt", json!(now_iso)),
-        ("updatedAt", json!(now_iso)),
-        ("type", json!("error")),
-        (
-            "failure",
-            json!({ "class": "transport_error", "message": DELIVERY_FAILED, "code": null, "retryable": null }),
-        ),
-    ]);
-    Ok(Ok(Plan {
-        events: vec![scoped(
-            "turn-item.updated",
-            &command.thread_id,
-            text(&node, "runId"),
-            text(&node, "id"),
-            thread.provider_instance_id(),
-            &now_iso,
-            item,
-        )],
-        ..Plan::default()
-    }))
+    Ok(Ok(respond::delivery_failure(
+        &command.thread_id,
+        &thread,
+        request_id,
+        &node,
+        now,
+    )))
 }
 
 /// `hasRunInterruptRequest`.

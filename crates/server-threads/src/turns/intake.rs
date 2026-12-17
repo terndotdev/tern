@@ -13,10 +13,11 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 
 use super::ids;
-use super::schemas::{self, ordered};
+use super::schemas;
 use crate::threads::control;
 use crate::threads::decide::{Effect, Event, Plan, Refusal};
 use crate::threads::thread::{self, Thread, iso};
+use tern_server_threads_model::turns::begin;
 use tern_server_threads_model::turns::intake::{
     ACTORS, FRESH_CONTEXT_DETACH_REASON, MAX_INPUT_CHARS, QueueFacts, QueueMessage, Queued,
     QueuedIds, RunSelection, SOURCES, ShownMessage, Steer, SteerFacts, SteerMessage,
@@ -1008,7 +1009,6 @@ pub fn message(
         )));
     }
     let mut events = Vec::new();
-    let instance_value = Some(instance.clone());
     if !thread.has("lastVisitedAt") && !maintenance {
         // Offset so a completion in the same millisecond is still unread.
         let visited = iso(now - 1);
@@ -1298,49 +1298,21 @@ pub fn message(
             }
         },
     };
-    let (provider_thread_id, mut provider_thread) = match active.or(target) {
-        Some(mut reused) if switching => {
-            // `ensuredProviderThread` on the selected instance.
-            reused.insert("providerInstanceId".into(), json!(instance));
-            if reused["providerSessionId"].is_null() {
-                reused.insert(
-                    "providerSessionId".into(),
-                    json!(ids::provider_session(&instance, thread_id)),
-                );
-            }
-            reused.insert("updatedAt".into(), json!(now));
-            (reused["id"].as_str().unwrap_or_default().to_owned(), reused)
-        }
-        Some(mut reused) => {
-            reused.insert("lastRunOrdinal".into(), json!(ordinal));
-            reused.insert("updatedAt".into(), json!(now));
-            (reused["id"].as_str().unwrap_or_default().to_owned(), reused)
-        }
-        None => {
-            let id = ids::provider_thread(&driver, &format!("pending:{run_id}"));
-            let payload = ordered(&[
-                ("id", json!(id)),
-                ("driver", json!(driver)),
-                ("providerInstanceId", json!(instance)),
-                (
-                    "providerSessionId",
-                    json!(ids::provider_session(&instance, thread_id)),
-                ),
-                ("appThreadId", json!(thread_id)),
-                ("ownerNodeId", Value::Null),
-                ("nativeThreadRef", Value::Null),
-                ("nativeConversationHeadRef", Value::Null),
-                ("status", json!("not_loaded")),
-                ("firstRunOrdinal", json!(ordinal)),
-                ("lastRunOrdinal", json!(ordinal)),
-                ("handoffIds", json!([])),
-                ("forkedFrom", Value::Null),
-                ("createdAt", json!(now)),
-                ("updatedAt", json!(now)),
-            ]);
-            (id, payload)
-        }
-    };
+    let session = ids::provider_session(&instance, thread_id);
+    let pending = ids::provider_thread(&driver, &format!("pending:{run_id}"));
+    let (provider_thread_id, mut provider_thread) = begin::destination(
+        active.or(target),
+        &begin::Destination {
+            instance: &instance,
+            driver: &driver,
+            thread_id,
+            ordinal,
+            now: &now,
+            switching,
+            session: &session,
+            pending: &pending,
+        },
+    );
     if provider_thread["providerSessionId"].is_null() {
         return Ok(Err(not_applied("a provider thread without a session")));
     }
@@ -1373,15 +1345,6 @@ pub fn message(
     let provider_thread_session = provider_thread["providerSessionId"]
         .as_str()
         .map(str::to_owned);
-    let handoff = switch
-        .as_ref()
-        .and_then(|(_, prepared)| prepared.as_ref())
-        .map(|prepared| prepared.handoff.clone())
-        .or_else(|| {
-            fork.as_ref()
-                .filter(|(_, _, prepared)| !prepared.native)
-                .map(|(_, _, prepared)| prepared.handoff.clone())
-        });
     // A side chat's first message also carries what its parent did since the fork point.
     let side_chat_handoff = match pending_fork.as_ref().filter(|_| side_chat) {
         Some(transfer) => Some(super::side_chat::prepare(
@@ -1397,555 +1360,124 @@ pub fn message(
         )?),
         None => None,
     };
-    // `portableForkContext`: what the fork transfer resolves to.
-    let fork_context = fork
+    let fork_handoff = fork
         .as_ref()
         .filter(|(_, _, prepared)| !prepared.native)
-        .map(|(_, _, prepared)| &prepared.handoff)
-        .or(side_chat_handoff.as_ref().filter(|_| without_source));
+        .map(|(_, _, prepared)| &prepared.handoff);
+    let switch_handoff = switch
+        .as_ref()
+        .and_then(|(_, prepared)| prepared.as_ref())
+        .map(|prepared| &prepared.handoff);
     if handing_over {
-        let status = if provider_thread["status"] == "error" {
-            "error"
-        } else {
-            "active"
-        };
-        provider_thread.insert("status".into(), json!(status));
-        if provider_thread
-            .get("firstRunOrdinal")
-            .is_none_or(Value::is_null)
-        {
-            provider_thread.insert("firstRunOrdinal".into(), json!(ordinal));
+        begin::hand_over(
+            &mut provider_thread,
+            ordinal,
+            [fork_handoff, side_chat_handoff.as_ref(), switch_handoff],
+            &now,
+        );
+    }
+    let prepared_switch = match &switch {
+        Some((switch, Some(prepared))) => {
+            #[expect(
+                clippy::expect_used,
+                reason = "the prepared switch requires covered runs, which read only builds when latest exists"
+            )]
+            let latest = switch.latest.as_ref().expect("covered runs have a latest");
+            let base_point = match &switch.target_last {
+                Some(run) => super::switch::source_point(transaction, thread_id, run)?,
+                None => Value::Null,
+            };
+            Some(begin::SwitchHandoff {
+                transfer_id: &prepared.transfer_id,
+                handoff: &prepared.handoff,
+                source_instance: &latest["providerInstanceId"],
+                source_point: super::switch::source_point(transaction, thread_id, latest)?,
+                base_point,
+            })
         }
-        provider_thread.insert("lastRunOrdinal".into(), json!(ordinal));
-        if let Some(Value::Array(ids)) = provider_thread.get_mut("handoffIds") {
-            // The fork's, the side chat's, then a provider switch's.
-            let fork_handoff = fork
-                .as_ref()
-                .filter(|(_, _, prepared)| !prepared.native)
-                .map(|(_, _, prepared)| &prepared.handoff);
-            let switch_handoff = switch
-                .as_ref()
-                .and_then(|(_, prepared)| prepared.as_ref())
-                .map(|prepared| &prepared.handoff);
-            for handoff in [fork_handoff, side_chat_handoff.as_ref(), switch_handoff]
-                .into_iter()
-                .flatten()
-            {
-                ids.push(handoff["id"].clone());
-            }
-        }
-        provider_thread.insert("updatedAt".into(), json!(now));
-    }
-    let attempt_id = ids::run_attempt(&run_id, 1);
-    let root_node_id = ids::root_node(&run_id);
-    let scope_id = ids::root_scope(thread_id);
-    let run_scoped = |kind: &'static str, payload: Map<String, Value>| Event {
-        kind,
-        thread_id: thread_id.to_owned(),
-        run_id: Some(run_id.clone()),
-        node_id: Some(root_node_id.clone()),
-        provider_instance_id: instance_value.clone(),
-        occurred_at: now.clone(),
-        thread: None,
-        payload,
-        ..Event::default()
+        _ => None,
     };
-    let run_event = |kind: &'static str, payload: Map<String, Value>| Event {
-        kind,
-        thread_id: thread_id.to_owned(),
-        run_id: Some(run_id.clone()),
-        provider_instance_id: instance_value.clone(),
-        occurred_at: now.clone(),
-        payload,
-        ..Event::default()
-    };
-    // The fork transfer resolves to the handoff before the provider thread takes it.
-    let resolving = match (&fork, pending_fork.as_ref().filter(|_| without_source)) {
-        (Some((transfer, _, prepared)), _) => Some((*transfer, prepared.native)),
-        (None, Some(transfer)) => Some((transfer, false)),
-        (None, None) => None,
-    };
-    let fork_context_id = fork_context.map_or(Value::Null, |handoff| handoff["id"].clone());
-    let fork_transfer = |status: &str| {
-        resolving.and_then(|(transfer, native)| {
-            let mut changes = vec![
-                ("targetProviderInstanceId", json!(instance)),
-                ("targetRunId", json!(run_id)),
-                ("status", json!(status)),
-                (
-                    "resolution",
-                    json!({
-                        "strategy": "portable_context",
-                        "contextHandoffId": fork_context_id,
-                    }),
-                ),
-                ("error", Value::Null),
-                ("updatedAt", json!(now)),
-            ];
-            if status == "consumed" {
-                changes.push(("consumedAt", json!(now)));
-            }
-            if native {
-                return (status == "resolved_portable").then(|| {
-                    let mut payload = (*transfer).clone();
-                    payload.insert("targetProviderInstanceId".into(), json!(instance));
-                    payload.insert("targetRunId".into(), json!(run_id));
-                    payload.insert("updatedAt".into(), json!(now));
-                    run_event("context-transfer.updated", payload)
-                });
-            }
-            let mut payload = (*transfer).clone();
-            for (key, value) in changes {
-                payload.insert(key.to_owned(), value);
-            }
-            Some(run_event("context-transfer.updated", payload))
-        })
-    };
-    events.extend(fork_transfer("resolved_portable"));
-    events.push(Event {
-        kind: "provider-thread.updated",
-        thread_id: thread_id.to_owned(),
-        // The path that hands context over names no driver.
-        driver: (!handing_over).then(|| driver.clone()),
-        provider_instance_id: instance_value.clone(),
-        occurred_at: now.clone(),
-        payload: provider_thread,
-        ..Event::default()
-    });
-    if let Some(legacy) = &legacy {
-        events.push(run_event(
-            "context-handoff.updated",
-            legacy.as_object().cloned().unwrap_or_default(),
-        ));
-    }
-    if let Some((_, _, prepared)) = &fork
-        && !prepared.native
-    {
-        events.push(run_event(
-            "context-handoff.updated",
-            prepared.handoff.as_object().cloned().unwrap_or_default(),
-        ));
-    }
-    if let Some(side_chat_handoff) = &side_chat_handoff {
-        events.push(run_event(
-            "context-handoff.updated",
-            side_chat_handoff.as_object().cloned().unwrap_or_default(),
-        ));
-    }
-    if let Some((switch, Some(prepared))) = &switch {
-        #[expect(
-            clippy::expect_used,
-            reason = "the prepared switch requires covered runs, which read only builds when latest exists"
-        )]
-        let latest = switch.latest.as_ref().expect("covered runs have a latest");
-        let base_point = match &switch.target_last {
-            Some(run) => super::switch::source_point(transaction, thread_id, run)?,
-            None => Value::Null,
-        };
-        let resolution = if prepared.handoff["strategy"] == "full_thread_summary" {
-            "portable_context"
-        } else {
-            "delta_context"
-        };
-        let transfer = ordered(&[
-            ("id", prepared.transfer_id.clone()),
-            ("type", json!("provider_handoff")),
-            ("sourceThreadId", json!(thread_id)),
-            ("targetThreadId", json!(thread_id)),
-            (
-                "sourcePoint",
-                super::switch::source_point(transaction, thread_id, latest)?,
-            ),
-            ("basePoint", base_point),
-            (
-                "sourceProviderInstanceId",
-                latest["providerInstanceId"].clone(),
-            ),
-            ("targetProviderInstanceId", json!(instance)),
-            ("targetRunId", json!(run_id)),
-            ("status", json!("consumed")),
-            (
-                "resolution",
-                json!({ "strategy": resolution, "contextHandoffId": prepared.handoff["id"] }),
-            ),
-            ("createdBy", json!(message.created_by)),
-            ("error", Value::Null),
-            ("createdAt", json!(now)),
-            ("updatedAt", json!(now)),
-            ("consumedAt", json!(now)),
-        ]);
-        events.push(run_event("context-transfer.created", transfer));
-        events.push(run_event(
-            "context-handoff.updated",
-            prepared.handoff.as_object().cloned().unwrap_or_default(),
-        ));
-    }
-    events.push(run_scoped(
-        "run.created",
-        ordered(&[
-            ("id", json!(run_id)),
-            ("threadId", json!(thread_id)),
-            ("ordinal", json!(ordinal)),
-            ("providerInstanceId", json!(instance)),
-            ("modelSelection", model_selection.clone()),
-            ("providerThreadId", json!(provider_thread_id)),
-            ("userMessageId", json!(message.message_id)),
-            ("rootNodeId", json!(root_node_id)),
-            ("activeAttemptId", json!(attempt_id)),
-            (
-                "status",
-                json!(if message.prepare.is_some() {
-                    "preparing"
-                } else {
-                    "starting"
-                }),
-            ),
-            ("queuePosition", Value::Null),
-            ("requestedAt", json!(now)),
-            ("startedAt", Value::Null),
-            ("completedAt", Value::Null),
-            ("checkpointId", Value::Null),
-            (
-                "contextHandoffId",
-                handoff
-                    .as_ref()
-                    .or(legacy.as_ref())
-                    .map_or(Value::Null, |handoff| handoff["id"].clone()),
-            ),
-            (
-                "workspacePreparation",
-                message.prepare.clone().unwrap_or(Value::Null),
-            ),
-        ]),
-    ));
-    if message.prepare.is_none()
-        && let Some(run) = events.last_mut()
-    {
-        run.payload.shift_remove("workspacePreparation");
-    }
-    // `wakeWorkStartedAt`: a continuation, such as the wake run of background work, counts its
-    // work from when the run before it started, and so does an agent's message to a thread that
-    // runs a task it delegated.
-    let mut changes = Vec::new();
-    if let Some(source) = &message.restart_continuation_of {
-        changes.push(("restartContinuationOfRunId", json!(source)));
-    }
-    if let Some(source) = &message.manual_continuation_of {
-        changes.push(("manualContinuationOfRunId", json!(source)));
-    }
-    if let Some(source) = &message.usage_limit_continuation_of {
-        changes.push(("usageLimitContinuationOfRunId", json!(source)));
-    }
     let wakes = message.restart_continuation_of.is_some()
         || message.notification.is_some()
         || message.delegated_completion.is_some()
         || (agent_sent(message) && delegated_to_sender(transaction, thread_id, message)?);
-    if wakes && let Some(started) = previous_work_started_at(&runs) {
-        changes.push(("workStartedAt", started));
-    }
-    if !changes.is_empty()
-        && let Some(run) = events.last_mut()
-    {
-        run.payload = schemas::with(&run.payload, &changes, schemas::RUN);
-    }
-    if fresh && let Some(run) = events.last_mut() {
-        run.payload = schemas::with(&run.payload, &[("freshContext", json!(true))], schemas::RUN);
-    }
-    if let Some(transfer) = &superseded_fork {
-        events.push(run_event(
-            "context-transfer.updated",
-            super::fork::superseded(transfer, &now),
-        ));
-    }
-    events.push(run_scoped(
-        "run-attempt.created",
-        ordered(&[
-            ("id", json!(attempt_id)),
-            ("runId", json!(run_id)),
-            ("attemptOrdinal", json!(1)),
-            ("rootNodeId", json!(root_node_id)),
-            ("providerInstanceId", json!(instance)),
-            ("providerThreadId", json!(provider_thread_id)),
-            ("providerTurnId", Value::Null),
-            ("reason", json!("initial")),
-            ("status", json!("pending")),
-            ("startedAt", Value::Null),
-            ("completedAt", Value::Null),
-        ]),
-    ));
-    events.push(run_scoped(
-        "node.updated",
-        ordered(&[
-            ("id", json!(root_node_id)),
-            ("threadId", json!(thread_id)),
-            ("runId", json!(run_id)),
-            ("parentNodeId", Value::Null),
-            ("rootNodeId", json!(root_node_id)),
-            ("kind", json!("root_turn")),
-            ("status", json!("pending")),
-            ("countsForRun", json!(true)),
-            ("providerThreadId", json!(provider_thread_id)),
-            ("providerTurnId", Value::Null),
-            ("nativeItemRef", Value::Null),
-            ("runtimeRequestId", Value::Null),
-            (
-                "checkpointScopeId",
-                // A preparing run gets its scope when its workspace is ready.
-                if message.prepare.is_some() {
-                    Value::Null
-                } else {
-                    json!(scope_id)
-                },
-            ),
-            ("startedAt", Value::Null),
-            ("completedAt", Value::Null),
-        ]),
-    ));
-    let scope = run_scoped(
-        "checkpoint-scope.created",
-        ordered(&[
-            ("id", json!(scope_id)),
-            ("threadId", json!(thread_id)),
-            ("runId", json!(run_id)),
-            ("nodeId", json!(root_node_id)),
-            ("parentScopeId", Value::Null),
-            ("providerThreadId", json!(provider_thread_id)),
-            ("kind", json!("root_run")),
-            ("ordinalWithinParent", json!(0)),
-            ("advancesAppRunCount", json!(true)),
-            ("cwd", json!(cwd)),
-            ("createdAt", json!(now)),
-        ]),
-    );
-    if message.prepare.is_none() {
-        events.push(scope);
-    }
-    // A side chat's "Context from" divider already marks its copied context.
-    if let Some(handoff) = handoff.as_ref().filter(|_| !side_chat || switch.is_some()) {
-        // The handoff's row, ahead of the message: a fork's names its source run.
-        let (covered, title) = match (&switch, &fork) {
-            (_, Some((_, source, _))) => (vec![source.run.clone()], "Fork context"),
-            (Some((switch, _)), None) => (switch.covered.clone(), "Provider handoff"),
-            (None, None) => (Vec::new(), "Provider handoff"),
-        };
-        let mut from_instances: Vec<Value> = Vec::new();
-        let mut from_models: Vec<Value> = Vec::new();
-        for run in &covered {
-            let instance = &run["providerInstanceId"];
-            if !from_instances.contains(instance) {
-                from_instances.push(instance.clone());
-            }
-            let selection = &run["modelSelection"];
-            match from_models.iter().position(|model| {
-                model["instanceId"] == selection["instanceId"]
-                    && model["model"] == selection["model"]
-            }) {
-                // A `Map` keeps the first key's place and the last value.
-                Some(at) => from_models[at] = selection.clone(),
-                None => from_models.push(selection.clone()),
-            }
-        }
-        events.push(run_scoped(
-            "turn-item.updated",
-            ordered(&[
-                (
-                    "id",
-                    json!(ids::run_signal_item(
-                        &run_id,
-                        &format!(
-                            "context-handoff:{}",
-                            handoff["id"].as_str().unwrap_or_default()
-                        )
-                    )),
-                ),
-                ("threadId", json!(thread_id)),
-                ("runId", json!(run_id)),
-                ("nodeId", json!(root_node_id)),
-                ("providerThreadId", json!(provider_thread_id)),
-                ("providerTurnId", Value::Null),
-                ("nativeItemRef", Value::Null),
-                ("parentItemId", Value::Null),
-                ("ordinal", json!(0)),
-                ("status", json!("completed")),
-                ("title", json!(title)),
-                ("startedAt", json!(now)),
-                ("completedAt", json!(now)),
-                ("updatedAt", json!(now)),
-                ("type", json!("handoff")),
-                ("contextHandoffId", handoff["id"].clone()),
-                (
-                    "fromProviderThreadIds",
-                    handoff["fromProviderThreadIds"].clone(),
-                ),
-                ("toProviderThreadId", handoff["toProviderThreadId"].clone()),
-                ("fromProviderInstanceIds", json!(from_instances)),
-                ("toProviderInstanceId", json!(instance)),
-                ("fromModelSelections", json!(from_models)),
-                ("toModel", model_selection["model"].clone()),
-                ("strategy", handoff["strategy"].clone()),
-                ("summary", handoff["summaryText"].clone()),
-            ]),
-        ));
-    }
-    let mut sent = vec![
-        ("createdBy", json!(message.created_by)),
-        ("creationSource", json!(message.creation_source)),
-    ];
-    if let Some(task) = &message.scheduled_task_id {
-        sent.push(("scheduledTaskId", json!(task)));
-        // A launch's message names the launch's model; any other names none, so it runs on the
-        // thread's pick when it starts.
-        if message.prepare.is_none() {
-            sent.push(("followsThreadSelection", json!(true)));
-        }
-    }
-    events.push(run_scoped(
-        "message.updated",
-        ordered(
-            &[
-                sent.as_slice(),
-                &[
-                    ("id", json!(message.message_id)),
-                    ("threadId", json!(thread_id)),
-                    ("runId", json!(run_id)),
-                    ("nodeId", json!(root_node_id)),
-                    ("role", json!("user")),
-                    ("text", json!(stored_text)),
-                    ("attachments", json!(message.attachments)),
-                    ("streaming", json!(false)),
-                    ("createdAt", json!(now)),
-                    ("updatedAt", json!(now)),
-                ],
-            ]
-            .concat(),
-        ),
-    ));
-    let sender = message
-        .sender_thread_id
-        .as_ref()
-        .map(|sender| json!(sender));
-    if let Some(stored) = events.last_mut() {
-        message_with_sender(&mut stored.payload, sender.as_ref());
-        crate::composer_context::insert(&mut stored.payload, message.context.as_ref());
-    }
-    if let Some((completion, _)) = &delegated_completion
-        && let Some(stored) = events.last_mut()
-    {
-        // The schema writes it last.
-        stored
-            .payload
-            .insert("delegatedCompletion".into(), completion.clone());
-    }
-    if let Some(notification) = &stored_notification
-        && let Some(stored) = events.last_mut()
-    {
-        // The schema writes it first.
-        stored
-            .payload
-            .shift_insert(0, "notification".into(), notification.clone());
-    }
-    events.push(run_scoped(
-        "turn-item.updated",
-        ordered(&[
-            ("id", json!(ids::message_item(&message.message_id))),
-            ("threadId", json!(thread_id)),
-            ("runId", json!(run_id)),
-            ("nodeId", json!(root_node_id)),
-            ("providerThreadId", json!(provider_thread_id)),
-            ("providerTurnId", Value::Null),
-            ("nativeItemRef", Value::Null),
-            ("parentItemId", Value::Null),
-            // `normalizeEvents` gives it its place in the run's range.
-            ("ordinal", json!(0)),
-            ("status", json!("completed")),
-            ("title", Value::Null),
-            ("startedAt", json!(now)),
-            ("completedAt", json!(now)),
-            ("updatedAt", json!(now)),
-            ("createdBy", json!(message.created_by)),
-            ("creationSource", json!(message.creation_source)),
-            ("type", json!("user_message")),
-            ("messageId", json!(message.message_id)),
-            (
-                "scheduledTaskId",
-                message
-                    .scheduled_task_id
-                    .as_ref()
-                    .map_or(Value::Null, |task| json!(task)),
-            ),
-            (
-                "freshContext",
-                if fresh { json!(true) } else { Value::Null },
-            ),
-            ("inputIntent", json!("turn_start")),
-            ("text", json!(stored_text)),
-            ("attachments", json!(message.attachments)),
-            (
-                "modelSwitch",
-                if handoff.is_some() {
-                    Value::Null
-                } else {
-                    model_switch
-                },
-            ),
-        ]),
-    ));
-    if let Some(item) = events.last_mut() {
-        for key in ["scheduledTaskId", "freshContext", "modelSwitch"] {
-            if item.payload.get(key).is_some_and(Value::is_null) {
-                item.payload.shift_remove(key);
-            }
-        }
-        item_with_sender(&mut item.payload, sender.as_ref());
-        crate::composer_context::insert(&mut item.payload, message.context.as_ref());
-    }
-    // `notificationTurnItem`: an automatic message's item shows its notice instead.
-    if let Some(Value::Object(notification)) = &stored_notification
-        && let Some(item) = events.last_mut()
-    {
-        notification_item(&mut item.payload, notification);
-    }
-    if let Some((completion, _)) = &delegated_completion
-        && let Some(notice) = crate::threads::delegation::completion::wake_notification(
+    let wake_notice = match &delegated_completion {
+        Some((completion, _)) => crate::threads::delegation::completion::wake_notification(
             transaction,
             thread_id,
             completion,
-        )?
-        && let Some(item) = events.last_mut()
-    {
-        notification_item(&mut item.payload, &notice);
-    }
-    // The fork's transfer is consumed with the message that carried it.
-    events.extend(fork_transfer("consumed"));
-    if message.prepare.is_some() {
-        events.push(run_scoped(
-            "turn-item.updated",
-            ordered(&[
-                (
-                    "id",
-                    json!(ids::provider_item(
-                        &driver,
-                        &format!("workspace-preparation:{run_id}")
-                    )),
-                ),
-                ("threadId", json!(thread_id)),
-                ("runId", json!(run_id)),
-                ("nodeId", json!(root_node_id)),
-                ("providerThreadId", json!(provider_thread_id)),
-                ("providerTurnId", Value::Null),
-                ("nativeItemRef", Value::Null),
-                ("parentItemId", Value::Null),
-                ("ordinal", json!(0)),
-                ("status", json!("running")),
-                ("title", json!(WORKSPACE_PREPARATION_INPUT)),
-                ("startedAt", json!(now)),
-                ("completedAt", Value::Null),
-                ("updatedAt", json!(now)),
-                ("type", json!("command_execution")),
-                ("input", json!(WORKSPACE_PREPARATION_INPUT)),
-            ]),
-        ));
-    } else {
+        )?,
+        None => None,
+    };
+    let attempt_id = ids::run_attempt(&run_id, 1);
+    let root_node_id = ids::root_node(&run_id);
+    let scope_id = ids::root_scope(thread_id);
+    let message_item = ids::message_item(&message.message_id);
+    let preparation_item = ids::provider_item(&driver, &format!("workspace-preparation:{run_id}"));
+    events.extend(begin::rows(begin::Begin {
+        thread_id,
+        run_id: &run_id,
+        ordinal,
+        instance: &instance,
+        driver: &driver,
+        model_selection: &model_selection,
+        cwd: &cwd,
+        now: &now,
+        message: begin::BeginMessage {
+            message_id: &message.message_id,
+            created_by: &message.created_by,
+            creation_source: &message.creation_source,
+            scheduled_task_id: message.scheduled_task_id.as_deref(),
+            attachments: &message.attachments,
+            sender_thread_id: message.sender_thread_id.as_deref(),
+            context: message.context.as_ref(),
+            prepare: message.prepare.as_ref(),
+            restart_continuation_of: message.restart_continuation_of.as_deref(),
+            manual_continuation_of: message.manual_continuation_of.as_deref(),
+            usage_limit_continuation_of: message.usage_limit_continuation_of.as_deref(),
+            fresh_context: fresh,
+        },
+        ids: begin::BeginIds {
+            attempt: &attempt_id,
+            root_node: &root_node_id,
+            scope: &scope_id,
+            message_item: &message_item,
+            preparation_item: &preparation_item,
+            signal: ids::run_signal_item,
+        },
+        text: stored_text,
+        notification: stored_notification.as_ref(),
+        completion: delegated_completion
+            .as_ref()
+            .map(|(completion, _)| completion),
+        wake_notice,
+        wakes,
+        runs: &runs,
+        provider_thread_id: &provider_thread_id,
+        provider_thread,
+        handing_over,
+        side_chat,
+        legacy: legacy.as_ref(),
+        fork: fork
+            .as_ref()
+            .map(|(transfer, source, prepared)| begin::BeginFork {
+                transfer,
+                source_run: &source.run,
+                native: prepared.native,
+                handoff: &prepared.handoff,
+            }),
+        sourceless: pending_fork.as_ref().filter(|_| without_source),
+        side_chat_handoff: side_chat_handoff.as_ref(),
+        switch: switch.as_ref().map(|(switch, _)| begin::BeginSwitch {
+            covered: &switch.covered,
+            prepared: prepared_switch,
+        }),
+        superseded: superseded_fork
+            .as_ref()
+            .map(|transfer| super::fork::superseded(transfer, &now)),
+        model_switch,
+    }));
+    if message.prepare.is_none() {
         if switching {
             // `create_with_handoff` releases the live sessions of other instances. Upstream keeps
             // one that runs background work; own mode reads that work from the projection, for
