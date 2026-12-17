@@ -13,6 +13,7 @@ feature = "conversation"
 part = "logic"
 
 [dependencies]
+base64.workspace = true
 jiff.workspace = true
 markdown.workspace = true
 serde_json.workspace = true
