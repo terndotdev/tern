@@ -116,15 +116,17 @@ Merging needs `check` and `codex-review`. `main` merges by squash only, through 
 ## Checks
 
 ```sh
-cargo fmt --all
-cargo clippy --workspace --all-targets --locked -- -D warnings
-HOME=<scratch dir> TERN_KEYCHAIN=off cargo test --workspace --locked
+scripts/verify                             # every change: formats, lints and tests what it affects
 HOME=<scratch dir> TERN_KEYCHAIN=off cargo test -p tern-server --locked -- --ignored  # when the server changes: the tests that need Node
 ./scripts/check-colors.sh                  # when a view changes: colors come from the theme
 ./scripts/check-layers.py                  # when a crate or dependency changes
 python3 -B -m unittest discover -s scripts -p 'test_*.py'  # when a script changes
 ./scripts/check-bridge.sh                  # when bridge/ changes
 ```
+
+`scripts/verify` compares the branch, with its uncommitted and untracked files, to where it left `origin/main`. It runs rustfmt on the changed files and clippy and the tests on the changed crates, with the tests on a scratch `HOME`, and checks the crates that use them when a `pub` item, a `lib.rs` or a `Cargo.toml` changed. Then it lists what it left to CI. It runs the tests with `cargo-nextest` when that is installed (`cargo install cargo-nextest --locked`), as CI does, and with `cargo test` otherwise. `--json` prints the report as JSON.
+
+`--workspace` runs are CI's job ([docs/ci.md](docs/ci.md)): do not repeat them locally. In Claude Code, a hook (`.claude/settings.json`) denies them, along with `cargo clean` and a `RUSTFLAGS` or `CARGO_PROFILE_` variable set in front of a command, which rebuild everything. When one is really needed, put `TERN_FULL=1` in front of the command.
 
 CI's `lint` job runs the format check, the colors, the layers and the scripts' tests on every change that needs it. Its `bridge` job also packs the Claude adapter, starts `tern-server` with the pack, and checks the pack on Node 18.14.0 ([docs/ci.md](docs/ci.md)). Run `actionlint` when a workflow changes.
 

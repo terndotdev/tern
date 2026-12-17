@@ -29,9 +29,7 @@ The rules every Rust change in tern follows, for people and agents. `CLAUDE.md` 
 
 Run, fix every error and warning, and run again (`CLAUDE.md`, "Commands"):
 
-- `cargo fmt --all`
-- `cargo clippy --workspace --all-targets --locked -- -D warnings`, which also checks that everything compiles
-- `cargo test --workspace --locked`, with a scratch `HOME` and `TERN_KEYCHAIN=off`
+- `scripts/verify`, which formats, lints and tests the crates the change affects. CI checks the whole workspace.
 - `cargo build --release` only when the change touches the build, the release or the bundle: it is slow, and CI builds the bundle.
 
 Tests cover what tern decides, and the error and edge cases of it.

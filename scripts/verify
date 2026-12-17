@@ -1,0 +1,571 @@
+#!/usr/bin/env python3
+"""Checks what a change affects, and leaves the rest to CI (docs/ci.md).
+
+The change is everything since the branch left `origin/main`: its commits and
+the staged, unstaged and untracked files. Each file belongs to the crate whose
+folder holds it.
+
+  Stage 0  rustfmt on the changed .rs files, which it formats in place, then
+           clippy on the changed crates.
+  Stage 1  the changed crates' tests, on a scratch HOME with TERN_KEYCHAIN=off
+           and without the variables that lead to a person's own accounts. They
+           run with cargo-nextest, or with `cargo test` when it is missing.
+  Stage 2  cargo check on the crates that use a changed crate, directly or
+           through another, only when the change touches a `pub` item, a
+           `src/lib.rs` or a crate's Cargo.toml.
+
+A stage that fails stops the ones after it. Files outside the crates run
+nothing here: it names the CI jobs that check them.
+
+usage: scripts/verify [--base <ref>] [--json]
+"""
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter
+
+# The scripts it imports would leave a __pycache__ in the tree it looks at.
+sys.dont_write_bytecode = True
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(ROOT, "scripts")
+sys.path.insert(0, SCRIPTS)
+
+import cargo_path  # noqa: E402
+
+spec = importlib.util.spec_from_file_location("ci_changes", os.path.join(SCRIPTS, "ci-changes.py"))
+ci_changes = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ci_changes)
+
+EDITION = "2024"
+# What ci.yml calls the jobs scripts/ci-changes.py names otherwise.
+CI_JOBS = {"client": ("client-clippy", "client-test")}
+
+# Left out of the tests' environment: they lead past the scratch HOME to a
+# person's own settings, accounts and repository. A rebase's `--exec` sets
+# GIT_DIR, which would point every git a test runs at this repository.
+PRIVATE_PREFIXES = ("TERN_", "GIT_", "CLAUDE_", "ANTHROPIC_", "OPENAI_", "CODEX_", "GEMINI_")
+PRIVATE = {
+    "EXPO_TOKEN",
+    "GH_CONFIG_DIR",
+    "GH_HOST",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "SSH_AUTH_SOCK",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+}
+KEPT = {"TERN_NODE"}
+
+
+class Problem(Exception):
+    """What stops the run, said to the person who started it."""
+
+
+# --- The change -------------------------------------------------------------
+
+
+def git(*args):
+    result = subprocess.run(["git", *args], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode != 0:
+        raise Problem(f"git {' '.join(args)} failed: {os.fsdecode(result.stderr).strip()}")
+    return os.fsdecode(result.stdout)
+
+
+def merge_base(ref):
+    try:
+        return git("merge-base", ref, "HEAD").strip()
+    except Problem as problem:
+        raise Problem(
+            f"Found no commit this branch shares with {ref}. Fetch it (git fetch origin main), "
+            f"or name another base with --base.\n{problem}"
+        ) from None
+
+
+def changed_files(base):
+    """The paths that differ from `base`, deleted ones and both ends of a rename included."""
+    tracked = git("diff", "--name-only", "--no-renames", "-z", base)
+    untracked = git("ls-files", "--others", "--exclude-standard", "-z")
+    return sorted({path for path in (tracked + untracked).split("\0") if path})
+
+
+def old_source(base, path):
+    """The file at `base`, or nothing when it was not there."""
+    if not git("ls-tree", "--name-only", base, "--", path):
+        return ""
+    return git("show", f"{base}:{path}")
+
+
+def new_source(path):
+    try:
+        with open(os.path.join(ROOT, path), encoding="utf-8", errors="replace") as file:
+            return file.read()
+    except FileNotFoundError:
+        return ""
+
+
+# --- The crates -------------------------------------------------------------
+
+
+def manifests_key():
+    """A digest of every manifest, which is all the crates and their dependencies come from."""
+    digest = hashlib.sha256()
+    crates = os.path.join(ROOT, "crates")
+    folders = sorted(os.listdir(crates)) if os.path.isdir(crates) else []
+    for path in ["Cargo.toml"] + [f"crates/{folder}/Cargo.toml" for folder in folders]:
+        try:
+            with open(os.path.join(ROOT, path), "rb") as file:
+                content = file.read()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        digest.update(f"{path}\0{len(content)}\0".encode())
+        digest.update(content)
+    return digest.hexdigest()
+
+
+def read_crates(metadata):
+    """Each crate's folder in the repository and the crates its normal dependencies name."""
+    root = metadata["workspace_root"]
+    names = {package["name"] for package in metadata["packages"]}
+    return {
+        package["name"]: {
+            "folder": os.path.relpath(os.path.dirname(package["manifest_path"]), root),
+            "uses": sorted(
+                {
+                    dependency["name"]
+                    for dependency in package["dependencies"]
+                    if dependency["kind"] is None
+                    and dependency.get("path")
+                    and dependency["name"] in names
+                }
+            ),
+        }
+        for package in metadata["packages"]
+    }
+
+
+def workspace_crates():
+    """`read_crates` of `cargo metadata`, kept in the target folder until a manifest changes."""
+    key = manifests_key()
+    target = os.path.join(ROOT, os.environ.get("CARGO_TARGET_DIR") or "target")
+    cache = os.path.join(target, "verify", "crates.json")
+    try:
+        with open(cache, encoding="utf-8") as file:
+            kept = json.load(file)
+        if kept["key"] == key:
+            return kept["crates"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # No usable cache: ask cargo.
+    result = subprocess.run(
+        [cargo(), "metadata", "--no-deps", "--format-version", "1", "--locked"],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise Problem(f"cargo metadata could not read the workspace:\n{result.stderr.strip()}")
+    crates = read_crates(json.loads(result.stdout))
+    try:
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        # Renamed into place, so a run beside this one never reads half a file.
+        with tempfile.NamedTemporaryFile(
+            "w", dir=os.path.dirname(cache), delete=False, encoding="utf-8"
+        ) as file:
+            json.dump({"key": key, "crates": crates}, file)
+        os.replace(file.name, cache)
+    except OSError:
+        pass  # The cache only saves time.
+    return crates
+
+
+def owner(path, crates):
+    """The crate whose folder holds `path`, the deepest one when folders nest."""
+    holders = [name for name, crate in crates.items() if path.startswith(crate["folder"] + "/")]
+    return max(holders, key=lambda name: len(crates[name]["folder"]), default=None)
+
+
+def users_of(changed, crates):
+    """The crates that use one of `changed`, directly or through another, without `changed`.
+
+    A crate can meet a type it never names, through one it uses, so the direct
+    users alone would miss breaks.
+    """
+    found = set(changed)
+    while True:
+        more = {name for name, crate in crates.items() if found & set(crate["uses"])} - found
+        if not more:
+            return sorted(found - set(changed))
+        found |= more
+
+
+# --- What a file offers other crates ----------------------------------------
+
+TOKENS = re.compile(
+    r"""(?P<comment>//[^\n]*|/\*.*?\*/)
+      | (?P<text>[bc]?r(?P<hashes>\#*)".*?"(?P=hashes)
+               | [bc]?"(?:\\.|[^"\\])*"
+               | b?'(?:\\(?:u\{[^}]*\}|x..|.)|[^\\'])')""",
+    re.DOTALL | re.VERBOSE,
+)
+# Stand-ins for what would end an item, so a string keeps its text but not its meaning.
+IN_TEXT = {ord(mark): 0xE000 + index for index, mark in enumerate("{}()[];")}
+VISIBILITY = re.compile(r"pub\b\s*(\([^)]*\))?\s*")
+FUNCTION = re.compile(r'(?:(?:default|const|async|unsafe|safe|extern(?:\s*"[^"]*")?)\s+)*fn\b')
+VALUE = re.compile(r"(?:default\s+)?(?:const|static|use|type)\b")
+IMPL = re.compile(r"(?:default\s+|unsafe\s+)*impl\b")
+MACRO = re.compile(r"([\w:]+)\s*!")
+
+
+def without_comments(source):
+    return TOKENS.sub(
+        lambda token: " " if token.group("comment") else token.group().translate(IN_TEXT), source
+    )
+
+
+def closing(text, start):
+    """Where the bracket at `start` closes, or the end of a text that never closes it."""
+    depth = 0
+    for index in range(start, len(text)):
+        if text[index] in "([{":
+            depth += 1
+        elif text[index] in ")]}":
+            depth -= 1
+            if depth == 0:
+                return index
+    return len(text)
+
+
+def split_attributes(head):
+    """An item's attributes, and what follows them."""
+    start = 0
+    while True:
+        attribute = re.compile(r"\s*#\s*!?\s*\[").match(head, start)
+        if not attribute:
+            return head[:start], head[start:].strip()
+        start = closing(head, attribute.end() - 1) + 1
+
+
+def split_visibility(declaration):
+    """Whether other crates see the item, and the item without its `pub`."""
+    visibility = VISIBILITY.match(declaration)
+    if not visibility:
+        return False, declaration
+    return visibility.group(1) is None, declaration[visibility.end() :]
+
+
+def items(text):
+    """Yields each item of a module or an impl as its head and, when it has one, its body."""
+    start = index = 0
+    while index < len(text):
+        if text[index] in "([":
+            index = closing(text, index)
+        elif text[index] == ";":
+            yield text[start:index], None
+            start = index + 1
+        elif text[index] == "{":
+            end = closing(text, index)
+            _, declaration = split_visibility(split_attributes(text[start:index])[1])
+            # `const X: T = T { .. };` and `use a::{b, c};` go on to their semicolon.
+            if FUNCTION.match(declaration) or not VALUE.match(declaration):
+                yield text[start:index], text[index + 1 : end]
+                start = end + 1
+            index = end
+        index += 1
+    if text[start:].strip():
+        yield text[start:], None
+
+
+def public_items(text):
+    """Yields what other crates can see of `text`, with no function's body.
+
+    It errs on the side of naming an item: a `pub` item in a private module may
+    be exported again elsewhere, and a macro call, such as GPUI's `actions!`,
+    may define some.
+    """
+    for head, body in items(text):
+        attributes, declaration = split_attributes(head)
+        if re.search(r"#\[(cfg\(test\)|test)\]", re.sub(r"\s", "", attributes)):
+            continue
+        public, item = split_visibility(declaration)
+        macro = MACRO.match(item)
+        if FUNCTION.match(item):
+            if public:
+                yield head
+        elif re.match(r"mod\b", item):
+            if public:
+                yield head
+            yield from public_items(body or "")
+        elif IMPL.match(item):
+            if re.search(r"\bfor\b(?!\s*<)", item):
+                # A trait's impl: the trait holds its functions' signatures.
+                yield head
+                for inner, value in items(body or ""):
+                    if not FUNCTION.match(split_attributes(inner)[1]):
+                        yield f"{head} {inner} {value}"
+            else:
+                for inner in public_items(body or ""):
+                    yield f"{head} {inner}"
+        elif macro and macro.group(1) == "macro_rules":
+            # A macro of the crate's own can define `pub` items where it is called.
+            if "macro_export" in attributes or re.search(r"\bpub\b", body or ""):
+                yield f"{head} {body}"
+        elif public or macro:
+            yield f"{head} {body}"
+
+
+def public_surface(source):
+    return Counter(" ".join(item.split()) for item in public_items(without_comments(source)))
+
+
+def touches_public(path, folder, old, new):
+    """Whether a change to `path`, in the crate at `folder`, can reach the crates that use it."""
+    inside = path[len(folder) + 1 :]
+    if inside in ("Cargo.toml", "src/lib.rs"):
+        return True
+    if not inside.startswith("src/") or not inside.endswith(".rs"):
+        return False
+    return public_surface(old()) != public_surface(new())
+
+
+# --- The stages -------------------------------------------------------------
+
+
+def cargo():
+    return os.environ.get("CARGO", "cargo")
+
+
+def run(command, env=None, capture=False):
+    """Runs one check, its output on standard error, and returns whether it passed and its output."""
+    print(f"$ {' '.join(command)}", file=sys.stderr, flush=True)
+    try:
+        result = subprocess.run(
+            command, cwd=ROOT, env=env, stdout=subprocess.PIPE if capture else sys.stderr
+        )
+    except OSError as error:
+        raise Problem(f"Could not run {command[0]}: {error}") from None
+    return result.returncode == 0, os.fsdecode(result.stdout or b"")
+
+
+def test_environment(home, env=None):
+    """This environment with a scratch HOME, and cargo and rustup still where they are."""
+    env = os.environ if env is None else env
+    kept = {
+        name: value
+        for name, value in env.items()
+        if name in KEPT or not (name in PRIVATE or name.startswith(PRIVATE_PREFIXES))
+    }
+    if env.get("HOME"):
+        kept.setdefault("CARGO_HOME", os.path.join(env["HOME"], ".cargo"))
+        kept.setdefault("RUSTUP_HOME", os.path.join(env["HOME"], ".rustup"))
+    kept.update(HOME=home, TERN_KEYCHAIN="off")
+    return kept
+
+
+def has_nextest():
+    result = subprocess.run(
+        [cargo(), "nextest", "--version"],
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return result.returncode == 0
+
+
+def packages(names):
+    return [part for name in names for part in ("-p", name)]
+
+
+def lint(files, changed, notes):
+    if files:
+        # `-l` names the files it changed.
+        passed, formatted = run(["rustfmt", "--edition", EDITION, "-l", *files], capture=True)
+        for path in formatted.splitlines():
+            notes.append(f"rustfmt changed {os.path.relpath(path, ROOT)}; commit it")
+        if not passed:
+            return False
+    return run(
+        [cargo(), "clippy", *packages(changed), "--all-targets", "--locked"]
+        + ["--", "-D", "warnings"]
+    )[0]
+
+
+def test(changed, nextest):
+    if nextest:
+        command = [cargo(), "nextest", "run", *packages(changed), "--locked"]
+        command += ["--no-fail-fast", "--no-tests=pass"]
+    else:
+        command = [cargo(), "test", *packages(changed), "--locked", "--no-fail-fast"]
+    home = tempfile.mkdtemp(prefix="tern-verify-")
+    try:
+        return run(command, env=test_environment(home))[0]
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def check(users):
+    return run([cargo(), "check", *packages(users), "--locked"])[0]
+
+
+def run_stages(stages):
+    """Runs `(name, reason to skip it or None, check)` in order and reports on each."""
+    report, failed = [], None
+    for name, skip, action in stages:
+        if failed and not skip:
+            skip = f"{failed.split(':')[0]} failed"
+        if skip:
+            report.append({"stage": name, "result": "skipped", "seconds": 0, "reason": skip})
+            continue
+        start = time.monotonic()
+        passed = action()
+        seconds = round(time.monotonic() - start, 1)
+        report.append(
+            {"stage": name, "result": "passed" if passed else "failed", "seconds": seconds}
+        )
+        if not passed:
+            failed = name
+    return report
+
+
+# --- The report -------------------------------------------------------------
+
+
+def ci_jobs(paths):
+    needed = ci_changes.jobs_for_paths(paths)
+    return [name for job in ci_changes.JOBS if job in needed for name in CI_JOBS.get(job, (job,))]
+
+
+def left_to_ci(owned, others, changed, nextest):
+    """What this run does not check, each with the CI jobs that do."""
+    skipped = []
+    if changed:
+        jobs = ci_jobs(owned)
+        compiling = [job for job in jobs if job not in ("lint", "bridge")]
+        skipped.append({"what": "clippy and tests of the other crates", "jobs": compiling})
+        skipped.append({"what": "code only another platform compiles", "jobs": compiling})
+        if nextest:
+            skipped.append({"what": "doc tests", "jobs": [j for j in compiling if j != "macos"]})
+        if "tern-server" in changed:
+            skipped.append({"what": "tern-server's tests that need Node", "jobs": ["server"]})
+        skipped.append({"what": "colors and crate layers", "jobs": ["lint"]})
+        if "bridge" in jobs:
+            skipped.append({"what": "tern-server started with the adapter", "jobs": ["bridge"]})
+    groups = {}
+    for path in others:
+        groups.setdefault(tuple(ci_jobs([path])), []).append(path)
+    for jobs, paths in groups.items():
+        skipped.append({"what": ", ".join(paths), "jobs": list(jobs)})
+    return skipped
+
+
+def print_report(report):
+    crates = ", ".join(report["crates"]) or "none"
+    print(f"\nChanged crates since {report['base'][:12]}: {crates}")
+    for stage in report["stages"]:
+        reason = f" ({stage['reason']})" if "reason" in stage else ""
+        print(f"  {stage['result']:<8}{stage['seconds']:>7.1f}s  {stage['stage']}{reason}")
+    for note in report["notes"]:
+        print(f"note: {note}")
+    for item in report["skipped"]:
+        if item["jobs"]:
+            print(f"run by CI ({', '.join(item['jobs'])}): {item['what']}")
+        else:
+            print(f"no check reads: {item['what']}")
+
+
+def verify(base_ref):
+    base = merge_base(base_ref)
+    files = changed_files(base)
+    cargo_path.ensure()
+    crates = workspace_crates()
+
+    # A crate's Markdown is text to CI as well.
+    owners = {path: owner(path, crates) if ci_changes.jobs_for(path) else None for path in files}
+    owned = [path for path in files if owners[path]]
+    others = [path for path in files if not owners[path]]
+    changed = sorted({owners[path] for path in owned})
+    sources = [
+        path for path in owned if path.endswith(".rs") and os.path.isfile(os.path.join(ROOT, path))
+    ]
+    public = sorted(
+        {
+            owners[path]
+            for path in owned
+            if touches_public(
+                path,
+                crates[owners[path]]["folder"],
+                lambda path=path: old_source(base, path),
+                lambda path=path: new_source(path),
+            )
+        }
+    )
+    # Stage 0 already compiles the changed crates.
+    users = [name for name in users_of(public, crates) if name not in changed]
+
+    notes = []
+    nextest = bool(changed) and has_nextest()
+    if changed and not nextest:
+        notes.append(
+            "cargo-nextest is not installed, so cargo test runs the tests. CI uses it, and it is "
+            "faster: cargo install cargo-nextest --locked"
+        )
+    nothing = None if changed else "no crate changed"
+    unseen = nothing
+    if changed and not public:
+        unseen = "no pub item, lib.rs or Cargo.toml changed"
+    elif changed and not users:
+        unseen = "no other crate uses " + ", ".join(public)
+    stages = run_stages(
+        [
+            ("stage 0: rustfmt, clippy", nothing, lambda: lint(sources, changed, notes)),
+            ("stage 1: tests", nothing, lambda: test(changed, nextest)),
+            ("stage 2: check the crates that use them", unseen, lambda: check(users)),
+        ]
+    )
+    return {
+        "base": base,
+        "passed": all(stage["result"] != "failed" for stage in stages),
+        "crates": changed,
+        "public": public,
+        "users": users,
+        "stages": stages,
+        "notes": notes,
+        "skipped": left_to_ci(owned, others, changed, nextest),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--base", default="origin/main", help="what the branch left (default: %(default)s)"
+    )
+    parser.add_argument("--json", action="store_true", help="print the report as JSON")
+    options = parser.parse_args()
+    try:
+        report = verify(options.base)
+    except Problem as problem:
+        sys.exit(str(problem))
+    except KeyboardInterrupt:
+        sys.exit(130)
+    if options.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print_report(report)
+    sys.exit(0 if report["passed"] else 1)
+
+
+if __name__ == "__main__":
+    main()

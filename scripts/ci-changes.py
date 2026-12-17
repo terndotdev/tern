@@ -53,6 +53,10 @@ RULES = [
             "scripts/cargo_path.py",
             "scripts/layers-allowed.txt",
             "scripts/test_*.py",
+            # What agents run before a push, and the hook that points them at it.
+            "scripts/verify",
+            "scripts/claude-cargo-guard.py",
+            ".claude/*",
         ),
         ("lint",),
     ),
