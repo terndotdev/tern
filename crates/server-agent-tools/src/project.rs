@@ -70,7 +70,7 @@ impl AgentTools<'_> {
         if strategy["type"] == "existing_worktree" {
             let path = text(&strategy, "worktreePath").to_owned();
             strategy["worktreePath"] = json!(registered_worktree(root.to_owned(), path).await?);
-        } else if input.get("workspaceStrategy").is_none() && !replaying && caller.is_null() {
+        } else if input.get("workspaceStrategy").is_none() && !replaying {
             let mode = project["defaultThreadEnvMode"]
                 .as_str()
                 .or_else(|| project_setting(self.settings, id, "defaultThreadEnvMode").as_str());
@@ -118,13 +118,11 @@ impl AgentTools<'_> {
         let requested_interaction = input["interactionMode"]
             .as_str()
             .filter(|mode| *mode != "inherit");
-        let default_runtime = if caller.is_null() {
-            project_setting(self.settings, id, "defaultRuntimeMode")
-                .as_str()
-                .filter(|mode| limit.exceeded(mode, "plan").is_none())
-        } else {
-            None
-        };
+        // Settings / New Thread, held to the parent's ceiling: a broader saved mode falls back
+        // to the parent's own.
+        let default_runtime = new_thread_setting(self.settings, &project, id, "defaultRuntimeMode")
+            .and_then(Value::as_str)
+            .filter(|mode| limit.exceeded(mode, "plan").is_none());
         let mut runtime = requested_runtime
             .or(default_runtime)
             .unwrap_or(&limit.runtime_mode);
@@ -144,14 +142,27 @@ impl AgentTools<'_> {
             }
             None => {}
         }
+        let requested_model = input.get("modelSelection").filter(|model| !model.is_null());
+        let default_model =
+            new_thread_setting(self.settings, &project, id, "defaultModelSelection");
+        // Settings / New Thread wins over a model the agent names only when the user asked for
+        // it; otherwise it fills in for an omitted one before the caller's own model does.
+        let chosen = if enforces_new_thread_defaults(self.settings) {
+            default_model.or(requested_model)
+        } else {
+            requested_model.or(default_model)
+        };
+        let requested_used = chosen.is_some() && chosen == requested_model;
         let model = if replaying {
             &earlier["modelSelection"]
         } else {
-            input
-                .get("modelSelection")
-                .or_else(|| caller.get("modelSelection"))
-                .filter(|model| !model.is_null())
-                .unwrap_or_else(|| project_setting(self.settings, id, "defaultModelSelection"))
+            chosen
+                .or_else(|| {
+                    caller
+                        .get("modelSelection")
+                        .filter(|model| !model.is_null())
+                })
+                .unwrap_or(&Value::Null)
         };
         if model.is_null() {
             return Err("Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.".to_owned());
@@ -198,7 +209,7 @@ impl AgentTools<'_> {
                     })
                     .unwrap_or("approval-required");
             }
-            if input.get("modelSelection").is_some() {
+            if requested_used {
                 let held = model_selection(caller.get("modelSelection")).ok();
                 check_model(&model, provider, held.as_ref(), &limit.runtime_mode)?;
             }
@@ -249,6 +260,25 @@ impl AgentTools<'_> {
             "status": run.map_or(&Value::Null, |run| &run["status"]),
         }))
     }
+}
+
+/// Whether Settings / New Thread holds the threads agents launch to its model even when the
+/// agent names one.
+pub(crate) fn enforces_new_thread_defaults(settings: &Value) -> bool {
+    settings["enforceNewThreadDefaultsForAgents"] == true
+}
+
+/// A Settings / New Thread value for new threads of the project `id`: the project's own, then
+/// the server's. `None` when neither sets one.
+pub(crate) fn new_thread_setting<'a>(
+    settings: &'a Value,
+    project: &'a Value,
+    id: &str,
+    key: &str,
+) -> Option<&'a Value> {
+    [&project[key], project_setting(settings, id, key)]
+        .into_iter()
+        .find(|value| !value.is_null())
 }
 
 async fn registered_worktree(root: String, requested: String) -> Result<String, String> {

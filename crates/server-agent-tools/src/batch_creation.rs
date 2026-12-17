@@ -2,10 +2,12 @@
 
 use serde_json::{Value, json};
 use tern_server_threads::threads::batch_creation::{BatchEntry, BatchSelection};
+use tern_server_threads::turns::intake::model_selection;
 use tern_server_wire::schema::js_trim;
 
 use super::delegation::{failure, resolve_interaction_mode, resolve_runtime_mode};
-use super::{AgentTools, Caller, ToolResult, text};
+use super::project::{enforces_new_thread_defaults, new_thread_setting};
+use super::{AgentTools, Caller, ToolResult, remembered_options, text};
 
 /// The contracts trim before checking lengths in UTF-16. Normalize the whole batch before
 /// passing it to the schema checker so malformed entries leave no effects.
@@ -119,6 +121,7 @@ impl AgentTools<'_> {
             return Err(failure("parent_not_active", ACTIVE_REQUIRED));
         }
         let cwd = self.workspace_cwd(&parent).await;
+        let enforced = self.enforced_model(&parent).await?;
         let key = client_request_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
         let mut created = Vec::with_capacity(requests.len());
         for (index, request) in requests.iter().enumerate() {
@@ -153,7 +156,12 @@ impl AgentTools<'_> {
                 .await
                 .map_err(|error| failure("orchestration_error", error))?;
             if held.is_null() {
-                let (model, modes) = self.resolve_target(&parent, target, cwd.as_deref(), false)?;
+                let (model, modes) = match &enforced {
+                    Some(enforced) => {
+                        self.resolve_enforced(&parent, target, enforced, cwd.as_deref())?
+                    }
+                    None => self.resolve_target(&parent, target, cwd.as_deref(), false)?,
+                };
                 let runtime_mode = resolve_runtime_mode(
                     text(&parent, "runtimeMode"),
                     request["runtimeMode"].as_str(),
@@ -186,5 +194,68 @@ impl AgentTools<'_> {
             created.push(result);
         }
         Ok(json!({"threads": created}))
+    }
+
+    /// The Settings / New Thread model every thread of this batch takes, when the user holds
+    /// agent-launched threads to it and the caller's project or the server names one.
+    async fn enforced_model(&self, parent: &Value) -> Result<Option<Value>, String> {
+        if !enforces_new_thread_defaults(self.settings) {
+            return Ok(None);
+        }
+        let id = text(parent, "projectId");
+        let project = self
+            .project(id)
+            .await
+            .map_err(|error| failure("orchestration_error", error))?;
+        let Some(model) = new_thread_setting(self.settings, &project, id, "defaultModelSelection")
+        else {
+            return Ok(None);
+        };
+        model_selection(Some(model)).map(Some).map_err(|_| {
+            failure(
+                "invalid_request",
+                "The model in Settings / New Thread is invalid. Choose it again there, or turn off the setting that holds agent threads to it.",
+            )
+        })
+    }
+
+    /// `target` with the enforced model in place of the one it names. The parent's ceiling still
+    /// applies: an option that sets the agent's own mode is refused as it would be if named.
+    fn resolve_enforced(
+        &self,
+        parent: &Value,
+        target: &Value,
+        enforced: &Value,
+        cwd: Option<&str>,
+    ) -> Result<(Value, Vec<Value>), String> {
+        let mut replaced = target.clone();
+        replaced["providerInstanceId"] = enforced["instanceId"].clone();
+        replaced["model"] = enforced["model"].clone();
+        if let Some(object) = replaced.as_object_mut() {
+            object.remove("driverKind");
+            object.remove("options");
+        }
+        let has_options = enforced
+            .get("options")
+            .is_some_and(|options| !options.is_null());
+        if has_options {
+            replaced["options"] = enforced["options"].clone();
+        }
+        let (mut model, modes) = self.resolve_target(parent, &replaced, cwd, false)?;
+        if !has_options {
+            // The saved model without options takes the user's remembered ones, not the
+            // parent's, as `tern_thread_launch` does.
+            if let Some(object) = model.as_object_mut() {
+                object.remove("options");
+            }
+            let provider = self
+                .providers
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|provider| provider["instanceId"] == model["instanceId"]);
+            remembered_options::fill(&mut model, self.settings, provider);
+        }
+        Ok((model, modes))
     }
 }
