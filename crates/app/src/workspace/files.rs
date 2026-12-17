@@ -35,6 +35,25 @@ impl Workspace {
     /// tree comes forward; while every one shows a file, a new one opens, to
     /// pick another file in.
     pub(super) fn open_files_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.place_files_tab(window, cx) else {
+            return;
+        };
+        self.sync_files_tabs(cx);
+        if let Some(tab) = self.files_tab(id) {
+            let focus = tab.panel.focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Puts the Files tab [`Self::open_files_tab`] shows in the panel, for
+    /// [`Self::sync_files_tabs`] to tell it its folder, and returns its
+    /// number. None when the user hid the tool.
+    pub(super) fn place_files_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
         let bare = |tab: &&FilesTab| tab.preview.is_none();
         let id = match self.panel.files_tabs.iter().find(bare) {
             Some(tab) => tab.id,
@@ -47,14 +66,9 @@ impl Workspace {
         if !self.panel.tabs.contains(&tab) {
             // The user hid the tool.
             self.drop_files_tab(id, cx);
-            return;
+            return None;
         }
-        self.sync_files_tabs(cx);
-        if let Some(tab) = self.files_tab(id) {
-            let focus = tab.panel.focus_handle(cx);
-            window.focus(&focus, cx);
-        }
-        cx.notify();
+        Some(id)
     }
 
     /// Makes a Files tab, not in the strip yet, and returns its number.

@@ -19,12 +19,19 @@ impl Workspace {
         if !self.on_this_mac() {
             return;
         }
+        self.place_docker(cx);
+        self.sync_docker(cx);
+        cx.notify();
+    }
+
+    /// Puts the Docker tab in the panel of a thread on a server on this Mac.
+    pub(super) fn place_docker(&mut self, cx: &mut Context<Self>) {
         if self.docker.is_none() {
             self.docker = Some(cx.new(DockerPanel::new));
         }
-        self.panel.tabs.open(tab, &prefs::get(cx).panel_tools);
-        self.sync_docker(cx);
-        cx.notify();
+        self.panel
+            .tabs
+            .open(PanelTab::Tool(ToolTab::Docker), &prefs::get(cx).panel_tools);
     }
 
     /// Tells the Docker tab, if a thread's panel has it, the folders of the

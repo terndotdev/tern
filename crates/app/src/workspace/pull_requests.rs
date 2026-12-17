@@ -16,7 +16,14 @@ use tern_git_view::text::t;
 impl Workspace {
     /// The pull request the thread on screen is about, with its project.
     pub(super) fn thread_pull_request(&self) -> Option<(ProjectId, ThreadPullRequestLink)> {
-        let thread = self.selected_thread()?;
+        self.pull_request_of(self.selected_thread()?)
+    }
+
+    /// The pull request `thread` is about, with its project.
+    pub(super) fn pull_request_of(
+        &self,
+        thread: &ThreadShell,
+    ) -> Option<(ProjectId, ThreadPullRequestLink)> {
         #[cfg(debug_assertions)]
         if let Some(link) = pull_request_panel::fake::link(self.shell(), thread) {
             return Some((thread.project_id.clone(), link));
@@ -37,6 +44,14 @@ impl Workspace {
 
     /// Shows the Pull Request tab.
     pub(super) fn open_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.place_pull_request(window, cx);
+        self.sync_pull_request(cx);
+        cx.notify();
+    }
+
+    /// Puts the Pull Request tab in the panel, for
+    /// [`Self::sync_pull_request`] to tell it what it shows.
+    pub(super) fn place_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.pull_request.is_none() {
             let panel = cx.new(PullRequestPanel::new);
             let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
@@ -48,8 +63,6 @@ impl Workspace {
             PanelTab::Tool(ToolTab::PullRequest),
             &prefs::get(cx).panel_tools,
         );
-        self.sync_pull_request(cx);
-        cx.notify();
     }
 
     /// Tells the Pull Request tab, if open, which pull request the thread
