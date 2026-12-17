@@ -658,7 +658,7 @@ fn kbd(label: String, cx: &App) -> Div {
 }
 
 /// The option column: the chosen model's reasoning levels under a header
-/// that names the control and the model, then its other options.
+/// that names the control, then its other options.
 fn render_options(
     picker: &ModelPicker,
     state: &ModelPickerState,
@@ -676,26 +676,13 @@ fn render_options(
         (None, false) => mp.options_heading.to_owned(),
         (None, true) => mp.effort_heading.to_owned(),
     };
-    let model = picked
-        .map(|(_, choice)| choice.short_name.clone())
-        .unwrap_or_default();
     let header = div().flex_none().px_3().pt(px(10.)).child(
         h_flex()
             .h(px(33.))
-            .gap_2()
             .pb_1p5()
             .border_b_1()
             .border_color(rule(cx))
-            .child(div().text_color(theme.muted_foreground).child(heading))
-            .child(
-                div()
-                    .ml_auto()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(model),
-            ),
+            .child(div().text_color(theme.muted_foreground).child(heading)),
     );
     let rows = picker.option_rows(state);
     let focused_row = (picker.column == Column::Options).then(|| picker.option_cursor(state));
