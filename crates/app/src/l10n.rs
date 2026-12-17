@@ -1,7 +1,6 @@
 //! The text of the views the app still draws, in English and Korean: the
-//! menu bar, the settings page and its shortcuts, the model picker, the status
-//! bar and the dialogs. Each feature's own text is in its view crate's
-//! `text.rs`.
+//! menu bar, the settings page and its shortcuts, the status bar and the
+//! dialogs. Each feature's own text is in its view crate's `text.rs`.
 //!
 //! Each language is one [`Strings`] table, so a string missing from either
 //! does not compile. A lookup reads a `&'static str` and copies nothing.
@@ -17,44 +16,7 @@ pub fn t(cx: &App) -> &'static Strings {
     strings(locale(cx))
 }
 
-/// The name of a model option, such as its reasoning effort. The server names
-/// options in English; known ones get the user's language, the rest keep the
-/// server's name.
-pub fn option_name(cx: &App, id: &str, label: &str) -> String {
-    let korean = match (locale(cx), id) {
-        (Locale::Korean, "effort" | "reasoningEffort") => Some("추론 강도"),
-        (Locale::Korean, "serviceTier") => Some("처리 속도"),
-        (Locale::Korean, "fastMode") => Some("빠른 모드"),
-        (Locale::Korean, "thinking") => Some("생각하기"),
-        _ => None,
-    };
-    korean.map_or_else(|| label.to_owned(), str::to_owned)
-}
-
-/// The name of one choice of a model option, as [`option_name`] does for the
-/// option.
-pub fn choice_name(cx: &App, option: &str, id: &str, label: &str) -> String {
-    choice_name_in(locale(cx), option, id, label)
-}
-
-pub fn choice_name_in(locale: Locale, option: &str, id: &str, label: &str) -> String {
-    let korean = match (locale, option, id) {
-        (Locale::Korean, "effort" | "reasoningEffort", choice) => match choice {
-            "default" => Some("기본"),
-            "none" => Some("없음"),
-            "minimal" => Some("최소"),
-            "low" => Some("낮음"),
-            "medium" => Some("보통"),
-            "high" => Some("높음"),
-            "xhigh" => Some("매우 높음"),
-            "max" => Some("최대"),
-            _ => None,
-        },
-        (Locale::Korean, "serviceTier", "default") => Some("표준"),
-        _ => None,
-    };
-    korean.map_or_else(|| label.to_owned(), str::to_owned)
-}
+pub use tern_providers_view::text::{choice_name, choice_name_in};
 
 pub fn strings(locale: Locale) -> &'static Strings {
     tern_l10n::pick(locale, &EN, &KO)
@@ -169,26 +131,6 @@ pub struct Strings {
     pub no_threads_yet: &'static str,
     pub select_a_thread: &'static str,
 
-    // The model picker.
-    pub choose_a_model: &'static str,
-    pub search_models: &'static str,
-    pub favorites: &'static str,
-    pub add_to_favorites: &'static str,
-    pub remove_from_favorites: &'static str,
-    pub no_favorites_yet: &'static str,
-    pub no_models_found: &'static str,
-    pub show_more: &'static str,
-    pub show_less: &'static str,
-    /// Marks the choice a model uses unless told otherwise.
-    pub default_choice: &'static str,
-    /// Heads the option column of a model without a reasoning control.
-    pub options_heading: &'static str,
-    pub effort_heading: &'static str,
-    pub no_effort_levels: &'static str,
-    pub option_on: &'static str,
-    pub option_off: &'static str,
-    pub speed_standard: &'static str,
-    pub speed_fast: &'static str,
     pub permissions_mode: fn(&str) -> String,
     pub plan_tooltip: &'static str,
 
@@ -471,23 +413,6 @@ pub static EN: Strings = Strings {
 
     copy: "Copy",
 
-    choose_a_model: "Choose a model",
-    search_models: "Search models...",
-    favorites: "Favorites",
-    add_to_favorites: "Add to favorites",
-    remove_from_favorites: "Remove from favorites",
-    no_favorites_yet: "No favorites yet",
-    no_models_found: "No models found",
-    show_more: "Show more",
-    show_less: "Show less",
-    default_choice: "Default",
-    options_heading: "Options",
-    effort_heading: "Effort",
-    no_effort_levels: "No effort levels",
-    option_on: "On",
-    option_off: "Off",
-    speed_standard: "Standard",
-    speed_fast: "Fast",
     permissions_mode: |mode| format!("Permissions: {mode}"),
     plan_tooltip: "Plan before acting",
 
@@ -772,23 +697,6 @@ pub static KO: Strings = Strings {
 
     copy: "복사",
 
-    choose_a_model: "모델 선택",
-    search_models: "모델 검색...",
-    favorites: "즐겨찾기",
-    add_to_favorites: "즐겨찾기에 추가",
-    remove_from_favorites: "즐겨찾기에서 제거",
-    no_favorites_yet: "아직 즐겨찾기가 없어요",
-    no_models_found: "일치하는 모델이 없어요",
-    show_more: "더 보기",
-    show_less: "간략히 보기",
-    default_choice: "기본값",
-    options_heading: "옵션",
-    effort_heading: "추론 강도",
-    no_effort_levels: "추론 강도 없음",
-    option_on: "켜짐",
-    option_off: "꺼짐",
-    speed_standard: "표준",
-    speed_fast: "빠름",
     permissions_mode: |mode| format!("권한: {mode}"),
     plan_tooltip: "실행 전에 계획 세우기",
 
