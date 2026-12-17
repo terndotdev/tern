@@ -10,7 +10,7 @@ use gpui_kit::*;
 use tern_devices::mac_app::apps;
 use tern_devices::mac_app::windows::{AppGroup, AppWindow};
 use tern_devices::mac_app::xcode_build::MacScheme;
-use tern_ui::look::{self, Lucide, Spinner};
+use tern_ui::look::{self, Lucide, SkeletonShape, Spinner};
 
 use super::build::{BuildState, Xcode, container_name};
 use super::{ICON, IconKey, MacAppPanel, is_launchable};
@@ -213,16 +213,7 @@ impl MacAppPanel {
             .child(heading(strings.xcode_project, cx));
         let section = match &self.xcode {
             Xcode::None => return None,
-            Xcode::Reading => section.child(
-                h_flex()
-                    .h_8()
-                    .gap(px(10.))
-                    .px(px(10.))
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(Spinner::new().small())
-                    .child(strings.xcode_reading),
-            ),
+            Xcode::Reading => section.child(scheme_skeleton(strings.xcode_reading, cx)),
             Xcode::Missing => section.child(
                 h_flex()
                     .min_h_8()
@@ -471,4 +462,37 @@ fn app_icon(image: Option<std::sync::Arc<Image>>, cx: &App) -> AnyElement {
             .text_color(cx.theme().muted_foreground)
             .into_any_element(),
     }
+}
+
+/// The shape of the scheme rows while the folder's Xcode project is read the
+/// first time: an icon, a name and a project, as [`MacAppPanel::render_scheme`]
+/// lays them out. Their "Build and Run" buttons are left out, since nothing
+/// can be built until the read ends.
+fn scheme_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
+    v_flex()
+        .id("mac-app-xcode-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
+        .gap_0p5()
+        .children([(20., 12.), (16., 20.)].map(|(name, project)| {
+            h_flex()
+                .h_8()
+                .gap(px(10.))
+                .px(px(10.))
+                .child(
+                    look::skeleton(SkeletonShape::Line, cx)
+                        .size(px(ICON))
+                        .flex_none(),
+                )
+                .child(
+                    look::skeleton(SkeletonShape::Line, cx)
+                        .w(rems(name / 4.))
+                        .h_2p5(),
+                )
+                .child(
+                    look::skeleton(SkeletonShape::Line, cx)
+                        .w(rems(project / 4.))
+                        .h_2(),
+                )
+        }))
 }
