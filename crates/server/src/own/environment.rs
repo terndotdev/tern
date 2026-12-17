@@ -11,11 +11,10 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Map, Value, json};
+use tern_protocol::ORCHESTRATION_PROTOCOL_VERSION;
 
 use crate::store::baseline::{SERVER_VERSION, ledger};
 
-/// `ORCHESTRATION_PROTOCOL_VERSION`.
-const ORCHESTRATION_PROTOCOL_VERSION: i64 = 2;
 const ENVIRONMENT_ID_FILE: &str = "environment-id";
 
 pub struct Environment {
