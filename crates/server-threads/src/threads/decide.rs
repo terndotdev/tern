@@ -22,7 +22,7 @@ use tern_server_threads_model::threads::decide::{
 };
 
 pub use tern_server_threads_model::threads::decide::{
-    detach_effect, detached_event, end_watches, limit_recovery_with, thread_event, unreadable,
+    detach_effect, detached_event, limit_recovery_with, thread_event, unreadable,
 };
 pub use tern_server_threads_model::threads::plan::{
     Cascade, Effect, Event, Plan, Refusal, not_applied, not_applied_yet,

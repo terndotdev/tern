@@ -6,9 +6,10 @@
 //!
 //! Each decision reads the projection in the command's transaction, as `decide` does; what the
 //! queue commands decide from those reads is `tern-server-threads-model`'s `threads::control`,
-//! whose run helpers are re-exported here where the other decisions use them. Stop ends a
-//! provider's native subagents with the run (`endNativeSubagentTrees`) and ends the thread's pull
-//! request watches while holding its queue.
+//! whose run helpers are re-exported here where the other decisions use them, and what Stop,
+//! an interrupt and the settles after them decide is its `threads::stop`. Stop ends a provider's
+//! native subagents with the run (`endNativeSubagentTrees`) and ends the thread's pull request
+//! watches while holding its queue.
 
 use std::collections::HashSet;
 
@@ -17,14 +18,15 @@ use serde_json::{Map, Value, json};
 
 use super::command::{Command, Kind};
 use super::decide::{
-    Effect, Event, Plan, Refusal, end_watches, limit_recovery_with, load, not_applied,
-    not_applied_yet, thread_event,
+    Effect, Event, Plan, Refusal, load, not_applied, not_applied_yet, thread_event,
 };
 use super::thread::{Thread, iso};
 use crate::turns::ids;
 use crate::turns::schemas::{self, ordered};
 use tern_server_threads_model::threads::control as model;
 use tern_server_threads_model::threads::control::{scoped, settled};
+use tern_server_threads_model::threads::stop;
+use tern_server_threads_model::threads::stop::STOPPED_BY_USER;
 
 pub(crate) use tern_server_threads_model::threads::control::{
     hold_event, is_active, latest_executed, scheduled,
@@ -32,8 +34,6 @@ pub(crate) use tern_server_threads_model::threads::control::{
 
 type Decided = Result<Plan, Refusal>;
 
-/// `RUN_STOPPED_BY_USER_REASON`.
-const STOPPED_BY_USER: &str = "Stopped by user";
 /// `RUNTIME_REQUEST_DELIVERY_FAILED_MESSAGE`, which names upstream's app; tern's names tern.
 const DELIVERY_FAILED: &str = "tern could not confirm that your answer reached the agent. If the run stays stuck, stop it and try again.";
 
@@ -522,40 +522,6 @@ pub fn delivery_fail(
     }))
 }
 
-/// The interrupt request item Stop leaves on a run (`run_interrupt_request`).
-fn interrupt_request(
-    thread_id: &str,
-    run: &Map<String, Value>,
-    provider_thread_id: &Value,
-    provider_turn_id: &Value,
-    reason: &str,
-    now: &str,
-) -> Map<String, Value> {
-    let run_id = text(run, "id").unwrap_or_default();
-    ordered(&[
-        (
-            "id",
-            json!(ids::run_signal_item(run_id, "interrupt-request")),
-        ),
-        ("threadId", json!(thread_id)),
-        ("runId", json!(run_id)),
-        ("nodeId", run["rootNodeId"].clone()),
-        ("providerThreadId", provider_thread_id.clone()),
-        ("providerTurnId", provider_turn_id.clone()),
-        ("nativeItemRef", Value::Null),
-        ("parentItemId", Value::Null),
-        // `normalizeEvents` gives it its place in the run's range.
-        ("ordinal", json!(0)),
-        ("status", json!("completed")),
-        ("title", json!("Interrupt requested")),
-        ("startedAt", json!(now)),
-        ("completedAt", json!(now)),
-        ("updatedAt", json!(now)),
-        ("type", json!("run_interrupt_request")),
-        ("message", json!(reason)),
-    ])
-}
-
 /// `hasRunInterruptRequest`.
 fn stop_reached(
     transaction: &Transaction<'_>,
@@ -568,59 +534,6 @@ fn stop_reached(
              WHERE thread_id = ?1 AND run_id = ?2 AND type = 'run_interrupt_request')",
         )?
         .query_row([thread_id, run_id], |row| row.get(0))
-}
-
-/// `holdStoppedThread`'s limit recovery: the usage limit the latest run stopped on, or the
-/// thread's armed recovery, kept with its automatic resume off under the Stop's request.
-fn disarmed_recovery(
-    transaction: &Transaction<'_>,
-    thread: &mut Thread,
-    runs: &[Map<String, Value>],
-    command_id: &str,
-    now: &str,
-) -> rusqlite::Result<Result<Option<Event>, Refusal>> {
-    let stored = thread.get("limitRecovery").filter(|value| !value.is_null());
-    let mut recovery = stored.cloned();
-    if let Some(latest) = latest_executed(runs)
-        && let Some(failure) = root_failure(transaction, latest)?
-        && text(&failure, "class") == Some("usage_limit")
-        && text(&failure, "resetAt").is_some_and(|at| super::thread::parse_millis(at).is_some())
-        && recovery.as_ref().is_none_or(|recovery| {
-            recovery.get("runId") != latest.get("id")
-                || recovery.get("resetAt") != failure.get("resetAt")
-        })
-    {
-        recovery = Some(json!({
-            "runId": latest.get("id"),
-            "resetAt": failure.get("resetAt"),
-            "autoResume": false,
-            "snooze": false,
-        }));
-    }
-    let Some(recovery) = recovery else {
-        return Ok(Ok(None));
-    };
-    if stored == Some(&recovery) && recovery.get("autoResume") != Some(&json!(true)) {
-        return Ok(Ok(None));
-    }
-    let recovery = match limit_recovery_with(
-        &recovery,
-        &[
-            ("autoResume", json!(false)),
-            ("requestId", json!(command_id)),
-        ],
-    ) {
-        Ok(recovery) => recovery,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    thread.set("limitRecovery", recovery);
-    thread.set("updatedAt", json!(now));
-    Ok(
-        thread_event("thread.metadata-updated", thread, now).map(|mut event| {
-            event.provider_instance_id = None;
-            Some(event)
-        }),
-    )
 }
 
 /// `holdStoppedThread` for what own mode holds: the usage limit recovery disarmed, the Stop
@@ -637,34 +550,26 @@ fn hold_stopped(
 ) -> rusqlite::Result<Result<(), Refusal>> {
     let thread_id = thread.id();
     let mut updated = thread.clone();
-    match disarmed_recovery(transaction, &mut updated, runs, command_id, now)? {
+    let latest = latest_executed(runs);
+    let failure = match latest {
+        Some(run) => root_failure(transaction, run)?,
+        None => None,
+    };
+    match stop::disarmed_recovery(&mut updated, latest, failure.as_ref(), command_id, now) {
         Ok(event) => events.extend(event),
         Err(refusal) => return Ok(Err(refusal)),
     }
     for run in runs {
-        let continued = match text(run, "status") {
-            Some("cancelled") => true,
-            Some("failed") => run.contains_key("restartContinuationOfRunId"),
-            _ => false,
-        };
-        if continued && awaits_restart_continuation(transaction, run)? {
+        if stop::continued(run) && awaits_restart_continuation(transaction, run)? {
             mark_stopped(transaction, thread_id, run, reason, now, events)?;
         }
-        if text(run, "status") == Some("queued") && run.get("queueHeld") != Some(&json!(true)) {
+        if stop::unheld(run) {
             events.push(hold_event(thread_id, run, true, now));
         }
     }
-    if updated
-        .get("pullRequests")
-        .and_then(Value::as_array)
-        .is_some_and(|links| links.iter().any(|link| link.get("watch").is_some()))
-    {
-        match end_watches(&mut updated)
-            .and_then(|()| thread_event("thread.pull-request-synced", &updated, now))
-        {
-            Ok(event) => events.push(event),
-            Err(refusal) => return Ok(Err(refusal)),
-        }
+    match stop::watches_ended(&mut updated, now) {
+        Ok(event) => events.extend(event),
+        Err(refusal) => return Ok(Err(refusal)),
     }
     // The delegated results still owed go nowhere: the Stop ends the work that waited on them.
     let runs = super::delegation::completion::runs_after(transaction, thread_id, events)?;
@@ -707,34 +612,19 @@ fn mark_stopped(
     events: &mut Vec<Event>,
 ) -> rusqlite::Result<()> {
     let run_id = text(run, "id").unwrap_or_default();
-    if run.get("rootNodeId").is_none_or(Value::is_null)
-        || run.get("providerThreadId").is_none_or(Value::is_null)
+    if !stop::markable(run)
+        || stop::marked_in(events, run_id)
+        || stop_reached(transaction, thread_id, run_id)?
     {
         return Ok(());
     }
-    let pending = events.iter().any(|event| {
-        event.kind == "turn-item.updated"
-            && text(&event.payload, "runId") == Some(run_id)
-            && text(&event.payload, "type") == Some("run_interrupt_request")
-    });
-    if pending || stop_reached(transaction, thread_id, run_id)? {
-        return Ok(());
-    }
-    events.push(scoped(
-        "turn-item.updated",
+    events.push(stop::stop_mark(
+        ids::run_signal_item,
         thread_id,
         Some(run_id),
-        text(run, "rootNodeId"),
-        text(run, "providerInstanceId"),
+        run,
+        reason,
         now,
-        interrupt_request(
-            thread_id,
-            run,
-            &run["providerThreadId"],
-            &Value::Null,
-            reason,
-            now,
-        ),
     ));
     Ok(())
 }
@@ -765,14 +655,8 @@ pub fn stop(
         )?
         .query_row([command.thread_id.as_str()], |row| row.get(0))?;
     if stop_delegated && delegated && !deleted {
-        let mut request = json!({ "type": "delegated-tasks.stop" });
-        if let Some(reason) = reason {
-            request["reason"] = json!(reason);
-        }
-        plan.effects.push(Effect {
-            id: format!("effect:{}:delegated-tasks.stop", command.command_id),
-            request,
-        });
+        plan.effects
+            .push(stop::delegated_stop(&command.command_id, reason));
     }
     Ok(Ok(plan))
 }
@@ -801,38 +685,16 @@ pub(super) fn interrupt_run(
         Err(refusal) => return Ok(Interrupt::Decided(Err(refusal))),
     };
     let records = runs(transaction, &command.thread_id)?;
-    if let Some(id) = requested {
-        let Some(run) = records.iter().find(|run| text(run, "id") == Some(id)) else {
-            return Ok(Interrupt::Decided(Err(Refusal::Failed {
-                name: "ThreadManagementRunNotFoundError",
-                message: format!("Run {id} was not found in thread {}.", command.thread_id),
-            })));
-        };
-        match text(run, "status").unwrap_or_default() {
-            "queued" => {
-                return queued_cancel(transaction, command, id, now).map(Interrupt::Decided);
-            }
-            status @ ("completed" | "failed" | "cancelled" | "interrupted" | "rolled_back") => {
-                return Ok(Interrupt::Unchanged {
-                    run_id: Some(id.into()),
-                    status: status.into(),
-                });
-            }
-            _ => {}
+    let run = match stop::select_interrupt(&command.thread_id, &records, requested) {
+        stop::Selected::Run(run) => run,
+        stop::Selected::Queued => {
+            let id = requested.unwrap_or_default();
+            return queued_cancel(transaction, command, id, now).map(Interrupt::Decided);
         }
-    }
-    let active = records.iter().rfind(|run| is_active(run));
-    let Some(run) = active.filter(|run| requested.is_none() || text(run, "id") == requested) else {
-        return Ok(match requested {
-            None => Interrupt::Unchanged {
-                run_id: None,
-                status: "no_active_run".into(),
-            },
-            Some(id) => Interrupt::Decided(Err(Refusal::Failed {
-                name: "ThreadManagementThreadNotInterruptibleError",
-                message: format!("Run {id} is not interruptible."),
-            })),
-        });
+        stop::Selected::Unchanged { run_id, status } => {
+            return Ok(Interrupt::Unchanged { run_id, status });
+        }
+        stop::Selected::Refused(refusal) => return Ok(Interrupt::Decided(Err(refusal))),
     };
     interrupt_target(
         transaction,
@@ -871,12 +733,7 @@ fn stop_thread(
     let now_iso = iso(now);
     let reason = reason.unwrap_or(STOPPED_BY_USER);
     let mut events = Vec::new();
-    let running = runs.iter().rev().find(|run| {
-        matches!(
-            text(run, "status"),
-            Some("preparing" | "starting" | "running")
-        )
-    });
+    let running = stop::running(&runs);
     // Work that outlives its turn: tool calls of other runs still open, or tasks a provider
     // thread reports. The run Stop interrupts takes its own tool calls down with it.
     let background: bool = transaction
@@ -896,44 +753,22 @@ fn stop_thread(
     // A run under way is interrupted and its background work settled after it. With nothing
     // running, Stop reaches the work through the latest run that ran, as a background subagent
     // that outlived its turn.
-    let target = running.or_else(|| {
-        background
-            .then(|| {
-                runs.iter()
-                    .rev()
-                    .find(|run| text(run, "status") != Some("queued"))
-            })
-            .flatten()
-    });
-    let Some(run) = target else {
+    let Some(run) = stop::stop_target(&runs, running, background) else {
         // Stop reached the thread's last run even though nothing runs.
-        if let Some(executed) = latest_executed(&runs)
-            && !is_active(executed)
-            && executed.get("rootNodeId").is_some_and(|id| !id.is_null())
-            && executed
-                .get("providerThreadId")
-                .is_some_and(|id| !id.is_null())
+        if let Some(executed) = stop::last_to_mark(&runs)
             && !stop_reached(
                 transaction,
                 thread_id,
                 text(executed, "id").unwrap_or_default(),
             )?
         {
-            events.push(scoped(
-                "turn-item.updated",
+            events.push(stop::stop_mark(
+                ids::run_signal_item,
                 thread_id,
                 text(executed, "id"),
-                text(executed, "rootNodeId"),
-                text(executed, "providerInstanceId"),
+                executed,
+                reason,
                 &now_iso,
-                interrupt_request(
-                    thread_id,
-                    executed,
-                    &executed["providerThreadId"],
-                    &Value::Null,
-                    reason,
-                    &now_iso,
-                ),
             ));
         }
         // Native subagents left running with no item to end them: their records, nodes and
@@ -973,10 +808,8 @@ fn stop_thread(
             ..Plan::default()
         }));
     };
-    if text(run, "status") == Some("preparing") {
-        return Ok(Err(not_applied_yet(
-            "stopping a run while its workspace is prepared",
-        )));
+    if let Err(refusal) = stop::stoppable(run) {
+        return Ok(Err(refusal));
     }
     interrupt_target(
         transaction,
@@ -1026,7 +859,6 @@ fn interrupt_target(
     } = target;
     let thread_id = command.thread_id.as_str();
     let run_id = text(run, "id").unwrap_or_default();
-    let instance = text(run, "providerInstanceId");
     let root = match text(run, "rootNodeId") {
         Some(id) => node(transaction, id)?,
         None => None,
@@ -1036,36 +868,18 @@ fn interrupt_target(
         None => None,
     };
     let (Some(root), Some(provider_thread)) = (root, provider_thread) else {
-        if !stop {
-            return Ok(Err(Refusal::Dispatch(format!(
-                "Run {run_id} is not interruptible."
-            ))));
-        }
-        return Ok(Err(not_applied(
-            "stopping a run whose root node or provider thread is missing",
-            "not ported",
-        )));
+        return Ok(Err(stop::unreachable(run_id, stop)));
     };
-    let run_running = text(run, "status") == Some("running");
-    // `hasBackgroundWork`: the run is the latest that is not queued, and work is left.
-    let has_background = background
-        && runs
-            .iter()
-            .rev()
-            .find(|candidate| text(candidate, "status") != Some("queued"))
-            .is_some_and(|latest| text(latest, "id") == text(run, "id"));
+    let has_background = stop::has_background(runs, run, background);
     // A failed start has no provider turn; background work still belongs to the provider
     // thread, so Stop reaches its latest turn.
-    let provider_turn = match payloads(
+    let turns = payloads(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_provider_turns \
          WHERE thread_id = ?1 AND run_attempt_id = ?2 ORDER BY ordinal ASC",
         [thread_id, text(run, "activeAttemptId").unwrap_or_default()],
-    )?
-    .into_iter()
-    .rev()
-    .find(|turn| run_running || text(turn, "status") == Some("running") || has_background)
-    {
+    )?;
+    let provider_turn = match stop::current_turn(turns, run, has_background) {
         Some(turn) => Some(turn),
         None if has_background => payloads(
             transaction,
@@ -1076,29 +890,15 @@ fn interrupt_target(
         .pop(),
         None => None,
     };
-    let root_id = text(&root, "id");
-    let request = interrupt_request(
+    let target = stop::Target {
+        signal: ids::run_signal_item,
         thread_id,
         run,
-        &provider_thread["id"],
-        &provider_turn
-            .as_ref()
-            .map_or(Value::Null, |turn| turn["id"].clone()),
-        reason,
-        now_iso,
-    );
-    let request_id = text(&request, "id").unwrap_or_default().to_owned();
-    let event = |kind: &'static str, payload: Map<String, Value>| {
-        scoped(
-            kind,
-            thread_id,
-            Some(run_id),
-            root_id,
-            instance,
-            now_iso,
-            payload,
-        )
+        root: &root,
+        provider_thread: &provider_thread,
+        now: now_iso,
     };
+    let request = target.request(provider_turn.as_ref(), reason);
     let stop_remaining = |events: &mut Vec<Event>| {
         if stop {
             return hold_stopped(
@@ -1134,87 +934,39 @@ fn interrupt_target(
         Ok(Ok(()))
     };
     let Some(provider_turn) = provider_turn else {
-        if !matches!(
-            text(run, "status"),
-            Some("preparing" | "starting" | "running" | "waiting")
-        ) {
-            return Ok(Err(Refusal::Dispatch(format!(
-                "Run {run_id} is not interruptible."
-            ))));
+        if let Err(refusal) = target.interruptible() {
+            return Ok(Err(refusal));
         }
         // Interrupted before its provider turn started.
-        let Some(attempt) = attempt(
+        let attempt = attempt(
             transaction,
             text(run, "activeAttemptId").unwrap_or_default(),
-        )?
-        else {
-            return Ok(Err(Refusal::Dispatch(format!(
-                "Run {run_id} has no active attempt to interrupt."
-            ))));
-        };
-        let result = ordered(&[
-            (
-                "id",
-                json!(ids::run_signal_item(run_id, "interrupt-result")),
-            ),
-            ("threadId", json!(thread_id)),
-            ("runId", json!(run_id)),
-            ("nodeId", root["id"].clone()),
-            ("providerThreadId", provider_thread["id"].clone()),
-            ("providerTurnId", Value::Null),
-            ("nativeItemRef", Value::Null),
-            ("parentItemId", json!(request_id)),
-            ("ordinal", json!(0)),
-            ("status", json!("interrupted")),
-            ("title", json!("Interrupted")),
-            ("startedAt", json!(now_iso)),
-            ("completedAt", json!(now_iso)),
-            ("updatedAt", json!(now_iso)),
-            ("type", json!("run_interrupt_result")),
-            ("message", json!("Run interrupted before provider start")),
-        ]);
-        events.push(event("turn-item.updated", request));
-        events.push(event("turn-item.updated", result));
-        events.push(event(
-            "run-attempt.updated",
-            settled(&attempt, "interrupted", now_iso),
-        ));
-        events.push(event(
-            "node.updated",
-            settled(&root, "interrupted", now_iso),
-        ));
-        events.push(event("run.updated", settled(run, "interrupted", now_iso)));
+        )?;
+        match target.before_start(attempt.as_ref(), request) {
+            Ok(interrupted) => events.extend(interrupted),
+            Err(refusal) => return Ok(Err(refusal)),
+        }
         if let Err(refusal) = stop_remaining(&mut events)? {
             return Ok(Err(refusal));
         }
-        return Ok(Ok(Plan {
-            events,
-            effects: Vec::new(),
-            cancel_unsettled: Some((
-                &["provider-turn.start", "provider-turn.restart"],
-                format!("Run {run_id} was interrupted before its provider turn started."),
-            )),
-            ..Plan::default()
-        }));
+        return Ok(Ok(target.before_start_plan(events)));
     };
-    let session_id = text(&provider_thread, "providerSessionId");
-    if stop && session_id.is_none() {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Provider thread {} has no active provider session.",
-            text(&provider_thread, "id").unwrap_or_default()
-        ))));
-    }
-    let Some(session_id) = session_id.filter(|id| live_sessions.contains(*id)) else {
+    let session_id = match target.session(stop, live_sessions) {
+        Ok(session_id) => session_id,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let Some(session_id) = session_id else {
         // Nothing is left to stop, and no terminal will come: the run settles here.
         let reason = text(&request, "message").unwrap_or_default().to_owned();
-        events.push(event("turn-item.updated", request));
+        events.push(target.event("turn-item.updated", request));
         if let Err(refusal) = stop_remaining(&mut events)? {
             return Ok(Err(refusal));
         }
         let mut effects = Vec::new();
         settle_interrupted(
             transaction,
-            Settling {
+            &stop::Settling {
+                signal: ids::run_signal_item,
                 thread_id,
                 run,
                 root: &root,
@@ -1242,29 +994,18 @@ fn interrupt_target(
             ..Plan::default()
         }));
     };
-    let provider_turn_id = text(&provider_turn, "id").unwrap_or_default();
-    events.push(event("turn-item.updated", request));
+    events.push(target.event("turn-item.updated", request));
     if let Err(refusal) = stop_remaining(&mut events)? {
         return Ok(Err(refusal));
     }
-    let mut request = json!({
-        "type": "provider-turn.interrupt",
-        "providerSessionId": session_id,
-        "providerThreadId": provider_thread["id"],
-        "providerTurnId": provider_turn_id,
-    });
-    if !stop {
-        request["expectedRunId"] = json!(run_id);
-    }
     Ok(Ok(Plan {
         events,
-        effects: vec![Effect {
-            id: format!(
-                "effect:{}:provider-turn.interrupt:{provider_turn_id}",
-                command.command_id
-            ),
-            request,
-        }],
+        effects: vec![target.interrupt_effect(
+            &command.command_id,
+            session_id,
+            &provider_turn,
+            stop,
+        )],
         ..Plan::default()
     }))
 }
@@ -1531,36 +1272,20 @@ pub fn queue_resume(
     ))
 }
 
-/// What `settle_interrupted` settles.
-struct Settling<'a> {
-    thread_id: &'a str,
-    run: &'a Map<String, Value>,
-    root: &'a Map<String, Value>,
-    provider_turn: &'a Map<String, Value>,
-    provider_thread: &'a Map<String, Value>,
-    reason: &'a str,
-    now: &'a str,
-}
-
-/// `settleInterruptedRun`: a Stop with no terminal to ingest, as when the provider session is
-/// gone, settles the run itself. Its turn, attempt and open nodes are interrupted, its
-/// streaming messages stop, its open answers and runtime requests are closed, and its
-/// checkpoint is captured, and its provider-native subagents end with it.
+/// `settleInterruptedRun`'s reads: the run's attempt the provider turn ran, and what the run
+/// leaves open, settled by `stop::settle_interrupted` when the Stop settles the run itself.
 fn settle_interrupted(
     transaction: &Transaction<'_>,
-    settling: Settling<'_>,
+    settling: &stop::Settling<'_>,
     events: &mut Vec<Event>,
     effects: &mut Vec<Effect>,
 ) -> rusqlite::Result<()> {
-    let Settling {
+    let stop::Settling {
         thread_id,
         run,
-        root,
         provider_turn,
-        provider_thread,
-        reason,
-        now,
-    } = settling;
+        ..
+    } = *settling;
     let Some(attempt) = attempt(
         transaction,
         text(provider_turn, "runAttemptId").unwrap_or_default(),
@@ -1568,210 +1293,63 @@ fn settle_interrupted(
     else {
         return Ok(());
     };
-    if text(run, "activeAttemptId") != text(&attempt, "id")
-        || text(run, "status") != Some("running")
-        || text(&attempt, "status") == Some("pending")
-    {
+    if !stop::settles(run, &attempt) {
         return Ok(());
     }
     let run_id = text(run, "id").unwrap_or_default();
-    let instance = text(run, "providerInstanceId");
-    let root_id = text(root, "id");
-    let event = |kind: &'static str, node: Option<&str>, payload: Map<String, Value>| {
-        scoped(kind, thread_id, Some(run_id), node, instance, now, payload)
+    let open = stop::Open {
+        messages: payloads(
+            transaction,
+            "SELECT payload_json FROM orchestration_v2_projection_messages \
+             WHERE thread_id = ?1 AND run_id = ?2 AND json_extract(payload_json, '$.streaming') = 1",
+            [thread_id, run_id],
+        )?,
+        subagents: payloads(
+            transaction,
+            "SELECT payload_json FROM orchestration_v2_projection_subagents \
+             WHERE thread_id = ?1 AND run_id = ?2 AND origin <> 'app_owned' \
+             ORDER BY COALESCE(started_at, ''), subagent_id",
+            [thread_id, run_id],
+        )?,
+        delegated: payloads(
+            transaction,
+            "SELECT payload_json FROM orchestration_v2_projection_subagents \
+             WHERE thread_id = ?1 AND run_id = ?2 AND origin = 'app_owned'",
+            [thread_id, run_id],
+        )?
+        .iter()
+        .filter_map(|task| text(task, "id").map(str::to_owned))
+        .collect(),
+        nodes: payloads(
+            transaction,
+            "SELECT payload_json FROM orchestration_v2_projection_nodes \
+             WHERE thread_id = ?1 AND run_id = ?2 AND status IN ('pending', 'running', 'waiting')",
+            [thread_id, run_id],
+        )?,
+        items: payloads(
+            transaction,
+            "SELECT payload_json FROM orchestration_v2_projection_turn_items \
+             WHERE thread_id = ?1 AND run_id = ?2 \
+               AND ((type IN ('assistant_message', 'reasoning') \
+                     AND status IN ('pending', 'running', 'waiting')) \
+                 OR (type IN ('approval_request', 'user_input_request') AND status = 'waiting'))",
+            [thread_id, run_id],
+        )?,
+        requests: payloads(
+            transaction,
+            "SELECT request.payload_json FROM orchestration_v2_projection_runtime_requests AS request \
+             JOIN orchestration_v2_projection_nodes AS node ON node.node_id = request.node_id \
+             WHERE request.thread_id = ?1 AND node.run_id = ?2 AND request.status = 'pending'",
+            [thread_id, run_id],
+        )?,
     };
-    if text(provider_turn, "status") == Some("running") {
-        events.push(event(
-            "provider-turn.updated",
-            root_id,
-            settled(provider_turn, "interrupted", now),
-        ));
-    }
-    if text(&attempt, "status") == Some("running") {
-        events.push(event(
-            "run-attempt.updated",
-            root_id,
-            settled(&attempt, "interrupted", now),
-        ));
-    }
-    if text(provider_thread, "status") == Some("active")
-        && provider_thread.get("lastRunOrdinal") == run.get("ordinal")
-    {
-        let mut idle = provider_thread.clone();
-        idle.insert("status".into(), json!("idle"));
-        idle.insert("updatedAt".into(), json!(now));
-        let mut updated = event("provider-thread.updated", root_id, idle);
-        updated.driver = text(provider_thread, "driver").map(str::to_owned);
-        events.push(updated);
-    }
-    for mut message in payloads(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_messages \
-         WHERE thread_id = ?1 AND run_id = ?2 AND json_extract(payload_json, '$.streaming') = 1",
-        [thread_id, run_id],
-    )? {
-        message.insert("streaming".into(), json!(false));
-        message.insert("updatedAt".into(), json!(now));
-        let node = text(&message, "nodeId")
-            .map(str::to_owned)
-            .or(root_id.map(str::to_owned));
-        events.push(event("message.updated", node.as_deref(), message));
-    }
-    // `cascadeTerminalizeRunOwnedSubagents`: the run's provider-native subagents with their
-    // nodes, its other open nodes, its streaming answers and the requests it waits on. A
-    // delegated task's node stays: its child thread settles it.
-    let subagents = payloads(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_subagents \
-         WHERE thread_id = ?1 AND run_id = ?2 AND origin <> 'app_owned' \
-         ORDER BY COALESCE(started_at, ''), subagent_id",
-        [thread_id, run_id],
-    )?;
-    let delegated: HashSet<String> = payloads(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_subagents \
-         WHERE thread_id = ?1 AND run_id = ?2 AND origin = 'app_owned'",
-        [thread_id, run_id],
-    )?
-    .iter()
-    .filter_map(|task| text(task, "id").map(str::to_owned))
-    .collect();
-    let nodes: Vec<Map<String, Value>> = payloads(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_nodes \
-         WHERE thread_id = ?1 AND run_id = ?2 AND status IN ('pending', 'running', 'waiting')",
-        [thread_id, run_id],
-    )?
-    .into_iter()
-    .filter(|node| text(node, "id").is_none_or(|id| !delegated.contains(id)))
-    .collect();
-    let node_of = |id: &str| nodes.iter().find(|node| text(node, "id") == Some(id));
-    let mut ended_nodes = HashSet::new();
-    for subagent in &subagents {
-        let id = text(subagent, "id").unwrap_or_default();
-        if matches!(
-            text(subagent, "status"),
-            Some("pending" | "running" | "waiting")
-        ) {
-            let mut payload = settled(subagent, "interrupted", now);
-            payload.insert("updatedAt".into(), json!(now));
-            let mut ended = scoped(
-                "subagent.updated",
-                text(subagent, "threadId").unwrap_or(thread_id),
-                Some(run_id),
-                Some(id),
-                text(subagent, "providerInstanceId"),
-                now,
-                payload,
-            );
-            ended.driver = text(subagent, "driver").map(str::to_owned);
-            events.push(ended);
-        }
-        if let Some(node) = node_of(id) {
-            ended_nodes.insert(id.to_owned());
-            events.push(event(
-                "node.updated",
-                Some(id),
-                settled(node, "interrupted", now),
-            ));
-        }
-    }
-    for node in &nodes {
-        let id = text(node, "id").map(str::to_owned);
-        if id.as_ref().is_some_and(|id| ended_nodes.contains(id)) {
-            continue;
-        }
-        events.push(event(
-            "node.updated",
-            id.as_deref(),
-            settled(node, "interrupted", now),
-        ));
-    }
-    for mut item in payloads(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_turn_items \
-         WHERE thread_id = ?1 AND run_id = ?2 \
-           AND ((type IN ('assistant_message', 'reasoning') \
-                 AND status IN ('pending', 'running', 'waiting')) \
-             OR (type IN ('approval_request', 'user_input_request') AND status = 'waiting'))",
-        [thread_id, run_id],
-    )? {
-        if item.contains_key("streaming") {
-            item.insert("streaming".into(), json!(false));
-        }
-        item.insert("status".into(), json!("interrupted"));
-        item.insert("completedAt".into(), json!(now));
-        item.insert("updatedAt".into(), json!(now));
-        let node = text(&item, "nodeId").map(str::to_owned);
-        events.push(event("turn-item.updated", node.as_deref(), item));
-    }
-    for mut request in payloads(
-        transaction,
-        "SELECT request.payload_json FROM orchestration_v2_projection_runtime_requests AS request \
-         JOIN orchestration_v2_projection_nodes AS node ON node.node_id = request.node_id \
-         WHERE request.thread_id = ?1 AND node.run_id = ?2 AND request.status = 'pending'",
-        [thread_id, run_id],
-    )? {
-        request.insert("status".into(), json!("cancelled"));
-        request.insert("resolvedAt".into(), json!(now));
-        request.insert(
-            "responseCapability".into(),
-            json!({ "type": "not_resumable", "reason": "The run was interrupted." }),
-        );
-        let node = text(&request, "nodeId").map(str::to_owned);
-        events.push(event("runtime-request.updated", node.as_deref(), request));
-    }
-    let ordinal = run.get("ordinal").and_then(Value::as_i64).unwrap_or(0);
-    events.push(event(
-        "turn-item.updated",
-        root_id,
-        ordered(&[
-            (
-                "id",
-                json!(ids::run_signal_item(run_id, "interrupt-result")),
-            ),
-            ("threadId", json!(thread_id)),
-            ("runId", json!(run_id)),
-            ("nodeId", root["id"].clone()),
-            ("providerThreadId", provider_thread["id"].clone()),
-            (
-                "providerTurnId",
-                root.get("providerTurnId").cloned().unwrap_or(Value::Null),
-            ),
-            ("nativeItemRef", Value::Null),
-            (
-                "parentItemId",
-                json!(ids::run_signal_item(run_id, "interrupt-request")),
-            ),
-            ("ordinal", json!(ordinal * 100 + 98)),
-            ("status", json!("interrupted")),
-            ("title", json!("Interrupted")),
-            ("startedAt", json!(now)),
-            ("completedAt", json!(now)),
-            ("updatedAt", json!(now)),
-            ("type", json!("run_interrupt_result")),
-            ("message", json!(reason)),
-        ]),
-    ));
-    let mut finished = settled(run, "interrupted", now);
-    finished.shift_remove("delegatedCompletion");
-    events.push(event("run.updated", root_id, finished));
-    if let Some(scope_id) = text(root, "checkpointScopeId") {
-        effects.push(Effect {
-            id: format!("effect:checkpoint.capture:{run_id}"),
-            request: json!({
-                "type": "checkpoint.capture",
-                "runId": run_id,
-                "scopeId": scope_id,
-            }),
-        });
-    }
+    stop::settle_interrupted(settling, &attempt, open, events, effects);
     Ok(())
 }
 
 /// `settleBackgroundWork` after a Stop: the background work of the runs up to the stopped one
 /// is interrupted, and its provider threads' task lists cleared, unless a live session still
-/// runs it.
+/// runs it. A subagent's item ends its native tree with it.
 #[allow(clippy::too_many_arguments)]
 fn settle_background_work(
     transaction: &Transaction<'_>,
@@ -1789,54 +1367,27 @@ fn settle_background_work(
          WHERE thread_id = ?1",
         [thread_id],
     )?;
-    let live = |id: Option<&str>| {
-        provider_threads
-            .iter()
-            .find(|thread| text(thread, "id") == id)
-            .and_then(|thread| text(thread, "providerSessionId"))
-            .is_some_and(|session| live_sessions.contains(session))
+    let background = stop::Background {
+        thread_id,
+        runs,
+        provider_threads: &provider_threads,
+        stopped_provider_thread,
+        through_ordinal,
+        live_sessions,
+        now,
     };
-    let run_of = |id: Option<&str>| runs.iter().find(|run| text(run, "id") == id);
-    let mut child_threads = HashSet::new();
-    for mut item in payloads(
+    let items = payloads(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_turn_items \
          WHERE thread_id = ?1 AND type IN ('command_execution', 'dynamic_tool', 'subagent') \
            AND status IN ('pending', 'running', 'waiting')",
         [thread_id],
-    )? {
-        let run = run_of(text(&item, "runId"));
-        if run.is_some_and(|run| {
-            text(run, "status") == Some("rolled_back")
-                || run.get("ordinal").and_then(Value::as_i64).unwrap_or(0) > through_ordinal
-        }) {
-            continue;
-        }
-        let provider_thread = text(&item, "providerThreadId");
-        if provider_thread.is_some()
-            && provider_thread != stopped_provider_thread
-            && live(provider_thread)
-        {
-            continue;
-        }
-        item.insert("status".into(), json!("interrupted"));
-        item.insert("completedAt".into(), json!(now));
-        item.insert("updatedAt".into(), json!(now));
-        let (run_id, node_id) = (
-            text(&item, "runId").map(str::to_owned),
-            text(&item, "nodeId").map(str::to_owned),
-        );
-        let dying = (text(&item, "type") == Some("subagent"))
-            .then(|| crate::turns::subagents::Dying::of_item(&item));
-        events.push(scoped(
-            "turn-item.updated",
-            thread_id,
-            run_id.as_deref(),
-            node_id.as_deref(),
-            run.and_then(|run| text(run, "providerInstanceId")),
-            now,
-            item,
-        ));
+    )?;
+    let mut child_threads = HashSet::new();
+    for interrupted in stop::interrupted_work(&background, items) {
+        let dying = (text(&interrupted.payload, "type") == Some("subagent"))
+            .then(|| crate::turns::subagents::Dying::of_item(&interrupted.payload));
+        events.push(interrupted);
         // A native subagent died with the process too.
         if let Some(dying) = dying {
             crate::turns::subagents::end_trees(
@@ -1848,39 +1399,7 @@ fn settle_background_work(
             )?;
         }
     }
-    for provider_thread in &provider_threads {
-        let tasks = provider_thread
-            .get("pendingBackgroundTasks")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
-        let id = text(provider_thread, "id");
-        // The stopped thread's session is gone, so nothing still reports its work.
-        if tasks == 0 || (id != stopped_provider_thread && live(id)) {
-            continue;
-        }
-        let mut cleared = provider_thread.clone();
-        let ended = text(provider_thread, "status") == Some("active")
-            && provider_thread
-                .get("lastRunOrdinal")
-                .and_then(Value::as_i64)
-                .is_some_and(|last| last <= through_ordinal);
-        if ended {
-            cleared.insert("status".into(), json!("idle"));
-        }
-        cleared.insert("pendingBackgroundTasks".into(), json!([]));
-        cleared.insert("updatedAt".into(), json!(now));
-        let mut updated = scoped(
-            "provider-thread.updated",
-            thread_id,
-            None,
-            None,
-            text(provider_thread, "providerInstanceId"),
-            now,
-            cleared,
-        );
-        updated.driver = text(provider_thread, "driver").map(str::to_owned);
-        events.push(updated);
-    }
+    events.extend(stop::cleared_tasks(&background));
     Ok(())
 }
 
@@ -1915,15 +1434,9 @@ pub fn background_settle(
     let stopped_run_id = attempt(transaction, attempt_id)?
         .and_then(|attempt| text(&attempt, "runId").map(str::to_owned));
     let runs = runs(transaction, thread_id)?;
-    let Some(stopped) = runs
-        .iter()
-        .find(|run| stopped_run_id.is_some() && text(run, "id") == stopped_run_id.as_deref())
-    else {
+    let Some(stopped) = stop::stopped_run(&runs, stopped_run_id.as_deref(), attempt_id) else {
         return Ok(Ok(Plan::default()));
     };
-    if is_active(stopped) && text(stopped, "activeAttemptId") != Some(attempt_id) {
-        return Ok(Ok(Plan::default()));
-    }
     let now_iso = iso(now);
     let mut events = Vec::new();
     let mut effects = Vec::new();
@@ -1955,7 +1468,8 @@ pub fn background_settle(
                 .flatten();
             settle_interrupted(
                 transaction,
-                Settling {
+                &stop::Settling {
+                    signal: ids::run_signal_item,
                     thread_id,
                     run: stopped,
                     root: &root,
@@ -1970,12 +1484,7 @@ pub fn background_settle(
         }
     }
     // A new turn may have started since Stop; its work is not this Stop's.
-    let newer = runs.iter().any(|run| {
-        run["ordinal"].as_i64() > stopped["ordinal"].as_i64()
-            && text(run, "status") != Some("queued")
-            && (is_active(run) || text(run, "startedAt").is_some())
-    });
-    if !newer {
+    if !stop::newer_started(&runs, stopped) {
         settle_background_work(
             transaction,
             thread_id,
