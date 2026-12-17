@@ -69,14 +69,26 @@ struct Pending {
 struct State(Mutex<Pending>);
 
 impl State {
-    fn lock(&self) -> MutexGuard<'_, Pending> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> Result<MutexGuard<'_, Pending>, Error> {
+        match self.0.lock() {
+            Ok(pending) => Ok(pending),
+            Err(poisoned) => {
+                drop(poisoned);
+                tracing::warn!(
+                    "Codex app-server request state is poisoned; closing pending requests"
+                );
+                self.close();
+                Err(Error::Closed)
+            }
+        }
     }
 
     fn close(&self) {
-        let mut pending = self.lock();
+        // A poisoned queue is only accessed here to reject and discard requests.
+        let mut pending = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         pending.closed = true;
         pending.replies.clear();
     }
@@ -89,7 +101,9 @@ struct RemovePending {
 
 impl Drop for RemovePending {
     fn drop(&mut self) {
-        self.state.lock().replies.remove(&self.id);
+        if let Ok(mut pending) = self.state.lock() {
+            pending.replies.remove(&self.id);
+        }
     }
 }
 
@@ -136,9 +150,13 @@ impl Client {
             .spawn()
             .map_err(Error::Spawn)?;
         let pid = child.id();
-        let stdout = child.stdout.take().expect("Codex stdout is piped");
-        let stdin = child.stdin.take().expect("Codex stdin is piped");
-        let mut stderr = child.stderr.take().expect("Codex stderr is piped");
+        let (Some(stdout), Some(stdin), Some(mut stderr)) =
+            (child.stdout.take(), child.stdin.take(), child.stderr.take())
+        else {
+            return Err(Error::Spawn(std::io::Error::other(
+                "Codex started without all three standard I/O pipes",
+            )));
+        };
 
         let (outgoing, writes) = mpsc::channel(QUEUE_SIZE);
         let (events, incoming) = mpsc::channel(QUEUE_SIZE);
@@ -217,7 +235,7 @@ impl Client {
 
     async fn begin_request(&self, method: &str, params: Value) -> Result<QueuedRequest, Error> {
         let (id, reply) = {
-            let mut pending = self.state.lock();
+            let mut pending = self.state.lock()?;
             if pending.closed {
                 return Err(Error::Closed);
             }
@@ -330,7 +348,7 @@ async fn read(
             .and_then(|line| Message::decode_as(line, WireFormat::Codex).ok());
         let event = match message {
             Some(Message::Response { id, outcome }) => {
-                if let Some(reply) = state.lock().replies.remove(&id) {
+                if let Some(reply) = state.lock()?.replies.remove(&id) {
                     let _ = reply.send(outcome);
                 }
                 continue;
@@ -347,5 +365,26 @@ async fn read(
         if events.send(event).await.is_err() {
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_queue_disconnects_pending_requests() {
+        let state = State::default();
+        let (reply, mut waiter) = oneshot::channel();
+        state.lock().unwrap().replies.insert(Id::Number(1), reply);
+        let queue = &state.0;
+        let result = std::panic::catch_unwind(|| {
+            let _guard = queue.lock().unwrap();
+            panic!("poison the test queue");
+        });
+        assert!(result.is_err());
+
+        assert!(matches!(state.lock(), Err(Error::Closed)));
+        assert_eq!(waiter.try_recv(), Err(oneshot::error::TryRecvError::Closed));
     }
 }

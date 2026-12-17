@@ -74,7 +74,7 @@ async fn an_open_session_reports_itself_ready_on_the_agents_session() {
         let session = session.clone();
         async move { session.open().await }
     });
-    let request = agent.expect("initialize").await;
+    let request = agent.expect("initialize").await.unwrap();
     assert_eq!(
         request["params"]["clientInfo"],
         json!({ "name": "tern", "title": "tern", "version": "0.0.0" })
@@ -84,10 +84,14 @@ async fn an_open_session_reports_itself_ready_on_the_agents_session() {
             &request,
             json!({ "protocolVersion": 1, "agentCapabilities": {} }),
         )
-        .await;
-    let request = agent.expect("session/new").await;
+        .await
+        .unwrap();
+    let request = agent.expect("session/new").await.unwrap();
     assert_eq!(request["params"]["cwd"], "/work");
-    agent.answer(&request, json!({ "sessionId": "s1" })).await;
+    agent
+        .answer(&request, json!({ "sessionId": "s1" }))
+        .await
+        .unwrap();
     assert!(opening.await.unwrap().is_ok());
     let state = session.lock();
     assert_eq!(state.active_session_id.as_deref(), Some("s1"));
@@ -105,26 +109,34 @@ async fn a_session_the_agent_cannot_load_starts_over() {
         let session = session.clone();
         async move { session.open().await }
     });
-    let request = agent.expect("initialize").await;
+    let request = agent.expect("initialize").await.unwrap();
     agent
         .answer(
             &request,
             json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } }),
         )
-        .await;
-    let request = agent.expect("session/load").await;
+        .await
+        .unwrap();
+    let request = agent.expect("session/load").await.unwrap();
     assert_eq!(request["params"]["sessionId"], "gone");
-    agent.fail(&request, -32002, "Session not found").await;
+    agent
+        .fail(&request, -32002, "Session not found")
+        .await
+        .unwrap();
     let agent = &mut retry;
-    let request = agent.expect("initialize").await;
+    let request = agent.expect("initialize").await.unwrap();
     agent
         .answer(
             &request,
             json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } }),
         )
-        .await;
-    let request = agent.expect("session/new").await;
-    agent.answer(&request, json!({ "sessionId": "s2" })).await;
+        .await
+        .unwrap();
+    let request = agent.expect("session/new").await.unwrap();
+    agent
+        .answer(&request, json!({ "sessionId": "s2" }))
+        .await
+        .unwrap();
     assert!(opening.await.unwrap().is_ok());
     {
         let state = session.lock();

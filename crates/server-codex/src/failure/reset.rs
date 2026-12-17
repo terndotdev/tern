@@ -55,6 +55,10 @@ fn snapshot_reset_at(snapshot: &Value, failed_at: Timestamp) -> Option<String> {
         .map(|(_, text)| text)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static RESET_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"[Tt]ry again at (?:([A-Z][a-z]{2}) ([0-9]{1,2})(?:st|nd|rd|th), ([0-9]{4}) )?([0-9]{1,2}):([0-9]{2}) ([AP]M)\.",

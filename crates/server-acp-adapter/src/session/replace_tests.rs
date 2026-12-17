@@ -17,28 +17,33 @@ async fn open(session: &Arc<Session>, agent: &mut FakeAgent, capabilities: Value
         let session = session.clone();
         async move { session.open().await }
     });
-    let request = agent.expect("initialize").await;
+    let request = agent.expect("initialize").await.unwrap();
     agent
         .answer(
             &request,
             json!({ "protocolVersion": 1, "agentCapabilities": capabilities }),
         )
-        .await;
-    let request = agent.expect("session/new").await;
-    agent.answer(&request, json!({ "sessionId": "s1" })).await;
+        .await
+        .unwrap();
+    let request = agent.expect("session/new").await.unwrap();
+    agent
+        .answer(&request, json!({ "sessionId": "s1" }))
+        .await
+        .unwrap();
     opening.await.unwrap().expect("the session opens");
 }
 
 /// Starts `agent` as the replacement, whose session is `session_id`.
 async fn start(agent: &mut FakeAgent, session_id: &str) {
-    let request = agent.expect("initialize").await;
+    let request = agent.expect("initialize").await.unwrap();
     agent
         .answer(
             &request,
             json!({ "protocolVersion": 1, "agentCapabilities": {} }),
         )
-        .await;
-    let request = agent.expect("session/new").await;
+        .await
+        .unwrap();
+    let request = agent.expect("session/new").await.unwrap();
     agent
         .update(
             session_id,
@@ -47,10 +52,12 @@ async fn start(agent: &mut FakeAgent, session_id: &str) {
                 "availableCommands": [{ "name": "review", "description": "" }],
             }),
         )
-        .await;
+        .await
+        .unwrap();
     agent
         .answer(&request, json!({ "sessionId": session_id }))
-        .await;
+        .await
+        .unwrap();
 }
 
 fn provider_thread() -> Value {
@@ -132,8 +139,8 @@ async fn a_rollback_whose_agent_fails_twice_keeps_the_running_agent() {
         }
     });
     for agent in [&mut first, &mut second] {
-        let request = agent.expect("initialize").await;
-        agent.fail(&request, -32603, "no").await;
+        let request = agent.expect("initialize").await.unwrap();
+        agent.fail(&request, -32603, "no").await.unwrap();
     }
     assert!(rolling_back.await.unwrap().is_err());
     let state = session.lock();
@@ -156,15 +163,18 @@ async fn a_replacement_still_starting_when_the_session_closes_never_commits() {
                 .await
         }
     });
-    let request = next.expect("initialize").await;
+    let request = next.expect("initialize").await.unwrap();
     next.answer(
         &request,
         json!({ "protocolVersion": 1, "agentCapabilities": {} }),
     )
-    .await;
-    let request = next.expect("session/new").await;
+    .await
+    .unwrap();
+    let request = next.expect("session/new").await.unwrap();
     session.close().await;
-    next.answer(&request, json!({ "sessionId": "s2" })).await;
+    next.answer(&request, json!({ "sessionId": "s2" }))
+        .await
+        .unwrap();
     assert!(rolling_back.await.unwrap().is_err());
     let state = session.lock();
     assert!(state.runtime.is_none());
@@ -222,9 +232,12 @@ async fn a_fork_is_the_agents_fork_of_the_session() {
         let session = session.clone();
         async move { session.fork_thread(fork(Some("turn-2"))).await }
     });
-    let request = agent.expect("session/fork").await;
+    let request = agent.expect("session/fork").await.unwrap();
     assert_eq!(request["params"]["sessionId"], "s1");
-    agent.answer(&request, json!({ "sessionId": "s3" })).await;
+    agent
+        .answer(&request, json!({ "sessionId": "s3" }))
+        .await
+        .unwrap();
     let thread = forking.await.unwrap().expect("the fork succeeds");
     assert_eq!(thread["appThreadId"], "t2");
     assert_eq!(thread["ownerNodeId"], "node-1");
@@ -260,7 +273,7 @@ async fn complete_messages_replace_chunks_in_a_loaded_snapshot() {
                 .await
         }
     });
-    let load = agent.expect("session/load").await;
+    let load = agent.expect("session/load").await.unwrap();
     for (kind, text) in [
         ("agent_message", "Final reply"),
         ("agent_thought", "Final thought"),
@@ -280,10 +293,11 @@ async fn complete_messages_replace_chunks_in_a_loaded_snapshot() {
                     "jsonrpc": "2.0", "method": "session/update",
                     "params": { "sessionId": "s2", "_meta": { "isReplay": true }, "update": update }
                 }))
-                .await;
+                .await
+                .unwrap();
         }
     }
-    agent.answer(&load, json!({})).await;
+    agent.answer(&load, json!({})).await.unwrap();
     let snapshot = reading.await.unwrap().unwrap();
     let messages = snapshot["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2);

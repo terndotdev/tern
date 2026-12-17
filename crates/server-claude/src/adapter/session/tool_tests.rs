@@ -56,19 +56,23 @@ async fn a_command_runs_and_completes_with_its_output() {
         .await
         .unwrap();
     prompt(&harness, 0).await;
-    let query = harness.sdk.query(0);
-    query.emit(tool_use(
-        "tool-1",
-        "Bash",
-        json!({ "command": "cargo build" }),
-    ));
-    query.emit(tool_result(
-        "tool-1",
-        json!("Finished"),
-        false,
-        Some(json!({ "stdout": "Finished", "stderr": "" })),
-    ));
-    query.emit(success("Built."));
+    let query = harness.sdk.query(0).unwrap();
+    query
+        .emit(tool_use(
+            "tool-1",
+            "Bash",
+            json!({ "command": "cargo build" }),
+        ))
+        .unwrap();
+    query
+        .emit(tool_result(
+            "tool-1",
+            json!("Finished"),
+            false,
+            Some(json!({ "stdout": "Finished", "stderr": "" })),
+        ))
+        .unwrap();
+    query.emit(success("Built.")).unwrap();
     let events = until_terminal(&mut harness.events).await;
 
     let started = of_type(&events, "turn_item.updated")
@@ -93,14 +97,18 @@ async fn a_read_is_titled_by_its_file_and_a_failed_call_fails() {
         .await
         .unwrap();
     prompt(&harness, 0).await;
-    let query = harness.sdk.query(0);
-    query.emit(tool_use(
-        "tool-1",
-        "Read",
-        json!({ "file_path": "/work/src/main.rs" }),
-    ));
-    query.emit(tool_result("tool-1", json!("No such file"), true, None));
-    query.emit(success("It is missing."));
+    let query = harness.sdk.query(0).unwrap();
+    query
+        .emit(tool_use(
+            "tool-1",
+            "Read",
+            json!({ "file_path": "/work/src/main.rs" }),
+        ))
+        .unwrap();
+    query
+        .emit(tool_result("tool-1", json!("No such file"), true, None))
+        .unwrap();
+    query.emit(success("It is missing.")).unwrap();
     let events = until_terminal(&mut harness.events).await;
     let items = tool_items(&events);
     assert_eq!(items[0]["type"], "dynamic_tool");
@@ -117,13 +125,15 @@ async fn calls_a_turn_leaves_open_end_with_it() {
         .await
         .unwrap();
     prompt(&harness, 0).await;
-    let query = harness.sdk.query(0);
-    query.emit(tool_use(
-        "tool-1",
-        "Edit",
-        json!({ "file_path": "/work/a.rs" }),
-    ));
-    query.emit(success("Done."));
+    let query = harness.sdk.query(0).unwrap();
+    query
+        .emit(tool_use(
+            "tool-1",
+            "Edit",
+            json!({ "file_path": "/work/a.rs" }),
+        ))
+        .unwrap();
+    query.emit(success("Done.")).unwrap();
     let events = until_terminal(&mut harness.events).await;
     let items = tool_items(&events);
     assert_eq!(items[0]["type"], "file_change");
@@ -141,12 +151,14 @@ async fn a_call_refused_by_a_stop_is_interrupted() {
         .await
         .unwrap();
     prompt(&harness, 0).await;
-    let query = harness.sdk.query(0);
-    query.emit(tool_use(
-        "tool-1",
-        "Bash",
-        json!({ "command": "sleep 100" }),
-    ));
+    let query = harness.sdk.query(0).unwrap();
+    query
+        .emit(tool_use(
+            "tool-1",
+            "Bash",
+            json!({ "command": "sleep 100" }),
+        ))
+        .unwrap();
     // Wait for the call to start before stopping.
     while harness
         .session
@@ -172,8 +184,8 @@ async fn a_call_refused_by_a_stop_is_interrupted() {
     );
     refused["tool_result_meta"] =
         json!([{ "id": "tool-1", "non_execution_kind": "user-rejected" }]);
-    query.emit(refused);
-    query.emit(json!({ "type": "result", "subtype": "error_during_execution", "errors": ["interrupted"], "uuid": "r" }));
+    query.emit(refused).unwrap();
+    query.emit(json!({ "type": "result", "subtype": "error_during_execution", "errors": ["interrupted"], "uuid": "r" })).unwrap();
     let events = until_terminal(&mut harness.events).await;
     let items = tool_items(&events);
     assert_eq!(items[0]["status"], "interrupted");

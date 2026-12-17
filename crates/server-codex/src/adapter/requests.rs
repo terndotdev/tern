@@ -86,7 +86,10 @@ impl Requests {
             return Err(failure("The Codex approval requires a valid decision."));
         }
         self.table.respond(input)?;
-        let (id, request, pending) = self.pending.remove(&key).expect("known Codex request");
+        let (id, request, pending) = self
+            .pending
+            .remove(&key)
+            .ok_or_else(|| failure("The Codex request ended before it could be answered."))?;
         let answer = pending
             .await
             .ok_or_else(|| failure("The Codex request ended before it could be answered."))?;

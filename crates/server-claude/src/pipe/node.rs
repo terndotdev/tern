@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -97,16 +97,42 @@ pub struct Router {
     last_exited: AtomicU64,
 }
 
+const ROUTES_POISONED: &str =
+    "Claude query routing state is poisoned. Restart the server before starting another query.";
+
 impl Router {
-    fn add(&self, query_id: &str, route: Route) {
-        self.queries
-            .lock()
-            .expect("the routes are not poisoned")
-            .insert(query_id.to_owned(), route);
+    #[cfg(test)]
+    pub(super) fn poison_for_test(&self) {
+        let queries = &self.queries;
+        let result = std::panic::catch_unwind(|| {
+            let _guard = queries.lock().unwrap();
+            panic!("poison the test router");
+        });
+        assert!(result.is_err());
     }
 
-    fn started(&self, query_id: &str, generation: u64) {
-        let mut queries = self.queries.lock().expect("the routes are not poisoned");
+    fn routes(&self) -> Result<MutexGuard<'_, HashMap<String, Route>>, SdkError> {
+        self.queries.lock().map_err(|mut poisoned| {
+            // Discard potentially inconsistent routes and end their queries.
+            let abandoned = std::mem::take(&mut **poisoned.get_mut());
+            drop(poisoned);
+            if !abandoned.is_empty() {
+                tracing::warn!(ROUTES_POISONED);
+            }
+            for route in abandoned.into_values() {
+                stop(route, ROUTES_POISONED);
+            }
+            SdkError::Unavailable(ROUTES_POISONED.to_owned())
+        })
+    }
+
+    fn add(&self, query_id: &str, route: Route) -> Result<(), SdkError> {
+        self.routes()?.insert(query_id.to_owned(), route);
+        Ok(())
+    }
+
+    fn started(&self, query_id: &str, generation: u64) -> Result<(), SdkError> {
+        let mut queries = self.routes()?;
         if let Some(route) = queries.get_mut(query_id) {
             route.generation = Some(generation);
         }
@@ -114,32 +140,27 @@ impl Router {
         if generation <= self.last_exited.load(Ordering::Acquire)
             && let Some(route) = queries.remove(query_id)
         {
-            stop(route);
+            stop(route, STOPPED);
         }
+        Ok(())
     }
 
-    fn remove(&self, query_id: &str) -> Option<Route> {
-        self.queries
-            .lock()
-            .expect("the routes are not poisoned")
-            .remove(query_id)
+    fn remove(&self, query_id: &str) -> Result<Option<Route>, SdkError> {
+        Ok(self.routes()?.remove(query_id))
     }
 
     fn generation(&self, query_id: &str) -> Result<Option<u64>, SdkError> {
-        self.queries
-            .lock()
-            .expect("the routes are not poisoned")
+        self.routes()?
             .get(query_id)
             .map(|route| route.generation)
             .ok_or(SdkError::NotRunning)
     }
 
-    fn callbacks(&self, query_id: &str) -> Option<Arc<dyn QueryCallbacks>> {
-        self.queries
-            .lock()
-            .expect("the routes are not poisoned")
+    fn callbacks(&self, query_id: &str) -> Result<Option<Arc<dyn QueryCallbacks>>, SdkError> {
+        Ok(self
+            .routes()?
             .get(query_id)
-            .map(|route| route.callbacks.clone())
+            .map(|route| route.callbacks.clone()))
     }
 
     /// A notification the program sent.
@@ -153,7 +174,7 @@ impl Router {
         };
         match method {
             method::MESSAGE => {
-                let queries = self.queries.lock().expect("the routes are not poisoned");
+                let Ok(queries) = self.routes() else { return };
                 match queries.get(query_id) {
                     Some(route) => {
                         let _ = route
@@ -164,7 +185,7 @@ impl Router {
                 }
             }
             method::ENDED => {
-                if let Some(route) = self.remove(query_id) {
+                if let Ok(Some(route)) = self.remove(query_id) {
                     let end = QueryEnd {
                         error: params
                             .get("error")
@@ -182,7 +203,9 @@ impl Router {
     /// The program's start `generation` exited: the queries it ran end.
     pub fn exited(&self, generation: u64) {
         let ended: Vec<Route> = {
-            let mut queries = self.queries.lock().expect("the routes are not poisoned");
+            let Ok(mut queries) = self.routes() else {
+                return;
+            };
             self.last_exited.fetch_max(generation, Ordering::AcqRel);
             let ids: Vec<String> = queries
                 .iter()
@@ -191,15 +214,15 @@ impl Router {
                 .collect();
             ids.iter().filter_map(|id| queries.remove(id)).collect()
         };
-        ended.into_iter().for_each(stop);
+        ended.into_iter().for_each(|route| stop(route, STOPPED));
     }
 }
 
-/// Ends a query whose program exited.
-fn stop(route: Route) {
+/// Ends a query that lost its route to the program.
+fn stop(route: Route, message: &str) {
     let _ = route.events.send(QueryEvent::Ended(QueryEnd {
         error: Some(QueryFailure {
-            message: STOPPED.to_owned(),
+            message: message.to_owned(),
             ..QueryFailure::default()
         }),
         stderr: None,
@@ -214,9 +237,13 @@ impl Handler for Router {
     ) -> BoxFuture<'static, Result<Value, RpcError>> {
         let callbacks = params["queryId"]
             .as_str()
-            .and_then(|query_id| self.callbacks(query_id));
+            .map(|query_id| self.callbacks(query_id))
+            .transpose()
+            .map(Option::flatten);
         Box::pin(async move {
-            let Some(callbacks) = callbacks else {
+            let Some(callbacks) =
+                callbacks.map_err(|_| RpcError::new(RpcError::INTERNAL, ROUTES_POISONED))?
+            else {
                 return Err(RpcError::new(
                     RpcError::FAILED,
                     "the query this is about is not running",
@@ -344,14 +371,16 @@ impl ClaudeSdk for NodePipe {
         let (events, receiver) = mpsc::unbounded_channel();
         // Routed before the start is sent: the CLI may ask for its process to be recorded
         // before the start is answered.
-        self.router.add(
+        if let Err(error) = self.router.add(
             &id,
             Route {
                 events,
                 callbacks,
                 generation: None,
             },
-        );
+        ) {
+            return Box::pin(async move { Err(error) });
+        }
         let mut hooks = start.hooks;
         hooks.retain(|_, matchers| matchers.as_array().is_some_and(|list| !list.is_empty()));
         let params = json!({
@@ -370,7 +399,7 @@ impl ClaudeSdk for NodePipe {
         Box::pin(async move {
             match request.await {
                 Ok((generation, _)) => {
-                    router.started(&id, generation);
+                    router.started(&id, generation)?;
                     Ok(Query {
                         control: Arc::new(NodeQuery {
                             id: id.clone(),
@@ -382,7 +411,7 @@ impl ClaudeSdk for NodePipe {
                     })
                 }
                 Err(error) => {
-                    router.remove(&id);
+                    let _ = router.remove(&id);
                     Err(sdk_error(method::QUERY_START)(error))
                 }
             }

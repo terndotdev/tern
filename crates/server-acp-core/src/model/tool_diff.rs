@@ -104,7 +104,12 @@ pub fn acp_tool_call_diff_unpreviewable(content: Option<&Value>) -> bool {
 
 /// `JSON.stringify(text)`.
 fn json_string(text: &str) -> String {
-    serde_json::to_string(text).expect("a string serializes")
+    #[expect(
+        clippy::expect_used,
+        reason = "serializing a string to an in-memory buffer is infallible"
+    )]
+    let encoded = serde_json::to_string(text).expect("a string serializes");
+    encoded
 }
 
 /// `/^diff --git /m.test(text)`: whether a line starts with a Git header, lines split at every

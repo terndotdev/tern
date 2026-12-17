@@ -2,9 +2,9 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 
 use super::*;
 
-fn script(path: &Path, contents: &str) {
-    fs::write(path, contents).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+fn script(path: &Path, contents: &str) -> std::io::Result<()> {
+    fs::write(path, contents)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
 }
 
 fn local(base: &Path, bin: &Path) -> LocalCodex {
@@ -24,7 +24,8 @@ async fn resolves_a_compatible_launcher_by_its_invoked_name() {
     script(
         &launcher,
         "#!/bin/sh\n[ \"${0##*/}\" = codex ] && [ \"$HOME\" = \"$CODEX_HOME\" ] || exit 1\ncase \"$*\" in\n--version) printf 'codex-cli 1.2.3\\n';;\n'app-server --help') exit 0;;\n*) exit 1;;\nesac\n",
-    );
+    )
+    .unwrap();
     symlink(&launcher, &invocation).unwrap();
     let local = local(dir.path(), &bin);
     let executable = local.resolve(|version| version == "1.2.3").await.unwrap();
@@ -42,7 +43,7 @@ async fn rejects_a_managed_alias_and_a_launcher_without_app_server() {
     fs::create_dir(&bin).unwrap();
     let invocation = bin.join("codex");
     let payload = managed.join("codex");
-    script(&payload, "#!/bin/sh\nprintf 'codex-cli 1.2.3\\n'\n");
+    script(&payload, "#!/bin/sh\nprintf 'codex-cli 1.2.3\\n'\n").unwrap();
     symlink(&payload, &invocation).unwrap();
     let local = local(dir.path(), &bin);
     assert!(local.resolve(|_| true).await.is_none());
@@ -51,6 +52,7 @@ async fn rejects_a_managed_alias_and_a_launcher_without_app_server() {
     script(
         &invocation,
         "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\nprintf 'codex-cli 1.2.3\\n'\n",
-    );
+    )
+    .unwrap();
     assert!(local.resolve(|_| true).await.is_none());
 }

@@ -217,7 +217,15 @@ pub(super) fn build_acp_standard_tool_turn_item(
                 && !(path_is_query && search_output.is_none())
             {
                 let results = match grep_results {
-                    Some(results) => serde_json::to_value(results).expect("grep results serialize"),
+                    Some(results) => {
+                        #[expect(
+                            clippy::expect_used,
+                            reason = "GrepOutputResult serializes only strings and an optional u64 with fixed object keys"
+                        )]
+                        let results =
+                            serde_json::to_value(results).expect("grep results serialize");
+                        results
+                    }
                     None => {
                         let mut result = Map::new();
                         result.insert("fileName".to_owned(), string(path));

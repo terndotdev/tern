@@ -59,7 +59,11 @@ fn config_dir(probe: &Probe) -> Option<&str> {
 #[tokio::test]
 async fn an_account_is_read_in_its_folder_and_left_to_finish() {
     let claude = Fixture::new(json!({})).await;
-    claude.scratch.sdk.answer_probes(|_| Ok(signed_in(42.0)));
+    claude
+        .scratch
+        .sdk
+        .answer_probes(|_| Ok(signed_in(42.0)))
+        .unwrap();
     let home = claude.profile("other");
 
     let reading = claude.check(&home).await.to_value();
@@ -68,14 +72,14 @@ async fn an_account_is_read_in_its_folder_and_left_to_finish() {
     assert_eq!(reading["limits"]["windows"][0]["usedPercent"], 42.0);
     assert!(reading["limits"]["checkedAt"].is_string());
 
-    let probes = claude.scratch.sdk.probes();
+    let probes = claude.scratch.sdk.probes().unwrap();
     assert_eq!(probes.len(), 1);
     assert!(probes[0].usage && probes[0].finish);
     assert_eq!(config_dir(&probes[0]), Some(home.as_str()));
 
     // The default account's sign-in is kept under no folder's name, so none is given.
     claude.claude().check_account(None).await.unwrap();
-    assert_eq!(config_dir(&claude.scratch.sdk.probes()[1]), None);
+    assert_eq!(config_dir(&claude.scratch.sdk.probes().unwrap()[1]), None);
 }
 
 #[tokio::test]
@@ -88,7 +92,11 @@ async fn a_folder_that_holds_no_account_is_refused() {
         std::fs::write(tern.join(ACCOUNTS), r#"{"defaultHome":"~/before"}"#).unwrap();
     })
     .await;
-    claude.scratch.sdk.answer_probes(|_| Ok(signed_in(1.0)));
+    claude
+        .scratch
+        .sdk
+        .answer_probes(|_| Ok(signed_in(1.0)))
+        .unwrap();
     let kept = claude.profile("kept");
     let nested = claude.profile("kept/nested");
     let profiles = claude.tern.join(PROFILES).display().to_string();
@@ -117,7 +125,7 @@ async fn a_folder_that_holds_no_account_is_refused() {
             "{path}"
         );
     }
-    assert!(claude.scratch.sdk.probes().is_empty());
+    assert!(claude.scratch.sdk.probes().unwrap().is_empty());
 
     // The instance's home now, and the one it goes back to for the default account.
     for path in [
@@ -127,15 +135,15 @@ async fn a_folder_that_holds_no_account_is_refused() {
     ] {
         claude.check(&path).await;
     }
-    assert_eq!(claude.scratch.sdk.probes().len(), 3);
+    assert_eq!(claude.scratch.sdk.probes().unwrap().len(), 3);
 }
 
 #[tokio::test]
 async fn one_probe_runs_in_a_folder_and_goes_on_without_its_caller() {
     let claude = Fixture::new(json!({})).await;
     let sdk = &claude.scratch.sdk;
-    sdk.answer_probes(|_| Ok(signed_in(1.0)));
-    sdk.hold_probes();
+    sdk.answer_probes(|_| Ok(signed_in(1.0))).unwrap();
+    sdk.hold_probes().unwrap();
     let (one, two) = (claude.profile("one"), claude.profile("two"));
 
     {
@@ -143,7 +151,7 @@ async fn one_probe_runs_in_a_folder_and_goes_on_without_its_caller() {
         tokio::pin!(caller);
         tokio::select! {
             _ = &mut caller => panic!("the probe was held"),
-            () = sdk.wait_probes(1) => {}
+            result = sdk.wait_probes(1) => { result.unwrap(); }
         }
     }
     // The caller left, and the probe still has the folder.
@@ -154,25 +162,26 @@ async fn one_probe_runs_in_a_folder_and_goes_on_without_its_caller() {
         biased;
         _ = &mut again => panic!("two probes ran in one folder"),
         _ = &mut other => panic!("the probe was held"),
-        () = sdk.wait_probes(2) => {}
+        result = sdk.wait_probes(2) => { result.unwrap(); }
     }
     let homes: Vec<_> = sdk
         .probes()
+        .unwrap()
         .iter()
         .map(|p| config_dir(p).map(str::to_owned))
         .collect();
     assert_eq!(homes, [Some(one.clone()), Some(two.clone())]);
 
-    sdk.release_probes();
+    sdk.release_probes().unwrap();
     let (again, other) = tokio::join!(again, other);
     assert!(matches!(again, Reading::Limits { .. }) && matches!(other, Reading::Limits { .. }));
-    assert_eq!(sdk.probes().len(), 3);
+    assert_eq!(sdk.probes().unwrap().len(), 3);
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_probe_that_hangs_frees_its_caller_and_keeps_its_folder() {
     let claude = Fixture::new(json!({})).await;
-    claude.scratch.sdk.hold_probes();
+    claude.scratch.sdk.hold_probes().unwrap();
     let home = claude.profile("slow");
     assert_eq!(
         claude.check(&home).await,
@@ -182,20 +191,24 @@ async fn a_probe_that_hangs_frees_its_caller_and_keeps_its_folder() {
         claude.check(&home).await,
         Reading::Failed(Failure::Unavailable)
     );
-    assert_eq!(claude.scratch.sdk.probes().len(), 1);
+    assert_eq!(claude.scratch.sdk.probes().unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn nothing_is_probed_where_a_turn_runs() {
     let claude = Fixture::new(json!({})).await;
-    claude.scratch.sdk.answer_probes(|_| Ok(signed_in(1.0)));
+    claude
+        .scratch
+        .sdk
+        .answer_probes(|_| Ok(signed_in(1.0)))
+        .unwrap();
     let home = claude.profile("busy");
     let turn = claude.scratch.homes.turn(&home);
     assert_eq!(
         claude.check(&home).await.to_value(),
         json!({ "failure": "turnRunning" })
     );
-    assert!(claude.scratch.sdk.probes().is_empty());
+    assert!(claude.scratch.sdk.probes().unwrap().is_empty());
     drop(turn);
     assert!(matches!(claude.check(&home).await, Reading::Limits { .. }));
 }

@@ -23,10 +23,18 @@ pub(crate) fn acp_unfinished_stop_message(stop_reason: Option<&str>) -> Option<&
 }
 
 /// `ACP_FENCE_OPEN_RE`.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed fence regex interpolates only the fixed JS_DOT class"
+)]
 static FENCE_OPEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!("^[ ]{{0,3}}(`{{3,}}|~{{3,}})({JS_DOT}*)$")).expect("the pattern compiles")
 });
 /// `ACP_FENCE_CLOSE_RE`.
+#[expect(
+    clippy::expect_used,
+    reason = "the short literal uses supported regex syntax"
+)]
 static FENCE_CLOSE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[ ]{0,3}(`{3,}|~{3,})[ \t]*$").expect("the pattern compiles"));
 

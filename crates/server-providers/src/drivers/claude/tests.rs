@@ -308,13 +308,16 @@ async fn a_check_says_why_the_cli_does_not_run() {
     assert_eq!(off.snapshot().get()["status"], "disabled");
     let snapshot = off.snapshot().refresh().await;
     assert_eq!(snapshot["message"], "Claude is disabled in tern settings.");
-    assert!(scratch.sdk.probes().is_empty());
+    assert!(scratch.sdk.probes().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn a_ready_check_gates_models_by_version_and_reads_the_limits() {
     let scratch = scratch();
-    scratch.sdk.answer_probes(|_| Ok(answer(json!({}), 42.0)));
+    scratch
+        .sdk
+        .answer_probes(|_| Ok(answer(json!({}), 42.0)))
+        .unwrap();
     let config = json!({
         "binaryPath": scratch.released(),
         "customModels": ["my-model", { "slug": "claude-opus-5-5", "name": "Opus Mine" }],
@@ -345,7 +348,7 @@ async fn a_ready_check_gates_models_by_version_and_reads_the_limits() {
         Some(true)
     );
 
-    let probes: Vec<SdkProbe> = scratch.sdk.probes();
+    let probes: Vec<SdkProbe> = scratch.sdk.probes().unwrap();
     assert_eq!(probes.len(), 1);
     assert!(probes[0].usage && probes[0].settings);
     let state = scratch.host.state_dir.display().to_string();
@@ -363,7 +366,8 @@ async fn a_signed_out_or_failed_probe_says_what_to_do() {
         .answer_probes(move |_| match lock(&script).clone() {
             Some(account) => Ok(answer(account, 0.0)),
             None => Err(SdkError::Closed),
-        });
+        })
+        .unwrap();
     let binary = scratch.released();
     let snapshot = scratch
         .instance(json!({ "binaryPath": binary }))
@@ -411,13 +415,16 @@ async fn without_the_sdk_a_check_says_to_install_it_and_nothing_stands_in() {
     let scratch = scratch();
     let installed = Arc::new(Mutex::new(true));
     let script = installed.clone();
-    scratch.sdk.answer_probes(move |_| {
-        if *lock(&script) {
-            Ok(answer(json!({}), 0.0))
-        } else {
-            Err(SdkError::Missing)
-        }
-    });
+    scratch
+        .sdk
+        .answer_probes(move |_| {
+            if *lock(&script) {
+                Ok(answer(json!({}), 0.0))
+            } else {
+                Err(SdkError::Missing)
+            }
+        })
+        .unwrap();
     let binary = scratch.released();
     let instance = scratch.instance(json!({ "binaryPath": binary })).await;
     let snapshot = instance.snapshot().refresh().await;
@@ -452,18 +459,21 @@ async fn limits_read_for_the_account_before_a_sign_in_change_are_never_shown() {
     let (script_calls, script_home) = (calls.clone(), home.clone());
     // Claude answers for the account signed in when the probe starts; the second and fourth
     // probes see the user switch accounts while they run.
-    scratch.sdk.answer_probes(move |_| {
-        let call = script_calls.fetch_add(1, Ordering::SeqCst) + 1;
-        let used = match call {
-            1 => 10.0,
-            2 | 4 => {
-                sign_in(&script_home, if call == 2 { "b" } else { "c" });
-                33.0
-            }
-            _ => 70.0 + call as f64,
-        };
-        Ok(answer(json!({}), used))
-    });
+    scratch
+        .sdk
+        .answer_probes(move |_| {
+            let call = script_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let used = match call {
+                1 => 10.0,
+                2 | 4 => {
+                    sign_in(&script_home, if call == 2 { "b" } else { "c" });
+                    33.0
+                }
+                _ => 70.0 + call as f64,
+            };
+            Ok(answer(json!({}), used))
+        })
+        .unwrap();
     let config =
         json!({ "binaryPath": scratch.released(), "homePath": home.display().to_string() });
     let instance = scratch.instance(config).await;
@@ -521,12 +531,15 @@ fn the_sign_in_watch_counts_only_account_changes() {
 #[tokio::test]
 async fn the_adapter_reads_the_scoped_catalog_and_the_bucket_names_a_check_recorded() {
     let scratch = scratch();
-    scratch.sdk.answer_probes(|_| {
-        let mut answer = answer(json!({ "subscriptionType": "max" }), 5.0);
-        answer["usage"]["ok"]["rate_limits"]["model_scoped"] =
-            json!([{ "display_name": "Opus 5.5", "utilization": 1 }]);
-        Ok(answer)
-    });
+    scratch
+        .sdk
+        .answer_probes(|_| {
+            let mut answer = answer(json!({ "subscriptionType": "max" }), 5.0);
+            answer["usage"]["ok"]["rate_limits"]["model_scoped"] =
+                json!([{ "display_name": "Opus 5.5", "utilization": 1 }]);
+            Ok(answer)
+        })
+        .unwrap();
     let config = json!({
         "binaryPath": scratch.released(),
         "customModels": [{ "slug": "opus", "name": "Mine", "capabilities": { "optionDescriptors": [] } }],

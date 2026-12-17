@@ -116,8 +116,6 @@ fn dynamic_tool(row: &Value) -> Value {
         .filter(|value| !value.is_empty())
         .collect::<Vec<_>>()
         .join(".");
-    let mut projected =
-        json!({"toolName": (!name.is_empty()).then_some(name.as_str()), "input": row["arguments"]});
     let presentation = if mcp {
         mcp_tool_presentation(&json!({"serverName": row["server"], "toolName": row["tool"]}))
     } else {
@@ -129,10 +127,12 @@ fn dynamic_tool(row: &Value) -> Value {
         row.get("arguments"),
         presentation["title"].as_str(),
     );
-    projected
-        .as_object_mut()
-        .expect("a tool item")
-        .extend(map(presentation));
+    let mut projected = serde_json::Map::from_iter([
+        ("toolName".into(), json!(tool_name)),
+        ("input".into(), row["arguments"].clone()),
+    ]);
+    projected.extend(map(presentation));
+    let mut projected = Value::Object(projected);
     if let Some(title) = title {
         projected["title"] = json!(title);
     }

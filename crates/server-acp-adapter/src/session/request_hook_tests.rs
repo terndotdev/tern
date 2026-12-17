@@ -129,28 +129,31 @@ async fn open_picking(option: &str, mode: &str) -> Vec<String> {
     });
     let flavor = Asking { policy_modes: true };
     let mut opening = Opening::start(input, Arc::new(flavor), host());
-    let request = opening.agent.expect("initialize").await;
+    let request = opening.agent.expect("initialize").await.unwrap();
     opening
         .agent
         .answer(
             &request,
             json!({ "protocolVersion": 1, "agentCapabilities": {} }),
         )
-        .await;
-    let request = opening.agent.expect("session/new").await;
+        .await
+        .unwrap();
+    let request = opening.agent.expect("session/new").await.unwrap();
     opening
         .agent
         .answer(&request, json!({ "sessionId": "s1", "modes": MODES() }))
-        .await;
+        .await
+        .unwrap();
     let mut set = Vec::new();
     let mut opening = Some(opening);
     loop {
         let agent = &mut opening.as_mut().unwrap().agent;
         let next = tokio::time::timeout(std::time::Duration::from_secs(5), agent.next()).await;
         let Ok(request) = next else { break };
+        let request = request.unwrap();
         assert_eq!(request["method"], "session/set_mode");
         set.push(request["params"]["modeId"].as_str().unwrap().to_owned());
-        agent.answer(&request, json!({})).await;
+        agent.answer(&request, json!({})).await.unwrap();
         if set.len() == 2 {
             break;
         }
@@ -203,7 +206,8 @@ async fn ask(harness: &mut Harness, id: u64, kind: &str) {
                 ],
             },
         }))
-        .await;
+        .await
+        .unwrap();
 }
 
 async fn respond(harness: &mut Harness, answer: Value) -> Value {
@@ -211,7 +215,7 @@ async fn respond(harness: &mut Harness, answer: Value) -> Value {
         let session = harness.runtime.session.clone();
         async move { session.respond(answer).await }
     });
-    let sent = harness.agent.next().await;
+    let sent = harness.agent.next().await.unwrap();
     answered
         .await
         .unwrap()
@@ -277,7 +281,8 @@ async fn the_flavors_own_form_answers_an_elicitation() {
                 "_meta": { "native": true },
             },
         }))
-        .await;
+        .await
+        .unwrap();
     let request = harness.next("runtime_request.updated").await;
     let request_id = request["runtimeRequest"]["id"].clone();
     let card = harness.next("turn_item.updated").await;
@@ -304,7 +309,8 @@ async fn the_agent_reads_a_file_through_the_flavor_in_the_sessions_folder() {
             "method": "fs/read_text_file",
             "params": { "sessionId": "s1", "path": "/work/a.rs" },
         }))
-        .await;
-    let answer = harness.agent.next().await;
+        .await
+        .unwrap();
+    let answer = harness.agent.next().await.unwrap();
     assert_eq!(answer["result"]["content"], "/work/a.rs in /work");
 }

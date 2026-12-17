@@ -26,6 +26,8 @@
 //! - [`driver`]: the instances that run on the flavor, as the adapter asks for them.
 //! - `flavor`: the adapter's Antigravity flavor, every hook on the helpers above.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 pub mod auth;
 pub mod client_files;
 pub mod driver;

@@ -11,6 +11,10 @@ use regex::Regex;
 const DURATION: &str = r"(?:[0-9][0-9A-Za-z_.]*|\$\(\([0-9\s+*/%-]+\)\)|\$\{[0-9A-Za-z_]+(?::?[-=][0-9][0-9A-Za-z_.]*)?\}|\$[0-9A-Za-z_]+)";
 
 /// `CLAUDE_SLEEP_TIMER_START`: `sleep <duration>`, then the end or a separator.
+#[expect(
+    clippy::expect_used,
+    reason = "the only interpolation is the fixed DURATION pattern"
+)]
 static START: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r#"\A[ \t\n]*sleep[ \t]+(?:{DURATION}|"{DURATION}"|'[0-9][0-9A-Za-z_.]*')[ \t]*(?:\z|;|&&|\n)"#
@@ -20,6 +24,10 @@ static START: LazyLock<Regex> = LazyLock::new(|| {
 
 /// `CLAUDE_SLEEP_TIMER_REPORT`: a step that only reports. Bash separates words only with spaces
 /// and tabs, so `\s` would read `true\rnpm` as `true`.
+#[expect(
+    clippy::expect_used,
+    reason = "the short literal uses supported regex syntax"
+)]
 static REPORT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[ \t]*(?:\z|(?:date|echo|printf|true|:)(?:[ \t]|\z))")
         .expect("the report pattern")

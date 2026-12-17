@@ -67,9 +67,10 @@ pub(crate) fn append_tool_content_text(content: Option<&Value>, text: &str) -> V
         }
         _ => None,
     };
-    match joined {
-        Some(block) => *next.last_mut().expect("the last block was read") = block,
-        None => next.push(text_content_block(text)),
+    if let (Some(block), Some(last)) = (joined, next.last_mut()) {
+        *last = block;
+    } else {
+        next.push(text_content_block(text));
     }
     Value::Array(next)
 }

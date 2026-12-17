@@ -68,18 +68,19 @@ async fn requests_count_from_two_to_the_thirtieth_and_errors_name_their_method()
         let connection = connection.clone();
         async move { connection.request("initialize", json!({}), None).await }
     });
-    let request = agent.next().await;
+    let request = agent.next().await.unwrap();
     assert_eq!(request["id"], 1 << 30);
     agent
         .send(json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "ok": true } }))
-        .await;
+        .await
+        .unwrap();
     assert_eq!(asked.await.unwrap().unwrap(), json!({ "ok": true }));
 
     let failed = tokio::spawn({
         let connection = connection.clone();
         async move { connection.request("session/new", json!({}), None).await }
     });
-    let request = agent.next().await;
+    let request = agent.next().await.unwrap();
     assert_eq!(request["id"], (1 << 30) + 1);
     agent
         .send(json!({
@@ -87,7 +88,8 @@ async fn requests_count_from_two_to_the_thirtieth_and_errors_name_their_method()
             "id": request["id"],
             "error": { "code": -32000, "message": "Please sign in" },
         }))
-        .await;
+        .await
+        .unwrap();
     let error = failed.await.unwrap().unwrap_err();
     assert_eq!(error.request_code(), Some(-32000));
     assert_eq!(error.method(), Some("session/new"));
@@ -98,14 +100,16 @@ async fn a_request_finds_the_notifications_before_it_handled_and_its_answer_ackn
     let (_connection, recorder, mut agent) = connect();
     agent
         .send(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "n": 1 } }))
-        .await;
+        .await
+        .unwrap();
     agent
         .send(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "n": 2 } }))
-        .await;
+        .await
+        .unwrap();
     agent
         .send(json!({ "jsonrpc": "2.0", "id": 7, "method": "session/request_permission", "params": {} }))
-        .await;
-    let answer = agent.next().await;
+        .await.unwrap();
+    let answer = agent.next().await.unwrap();
     assert_eq!(answer["id"], 7);
     assert_eq!(answer["result"]["seen"], 2);
     assert_eq!(
@@ -132,7 +136,7 @@ async fn the_agents_exit_fails_what_waits_and_is_told_once() {
         let connection = connection.clone();
         async move { connection.request("session/prompt", json!({}), None).await }
     });
-    agent.next().await;
+    agent.next().await.unwrap();
     drop(agent);
     let error = waiting.await.unwrap().unwrap_err();
     assert_eq!(error.tag(), "AcpProcessExitedError");

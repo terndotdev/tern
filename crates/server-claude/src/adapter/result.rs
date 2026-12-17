@@ -167,18 +167,34 @@ fn gateway_cooldown_reset_at(
     (seconds > 0 && (reset_ms as f64) < 8.64e15).then(|| tern_server_wire::time::iso(reset_ms))
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static GATEWAY_503: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^API Error: 503 \[[^\]\r\n]+\] \[429\]: \{"type":"error","error":\{"type":"rate_limit_error",[^\r\n]*\} \(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)"#)
         .expect("the pattern builds")
 });
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static CLI_PROXY_COOLDOWN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^API Error: Request rejected \(429\) · All credentials for model [^\s()]+ are cooling down(?: via provider [^\s()]+)? \(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)")
         .expect("the pattern builds")
 });
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static CLI_PROXY_COOLDOWN_WITH_ERROR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^API Error: Request rejected \(429\) · All credentials for model [^\s()]+ are cooling down(?: via provider [^\s()]+)? \(last error: [\s\S]*\) \(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)$")
         .expect("the pattern builds")
 });
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static RESET_AFTER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)")
         .expect("the pattern builds")
@@ -345,6 +361,10 @@ pub fn resume_restores_model_ledger(version: Option<&str>) -> bool {
     })
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static UNSUPPORTED_VERSION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^API Error: 400 Claude Code (\d+\.\d+\.\d+) does not support this model; version (\d+\.\d+\.\d+) or newer is required\.")
         .expect("the pattern builds")

@@ -30,6 +30,10 @@ const MAX_MESSAGE_FILES: usize = 256;
 const MAX_DETACHED_CHILDREN: usize = 64;
 
 /// `/^(.+):(\d+)$/`: an auto-approved call's `<sessionId>:<plannerStep>` id.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed step id regex interpolates only the fixed JS_DOT class"
+)]
 static STEP_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"^({JS_DOT}+):([0-9]+)$")).expect("step id pattern"));
 

@@ -309,9 +309,13 @@ impl Bridge {
             StartError::Spawn(format!("{}: {error}", command.program.display()))
         })?;
         let pid = child.id();
-        let stdin = child.stdin.take().expect("stdin is piped");
-        let stdout = child.stdout.take().expect("stdout is piped");
-        let stderr = child.stderr.take().expect("stderr is piped");
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(StartError::Spawn(
+                "the program started without all three standard I/O pipes".to_owned(),
+            ));
+        };
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -341,12 +345,24 @@ impl Bridge {
             let mut open = true;
             let status = loop {
                 tokio::select! {
+                    biased;
                     status = wait(&mut child, &mut killed) => break status,
-                    next = notifications.recv(), if open => match next {
+                    next = notifications.recv() => match next {
                         Some(notification) => {
                             let _ = events.send(forward(notification)).await;
                         }
-                        None => open = false,
+                        None => {
+                            open = false;
+                            // The process can lose its transport while it still waits for input.
+                            // Give a normal exit time to settle before terminating it.
+                            break match tokio::time::timeout(DRAIN, wait(&mut child, &mut killed)).await {
+                                Ok(status) => status,
+                                Err(_) => {
+                                    let _ = child.start_kill();
+                                    tokio::time::timeout(DRAIN, child.wait()).await.ok().and_then(Result::ok)
+                                }
+                            };
+                        }
                     },
                 }
             };
@@ -459,4 +475,33 @@ async fn stop(running: &mut Running) {
         let _ = kill.send(());
     }
     let _ = running.exited.wait_for(Option::is_some).await;
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::peer::NoRequests;
+
+    #[tokio::test]
+    async fn process_that_loses_its_transport_is_reaped() {
+        let mut command = Command::new("/bin/sh").arg("-c").arg(
+            r#"read -r line
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read -r line
+exec 1>&-
+read -r line"#,
+        );
+        command.clear_env = true;
+        let (bridge, mut events) = Bridge::new(Options::new(command, Arc::new(NoRequests), 1));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let client = bridge.client().await.unwrap();
+            assert_eq!(client.request("closeOutput", Value::Null).await, Err(CallError::Closed));
+            assert!(matches!(
+                events.recv().await,
+                Some(Event::Exited { generation, status: Some(_) }) if generation == client.generation
+            ));
+        })
+        .await
+        .unwrap();
+    }
 }

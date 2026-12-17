@@ -60,9 +60,24 @@ pub(crate) fn is_monitor_chatter(text: &str) -> bool {
 }
 
 static MONITOR_CHATTER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)^\s*(?:<monitor-event\s|Monitor\s+["']?[0-9a-f-]{8,}["']?\s+ended)"#)
-        .expect("the pattern compiles")
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed pattern uses supported regex syntax and is exercised by monitor_chatter_requires_a_monitor_marker"
+    )]
+    let regex =
+        Regex::new(r#"(?i)^\s*(?:<monitor-event\s|Monitor\s+["']?[0-9a-f-]{8,}["']?\s+ended)"#)
+            .expect("the pattern compiles");
+    regex
 });
+
+#[cfg(test)]
+#[test]
+fn monitor_chatter_requires_a_monitor_marker() {
+    assert!(is_monitor_chatter("  <monitor-event status=\"ended\" />"));
+    assert!(is_monitor_chatter("MONITOR 'deadbeef-1234' ended"));
+    assert!(!is_monitor_chatter("The Monitor 'deadbeef-1234' ended"));
+    assert!(!is_monitor_chatter("Monitor 'deadbeef-1234' started"));
+}
 
 impl Session {
     /// `projectAcpRuntimeSessionUpdateEffect`: an update the runtime applied, replays included.

@@ -77,9 +77,14 @@ impl AgentProcess {
             cause: error.to_string(),
         })?;
         let pid = child.id();
-        let stdin = child.stdin.take().expect("piped stdin");
-        let stdout = child.stdout.take().expect("piped stdout");
-        let mut stderr = child.stderr.take().expect("piped stderr");
+        let (Some(stdin), Some(stdout), Some(mut stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(AcpError::Spawn {
+                command: Some(spawn.command.clone()),
+                cause: "the agent started without all three standard I/O pipes".to_owned(),
+            });
+        };
         let stderr_tail = Arc::new(Mutex::new(String::new()));
         let (drained_tx, stderr_drained) = watch::channel(false);
         let tail = stderr_tail.clone();

@@ -82,26 +82,30 @@ fn api_retry(attempt: u64) -> Value {
 #[tokio::test]
 async fn a_compaction_runs_to_its_boundary_and_leaves_its_context() {
     let mut harness = started("/compact").await;
-    let query = harness.sdk.query(0);
-    query.emit(system(
-        "status",
-        json!({ "uuid": "c1", "status": "compacting" }),
-    ));
+    let query = harness.sdk.query(0).unwrap();
+    query
+        .emit(system(
+            "status",
+            json!({ "uuid": "c1", "status": "compacting" }),
+        ))
+        .unwrap();
     query.emit(system(
         "compact_boundary",
         json!({ "uuid": "c2", "compact_metadata": { "trigger": "manual", "pre_tokens": 90_000, "post_tokens": 1_200.4 } }),
-    ));
-    query.emit(system(
-        "status",
-        json!({ "uuid": "c3", "status": null, "compact_result": "success" }),
-    ));
+    )).unwrap();
+    query
+        .emit(system(
+            "status",
+            json!({ "uuid": "c3", "status": null, "compact_result": "success" }),
+        ))
+        .unwrap();
     // Claude Code echoes `/compact`'s output as its own reply.
     let mut echoed = synthetic("s1", "Compacted.");
     echoed["local_command_source"] = json!("compact");
-    query.emit(echoed);
+    query.emit(echoed).unwrap();
     let mut result = success("Compacted.");
     result["local_command"] = json!("compact");
-    query.emit(result);
+    query.emit(result).unwrap();
     let events = until_terminal(&mut harness.events).await;
 
     let compactions = items(&events, "compaction");
@@ -125,12 +129,16 @@ async fn a_compaction_runs_to_its_boundary_and_leaves_its_context() {
 #[tokio::test]
 async fn a_compaction_the_turn_ends_inside_fails() {
     let mut harness = started("/compact").await;
-    let query = harness.sdk.query(0);
-    query.emit(system(
-        "status",
-        json!({ "uuid": "c1", "status": "compacting" }),
-    ));
-    query.emit(success("Conversation too short to compact."));
+    let query = harness.sdk.query(0).unwrap();
+    query
+        .emit(system(
+            "status",
+            json!({ "uuid": "c1", "status": "compacting" }),
+        ))
+        .unwrap();
+    query
+        .emit(success("Conversation too short to compact."))
+        .unwrap();
     let events = until_terminal(&mut harness.events).await;
     let done = *items(&events, "compaction").last().unwrap();
     assert_eq!(done["status"], "failed");
@@ -141,12 +149,12 @@ async fn a_compaction_the_turn_ends_inside_fails() {
 #[tokio::test]
 async fn a_retry_recovers_once_the_api_answers_and_a_failed_turn_carries_it() {
     let mut harness = started("hello").await;
-    let query = harness.sdk.query(0);
-    query.emit(api_retry(1));
-    query.emit(api_retry(2));
-    query.emit(reply("a1", "Back."));
-    query.emit(api_retry(1));
-    query.emit(failed_result());
+    let query = harness.sdk.query(0).unwrap();
+    query.emit(api_retry(1)).unwrap();
+    query.emit(api_retry(2)).unwrap();
+    query.emit(reply("a1", "Back.")).unwrap();
+    query.emit(api_retry(1)).unwrap();
+    query.emit(failed_result()).unwrap();
     let events = until_terminal(&mut harness.events).await;
 
     let retries = items(&events, "error");
@@ -193,10 +201,15 @@ async fn after_the_budget(harness: &mut Harness) -> Vec<Value> {
 #[tokio::test]
 async fn a_request_nothing_answers_fails_the_turn() {
     let mut harness = started("hello").await;
-    harness.sdk.query(0).emit(system(
-        "status",
-        json!({ "uuid": "s1", "status": "requesting" }),
-    ));
+    harness
+        .sdk
+        .query(0)
+        .unwrap()
+        .emit(system(
+            "status",
+            json!({ "uuid": "s1", "status": "requesting" }),
+        ))
+        .unwrap();
     // The frame is read before time moves.
     while harness
         .session
@@ -211,21 +224,15 @@ async fn a_request_nothing_answers_fails_the_turn() {
     let terminal = of_type(&events, "turn.terminal")[0];
     assert_eq!(terminal["status"], "failed");
     assert_eq!(terminal["failure"]["code"], "claude_request_unanswered");
-    assert!(
-        harness
-            .sdk
-            .query(0)
-            .sent()
-            .contains(&crate::pipe::fake::Sent::Control(
-                crate::pipe::Control::Interrupt
-            ))
-    );
+    assert!(harness.sdk.query(0).unwrap().sent().unwrap().contains(
+        &crate::pipe::fake::Sent::Control(crate::pipe::Control::Interrupt)
+    ));
 }
 
 #[tokio::test]
 async fn a_turn_retrying_past_the_budget_is_stopped_and_fails() {
     let mut harness = started("hello").await;
-    harness.sdk.query(0).emit(api_retry(1));
+    harness.sdk.query(0).unwrap().emit(api_retry(1)).unwrap();
     // The retry's row shows before time moves.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -249,20 +256,26 @@ async fn a_turn_retrying_past_the_budget_is_stopped_and_fails() {
 #[tokio::test]
 async fn warnings_show_and_a_stop_hooks_passive_note_does_not() {
     let mut harness = started("hello").await;
-    let query = harness.sdk.query(0);
-    query.emit(system(
-        "informational",
-        json!({ "uuid": "n1", "level": "warning", "content": "Disk almost full" }),
-    ));
-    query.emit(system(
-        "informational",
-        json!({ "uuid": "n2", "level": "notice", "content": "Stop says: lint passed" }),
-    ));
-    query.emit(system(
-        "informational",
-        json!({ "uuid": "n3", "level": "info", "content": "Loaded settings" }),
-    ));
-    query.emit(success("Disk almost full"));
+    let query = harness.sdk.query(0).unwrap();
+    query
+        .emit(system(
+            "informational",
+            json!({ "uuid": "n1", "level": "warning", "content": "Disk almost full" }),
+        ))
+        .unwrap();
+    query
+        .emit(system(
+            "informational",
+            json!({ "uuid": "n2", "level": "notice", "content": "Stop says: lint passed" }),
+        ))
+        .unwrap();
+    query
+        .emit(system(
+            "informational",
+            json!({ "uuid": "n3", "level": "info", "content": "Loaded settings" }),
+        ))
+        .unwrap();
+    query.emit(success("Disk almost full")).unwrap();
     let events = until_terminal(&mut harness.events).await;
     let notices = items(&events, "system_notice");
     assert_eq!(notices.len(), 1);
@@ -274,19 +287,24 @@ async fn warnings_show_and_a_stop_hooks_passive_note_does_not() {
 #[tokio::test]
 async fn an_mcp_server_needing_a_sign_in_is_announced_once_with_the_result() {
     let mut harness = started("hello").await;
-    harness.sdk.answer_control(
-        "mcpServerStatus",
-        Ok(json!([
-            { "name": "linear", "status": "needs-auth", "scope": "user" },
-            { "name": "claude.ai Gmail", "status": "needs-auth", "scope": "claudeai" },
-        ])),
-    );
-    let query = harness.sdk.query(0);
-    query.emit(system(
-        "init",
-        json!({ "mcp_servers": [{ "name": "linear", "status": "pending" }] }),
-    ));
-    query.emit(success("Done."));
+    harness
+        .sdk
+        .answer_control(
+            "mcpServerStatus",
+            Ok(json!([
+                { "name": "linear", "status": "needs-auth", "scope": "user" },
+                { "name": "claude.ai Gmail", "status": "needs-auth", "scope": "claudeai" },
+            ])),
+        )
+        .unwrap();
+    let query = harness.sdk.query(0).unwrap();
+    query
+        .emit(system(
+            "init",
+            json!({ "mcp_servers": [{ "name": "linear", "status": "pending" }] }),
+        ))
+        .unwrap();
+    query.emit(success("Done.")).unwrap();
     let events = until_terminal(&mut harness.events).await;
     let notices = items(&events, "system_notice");
     assert_eq!(notices.len(), 1);
@@ -298,9 +316,9 @@ async fn an_mcp_server_needing_a_sign_in_is_announced_once_with_the_result() {
         .start_turn(turn_input("a2", "again"))
         .await
         .unwrap();
-    let query = harness.sdk.query(0);
-    query.wait_sent(2).await;
-    query.emit(success("Done again."));
+    let query = harness.sdk.query(0).unwrap();
+    query.wait_sent(2).await.unwrap();
+    query.emit(success("Done again.")).unwrap();
     let events = until_terminal(&mut harness.events).await;
     assert!(items(&events, "system_notice").is_empty());
 }
@@ -308,10 +326,10 @@ async fn an_mcp_server_needing_a_sign_in_is_announced_once_with_the_result() {
 #[tokio::test]
 async fn a_goal_claude_worked_under_completes_with_the_turn() {
     let mut harness = started("/goal ship it").await;
-    let query = harness.sdk.query(0);
-    query.emit(synthetic("g1", "Goal set: ship it"));
-    query.emit(reply("a1", "Shipped."));
-    query.emit(success("Shipped."));
+    let query = harness.sdk.query(0).unwrap();
+    query.emit(synthetic("g1", "Goal set: ship it")).unwrap();
+    query.emit(reply("a1", "Shipped.")).unwrap();
+    query.emit(success("Shipped.")).unwrap();
     let events = until_terminal(&mut harness.events).await;
     // The acknowledgement is the goal's row, not a reply.
     let replies = items(&events, "assistant_message");
@@ -327,16 +345,18 @@ async fn a_goal_claude_worked_under_completes_with_the_turn() {
 #[tokio::test]
 async fn a_stop_hook_that_continues_the_turn_is_shown() {
     let mut harness = started("hello").await;
-    let query = harness.sdk.query(0);
-    query.emit(reply("a1", "Done."));
-    query.emit(json!({
-        "type": "user",
-        "parent_tool_use_id": null,
-        "isSynthetic": true,
-        "uuid": "hook-1",
-        "message": { "role": "user", "content": "Stop hook feedback:\nRun the tests first. " },
-    }));
-    query.emit(success("Done."));
+    let query = harness.sdk.query(0).unwrap();
+    query.emit(reply("a1", "Done.")).unwrap();
+    query
+        .emit(json!({
+            "type": "user",
+            "parent_tool_use_id": null,
+            "isSynthetic": true,
+            "uuid": "hook-1",
+            "message": { "role": "user", "content": "Stop hook feedback:\nRun the tests first. " },
+        }))
+        .unwrap();
+    query.emit(success("Done.")).unwrap();
     let events = until_terminal(&mut harness.events).await;
     let notes = items(&events, "notification");
     assert_eq!(notes.len(), 1);

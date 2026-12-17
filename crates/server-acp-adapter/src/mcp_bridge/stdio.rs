@@ -2,14 +2,14 @@
 //! writes to the thread's HTTP endpoint and each message the endpoint answers back as a line.
 //! Messages are relayed as they are, without reading them as MCP.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 
 use super::BridgeError;
 use super::http::{Endpoint, McpSession, Payloads, TOOL_EXPOSURE_HEADER, discard};
@@ -37,6 +37,12 @@ struct Relay {
 }
 
 impl Relay {
+    fn session(&self) -> Result<MutexGuard<'_, McpSession>, BridgeError> {
+        self.session
+            .lock()
+            .map_err(|_| BridgeError::new("the MCP session state is poisoned; restart the bridge"))
+    }
+
     fn write(&self, message: &Value) {
         let _ = self.output.send(message.to_string());
     }
@@ -65,14 +71,14 @@ impl Relay {
     }
 
     async fn try_forward(&self, line: String, id: Option<&Value>) -> Result<(), BridgeError> {
-        let session = self.session.lock().unwrap().clone();
+        let session = self.session()?.clone();
         let extra: Vec<_> = self
             .tool_exposure
             .iter()
             .map(|mode| (TOOL_EXPOSURE_HEADER, mode.clone()))
             .collect();
         let response = self.endpoint.post(&session, &extra, line).await?;
-        self.session.lock().unwrap().adopt(&response);
+        self.session()?.adopt(&response);
         if !response.status().is_success() {
             if let Some(id) = id {
                 self.respond_with_error(
@@ -95,7 +101,7 @@ impl Relay {
                 payload => vec![payload],
             };
             for entry in entries {
-                self.session.lock().unwrap().note_protocol_version(&entry);
+                self.session()?.note_protocol_version(&entry);
                 self.write(&entry);
             }
         }
@@ -113,44 +119,82 @@ pub async fn run_stdio_bridge(
     input: impl AsyncRead + Unpin,
     mut output: impl AsyncWrite + Unpin + Send + 'static,
 ) -> Result<(), BridgeError> {
+    let endpoint = Endpoint::new(&options.endpoint, &options.authorization)?;
     let (sender, mut lines) = mpsc::unbounded_channel::<String>();
-    let writer = tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         while let Some(line) = lines.recv().await {
-            let written = async {
-                output.write_all(line.as_bytes()).await?;
-                output.write_all(b"\n").await?;
-                output.flush().await
-            };
-            if written.await.is_err() {
-                break;
-            }
+            output.write_all(line.as_bytes()).await?;
+            output.write_all(b"\n").await?;
+            output.flush().await?;
         }
+        Ok::<(), std::io::Error>(())
     });
     let relay = Arc::new(Relay {
-        endpoint: Endpoint::new(&options.endpoint, &options.authorization)?,
+        endpoint,
         tool_exposure: options.tool_exposure,
         session: Mutex::new(McpSession::default()),
         output: sender,
     });
+
+    let result = tokio::select! {
+        result = &mut writer => return writer_result(result),
+        result = relay_input(&relay, input) => result,
+    };
+    drop(relay);
+    if let Err(error) = result {
+        writer.abort();
+        return Err(error);
+    }
+    writer_result(writer.await)
+}
+
+fn writer_result(result: Result<std::io::Result<()>, JoinError>) -> Result<(), BridgeError> {
+    result
+        .map_err(|error| worker_error("writer", error))?
+        .map_err(|error| {
+            BridgeError::new(format!("could not write the MCP bridge output: {error}"))
+        })
+}
+
+fn worker_error(worker: &str, error: JoinError) -> BridgeError {
+    let failure = if error.is_panic() {
+        "panicked"
+    } else {
+        "was cancelled"
+    };
+    BridgeError::new(format!("the MCP bridge {worker} {failure}"))
+}
+
+async fn relay_input(relay: &Arc<Relay>, input: impl AsyncRead + Unpin) -> Result<(), BridgeError> {
     let mut running = JoinSet::new();
     let mut barrier: Shared<BoxFuture<'static, ()>> = async {}.boxed().shared();
     let mut input = BufReader::new(input);
     let mut buffer = Vec::new();
     loop {
-        buffer.clear();
-        match input.read_until(b'\n', &mut buffer).await {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
+        let read = tokio::select! {
+            result = running.join_next(), if !running.is_empty() => {
+                if let Some(Err(error)) = result {
+                    return Err(worker_error("request worker", error));
+                }
+                continue;
+            }
+            result = input.read_until(b'\n', &mut buffer) => result,
+        };
+        let read = read.map_err(|error| {
+            BridgeError::new(format!("could not read the MCP bridge input: {error}"))
+        })?;
+        if read == 0 && buffer.is_empty() {
+            break;
         }
-        while running.try_join_next().is_some() {}
         let line = String::from_utf8_lossy(&buffer);
         let line = line.strip_suffix('\n').unwrap_or(&line);
         let line = line.strip_suffix('\r').unwrap_or(line).to_owned();
-        dispatch(&relay, &mut running, &mut barrier, line);
+        buffer.clear();
+        dispatch(relay, &mut running, &mut barrier, line);
     }
-    while running.join_next().await.is_some() {}
-    drop(relay);
-    let _ = writer.await;
+    while let Some(result) = running.join_next().await {
+        result.map_err(|error| worker_error("request worker", error))?;
+    }
     Ok(())
 }
 
@@ -209,7 +253,8 @@ fn dispatch(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_tool_exposure;
+    use super::*;
+    use std::time::Duration;
 
     #[test]
     fn only_the_deferred_tool_exposures_are_sent() {
@@ -223,5 +268,43 @@ mod tests {
         );
         assert_eq!(parse_tool_exposure(Some("all")), None);
         assert_eq!(parse_tool_exposure(None), None);
+    }
+
+    #[tokio::test]
+    async fn malformed_input_keeps_its_wire_error_and_closed_output_fails() {
+        let (reader, mut input) = tokio::io::duplex(256);
+        let (writer, output) = tokio::io::duplex(256);
+        let bridge = tokio::spawn(run_stdio_bridge(
+            StdioBridge {
+                endpoint: "http://127.0.0.1:1/mcp".into(),
+                authorization: "Bearer fixture".into(),
+                tool_exposure: None,
+            },
+            reader,
+            writer,
+        ));
+        let mut output = BufReader::new(output).lines();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            input.write_all(b"malformed\n").await.unwrap();
+            let response = output.next_line().await.unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&response).unwrap(),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": { "code": -32700, "message": "Parse error" },
+                }),
+            );
+            drop(output);
+            input.write_all(b"malformed\n").await.unwrap();
+            let error = bridge.await.unwrap().unwrap_err();
+            assert!(
+                error
+                    .message
+                    .contains("could not write the MCP bridge output")
+            );
+        })
+        .await
+        .unwrap();
     }
 }

@@ -102,7 +102,7 @@ fn open_input(dir: &Path) -> Value {
 /// tern's pull request linking to an agent that takes it.
 async fn opened(dir: &Path) -> Harness {
     let mut opening = Opening::start(open_input(dir), flavor(dir), host());
-    let request = opening.agent.expect("initialize").await;
+    let request = opening.agent.expect("initialize").await.unwrap();
     assert_eq!(
         request["params"]["clientInfo"],
         json!({ "name": "tern", "title": "tern", "version": "1.2.3" })
@@ -120,8 +120,8 @@ async fn opened(dir: &Path) -> Harness {
                 "agentCapabilities": { "_meta": { "antigravity": { "systemPrompt": { "append": true } } } },
             }),
         )
-        .await;
-    let request = opening.agent.next().await;
+        .await.unwrap();
+    let request = opening.agent.next().await.unwrap();
     assert_eq!(request["method"], "session/new", "no authenticate first");
     assert_eq!(
         request["params"]["_meta"]["antigravity"]["systemPrompt"]["append"],
@@ -139,7 +139,8 @@ async fn opened(dir: &Path) -> Harness {
                 },
             }),
         )
-        .await;
+        .await
+        .unwrap();
     opening.opened().await
 }
 
@@ -289,12 +290,16 @@ async fn a_managed_instance_runs_what_the_registry_prepares_and_tells_it_how_the
     let flavor = managed(dir.path(), registry.clone());
     assert_eq!(flavor.supports_native_goals(), Some(true));
     let mut opening = Opening::start(open_input(dir.path()), flavor, host());
-    let request = opening.agent.expect("initialize").await;
-    opening.agent.answer(&request, initialize("1.5.9")).await;
-    let request = opening.agent.expect("authenticate").await;
+    let request = opening.agent.expect("initialize").await.unwrap();
+    opening
+        .agent
+        .answer(&request, initialize("1.5.9"))
+        .await
+        .unwrap();
+    let request = opening.agent.expect("authenticate").await.unwrap();
     assert_eq!(request["params"]["methodId"], "gemini-api-key");
-    opening.agent.answer(&request, json!({})).await;
-    let request = opening.agent.expect("session/new").await;
+    opening.agent.answer(&request, json!({})).await.unwrap();
+    let request = opening.agent.expect("session/new").await.unwrap();
     opening
         .agent
         .answer(
@@ -307,7 +312,8 @@ async fn a_managed_instance_runs_what_the_registry_prepares_and_tells_it_how_the
                 },
             }),
         )
-        .await;
+        .await
+        .unwrap();
     let mut harness = opening.opened().await;
     harness
         .agent
@@ -315,7 +321,8 @@ async fn a_managed_instance_runs_what_the_registry_prepares_and_tells_it_how_the
             "s1",
             json!({ "sessionUpdate": "available_commands_update", "availableCommands": [] }),
         )
-        .await;
+        .await
+        .unwrap();
     let cwd = dir.path().display().to_string();
     let heard = |call: &Value| registry.calls().contains(call);
     let event = json!({ "event": "agy", "tag": "AvailableCommandsUpdated" });
@@ -360,8 +367,12 @@ async fn a_version_the_registry_refuses_fails_the_start_and_a_needed_sign_in_tel
         managed(dir.path(), registry.clone()),
         host(),
     );
-    let request = opening.agent.expect("initialize").await;
-    opening.agent.answer(&request, initialize("1.2.0")).await;
+    let request = opening.agent.expect("initialize").await.unwrap();
+    opening
+        .agent
+        .answer(&request, initialize("1.2.0"))
+        .await
+        .unwrap();
     let failure = opening.failure().await;
     assert!(matches!(
         failure,
@@ -375,13 +386,18 @@ async fn a_version_the_registry_refuses_fails_the_start_and_a_needed_sign_in_tel
         managed(dir.path(), registry.clone()),
         host(),
     );
-    let request = opening.agent.expect("initialize").await;
-    opening.agent.answer(&request, initialize("1.5.9")).await;
-    let request = opening.agent.expect("authenticate").await;
+    let request = opening.agent.expect("initialize").await.unwrap();
+    opening
+        .agent
+        .answer(&request, initialize("1.5.9"))
+        .await
+        .unwrap();
+    let request = opening.agent.expect("authenticate").await.unwrap();
     opening
         .agent
         .fail(&request, -32000, "Authentication required")
-        .await;
+        .await
+        .unwrap();
     opening.failure().await;
     assert!(
         registry
@@ -464,9 +480,13 @@ async fn an_antigravity_session_uses_the_model_option_announced_during_open() {
     let mut input = open_input(dir.path());
     input["modelSelection"]["model"] = json!("fixture-pro");
     let mut opening = Opening::start(input, flavor(dir.path()), host());
-    let request = opening.agent.expect("initialize").await;
-    opening.agent.answer(&request, initialize("1.5.25")).await;
-    let request = opening.agent.expect("session/new").await;
+    let request = opening.agent.expect("initialize").await.unwrap();
+    opening
+        .agent
+        .answer(&request, initialize("1.5.25"))
+        .await
+        .unwrap();
+    let request = opening.agent.expect("session/new").await.unwrap();
     let mut model = json!({
         "id": "live-model", "category": "model", "type": "select", "name": "Model",
         "currentValue": "fixture-flash",
@@ -483,7 +503,8 @@ async fn an_antigravity_session_uses_the_model_option_announced_during_open() {
                 "sessionUpdate": "config_option_update", "configOptions": [model]
             }),
         )
-        .await;
+        .await
+        .unwrap();
     opening
         .agent
         .answer(
@@ -496,12 +517,14 @@ async fn an_antigravity_session_uses_the_model_option_announced_during_open() {
                 },
             }),
         )
-        .await;
+        .await
+        .unwrap();
     let request = tokio::time::timeout(
         Duration::from_secs(5),
         opening.agent.expect("session/set_config_option"),
     )
     .await
+    .unwrap()
     .unwrap();
     assert_eq!(request["params"]["configId"], "live-model");
     assert_eq!(request["params"]["value"], "fixture-pro");
@@ -509,7 +532,8 @@ async fn an_antigravity_session_uses_the_model_option_announced_during_open() {
     opening
         .agent
         .answer(&request, json!({ "configOptions": [model] }))
-        .await;
+        .await
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(5), opening.opened())
         .await
         .unwrap();
@@ -520,14 +544,19 @@ async fn the_users_agy_without_a_sign_in_fails_the_open_without_starting_a_googl
     let dir = agy_folder();
     let flavor = flavor(dir.path());
     let mut opening = Opening::start(open_input(dir.path()), flavor.clone(), host());
-    let request = opening.agent.expect("initialize").await;
-    opening.agent.answer(&request, initialize("1.5.25")).await;
-    let request = opening.agent.next().await;
+    let request = opening.agent.expect("initialize").await.unwrap();
+    opening
+        .agent
+        .answer(&request, initialize("1.5.25"))
+        .await
+        .unwrap();
+    let request = opening.agent.next().await.unwrap();
     assert_eq!(request["method"], "session/new", "no authenticate first");
     opening
         .agent
         .fail(&request, -32000, "Authentication required")
-        .await;
+        .await
+        .unwrap();
     // An `authenticate` sent now would wait for an answer that never comes.
     let failure = tokio::time::timeout(Duration::from_secs(10), opening.failure())
         .await
@@ -544,9 +573,13 @@ async fn a_quota_that_refuses_the_session_is_the_turns_usage_limit() {
     let dir = agy_folder();
     let flavor = flavor(dir.path());
     let mut opening = Opening::start(open_input(dir.path()), flavor.clone(), host());
-    let request = opening.agent.expect("initialize").await;
-    opening.agent.answer(&request, initialize("1.5.25")).await;
-    let request = opening.agent.expect("session/new").await;
+    let request = opening.agent.expect("initialize").await.unwrap();
+    opening
+        .agent
+        .answer(&request, initialize("1.5.25"))
+        .await
+        .unwrap();
+    let request = opening.agent.expect("session/new").await.unwrap();
     opening
         .agent
         .send(json!({
@@ -558,7 +591,7 @@ async fn a_quota_that_refuses_the_session_is_the_turns_usage_limit() {
                 "data": { "details": r#"{"error":{"code":429,"details":[{"quotaResetTimeStamp":"2099-01-01T00:00:00Z"}]}}"# },
             },
         }))
-        .await;
+        .await.unwrap();
     let cause = opening.failure().await;
     let error = errors::open_session("antigravity", "ps1", false, &cause).into_adapter_error();
     let data = failure_data(with_usage_limit(&*flavor, &cause, error));
@@ -585,7 +618,7 @@ async fn prompted(harness: &mut Harness, dir: &Path) -> Value {
         .run(Operation::StartTurn, input)
         .await
         .expect("the turn starts");
-    harness.agent.expect("session/prompt").await
+    harness.agent.expect("session/prompt").await.unwrap()
 }
 
 #[tokio::test]
@@ -594,7 +627,7 @@ async fn a_prompt_agy_fails_on_its_quota_ends_the_turn_as_limited() {
     let mut harness = opened(dir.path()).await;
     let request = prompted(&mut harness, dir.path()).await;
     let message = "You have exhausted your capacity on this model. Your quota will reset after 1h.";
-    harness.agent.fail(&request, -32603, message).await;
+    harness.agent.fail(&request, -32603, message).await.unwrap();
     let terminal = harness.next("turn.terminal").await;
     assert_eq!(terminal["status"], "failed");
     assert_eq!(terminal["failure"]["class"], "usage_limit");
@@ -620,7 +653,11 @@ async fn a_quota_only_the_session_log_tells_ends_a_failed_prompt_as_limited() {
         [error.as_bytes().to_vec()],
     )
     .unwrap();
-    harness.agent.fail(&request, -32603, "Internal error").await;
+    harness
+        .agent
+        .fail(&request, -32603, "Internal error")
+        .await
+        .unwrap();
     let terminal = harness.next("turn.terminal").await;
     assert_eq!(terminal["failure"]["class"], "usage_limit");
     assert!(terminal["failure"]["resetAt"].is_string(), "{terminal}");
@@ -631,11 +668,12 @@ async fn a_sign_in_link_on_stdout_fails_the_open_as_sign_in_required() {
     let dir = agy_folder();
     let flavor = flavor(dir.path());
     let mut opening = Opening::start(open_input(dir.path()), flavor.clone(), host());
-    opening.agent.expect("initialize").await;
+    opening.agent.expect("initialize").await.unwrap();
     opening
         .agent
         .send_line(&format!("{ANTIGRAVITY_AUTH_STDOUT_PREFIX}{LINK}"))
-        .await;
+        .await
+        .unwrap();
     let failure = opening.failure().await;
     assert!(matches!(
         &failure,
@@ -659,7 +697,7 @@ async fn a_read_tern_served_completes_its_tool_call() {
         .run(Operation::StartTurn, input)
         .await
         .expect("the turn starts");
-    harness.agent.expect("session/prompt").await;
+    harness.agent.expect("session/prompt").await.unwrap();
     let path = file.display().to_string();
     harness
         .agent
@@ -674,7 +712,8 @@ async fn a_read_tern_served_completes_its_tool_call() {
                 "locations": [{ "path": path }],
             }),
         )
-        .await;
+        .await
+        .unwrap();
     harness
         .agent
         .send(json!({
@@ -683,8 +722,9 @@ async fn a_read_tern_served_completes_its_tool_call() {
             "method": "fs/read_text_file",
             "params": { "sessionId": "s1", "path": path },
         }))
-        .await;
-    let answer = harness.agent.next().await;
+        .await
+        .unwrap();
+    let answer = harness.agent.next().await.unwrap();
     assert_eq!(answer["id"], 7);
     assert_eq!(answer["result"]["content"], "hello");
     let completed = tokio::time::timeout(Duration::from_secs(10), async {
@@ -725,7 +765,7 @@ async fn a_pending_edit_is_placed_at_its_line_in_the_file_it_changes() {
         .run(Operation::StartTurn, input)
         .await
         .expect("the turn starts");
-    harness.agent.expect("session/prompt").await;
+    harness.agent.expect("session/prompt").await.unwrap();
     let path = file.display().to_string();
     harness
         .agent
@@ -751,7 +791,8 @@ async fn a_pending_edit_is_placed_at_its_line_in_the_file_it_changes() {
                 },
             }),
         )
-        .await;
+        .await
+        .unwrap();
     let edit = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let item = harness.next("turn_item.updated").await;
