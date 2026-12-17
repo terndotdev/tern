@@ -1,6 +1,6 @@
 [package]
 name = "tern-providers-view"
-description = "Providers views: the AI services settings, the Claude accounts, the switch between them, and the usage items of the status bar"
+description = "Providers views: the model picker, the AI services settings, the Claude accounts, the switch between them, and the thread panel's usage limits"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -26,7 +26,8 @@ tern-ui.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-# The example shows the settings on a fake server's providers.
+# The examples show the settings, the model picker and the usage limits on a
+# fake server's providers.
 tern-providers = { workspace = true, features = ["testing"] }
 
 [lints]

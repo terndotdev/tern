@@ -65,6 +65,7 @@ pub struct Text {
     pub accounts: &'static AccountStrings,
     pub comparison: &'static UsageComparison,
     pub model_picker: &'static ModelPickerStrings,
+    pub limits: &'static LimitsStrings,
     /// Words other features show too.
     pub cancel: &'static str,
     pub remove: &'static str,
@@ -536,6 +537,7 @@ static EN: Text = Text {
         missing: "No usage reading yet",
     },
     model_picker: &EN_MODEL_PICKER,
+    limits: &EN_LIMITS,
     cancel: "Cancel",
     remove: "Remove",
     choose_ellipsis: "Choose…",
@@ -799,6 +801,7 @@ static KO: Text = Text {
         missing: "아직 확인한 사용량이 없어요",
     },
     model_picker: &KO_MODEL_PICKER,
+    limits: &KO_LIMITS,
     cancel: "취소",
     remove: "제거",
     choose_ellipsis: "선택…",
@@ -1163,4 +1166,92 @@ static KO_MODEL_PICKER: ModelPickerStrings = ModelPickerStrings {
     option_off: "꺼짐",
     speed_standard: "표준",
     speed_fast: "빠름",
+};
+
+/// The usage limits in the thread panel, their menu and the dialogs that
+/// redeem a reset and allow usage access.
+pub struct LimitsStrings {
+    pub all_hidden: &'static str,
+    pub order_save_failed: &'static str,
+    /// The menu item that opens a provider's usage page.
+    pub usage_page_of: fn(&str) -> String,
+    /// A provider's entry in the menu that chooses which show in the thread panel.
+    pub menu_item: fn(&str) -> String,
+    pub needs_access: &'static str,
+    pub unavailable: &'static str,
+    pub not_checked: &'static str,
+    pub refresh: &'static str,
+    pub allow_access: &'static str,
+    pub allow_access_title: &'static str,
+    pub allow_access_body: fn(&str) -> String,
+    pub allow: &'static str,
+    /// The menu item that redeems a banked reset: the provider, the kind of
+    /// reset when it has several, how many are left and when they expire.
+    pub use_reset_of: fn(&str, Option<&str>, u64, Option<&str>) -> String,
+    pub use_reset: &'static str,
+    pub use_reset_title: &'static str,
+    pub use_reset_body: &'static str,
+    pub use_reset_option_body: fn(&str, &str) -> String,
+}
+
+static EN_LIMITS: LimitsStrings = LimitsStrings {
+    all_hidden: "Every agent is hidden. Right-click here to show them.",
+    order_save_failed: "Could not save the usage limits order.",
+    usage_page_of: |name| format!("Open {name} Usage Page"),
+    menu_item: |name| format!("{name} Usage"),
+    needs_access: "Allow usage access to show this provider's limits.",
+    unavailable: "Could not read limits.",
+    not_checked: "Not checked",
+    refresh: "Refresh Usage Limits",
+    allow_access: "Allow Usage Access",
+    allow_access_title: "Allow usage access?",
+    allow_access_body: |name| {
+        format!(
+            "The server will read {name}'s sign-in and local usage files to show its limits. This is saved on the server."
+        )
+    },
+    allow: "Allow",
+    use_reset_of: |name, kind, count, expires| {
+        let what = kind.map_or_else(|| name.to_owned(), |kind| format!("{name} {kind}"));
+        match expires {
+            Some(expires) => format!("Reset {what} Now ({count} left, expires in {expires})…"),
+            None => format!("Reset {what} Now ({count} left)…"),
+        }
+    },
+    use_reset: "Reset Now",
+    use_reset_title: "Use a reset credit?",
+    use_reset_body: "This redeems one credit on your account and clears the current limit windows. It cannot be undone.",
+    use_reset_option_body: |label, description| {
+        format!("{label}: {description} This cannot be undone.")
+    },
+};
+
+static KO_LIMITS: LimitsStrings = LimitsStrings {
+    all_hidden: "모든 에이전트를 숨겼어요. 여기를 우클릭해서 다시 보이게 하세요.",
+    order_save_failed: "사용량 한도를 표시할 순서를 저장하지 못했어요.",
+    usage_page_of: |name| format!("{name} 사용량 페이지 열기"),
+    menu_item: |name| format!("{name} 사용량"),
+    needs_access: "한도를 보려면 사용량 접근을 허용하세요.",
+    unavailable: "한도를 읽지 못했어요.",
+    not_checked: "확인 안 됨",
+    refresh: "사용량 한도 새로고침",
+    allow_access: "사용량 접근 허용",
+    allow_access_title: "사용량 접근을 허용할까요?",
+    allow_access_body: |name| {
+        format!(
+            "한도를 확인하려고 서버가 {name}의 로그인 정보와 로컬 사용량 파일을 읽어요. 이 설정은 서버에 저장돼요."
+        )
+    },
+    allow: "허용",
+    use_reset_of: |name, kind, count, expires| {
+        let what = kind.map_or_else(|| name.to_owned(), |kind| format!("{name} {kind}"));
+        match expires {
+            Some(expires) => format!("{what} 지금 재설정 ({count}개 남음, {expires} 후 만료)…"),
+            None => format!("{what} 지금 재설정 ({count}개 남음)…"),
+        }
+    },
+    use_reset: "지금 재설정",
+    use_reset_title: "재설정 크레딧을 사용할까요?",
+    use_reset_body: "계정의 크레딧 하나를 써서 지금 한도를 재설정해요. 되돌릴 수 없어요.",
+    use_reset_option_body: |label, description| format!("{label}: {description} 되돌릴 수 없어요."),
 };
