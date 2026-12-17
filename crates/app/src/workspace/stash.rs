@@ -137,7 +137,12 @@ impl Workspace {
                 panel.update(cx, |panel, cx| panel.leave_stash(cx));
             }
         }
-        if folder == self.stashes.folder {
+        // An agent may have opened the tab of a thread in the same folder while
+        // another thread showed, with nothing read yet.
+        let unread = self.source_control_open()
+            && self.stashes.list.is_none()
+            && self.stashes._list_task.is_none();
+        if folder == self.stashes.folder && !unread {
             return;
         }
         self.stashes.folder = folder;

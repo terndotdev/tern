@@ -23,7 +23,7 @@ use tern_terminal_view::{TerminalEvent, TerminalView};
 /// shown so far.
 #[derive(Default)]
 pub(super) struct ServerTerminals {
-    sessions: Sessions,
+    pub(super) sessions: Sessions,
     views: HashMap<(ThreadId, String), (Entity<TerminalView>, Subscription)>,
 }
 
@@ -553,7 +553,7 @@ impl Workspace {
         }
     }
 
-    fn remember_drawer_closed(&mut self, cx: &mut App) {
+    pub(super) fn remember_drawer_closed(&mut self, cx: &mut App) {
         self.restore_drawer_on_launch = false;
         prefs::update_panels(
             |panels| panels.set_mode(Surface::Terminal, PanelMode::Collapsed),

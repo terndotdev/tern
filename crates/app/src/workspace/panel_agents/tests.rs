@@ -1,0 +1,263 @@
+use gpui_kit::{Context, TestAppContext};
+use tern_backend::{Backend, Recorded};
+use tern_core::panel::{PanelTab, ToolTab};
+use tern_protocol::command::Command;
+use tern_protocol::ids::ThreadId;
+use tern_protocol::preview_automation::{PanelOpened, PanelTarget};
+use tern_protocol::project::ReadFileResult;
+
+use super::Doing;
+use crate::prefs;
+use crate::workspace::test_support::{self, FOLDER, SERVER, open_window};
+use crate::workspace::{ServerKey, Window, Workspace};
+
+fn run(test: &str) {
+    test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
+}
+
+fn id(id: &str) -> ThreadId {
+    ThreadId(id.into())
+}
+
+fn open(
+    this: &mut Workspace,
+    thread: &str,
+    panel: PanelTarget,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<PanelOpened, String> {
+    match this.open_agents_panel(&id(thread), panel, window, cx)? {
+        Doing::Done(opened) => Ok(opened),
+        Doing::File(_) | Doing::SideChat(_) => panic!("it waits for the server"),
+    }
+}
+
+fn terminal(id: Option<&str>, fresh: bool) -> PanelTarget {
+    PanelTarget::Terminal {
+        terminal_id: id.map(str::to_owned),
+        fresh,
+    }
+}
+
+const TOOLS: [(PanelTarget, ToolTab); 4] = [
+    (PanelTarget::Search, ToolTab::Search),
+    (PanelTarget::SourceControl, ToolTab::SourceControl),
+    (PanelTarget::Changes, ToolTab::Changes),
+    (PanelTarget::WorkBoard, ToolTab::WorkBoard),
+];
+
+#[test]
+fn a_tab_opens_in_front_of_the_user_and_leaves_the_keys() {
+    run("on_screen_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn on_screen_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.select(Some(id("a")), cx);
+            window.focus(&this.focus_handle, cx);
+            for (target, tool) in TOOLS {
+                let opened = open(this, "a", target, window, cx).unwrap();
+                assert!(opened.visible);
+                assert!(this.panel.tabs.is_active(&PanelTab::Tool(tool)), "{tool:?}");
+            }
+            open(this, "a", PanelTarget::Explorer, window, cx).unwrap();
+            assert!(matches!(this.panel.tabs.active(), Some(PanelTab::Files(_))));
+            // Asked again, the tab is the same one.
+            let count = this.panel.tabs.tabs().len();
+            this.toggle_right_panel(window, cx);
+            open(this, "a", PanelTarget::Explorer, window, cx).unwrap();
+            open(this, "a", PanelTarget::Search, window, cx).unwrap();
+            assert_eq!(this.panel.tabs.tabs().len(), count);
+            assert!(this.panel.tabs.is_shown());
+
+            let first = open(this, "a", terminal(None, false), window, cx).unwrap();
+            let shown = first.terminal_id.unwrap();
+            assert!(
+                this.panel
+                    .tabs
+                    .is_active(&PanelTab::Terminal(shown.clone()))
+            );
+            let again = open(this, "a", terminal(None, false), window, cx).unwrap();
+            assert_eq!(again.terminal_id.as_ref(), Some(&shown));
+            let fresh = open(this, "a", terminal(None, true), window, cx).unwrap();
+            assert_ne!(fresh.terminal_id.as_ref(), Some(&shown));
+            open(this, "a", terminal(Some(&shown), false), window, cx).unwrap();
+            assert!(this.panel.tabs.is_active(&PanelTab::Terminal(shown)));
+            let unknown = open(this, "a", terminal(Some("term-9"), false), window, cx);
+            assert!(unknown.unwrap_err().contains("term-1, term-2"));
+
+            assert!(this.focus_handle.is_focused(window));
+        });
+    });
+}
+
+#[test]
+fn another_threads_tabs_wait_in_its_own_panel() {
+    run("off_screen_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn off_screen_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.select(Some(id("a")), cx);
+            for (target, _) in TOOLS {
+                assert!(!open(this, "b", target, window, cx).unwrap().visible);
+            }
+            open(this, "b", PanelTarget::Explorer, window, cx).unwrap();
+            open(this, "b", PanelTarget::Device, window, cx).unwrap();
+            let opened = open(this, "b", terminal(None, false), window, cx).unwrap();
+            let shown = PanelTab::Terminal(opened.terminal_id.unwrap());
+            // The user stays where they are.
+            assert_eq!(this.selected, Some(id("a")));
+            assert!(this.panel.tabs.is_empty() && !this.panel.tabs.is_shown());
+
+            this.select(Some(id("b")), cx);
+            assert!(this.panel.tabs.is_active(&shown));
+            for (_, tool) in TOOLS {
+                assert!(this.panel.tabs.contains(&PanelTab::Tool(tool)), "{tool:?}");
+            }
+            assert!(this.panel.tabs.contains(&PanelTab::Tool(ToolTab::Device)));
+            // What they show is the thread's.
+            let (search, _) = this.panel.project_search.as_ref().unwrap();
+            assert_eq!(search.read(cx).folder(), Some(FOLDER));
+            assert!(this.panel.changes.is_some());
+            assert_eq!(this.panel.files_tabs.len(), 1);
+        });
+    });
+}
+
+#[test]
+fn a_tab_that_cannot_open_says_why() {
+    run("refused_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn refused_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.update(|window, cx| {
+        let mut hidden = prefs::get(cx).clone();
+        hidden.panel_tools.hide(ToolTab::Search);
+        prefs::install(hidden, cx);
+        workspace.update(cx, |this, cx| {
+            this.select(Some(id("a")), cx);
+            let mut refused = |thread, panel| open(this, thread, panel, window, cx).unwrap_err();
+            assert!(refused("a", PanelTarget::Search).contains("The search tab is hidden"));
+            assert!(refused("a", PanelTarget::PullRequest).contains("no pull request"));
+            // The test's server is on another machine.
+            assert!(refused("a", PanelTarget::Docker).contains("another machine"));
+            assert!(refused("gone", PanelTarget::Changes).contains("does not list this thread"));
+            assert!(this.panel.tabs.is_empty());
+        });
+    });
+}
+
+#[test]
+fn only_a_file_of_the_threads_folder_opens() {
+    run("file_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn file_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.select(Some(id("a")), cx);
+            let file = |path: &str| PanelTarget::File {
+                path: path.into(),
+                line: Some(2),
+            };
+            for path in ["../secret", "src/../../secret", "/etc/hosts", "src/..", ""] {
+                let refused = this.open_agents_panel(&id("b"), file(path), window, cx);
+                assert!(
+                    refused.is_err_and(|why| why.contains("not in this thread's folder")),
+                    "{path:?}"
+                );
+            }
+            let Ok(Doing::File(reading)) =
+                this.open_agents_panel(&id("b"), file("src/a.rs"), window, cx)
+            else {
+                panic!("the server is asked for the file");
+            };
+            assert_eq!(reading.path, format!("{FOLDER}/src/a.rs"));
+
+            let server = ServerKey(SERVER.into());
+            let mut read = ReadFileResult {
+                relative_path: "src/a.rs".into(),
+                contents: "one\ntwo".into(),
+                truncated: false,
+                read_only: true,
+            };
+            let show = |this: &mut Workspace, read: &ReadFileResult, cx: &mut Context<_>| {
+                let path = reading.path.clone();
+                this.show_agents_file(&id("b"), &server, FOLDER, path, reading.line, read, cx)
+            };
+            // It turned out to lie outside, through a link.
+            assert!(show(this, &read, cx).is_err());
+            read.read_only = false;
+            assert!(!show(this, &read, cx).unwrap().visible);
+            assert!(this.panel.tabs.is_empty());
+            this.select(Some(id("b")), cx);
+            assert!(
+                this.panel
+                    .tabs
+                    .is_active(&PanelTab::File(reading.path.clone()))
+            );
+        });
+    });
+}
+
+#[test]
+fn a_side_chat_opens_beside_the_thread_that_asked() {
+    run("side_chat_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn side_chat_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.select(Some(id("a")), cx);
+            let (backend, mut sent) = Backend::record_requests();
+            let server = ServerKey(SERVER.into());
+            this.servers.get_mut(&server).unwrap().backend = backend;
+
+            let mut opening = this.start_agents_side_chat(id("b"), cx);
+            let Some(Recorded::Dispatch(Command::ThreadFork {
+                source_thread_id,
+                target_thread_id: side,
+                ..
+            })) = sent().pop()
+            else {
+                panic!("the thread is forked");
+            };
+            assert_eq!(source_thread_id, id("b"));
+            assert!(opening.try_recv().is_err());
+            let listed = test_support::thread(side.as_str());
+            let shell = &mut this.servers.get_mut(&server).unwrap().shell;
+            shell.threads.push(listed);
+            this.sync_side_chats(cx);
+            assert_eq!(opening.try_recv(), Ok(Ok(())));
+            let opened = this.show_agents_side_chat(&id("b"), cx).unwrap();
+            assert_eq!(opened.side_chat_thread_id.as_ref(), Some(&side));
+            assert!(!opened.visible && this.panel.tabs.is_empty());
+
+            this.select(Some(id("b")), cx);
+            assert!(this.panel.tabs.is_active(&PanelTab::SideChat(side)));
+
+            // One the server refuses tells the agent why.
+            let mut refused = this.start_agents_side_chat(id("a"), cx);
+            this.side_chat_refused("no".into(), cx);
+            assert_eq!(refused.try_recv(), Ok(Err("no".to_owned())));
+        });
+    });
+}

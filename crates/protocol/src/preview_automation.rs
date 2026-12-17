@@ -1,4 +1,5 @@
-//! Agent access to the browser tabs of the panel beside the conversation.
+//! Agent access to the browser tabs of the panel beside the conversation, and
+//! to opening its other tabs ([`Operation::OpenPanel`]).
 //!
 //! The tabs are native web views of the tern app, so the app does the work:
 //! it follows [`SUBSCRIBE_REQUESTS`] on each server it is connected to, tells
@@ -143,6 +144,50 @@ pub enum Operation {
         width: u32,
         color_scheme: ColorScheme,
     },
+    /// Shows a tab of the thread's panel that is no browser tab, which needs
+    /// no web view. Answers a [`PanelOpened`].
+    OpenPanel { panel: PanelTarget },
+}
+
+/// A tab of the panel beside a thread, other than a browser tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "tab", rename_all = "kebab-case")]
+pub enum PanelTarget {
+    Explorer,
+    Search,
+    SourceControl,
+    Changes,
+    PullRequest,
+    Device,
+    Docker,
+    WorkBoard,
+    MacApp,
+    File {
+        /// From the thread's folder, with no `..` in it.
+        path: String,
+        line: Option<u32>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Terminal {
+        /// The terminal to show, or none for one the panel has, else a new one.
+        terminal_id: Option<String>,
+        /// Start another one.
+        fresh: bool,
+    },
+    SideChat,
+}
+
+/// The tab [`Operation::OpenPanel`] showed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelOpened {
+    /// The user sees it now. Otherwise it shows once they go to the thread.
+    pub visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_id: Option<String>,
+    /// The side chat's own thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat_thread_id: Option<ThreadId>,
 }
 
 /// Something done in a page.

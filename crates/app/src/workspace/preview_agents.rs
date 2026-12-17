@@ -18,8 +18,9 @@ use tern_protocol::preview_automation::{
 
 use super::*;
 
-const OTHER_SERVER: &str = "tern's window is on another server now, so this thread's browser tabs are closed. Ask the user to open the thread in tern.";
-const NO_THREAD: &str = "tern's window does not list this thread, so it has no panel to open a browser tab in. Ask the user to open the thread in tern.";
+pub(super) const OTHER_SERVER: &str = "tern's window is on another server now, so this thread has no panel there. Ask the user to open the thread in tern.";
+pub(super) const NO_THREAD: &str = "tern's window does not list this thread, so it has no panel to open a tab in. Ask the user to open the thread in tern.";
+pub(super) const GONE: &str = "tern's window closed before this finished.";
 const NO_TAB: &str = "This thread has no browser tab open. Open one with preview_open.";
 const UNSUPPORTED: &str =
     "This platform has no web view tern can show, so there is no preview browser here.";
@@ -122,7 +123,7 @@ impl Workspace {
         std::iter::once((self.panels.on_screen(), &self.panel)).chain(self.panels.put_away())
     }
 
-    fn panel_of(&self, owner: &Owner) -> Option<&own_panel::ThreadPanel> {
+    pub(super) fn panel_of(&self, owner: &Owner) -> Option<&own_panel::ThreadPanel> {
         self.panels_by_owner()
             .find(|(of, _)| *of == owner)
             .map(|(_, panel)| panel)
@@ -400,6 +401,7 @@ fn in_tab(
         | Operation::Render { .. }
         | Operation::Open { .. }
         | Operation::Navigate { .. }
+        | Operation::OpenPanel { .. }
         | Operation::Close => Task::ready(Ok(())),
     };
     cx.background_spawn(async move { done.await.map(|()| Done::Seen) })
@@ -412,7 +414,6 @@ async fn carry_out(
     request: Request,
     cx: &mut AsyncApp,
 ) -> Result<Value, String> {
-    const GONE: &str = "tern's window closed before this finished.";
     let Request {
         thread_id: thread,
         tab_id: asked,
@@ -420,6 +421,13 @@ async fn carry_out(
         timeout_ms,
         ..
     } = request;
+    let operation = match operation {
+        // The panel's other tabs need no web view.
+        Operation::OpenPanel { panel } => {
+            return panel_agents::carry_out(this, window, thread, panel, timeout_ms, cx).await;
+        }
+        operation => operation,
+    };
     if !tern_preview_view::host::SUPPORTED && operation != Operation::Status {
         return Err(UNSUPPORTED.to_owned());
     }
