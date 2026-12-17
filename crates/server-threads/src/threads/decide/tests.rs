@@ -7,7 +7,7 @@ use super::*;
 use crate::turns::intake::tests::{
     COORDINATOR, Thread as Seeded, automatic_messages, coordinator, steers,
 };
-use crate::turns::selection::Plan as Selection;
+use crate::turns::selection::{Plan as Selection, Transition};
 
 const AT: &str = "2026-12-10T16:00:00.000Z";
 
