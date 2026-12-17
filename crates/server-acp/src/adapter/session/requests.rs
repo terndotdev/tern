@@ -6,23 +6,25 @@
 //! and the runtime acknowledges it (`nativeResponseAcknowledgements`).
 
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::elicitation::{
+    ElicitationQuestionForm, parse_elicitation_form, with_optional_choices,
+};
+use tern_server_acp_core::flavor::{PermissionQuestion, PermissionRespond};
+use tern_server_acp_core::model::{
+    parse_permission_request, with_tracked_changed_paths, with_tracked_permission_tool_call,
+    with_unknown_changed_paths,
+};
+use tern_server_acp_core::policy::{
+    AcpApprovalGrantInput, AcpApprovalScope, AcpPermissionDisposition, AcpRuntimePolicy,
+    AcpWorkspace, acp_mcp_tool_approval_elicitation_disposition,
+};
+use tern_server_acp_core::rpc::AcpError;
 use tern_server_provider::ids;
 use tokio::sync::oneshot;
 
 use super::state::{PendingAnswer, PendingRequest, State};
 use super::{NativeIds, Session, now};
 use crate::adapter::schema::object;
-use crate::elicitation::{ElicitationQuestionForm, parse_elicitation_form, with_optional_choices};
-use crate::flavor::{PermissionQuestion, PermissionRespond};
-use crate::model::{
-    parse_permission_request, with_tracked_changed_paths, with_tracked_permission_tool_call,
-    with_unknown_changed_paths,
-};
-use crate::policy::{
-    AcpApprovalGrantInput, AcpApprovalScope, AcpPermissionDisposition, AcpRuntimePolicy,
-    AcpWorkspace, acp_mcp_tool_approval_elicitation_disposition,
-};
-use crate::rpc::AcpError;
 
 /// The runtime policy a turn carries, as the client policy reads it.
 pub(crate) fn runtime_policy(policy: &Value) -> AcpRuntimePolicy {

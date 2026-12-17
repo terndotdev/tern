@@ -6,12 +6,12 @@ use std::sync::LazyLock;
 
 use regex::{NoExpand, Regex};
 use serde_json::{Map, Number, Value};
+use tern_server_acp_core::model::js::JS_WS_CLASS;
+use tern_server_acp_core::policy::unknown_record;
 use tern_server_provider::tool_activity::js_key_order;
 use tern_server_wire::schema::js_trim;
 
 use super::output::text_from_unknown;
-use crate::model::js::JS_WS_CLASS;
-use crate::policy::unknown_record;
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(&pattern.replace("{ws}", JS_WS_CLASS)).expect("the pattern compiles")

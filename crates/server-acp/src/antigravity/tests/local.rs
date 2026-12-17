@@ -5,9 +5,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use tern_server_acp_core::rpc::AcpError;
 
 use crate::antigravity::local::{SetupMode, antigravity_instance, local_agy_environment};
-use crate::rpc::AcpError;
 
 fn host(home: &str) -> HashMap<String, String> {
     HashMap::from([

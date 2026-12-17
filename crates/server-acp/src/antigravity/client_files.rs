@@ -5,8 +5,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
-
-use crate::rpc::AcpError;
+use tern_server_acp_core::rpc::AcpError;
 
 const CLIENT_FILE_MAX_BYTES: u64 = 8 * 1024 * 1024;
 

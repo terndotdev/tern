@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;
+use tern_server_acp_core::rpc::{AcpError, Spawn};
+use tern_server_acp_core::runtime::{CancelBehavior, ClientHandler, Options, ResumeMethod};
 
 use super::auth::{
     AuthorizationUrlSink, antigravity_stderr_handler_to, antigravity_stdout_filter_to,
@@ -17,8 +19,6 @@ use super::{
     AntigravitySignIn, antigravity_runtime_options, antigravity_session_meta,
     antigravity_session_mode, normalize_antigravity_session_update,
 };
-use crate::rpc::{AcpError, Spawn};
-use crate::runtime::{CancelBehavior, ClientHandler, Options, ResumeMethod};
 
 /// What a setup runtime runs.
 #[derive(Debug, Clone)]

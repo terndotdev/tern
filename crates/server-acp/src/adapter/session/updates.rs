@@ -7,19 +7,19 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::model::content::joined_display_text;
+use tern_server_acp_core::model::{
+    AcpParsedSessionEvent, AcpToolCallState, AcpToolCallStatus, acp_content_block_display_text,
+    embedded_terminal_ids_from_session_update, parse_session_update_event,
+    session_update_is_replay,
+};
+use tern_server_acp_core::policy::{acp_changed_paths_of_tool_call, merge_acp_changed_paths};
 
 use super::state::{State, TextKind};
 use super::{NativeIds, Session, now};
 use crate::adapter::tool_item::{
     append_tool_content_text, append_tool_output_text, set_tool_output_text, text_from_unknown,
 };
-use crate::model::content::joined_display_text;
-use crate::model::{
-    AcpParsedSessionEvent, AcpToolCallState, AcpToolCallStatus, acp_content_block_display_text,
-    embedded_terminal_ids_from_session_update, parse_session_update_event,
-    session_update_is_replay,
-};
-use crate::policy::{acp_changed_paths_of_tool_call, merge_acp_changed_paths};
 
 /// `acpRootSessionUpdateIngestsOutput`: an update that shows the agent's reply going on.
 pub(crate) fn root_update_ingests_output(notification: &Value) -> bool {

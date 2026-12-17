@@ -4,11 +4,11 @@
 use std::sync::Arc;
 
 use serde_json::Value;
+use tern_server_acp_core::flavor::{AttachmentPath, FlavorDriver};
 use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_provider::mcp_sessions::McpSessions;
 
 use super::mcp::SelfInvocation;
-use crate::flavor::{AttachmentPath, FlavorDriver};
 
 /// A provider instance's settings entry by its id.
 pub type InstanceSettings = Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;

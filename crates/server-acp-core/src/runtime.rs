@@ -291,7 +291,7 @@ impl AcpRuntime {
     }
 
     /// A runtime on the given pipes.
-    pub(crate) fn connect<R, W>(
+    pub fn connect<R, W>(
         options: Options,
         handler: Arc<dyn ClientHandler>,
         process: Option<AgentProcess>,
@@ -378,7 +378,7 @@ impl AcpRuntime {
 
     /// Stops the runtime: no more events are applied, and the process is stopped.
     /// Turns true once the runtime is closed or its connection ended.
-    pub(crate) fn closed(&self) -> watch::Receiver<bool> {
+    pub fn closed(&self) -> watch::Receiver<bool> {
         self.inner.closed.subscribe()
     }
 

@@ -6,12 +6,12 @@ use std::io::Read;
 
 use base64::Engine;
 use serde_json::{Value, json};
+use tern_server_acp_core::model::image_mime_type_from_bytes;
+use tern_server_acp_core::model::js::js_trim;
+use tern_server_acp_core::rpc::AcpError;
 use tern_server_provider::tool_output::PROVIDER_SEND_TURN_MAX_IMAGE_BYTES;
 
 use super::client_files::decode_utf8;
-use crate::model::image_mime_type_from_bytes;
-use crate::model::js::js_trim;
-use crate::rpc::AcpError;
 
 /// `PROVIDER_SEND_TURN_MAX_FILE_BYTES`: the native attachments one message may carry.
 const MAX_TOTAL_ATTACHMENT_BYTES: u64 = 50 * 1024 * 1024;

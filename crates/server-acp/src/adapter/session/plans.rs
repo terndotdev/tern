@@ -2,6 +2,7 @@
 //! plan item, or as a proposed plan when it is markdown or a file.
 
 use serde_json::{Value, json};
+use tern_server_acp_core::model::{AcpPlanStepStatus, AcpPlanUpdate};
 use tern_server_provider::ids;
 use tern_server_wire::uri::encode_uri_component;
 
@@ -9,7 +10,6 @@ use super::state::{PlanOrigin, PlanState, State};
 use super::{NativeIds, Session, now};
 use crate::adapter::schema::object;
 use crate::adapter::tool_item::non_empty_text;
-use crate::model::{AcpPlanStepStatus, AcpPlanUpdate};
 
 impl Session {
     /// `emitPlan`.

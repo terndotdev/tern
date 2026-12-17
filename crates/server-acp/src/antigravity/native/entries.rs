@@ -3,6 +3,9 @@
 //! messages and errors. Lengths and cuts count UTF-16 code units, as upstream's do.
 
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::flavor::{TranscriptEntry, TranscriptKind};
+use tern_server_acp_core::model::js::js_trim;
+use tern_server_acp_core::model::{AcpToolCallState, AcpToolCallStatus};
 use tern_server_provider::failure::{date_millis, iso_string};
 use tern_server_provider::js::{is_js_whitespace, js_trim_start};
 
@@ -12,9 +15,6 @@ use super::transcript::{
 use crate::antigravity::payload::sanitize_antigravity_tool_payload;
 use crate::antigravity::swarm::js_spread;
 use crate::antigravity::text::bound_antigravity_tool_text;
-use crate::flavor::{TranscriptEntry, TranscriptKind};
-use crate::model::js::js_trim;
-use crate::model::{AcpToolCallState, AcpToolCallStatus};
 
 const REASONING_TEXT_CAP: usize = 16_000;
 const ASSISTANT_TEXT_CAP: usize = 32_000;

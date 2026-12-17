@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use tern_server_acp_core::flavor::{Sibling, TranscriptEntry, TranscriptRequest};
 use tern_server_provider::failure::date_millis;
 use url::Url;
 
@@ -16,7 +17,6 @@ use super::proto::{InvokeChild, InvokeRecord};
 use super::records::{InvokeQuery, resolve_invoke_record};
 use super::transcript::{NativeChildStep, transcript_steps};
 use super::{AppDataDir, TRANSCRIPT_BYTE_CAP, brain_segments, is_native_id};
-use crate::flavor::{Sibling, TranscriptEntry, TranscriptRequest};
 
 /// The transcript budget of a whole batch, so a read stays small however many children ran.
 const BATCH_TRANSCRIPT_BYTES: u64 = 512 * 1024;

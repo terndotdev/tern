@@ -2,6 +2,9 @@
 //! (`resolvedPathInfo`, `pathFromToolCall`).
 
 use serde_json::{Map, Value};
+use tern_server_acp_core::model::AcpToolCallState;
+use tern_server_acp_core::model::{acp_tool_call_diff_unpreviewable, acp_tool_call_snippet_edit};
+use tern_server_acp_core::policy::unknown_record;
 use tern_server_provider::grep_output::parse_grep_output;
 use tern_server_provider::media_preview::is_workspace_image_preview_path;
 use tern_server_provider::tool_activity::{
@@ -12,9 +15,6 @@ use tern_server_wire::schema::{js_trim, utf16_len};
 use super::ProjectedToolStatus;
 use super::output::{acp_projected_command_exit_code, text_from_unknown};
 use super::web_search::{acp_backend_web_search, web_search_label};
-use crate::model::AcpToolCallState;
-use crate::model::{acp_tool_call_diff_unpreviewable, acp_tool_call_snippet_edit};
-use crate::policy::unknown_record;
 
 /// The first nonblank string at one of `keys`, trimmed.
 fn first_trimmed<'a>(record: Option<&'a Map<String, Value>>, keys: &[&str]) -> Option<&'a str> {

@@ -2,6 +2,12 @@
 //! tool calls (`projectSubagentTool`), shown in the child thread.
 
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::flavor::ToolCallFiles;
+use tern_server_acp_core::model::{
+    AcpParsedSessionEvent, AcpToolCallState, AcpToolCallStatus, acp_content_block_display_text,
+    extract_mcp_tool_call_identity, merge_tool_call_state, parse_session_update_event,
+};
+use tern_server_acp_core::policy::unknown_record;
 use tern_server_provider::mcp_tool_presentation::mcp_tool_presentation;
 
 use super::super::state::State;
@@ -12,12 +18,6 @@ use crate::adapter::schema;
 use crate::adapter::tool_item::{
     ProjectedToolStatus, append_tool_content_text, is_completed_status, tool_status,
 };
-use crate::flavor::ToolCallFiles;
-use crate::model::{
-    AcpParsedSessionEvent, AcpToolCallState, AcpToolCallStatus, acp_content_block_display_text,
-    extract_mcp_tool_call_identity, merge_tool_call_state, parse_session_update_event,
-};
-use crate::policy::unknown_record;
 
 /// What a child's session reports of a tool: a call's state, or a chunk of its output.
 pub(crate) enum ChildTool<'a> {

@@ -4,12 +4,12 @@
 //! `toolOutputText`, `setToolOutputText` and `appendToolOutputText` from `makeAcpAdapterV2`).
 
 use serde_json::{Map, Number, Value};
+use tern_server_acp_core::model::AcpToolCallState;
+use tern_server_acp_core::policy::unknown_record;
 use tern_server_provider::tool_output::mcp_tool_result_output;
 use tern_server_wire::schema::js_trim;
 
 use super::ProjectedToolStatus;
-use crate::model::AcpToolCallState;
-use crate::policy::unknown_record;
 
 /// The keys [`text_from_unknown`] reads text from, in order.
 const TEXT_KEYS: [&str; 9] = [

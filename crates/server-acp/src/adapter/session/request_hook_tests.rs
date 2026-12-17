@@ -6,11 +6,13 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::elicitation::{
+    ElicitationQuestionForm, UserInputOption, UserInputQuestion,
+};
+use tern_server_acp_core::flavor::{Flavor, PermissionQuestion};
+use tern_server_acp_core::rpc::AcpError;
 
 use super::tests::{Harness, Opening, host, opened_with, policy, start};
-use crate::elicitation::{ElicitationQuestionForm, UserInputOption, UserInputQuestion};
-use crate::flavor::{Flavor, PermissionQuestion};
-use crate::rpc::AcpError;
 
 /// A flavor whose modes are permission levels, as Antigravity's are. `policy_modes` sets the
 /// policy's mode, for an agent that has modes.

@@ -17,6 +17,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::flavor::{SubagentStatus, SubagentUpdate, TranscriptEntry};
+use tern_server_acp_core::model::AcpToolCallState;
 use tern_server_provider::event::ProviderEvent;
 use tern_server_provider::ids;
 use tern_server_provider::subagent_projection::{
@@ -29,8 +31,6 @@ use super::replace::NewThread;
 use super::state::State;
 use super::{NativeIds, Session, native_ref, now};
 use crate::adapter::schema;
-use crate::flavor::{SubagentStatus, SubagentUpdate, TranscriptEntry};
-use crate::model::AcpToolCallState;
 
 pub(crate) use carryover::Carryover;
 pub(crate) use transcript::FinalTranscript;

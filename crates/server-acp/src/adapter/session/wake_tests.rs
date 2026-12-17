@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tern_server_acp_core::flavor::Flavor;
+use tern_server_acp_core::testing::FakeAgent;
 use tern_server_provider::adapter::{Operation, SessionRuntime};
 use tern_server_provider::event::{OfferGuard, SessionEvent};
 
 use super::tests::{Harness, opened_with, start, turn};
-use crate::flavor::Flavor;
-use crate::testing::FakeAgent;
 
 /// A flavor that defers finalize and offers continuations, as Antigravity's does.
 struct Waking;

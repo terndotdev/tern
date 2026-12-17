@@ -15,11 +15,11 @@ use super::prompt::PromptParts;
 use super::state::{ActiveTurn, State};
 use crate::adapter::tool_item::{ProjectedToolStatus, acp_unfinished_stop_message};
 use crate::adapter::usage::add_acp_usage;
-use crate::errors::Failure;
-use crate::flavor::{Flavor, PromptOutcome};
-use crate::rpc::AcpError;
-use crate::runtime::AcpRuntime;
-use crate::runtime::prompt::PromptHooks;
+use tern_server_acp_core::errors::Failure;
+use tern_server_acp_core::flavor::{Flavor, PromptOutcome};
+use tern_server_acp_core::rpc::AcpError;
+use tern_server_acp_core::runtime::AcpRuntime;
+use tern_server_acp_core::runtime::prompt::PromptHooks;
 use tokio::sync::{oneshot, watch};
 
 /// `ACP_BUSY_PROMPT_RETRY_INTERVAL`.

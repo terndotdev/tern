@@ -1,10 +1,10 @@
 //! "native Antigravity subagent tools": the titles legacy swarm tools show.
 
 use serde_json::{Value, json};
+use tern_server_acp_core::model::AcpToolCallState;
 
 use super::state;
 use crate::antigravity::normalize_antigravity_tool_call;
-use crate::model::AcpToolCallState;
 
 fn board_call(id: &str, title: &str, raw_input: Value) -> AcpToolCallState {
     normalize_antigravity_tool_call(state(json!({

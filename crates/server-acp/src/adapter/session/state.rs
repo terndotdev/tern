@@ -4,6 +4,11 @@
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
+use tern_server_acp_core::flavor::McpToolExposure;
+use tern_server_acp_core::model::{AcpAgentTerminalState, AcpToolCallState, AcpUnreadToolCalls};
+use tern_server_acp_core::policy::AcpClientPolicyGrants;
+use tern_server_acp_core::rpc::AcpError;
+use tern_server_acp_core::runtime::{AcpRuntime, StartResult};
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
@@ -11,11 +16,6 @@ use super::deferred::DetachedTools;
 use super::finalize::TurnEnd;
 use super::subagents::{Carryover, FinalTranscript, SubagentKey, Subagents, TurnSubagents};
 use super::wakes::Wakes;
-use crate::flavor::McpToolExposure;
-use crate::model::{AcpAgentTerminalState, AcpToolCallState, AcpUnreadToolCalls};
-use crate::policy::AcpClientPolicyGrants;
-use crate::rpc::AcpError;
-use crate::runtime::{AcpRuntime, StartResult};
 
 /// Which of a turn's text streams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -8,7 +8,7 @@ use crate::antigravity::auth::{
     is_antigravity_sign_in_required_error, parse_antigravity_authorization_url,
     parse_authorization_url,
 };
-use crate::rpc::AcpError;
+use tern_server_acp_core::rpc::AcpError;
 
 const LINK: &str = "https://accounts.google.com/o/oauth2/v2/auth?client_id=c&state=abc&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2F";
 

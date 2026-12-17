@@ -5,11 +5,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
+use tern_server_acp_core::flavor::{Flavor, FlavorDriver, LocalInstance};
 
 use super::flavor::Antigravity;
 use super::host::AntigravityHost;
 use super::local::antigravity_instance;
-use crate::flavor::{Flavor, FlavorDriver, LocalInstance};
 
 /// The `antigravity` instances of the ACP adapter. A managed instance's spawn comes from the
 /// provider registry, which keeps its profile, installation and sign-in ([`AntigravityHost`]).

@@ -16,6 +16,20 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use tern_server_acp_core::capabilities::acp_provider_capabilities;
+use tern_server_acp_core::elicitation::ElicitationQuestionForm;
+use tern_server_acp_core::errors::Failure;
+use tern_server_acp_core::flavor::{
+    AttachmentPromptInput, CommandHold, Flavor, FlavorRuntime, McpToolExposure, PermissionQuestion,
+    PromptOutcomeCheck, RuntimeUpdates, SubagentStatus, SubagentUpdate, ToolCallFiles,
+    TranscriptEntry, TranscriptRequest,
+};
+use tern_server_acp_core::model::{AcpParsedSessionEvent, AcpToolCallState, AcpToolCallStatus};
+use tern_server_acp_core::policy::{AcpPermissionDisposition, AcpRuntimePolicy};
+use tern_server_acp_core::rpc::AcpError;
+use tern_server_acp_core::runtime::{
+    AcpRuntime, CancelBehavior, Options, ResumeMethod, RuntimeEvent, StartResult,
+};
 use tern_server_provider::instructions::PULL_REQUEST_LINKING_INSTRUCTIONS;
 
 use super::auth::{
@@ -41,20 +55,6 @@ use super::{
     extract_antigravity_user_input_question, make_antigravity_user_input_response,
     normalize_antigravity_session_update, normalize_antigravity_tool_call_with,
     read_antigravity_client_text_file, read_antigravity_pre_edit_file,
-};
-use crate::capabilities::acp_provider_capabilities;
-use crate::elicitation::ElicitationQuestionForm;
-use crate::errors::Failure;
-use crate::flavor::{
-    AttachmentPromptInput, CommandHold, Flavor, FlavorRuntime, McpToolExposure, PermissionQuestion,
-    PromptOutcomeCheck, RuntimeUpdates, SubagentStatus, SubagentUpdate, ToolCallFiles,
-    TranscriptEntry, TranscriptRequest,
-};
-use crate::model::{AcpParsedSessionEvent, AcpToolCallState, AcpToolCallStatus};
-use crate::policy::{AcpPermissionDisposition, AcpRuntimePolicy};
-use crate::rpc::AcpError;
-use crate::runtime::{
-    AcpRuntime, CancelBehavior, Options, ResumeMethod, RuntimeEvent, StartResult,
 };
 
 /// `postSettleCommandHold.timeout`: agy sometimes loses the end of a background command, which
@@ -663,7 +663,7 @@ impl Flavor for Antigravity {
                     &input.prompt_capabilities,
                 )
                 .map_err(|error| error.to_string())?;
-                let has_text = !crate::model::js::js_trim(&input.text).is_empty();
+                let has_text = !tern_server_acp_core::model::js::js_trim(&input.text).is_empty();
                 Ok(if has_text {
                     blocks.into_iter().skip(1).collect()
                 } else {

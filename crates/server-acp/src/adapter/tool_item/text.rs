@@ -4,9 +4,8 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use tern_server_acp_core::model::js::JS_DOT;
 use tern_server_wire::schema::js_trim;
-
-use crate::model::js::JS_DOT;
 
 /// `acpUnfinishedStopMessage`: what to show for a stop reason where the agent ended without
 /// finishing. ACP asks clients to show refusals.

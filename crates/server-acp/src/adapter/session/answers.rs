@@ -5,12 +5,12 @@
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::errors::{self, Failure};
+use tern_server_acp_core::rpc::AcpError;
 use tokio::sync::watch;
 
 use super::state::{PendingAnswer, PendingRequest, State};
 use super::{Session, now};
-use crate::errors::{self, Failure};
-use crate::rpc::AcpError;
 
 /// How long an answer may take to reach the agent's input.
 const ACKNOWLEDGEMENT_WAIT: Duration = Duration::from_secs(2);

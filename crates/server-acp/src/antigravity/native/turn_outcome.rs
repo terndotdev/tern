@@ -26,14 +26,14 @@ use regex::Regex;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Map, Value};
+use tern_server_acp_core::flavor::{PromptOutcome, PromptOutcomeCheck};
+use tern_server_acp_core::model::js::{JS_WS_CLASS, js_trim};
 use tern_server_provider::failure::{
     ProviderFailureInput, date_millis, iso_string, make_provider_failure,
 };
 
 use super::AppDataDir;
 use super::paths::{EntryKind, managed_path, profile_root};
-use crate::flavor::{PromptOutcome, PromptOutcomeCheck};
-use crate::model::js::{JS_WS_CLASS, js_trim};
 
 /// `CORTEX_STEP_TYPE_ERROR_MESSAGE` in the native trajectory.
 const ERROR_STEP_TYPE: f64 = 17.0;

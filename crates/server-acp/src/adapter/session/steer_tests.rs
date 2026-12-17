@@ -5,11 +5,11 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
+use tern_server_acp_core::flavor::{Flavor, Generic, PromptOutcome, PromptOutcomeCheck};
 use tern_server_provider::adapter::{Operation, SessionRuntime};
 use tern_server_provider::event::SessionEvent;
 
 use super::tests::{Harness, opened_with, start};
-use crate::flavor::{Flavor, Generic, PromptOutcome, PromptOutcomeCheck};
 
 /// The outcomes the flavor's check finds, one per prompt.
 #[derive(Default)]

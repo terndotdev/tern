@@ -11,11 +11,11 @@
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
+use tern_server_acp_core::flavor::McpToolExposure;
+use tern_server_acp_core::runtime::Activation;
 use tern_server_provider::mcp_sessions::McpSessionConfig;
 
-use crate::flavor::McpToolExposure;
 use crate::mcp_bridge::TOOL_EXPOSURE_HEADER;
-use crate::runtime::Activation;
 
 /// The program an agent runs for the MCP subcommands (`SelfInvocation`): `tern-server`, or
 /// upstream's Node executable with the script it runs.

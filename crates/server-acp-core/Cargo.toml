@@ -1,0 +1,37 @@
+[package]
+name = "tern-server-acp-core"
+description = "What tern-server's ACP agents share: the client, the session model and runtime, and the traits a driver implements for the adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer and tier; see docs/crates.md.
+[package.metadata.tern]
+layer = "server"
+tier = "core"
+
+[features]
+# A scripted agent on in-memory pipes, for other crates' tests.
+testing = []
+
+[dependencies]
+base64.workspace = true
+futures-util.workspace = true
+nix = { version = "0.32", default-features = false, features = ["signal"] }
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+tern-server-bridge.workspace = true
+tern-server-provider.workspace = true
+tern-server-wire.workspace = true
+tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread"] }
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

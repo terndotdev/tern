@@ -13,10 +13,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::rpc::AcpError;
 use tokio::io::AsyncReadExt;
 
 use super::auth::ANTIGRAVITY_AUTH_BROWSER_MARKER;
-use crate::rpc::AcpError;
 
 /// The subcommand of tern-server that stands in for a browser.
 pub const BROWSER_HELPER_SUBCOMMAND: &str = "antigravity-browser-helper";

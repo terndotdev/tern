@@ -10,8 +10,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{Map, Value, json};
 use tern_server_acp::antigravity::{ANTIGRAVITY_DEFAULT_MODEL, antigravity_thinking_config};
-use tern_server_acp::model::config::parse_session_mode_state;
-use tern_server_acp::session_config::acp_provider_option_descriptors;
+use tern_server_acp_core::model::config::parse_session_mode_state;
+use tern_server_acp_core::session_config::acp_provider_option_descriptors;
 use tern_server_provider::js::js_trim;
 
 const MAX_WORKSPACE_SNAPSHOTS: usize = 32;

@@ -5,6 +5,9 @@ use std::collections::HashMap;
 
 use base64::Engine;
 use serde_json::{Value, json};
+use tern_server_acp_core::errors::{self, Failure};
+use tern_server_acp_core::flavor::AttachmentPromptInput;
+use tern_server_acp_core::model::image_mime_type_from_bytes;
 use tern_server_provider::attachment_prompt::{
     is_provider_native_image_attachment, provider_message_text_with_attachment_paths,
 };
@@ -17,9 +20,6 @@ use tern_server_provider::instructions::runtime::{
 
 use super::Session;
 use super::state::InstructionState;
-use crate::errors::{self, Failure};
-use crate::flavor::AttachmentPromptInput;
-use crate::model::image_mime_type_from_bytes;
 
 /// The documents whose extracted text sits beside them (`DocumentText`'s extensions).
 const EXTRACTED_TEXT_EXTENSIONS: [&str; 9] = [

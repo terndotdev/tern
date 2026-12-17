@@ -3,11 +3,10 @@
 //! before the edit.
 
 use serde_json::{Map, Value};
+use tern_server_acp_core::model::js::utf16_len;
 use tern_server_provider::text_diff::{
     Hunk, StructuredPatch, format_patch_file_headers_only, structured_patch,
 };
-
-use crate::model::js::utf16_len;
 
 /// Files larger than this stay unread, and their edits unplaced.
 const PRE_EDIT_FILE_LIMIT: u64 = 1024 * 1024;

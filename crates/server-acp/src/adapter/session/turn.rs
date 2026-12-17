@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 use std::time::Duration;
+use tern_server_acp_core::errors::{self, Failure};
 use tern_server_provider::AdapterError;
 use tern_server_provider::event::ProviderEvent;
 use tokio::sync::watch;
@@ -16,7 +17,6 @@ use super::state::{ActiveTurn, State};
 use super::text::remember_snapshot_message;
 use super::{NativeIds, Session, now};
 use crate::adapter::schema::object;
-use crate::errors::{self, Failure};
 
 /// `ACP_LOADED_COMMANDS_WAIT`: agents may advertise a loaded session's commands shortly after
 /// answering `session/load`.

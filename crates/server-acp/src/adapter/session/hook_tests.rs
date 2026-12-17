@@ -7,12 +7,12 @@ use std::thread::ThreadId;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use tern_server_acp_core::flavor::{AttachmentPromptInput, Flavor};
+use tern_server_acp_core::runtime::RuntimeEvent;
 use tern_server_provider::adapter::{Operation, SessionRuntime};
 
 use super::tests::{Harness, host, opened_on, opened_with, start, turn};
 use crate::adapter::AcpHost;
-use crate::flavor::{AttachmentPromptInput, Flavor};
-use crate::runtime::RuntimeEvent;
 
 #[derive(Default)]
 struct Hooked {

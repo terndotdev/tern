@@ -4,13 +4,13 @@
 use std::collections::HashSet;
 
 use serde_json::Value;
+use tern_server_acp_core::flavor::{SubagentStatus, ToolCallFiles};
+use tern_server_acp_core::model::AcpParsedSessionEvent;
+use tern_server_acp_core::model::parse_session_update_event;
 
 use super::super::state::State;
 use super::super::{Session, now};
 use super::SubagentKey;
-use crate::flavor::{SubagentStatus, ToolCallFiles};
-use crate::model::AcpParsedSessionEvent;
-use crate::model::parse_session_update_event;
 
 /// `AcpCarryoverSubagents`.
 #[derive(Debug, Clone)]

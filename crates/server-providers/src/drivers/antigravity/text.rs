@@ -15,11 +15,11 @@ use tern_server_acp::antigravity::auth::{
     ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE, is_antigravity_sign_in_required_error,
 };
 use tern_server_acp::antigravity::{antigravity_model_selection, antigravity_thinking_config};
-use tern_server_acp::model::collect_session_config_option_values;
-use tern_server_acp::rpc::AcpError;
-use tern_server_acp::runtime::config::{ConfigValue, WriteOptions};
-use tern_server_acp::runtime::prompt::PromptHooks;
-use tern_server_acp::runtime::{AcpRuntime, ClientHandler, RuntimeEvent};
+use tern_server_acp_core::model::collect_session_config_option_values;
+use tern_server_acp_core::rpc::AcpError;
+use tern_server_acp_core::runtime::config::{ConfigValue, WriteOptions};
+use tern_server_acp_core::runtime::prompt::PromptHooks;
+use tern_server_acp_core::runtime::{AcpRuntime, ClientHandler, RuntimeEvent};
 use tern_server_text_generation::{Operation, Runner, TextGenerationError};
 use tern_server_wire::schema::{js_trim, utf16_len};
 use tokio::sync::watch;

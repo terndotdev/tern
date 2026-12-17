@@ -5,16 +5,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use tern_server_acp_core::flavor::LocalInstance;
+use tern_server_acp_core::rpc::AcpError;
+use tern_server_acp_core::runtime::ClientHandler;
+use tern_server_acp_core::testing::FakeAgent;
 use tern_server_provider::mcp_sessions::NoMcpSessions;
 use tokio::sync::mpsc;
 
 use super::handler::Handler;
 use super::{Session, open};
 use crate::adapter::{AcpHost, SelfInvocation};
-use crate::flavor::LocalInstance;
-use crate::rpc::AcpError;
-use crate::runtime::ClientHandler;
-use crate::testing::FakeAgent;
 
 /// A session whose runtimes run on FakeAgents, one per runtime it starts.
 pub(super) fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeAgent>) {
@@ -42,7 +42,7 @@ pub(super) fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeA
         host,
         sink,
         state,
-        Arc::new(crate::flavor::Generic),
+        Arc::new(tern_server_acp_core::flavor::Generic),
     );
     let mut agents = Vec::new();
     for _ in 0..runtimes {

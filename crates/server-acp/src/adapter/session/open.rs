@@ -7,6 +7,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::capabilities::{
+    can_switch_model_in_session, negotiated_capabilities, read_capabilities,
+};
+use tern_server_acp_core::errors::{self, Failure};
+use tern_server_acp_core::model::{AcpParsedSessionEvent, AcpUnreadToolCalls};
+use tern_server_acp_core::policy::AcpClientPolicyGrants;
+use tern_server_acp_core::rpc::{AcpError, Spawn};
+use tern_server_acp_core::runtime::{AcpRuntime, Options, RuntimeEvent, StartResult};
 use tokio::sync::{mpsc, watch};
 
 use super::handler::Handler;
@@ -14,14 +22,6 @@ use super::state::{Snapshot, State};
 use super::{Negotiated, Session, now};
 use crate::adapter::mcp::McpContext;
 use crate::adapter::schema;
-use crate::capabilities::{
-    can_switch_model_in_session, negotiated_capabilities, read_capabilities,
-};
-use crate::errors::{self, Failure};
-use crate::model::{AcpParsedSessionEvent, AcpUnreadToolCalls};
-use crate::policy::AcpClientPolicyGrants;
-use crate::rpc::{AcpError, Spawn};
-use crate::runtime::{AcpRuntime, Options, RuntimeEvent, StartResult};
 
 /// A session's state before its agent starts.
 pub(crate) fn initial_state(input: &Value) -> State {

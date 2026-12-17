@@ -8708,12 +8708,32 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tern-server-acp-core",
  "tern-server-bridge",
  "tern-server-provider",
  "tern-server-wire",
  "tokio",
  "tracing",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "tern-server-acp-core"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "futures-util",
+ "nix 0.32.0",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tern-server-bridge",
+ "tern-server-provider",
+ "tern-server-wire",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -9007,6 +9027,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tern-server-acp",
+ "tern-server-acp-core",
  "tern-server-bridge",
  "tern-server-claude",
  "tern-server-codex",

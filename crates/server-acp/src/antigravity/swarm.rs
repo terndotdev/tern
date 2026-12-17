@@ -2,10 +2,10 @@
 //! show.
 
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::model::AcpToolCallState;
+use tern_server_acp_core::model::js::js_trim;
 
 use super::text::{TOOL_TEXT_LIMIT, bound_antigravity_tool_text};
-use crate::model::AcpToolCallState;
-use crate::model::js::js_trim;
 
 /// `AntigravitySwarmToolName`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

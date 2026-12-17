@@ -9,6 +9,10 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tern_server_acp_core::flavor::SubagentStatus;
+use tern_server_acp_core::model::{
+    AcpParsedSessionEvent, AcpToolCallState, parse_session_update_event,
+};
 use tern_server_provider::AdapterError;
 use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
 
@@ -16,8 +20,6 @@ use super::Session;
 use super::finalize::{FinalizeOptions, TurnEnd};
 use super::state::{ActiveTurn, State};
 use crate::adapter::tool_item::{ProjectedToolStatus, tool_status};
-use crate::flavor::SubagentStatus;
-use crate::model::{AcpParsedSessionEvent, AcpToolCallState, parse_session_update_event};
 
 /// `ACP_DEFERRED_FINALIZE_DEBOUNCE`.
 const DEFERRED_FINALIZE_DEBOUNCE: Duration = Duration::from_millis(3000);

@@ -6,6 +6,7 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use serde_json::json;
+use tern_server_acp_core::flavor::Sibling;
 use url::Url;
 
 use super::native_kit::{
@@ -20,7 +21,6 @@ use crate::antigravity::native::launches::{
 };
 use crate::antigravity::native::paths::{EntryKind, managed_path, profile_root};
 use crate::antigravity::sanitize_antigravity_tool_payload;
-use crate::flavor::Sibling;
 
 /// Steps written for the transcript's `file:` URL.
 type StepsOf<'a> = Box<dyn Fn(&str) -> Steps + 'a>;

@@ -14,6 +14,11 @@ use std::sync::{Arc, Weak};
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use tern_server_acp_core::flavor::ToolCallFiles;
+use tern_server_acp_core::model::{
+    AcpParsedSessionEvent, AcpToolCallStatus, acp_content_block_display_text,
+    parse_session_update_event,
+};
 use tern_server_provider::event::{ContinuationGuard, Dispatch, OfferGuard};
 use tokio::sync::watch;
 
@@ -21,11 +26,6 @@ use super::Session;
 use super::finalize::TurnEnd;
 use super::state::State;
 use super::updates::{is_monitor_chatter, root_update_ingests_output};
-use crate::flavor::ToolCallFiles;
-use crate::model::{
-    AcpParsedSessionEvent, AcpToolCallStatus, acp_content_block_display_text,
-    parse_session_update_event,
-};
 
 /// The session's wakes and the continuation it offered.
 #[derive(Debug)]

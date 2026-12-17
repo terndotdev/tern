@@ -1,9 +1,9 @@
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::model::acp_tool_call_snippet_edit;
+use tern_server_acp_core::model::{AcpToolCallState, AcpToolCallStatus};
 
 use super::output::tool_output_text;
 use super::*;
-use crate::model::acp_tool_call_snippet_edit;
-use crate::model::{AcpToolCallState, AcpToolCallStatus};
 
 fn tool_call(kind: Option<&str>, title: Option<&str>, data: Value) -> AcpToolCallState {
     AcpToolCallState {

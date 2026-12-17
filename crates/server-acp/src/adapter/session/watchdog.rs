@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tern_server_acp_core::flavor::{PromptOutcome, PromptOutcomeCheck};
 use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
 use tokio::time::Instant;
 
@@ -16,7 +17,6 @@ use super::Session;
 use super::finalize::{FinalizeOptions, TurnEnd};
 use super::state::State;
 use crate::adapter::tool_item::{ProjectedToolStatus, tool_status};
-use crate::flavor::{PromptOutcome, PromptOutcomeCheck};
 
 /// `ACP_PROMPT_INACTIVITY_SLICE_MILLIS`: the watchdog looks again at least this often.
 const SLICE: Duration = Duration::from_secs(60);

@@ -2,17 +2,17 @@
 //! `configureSession` and `readModes`.
 
 use serde_json::{Value, json};
+use tern_server_acp_core::errors::{self, Failure};
+use tern_server_acp_core::model::find_model_config_option;
+use tern_server_acp_core::rpc::AcpError;
+use tern_server_acp_core::runtime::config::{ConfigValue, WriteOptions};
+use tern_server_acp_core::runtime::{AcpRuntime, StartResult};
+use tern_server_acp_core::session_config::{
+    ACP_EMPTY_OPTION_VALUE, ACP_SESSION_MODE_OPTION_ID, current_option, flatten_select_choices,
+};
 
 use super::Session;
 use super::state::{NativeBuild, State};
-use crate::errors::{self, Failure};
-use crate::model::find_model_config_option;
-use crate::rpc::AcpError;
-use crate::runtime::config::{ConfigValue, WriteOptions};
-use crate::runtime::{AcpRuntime, StartResult};
-use crate::session_config::{
-    ACP_EMPTY_OPTION_VALUE, ACP_SESSION_MODE_OPTION_ID, current_option, flatten_select_choices,
-};
 
 /// `isAcpPlanModeId`: Copilot names modes by URL, such as `...#plan`.
 fn is_plan_mode_id(id: &str) -> bool {

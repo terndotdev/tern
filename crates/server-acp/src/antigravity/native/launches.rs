@@ -2,8 +2,7 @@
 //! for it (`describeAntigravitySubagentLaunches`).
 
 use serde_json::{Map, Value};
-
-use crate::model::js::js_trim;
+use tern_server_acp_core::model::js::js_trim;
 
 /// `ANTIGRAVITY_SUBAGENT_BATCH_TITLE`: tern's title for a batch whose launch text it never saw.
 pub const ANTIGRAVITY_SUBAGENT_BATCH_TITLE: &str = "Antigravity subagent batch";

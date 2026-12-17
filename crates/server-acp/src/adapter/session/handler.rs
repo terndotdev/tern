@@ -7,12 +7,12 @@ use std::sync::{Arc, Weak};
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;
+use tern_server_acp_core::flavor::RuntimeUpdates;
+use tern_server_acp_core::model::unread_tool_call_update;
+use tern_server_acp_core::rpc::AcpError;
+use tern_server_acp_core::runtime::ClientHandler;
 
 use super::Session;
-use crate::flavor::RuntimeUpdates;
-use crate::model::unread_tool_call_update;
-use crate::rpc::AcpError;
-use crate::runtime::ClientHandler;
 
 pub(crate) struct Handler {
     pub session: Weak<Session>,

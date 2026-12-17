@@ -5,6 +5,8 @@
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::errors::{self, Failure};
+use tern_server_acp_core::rpc::AcpError;
 use tern_server_provider::AdapterError;
 
 use super::finalize::TurnEnd;
@@ -13,8 +15,6 @@ use super::replace::NewThread;
 use super::state::{PendingAnswer, Snapshot};
 use super::turn::{native_session_id, use_provider_thread_identity};
 use super::{Session, now};
-use crate::errors::{self, Failure};
-use crate::rpc::AcpError;
 
 /// `ACP_STOP_CONFIRM_TIMEOUT_MS`.
 const STOP_CONFIRM_TIMEOUT_MS: u64 = 10_000;

@@ -28,12 +28,13 @@ mod usage;
 use std::sync::Arc;
 
 use serde_json::Value;
+use tern_server_acp_core::capabilities;
+use tern_server_acp_core::errors;
+use tern_server_acp_core::flavor::{Flavor, Generic, LocalInstance};
 use tern_server_provider::adapter::{Answer, Opened, ProviderAdapter, SessionRuntime};
 use tern_server_provider::selection_transition::acp_selection_transition;
 use tern_server_provider::{AdapterError, EventSink};
 
-use crate::flavor::{Flavor, Generic, LocalInstance};
-use crate::{capabilities, errors};
 pub use host::{AcpHost, InstanceSettings};
 pub use instance::{REGISTRY_AGENT, UNSUPPORTED_COMMAND, refusal, runs_local_agent};
 pub use mcp::SelfInvocation;

@@ -2,12 +2,12 @@
 //! method, and `ask_question` forms. `request` is the ACP request's params as sent.
 
 use serde_json::{Map, Value, json};
-
-use super::text::{TOOL_TEXT_LIMIT, bound_question_text, bound_warning_text};
-use crate::elicitation::{
+use tern_server_acp_core::elicitation::{
     ElicitationQuestionForm, UserInputOption, UserInputQuestion, parse_elicitation_form,
 };
-use crate::model::js::js_trim;
+use tern_server_acp_core::model::js::js_trim;
+
+use super::text::{TOOL_TEXT_LIMIT, bound_question_text, bound_warning_text};
 
 const QUESTION_LABEL_LIMIT: usize = 512;
 const SECURITY_WARNING_META_KEY: &str = "agy.security.warning";

@@ -6,17 +6,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tern_server_acp_core::flavor::{CommandHold, Flavor, SubagentStatus, SubagentUpdate};
+use tern_server_acp_core::model::AcpToolCallState;
+use tern_server_acp_core::rpc::AcpError;
+use tern_server_acp_core::runtime::ClientHandler;
+use tern_server_acp_core::testing::FakeAgent;
 use tern_server_provider::adapter::{Operation, SessionRuntime};
 use tern_server_provider::event::SessionEvent;
 use tokio::time::Instant;
 
 use super::handler::Handler;
 use super::tests::{Harness, opened_with, start};
-use crate::flavor::{CommandHold, Flavor, SubagentStatus, SubagentUpdate};
-use crate::model::AcpToolCallState;
-use crate::rpc::AcpError;
-use crate::runtime::ClientHandler;
-use crate::testing::FakeAgent;
 
 /// A flavor whose `execute` tool calls outlive the prompt and whose `task` calls are
 /// subagents, as Antigravity's are.

@@ -17,7 +17,7 @@ use tern_server_acp::antigravity::auth::{
     AuthorizationUrl, AuthorizationUrlSink, RedirectKind, antigravity_callback_url,
     antigravity_login_response, parse_authorization_url,
 };
-use tern_server_acp::rpc::AcpError;
+use tern_server_acp_core::rpc::AcpError;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
 

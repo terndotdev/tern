@@ -1,6 +1,8 @@
 //! "Antigravity tool results".
 
 use serde_json::{Value, json};
+use tern_server_acp_core::model::{acp_tool_call_diff_patch, merge_tool_call_state};
+use tern_server_acp_core::policy::{AcpChangedPaths, acp_changed_paths_of_tool_call};
 use tern_server_provider::tool_output::{MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, tool_output_images};
 
 use super::{
@@ -11,8 +13,6 @@ use crate::antigravity::{
     normalize_antigravity_tool_call, normalize_antigravity_tool_call_with,
     sanitize_antigravity_tool_payload,
 };
-use crate::model::{acp_tool_call_diff_patch, merge_tool_call_state};
-use crate::policy::{AcpChangedPaths, acp_changed_paths_of_tool_call};
 
 #[test]
 fn normalizes_the_captured_command_and_completed_output_for_the_existing_clients() {

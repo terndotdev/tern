@@ -16,12 +16,11 @@ mod web_search;
 mod tests;
 
 use serde_json::{Map, Value};
-use tern_server_wire::schema::js_trim;
-
-use crate::model::{
+use tern_server_acp_core::model::{
     AcpToolCallState, AcpToolCallStatus, acp_tool_call_diff_patch, structured_file_changes,
 };
-use crate::policy::unknown_record;
+use tern_server_acp_core::policy::unknown_record;
+use tern_server_wire::schema::js_trim;
 
 pub(crate) use output::{
     acp_mcp_tool_call_output, append_tool_content_text, append_tool_output_text, command_exit_code,

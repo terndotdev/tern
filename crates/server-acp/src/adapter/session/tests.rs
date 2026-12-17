@@ -6,6 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tern_server_acp_core::flavor::LocalInstance;
+use tern_server_acp_core::flavor::{Flavor, Generic};
+use tern_server_acp_core::testing::FakeAgent;
 use tern_server_provider::adapter::{Operation, SessionRuntime};
 use tern_server_provider::event::SessionEvent;
 use tern_server_provider::mcp_sessions::NoMcpSessions;
@@ -14,9 +17,6 @@ use tokio::sync::mpsc;
 
 use super::{AcpSessionRuntime, Session, open};
 use crate::adapter::{AcpHost, SelfInvocation};
-use crate::flavor::LocalInstance;
-use crate::flavor::{Flavor, Generic};
-use crate::testing::FakeAgent;
 
 pub(super) fn host() -> Arc<AcpHost> {
     Arc::new(AcpHost {
@@ -114,7 +114,7 @@ pub(super) struct Opening {
     pub agent: FakeAgent,
     session: Arc<Session>,
     events: mpsc::Receiver<SessionEvent>,
-    task: tokio::task::JoinHandle<Result<(), crate::errors::Failure>>,
+    task: tokio::task::JoinHandle<Result<(), tern_server_acp_core::errors::Failure>>,
 }
 
 impl Opening {
@@ -145,7 +145,7 @@ impl Opening {
     }
 
     /// Why the session did not open.
-    pub(super) async fn failure(self) -> crate::errors::Failure {
+    pub(super) async fn failure(self) -> tern_server_acp_core::errors::Failure {
         self.task.await.unwrap().expect_err("the open fails")
     }
 

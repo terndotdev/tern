@@ -10,9 +10,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde_json::Value;
+use tern_server_acp_core::flavor::LocalInstance;
 use tern_server_provider::instance_environment::merge_instance_environment;
-
-use crate::flavor::LocalInstance;
 
 /// The driver whose instances this module reads.
 pub const DRIVER: &str = "acpRegistry";

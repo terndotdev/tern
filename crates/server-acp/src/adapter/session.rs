@@ -89,6 +89,7 @@ mod antigravity_tests;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::flavor::{Flavor, LocalInstance};
 use tern_server_provider::event::{OfferGuard, ProviderEvent, SessionEvent};
 use tern_server_provider::{EventSink, ids};
 use tern_server_wire::uri::encode_uri_component;
@@ -96,7 +97,6 @@ use tokio::sync::mpsc;
 
 use super::AcpHost;
 use super::schema;
-use crate::flavor::{Flavor, LocalInstance};
 pub(crate) use runtime::AcpSessionRuntime;
 pub(crate) use state::State;
 

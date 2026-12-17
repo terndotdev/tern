@@ -19,7 +19,7 @@ pub const ACP_EMPTY_OPTION_VALUE: &str = "_tern/empty";
 
 /// Today's form of an option id or value, which a selection saved before tern named them has as
 /// `_t3/...`.
-pub(crate) fn current_option(text: &str) -> &str {
+pub fn current_option(text: &str) -> &str {
     match text {
         "_t3/session-mode" => ACP_SESSION_MODE_OPTION_ID,
         "_t3/empty" => ACP_EMPTY_OPTION_VALUE,
@@ -119,12 +119,12 @@ fn js_prefix(value: &str, max: usize) -> &str {
 }
 
 /// `boundedText`: trimmed, then cut to `max`.
-pub(crate) fn bounded_text(value: Option<&str>, max: usize) -> String {
+pub fn bounded_text(value: Option<&str>, max: usize) -> String {
     js_prefix(js_trim(value.unwrap_or_default()), max).to_owned()
 }
 
 /// `boundedOpaqueValue`: a value the wire carries unchanged, or nothing.
-pub(crate) fn bounded_opaque_value(value: &str, max: usize) -> Option<&str> {
+pub fn bounded_opaque_value(value: &str, max: usize) -> Option<&str> {
     (!value.is_empty() && value == js_trim(value) && utf16_len(value) <= max).then_some(value)
 }
 

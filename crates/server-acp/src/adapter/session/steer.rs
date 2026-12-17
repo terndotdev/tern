@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use tern_server_acp_core::errors::{self, Failure};
 use tern_server_provider::AdapterError;
 use tokio::sync::{oneshot, watch};
 
@@ -15,7 +16,6 @@ use super::finalize::{FinalizeOptions, TurnEnd};
 use super::follow::{AppContextOffer, PromptRun};
 use super::prompt::{app_context_pair, format_app_context_entry, unsent_app_context};
 use crate::adapter::tool_item::ProjectedToolStatus;
-use crate::errors::{self, Failure};
 
 impl Session {
     /// `steerTurn`: an agent that steers with a prompt gets the message as one; any other

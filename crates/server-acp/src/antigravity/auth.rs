@@ -8,9 +8,8 @@
 use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
-
-use crate::rpc::process::StderrHandler;
-use crate::rpc::{AcpError, LineFilter};
+use tern_server_acp_core::rpc::process::StderrHandler;
+use tern_server_acp_core::rpc::{AcpError, LineFilter};
 
 /// `ANTIGRAVITY_AUTH_STDOUT_PREFIX`: the line agy prints before its sign-in link.
 pub const ANTIGRAVITY_AUTH_STDOUT_PREFIX: &str =

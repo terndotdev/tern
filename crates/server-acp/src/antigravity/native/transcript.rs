@@ -3,10 +3,10 @@
 
 use serde::Serialize;
 use serde_json::{Map, Value};
+use tern_server_acp_core::model::js::{js_prefix, js_trim, utf16_len};
 use tern_server_provider::js::safe_integer;
 
 use crate::antigravity::swarm::js_spread;
-use crate::model::js::{js_prefix, js_trim, utf16_len};
 
 pub(crate) const STEP_TEXT_CAP: usize = 4_000;
 const TOOL_INPUT_CAP: usize = 1_000;

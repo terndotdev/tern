@@ -5,15 +5,15 @@
 use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::model::js::utf16_len;
+use tern_server_acp_core::model::{AcpToolCallState, extract_mcp_tool_call_identity};
+use tern_server_acp_core::policy::{ACP_RAW_INPUT_PATH_KEYS, acp_changed_paths_of_parts};
 use tern_server_provider::tern_mcp_tools::resolve_tern_mcp_tool_id;
 
 use super::payload::{
     Budget, decode_tool_call_content, sanitize_antigravity_tool_payload, sanitize_tool_value,
 };
 use super::text::{TOOL_TEXT_LIMIT, bound_antigravity_tool_text};
-use crate::model::js::utf16_len;
-use crate::model::{AcpToolCallState, extract_mcp_tool_call_identity};
-use crate::policy::{ACP_RAW_INPUT_PATH_KEYS, acp_changed_paths_of_parts};
 
 /// The tool call update of a `tool_call` or `tool_call_update` notification.
 fn tool_call_update(notification: &Value) -> Option<&Map<String, Value>> {

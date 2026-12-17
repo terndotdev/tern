@@ -255,7 +255,7 @@ impl AcpRuntime {
             .await
     }
 
-    pub(crate) async fn set_model_with_options(
+    pub async fn set_model_with_options(
         &self,
         model: &str,
         options: WriteOptions,

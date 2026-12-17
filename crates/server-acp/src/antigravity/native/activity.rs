@@ -15,7 +15,7 @@ use super::records::{
 };
 use super::transcript::{TranscriptStep, decode_transcript_line};
 use super::{AppDataDir, MAX_STEP_BYTES, TRANSCRIPT_BYTE_CAP, brain_segments, is_native_id};
-use crate::model::js::js_trim;
+use tern_server_acp_core::model::js::js_trim;
 
 const PENDING_REPLY_TAIL_BYTES: u64 = 64 * 1024;
 const MAX_MESSAGE_FILES: usize = 256;

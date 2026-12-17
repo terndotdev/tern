@@ -10,6 +10,9 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use tern_server_acp_core::errors::{self, Failure};
+use tern_server_acp_core::flavor::{Flavor, FlavorDriver};
+use tern_server_acp_core::rpc::AcpError;
 use tern_server_provider::adapter::{Operation, ProviderAdapter, SessionRuntime};
 use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_provider::instructions::PULL_REQUEST_LINKING_INSTRUCTIONS;
@@ -25,9 +28,6 @@ use crate::antigravity::auth::{
 };
 use crate::antigravity::driver::AntigravityDriver;
 use crate::antigravity::host::{AntigravityHost, NoAntigravityHost, PreparedSpawn};
-use crate::errors::{self, Failure};
-use crate::flavor::{Flavor, FlavorDriver};
-use crate::rpc::AcpError;
 
 const LINK: &str = "https://accounts.google.com/o/oauth2/v2/auth?state=abc&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2F";
 

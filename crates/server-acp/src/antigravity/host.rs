@@ -7,9 +7,8 @@ use std::collections::HashMap;
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;
+use tern_server_acp_core::rpc::AcpError;
 use tokio::sync::watch;
-
-use crate::rpc::AcpError;
 
 /// How a managed instance's agent starts (`prepareSpawn`): what to run, under a lease the
 /// registry holds until [`AntigravityHost::release`].

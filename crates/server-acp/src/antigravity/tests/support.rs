@@ -1,15 +1,15 @@
 //! `AntigravityAcpSupport.test.ts`, but `buildAntigravityPrompt`'s.
 
 use serde_json::{Value, json};
+use tern_server_acp_core::model::{AcpSessionMode, AcpSessionModeState};
+use tern_server_acp_core::policy::{AcpPermissionDisposition, AcpRuntimePolicy};
+use tern_server_acp_core::rpc::AcpError;
 
 use crate::antigravity::{
     ANTIGRAVITY_DEFAULT_MODEL, AntigravityModelSelection, antigravity_model_selection,
     antigravity_own_approval_tool, antigravity_permission_disposition, antigravity_serves_tern,
     antigravity_session_meta, antigravity_session_mode,
 };
-use crate::model::{AcpSessionMode, AcpSessionModeState};
-use crate::policy::{AcpPermissionDisposition, AcpRuntimePolicy};
-use crate::rpc::AcpError;
 
 #[test]
 fn serves_tern_from_the_release_that_opened_model_access() {

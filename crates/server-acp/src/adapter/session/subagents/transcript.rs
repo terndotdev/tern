@@ -7,6 +7,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tern_server_acp_core::flavor::{
+    Sibling, SubagentStatus, ToolCallFiles, TranscriptEntry, TranscriptKind, TranscriptRequest,
+};
+use tern_server_acp_core::model::{
+    AcpParsedSessionEvent, AcpToolCallStatus, extract_mcp_tool_call_identity,
+    parse_session_update_event,
+};
+use tern_server_acp_core::policy::unknown_record;
 use tern_server_provider::event::ProviderEvent;
 use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
 use tern_server_provider::mcp_tool_presentation::mcp_tool_presentation;
@@ -23,14 +31,6 @@ use crate::adapter::tool_item::{
     ProjectedToolStatus, acp_mcp_tool_call_output, is_completed_status, standard_tool_item,
     tool_status,
 };
-use crate::flavor::{
-    Sibling, SubagentStatus, ToolCallFiles, TranscriptEntry, TranscriptKind, TranscriptRequest,
-};
-use crate::model::{
-    AcpParsedSessionEvent, AcpToolCallStatus, extract_mcp_tool_call_identity,
-    parse_session_update_event,
-};
-use crate::policy::unknown_record;
 
 /// A last read of a subagent's transcript made off the lock: what it asked, how many reads were
 /// shown when it was made, and what it found.

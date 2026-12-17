@@ -17,16 +17,18 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use regex::Regex;
 use serde_json::{Value, json};
-use tokio::sync::watch;
-
-use crate::adapter::instance::generic_local_instance;
-use crate::model::{config_options_of, find_model_config_option, parse_session_mode_state};
-use crate::rpc::{AcpError, Spawn};
-use crate::runtime::{AcpRuntime, ClientHandler, Options, RuntimeEvent};
-use crate::session_config::{
+use tern_server_acp_core::model::{
+    config_options_of, find_model_config_option, parse_session_mode_state,
+};
+use tern_server_acp_core::rpc::{AcpError, Spawn};
+use tern_server_acp_core::runtime::{AcpRuntime, ClientHandler, Options, RuntimeEvent};
+use tern_server_acp_core::session_config::{
     ProviderOptionDescriptor, SessionModeRef, SessionModeStateRef, acp_provider_option_descriptors,
     bounded_opaque_value, bounded_text, flatten_select_choices, is_acp_thought_level_option,
 };
+use tokio::sync::watch;
+
+use crate::adapter::instance::generic_local_instance;
 
 const MAX_AUTH_METHODS: usize = 32;
 const MAX_MODELS: usize = 256;
@@ -528,7 +530,7 @@ fn encode_uri_component(text: &str) -> String {
 /// one and from the session's model state otherwise, with the current one and the options.
 fn configuration(
     config_options: &[Value],
-    mode_state: Option<&crate::model::AcpSessionModeState>,
+    mode_state: Option<&tern_server_acp_core::model::AcpSessionModeState>,
     model_state: Option<&Value>,
 ) -> Configuration {
     let model_option = find_model_config_option(Some(config_options));

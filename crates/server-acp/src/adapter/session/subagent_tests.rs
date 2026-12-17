@@ -6,13 +6,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::ThreadId;
 
 use serde_json::{Value, json};
+use tern_server_acp_core::flavor::{
+    Flavor, SubagentStatus, SubagentUpdate, TranscriptEntry, TranscriptKind, TranscriptRequest,
+};
+use tern_server_acp_core::model::{AcpToolCallState, AcpToolCallStatus};
 use tern_server_provider::event::SessionEvent;
 
 use super::tests::{Harness, opened_with, start};
-use crate::flavor::{
-    Flavor, SubagentStatus, SubagentUpdate, TranscriptEntry, TranscriptKind, TranscriptRequest,
-};
-use crate::model::{AcpToolCallState, AcpToolCallStatus};
 
 /// A flavor whose `task` tool calls are subagents: `rawInput` holds the prompt and the child's
 /// session, `rawOutput` the result. Its transcript shows only on the read that finalizes.

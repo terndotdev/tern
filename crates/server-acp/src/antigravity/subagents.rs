@@ -2,13 +2,13 @@
 //! they report.
 
 use serde_json::Value;
+use tern_server_acp_core::model::AcpToolCallState;
+use tern_server_acp_core::model::js::js_trim;
 
 use super::swarm::{
     AntigravitySwarmToolName, identify_swarm_tool_call, is_mcp_meta, read_tool_meta, trimmed,
 };
 use super::text::{TOOL_TEXT_LIMIT, bound_antigravity_tool_text};
-use crate::model::AcpToolCallState;
-use crate::model::js::js_trim;
 
 const SUBAGENT_TITLES: [&str; 5] = [
     "Running start_subagent",

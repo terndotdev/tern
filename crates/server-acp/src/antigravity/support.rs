@@ -7,16 +7,15 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Value, json};
-use tern_server_provider::tern_mcp_tools::{is_tern_mcp_tool, own_approval_tool};
-use tern_server_wire::own_tools::SERVER;
-
-use crate::model::js::js_trim;
-use crate::model::{AcpSessionModeState, find_model_config_option};
-use crate::policy::{
+use tern_server_acp_core::model::js::js_trim;
+use tern_server_acp_core::model::{AcpSessionModeState, find_model_config_option};
+use tern_server_acp_core::policy::{
     AcpPermissionDisposition, AcpRuntimePolicy, acp_permission_disposition, unknown_record,
 };
-use crate::rpc::AcpError;
-use crate::runtime::{AcpRuntime, config::WriteOptions};
+use tern_server_acp_core::rpc::AcpError;
+use tern_server_acp_core::runtime::{AcpRuntime, config::WriteOptions};
+use tern_server_provider::tern_mcp_tools::{is_tern_mcp_tool, own_approval_tool};
+use tern_server_wire::own_tools::SERVER;
 
 /// `ANTIGRAVITY_DEFAULT_MODEL`: the selection that leaves the model to the agent.
 pub const ANTIGRAVITY_DEFAULT_MODEL: &str = "antigravity-default";

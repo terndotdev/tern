@@ -2,6 +2,7 @@
 //! a bounded content entry read back as ACP `ToolCallContent`.
 
 use serde_json::{Map, Value};
+use tern_server_acp_core::model::js::utf16_len;
 use tern_server_provider::tool_output::{
     MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, MAX_TOOL_OUTPUT_IMAGES,
 };
@@ -9,7 +10,6 @@ use tern_server_provider::tool_output::{
 use super::text::{
     TOOL_TEXT_LIMIT, bound_antigravity_tool_text, bound_command_line, bound_command_text,
 };
-use crate::model::js::utf16_len;
 
 /// `ToolPayloadBudget`: what a payload may still keep. Counts go below zero, as upstream's do.
 pub(crate) struct Budget {

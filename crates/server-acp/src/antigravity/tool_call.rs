@@ -3,6 +3,8 @@
 //! after the prompt ends.
 
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::model::js::{js_trim, utf16_len};
+use tern_server_acp_core::model::{AcpToolCallState, AcpToolCallStatus};
 use tern_server_provider::media_preview::is_workspace_image_preview_path;
 
 use super::edit_location::{
@@ -15,8 +17,6 @@ use super::text::{
     TOOL_TEXT_LIMIT, TOOL_TEXT_TRUNCATED, bound_antigravity_tool_text, bound_command_line,
     bound_command_text,
 };
-use crate::model::js::{js_trim, utf16_len};
-use crate::model::{AcpToolCallState, AcpToolCallStatus};
 
 // agy keeps its own `schedule` call in progress until the wake fires, then replies by itself.
 const SCHEDULE_TITLES: [&str; 2] = ["Run schedule", "Running schedule"];

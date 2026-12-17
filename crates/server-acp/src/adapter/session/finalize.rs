@@ -2,6 +2,7 @@
 //! provider turn, the provider thread and the terminal event go out.
 
 use serde_json::{Map, Value, json};
+use tern_server_acp_core::flavor::SubagentStatus;
 use tern_server_provider::event::{ProviderEvent, SelectionChange, TurnTerminal};
 use tern_server_provider::failure::terminal_failure;
 use tern_server_provider::ids;
@@ -12,7 +13,6 @@ use crate::adapter::schema;
 use crate::adapter::schema::object;
 use crate::adapter::tool_item::{ProjectedToolStatus, tool_status};
 use crate::adapter::usage::acp_per_turn_prompt_usage;
-use crate::flavor::SubagentStatus;
 
 /// How a turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

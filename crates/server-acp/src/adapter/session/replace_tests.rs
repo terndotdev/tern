@@ -4,12 +4,12 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use tern_server_acp_core::runtime::ClientHandler;
+use tern_server_acp_core::testing::FakeAgent;
 
 use super::Session;
 use super::handler::Handler;
 use super::open_tests::{input, session};
-use crate::runtime::ClientHandler;
-use crate::testing::FakeAgent;
 
 /// Opens `session` on `agent`, whose session is `s1`.
 async fn open(session: &Arc<Session>, agent: &mut FakeAgent, capabilities: Value) {

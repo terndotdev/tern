@@ -70,7 +70,7 @@ impl Session {
     /// read.
     pub(crate) async fn read_update(&self, notification: &Value) -> Reads<'_> {
         let mut reads = self.reads();
-        if crate::model::session_update_is_replay(notification) {
+        if tern_server_acp_core::model::session_update_is_replay(notification) {
             return reads;
         }
         reads.transcripts = self.read_update_transcripts(notification).await;

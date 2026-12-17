@@ -1,7 +1,7 @@
 //! Antigravity's bounded tool text: what a long text keeps, and the marks a cut leaves. Lengths
 //! and cuts count UTF-16 code units, as upstream's do.
 
-use crate::model::js::{js_prefix, utf16_len};
+use tern_server_acp_core::model::js::{js_prefix, utf16_len};
 
 /// `TOOL_TEXT_LIMIT`: the most a tool text keeps.
 pub const TOOL_TEXT_LIMIT: usize = 8_000;

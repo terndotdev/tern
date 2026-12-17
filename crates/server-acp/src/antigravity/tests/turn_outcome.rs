@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
+use tern_server_acp_core::flavor::PromptOutcome;
 
 use crate::antigravity::native::AppDataDir;
 use crate::antigravity::native::turn_outcome::{Clock, usage_limit, watch_prompt_outcome};
-use crate::flavor::PromptOutcome;
 
 const USER_INPUT: i64 = 14;
 const PLANNER_RESPONSE: i64 = 15;
