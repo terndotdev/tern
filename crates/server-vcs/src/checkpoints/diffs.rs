@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 use tern_server_files::collation::SortKey;
 use tern_server_files::node;
-use tern_server_provider::ids;
+use tern_server_ids as ids;
 use tern_server_wire::{Answer, schema::is_js_whitespace};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;

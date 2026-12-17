@@ -8950,6 +8950,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-server-ids"
+version = "0.0.0"
+dependencies = [
+ "ring",
+ "serde_json",
+ "tern-server-wire",
+ "uuid",
+]
+
+[[package]]
 name = "tern-server-mcp"
 version = "0.0.0"
 dependencies = [
@@ -9019,15 +9029,14 @@ dependencies = [
  "futures-util",
  "jiff",
  "regex",
- "ring",
  "serde",
  "serde_json",
  "tern-server-bridge",
+ "tern-server-ids",
  "tern-server-wire",
  "tokio",
  "tracing",
  "url",
- "uuid",
 ]
 
 [[package]]
@@ -9226,8 +9235,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tern-server-files",
+ "tern-server-ids",
  "tern-server-projection",
- "tern-server-provider",
  "tern-server-store",
  "tern-server-text-generation",
  "tern-server-wire",
