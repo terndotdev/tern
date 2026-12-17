@@ -1,0 +1,885 @@
+//! A flowchart drawn as draw.io draws one: each edge leaves and enters a
+//! node square on at one of its four ports, the middle of a side or a
+//! diamond's corner, and turns at right angles with rounded corners. The
+//! renderer lays the nodes out; the edges are routed here.
+
+use std::collections::HashSet;
+
+use selkie::diagrams::flowchart::FlowchartDb;
+use selkie::layout::{
+    CharacterSizeEstimator, LayoutDirection, LayoutGraph, LayoutNode, NodeShape, Point,
+    ToLayoutGraph, layout,
+};
+use selkie::render::{RenderConfig, SvgRenderer};
+
+/// The radius of a turn.
+const RADIUS: f64 = 7.;
+
+/// How far a loop back runs clear of the nodes it passes.
+const CLEARANCE: f64 = 20.;
+
+/// The shortest straight run into a node, so its arrowhead lies on a line.
+const STUB: f64 = 16.;
+
+/// The shortest run a label sits on.
+const LABEL_RUN: f64 = 40.;
+
+/// The room kept around a node an edge passes.
+const MARGIN: f64 = 4.;
+
+/// The SVG of `db` with its edges routed square, or `None` when it cannot
+/// be laid out or drawn.
+pub(super) fn render(db: &FlowchartDb, config: &RenderConfig) -> Option<String> {
+    let graph = db
+        .to_layout_graph(&CharacterSizeEstimator::default())
+        .ok()?;
+    let mut graph = layout(graph).ok()?;
+    let clusters: HashSet<&str> = db.subgraphs().iter().map(|s| s.id.as_str()).collect();
+    let routes = route(&mut graph, &clusters);
+    let svg = SvgRenderer::new(config.clone())
+        .render_flowchart(db, &graph)
+        .ok()?;
+    Some(draw_routes(svg, &routes))
+}
+
+/// An edge's route: the edge's id and its points, in the diagram's frame.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Route {
+    pub id: String,
+    pub points: Vec<Point>,
+}
+
+/// Where a node's edges meet it, in the frame where ranks run left to right.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Node {
+    /// The node's box: left, top, right, bottom.
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+    /// Its four ports: toward the next rank, the previous one, and either
+    /// side of the rank.
+    east: Point,
+    west: Point,
+    north: Point,
+    south: Point,
+}
+
+impl Node {
+    fn center(&self) -> Point {
+        Point::new((self.left + self.right) / 2., (self.top + self.bottom) / 2.)
+    }
+}
+
+/// The frame where ranks run left to right, from the diagram's direction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Frame(LayoutDirection);
+
+impl Frame {
+    /// `p` in the frame.
+    fn to(self, p: Point) -> Point {
+        match self.0 {
+            LayoutDirection::LeftToRight => p,
+            LayoutDirection::RightToLeft => Point::new(-p.x, p.y),
+            LayoutDirection::TopToBottom => Point::new(p.y, p.x),
+            LayoutDirection::BottomToTop => Point::new(-p.y, p.x),
+        }
+    }
+
+    /// `p`, in the frame, back in the diagram.
+    fn from(self, p: Point) -> Point {
+        match self.0 {
+            LayoutDirection::LeftToRight => p,
+            LayoutDirection::RightToLeft => Point::new(-p.x, p.y),
+            LayoutDirection::TopToBottom => Point::new(p.y, p.x),
+            LayoutDirection::BottomToTop => Point::new(p.y, -p.x),
+        }
+    }
+
+    /// `node`'s box and ports in the frame.
+    fn node(self, node: &LayoutNode) -> Option<Node> {
+        let (x, y) = (node.x?, node.y?);
+        let (w, h) = (node.width, node.height);
+        if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
+            return None;
+        }
+        let (cx, cy) = (x + w / 2., y + h / 2.);
+        // How far the shape's left and right sides sit inside its box, at
+        // its middle, as the renderer draws it.
+        let (half_w, half_h, inset_left, inset_right) = match node.shape {
+            NodeShape::Circle | NodeShape::DoubleCircle => {
+                let r = w.max(h) / 2.;
+                (r, r, 0., 0.)
+            }
+            NodeShape::Trapezoid
+            | NodeShape::InvTrapezoid
+            | NodeShape::LeanRight
+            | NodeShape::LeanLeft => (w / 2., h / 2., w * 0.075, w * 0.075),
+            NodeShape::Odd => (w / 2., h / 2., 0., w * 0.15),
+            _ => (w / 2., h / 2., 0., 0.),
+        };
+        let ports = [
+            Point::new(cx - half_w + inset_left, cy),
+            Point::new(cx + half_w - inset_right, cy),
+            Point::new(cx, cy - half_h),
+            Point::new(cx, cy + half_h),
+        ]
+        .map(|p| self.to(p));
+        let corners = [
+            self.to(Point::new(cx - half_w, cy - half_h)),
+            self.to(Point::new(cx + half_w, cy + half_h)),
+        ];
+        let pick = |key: fn(&Point) -> f64, most: bool| {
+            ports
+                .into_iter()
+                .reduce(|a, b| if (key(&b) > key(&a)) == most { b } else { a })
+                .unwrap_or_default()
+        };
+        Some(Node {
+            left: corners[0].x.min(corners[1].x),
+            right: corners[0].x.max(corners[1].x),
+            top: corners[0].y.min(corners[1].y),
+            bottom: corners[0].y.max(corners[1].y),
+            east: pick(|p| p.x, true),
+            west: pick(|p| p.x, false),
+            north: pick(|p| p.y, false),
+            south: pick(|p| p.y, true),
+        })
+    }
+}
+
+/// Routes `graph`'s edges square, sets each edge's points and label to its
+/// route, and moves the diagram so every route fits in it. Edges to a
+/// cluster, `clusters`, keep the renderer's own path.
+fn route(graph: &mut LayoutGraph, clusters: &HashSet<&str>) -> Vec<Route> {
+    let frame = Frame(graph.options.direction);
+    let nodes: Vec<(String, Node)> = graph
+        .nodes
+        .iter()
+        .filter(|node| !node.is_dummy)
+        .filter_map(|node| Some((node.id.clone(), frame.node(node)?)))
+        .collect();
+    let find = |id: &str| nodes.iter().find(|(node, _)| node == id).map(|(_, n)| *n);
+    let obstacles: Vec<(&str, Node)> = nodes
+        .iter()
+        .filter(|(id, _)| !clusters.contains(id.as_str()))
+        .map(|(id, node)| (id.as_str(), *node))
+        .collect();
+
+    // Edges forward and across a rank first, so a loop back can keep off
+    // the ports they took.
+    let mut planned: Vec<(usize, Vec<Point>)> = Vec::new();
+    let mut taken: HashSet<(String, Port)> = HashSet::new();
+    let mut backward = Vec::new();
+    for (index, edge) in graph.edges.iter().enumerate() {
+        if edge.id.contains("_dummy_") {
+            continue;
+        }
+        let (Some(source), Some(target)) = (edge.source(), edge.target()) else {
+            continue;
+        };
+        if clusters.contains(source) || clusters.contains(target) {
+            continue;
+        }
+        let (Some(from), Some(to)) = (find(source), find(target)) else {
+            continue;
+        };
+        let others: Vec<Node> = obstacles
+            .iter()
+            .filter(|(id, _)| *id != source && *id != target)
+            .map(|(_, node)| *node)
+            .collect();
+        // The renderer's own route, whose bends run where it kept room
+        // between the ranks it crosses.
+        let lanes: Vec<f64> = edge.bend_points.iter().map(|p| frame.to(*p).y).collect();
+        match plan(&from, &to, source == target, &others, &lanes) {
+            Plan::Ready(points, ports) => {
+                taken.insert((source.to_owned(), ports.0));
+                taken.insert((target.to_owned(), ports.1));
+                planned.push((index, points));
+            }
+            Plan::Back => backward.push((index, source, target, from, to, others)),
+        }
+    }
+    let mut back_routes = Vec::new();
+    for (index, source, target, from, to, others) in backward {
+        let below = from.center().y >= to.center().y;
+        let free = |below: bool| {
+            let (port_from, port_to) = if below {
+                (Port::South, Port::South)
+            } else {
+                (Port::North, Port::North)
+            };
+            !taken.contains(&(source.to_owned(), port_from))
+                && !taken.contains(&(target.to_owned(), port_to))
+        };
+        let below = if free(below) || !free(!below) {
+            below
+        } else {
+            !below
+        };
+        back_routes.push((index, loop_back(&from, &to, below, &others)));
+    }
+    planned.extend(back_routes);
+
+    // Back in the diagram's frame, with labels halfway along.
+    let mut routes: Vec<(usize, Vec<Point>, Point)> = planned
+        .into_iter()
+        .map(|(index, points)| {
+            let label = label_point(&points);
+            let points = points.into_iter().map(|p| frame.from(p)).collect();
+            (index, points, frame.from(label))
+        })
+        .collect();
+
+    let labels: Vec<Option<String>> = routes
+        .iter()
+        .map(|(index, _, _)| graph.edges.get(*index).and_then(|edge| edge.label.clone()))
+        .collect();
+    fit(graph, &mut routes, &labels);
+
+    routes
+        .into_iter()
+        .filter_map(|(index, points, label)| {
+            let edge = graph.edges.get_mut(index)?;
+            edge.bend_points.clone_from(&points);
+            edge.label_position = Some(label);
+            Some(Route {
+                id: edge.id.clone(),
+                points,
+            })
+        })
+        .collect()
+}
+
+/// Moves the diagram right and down when a route or its label, `labels`,
+/// runs above or left of it, and widens it when one runs past it, so none
+/// is cut off.
+fn fit(
+    graph: &mut LayoutGraph,
+    routes: &mut [(usize, Vec<Point>, Point)],
+    labels: &[Option<String>],
+) {
+    // A label's box, as the renderer sizes it: 12px text and its padding.
+    let reach = |label: &Option<String>| match label {
+        Some(text) => (text.chars().count() as f64 * 3.6 + 6., 13.),
+        None => (0., 0.),
+    };
+    let extents: Vec<(Point, Point)> = routes
+        .iter()
+        .zip(labels)
+        .flat_map(|((_, points, label), text)| {
+            let (w, h) = reach(text);
+            points
+                .iter()
+                .map(|p| (*p, *p))
+                .chain([(
+                    Point::new(label.x - w, label.y - h),
+                    Point::new(label.x + w, label.y + h),
+                )])
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let (min_x, min_y) = extents.iter().fold((0f64, 0f64), |(x, y), (low, _)| {
+        (x.min(low.x), y.min(low.y))
+    });
+    let (max_x, max_y) = extents.iter().fold((0f64, 0f64), |(x, y), (_, high)| {
+        (x.max(high.x), y.max(high.y))
+    });
+    let (dx, dy) = (-min_x, -min_y);
+    if dx > 0. || dy > 0. {
+        for node in &mut graph.nodes {
+            node.x = node.x.map(|x| x + dx);
+            node.y = node.y.map(|y| y + dy);
+        }
+        // The edges left on the renderer's own path move with the nodes.
+        for edge in &mut graph.edges {
+            for p in edge
+                .bend_points
+                .iter_mut()
+                .chain(edge.label_position.as_mut())
+            {
+                p.x += dx;
+                p.y += dy;
+            }
+        }
+        for (_, points, label) in routes.iter_mut() {
+            for p in points.iter_mut().chain([label]) {
+                p.x += dx;
+                p.y += dy;
+            }
+        }
+    }
+    graph.width = Some((graph.width.unwrap_or_default() + dx).max(max_x + dx));
+    graph.height = Some((graph.height.unwrap_or_default() + dy).max(max_y + dy));
+}
+
+/// A side of a node an edge meets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Port {
+    East,
+    West,
+    North,
+    South,
+}
+
+/// What [`plan`] decided for an edge.
+#[derive(Debug, Clone, PartialEq)]
+enum Plan {
+    /// Its route, and the ports it leaves and enters by.
+    Ready(Vec<Point>, (Port, Port)),
+    /// It runs back to an earlier rank, routed once the others are.
+    Back,
+}
+
+/// The route of an edge from `from` to `to`, square around `others`.
+/// `lanes` are where the renderer's own route crosses the ranks between,
+/// tried before going around every node.
+fn plan(from: &Node, to: &Node, self_loop: bool, others: &[Node], lanes: &[f64]) -> Plan {
+    let (a, b) = (from.center(), to.center());
+    if self_loop {
+        // Out of a side and around the corner into the side edges from the
+        // rank before come in by, clear of the edges leaving it.
+        let x = from.left - CLEARANCE;
+        let y = from.top - CLEARANCE;
+        return Plan::Ready(
+            vec![
+                from.north,
+                Point::new(a.x, y),
+                Point::new(x, y),
+                Point::new(x, a.y),
+                from.west,
+            ],
+            (Port::North, Port::West),
+        );
+    }
+    if to.left >= from.right + 2. * STUB {
+        // Forward: straight when level, else an elbow.
+        let mut candidates = Vec::new();
+        if (b.y - a.y).abs() < 0.5 {
+            candidates.push((vec![from.east, to.west], (Port::East, Port::West)));
+        }
+        if (b.y - a.y).abs() > (from.bottom - a.y) && to.west.x - a.x >= STUB {
+            let (port, start) = if b.y < a.y {
+                (Port::North, from.north)
+            } else {
+                (Port::South, from.south)
+            };
+            candidates.push((
+                vec![start, Point::new(a.x, to.west.y), to.west],
+                (port, Port::West),
+            ));
+        }
+        let (after, before) = (gap_after(from, others), gap_before(to, others));
+        for x in [(from.right + to.left) / 2., before, after] {
+            candidates.push((
+                vec![
+                    from.east,
+                    Point::new(x, from.east.y),
+                    Point::new(x, to.west.y),
+                    to.west,
+                ],
+                (Port::East, Port::West),
+            ));
+        }
+        // Across several ranks: out into the gap after `from`, along a lane
+        // between the ranks' nodes, and in from the gap before `to`.
+        let around = others
+            .iter()
+            .chain([from, to])
+            .filter(|node| node.right > after && node.left < before);
+        let (top, bottom) = around.fold((f64::MAX, f64::MIN), |(top, bottom), node| {
+            (top.min(node.top), bottom.max(node.bottom))
+        });
+        let mut ways: Vec<f64> = lanes.to_vec();
+        let middle = (a.y + b.y) / 2.;
+        ways.sort_by(|p, q| (p - middle).abs().total_cmp(&(q - middle).abs()));
+        ways.extend(
+            [bottom + CLEARANCE, top - CLEARANCE]
+                .into_iter()
+                .filter(|y| y.is_finite()),
+        );
+        for y in ways {
+            candidates.push((
+                vec![
+                    from.east,
+                    Point::new(after, from.east.y),
+                    Point::new(after, y),
+                    Point::new(before, y),
+                    Point::new(before, to.west.y),
+                    to.west,
+                ],
+                (Port::East, Port::West),
+            ));
+        }
+        let first = candidates
+            .iter()
+            .find(|(points, _)| clear(points, others))
+            .or_else(|| candidates.last())
+            .cloned();
+        return match first {
+            Some((points, ports)) => Plan::Ready(simplify(points), ports),
+            None => Plan::Back,
+        };
+    }
+    if to.left < from.right && to.right > from.left {
+        // Across the same rank: out of the side facing the other node.
+        let (start, end, ports) = if b.y >= a.y {
+            (from.south, to.north, (Port::South, Port::North))
+        } else {
+            (from.north, to.south, (Port::North, Port::South))
+        };
+        let y = (start.y + end.y) / 2.;
+        return Plan::Ready(
+            simplify(vec![
+                start,
+                Point::new(start.x, y),
+                Point::new(end.x, y),
+                end,
+            ]),
+            ports,
+        );
+    }
+    Plan::Back
+}
+
+/// The middle of the gap between `node`'s rank and the next, where an
+/// edge leaving it turns.
+fn gap_after(node: &Node, others: &[Node]) -> f64 {
+    let rank = others
+        .iter()
+        .filter(|other| (other.center().x - node.center().x).abs() < 1.)
+        .fold(node.right, |right, other| right.max(other.right));
+    let next = others
+        .iter()
+        .filter(|other| other.left > rank)
+        .fold(f64::MAX, |left, other| left.min(other.left));
+    if next == f64::MAX {
+        rank + STUB * 1.5
+    } else {
+        (rank + next) / 2.
+    }
+}
+
+/// The middle of the gap between `node`'s rank and the one before, where
+/// an edge entering it turns.
+fn gap_before(node: &Node, others: &[Node]) -> f64 {
+    let rank = others
+        .iter()
+        .filter(|other| (other.center().x - node.center().x).abs() < 1.)
+        .fold(node.left, |left, other| left.min(other.left));
+    let previous = others
+        .iter()
+        .filter(|other| other.right < rank)
+        .fold(f64::MIN, |right, other| right.max(other.right));
+    if previous == f64::MIN {
+        rank - STUB * 1.5
+    } else {
+        (rank + previous) / 2.
+    }
+}
+
+/// The route of an edge back to an earlier rank: out of `from`'s bottom,
+/// under every node between, and up into `to`'s bottom, or the same over
+/// the top when not `below`.
+fn loop_back(from: &Node, to: &Node, below: bool, others: &[Node]) -> Vec<Point> {
+    let (left, right) = (from.left.min(to.left), from.right.max(to.right));
+    let between = others
+        .iter()
+        .chain([from, to])
+        .filter(|node| node.right > left && node.left < right);
+    let (start, end) = if below {
+        let y = between.fold(f64::MIN, |y, node| y.max(node.bottom)) + CLEARANCE;
+        (
+            vec![from.south, Point::new(from.south.x, y)],
+            vec![Point::new(to.south.x, y), to.south],
+        )
+    } else {
+        let y = between.fold(f64::MAX, |y, node| y.min(node.top)) - CLEARANCE;
+        (
+            vec![from.north, Point::new(from.north.x, y)],
+            vec![Point::new(to.north.x, y), to.north],
+        )
+    };
+    start.into_iter().chain(end).collect()
+}
+
+/// Whether `points` keep clear of `others`.
+fn clear(points: &[Point], others: &[Node]) -> bool {
+    points.windows(2).all(|run| {
+        let (a, b) = (run[0], run[1]);
+        let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
+        let (y0, y1) = (a.y.min(b.y), a.y.max(b.y));
+        others.iter().all(|node| {
+            x1 < node.left - MARGIN
+                || x0 > node.right + MARGIN
+                || y1 < node.top - MARGIN
+                || y0 > node.bottom + MARGIN
+        })
+    })
+}
+
+/// `points` without repeats and without points in the middle of a straight
+/// run.
+fn simplify(points: Vec<Point>) -> Vec<Point> {
+    let mut out: Vec<Point> = Vec::with_capacity(points.len());
+    for p in points {
+        if out.last().is_some_and(|last| close(*last, p)) {
+            continue;
+        }
+        if let [.., a, b] = out.as_slice()
+            && ((a.x - b.x).abs() < 0.01 && (b.x - p.x).abs() < 0.01
+                || (a.y - b.y).abs() < 0.01 && (b.y - p.y).abs() < 0.01)
+        {
+            out.pop();
+        }
+        out.push(p);
+    }
+    out
+}
+
+fn close(a: Point, b: Point) -> bool {
+    (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01
+}
+
+/// Where a label sits on `points`: halfway along, as draw.io places one,
+/// unless that falls on a run too short to hold it, then the middle of the
+/// longest run.
+fn label_point(points: &[Point]) -> Point {
+    let total: f64 = points.windows(2).map(|run| length(run[0], run[1])).sum();
+    let mut left = total / 2.;
+    for run in points.windows(2) {
+        let (a, b) = (run[0], run[1]);
+        let len = length(a, b);
+        if len > 0. && left <= len {
+            if len >= LABEL_RUN {
+                return Point::new(
+                    a.x + (b.x - a.x) * left / len,
+                    a.y + (b.y - a.y) * left / len,
+                );
+            }
+            break;
+        }
+        left -= len;
+    }
+    let mut longest: Option<(Point, Point)> = None;
+    for run in points.windows(2) {
+        if longest.is_none_or(|(a, b)| length(run[0], run[1]) > length(a, b)) {
+            longest = Some((run[0], run[1]));
+        }
+    }
+    longest.map_or_else(
+        || points.first().copied().unwrap_or_default(),
+        |(a, b)| Point::new((a.x + b.x) / 2., (a.y + b.y) / 2.),
+    )
+}
+
+fn length(a: Point, b: Point) -> f64 {
+    (b.x - a.x).hypot(b.y - a.y)
+}
+
+/// The SVG path through `points`, its corners rounded.
+pub(super) fn rounded_path(points: &[Point]) -> String {
+    let mut d = String::new();
+    let Some(first) = points.first() else {
+        return d;
+    };
+    d.push_str(&format!("M {:.2} {:.2}", first.x, first.y));
+    for (i, corner) in points.iter().enumerate().skip(1) {
+        let Some(next) = points.get(i + 1) else {
+            d.push_str(&format!(" L {:.2} {:.2}", corner.x, corner.y));
+            break;
+        };
+        let prev = points[i - 1];
+        let r = RADIUS
+            .min(length(prev, *corner) / 2.)
+            .min(length(*corner, *next) / 2.);
+        let toward = |from: Point, to: Point, by: f64| {
+            let len = length(from, to);
+            if len == 0. {
+                from
+            } else {
+                Point::new(
+                    from.x + (to.x - from.x) * by / len,
+                    from.y + (to.y - from.y) * by / len,
+                )
+            }
+        };
+        let (a, b) = (toward(*corner, prev, r), toward(*corner, *next, r));
+        d.push_str(&format!(
+            " L {:.2} {:.2} Q {:.2} {:.2} {:.2} {:.2}",
+            a.x, a.y, corner.x, corner.y, b.x, b.y
+        ));
+    }
+    d
+}
+
+/// `svg` with each routed edge drawn along its route, its corners rounded.
+fn draw_routes(mut svg: String, routes: &[Route]) -> String {
+    for route in routes {
+        let id = format!("id=\"edge-{}\"", escape(&route.id));
+        let Some(group) = svg.find(&id) else {
+            continue;
+        };
+        let Some(start) = svg[group..].find(" d=\"").map(|at| group + at + 4) else {
+            continue;
+        };
+        let Some(end) = svg[start..].find('"').map(|at| start + at) else {
+            continue;
+        };
+        svg.replace_range(start..end, &rounded_path(&route.points));
+        // A plain edge as thick as the nodes' outlines.
+        if let Some(tag_end) = svg[start..].find("/>").map(|at| start + at) {
+            let tag = svg[start..tag_end].replace(" stroke-width=\"1\"", " stroke-width=\"1.5\"");
+            svg.replace_range(start..tag_end, &tag);
+        }
+    }
+    svg
+}
+
+/// `text` as the renderer writes it in an attribute.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn laid_out(source: &str) -> (LayoutGraph, Vec<Route>, Vec<String>) {
+        let Ok(db) = selkie::diagrams::flowchart::parse(source) else {
+            panic!("{source:?} parses");
+        };
+        let Ok(graph) = db.to_layout_graph(&CharacterSizeEstimator::default()) else {
+            panic!("{source:?} converts");
+        };
+        let Ok(mut graph) = layout(graph) else {
+            panic!("{source:?} lays out");
+        };
+        let clusters: Vec<String> = db.subgraphs().iter().map(|s| s.id.clone()).collect();
+        let routes = route(&mut graph, &clusters.iter().map(String::as_str).collect());
+        (graph, routes, clusters)
+    }
+
+    /// The four ports of the node `id`, in the diagram's frame.
+    fn ports(graph: &LayoutGraph, id: &str) -> [Point; 4] {
+        let frame = Frame(graph.options.direction);
+        let Some(node) = graph.get_node(id).and_then(|node| frame.node(node)) else {
+            panic!("{id} is laid out");
+        };
+        [node.east, node.west, node.north, node.south].map(|p| frame.from(p))
+    }
+
+    fn near(a: Point, b: Point) -> bool {
+        (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01
+    }
+
+    /// Every route runs square, from a port of its source to a port of
+    /// its target, and through no other node.
+    fn assert_square(source: &str) {
+        let (graph, routes, clusters) = laid_out(source);
+        assert!(!routes.is_empty(), "{source:?} has routes");
+        let frame = Frame(graph.options.direction);
+        for route in &routes {
+            let Some(edge) = graph.edges.iter().find(|edge| edge.id == route.id) else {
+                panic!("{} is an edge", route.id);
+            };
+            let (Some(from), Some(to)) = (edge.source(), edge.target()) else {
+                panic!("{} has ends", route.id);
+            };
+            let points = &route.points;
+            assert!(points.len() >= 2, "{}: {points:?}", route.id);
+            for run in points.windows(2) {
+                let square =
+                    (run[0].x - run[1].x).abs() < 0.01 || (run[0].y - run[1].y).abs() < 0.01;
+                assert!(square, "{} turns at an angle: {points:?}", route.id);
+            }
+            assert!(
+                ports(&graph, from).iter().any(|p| near(*p, points[0])),
+                "{} leaves {from} off a port",
+                route.id
+            );
+            let Some(last) = points.last() else { continue };
+            assert!(
+                ports(&graph, to).iter().any(|p| near(*p, *last)),
+                "{} enters {to} off a port",
+                route.id
+            );
+            if from == to {
+                continue;
+            }
+            let others: Vec<Node> = graph
+                .nodes
+                .iter()
+                .filter(|node| !node.is_dummy && node.id != from && node.id != to)
+                .filter(|node| !clusters.contains(&node.id))
+                .filter_map(|node| frame.node(node))
+                .collect();
+            let canonical: Vec<Point> = points.iter().map(|p| frame.to(*p)).collect();
+            assert!(
+                clear(&canonical, &others),
+                "{} runs through a node: {points:?}",
+                route.id
+            );
+        }
+    }
+
+    #[test]
+    fn edges_run_square_between_ports_in_every_direction() {
+        for direction in ["LR", "TD", "RL", "BT"] {
+            assert_square(&format!(
+                "flowchart {direction}
+                A[Branch] --> B{{CI passes?}}
+                B -->|Yes| C[Merge queue]
+                B -->|No| D[Fix and push]
+                D --> B
+                C --> E[(main)]
+                E --> F([Release])"
+            ));
+        }
+    }
+
+    #[test]
+    fn long_edges_and_loops_go_around_the_nodes_between() {
+        assert_square(
+            "graph TD
+            A[Request] --> B{Cached?}
+            B -->|hit| C[Return]
+            B -->|miss| D[Fetch]
+            D --> E[Parse]
+            E --> F{Valid?}
+            F -->|no| D
+            F -->|yes| G[Store]
+            G --> C
+            A --> C
+            A --> A",
+        );
+        assert_square(
+            "flowchart TD
+            S([Start]) --> Q{Valid?}
+            Q -->|yes| DB[(Store)]
+            Q -->|no| R[/Reject/]
+            DB --> H{{Hook}}
+            H --> O((Done))
+            R --> O",
+        );
+    }
+
+    #[test]
+    fn edges_to_a_cluster_keep_their_path_and_the_rest_run_square() {
+        let source = "flowchart LR
+            subgraph S [Group]
+              X[In] --> Y[Out]
+            end
+            A[Start] --> S
+            Y --> A";
+        assert_square(source);
+        let Ok(db) = selkie::diagrams::flowchart::parse(source) else {
+            panic!("it parses");
+        };
+        let config = RenderConfig::default();
+        assert!(render(&db, &config).is_some_and(|svg| svg.contains("<svg")));
+    }
+
+    #[test]
+    fn a_diamond_meets_its_edges_at_its_corners() {
+        let node = LayoutNode::new("d", 100., 60.)
+            .with_shape(NodeShape::Diamond)
+            .with_position(10., 20.);
+        let Some(ports) = Frame(LayoutDirection::LeftToRight).node(&node) else {
+            panic!("a placed node has ports");
+        };
+        assert_eq!(ports.west, Point::new(10., 50.));
+        assert_eq!(ports.east, Point::new(110., 50.));
+        assert_eq!(ports.north, Point::new(60., 20.));
+        assert_eq!(ports.south, Point::new(60., 80.));
+    }
+
+    #[test]
+    fn a_slanted_side_is_met_at_its_middle() {
+        let node = LayoutNode::new("r", 100., 40.)
+            .with_shape(NodeShape::LeanRight)
+            .with_position(0., 0.);
+        let Some(ports) = Frame(LayoutDirection::LeftToRight).node(&node) else {
+            panic!("a placed node has ports");
+        };
+        assert_eq!(ports.west, Point::new(7.5, 20.));
+        assert_eq!(ports.east, Point::new(92.5, 20.));
+    }
+
+    #[test]
+    fn an_edge_back_loops_under_into_the_bottom_of_its_target() {
+        let (graph, routes, _) = laid_out(
+            "flowchart LR
+            A[Branch] --> B{CI passes?}
+            B -->|No| D[Fix and push]
+            D --> B",
+        );
+        let Some(back) = routes.iter().find(|route| {
+            graph
+                .edges
+                .iter()
+                .any(|edge| edge.id == route.id && edge.source() == Some("D"))
+        }) else {
+            panic!("the edge back is routed");
+        };
+        let [.., south] = ports(&graph, "B");
+        let lowest = graph
+            .nodes
+            .iter()
+            .map(|node| node.y.unwrap_or_default() + node.height)
+            .fold(f64::MIN, f64::max);
+        assert!(back.points.last().is_some_and(|p| near(*p, south)));
+        assert!(back.points.iter().any(|p| p.y > lowest));
+    }
+
+    #[test]
+    fn a_path_rounds_its_corners_and_ends_where_the_route_does() {
+        let d = rounded_path(&[
+            Point::new(0., 0.),
+            Point::new(100., 0.),
+            Point::new(100., 50.),
+        ]);
+        assert_eq!(
+            d,
+            "M 0.00 0.00 L 93.00 0.00 Q 100.00 0.00 100.00 7.00 L 100.00 50.00"
+        );
+        // A run too short for the full radius takes half of it.
+        let d = rounded_path(&[Point::new(0., 0.), Point::new(6., 0.), Point::new(6., 40.)]);
+        assert!(d.contains("L 3.00 0.00 Q 6.00 0.00 6.00 3.00"), "{d}");
+    }
+
+    #[test]
+    fn a_label_sits_halfway_unless_that_run_is_too_short() {
+        let straight = [Point::new(0., 0.), Point::new(100., 0.)];
+        assert_eq!(label_point(&straight), Point::new(50., 0.));
+        // Halfway is on the 20px rise, so the label takes the longest run.
+        let step = [
+            Point::new(0., 0.),
+            Point::new(30., 0.),
+            Point::new(30., 20.),
+            Point::new(70., 20.),
+        ];
+        assert_eq!(label_point(&step), Point::new(50., 20.));
+    }
+
+    #[test]
+    fn a_routed_edge_is_drawn_along_its_route() {
+        let svg = "<g class=\"edge\" id=\"edge-L-A-B-0\"><path d=\"M 0 0 C 1 1, 2 2, 3 3\" \
+                   class=\"edge-path\" stroke-width=\"1\"/></g>"
+            .to_owned();
+        let route = Route {
+            id: "L-A-B-0".to_owned(),
+            points: vec![Point::new(0., 0.), Point::new(10., 0.)],
+        };
+        assert_eq!(
+            draw_routes(svg, &[route]),
+            "<g class=\"edge\" id=\"edge-L-A-B-0\"><path d=\"M 0.00 0.00 L 10.00 0.00\" \
+             class=\"edge-path\" stroke-width=\"1.5\"/></g>"
+        );
+    }
+}

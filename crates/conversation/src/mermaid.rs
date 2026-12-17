@@ -5,8 +5,11 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use markdown::mdast::Node;
-use selkie::diagrams::{detect_type, parse, remove_directives};
+use selkie::diagrams::{Diagram, detect_type, parse, remove_directives};
 use selkie::render::{RenderConfig, Theme, render_with_config};
+
+mod flowchart;
+mod style;
 
 /// The longest diagram source drawn, so a huge one cannot hold a thread on
 /// its layout for long. One past it shows as its code.
@@ -65,7 +68,13 @@ pub fn render(source: &str, palette: &Palette) -> Option<String> {
         // the app's, so directives are left out.
         let source = remove_directives(source);
         let diagram = parse(detect_type(&source).ok()?, &source).ok()?;
-        render_with_config(&diagram, &config).ok()
+        match &diagram {
+            Diagram::Flowchart(db) => flowchart::render(db, &config).map(style::flowchart),
+            Diagram::Sequence(_) => render_with_config(&diagram, &config)
+                .ok()
+                .map(style::sequence),
+            _ => render_with_config(&diagram, &config).ok(),
+        }
     }))
     .ok()?
 }
