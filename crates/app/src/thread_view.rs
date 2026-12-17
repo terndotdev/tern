@@ -665,13 +665,16 @@ impl ThreadView {
                         shift: false,
                         secondary,
                     } => {
-                        // The input component also submits on Ctrl+Enter on Linux.
-                        // Once Alternate Send moves off that chord, ignore the
-                        // input fallback. Other commands get the key first.
-                        if !cfg!(target_os = "linux")
-                            || !secondary
+                        // The input component also submits on the platform's
+                        // secondary Enter (Cmd+Enter on macOS, Ctrl+Enter on
+                        // Linux). Once Alternate Send moves off that chord,
+                        // ignore the input fallback. Other commands get the
+                        // key first.
+                        if !secondary
                             || crate::keymap::keys_for("composer.sendAlternate", cx)
-                                == crate::keybindings::Keys::parse("ctrl-enter")
+                                == crate::keybindings::Keys::parse(crate::keymap::primary_key!(
+                                    "enter"
+                                ))
                         {
                             this.send(window, cx);
                         }

@@ -168,9 +168,8 @@ fn a_long_server_message_can_expand_and_collapse_again(cx: &mut TestAppContext) 
     assert_eq!(bounds(cx, 0).size.height, user);
 }
 
-#[cfg(target_os = "linux")]
 #[gpui_kit::test]
-fn reassigning_alternate_send_frees_ctrl_enter(cx: &mut TestAppContext) {
+fn reassigning_alternate_send_frees_the_secondary_enter(cx: &mut TestAppContext) {
     use crate::keybindings::Overrides;
     use crate::prefs::Prefs;
     use crate::{ToggleModePicker, keymap};
@@ -178,6 +177,9 @@ fn reassigning_alternate_send_frees_ctrl_enter(cx: &mut TestAppContext) {
     use tern_composer::dispatch::FollowUp;
     use tern_protocol::command::{Command, DispatchMode};
 
+    // Cmd+Enter on macOS and Ctrl+Enter on Linux, where the input component
+    // also submits.
+    let secondary = keymap::primary_key!("enter");
     let (view, cx) = thread(cx, Vec::new(), 1);
     let sent = Rc::new(RefCell::new(Vec::new()));
     view.update(cx, |view, cx| {
@@ -200,14 +202,14 @@ fn reassigning_alternate_send_frees_ctrl_enter(cx: &mut TestAppContext) {
         cx.on_action(move |_: &ToggleModePicker, _| other_action.set(other_action.get() + 1));
     });
     for (saved, alternate, other_binding) in [
-        (json!({}), Some("ctrl-enter"), false),
+        (json!({}), Some(secondary), false),
         (
             json!({"composer.sendAlternate": "alt-enter"}),
             Some("alt-enter"),
             false,
         ),
         (json!({"composer.sendAlternate": null}), None, false),
-        (json!({"composer.mode": "ctrl-enter"}), None, true),
+        (json!({"composer.mode": secondary}), None, true),
     ] {
         cx.update(|_, cx| {
             cx.set_global(Prefs {
@@ -230,12 +232,12 @@ fn reassigning_alternate_send_frees_ctrl_enter(cx: &mut TestAppContext) {
         assert!(sent.borrow().is_empty());
 
         other_action.set(0);
-        cx.simulate_keystrokes("ctrl-enter");
-        if alternate == Some("ctrl-enter") {
+        cx.simulate_keystrokes(secondary);
+        if alternate == Some(secondary) {
             assert_eq!(sent.take(), [DispatchMode::QueueAfterActive]);
             continue;
         }
-        assert!(sent.borrow().is_empty(), "Ctrl+Enter sent with {saved}");
+        assert!(sent.borrow().is_empty(), "{secondary} sent with {saved}");
         assert_eq!(other_action.get(), i32::from(other_binding));
         view.read_with(cx, |view, cx| {
             assert!(view.composer.read(cx).value().to_string().contains("draft"));
