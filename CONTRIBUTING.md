@@ -186,6 +186,7 @@ CI's `lint` job runs the format check, the colors, the layers, the wire schema a
 ## Code
 
 - **Where code goes:** layers point down only, and behavior lives in the crate that owns it ([docs/crates.md](docs/crates.md)).
+- **Platform parity:** keep OS-specific APIs and constants (such as native window chrome or `cmd-enter` vs. `ctrl-enter`) behind platform adapters, and keep features, UX/UI rules, and bug fixes shared across every supported OS unless a genuine OS or engine limitation prevents it. Do not implement or gate shared behavior for only one OS with `cfg!(target_os = ...)`.
 - **Files:** split new code by responsibility as you write it, aiming under about 600 lines a file, tests included. Factor shared logic out once instead of copying it. Do not split cohesive code only to meet a number.
 - **Processes:** spawn external processes through one bounded helper with a timeout, on tokio's process API. Never block the async runtime.
 - **Shared state:** a check-then-act on shared state happens under one lock guard, or it re-checks identity before acting.
