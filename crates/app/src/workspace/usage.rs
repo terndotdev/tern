@@ -70,15 +70,19 @@ impl Workspace {
             .and_then(|server| server.config.as_ref())
             .and_then(|config| config.settings.provider_instances.get(&request.instance_id))
             .cloned();
-        let name = tern_usage::providers::label(&request.provider).to_owned();
-        limits::allow_access_dialog(
-            cx.weak_entity(),
-            limits::AccessAsk {
-                server: Some(key),
-                instance: request.instance_id,
-                driver: request.driver,
-                name,
-                saved,
+        let name = tern_usage::providers::label(&request.provider);
+        let workspace = cx.weak_entity();
+        let (instance, driver) = (request.instance_id, request.driver);
+        tern_providers_view::limits::allow_access_dialog(
+            name,
+            move |cx| {
+                let _ = workspace.update(cx, |this, _| {
+                    if let Some(server) = this.servers.get(&key) {
+                        server
+                            .backend
+                            .allow_usage_access(&instance, &driver, saved.as_ref());
+                    }
+                });
             },
             window,
             cx,
@@ -148,17 +152,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let t = t(cx);
+        let t = &tern_providers_view::text::t(cx).limits;
         let body = match (choice.label, choice.description) {
             (Some(label), Some(description)) => (t.use_reset_option_body)(&label, &description),
             _ => t.use_reset_body.to_owned(),
         };
-        limits::use_reset_dialog(
-            cx.weak_entity(),
-            instance,
-            choice.credit_id,
+        let workspace = cx.weak_entity();
+        let credit_id = choice.credit_id;
+        tern_providers_view::limits::use_reset_dialog(
             body,
-            true,
+            move |cx| {
+                let (instance, credit_id) = (instance.clone(), credit_id.clone());
+                let _ = workspace.update(cx, |this, cx| {
+                    this.redeem_reset_credit(instance, credit_id, true, cx);
+                });
+            },
             window,
             cx,
         );
