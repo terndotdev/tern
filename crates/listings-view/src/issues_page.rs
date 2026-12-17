@@ -28,6 +28,9 @@ use crate::text::t;
 /// How long the search waits for typing to stop before it reads.
 const SETTLE: Duration = Duration::from_millis(350);
 
+#[cfg(test)]
+mod tests;
+
 /// An issue's detail, read when its row is picked.
 pub(crate) enum Detail {
     Loading,

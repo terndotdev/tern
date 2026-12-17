@@ -1,7 +1,10 @@
-use gpui_kit::{TestAppContext, VisualTestContext, px};
+use gpui_kit::{Pixels, TestAppContext, VisualTestContext, px};
+use tern_listings::read::{Problem, Reads};
 use tern_listings::{pulls, testing};
 use tern_protocol::ids::ProjectId;
-use tern_protocol::pull_request_list::{ListProjectError, PullRequestListResult};
+use tern_protocol::pull_request_list::{
+    ListProjectError, PullRequestListResult, PullRequestListState,
+};
 
 use super::{Detail, PullRequestsPage};
 use crate::host;
@@ -135,4 +138,116 @@ fn a_new_query_disposes_the_old_list_and_detail_during_the_debounce(cx: &mut Tes
             assert!(page.reads.loading_first_page());
         });
     });
+}
+
+/// What the load-more footer draws: none, the button, or the spinner
+/// alone, with its height.
+#[derive(Debug, PartialEq)]
+enum Footer {
+    None,
+    Button,
+    Spinner,
+}
+
+fn footer(cx: &mut VisualTestContext) -> (Footer, Option<Pixels>) {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let Some(bounds) = cx.debug_bounds("listing-load-more") else {
+        return (Footer::None, None);
+    };
+    let button = cx.debug_bounds("listing-load-more-button").is_some();
+    let spinner = cx.debug_bounds("listing-load-more-spinner").is_some();
+    let state = match (button, spinner) {
+        (true, false) => Footer::Button,
+        (false, true) => Footer::Spinner,
+        other => panic!("the footer draws one of its states, not {other:?}"),
+    };
+    (state, Some(bounds.size.height))
+}
+
+fn offline_host(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(host::Host {
+            backend: |_| None,
+            projects: |_| {
+                vec![host::ListProject {
+                    id: ProjectId("tern".into()),
+                    title: "tern".into(),
+                }]
+            },
+            threads: |_| Vec::new(),
+            open_thread: |_, _, _| {},
+            start_thread: |_, _, _, _| {},
+            back: |_, _| {},
+            fake: false,
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn the_list_ends_in_one_load_more_footer_that_keeps_its_height_while_it_reads(
+    cx: &mut TestAppContext,
+) {
+    offline_host(cx);
+    let (page, cx) = cx.add_window_view(PullRequestsPage::new);
+    cx.run_until_parked();
+    page.update(cx, |page, cx| {
+        page.problem = None;
+        page.reads = Reads::default();
+        page.pulls.take(testing::pull_requests(), false);
+        cx.notify();
+    });
+    let (state, idle) = footer(cx);
+    assert_eq!(state, Footer::Button);
+
+    let more = page.update(cx, |page, cx| {
+        cx.notify();
+        page.reads.start(true)
+    });
+    let (state, loading) = footer(cx);
+    assert_eq!(state, Footer::Spinner);
+    assert_eq!(loading, idle, "the footer keeps its height");
+
+    // A failed read keeps the rows and offers the button again.
+    page.update(cx, |page, cx| {
+        assert!(page.reads.finish(more));
+        page.problem = Some(Problem::Offline);
+        cx.notify();
+    });
+    assert_eq!(footer(cx), (Footer::Button, idle));
+
+    // The last page has no footer.
+    page.update(cx, |page, cx| {
+        page.problem = None;
+        let mut last = testing::pull_requests();
+        last.truncated = false;
+        page.pulls.take(last, true);
+        cx.notify();
+    });
+    assert_eq!(footer(cx).0, Footer::None);
+}
+
+#[gpui_kit::test]
+fn a_list_empty_under_filters_with_more_to_read_offers_the_same_footer(cx: &mut TestAppContext) {
+    offline_host(cx);
+    let (page, cx) = cx.add_window_view(PullRequestsPage::new);
+    cx.run_until_parked();
+    page.update(cx, |page, cx| {
+        page.problem = None;
+        page.reads = Reads::default();
+        page.query.state = PullRequestListState::Closed;
+        let mut empty = testing::pull_requests();
+        empty.entries.clear();
+        page.pulls.take(empty, false);
+        cx.notify();
+    });
+    let (state, idle) = footer(cx);
+    assert_eq!(state, Footer::Button);
+    assert!(cx.debug_bounds("listing-empty-actions").is_some());
+
+    page.update(cx, |page, cx| {
+        page.reads.start(true);
+        cx.notify();
+    });
+    assert_eq!(footer(cx), (Footer::Spinner, idle));
 }
