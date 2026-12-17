@@ -51,13 +51,10 @@ pub struct Turn {
 }
 
 impl Turn {
-    pub async fn finish(self, status: &str) {
-        let mut terminal = self
-            .pending
-            .lock()
-            .unwrap()
+    pub async fn finish(self, status: &str) -> super::TestResult {
+        let mut terminal = pending_turn(&self.pending)?
             .take()
-            .expect("turn is still pending");
+            .ok_or_else(|| format!("turn for {} is no longer pending", self.thread))?;
         terminal["status"] = json!(status);
         self.events
             .send(SessionEvent::Event {
@@ -65,7 +62,8 @@ impl Turn {
                 event: terminal,
             })
             .await
-            .unwrap();
+            .map_err(|_| format!("fake provider event channel closed for {}", self.thread))?;
+        Ok(())
     }
 }
 

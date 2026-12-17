@@ -44,7 +44,7 @@ impl Fixture {
             base,
             own,
             socket,
-            port: port(&address),
+            port: port(&address)?,
             caller,
             providers,
             exposure: Exposure::default(),
@@ -150,9 +150,9 @@ async fn batch_entries_commit_with_first_messages_and_retry_in_order() -> TestRe
         {},
     ]});
     let failed = fixture.invoke(TOOL, input.clone()).await;
-    assert_eq!(refusal(&failed)["code"], "orchestration_error");
+    assert_eq!(refusal(&failed)?["code"], "orchestration_error");
     assert!(
-        refusal(&failed)["message"]
+        refusal(&failed)?["message"]
             .as_str()
             .unwrap()
             .starts_with("Unable to create thread 2:")
@@ -240,7 +240,7 @@ async fn batch_entries_commit_with_first_messages_and_retry_in_order() -> TestRe
     )
     .await?;
     let denied = fixture.invoke(TOOL, start_idle.clone()).await;
-    assert_eq!(refusal(&denied)["code"], "runtime_mode_escalation_denied");
+    assert_eq!(refusal(&denied)?["code"], "runtime_mode_escalation_denied");
     assert!(fixture.first_messages(idle)?.is_empty());
     dispatch(
         &mut fixture.socket,
@@ -270,10 +270,10 @@ async fn batch_entries_commit_with_first_messages_and_retry_in_order() -> TestRe
 #[tokio::test(flavor = "multi_thread")]
 async fn batch_creation_requires_the_live_thread_caller_and_validates_limits() -> TestResult {
     let mut fixture = Fixture::open().await?;
-    let mut outside = read_only_client(&fixture.own, fixture.port);
-    outside.open().await;
+    let mut outside = read_only_client(&fixture.own, fixture.port)?;
+    outside.open().await?;
     let list = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/list"});
-    let (_, catalog) = outside.post(&list, &[]).await;
+    let (_, catalog) = outside.post(&list, &[]).await?;
     assert!(
         catalog["result"]["tools"]
             .as_array()
@@ -283,11 +283,11 @@ async fn batch_creation_requires_the_live_thread_caller_and_validates_limits() -
     );
     let call = json!({"threads": [{}]});
     assert_eq!(
-        outside.invoke(TOOL, call.clone(), &[]).await["error"]["code"],
+        outside.invoke(TOOL, call.clone(), &[]).await?["error"]["code"],
         -32602
     );
     assert_eq!(
-        refusal(&fixture.invoke(TOOL, call.clone()).await)["code"],
+        refusal(&fixture.invoke(TOOL, call.clone()).await)?["code"],
         "parent_not_active"
     );
     fixture.start().await?;
@@ -297,9 +297,9 @@ async fn batch_creation_requires_the_live_thread_caller_and_validates_limits() -
         .mcp
         .issue(PARENT, "different-provider", false, false, false);
     let mut stale = McpClient::new(fixture.port, &token);
-    stale.open().await;
+    stale.open().await?;
     assert_eq!(
-        refusal(&stale.invoke(TOOL, call, &[]).await)["code"],
+        refusal(&stale.invoke(TOOL, call, &[]).await?)?["code"],
         "parent_not_active"
     );
     for (entry, code) in [
@@ -329,7 +329,7 @@ async fn batch_creation_requires_the_live_thread_caller_and_validates_limits() -
         ),
     ] {
         let response = fixture.invoke(TOOL, json!({"threads": [entry]})).await;
-        assert_eq!(refusal(&response)["code"], code);
+        assert_eq!(refusal(&response)?["code"], code);
     }
     for input in [
         json!({}),
@@ -356,10 +356,10 @@ async fn batch_creation_requires_the_live_thread_caller_and_validates_limits() -
             .mcp
             .issue(PARENT, fake_provider::INSTANCE, false, false, false);
     let mut agent = McpClient::new(fixture.port, &token);
-    agent.open().await;
+    agent.open().await?;
     let search = agent
         .invoke("tool_search", json!({"query": TOOL}), &options)
-        .await;
+        .await?;
     assert_eq!(success(&search)["tools"][0]["name"], TOOL);
     Ok(())
 }

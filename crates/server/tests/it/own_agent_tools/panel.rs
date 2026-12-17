@@ -22,8 +22,8 @@ async fn one_tool_opens_every_tab_of_the_panel() -> TestResult {
         .turns
         .mcp
         .issue(THREAD, fake_provider::INSTANCE, false, false, false);
-    let mut agent = McpClient::new(port(&address), &token);
-    agent.open().await;
+    let mut agent = McpClient::new(port(&address)?, &token);
+    agent.open().await?;
 
     // A search for any of its tabs, in the words a user has for them, finds it.
     let proxy = [("tern-tool-exposure", "deferred-proxy")];
@@ -54,26 +54,26 @@ async fn one_tool_opens_every_tab_of_the_panel() -> TestResult {
     ] {
         let found = agent
             .invoke("tool_search", json!({ "query": query }), &proxy)
-            .await;
+            .await?;
         let tools = success(&found)["tools"].as_array().unwrap();
         assert!(tools.iter().any(|tool| tool["name"] == TOOL), "{query}");
     }
 
     // It changes what the user sees, so it needs a run under way.
     let changes = json!({ "tab": "changes" });
-    let idle = agent.invoke(TOOL, changes.clone(), &[]).await;
+    let idle = agent.invoke(TOOL, changes.clone(), &[]).await?;
     assert!(says(&idle)?.contains("no longer owns"), "{idle}");
     let mut agent = running_agent(&own, &mut socket, &address, THREAD).await?;
-    let alone = agent.invoke(TOOL, changes.clone(), &[]).await;
+    let alone = agent.invoke(TOOL, changes.clone(), &[]).await?;
     assert!(
         says(&alone)?.contains("No tern app is connected"),
         "{alone}"
     );
 
-    let unknown = agent.invoke(TOOL, json!({ "tab": "music" }), &[]).await;
+    let unknown = agent.invoke(TOOL, json!({ "tab": "music" }), &[]).await?;
     assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
     let misplaced = json!({ "tab": "changes", "path": "src/a.rs" });
-    let misplaced = agent.invoke(TOOL, misplaced, &[]).await;
+    let misplaced = agent.invoke(TOOL, misplaced, &[]).await?;
     assert!(says(&misplaced)?.contains("path goes with"), "{misplaced}");
 
     let mut app = follow(&address, THREAD).await?;
@@ -82,7 +82,7 @@ async fn one_tool_opens_every_tab_of_the_panel() -> TestResult {
         base.path().join("secret.txt").display().to_string(),
     ] {
         let outside = json!({ "tab": "file", "path": path });
-        let outside = agent.invoke(TOOL, outside, &[]).await;
+        let outside = agent.invoke(TOOL, outside, &[]).await?;
         assert!(says(&outside)?.contains("not a file in this"), "{outside}");
     }
 
@@ -95,7 +95,7 @@ async fn one_tool_opens_every_tab_of_the_panel() -> TestResult {
         json!({ "kind": "openPanel", "panel": { "tab": "changes" } })
     );
     answer(&mut app, &request, json!({ "visible": true })).await?;
-    let (agent, opened) = opening.await.unwrap();
+    let (agent, opened) = opening.await??;
     assert_eq!(
         success(&opened),
         &json!({ "tab": "changes", "visible": true })
@@ -110,7 +110,7 @@ async fn one_tool_opens_every_tab_of_the_panel() -> TestResult {
         json!({ "tab": "file", "path": "src/a.rs", "line": 3 })
     );
     answer(&mut app, &request, json!({ "visible": false })).await?;
-    let (agent, opened) = opening.await.unwrap();
+    let (agent, opened) = opening.await??;
     assert_eq!(
         success(&opened),
         &json!({ "tab": "file", "visible": false, "path": "src/a.rs" })
@@ -122,13 +122,15 @@ async fn one_tool_opens_every_tab_of_the_panel() -> TestResult {
     let request = next_request(&mut app).await?;
     assert_eq!(request["operation"]["kind"], "open");
     answer(&mut app, &request, status("tab-1")).await?;
-    let (_, opened) = opening.await.unwrap();
+    let (_, opened) = opening.await??;
     assert_eq!(success(&opened)["tab"], "preview");
     assert_eq!(success(&opened)["tabId"], "tab-1");
 
-    let mut outside = read_only_client(&own, port(&address));
-    outside.open().await;
-    let hidden = outside.invoke(TOOL, json!({ "tab": "docker" }), &[]).await;
+    let mut outside = read_only_client(&own, port(&address)?)?;
+    outside.open().await?;
+    let hidden = outside
+        .invoke(TOOL, json!({ "tab": "docker" }), &[])
+        .await?;
     assert_eq!(hidden["error"]["code"], -32602, "{hidden}");
     Ok(())
 }

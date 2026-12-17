@@ -5,7 +5,7 @@ const COMMENT: &str = "comment_on_issue";
 const STATE: &str = "set_issue_state";
 const PROXY: [(&str, &str); 1] = [("tern-tool-exposure", "deferred-proxy")];
 
-async fn invoke(client: &mut McpClient, name: &str, input: Value, proxy: bool) -> Value {
+async fn invoke(client: &mut McpClient, name: &str, input: Value, proxy: bool) -> McpResult<Value> {
     if proxy {
         client
             .invoke(
@@ -19,19 +19,19 @@ async fn invoke(client: &mut McpClient, name: &str, input: Value, proxy: bool) -
     }
 }
 
-fn writes(forge: &FakeGitHub) -> Vec<(Method, String, Value)> {
-    forge
+fn writes(forge: &FakeGitHub) -> TestResult<Vec<(Method, String, Value)>> {
+    Ok(forge
         .rest
         .lock()
-        .unwrap()
+        .map_err(|_| "fake GitHub REST lock is poisoned")?
         .requests
         .iter()
         .filter(|(method, _, _)| method != Method::GET)
         .cloned()
-        .collect()
+        .collect())
 }
 
-fn external_writer(own: &Own, address: &str) -> McpClient {
+fn external_writer(own: &Own, address: &str) -> TestResult<McpClient> {
     let issued = own
         .access
         .issue(
@@ -49,8 +49,8 @@ fn external_writer(own: &Own, address: &str) -> McpClient {
             },
             jiff::Timestamp::now().as_millisecond(),
         )
-        .unwrap();
-    McpClient::new(port(address), &issued.token)
+        .map_err(|error| format!("could not issue external MCP writer token: {error:?}"))?;
+    Ok(McpClient::new(port(address)?, &issued.token))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -63,7 +63,7 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() -> TestResult
             for name in [CREATE, COMMENT, STATE] {
                 let found = client
                     .invoke("tool_search", json!({"query": name}), &PROXY)
-                    .await;
+                    .await?;
                 let tool = &success(&found)["tools"][0];
                 assert_eq!(tool["name"], name);
                 assert_eq!(tool["inputSchema"]["type"], "object");
@@ -72,7 +72,7 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() -> TestResult
         } else {
             let (status, listed) = client
                 .post(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}), &[])
-                .await;
+                .await?;
             assert_eq!(status, 200);
             listed["result"]["tools"].as_array().cloned()
         };
@@ -83,7 +83,7 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() -> TestResult
                 assert_eq!(tool["annotations"]["readOnlyHint"], false);
             }
         }
-        let detail = invoke(&mut client, READ, json!({"key": "7"}), proxy).await;
+        let detail = invoke(&mut client, READ, json!({"key": "7"}), proxy).await?;
         assert_eq!(success(&detail)["writable"], true);
         let states = success(&detail)["states"].as_array().unwrap();
         assert_eq!(
@@ -93,7 +93,7 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() -> TestResult
                 .collect::<Vec<_>>(),
             ["Open", "Completed", "Not planned"],
         );
-        let duplicate = invoke(&mut client, READ, json!({"key": "11"}), proxy).await;
+        let duplicate = invoke(&mut client, READ, json!({"key": "11"}), proxy).await?;
         assert_eq!(success(&duplicate)["state"]["category"], "closed");
         assert_eq!(success(&duplicate)["state"]["closeReason"], "duplicate");
 
@@ -105,9 +105,9 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() -> TestResult
             json!({"key": "7", "state": "Duplicate"}),
             proxy,
         )
-        .await;
+        .await?;
         assert_eq!(
-            refusal(&request)["message"],
+            refusal(&request)?["message"],
             "Pass Open, Completed, or Not planned as state."
         );
         assert_eq!(forge.counts()?, before);
@@ -118,7 +118,7 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() -> TestResult
             "body": " \n~~~example\n~~~\n",
             "assignees": [" fixture-user "], "labels": [" bug "],
         });
-        let created = invoke(&mut client, CREATE, input.clone(), proxy).await;
+        let created = invoke(&mut client, CREATE, input.clone(), proxy).await?;
         let issue = success(&created);
         let url = forge.url("acme/demo/issues/8");
         assert_eq!(
@@ -128,16 +128,17 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() -> TestResult
                 "key": "8", "url": url, "displayKey": "#8",
             })
         );
-        let duplicate = invoke(&mut client, CREATE, input, proxy).await;
+        let duplicate = invoke(&mut client, CREATE, input, proxy).await?;
         assert_eq!(success(&duplicate)["key"], "9");
         let comment = json!({"url": url, "key":"7", "body": " Query?\n ", "audience": "public"});
         for _ in 0..2 {
-            let result = invoke(&mut client, COMMENT, comment.clone(), proxy).await;
+            let result = invoke(&mut client, COMMENT, comment.clone(), proxy).await?;
             assert_eq!(success(&result)["url"], url);
             assert_eq!(success(&result)["key"], "8");
         }
         for state in [" Not planned ", "Not planned"] {
-            let result = invoke(&mut client, STATE, json!({"key":"#8","state":state}), proxy).await;
+            let result =
+                invoke(&mut client, STATE, json!({"key":"#8","state":state}), proxy).await?;
             assert_eq!(success(&result)["key"], "8");
             assert!(success(&result).get("url").is_none());
         }
@@ -147,18 +148,19 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() -> TestResult
             json!({"key":"8","state":"Completed"}),
             proxy,
         )
-        .await;
+        .await?;
         assert!(
-            refusal(&refused)["message"]
+            refusal(&refused)?["message"]
                 .as_str()
                 .unwrap()
                 .contains("Reopen")
         );
         for state in ["Open", "Completed"] {
-            let result = invoke(&mut client, STATE, json!({"url":url,"state":state}), proxy).await;
+            let result =
+                invoke(&mut client, STATE, json!({"url":url,"state":state}), proxy).await?;
             assert_eq!(success(&result)["url"], url);
         }
-        let writes = writes(&forge);
+        let writes = writes(&forge)?;
         assert_eq!(writes.len(), 7);
         assert_eq!(
             writes[0].2,
@@ -186,14 +188,14 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() -> TestResult
 async fn denied_issue_calls_never_read_credentials_or_send_a_write() -> TestResult {
     let base = tempfile::tempdir().unwrap();
     let (own, address, mut socket, forge) = setup(base.path(), None).await?;
-    let mut reader = read_only_client(&own, port(&address));
-    reader.open().await;
-    let mut no_scope = client_with_scope(&own, port(&address), "orchestration:operate");
-    no_scope.open().await;
-    let mut writer = external_writer(&own, &address);
-    writer.open().await;
+    let mut reader = read_only_client(&own, port(&address)?)?;
+    reader.open().await?;
+    let mut no_scope = client_with_scope(&own, port(&address)?, "orchestration:operate")?;
+    no_scope.open().await?;
+    let mut writer = external_writer(&own, &address)?;
+    writer.open().await?;
     let mut owner = live_agent(&own, &address, &mut socket).await?;
-    let mut inactive = agent(&own, &address, THREAD).await;
+    let mut inactive = agent(&own, &address, THREAD).await?;
 
     for client in [&mut reader, &mut no_scope] {
         let call = client
@@ -202,23 +204,28 @@ async fn denied_issue_calls_never_read_credentials_or_send_a_write() -> TestResu
                 json!({"projectId": PROJECT, "title":"Blocked"}),
                 &[],
             )
-            .await;
-        assert_eq!(refusal(&call)["code"], "capability_denied");
+            .await?;
+        assert_eq!(refusal(&call)?["code"], "capability_denied");
     }
     let inactive = inactive
         .invoke(COMMENT, json!({"key":"7","body":"Blocked"}), &[])
-        .await;
-    assert_eq!(refusal(&inactive)["code"], "parent_not_active");
-    let absent = writer.invoke(CREATE, json!({"title":"Blocked"}), &[]).await;
-    assert_eq!(refusal(&absent)["_tag"], "IssueProjectRequiredError");
+        .await?;
+    assert_eq!(refusal(&inactive)?["code"], "parent_not_active");
+    let absent = writer
+        .invoke(CREATE, json!({"title":"Blocked"}), &[])
+        .await?;
+    assert_eq!(refusal(&absent)?["_tag"], "IssueProjectRequiredError");
     let plan = writer
         .invoke(
             CREATE,
             json!({"projectId":PROJECT,"title":"Blocked"}),
             &[("tern-mode-limit", "approval-required/plan")],
         )
-        .await;
-    assert_eq!(refusal(&plan)["code"], "interaction_mode_escalation_denied");
+        .await?;
+    assert_eq!(
+        refusal(&plan)?["code"],
+        "interaction_mode_escalation_denied"
+    );
     for (tool, input) in [
         (CREATE, json!({"scope":"acme/other","title":"Blocked"})),
         (CREATE, json!({"projectId":"missing","title":"Blocked"})),
@@ -250,7 +257,7 @@ async fn denied_issue_calls_never_read_credentials_or_send_a_write() -> TestResu
         (STATE, json!({"key":"7","state":"Triage"})),
     ] {
         assert_eq!(
-            invoke(&mut owner, tool, input, true).await["result"]["isError"],
+            invoke(&mut owner, tool, input, true).await?["result"]["isError"],
             true
         );
     }
@@ -260,7 +267,7 @@ async fn denied_issue_calls_never_read_credentials_or_send_a_write() -> TestResu
             json!({"key":"7","body":"Blocked","threadId":"other-thread"}),
             &[],
         )
-        .await;
+        .await?;
     assert_eq!(foreign_thread["error"]["code"], -32602);
     assert_eq!(forge.counts()?, (0, 0));
     assert!(forge.rest.lock().unwrap().requests.is_empty());
@@ -272,19 +279,19 @@ async fn denied_issue_calls_never_read_credentials_or_send_a_write() -> TestResu
                 json!({"projectId":PROJECT,"key":key,"body":"Blocked"}),
                 &[],
             )
-            .await;
-        assert_eq!(refusal(&result)["reason"], "not-found");
+            .await?;
+        assert_eq!(refusal(&result)?["reason"], "not-found");
     }
-    assert!(writes(&forge).is_empty());
+    assert!(writes(&forge)?.is_empty());
     let posted = writer
         .invoke(
             COMMENT,
             json!({"projectId":PROJECT,"key":"7","body":"Allowed"}),
             &[],
         )
-        .await;
+        .await?;
     assert_eq!(success(&posted)["key"], "7");
-    assert_eq!(writes(&forge).len(), 1);
+    assert_eq!(writes(&forge)?.len(), 1);
     Ok(())
 }
 
@@ -305,8 +312,8 @@ async fn writes_recheck_authority_and_repository_after_preflight() -> TestResult
         let (own, address, mut socket, forge) = setup(base.path(), Some(pause.clone())).await?;
         let external = matches!(change, "session" | "scope");
         let mut client = if external {
-            let mut client = external_writer(&own, &address);
-            client.open().await;
+            let mut client = external_writer(&own, &address)?;
+            client.open().await?;
             client
         } else {
             live_agent(&own, &address, &mut socket).await?
@@ -371,11 +378,11 @@ async fn writes_recheck_authority_and_repository_after_preflight() -> TestResult
             }
         }
         pause.resume.notify_one();
-        let response = pending.await.unwrap();
+        let response = pending.await??;
         assert_eq!(response["result"]["isError"], true, "{change}: {response}");
         assert_eq!(forge.counts()?.0, 1);
         assert_eq!(forge.rest.lock().unwrap().requests.len(), 1);
-        assert!(writes(&forge).is_empty());
+        assert!(writes(&forge)?.is_empty());
     }
     Ok(())
 }
@@ -424,10 +431,10 @@ async fn rejected_or_ambiguous_mutations_never_retry_or_forward_credentials() ->
             json!({"key":"7","body":"One attempt"}),
             true,
         )
-        .await;
-        let error = refusal(&call);
+        .await?;
+        let error = refusal(&call)?;
         assert_eq!(error["reason"], reason, "{error}");
-        assert_eq!(writes(&forge).len(), index + 1);
+        assert_eq!(writes(&forge)?.len(), index + 1);
         assert!(
             !error
                 .to_string()
@@ -468,15 +475,15 @@ async fn successful_http_status_still_requires_confirmation_of_the_requested_cha
     ));
     let created = client
         .invoke(CREATE, json!({"title":"One attempt","labels":["bug"]}), &[])
-        .await;
-    let error = refusal(&created);
+        .await?;
+    let error = refusal(&created)?;
     assert!(
         error["message"]
             .as_str()
             .unwrap()
             .contains("created issue #8")
     );
-    assert_eq!(writes(&forge).len(), 1);
+    assert_eq!(writes(&forge)?.len(), 1);
 
     forge.rest.lock().unwrap().response = Some(WriteResponse::Status(
         StatusCode::OK,
@@ -484,13 +491,13 @@ async fn successful_http_status_still_requires_confirmation_of_the_requested_cha
     ));
     let state = client
         .invoke(STATE, json!({"key":"7","state":"Not planned"}), &[])
-        .await;
+        .await?;
     assert!(
-        refusal(&state)["message"]
+        refusal(&state)?["message"]
             .as_str()
             .unwrap()
             .contains("before retrying")
     );
-    assert_eq!(writes(&forge).len(), 2);
+    assert_eq!(writes(&forge)?.len(), 2);
     Ok(())
 }

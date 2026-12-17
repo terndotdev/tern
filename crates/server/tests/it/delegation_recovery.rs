@@ -16,14 +16,16 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 const AT: &str = "2026-12-12T00:00:00.000Z";
 const PATIENCE: Duration = Duration::from_secs(15);
 
-async fn boot(base: &Path, home: &Path) -> Child {
+async fn boot(base: &Path, home: &Path) -> TestResult<Child> {
     let shell = home.join("shell");
     // Run the PATH capture without loading a login profile or finding real provider CLIs.
-    std::fs::write(&shell, "#!/bin/sh\nexec /bin/sh -c \"$2\"\n").unwrap();
-    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(&shell, "#!/bin/sh\nexec /bin/sh -c \"$2\"\n")?;
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700))?;
     let mut server = Command::new(env!("CARGO_BIN_EXE_tern-server"))
         .args([
             "--listen",
@@ -49,47 +51,45 @@ async fn boot(base: &Path, home: &Path) -> Child {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(server.stderr.take().unwrap()).lines();
+        .spawn()?;
+    let stderr = server
+        .stderr
+        .take()
+        .ok_or("missing recovery server stderr")?;
+    let mut lines = BufReader::new(stderr).lines();
     timeout(PATIENCE, async {
         loop {
             let line = lines
                 .next_line()
-                .await
-                .unwrap()
-                .expect("server exited during recovery");
+                .await?
+                .ok_or("server exited during recovery")?;
             assert!(
                 !line.contains("could not") && !line.contains("retrying"),
                 "{line}"
             );
             if line.contains("delegated task recovery finished") {
-                break;
+                return Ok::<_, Box<dyn std::error::Error>>(());
             }
         }
     })
     .await
-    .expect("delegated task recovery did not finish");
-    server
+    .map_err(|_| "delegated task recovery did not finish")??;
+    Ok(server)
 }
 
-async fn stop(mut server: Child) {
+async fn stop(mut server: Child) -> TestResult {
     drop(server.stdin.take());
-    assert!(
-        timeout(PATIENCE, server.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .success()
-    );
+    let status = timeout(PATIENCE, server.wait())
+        .await
+        .map_err(|_| "recovery server did not stop after stdin closed")??;
+    assert!(status.success(), "recovery server exited with {status}");
+    Ok(())
 }
 
-fn apply(
-    tx: &Transaction<'_>,
-    kind: &'static str,
-    thread_id: &str,
-    payload: Value,
-) -> rusqlite::Result<()> {
+fn apply(tx: &Transaction<'_>, kind: &'static str, thread_id: &str, payload: Value) -> TestResult {
+    let Value::Object(payload) = payload else {
+        return Err(format!("{kind} fixture payload must be an object").into());
+    };
     // These projections are already committed when the follower starts. No live event will
     // announce them to the new server.
     write::apply(
@@ -98,11 +98,12 @@ fn apply(
             kind,
             thread_id: thread_id.to_owned(),
             occurred_at: AT.to_owned(),
-            payload: payload.as_object().unwrap().clone(),
+            payload,
             ..Default::default()
         },
         None,
-    )
+    )?;
+    Ok(())
 }
 
 fn thread(
@@ -141,14 +142,17 @@ fn completed_run(
     })
 }
 
-fn seed(db: &Database, workspace: &Path) {
+fn seed(db: &Database, workspace: &Path) -> TestResult {
+    let workspace = workspace
+        .to_str()
+        .ok_or("recovery workspace path is not UTF-8")?;
     let child = &ids::delegated_task_thread("missed");
     let task = &ids::delegated_task_node("missed");
     db.write(|tx| {
         tx.execute(
             "INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, \
              created_at, updated_at) VALUES ('project', 'Synthetic project', ?1, '[]', ?2, ?2)",
-            rusqlite::params![workspace.to_str().unwrap(), AT],
+            rusqlite::params![workspace, AT],
         )?;
         for (thread_id, run_id, child_id, task_id, result, delivery) in [
             ("parent", "parent-run", child.as_str(), task.as_str(), Value::Null, Value::Null),
@@ -184,7 +188,7 @@ fn seed(db: &Database, workspace: &Path) {
             "text": "Found three files.", "attachments": [], "streaming": false,
             "createdAt": AT, "updatedAt": AT,
         }))
-    }).unwrap();
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -194,7 +198,7 @@ struct RecoveryState {
     transfers: i64,
 }
 
-fn state(db: &Database) -> RecoveryState {
+fn state(db: &Database) -> rusqlite::Result<RecoveryState> {
     db.snapshot(|tx| {
         let tasks = tx.prepare("SELECT thread_id, json_extract(payload_json, '$.result'), \
             completion_delivery_state FROM orchestration_v2_projection_subagents ORDER BY thread_id")?
@@ -208,10 +212,10 @@ fn state(db: &Database) -> RecoveryState {
         let transfers = tx.query_row("SELECT count(*) FROM orchestration_v2_projection_context_transfers \
             WHERE type = 'subagent_result'", [], |row| row.get(0))?;
         Ok::<_, rusqlite::Error>(RecoveryState { tasks, wakes, transfers })
-    }).unwrap()
+    })
 }
 
-fn finish_parent_wake_offline(db: &Database) {
+fn finish_parent_wake_offline(db: &Database) -> TestResult {
     db.write(|tx| {
         let stored: String = tx.query_row(
             "SELECT run.payload_json FROM orchestration_v2_projection_runs AS run \
@@ -221,45 +225,45 @@ fn finish_parent_wake_offline(db: &Database) {
             [],
             |row| row.get(0),
         )?;
-        let mut wake: Value = serde_json::from_str(&stored).unwrap();
+        let mut wake: Value = serde_json::from_str(&stored)?;
         wake["status"] = json!("completed");
         wake["completedAt"] = json!(AT);
         apply(tx, "run.updated", "parent", wake)
     })
-    .unwrap();
 }
 
 #[tokio::test]
-async fn own_startup_recovers_a_child_and_an_owed_wake_once() {
-    let base = tempfile::tempdir().unwrap();
-    let home = tempfile::tempdir().unwrap();
+async fn own_startup_recovers_a_child_and_an_owed_wake_once() -> TestResult {
+    let base = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
     let data = base.path().join("userdata");
-    std::fs::create_dir(&data).unwrap();
+    std::fs::create_dir(&data)?;
     std::fs::write(
         data.join("settings.json"),
         r#"{"enableProviderUpdateChecks":false}"#,
-    )
-    .unwrap();
-    stop(boot(base.path(), home.path()).await).await;
+    )?;
+    stop(boot(base.path(), home.path()).await?).await?;
 
-    let db = Database::open(&data).unwrap();
+    let db = Database::open(&data)?;
     assert_eq!(
-        state(&db),
+        state(&db)?,
         RecoveryState {
             tasks: vec![],
             wakes: vec![],
             transfers: 0
         }
     );
-    seed(&db, base.path());
+    seed(&db, base.path())?;
     drop(db);
 
     // Stop this process between dispatching the new wake and observing a terminal run for it.
     // A graceful shutdown can cancel a live wake, which correctly reserves a new generation.
-    let mut server = boot(base.path(), home.path()).await;
-    timeout(PATIENCE, server.kill()).await.unwrap().unwrap();
-    let db = Database::open(&data).unwrap();
-    let recovered = state(&db);
+    let mut server = boot(base.path(), home.path()).await?;
+    timeout(PATIENCE, server.kill())
+        .await
+        .map_err(|_| "recovery server did not stop after SIGKILL")??;
+    let db = Database::open(&data)?;
+    let recovered = state(&db)?;
     let RecoveryState {
         tasks,
         wakes,
@@ -286,11 +290,11 @@ async fn own_startup_recovers_a_child_and_an_owed_wake_once() {
         "{wakes:?}"
     );
     assert_eq!(*transfers, 1);
-    finish_parent_wake_offline(&db);
+    finish_parent_wake_offline(&db)?;
     drop(db);
 
-    stop(boot(base.path(), home.path()).await).await;
-    let restarted = state(&Database::open(&data).unwrap());
+    stop(boot(base.path(), home.path()).await?).await?;
+    let restarted = state(&Database::open(&data)?)?;
     assert_eq!(restarted.wakes, recovered.wakes);
     assert_eq!(restarted.transfers, recovered.transfers);
     assert_eq!(restarted.tasks[0], recovered.tasks[0]);
@@ -303,6 +307,7 @@ async fn own_startup_recovers_a_child_and_an_owed_wake_once() {
         )
     );
 
-    stop(boot(base.path(), home.path()).await).await;
-    assert_eq!(state(&Database::open(&data).unwrap()), restarted);
+    stop(boot(base.path(), home.path()).await?).await?;
+    assert_eq!(state(&Database::open(&data)?)?, restarted);
+    Ok(())
 }
