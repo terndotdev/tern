@@ -545,7 +545,8 @@ pub(super) fn watch_google_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
 /// one, so no provider shows twice. Their instance ids name nothing on the
 /// server, so a refresh or a reset of them changes nothing there. Set to
 /// `several`, Claude and Codex each have a second account, with emails and
-/// plans, for the Usage page's pools, and Antigravity reads none. With
+/// plans, for the Usage page's pools, and Antigravity waits for the user to
+/// allow usage access instead of showing its model groups. With
 /// `TERN_DEBUG_USAGE_RESET_IN` set to a number of seconds, Codex's session
 /// resets that long after tern started, to see the bar refresh at a reset.
 #[cfg(debug_assertions)]
@@ -604,10 +605,6 @@ pub(super) fn add_debug_limits(providers: &mut Vec<ServerProvider>) {
               "usedPercent": 15, "resetsAt": at(250), "windowDurationMins": 300 },
         ],
     });
-    let mut cursor = base("debug-cursor", "Cursor", "cursor");
-    cursor["usageLimits"] = serde_json::json!({
-        "checkedAt": checked, "windows": [], "needsUsageAccess": true,
-    });
     let mut grok = base("debug-grok", "Grok", "grok");
     grok["auth"] = serde_json::json!({ "status": "unauthenticated" });
     let mut more = Vec::new();
@@ -651,13 +648,12 @@ pub(super) fn add_debug_limits(providers: &mut Vec<ServerProvider>) {
             "externalUsage": { "label": "ChatGPT", "url": "https://chatgpt.com/#settings/Usage" },
         });
         antigravity["usageLimits"] = serde_json::json!({
-            "checkedAt": checked, "windows": [],
-            "unavailable": { "reason": "unsupported" },
+            "checkedAt": checked, "windows": [], "needsUsageAccess": true,
         });
         more = vec![side, team];
     }
     providers.retain(|provider| !provider.instance_id.starts_with("debug-"));
-    for made_up in [claude, codex, antigravity, cursor, grok]
+    for made_up in [claude, codex, antigravity, grok]
         .into_iter()
         .filter_map(|provider| serde_json::from_value::<ServerProvider>(provider).ok())
     {

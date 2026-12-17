@@ -7,6 +7,7 @@ use tern_protocol::server::{
     AuthStatus, ModelCapabilities, ModelFavorite, OptionChoice, OptionDescriptor, OptionKind,
     ProviderAuth, ProviderModel, ProviderStatus, ServerProvider,
 };
+use tern_protocol::usage_limits::UsageLimits;
 
 use crate::claude_accounts::{Account, Home, KnownLimits, KnownWindow};
 
@@ -203,8 +204,9 @@ pub fn model_picker_favorites() -> Vec<ModelFavorite> {
 /// A server's providers with usage limits read three minutes before `now`,
 /// for the thread panel's limits section: Codex near its session limit,
 /// with a banked reset and a usage page; Claude Code with three windows;
-/// Antigravity, whose model groups each keep their own quotas; and Cursor,
-/// which needs the user to allow usage access first.
+/// and Antigravity, which needs the user to allow usage access first. Its
+/// model groups, which each keep their own quotas, are in
+/// [`antigravity_limits`].
 pub fn usage_limits_providers(now: Timestamp) -> Vec<ServerProvider> {
     let at = |minutes: i64| (now + minutes.minutes()).to_string();
     let window = |id: &str, kind: &str, label: &str, used: f64, minutes: i64, duration: u32| {
@@ -242,30 +244,33 @@ pub fn usage_limits_providers(now: Timestamp) -> Vec<ServerProvider> {
                 provider.enabled = true;
                 provider.installed = true;
                 provider.status = ProviderStatus::Ready;
-                limits(serde_json::json!({
-                    "windows": [
-                        window("gemini_pro_5h", "session", "Session · Gemini Pro", 48., 165, 300),
-                        window("gemini_pro_weekly", "weekly", "Weekly · Gemini Pro", 82., 4 * 24 * 60 + 180, 10080),
-                        window("gemini_flash_5h", "session", "Session · Gemini Flash", 15., 250, 300),
-                    ],
-                }))
+                limits(serde_json::json!({ "needsUsageAccess": true }))
             }
             _ => None,
         };
     }
-    // Cursor runs as Antigravity does above: on, installed and ready.
-    let ready = providers
-        .iter()
-        .find(|provider| provider.instance_id == "antigravity")
-        .cloned();
-    providers.extend(ready.map(|ready| ServerProvider {
-        instance_id: "cursor".into(),
-        driver: Some("cursor".into()),
-        display_name: Some("Cursor".into()),
-        usage_limits: limits(serde_json::json!({ "needsUsageAccess": true })),
-        ..ready
-    }));
     providers
+}
+
+/// Antigravity's limits once the user allowed usage access, read at
+/// `now`: its model groups, each with its own session and weekly quotas.
+pub fn antigravity_limits(now: Timestamp) -> Option<UsageLimits> {
+    let at = |minutes: i64| (now + minutes.minutes()).to_string();
+    let window = |id: &str, kind: &str, label: &str, used: f64, minutes: i64, duration: u32| {
+        serde_json::json!({
+            "id": id, "kind": kind, "label": label, "usedPercent": used,
+            "resetsAt": at(minutes), "windowDurationMins": duration,
+        })
+    };
+    serde_json::from_value(serde_json::json!({
+        "checkedAt": now.to_string(),
+        "windows": [
+            window("gemini_pro_5h", "session", "Session · Gemini Pro", 48., 165, 300),
+            window("gemini_pro_weekly", "weekly", "Weekly · Gemini Pro", 82., 4 * 24 * 60 + 180, 10080),
+            window("gemini_flash_5h", "session", "Session · Gemini Flash", 15., 250, 300),
+        ],
+    }))
+    .ok()
 }
 
 /// The id of the fake account the CLI is signed in to.

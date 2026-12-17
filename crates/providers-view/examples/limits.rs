@@ -3,8 +3,8 @@
 //!
 //! Drag an agent's grip to reorder them. Right-click the section to hide or
 //! show an agent, open a usage page or redeem Codex's banked reset, which
-//! empties its windows here. Allowing Cursor's usage access shows a made-up
-//! window for it. Reading the limits again does nothing.
+//! empties its windows here. Allowing Antigravity's usage access shows its
+//! model groups. Reading the limits again does nothing.
 
 use std::rc::Rc;
 
@@ -12,7 +12,6 @@ use gpui_kit::component::{ActiveTheme as _, Theme, v_flex};
 use gpui_kit::*;
 use jiff::Timestamp;
 use tern_protocol::server::ServerProvider;
-use tern_protocol::usage_limits::UsageLimits;
 use tern_providers::claude_switch::Mode;
 use tern_providers::testing;
 use tern_providers::usage_limits::ProviderChoices;
@@ -98,15 +97,9 @@ impl Host for FakeHost {
     fn close_popover(&self, _: &mut App) {}
 
     fn allow_access(&self, instance: &str, _: &str, _: Option<&serde_json::Value>, cx: &mut App) {
-        let checked_at = Timestamp::now().to_string();
         self.change(cx, |example| {
             if let Some(provider) = example.provider(instance) {
-                provider.usage_limits = serde_json::from_value::<UsageLimits>(serde_json::json!({
-                    "checkedAt": checked_at,
-                    "windows": [{ "id": "monthly", "kind": "monthly", "label": "Monthly",
-                        "usedPercent": 37 }],
-                }))
-                .ok();
+                provider.usage_limits = testing::antigravity_limits(Timestamp::now());
             }
         });
     }
