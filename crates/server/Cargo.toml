@@ -7,6 +7,12 @@ license.workspace = true
 publish.workspace = true
 # `src/bin` also holds the fake bridge the tests run.
 default-run = "tern-server"
+# The integration tests are the one binary below; a new file is a module in its main.rs.
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
 
 # The crate's layer and tier; see docs/crates.md.
 [package.metadata.tern]
