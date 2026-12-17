@@ -1,6 +1,6 @@
 [package]
 name = "tern-conversation-view"
-description = "The conversation's views that stand apart from the thread view: its images and their menu, the image viewer, code blocks, the file panel, the notice that a file could not open, and its text"
+description = "The conversation's views that stand apart from the thread view: its images and their menu, the image viewer, code blocks, Mermaid diagrams, the file panel, the notice that a file could not open, and its text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
