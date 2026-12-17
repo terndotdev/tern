@@ -15,14 +15,7 @@ pub struct Command {
     pub kind: Kind,
 }
 
-/// `OrchestrationV2LimitRecoveryUpdate`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LimitRecoveryUpdate {
-    pub run_id: String,
-    pub reset_at: String,
-    pub auto_resume: Option<bool>,
-    pub snooze: Option<bool>,
-}
+pub use tern_server_threads_model::threads::decide::LimitRecoveryUpdate;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {

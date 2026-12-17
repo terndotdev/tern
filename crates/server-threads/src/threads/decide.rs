@@ -9,31 +9,32 @@
 //! the command is not applied and nothing is written; each such case names the PR that brings
 //! it. Provider sessions a command detaches get a `provider-session.detached` event and a
 //! `provider-session.detach` effect, which releases the bridge's session (`turns`). A delete,
-//! archive or unarchive takes the thread's side chats with it (`Cascade`).
+//! archive or unarchive takes the thread's side chats with it (`Cascade`). The parts that decide
+//! from what they are handed (`visit`, the deletion plan, which side chats follow, the events and
+//! effects) are `tern-server-threads-model`'s `threads::decide`.
 
 use rusqlite::Transaction;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::command::{Command, Kind, LimitRecoveryUpdate};
-use super::opens::record_open;
 use super::records::{self, Work};
 use super::thread::{self, Thread, Unreadable, iso, parse_millis};
 use crate::turns::selection::Transition;
 use tern_protocol::command::BACKGROUND_WORK_REFUSAL;
 use tern_server_projection::shell::rows::{Filter, Location};
-use tern_server_projection::shell::schemas::{LIMIT_RECOVERY, MODEL_SELECTION, PULL_REQUEST_LINK};
+use tern_server_projection::shell::schemas::{LIMIT_RECOVERY, MODEL_SELECTION};
 use tern_server_store::Snapshot;
+use tern_server_threads_model::threads::decide::{SPLICE_AT, deletion, side_chat_follows};
 use tern_server_wire::schema::encode;
 
+pub use tern_server_threads_model::threads::decide::{
+    detach_effect, detached_event, end_watches, limit_recovery_with, thread_event, unreadable,
+};
 pub use tern_server_threads_model::threads::plan::{
     Cascade, Effect, Event, Plan, Refusal, not_applied, not_applied_yet,
 };
 
 pub(super) type Decided = Result<Plan, Refusal>;
-
-pub(super) fn unreadable(_: Unreadable) -> Refusal {
-    Refusal::NotApplied("a thread whose stored payload Rust cannot write back exactly".to_owned())
-}
 
 /// Reads the thread a command names.
 pub(crate) fn load(
@@ -46,108 +47,11 @@ pub(crate) fn load(
     })
 }
 
-/// The event a thread change commits, with the thread as its payload.
-pub(crate) fn thread_event(
-    kind: &'static str,
-    updated: &Thread,
-    now: &str,
-) -> Result<Event, Refusal> {
-    let payload = updated.encode().map_err(unreadable)?;
-    Ok(Event {
-        kind,
-        thread_id: updated.id().to_owned(),
-        provider_instance_id: updated.provider_instance_id().map(str::to_owned),
-        occurred_at: now.to_owned(),
-        thread: Some(payload.clone()),
-        payload,
-        ..Event::default()
-    })
-}
-
 fn effect(command: &Command, kind: &str, request: Value) -> Effect {
     Effect {
         id: format!("effect:{}:{kind}", command.command_id),
         request,
     }
-}
-
-/// `provider-session.detached` for a session the command detaches from the thread.
-pub(crate) fn detached_event(
-    thread_id: &str,
-    session: &records::BoundSession,
-    now: &str,
-    reason: &str,
-) -> Event {
-    let mut payload = Map::new();
-    payload.insert("providerSessionId".into(), json!(session.id));
-    payload.insert("detachedAt".into(), json!(now));
-    payload.insert("reason".into(), json!(reason));
-    Event {
-        kind: "provider-session.detached",
-        thread_id: thread_id.to_owned(),
-        provider_instance_id: Some(session.provider_instance_id.clone()),
-        driver: Some(session.driver.clone()),
-        occurred_at: now.to_owned(),
-        payload,
-        ..Event::default()
-    }
-}
-
-/// The `provider-session.detach` effect that releases the session the event detached. A
-/// terminal detach (archive, delete) revokes the thread's MCP credential.
-pub(crate) fn detach_effect(
-    command_id: &str,
-    session: &records::BoundSession,
-    detail: &str,
-    revoke: bool,
-) -> Effect {
-    let mut request = json!({
-        "type": "provider-session.detach",
-        "providerSessionId": session.id,
-        "detail": detail,
-    });
-    if revoke {
-        request["revokeMcpCredential"] = json!(true);
-    }
-    Effect {
-        id: format!("effect:{command_id}:provider-session.detach:{}", session.id),
-        request,
-    }
-}
-
-/// `withPullRequestWatch(link, undefined)` on each of a thread's pull requests.
-pub(super) fn end_watches(thread: &mut Thread) -> Result<(), Refusal> {
-    let Some(Value::Array(links)) = thread.get("pullRequests").cloned() else {
-        return Ok(());
-    };
-    let mut ended = Vec::with_capacity(links.len());
-    for link in links {
-        let Value::Object(mut link) = link else {
-            return Err(unreadable(Unreadable));
-        };
-        let previous = link.shift_remove("watch");
-        let ended_watch = link.shift_remove("endedWatch");
-        if let Some(watch) = previous.or(ended_watch) {
-            link.insert("endedWatch".to_owned(), watch);
-        }
-        ended.push(encode(&PULL_REQUEST_LINK, &Value::Object(link)).ok_or(unreadable(Unreadable))?);
-    }
-    thread.set("pullRequests", Value::Array(ended));
-    Ok(())
-}
-
-/// `{ ...limitRecovery, ...changes }`, re-encoded in the schema's order.
-pub(crate) fn limit_recovery_with(
-    recovery: &Value,
-    changes: &[(&str, Value)],
-) -> Result<Value, Refusal> {
-    let Value::Object(mut recovery) = recovery.clone() else {
-        return Err(unreadable(Unreadable));
-    };
-    for (key, value) in changes {
-        recovery.insert((*key).to_owned(), value.clone());
-    }
-    encode(&LIMIT_RECOVERY, &Value::Object(recovery)).ok_or(unreadable(Unreadable))
 }
 
 /// The latest run's completion time as the thread's shell reports it (`getThreadShell`).
@@ -191,14 +95,17 @@ pub fn decide(
             visited_at,
             opened,
             search_query,
-        } => visit(
-            transaction,
-            command,
-            visited_at,
-            *opened,
-            search_query.as_deref(),
-            now,
-        ),
+        } => Ok(match load(transaction, &command.thread_id)? {
+            Ok(thread) => tern_server_threads_model::threads::decide::visit(
+                &command.thread_id,
+                &thread,
+                visited_at,
+                *opened,
+                search_query.as_deref(),
+                now,
+            ),
+            Err(refusal) => Err(refusal),
+        }),
         Kind::Delete { only_if_unused } => delete(transaction, command, *only_if_unused, now),
         Kind::Archive | Kind::Unarchive => archive(transaction, command, now),
         _ => mutate(transaction, command, now),
@@ -215,9 +122,8 @@ fn for_side_chat(command: &Command, side_chat: &str) -> Command {
 }
 
 /// The `thread.archive` and `thread.unarchive` case of `dispatchOnce`: side chats live inside
-/// their parent, so they follow it. Unarchive restores only the side chats this parent's archive
-/// took, not ones archived before it, and archive leaves a side chat still waiting on delegated
-/// tasks active.
+/// their parent, so they follow it (`side_chat_follows`), and archive leaves a side chat still
+/// waiting on delegated tasks active.
 fn archive(
     transaction: &Transaction<'_>,
     command: &Command,
@@ -236,14 +142,7 @@ fn archive(
     };
     let archiving = matches!(command.kind, Kind::Archive);
     for side_chat in side_chats {
-        let side_chat_archived_at = archived_at(&side_chat)?;
-        let follows = if archiving {
-            side_chat_archived_at.is_none()
-        } else {
-            side_chat_archived_at
-                .zip(parent_archived_at)
-                .is_some_and(|(side_chat, parent)| side_chat >= parent)
-        };
+        let follows = side_chat_follows(archiving, archived_at(&side_chat)?, parent_archived_at);
         if !follows
             || (archiving && records::read(transaction, &side_chat)?.running_delegated_tasks)
         {
@@ -260,72 +159,6 @@ fn archive(
         }
     }
     Ok(Ok(plan))
-}
-
-/// `dispatchThreadVisit`.
-fn visit(
-    transaction: &Transaction<'_>,
-    command: &Command,
-    visited_at: &str,
-    opened: bool,
-    search_query: Option<&str>,
-    now: i64,
-) -> rusqlite::Result<Decided> {
-    let thread = match load(transaction, &command.thread_id)? {
-        Ok(thread) => thread,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    let id = &command.thread_id;
-    if thread.deleted() {
-        return Ok(Err(Refusal::Dispatch(format!("Thread {id} is deleted."))));
-    }
-    let Some(visited) = parse_millis(visited_at) else {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Thread {id} visit time {visited_at} is not a valid timestamp."
-        ))));
-    };
-    let moves_forward = thread
-        .millis("lastVisitedAt")
-        .is_none_or(|last| visited > last);
-    let opens = opened.then(|| {
-        let previous = thread
-            .get("opens")
-            .map(tern_server_projection::shell::schemas::opens)
-            .unwrap_or(Value::Null);
-        record_open(&previous, now, search_query)
-    });
-    if !moves_forward && opens.is_none() {
-        return Ok(Ok(Plan::default()));
-    }
-    let last_visited_at = if moves_forward {
-        Value::String(iso(visited))
-    } else {
-        thread.get("lastVisitedAt").cloned().unwrap_or(Value::Null)
-    };
-    let mut payload = Map::new();
-    payload.insert("lastVisitedAt".to_owned(), last_visited_at.clone());
-    let mut visited_thread = thread.clone();
-    visited_thread.set("lastVisitedAt", last_visited_at);
-    if let Some(opens) = opens {
-        payload.insert("opens".to_owned(), opens.clone());
-        visited_thread.set("opens", opens);
-    }
-    let projected = match visited_thread.encode() {
-        Ok(projected) => projected,
-        Err(unread) => return Ok(Err(unreadable(unread))),
-    };
-    Ok(Ok(Plan {
-        events: vec![Event {
-            kind: "thread.visit-recorded",
-            thread_id: id.clone(),
-            provider_instance_id: thread.provider_instance_id().map(str::to_owned),
-            occurred_at: iso(now),
-            payload,
-            thread: Some(projected),
-            ..Event::default()
-        }],
-        ..Plan::default()
-    }))
 }
 
 /// `dispatchThreadMutation` for the commands own mode applies.
@@ -1229,11 +1062,12 @@ fn delete(
     Ok(Ok(plan))
 }
 
-/// `planThreadDeletion` for a thread with no work in flight; the project delete runs it too.
+/// `planThreadDeletion` for a thread with no work in flight; the project delete runs it too. The
+/// thread's runs are cancelled and its delegated cohorts disposed after its own event.
 pub fn plan_deletion(
     transaction: &Transaction<'_>,
     thread: &Thread,
-    work: &Work,
+    work: &records::Work,
     command_id: &str,
     now: i64,
 ) -> rusqlite::Result<Decided> {
@@ -1241,28 +1075,14 @@ pub fn plan_deletion(
         records::Attachments::Ids(ids) => ids,
         records::Attachments::NotApplied(what, pr) => return Ok(Err(not_applied(what, pr))),
     };
-    // An errored session can still own a reusable live runtime.
-    let sessions: Vec<records::BoundSession> = records::bound_sessions(transaction, thread.id())?
-        .into_iter()
-        .filter(|session| session.status != "stopped")
-        .collect();
-    let now_iso = iso(now);
-    let mut deleted = thread.clone();
-    if !thread.deleted() {
-        deleted.set("deletedAt", Value::String(now_iso.clone()));
-    }
-    deleted.set("titleRegeneration", Value::Null);
-    deleted.set("updatedAt", Value::String(now_iso.clone()));
-    let event = match thread_event("thread.deleted", &deleted, &now_iso) {
-        Ok(event) => event,
+    let sessions = records::bound_sessions(transaction, thread.id())?;
+    let mut plan = match deletion(thread, &sessions, &attachment_ids, command_id, now) {
+        Ok(plan) => plan,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let effect = |kind: &str, request: Value| Effect {
-        id: format!("effect:{command_id}:{kind}"),
-        request,
-    };
-    let mut events = vec![event];
-    events.extend(super::control::deletion_cancellation(
+    let now_iso = thread::iso(now);
+    let detached = plan.events.split_off(SPLICE_AT);
+    plan.events.extend(super::control::deletion_cancellation(
         transaction,
         thread.id(),
         &now_iso,
@@ -1270,48 +1090,19 @@ pub fn plan_deletion(
     // Its delegated tasks' results go nowhere now; the projected cancellation keeps a disposed
     // cohort from reviving its run.
     if work.cohorts() {
-        let runs = super::delegation::completion::runs_after(transaction, thread.id(), &events)?;
+        let runs =
+            super::delegation::completion::runs_after(transaction, thread.id(), &plan.events)?;
         super::delegation::completion::dispose_cohorts(
             transaction,
             thread.id(),
             &runs,
             super::delegation::completion::Disposal::Delete,
             &now_iso,
-            &mut events,
+            &mut plan.events,
         )?;
     }
-    let mut effects = Vec::new();
-    for session in &sessions {
-        events.push(detached_event(
-            thread.id(),
-            session,
-            &now_iso,
-            "Thread deleted.",
-        ));
-        effects.push(detach_effect(command_id, session, "Thread deleted.", true));
-    }
-    for kind in [
-        "scheduled-tasks.cleanup",
-        "terminal.cleanup",
-        "preview.cleanup",
-    ] {
-        effects.push(effect(kind, json!({ "type": kind })));
-    }
-    if !attachment_ids.is_empty() {
-        effects.push(effect(
-            "attachment.cleanup",
-            json!({ "type": "attachment.cleanup", "attachmentIds": attachment_ids }),
-        ));
-    }
-    effects.push(effect(
-        "thread-content.purge",
-        json!({ "type": "thread-content.purge" }),
-    ));
-    Ok(Ok(Plan {
-        events,
-        effects,
-        ..Plan::default()
-    }))
+    plan.events.extend(detached);
+    Ok(Ok(plan))
 }
 
 #[cfg(test)]

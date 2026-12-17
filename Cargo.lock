@@ -9206,6 +9206,7 @@ version = "0.0.0"
 dependencies = [
  "icu_normalizer",
  "serde_json",
+ "tern-server-projection-model",
  "tern-server-wire",
  "unicode-properties",
 ]

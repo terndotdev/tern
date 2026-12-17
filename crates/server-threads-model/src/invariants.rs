@@ -1,10 +1,13 @@
 //! Threads' and turns' invariants, each checked on many inputs drawn from a fixed seed, so a
-//! failure names the input and runs again the same way.
+//! failure names the input and runs again the same way. What a thread command decides is in
+//! `decide`.
 
 use serde_json::{Value, json};
 
 use crate::threads::opens::record_open;
 use crate::turns::stream::{Filter, Mode};
+
+mod decide;
 
 const CASES: usize = 1_000;
 /// The least time between two deliveries of one message (`stream`'s `THROTTLE_MS`).
