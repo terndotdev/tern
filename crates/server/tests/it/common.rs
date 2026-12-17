@@ -1,0 +1,761 @@
+//! What tern-server's tests share: own mode on a scratch folder and a socket to it, streams,
+//! table dumps and answers compared with what upstream recorded in `fixtures/`, scratch folders
+//! and Node for the tests that need it, and a provider that runs in the test process
+//! (`fake_provider`).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
+pub mod fake_provider;
+pub mod replay;
+
+use futures_util::{SinkExt, StreamExt};
+use regex::Regex;
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OpenFlags};
+use serde_json::{Value, json};
+use tern_server::orchestration::identity::Tools;
+use tern_server::own::{self, Own};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+/// The workspace root as fixtures name it.
+pub const ROOT: &str = "/W";
+/// Tables a server writes on its own while it runs, which no command here
+/// touches: sessions and pairing links for its clients.
+pub const RUNTIME_TABLES: &[&str] = &["auth_sessions", "auth_pairing_links"];
+
+pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// Git in a scratch repository, bounded so a stalled process fails the test instead of
+/// hanging it.
+pub fn git(dir: &Path, args: &[&str]) -> std::io::Result<()> {
+    run_git(Command::new("git"), dir, args)
+}
+
+/// Fixed dates keep the commits in both recorded workspaces identical.
+pub fn recorded_git(dir: &Path, args: &[&str]) -> std::io::Result<()> {
+    let mut command = Command::new("git");
+    command
+        .args(["-c", "advice.detachedHead=false"])
+        .env("GIT_AUTHOR_DATE", "2026-12-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2026-12-01T00:00:00Z")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE");
+    run_git(command, dir, args)
+}
+
+fn run_git(mut command: Command, dir: &Path, args: &[&str]) -> std::io::Result<()> {
+    use std::io::{Read, Seek};
+    // A pipe can fill before the parent finishes waiting.
+    let mut errors = tempfile::tempfile()?;
+    let mut child = command
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=tern",
+            "-c",
+            "user.email=tern@example.invalid",
+        ])
+        .args(["-c", "init.defaultBranch=main"])
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(errors.try_clone()?)
+        .spawn()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let failure = match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => {
+                errors.rewind()?;
+                let mut message = Vec::new();
+                errors.read_to_end(&mut message)?;
+                return Err(std::io::Error::other(format!(
+                    "git {args:?} in {} exited with {status}: {}",
+                    dir.display(),
+                    String::from_utf8_lossy(&message)
+                )));
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            Ok(None) => std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("git {args:?} in {} took over 60 seconds", dir.display()),
+            ),
+            Err(error) => error,
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(failure);
+    }
+}
+
+/// The login shell a scratch server's terminals and `PATH` probe run: the Mac's zsh, or bash
+/// where there is none, as on CI's Linux runners, where a missing shell would leave a terminal's
+/// first output to timing.
+pub fn login_shell() -> &'static str {
+    if Path::new("/bin/zsh").exists() {
+        "/bin/zsh"
+    } else {
+        "/bin/bash"
+    }
+}
+
+pub fn repository(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    git(path, &["init", "-q"])
+}
+
+pub async fn connect(address: &str, token: &str) -> Socket {
+    let mut request = address.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    tokio_tungstenite::connect_async(request).await.unwrap().0
+}
+
+/// Sends one request and returns its exit, answering pings meanwhile.
+pub async fn call(socket: &mut Socket, id: u64, method: &str, payload: &Value) -> Value {
+    answer(socket, id, method, payload, None).await
+}
+
+/// Sends one request on a socket that also carries stream `stream`, and returns its exit. What
+/// the stream sends meanwhile goes to `streamed` and is acknowledged: a stream sends its next
+/// chunk only once the last is, so one left unanswered would stop it.
+pub async fn call_beside(
+    socket: &mut Socket,
+    id: u64,
+    method: &str,
+    payload: &Value,
+    stream: u64,
+    streamed: &mut Streamed,
+) -> Value {
+    answer(socket, id, method, payload, Some((stream, streamed))).await
+}
+
+async fn answer(
+    socket: &mut Socket,
+    id: u64,
+    method: &str,
+    payload: &Value,
+    mut stream: Option<(u64, &mut Streamed)>,
+) -> Value {
+    let request = json!({ "_tag": "Request", "id": id.to_string(), "tag": method, "payload": payload, "headers": [] });
+    socket
+        .send(Message::text(request.to_string()))
+        .await
+        .unwrap();
+    let key = id.to_string();
+    let stream_key = stream.as_ref().map(|(id, _)| id.to_string());
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(60), socket.next())
+            .await
+            .expect("an answer in time")
+            .expect("the socket is open")
+            .unwrap();
+        let Message::Text(text) = message else {
+            continue;
+        };
+        let value: Value = serde_json::from_str(&text).unwrap();
+        for message in value.as_array().cloned().unwrap_or_else(|| vec![value]) {
+            let of_stream = stream_key
+                .as_deref()
+                .is_some_and(|stream_key| message["requestId"] == stream_key);
+            match message["_tag"].as_str() {
+                Some("Ping") => {
+                    socket
+                        .send(Message::text(r#"{"_tag":"Pong"}"#))
+                        .await
+                        .unwrap();
+                }
+                Some("Exit") if message["requestId"] == key.as_str() => {
+                    return message["exit"].clone();
+                }
+                Some("Chunk") if of_stream => {
+                    let (stream, streamed) = stream.as_mut().unwrap();
+                    streamed
+                        .items
+                        .extend(message["values"].as_array().cloned().unwrap_or_default());
+                    let ack = json!({ "_tag": "Ack", "requestId": stream.to_string() });
+                    socket.send(Message::text(ack.to_string())).await.unwrap();
+                }
+                Some("Exit") if of_stream => {
+                    stream.as_mut().unwrap().1.exit = Some(message["exit"].clone());
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub async fn start_own(base_dir: &Path) -> (Arc<Own>, String) {
+    start_own_with(base_dir, Tools::system()).await
+}
+
+/// Git, ssh, terminals and scripts as a server started with `home` runs them, without the
+/// developer's own config, shell startup files or shell history.
+pub fn scratch_tools(home: &Path) -> Tools {
+    let mut tools = Tools::system();
+    tools.env = vec![
+        ("HOME".into(), Some(home.into())),
+        ("XDG_CONFIG_HOME".into(), None),
+        ("ZDOTDIR".into(), None),
+    ];
+    tools
+}
+
+/// Own mode whose repository identities are looked up with `tools`, such as Git with a scratch
+/// home.
+pub async fn start_own_with(base_dir: &Path, tools: Tools) -> (Arc<Own>, String) {
+    let own = Own::open_with(base_dir, base_dir, tools).unwrap();
+    own.set_server_program(env!("CARGO_BIN_EXE_tern-server").into());
+    let token = own
+        .access
+        .issue_cli_session("tests", jiff::Timestamp::now().as_millisecond())
+        .unwrap()
+        .token;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("ws://{}/ws", listener.local_addr().unwrap());
+    tokio::spawn(own::serve(listener, own.clone()));
+    (own, connect_address(address, token))
+}
+
+pub fn connect_address(address: String, token: String) -> String {
+    format!("{address}#{token}")
+}
+
+pub async fn open(address_and_token: &str) -> Socket {
+    let (address, token) = address_and_token.split_once('#').unwrap();
+    connect(address, token).await
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed date pattern has bounded digit counts, balanced groups and an escaped decimal point"
+)]
+pub static TIME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?")
+        .expect("valid fixed time pattern")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed UUID pattern repeats valid hexadecimal classes with small constant counts"
+)]
+pub static UUID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        .expect("valid fixed uuid pattern")
+});
+
+/// Times in epoch milliseconds, as a thread's opens keep them.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed milliseconds pattern uses word boundaries, a digit class and eleven digits"
+)]
+pub static MILLIS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b1[789]\d{11}\b").expect("valid fixed millis pattern"));
+
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed trace pattern repeats one valid hexadecimal class between literal quotes"
+)]
+pub static TRACE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""traceId":"[0-9a-f]+""#).expect("valid fixed trace pattern"));
+
+pub fn recorded_endpoint(address: &str) -> TestResult<(u16, &str)> {
+    let (url, token) = address.split_once('#').ok_or("missing test session")?;
+    let port = url
+        .strip_prefix("ws://127.0.0.1:")
+        .and_then(|rest| rest.split('/').next())
+        .ok_or("expected a loopback test server")?
+        .parse()?;
+    Ok((port, token))
+}
+
+/// Text with the workspace root, times and random ids taken out.
+pub fn normalize(text: &str, root: &Path) -> String {
+    let text = text.replace(&*root.to_string_lossy(), ROOT);
+    let text = TIME.replace_all(&text, "<time>");
+    let text = MILLIS.replace_all(&text, "<millis>");
+    UUID.replace_all(&text, "<uuid>").into_owned()
+}
+
+pub fn normalize_value(value: &Value, root: &Path) -> serde_json::Result<Value> {
+    serde_json::from_str(&normalize(&value.to_string(), root))
+}
+
+/// Every table's rows as normalized JSON lines, sorted.
+pub fn dump(
+    db: &Path,
+    root: &Path,
+    only: Option<&[&str]>,
+) -> rusqlite::Result<BTreeMap<String, Vec<String>>> {
+    let connection = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let tables: Vec<String> = connection
+        .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+             AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' ORDER BY name",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut dumped = BTreeMap::new();
+    for table in tables {
+        if only.is_some_and(|only| !only.contains(&table.as_str())) {
+            continue;
+        }
+        let mut statement = connection.prepare(&format!("SELECT * FROM \"{table}\""))?;
+        let columns: Vec<String> = statement.column_names().map(ToOwned::to_owned).collect();
+        let mut objects: Vec<serde_json::Map<String, Value>> = statement
+            .query_map([], |row| {
+                let mut object = serde_json::Map::new();
+                for (index, column) in columns.iter().enumerate() {
+                    let value = match row.get_ref(index)? {
+                        ValueRef::Null => Value::Null,
+                        ValueRef::Integer(value) => json!(value),
+                        ValueRef::Real(value) => json!(value),
+                        ValueRef::Text(text) => json!(String::from_utf8_lossy(text)),
+                        ValueRef::Blob(blob) => json!(format!("<{} bytes>", blob.len())),
+                    };
+                    object.insert(column.clone(), value);
+                }
+                Ok(object)
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        if table == "orchestration_events" {
+            order_delivered_handoffs(&mut objects);
+        }
+        for row in &mut objects {
+            omit_run_failure_extension(&table, row);
+            // The recordings predate these columns. Keep any actual defaults in the
+            // comparison so a command that unexpectedly sets one still fails it.
+            if table == "projection_projects" {
+                for column in [
+                    "tern_fallback_model_selection_json",
+                    "tern_default_runtime_mode",
+                ] {
+                    if row.get(column).is_some_and(Value::is_null) {
+                        row.shift_remove(column);
+                    }
+                }
+            }
+        }
+        let mut rows: Vec<String> = objects
+            .into_iter()
+            .map(|object| normalize(&Value::Object(object).to_string(), root))
+            .collect();
+        rows.sort();
+        dumped.insert(table, rows);
+    }
+    Ok(dumped)
+}
+
+/// Compare the run shape upstream recorded. Own mode's additional failure field is tested in
+/// `own_turn_failure`; the matching error turn items are still compared.
+fn omit_run_failure_extension(table: &str, row: &mut serde_json::Map<String, Value>) {
+    if table != "orchestration_v2_projection_runs"
+        && !(table == "orchestration_events" && row["event_type"] == "run.updated")
+    {
+        return;
+    }
+    let Some(mut run) = row["payload_json"]
+        .as_str()
+        .and_then(|payload| serde_json::from_str::<serde_json::Map<String, Value>>(payload).ok())
+    else {
+        return;
+    };
+    if run.shift_remove("failure").is_some() {
+        row.insert("payload_json".into(), Value::Object(run).to_string().into());
+    }
+}
+
+/// Whether an event was ingested from a provider session's stream.
+fn ingested(event: &serde_json::Map<String, Value>) -> bool {
+    event["event_id"]
+        .as_str()
+        .is_some_and(|id| id.contains(":provider-session:"))
+}
+
+/// Puts each context handoff a turn's start delivered ahead of the ingested events it landed
+/// among, the events keeping the positions they took.
+///
+/// Once the provider accepted a turn's prompt, the start records the handoffs it delivered
+/// (`persistHandoff` in `ProviderTurnStartService.ts`, `persist_handoffs` in own mode), while the
+/// session's stream ingests the turn's first events (`provider-turn.updated`,
+/// `provider-thread.updated`) on its own fiber, or task. Either writes first, in upstream as in
+/// own mode, so the two logs hold the same events with the handoff at different places among
+/// those. Every other event keeps its place, and a handoff with anything else between it and the
+/// ingested events still compares where it is.
+pub fn order_delivered_handoffs(events: &mut [serde_json::Map<String, Value>]) {
+    let floats = |event: &serde_json::Map<String, Value>| {
+        event["event_type"] == "context-handoff.updated"
+            && event["command_id"].is_null()
+            && !ingested(event)
+    };
+    let mut streams: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (index, event) in events.iter().enumerate() {
+        let stream = event["stream_id"].as_str().unwrap_or_default().to_owned();
+        streams.entry(stream).or_default().push(index);
+    }
+    for mut indices in streams.into_values() {
+        indices.sort_by_key(|&index| events[index]["sequence"].as_i64());
+        // Each run of the stream's events that are all ingested or delivered handoffs.
+        let mut start = 0;
+        while start < indices.len() {
+            let racing = |index: usize| ingested(&events[index]) || floats(&events[index]);
+            if !racing(indices[start]) {
+                start += 1;
+                continue;
+            }
+            let mut end = start;
+            while end < indices.len() && racing(indices[end]) {
+                end += 1;
+            }
+            let window = &indices[start..end];
+            let (handoffs, others): (Vec<usize>, Vec<usize>) =
+                window.iter().partition(|&&index| floats(&events[index]));
+            if !handoffs.is_empty() && !others.is_empty() {
+                let places: Vec<(Value, Value)> = window
+                    .iter()
+                    .map(|&index| {
+                        (
+                            events[index]["sequence"].clone(),
+                            events[index]["stream_version"].clone(),
+                        )
+                    })
+                    .collect();
+                for (&index, (sequence, version)) in handoffs.iter().chain(&others).zip(places) {
+                    events[index].insert("sequence".into(), sequence);
+                    events[index].insert("stream_version".into(), version);
+                }
+            }
+            start = end;
+        }
+    }
+}
+
+/// Every row in one dump and not the other, by table.
+pub fn table_differences(
+    upstream: &BTreeMap<String, Vec<String>>,
+    own: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
+    let mut differences = Vec::new();
+    let names: std::collections::BTreeSet<&String> = upstream.keys().chain(own.keys()).collect();
+    for name in names {
+        if RUNTIME_TABLES.contains(&name.as_str()) {
+            continue;
+        }
+        let empty = Vec::new();
+        let (left, right) = (
+            upstream.get(name).unwrap_or(&empty),
+            own.get(name).unwrap_or(&empty),
+        );
+        for row in left.iter().filter(|row| !right.contains(row)) {
+            differences.push(format!("{name}: only upstream has {row}"));
+        }
+        for row in right.iter().filter(|row| !left.contains(row)) {
+            differences.push(format!("{name}: only own mode has {row}"));
+        }
+    }
+    differences
+}
+
+/// Whether two values print the same. `Value`'s own equality ignores the order of an object's
+/// keys, which upstream's answers keep.
+pub fn same_text(left: &Value, right: &Value) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "Value contains only JSON data with string keys and the in-memory writer cannot fail"
+    )]
+    let encoded = |value: &Value| serde_json::to_vec(value).expect("JSON value encodes");
+    encoded(left) == encoded(right)
+}
+
+pub fn reply_differences(upstream: &[Value], own: &[Value]) -> Vec<String> {
+    upstream
+        .iter()
+        .zip(own)
+        .filter(|(upstream, own)| !same_text(&upstream["exit"], &own["exit"]))
+        .map(|(upstream, own)| {
+            format!(
+                "{}: upstream answered {}, own mode {}",
+                upstream["step"], upstream["exit"], own["exit"]
+            )
+        })
+        .collect()
+}
+
+pub fn free_port() -> std::io::Result<u16> {
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port())
+}
+
+/// The Claude adapter run from source with `node`, as own mode runs it in development. Fails
+/// saying what to run when its packages are not installed in `bridge/`.
+pub fn source_bridge(node: &Path) -> TestResult<tern_server::bridge::Command> {
+    if let Some(missing) = own::source_bridge_missing() {
+        return Err(missing.into());
+    }
+    Ok(own::source_bridge(node))
+}
+
+/// An empty scratch folder for one test, removed when the guard drops, and its canonical path.
+pub fn scratch() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().canonicalize()?;
+    Ok((dir, path))
+}
+
+/// The Node a test runs: `TERN_NODE`, or the first `node` on `PATH`.
+pub fn node() -> TestResult<PathBuf> {
+    if let Some(node) = std::env::var_os("TERN_NODE") {
+        return Ok(PathBuf::from(node));
+    }
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .map(|dir| dir.join("node"))
+        .find(|node| node.is_file())
+        .ok_or_else(|| "install Node on PATH or set TERN_NODE".into())
+}
+
+/// What a stream sent: its items in order, and its exit once it ended.
+#[derive(Debug, Default)]
+pub struct Streamed {
+    pub items: Vec<Value>,
+    pub exit: Option<Value>,
+}
+
+/// Starts a streaming request.
+pub async fn start_stream(socket: &mut Socket, id: u64, method: &str, payload: &Value) {
+    let request = json!({ "_tag": "Request", "id": id.to_string(), "tag": method, "payload": payload, "headers": [] });
+    socket
+        .send(Message::text(request.to_string()))
+        .await
+        .unwrap();
+}
+
+/// Reads a stream's chunks, acknowledging each, until it ends, `done` holds for its items, or
+/// nothing arrives for `quiet`.
+pub async fn collect(
+    socket: &mut Socket,
+    id: u64,
+    streamed: &mut Streamed,
+    done: impl Fn(&[Value]) -> bool,
+    quiet: Duration,
+) {
+    let key = id.to_string();
+    while streamed.exit.is_none() && !done(&streamed.items) {
+        let Ok(message) = tokio::time::timeout(quiet, socket.next()).await else {
+            return;
+        };
+        let Some(Ok(Message::Text(text))) = message else {
+            if message.is_none() {
+                return;
+            }
+            continue;
+        };
+        let value: Value = serde_json::from_str(&text).unwrap();
+        for message in value.as_array().cloned().unwrap_or_else(|| vec![value]) {
+            match message["_tag"].as_str() {
+                Some("Ping") => {
+                    socket
+                        .send(Message::text(r#"{"_tag":"Pong"}"#))
+                        .await
+                        .unwrap();
+                }
+                Some("Chunk") if message["requestId"] == key.as_str() => {
+                    streamed
+                        .items
+                        .extend(message["values"].as_array().cloned().unwrap_or_default());
+                    let ack = json!({ "_tag": "Ack", "requestId": key });
+                    socket.send(Message::text(ack.to_string())).await.unwrap();
+                }
+                Some("Exit") if message["requestId"] == key.as_str() => {
+                    streamed.exit = Some(message["exit"].clone());
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A plain HTTP GET: its status and body.
+pub async fn http_get(port: u16, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut request =
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(60), stream.read_to_end(&mut response))
+        .await
+        .expect("an answer in time")
+        .unwrap();
+    let split = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap_or(response.len());
+    let head = String::from_utf8_lossy(&response[..split]).to_ascii_lowercase();
+    let mut body = response.get(split + 4..).unwrap_or_default().to_vec();
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|status| status.parse().ok())
+        .unwrap_or(0);
+    if head.contains("transfer-encoding: chunked") {
+        let mut decoded = Vec::new();
+        let mut rest = &body[..];
+        while let Some(line) = rest.windows(2).position(|window| window == b"\r\n") {
+            let size = usize::from_str_radix(String::from_utf8_lossy(&rest[..line]).trim(), 16)
+                .unwrap_or(0);
+            if size == 0 {
+                break;
+            }
+            decoded.extend_from_slice(&rest[line + 2..line + 2 + size]);
+            rest = &rest[line + 4 + size..];
+        }
+        body = decoded;
+    }
+    let body = String::from_utf8(body).unwrap();
+    (status, body)
+}
+
+// ---- Recording ----
+
+/// Loads recorded rows into a database, the workspace root put back.
+pub fn load_rows(db: &Path, root: &Path, tables: &BTreeMap<String, Vec<Value>>) -> TestResult {
+    let mut connection = Connection::open(db)?;
+    let transaction = connection.transaction()?;
+    for (table, rows) in tables {
+        transaction.execute(&format!("DELETE FROM \"{table}\""), [])?;
+        for row in rows {
+            let object = row
+                .as_object()
+                .ok_or_else(|| format!("expected a row object in {table}"))?;
+            let columns: Vec<String> = object.keys().map(|key| format!("\"{key}\"")).collect();
+            let marks: Vec<String> = (1..=object.len())
+                .map(|index| format!("?{index}"))
+                .collect();
+            use rusqlite::types::Value as SqlValue;
+            let values = object
+                .values()
+                .map(|value| {
+                    Ok(match value {
+                        Value::Null => SqlValue::Null,
+                        Value::Number(number) => match number.as_i64() {
+                            Some(integer) => SqlValue::Integer(integer),
+                            None => SqlValue::Real(
+                                number
+                                    .as_f64()
+                                    .ok_or_else(|| format!("invalid number in {table}"))?,
+                            ),
+                        },
+                        Value::String(text) => {
+                            SqlValue::Text(text.replace(ROOT, &root.to_string_lossy()))
+                        }
+                        _ => return Err(format!("unsupported SQLite value in {table}").into()),
+                    })
+                })
+                .collect::<TestResult<Vec<_>>>()?;
+            transaction.execute(
+                &format!(
+                    "INSERT INTO \"{table}\" ({}) VALUES ({})",
+                    columns.join(", "),
+                    marks.join(", ")
+                ),
+                rusqlite::params_from_iter(values),
+            )?;
+        }
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
+/// FNV-1a over a text, with its length: what a recording keeps of an answer or a table.
+pub fn digest(text: &str) -> Value {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    json!({ "fnv": format!("{hash:016x}"), "bytes": text.len() })
+}
+
+/// The shell profiles a login shell reads.
+const PROFILES: &[&str] = &[
+    ".zshenv",
+    ".zprofile",
+    ".zshrc",
+    ".zlogin",
+    ".bash_profile",
+    ".profile",
+    ".bashrc",
+];
+
+/// A scratch home whose shell profiles pin `PATH`, so a server that reads its login shell's
+/// `PATH` gets `path`, not the developer's.
+pub fn pinned_home(home: &Path, path: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(home)?;
+    for profile in PROFILES {
+        std::fs::write(home.join(profile), format!("export PATH='{path}'\n"))?;
+    }
+    Ok(())
+}
+
+/// Sends one streaming request and returns its items and its exit, acknowledging each chunk.
+pub async fn call_stream(
+    socket: &mut Socket,
+    id: u64,
+    method: &str,
+    payload: &Value,
+) -> (Vec<Value>, Value) {
+    let request = json!({ "_tag": "Request", "id": id.to_string(), "tag": method, "payload": payload, "headers": [] });
+    socket
+        .send(Message::text(request.to_string()))
+        .await
+        .unwrap();
+    let key = id.to_string();
+    let mut items = Vec::new();
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(120), socket.next())
+            .await
+            .expect("an answer in time")
+            .expect("the socket is open")
+            .unwrap();
+        let Message::Text(text) = message else {
+            continue;
+        };
+        let value: Value = serde_json::from_str(&text).unwrap();
+        for message in value.as_array().cloned().unwrap_or_else(|| vec![value]) {
+            match message["_tag"].as_str() {
+                Some("Ping") => {
+                    socket
+                        .send(Message::text(r#"{"_tag":"Pong"}"#))
+                        .await
+                        .unwrap();
+                }
+                Some("Chunk") if message["requestId"] == key.as_str() => {
+                    items.extend(message["values"].as_array().cloned().unwrap_or_default());
+                    let ack = json!({ "_tag": "Ack", "requestId": key });
+                    socket.send(Message::text(ack.to_string())).await.unwrap();
+                }
+                Some("Exit") if message["requestId"] == key.as_str() => {
+                    return (items, message["exit"].clone());
+                }
+                _ => {}
+            }
+        }
+    }
+}

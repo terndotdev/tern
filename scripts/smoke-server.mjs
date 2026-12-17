@@ -14,7 +14,7 @@
 // package folder (as npm installs it in bridge/), the check puts it there first, as that install
 // leaves it, and expects the probe. Without it, it expects Claude to say the SDK is not installed,
 // which the adapter answers only once it started. A release build takes no other registry, so the
-// install itself is tested by crates/server/tests/claude_pipe.rs, not here.
+// install itself is tested by crates/server/tests/it/claude_pipe.rs, not here.
 //
 // The server runs with `HOME`, `TMPDIR` and the base folder inside the scratch folder and a
 // `PATH` of only Node, the fake `claude` and the system tools, whose shell profiles set the same

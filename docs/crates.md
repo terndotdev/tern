@@ -26,7 +26,7 @@ Third-party crates tern patches sit outside them too. They live on branches of t
 5. **Each feature has a logic crate and a view crate.** `tern-<feature>` is GPUI-free, so `cargo test -p tern-<feature>` links no GPUI. `tern-<feature>-view` holds its GPUI views and depends only on `tern-ui`, its own logic, Core, and other features' interfaces.
 6. **Each feature has fakes and, where it can run alone, an example.** Fakes sit behind a `testing` cargo feature of the crate they fake. A view crate that can run alone has `examples/` that open its view on fakes or on a scratch server, such as `cargo run -p tern-git-view --example changes`.
 7. **The app only composes.** It holds no feature logic or feature view. The views that read the workspace's state are the exception until the workspace hands each feature its state (see What stays).
-8. **No cycles and no sibling implementation edges.** `scripts/check-layers.py` enforces the layer order and rules 1, 4 and 5 in CI, and keeps each crate within a size budget ([Budgets](#budgets)).
+8. **No cycles and no sibling implementation edges.** `scripts/check-layers.py` enforces the layer order and rules 1, 4 and 5 in CI, and keeps each crate within a size budget ([Budgets](#budgets)) and its integration tests in one binary ([Integration tests](#integration-tests)).
 9. **`serde_json` has one feature set.** The root `[workspace.dependencies]` turns on `float_roundtrip`, `preserve_order` and `raw_value` for every crate, client and server alike, and a crate takes it with `serde_json.workspace = true` and no `features`. Cargo unifies features per build, so a crate that asked for its own would give the crates beside it a different `serde_json::Map` depending on the command: GPUI turns on `preserve_order` for the app, but `cargo test -p tern-protocol` alone used to sort keys. With one set, objects keep the order they came in everywhere, as upstream's JavaScript does, and switching between `-p` and `--workspace` builds does not compile `serde_json` and everything above it again.
 
 ## A feature's parts in Rust
@@ -36,7 +36,7 @@ Third-party crates tern patches sit outside them too. They live on branches of t
 - **Interface**: a crate only when another feature needs it. Traits and actions defined in the logic or view crate would make callers depend on the implementation.
 - **Implementation**: two crates, logic and view. One crate with a `view` cargo feature would save a crate, but cargo refuses it as soon as a crate between the two uses the logic, and the logic's tests would link GPUI whenever the workspace builds.
 - **Testing**: a `testing` cargo feature, not a crate. Other crates turn it on in `[dev-dependencies]`.
-- **Tests**: `#[cfg(test)]` modules in each crate, as today. Fixtures recorded from a real server stay in `crates/protocol/tests/fixtures`.
+- **Tests**: `#[cfg(test)]` modules in each crate, as today. Integration tests are one binary per crate ([Integration tests](#integration-tests)). Fixtures recorded from a real server stay in `crates/protocol/tests/fixtures`.
 - **Example**: `examples/` in the view crate.
 
 ## Text
@@ -261,6 +261,16 @@ The same script checks how heavy each crate is. Cargo checks and compiles a crat
 
 A change to a hub's public API goes in its own pull request, before the feature that needs it, as a bump of the upstream baseline goes in its own commit. The rebuild it costs every other branch then happens once, and its review is about the API alone. A type only one feature uses belongs in that feature's crate, not in a hub.
 
+### Integration tests
+
+Cargo builds each file directly under a crate's `tests/`, and each folder there with a `main.rs`, as a test binary of its own, and every binary links the crate and all it depends on again. So a crate has one, and the same script fails on a second.
+
+- **One test file** stays `tests/<name>.rs`.
+- **More than one** are modules of `tests/it/main.rs`, as in `tern-server`. The crate's `Cargo.toml` sets `autotests = false` and names the `it` target. A test keeps its file's name in its path, so `cargo test -p tern-server --test it own_vcs::` runs one file's tests.
+- **A new file** is added to `main.rs` as a `mod`. Cargo does not look for it, so without the line its tests would never run, and the check fails.
+
+`cargo test` runs the modules as threads of one process, while CI's `cargo nextest` gives each test a process of its own. A test must not rely on either: it changes no environment variable or working folder of the process.
+
 ## Generics and dyn
 
 A generic is compiled in the crate that uses it, once for each set of types it is used with. A public generic in a lower crate is therefore compiled again in every crate above it that calls it, and an edit to its body re-runs code generation up to `crates/server` and `crates/app`. Code behind `dyn` is compiled once, in its own crate, so an edit to it rebuilds only that crate and relinks the ones above. So:
@@ -333,13 +343,13 @@ Rules:
 | Crate | Tier | Uses (server crates) | Took |
 | --- | --- | --- | --- |
 | `tern-server-wire` | Core | | `envelope.rs` (the Effect RPC envelope, which the socket and the read model's recorded tests read), `orchestration/schema.rs` (Effect Schema and JavaScript's string rules), `auth/encoding.rs` (Base64Url), the answer an RPC handler gives (`threads::Answer`), the times written as upstream writes them (`time`: `iso` and `parse_millis` from the thread row, `format_iso` from `own/projects.rs`), `encodeURIComponent` (`uri`, from `own/projects.rs`), and the HTTP body type (`own::Body`). |
-| `tern-server-files` | Core | | `reads/`: host resources, browsing, project file reads, search and its index, a folder's Git refs, with Node's paths and errors (`node`), lenient JSON (`json`) and ICU's collation; `tests/reads.rs`, `tests/refs.rs` and `tests/support/`. |
+| `tern-server-files` | Core | | `reads/`: host resources, browsing, project file reads, search and its index, a folder's Git refs, with Node's paths and errors (`node`), lenient JSON (`json`) and ICU's collation; `tests/it/` (`reads`, `refs` and `support`). |
 | `tern-server-bridge` | Core | | `bridge/`: the provider bridge's process, peer and codec, with the log time helper (`millis`) from `lib.rs`. |
 | `tern-server-provider` | Core | wire, bridge | Added by step 18a of [the bridge's move to Rust](bridge-to-rust.md), not split off: the `ProviderAdapter` and `SessionRuntime` traits with the normalized events and errors, the id allocator (`turns/ids.rs`, ported in full from `IdAllocator.ts`), the runtime request table Rust adapters share, and the registry that `tern-server` composes and `tern-server-threads` reaches each instance's adapter through. The bridge-backed adapter every row pointed at until a Rust adapter took it went in step 18p, with the registry's fallback: a driver tern does not run reaches an adapter that refuses every operation. |
 | `tern-server-store` | Core | wire | `store/` (snapshot, source, the baseline and its migration ledger `ledger.txt`), `own/db.rs`, `own/lock.rs`, `own/secrets.rs`, `own/settings.rs` and `own/settings_secrets.rs` with their baseline JSON, `own/maintenance.rs`, `own/threads/purge.rs`, which maintenance and thread deletion both run, the projection's `SCHEMA_VERSION`, and `statev2-baseline.sql` (now `src/baseline/`), which `db.rs` creates a new database from; `tests/store.rs`. |
-| `tern-server-projection` | Feature | wire, files, store | The read model: `orchestration/` but `schema.rs` (the shell and its stream, search, turn items, repository identity and the project enrichment), the shell's RPCs (`own/shell.rs`, as `shell_reads`), a thread's reads (`own/reads/`), the V1 transcript import (`own/legacy.rs`) and the thread row (`own/threads/thread.rs`); `tests/{shell,search,turn_item,identity}.rs` with `fixture_db/`, their fixtures and recorders. The writers read through it. |
+| `tern-server-projection` | Feature | wire, files, store | The read model: `orchestration/` but `schema.rs` (the shell and its stream, search, turn items, repository identity and the project enrichment), the shell's RPCs (`own/shell.rs`, as `shell_reads`), a thread's reads (`own/reads/`), the V1 transcript import (`own/legacy.rs`) and the thread row (`own/threads/thread.rs`); `tests/it/` (`shell`, `search`, `turn_item` and `identity`, with `fixture_db`), their fixtures and recorders. The writers read through it. |
 | `tern-server-command-output` | Feature | wire, store | `own/command_output/`: `subscribeCommandOutput` and its terminal emulation. |
-| `tern-server-auth` | Feature | wire, files, store | `auth/` (credentials, DPoP), `own/access/` (sessions, pairing, tickets, the auth routes' answers) and `own/scopes.rs` with `rpc-scopes.json`; `tests/auth.rs` and `tests/issuance.rs` with their fixtures and recorders. |
+| `tern-server-auth` | Feature | wire, files, store | `auth/` (credentials, DPoP), `own/access/` (sessions, pairing, tickets, the auth routes' answers) and `own/scopes.rs` with `rpc-scopes.json`; `tests/it/auth.rs` and `tests/it/issuance.rs` with their fixtures and recorders. |
 | `tern-server-assets` | Feature | wire, files, store | `own/assets/`: uploads, asset URLs and their routes, claims, with `image-extensions.json`, plus document text extraction (`document`, moved from the bridge in step 18b). |
 | `tern-server-mcp` | Feature | wire, store | MCP Streamable HTTP, provider credentials and tool configuration. |
 | `tern-server-agent-tools` | Feature | wire, mcp, threads, projection, vcs, devices | The recorded MCP catalog and its handlers. |
@@ -363,7 +373,7 @@ Six small edges pointed the wrong way, and each step moved the item they named d
 - **The device hub proxy** (`own/devices.rs`) is an HTTP route over `Own` and the routes' helpers in `own/http.rs`.
 - **The provider registry's pass-through** (`own/providers.rs`, 433 lines) passes RPCs to the provider registry and keeps the registry's last list for the config stream; it reads `Turns` and is small enough that a crate would cost more than it saves.
 - **The scheduled tasks' tests that open `Own`** (`own/scheduled_tasks_tests.rs`) run beside it; the one that does not (`a_task_without_a_mode_continues_a_thread_it_is_given`) stays in `tern-server-scheduled`, so `Upsert` stays private.
-- **The integration tests in `tests/`, such as `tests/own.rs`, `tests/exit.rs` and `tests/bridge.rs`,** run the binary or the fake program, which only `tern-server`'s tests can name (`CARGO_BIN_EXE_*`).
+- **The integration tests in `tests/`, such as `tests/it/own.rs`, `tests/it/exit.rs` and `tests/it/bridge.rs`,** run the binary or the fake program, which only `tern-server`'s tests can name (`CARGO_BIN_EXE_*`).
 - **`baseline.rs` holds both `SCHEMA_VERSION` and `PROJECTION_SCHEMA_VERSION`**, both upstream's `ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION`; folding them into one was left out of the moves.
 
 ### Steps (done)

@@ -1,6 +1,6 @@
 """Tests for the budgets in scripts/check-layers.py: which lines count as
-non-test, when a crate is over its budget, and that the list of crates allowed
-over it only shrinks.
+non-test, when a crate is over its budget, that the list of crates allowed over
+it only shrinks, and that a crate's integration tests stay one binary.
 
 usage: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 """
@@ -159,6 +159,46 @@ class Budgets(unittest.TestCase):
         for line in ("tern", "tern 462", "tern #soon", "tern #462 later"):
             with self.subTest(line), self.assertRaises(SystemExit):
                 parse(line, "list")
+
+
+class IntegrationTests(unittest.TestCase):
+    def check(self, files):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, source in files.items():
+                path = Path(folder) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source)
+            return check_layers.check_tests("tern-a", folder)
+
+    def test_one_binary_passes(self):
+        for files in (
+            {"src/lib.rs": ""},
+            {"tests/store.rs": "", "tests/fixtures/a.json": ""},
+            {
+                "tests/it/main.rs": "mod common;\nmod own;\n",
+                "tests/it/common.rs": "",
+                "tests/it/own.rs": "mod deep;\n",
+                "tests/it/own/deep.rs": "",
+            },
+        ):
+            with self.subTest(files):
+                self.assertEqual(self.check(files), [])
+
+    def test_a_second_binary_fails(self):
+        for files in (
+            {"tests/a.rs": "", "tests/b.rs": ""},
+            {"tests/a.rs": "", "tests/it/main.rs": ""},
+            {"tests/more/main.rs": "", "tests/it/main.rs": ""},
+        ):
+            with self.subTest(files):
+                problems = self.check(files)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("a module of tests/it/main.rs", problems[0])
+
+    def test_a_file_main_does_not_name_fails(self):
+        problems = self.check({"tests/it/main.rs": "// mod own;\n", "tests/it/own.rs": ""})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("add `mod own;`", problems[0])
 
 
 class Base(unittest.TestCase):

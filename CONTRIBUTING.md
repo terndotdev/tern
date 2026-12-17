@@ -163,7 +163,7 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'  # when a script chang
 
 CI's `lint` job runs the format check, the colors, the layers, the wire schema and the scripts' tests on every change that needs it. Its `bridge` job also packs the Claude adapter, starts `tern-server` with the pack, and checks the pack on Node 18.14.0 ([docs/ci.md](docs/ci.md)). Run `actionlint` when a workflow changes.
 
-`tern-server`'s tests that need Node are `#[ignore]`, so plain `cargo test` skips them, and CI's `server` job runs them with Node. A test that runs turns without a model uses the provider in the test process (`crates/server/tests/common/fake_provider.rs`), which needs no Node.
+`tern-server`'s tests that need Node are `#[ignore]`, so plain `cargo test` skips them, and CI's `server` job runs them with Node. A test that runs turns without a model uses the provider in the test process (`crates/server/tests/it/common/fake_provider.rs`), which needs no Node.
 
 - **Waiting:** wait on conditions, such as a row, a frame or a file, never on fixed sleeps.
 - **macOS code:** CI compiles and tests `cfg(target_os = "macos")` code on macOS. If you work on Linux, check CI's `macos` result.
