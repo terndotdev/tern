@@ -46,26 +46,12 @@ pub struct Palette {
     pub group: String,
 }
 
-/// Why a diagram was not drawn. It shows as its code instead.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Failure {
-    /// Its source is longer than [`MAX_SOURCE`].
-    TooLarge,
-    /// Its source is not Mermaid the renderer reads, and why.
-    Invalid(String),
-    /// The renderer failed while drawing it.
-    Crashed,
-}
-
-/// The SVG `source` draws in `palette`'s colors.
-pub fn render(source: &str, palette: &Palette) -> Result<String, Failure> {
-    if source.len() > MAX_SOURCE {
-        return Err(Failure::TooLarge);
-    }
-    if source.trim().is_empty() {
-        return Err(Failure::Invalid(
-            "unknown or missing Mermaid diagram header".to_owned(),
-        ));
+/// The SVG `source` draws in `palette`'s colors, or `None` when it is not
+/// drawn and shows as its code instead: it is longer than [`MAX_SOURCE`],
+/// it is not Mermaid the renderer reads, or the renderer fails on it.
+pub fn render(source: &str, palette: &Palette) -> Option<String> {
+    if source.len() > MAX_SOURCE || source.trim().is_empty() {
+        return None;
     }
     let options = RenderOptions {
         theme: theme(palette),
@@ -73,11 +59,9 @@ pub fn render(source: &str, palette: &Palette) -> Result<String, Failure> {
     };
     // The renderer is another project's code: a diagram it cannot lay out
     // must not take the app down with it.
-    match catch_unwind(AssertUnwindSafe(|| render_strict(source, options))) {
-        Ok(Ok(svg)) => Ok(svg),
-        Ok(Err(error)) => Err(Failure::Invalid(first_line(&error.to_string()))),
-        Err(_) => Err(Failure::Crashed),
-    }
+    catch_unwind(AssertUnwindSafe(|| render_strict(source, options)))
+        .ok()?
+        .ok()
 }
 
 /// The renderer's theme for `palette`: Mermaid's own light or dark one for
@@ -141,11 +125,6 @@ fn theme(palette: &Palette) -> Theme {
         color.clone_from(group);
     }
     theme
-}
-
-/// The first line of `message`, which says what is wrong without the rest.
-fn first_line(message: &str) -> String {
-    message.lines().next().unwrap_or_default().trim().to_owned()
 }
 
 #[cfg(test)]
@@ -235,7 +214,7 @@ graph TD
     #[test]
     fn a_diagram_draws_in_the_palette_colors() {
         let light = palette(false);
-        let Ok(svg) = render("flowchart LR\n  A[Start] --> B[End]", &light) else {
+        let Some(svg) = render("flowchart LR\n  A[Start] --> B[End]", &light) else {
             panic!("a two node flowchart draws");
         };
         assert!(svg.contains("<svg"));
@@ -247,18 +226,13 @@ graph TD
     #[test]
     fn a_sequence_diagram_draws() {
         let source = "sequenceDiagram\n  Alice->>Bob: Hello\n  Bob-->>Alice: Hi";
-        assert!(render(source, &palette(true)).is_ok());
+        assert!(render(source, &palette(true)).is_some());
     }
 
     #[test]
-    fn source_that_is_not_mermaid_shows_as_code_and_says_why() {
+    fn source_that_is_not_mermaid_shows_as_code() {
         for source in ["this is not a diagram", "", "  \n", "flowchart LR\n--> A"] {
-            match render(source, &palette(false)) {
-                Err(Failure::Invalid(why)) => {
-                    assert!(!why.is_empty() && !why.contains('\n'), "{why:?}");
-                }
-                other => panic!("{source:?} drew: {other:?}"),
-            }
+            assert_eq!(render(source, &palette(false)), None, "{source:?}");
         }
     }
 
@@ -268,6 +242,6 @@ graph TD
             "flowchart LR\n{}",
             "  A --> B\n".repeat(MAX_SOURCE / 10 + 1)
         );
-        assert_eq!(render(&source, &palette(false)), Err(Failure::TooLarge));
+        assert_eq!(render(&source, &palette(false)), None);
     }
 }

@@ -1,16 +1,15 @@
 //! A Mermaid diagram in Markdown, drawn where its code fence is, as GitHub
 //! shows one: the picture on the code block's surface, in the theme's
-//! colors. A diagram that cannot be drawn shows as its code block, under a
-//! line that says why ([`tern_conversation::mermaid`]).
+//! colors. A diagram that cannot be drawn shows as its code block, as any
+//! other fence does ([`tern_conversation::mermaid`]).
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::text::{MarkdownNode, MarkdownParseContext, markdown_ast};
-use gpui_kit::component::v_flex;
 use gpui_kit::*;
-use tern_conversation::mermaid::{self, Failure, Palette};
+use tern_conversation::mermaid::{self, Palette};
 use tern_ui::look;
 
 use crate::file_panel::{Drawn, draw};
@@ -65,44 +64,9 @@ pub fn render(
     let start = node.source_range().map_or(0, |range| range.start);
     let request = Request::new(&diagram.source, palette(cx));
     match window.use_asset::<MermaidDiagram>(&request, cx) {
-        Some(Ok(drawn)) => drawn_view(drawn, cx),
-        Some(Err(failure)) => {
-            let strings = t(cx);
-            let theme = cx.theme();
-            let why = match &failure {
-                Failure::TooLarge => strings.diagram_too_large,
-                Failure::Invalid(_) | Failure::Crashed => strings.diagram_broken,
-            };
-            let detail = match failure {
-                Failure::Invalid(detail) => Some(detail),
-                Failure::TooLarge | Failure::Crashed => None,
-            };
-            v_flex()
-                .w_full()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(why),
-                )
-                .children(detail.map(|detail| {
-                    div()
-                        .text_xs()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_color(theme.muted_foreground)
-                        .child(detail)
-                }))
-                .child(crate::code_block::render_at(
-                    document,
-                    &diagram.code,
-                    start,
-                    None,
-                    None,
-                    window,
-                    cx,
-                ))
-                .into_any_element()
+        Some(Some(drawn)) => drawn_view(drawn, cx),
+        Some(None) => {
+            crate::code_block::render_at(document, &diagram.code, start, None, None, window, cx)
         }
         None => surface(cx)
             .id(SharedString::from(format!("{document}-diagram-{start}")))
@@ -196,21 +160,21 @@ impl Hash for Request {
 }
 
 /// Lays out and draws a diagram off the UI thread, so a large one never
-/// holds up the window.
+/// holds up the window. `None` when it cannot be drawn.
 struct MermaidDiagram;
 
 impl Asset for MermaidDiagram {
     type Source = Request;
-    type Output = Result<Drawn, Failure>;
+    type Output = Option<Drawn>;
 
     fn load(
         request: Request,
         cx: &mut App,
-    ) -> impl Future<Output = Result<Drawn, Failure>> + Send + 'static {
+    ) -> impl Future<Output = Option<Drawn>> + Send + 'static {
         let renderer = cx.svg_renderer();
         async move {
             let svg = mermaid::render(&request.source, &request.palette)?;
-            draw(&renderer, svg.as_bytes()).ok_or(Failure::Crashed)
+            draw(&renderer, svg.as_bytes())
         }
     }
 }
