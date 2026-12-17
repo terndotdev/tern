@@ -13,9 +13,6 @@ tier = "feature"
 
 [dependencies]
 futures-util.workspace = true
-# NFC and NFKD for the palette queries a thread visit records, as upstream's
-# `String.prototype.normalize`; already in the lock through `url`.
-icu_normalizer.workspace = true
 jiff.workspace = true
 regex = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -30,11 +27,11 @@ tern-server-devices.workspace = true
 tern-server-store.workspace = true
 tern-server-terminals.workspace = true
 tern-server-text-generation.workspace = true
+tern-server-threads-model.workspace = true
 tern-server-vcs.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["process", "rt-multi-thread"] }
 tracing.workspace = true
-unicode-properties.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

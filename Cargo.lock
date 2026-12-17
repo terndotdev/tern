@@ -9177,7 +9177,6 @@ name = "tern-server-threads"
 version = "0.0.0"
 dependencies = [
  "futures-util",
- "icu_normalizer",
  "jiff",
  "regex",
  "rusqlite",
@@ -9193,12 +9192,22 @@ dependencies = [
  "tern-server-store",
  "tern-server-terminals",
  "tern-server-text-generation",
+ "tern-server-threads-model",
  "tern-server-vcs",
  "tern-server-wire",
  "tokio",
  "tracing",
- "unicode-properties",
  "uuid",
+]
+
+[[package]]
+name = "tern-server-threads-model"
+version = "0.0.0"
+dependencies = [
+ "icu_normalizer",
+ "serde_json",
+ "tern-server-wire",
+ "unicode-properties",
 ]
 
 [[package]]

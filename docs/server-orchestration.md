@@ -343,7 +343,7 @@ The harness (`crates/server/tests/own_steering.rs`) runs the Replay agent's show
 
 ### Slash commands and compaction in own mode
 
-PR 10k: messages that are commands (`crates/server-threads/src/turns/commands.rs`), ported from `isSlashCommand`, `isSlashCommandMessage`, `isNativeMaintenanceCommand` and the command branches of `dispatchMessage`, `dispatchQueuedMessagePromoteToSteer` and `ProviderTurnStartService`:
+PR 10k: messages that are commands (`crates/server-threads-model/src/turns/commands.rs`), ported from `isSlashCommand`, `isSlashCommandMessage`, `isNativeMaintenanceCommand` and the command branches of `dispatchMessage`, `dispatchQueuedMessagePromoteToSteer` and `ProviderTurnStartService`:
 
 - **A command runs as a turn of its own.** A steer that is a slash command queues instead, and a promoted one moves to the front of the queue (`queuePosition` 1) rather than steering. `/compact`, `/logout` and `/goal` sent as an explicit steer fail with upstream's answers, and so does a steer into a run whose input is `/compact` or `/logout`. A maintenance command (`/compact` or `/logout` alone) does not mark the thread visited and does not name it; the first message after it names the thread when only such commands came before. A queued message can be edited into a slash command; one parked for a run loses its `steerWhenReadyRunId` first.
 - **Before the turn starts.** `/compact` on a thread with no other message fails with "Cannot compact an empty thread" (`validation_error`) and starts the next queued message. A slash command without attachments first goes to the provider's prompt commands (`provider.tryHandlePromptCommand` through the bridge, on the provider thread the command targets), which only Antigravity's `/logout` answers; a handled command settles its run with a "Provider signed out" item, a failed one with "Provider sign-out failed".
@@ -418,7 +418,7 @@ The harness (`crates/server/tests/own_rollback.rs`) runs two Replay turns on eac
 
 ### Native subagents in own mode
 
-A provider's own subagents (Claude's `Agent` tool, Codex's spawned agents and the like) run in own mode as upstream runs them (`crates/server-threads/src/turns/children.rs`, `subagents.rs`, `ingest.rs`):
+A provider's own subagents (Claude's `Agent` tool, Codex's spawned agents and the like) run in own mode as upstream runs them (`crates/server-threads-model/src/turns/children.rs`, `subagents.rs`, `ingest.rs`):
 
 - **One feed per session, read by every run that needs it.** A session's events go to each run reading them (`makeEventSubscription`), and each run takes what is its own (`routeProviderEvent`): its thread, the child threads its subagents opened and their provider threads and turns. A run whose turn ended while its subagents still work keeps reading beside the next run until they end (`agentTurnsSettled`), and the next run names the finished subagents' threads to the provider (`routableSubagents`). The session's status and what belongs to no turn are written by the feed itself, as upstream's session pump writes them.
 - **Ingest.** A subagent's child thread (`app_thread.created`, with its branch read again from its worktree), its record (`subagent.updated`, keeping a stored completion delivery an update leaves out), its thread's model (`thread_model_selection.updated` and `syncSubagentThreadModel`), and its prompt stored once (`promptSequence` anchors, as `appendAgentEvents` keeps them in memory).

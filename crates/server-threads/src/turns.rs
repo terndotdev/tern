@@ -14,8 +14,6 @@
 pub mod batch;
 pub mod boundary;
 mod checkpoint;
-mod children;
-pub mod commands;
 pub mod continuation;
 mod control;
 pub use control::SteerFailed;
@@ -35,17 +33,18 @@ pub mod recovery;
 pub mod restart_note;
 pub mod rollback;
 mod run;
-pub mod schemas;
 pub mod selection;
 mod sessions;
 mod side_chat;
 mod start;
 pub mod steer;
 pub(crate) mod stores;
-pub mod stream;
 pub(crate) mod subagents;
 pub mod switch;
 pub mod write;
+
+use tern_server_threads_model::turns::children;
+pub use tern_server_threads_model::turns::{commands, schemas, stream};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
