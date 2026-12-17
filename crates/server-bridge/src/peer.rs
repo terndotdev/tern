@@ -6,7 +6,7 @@
 //! cancelled the same way.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
@@ -60,8 +60,10 @@ impl std::fmt::Display for CallError {
 impl std::error::Error for CallError {}
 
 type Answer = Result<Value, RpcError>;
+static NEXT_PEER_ID: AtomicU64 = AtomicU64::new(1);
 
 struct Shared {
+    peer_id: u64,
     /// Lines to write; `None` closes the writing side.
     out: mpsc::UnboundedSender<Option<String>>,
     pending: Mutex<HashMap<i64, oneshot::Sender<Answer>>>,
@@ -123,7 +125,9 @@ impl Peer {
     {
         let (out, lines) = mpsc::unbounded_channel();
         let (closed_tx, _) = watch::channel(false);
+        let peer_id = NEXT_PEER_ID.fetch_add(1, Ordering::Relaxed);
         let shared = Arc::new(Shared {
+            peer_id,
             out,
             pending: Mutex::default(),
             incoming: Mutex::default(),
@@ -131,7 +135,14 @@ impl Peer {
             closed: AtomicBool::new(false),
             closed_tx,
         });
-        let writing = tokio::spawn(write(writer, lines));
+        let writing = tokio::spawn(async move {
+            let result = write(writer, lines).await;
+            if let Err(error) = &result {
+                tracing::warn!(peer_id, kind = ?error.kind(), os_code = error.raw_os_error(),
+                    "could not write to the bridge peer");
+            }
+            result
+        });
         let reading = tokio::spawn({
             let shared = shared.clone();
             async move {
@@ -143,8 +154,9 @@ impl Peer {
                     result = writing => match result {
                         // An intentional half-close still lets the peer read replies.
                         Ok(Ok(())) => reading.await,
-                        Ok(Err(error)) => tracing::warn!(%error, "could not write to the bridge peer"),
+                        Ok(Err(_)) => {}
                         Err(error) => tracing::warn!(
+                            peer_id,
                             panicked = error.is_panic(),
                             "the bridge writer task failed"
                         ),
@@ -160,6 +172,14 @@ impl Peer {
     /// the request.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, CallError> {
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
+        let closed = |error| {
+            tracing::info!(
+                peer_id = self.shared.peer_id,
+                request_id = id,
+                "bridge request closed"
+            );
+            error
+        };
         let (sender, answer) = oneshot::channel();
         self.shared
             .with_state(&self.shared.pending, |pending| pending.insert(id, sender))?;
@@ -177,14 +197,14 @@ impl Peer {
             let _ = self
                 .shared
                 .with_state(&self.shared.pending, |pending| pending.remove(&id));
-            return Err(error);
+            return Err(closed(error));
         }
         let outcome = answer.await;
         guard.armed = false;
         match outcome {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(error)) => Err(CallError::Failed(error)),
-            Err(_) => Err(CallError::Closed),
+            Err(_) => Err(closed(CallError::Closed)),
         }
     }
 
@@ -266,7 +286,8 @@ async fn read<R: AsyncRead + Unpin>(
         match reader.read_until(b'\n', &mut line).await {
             Ok(0) => break,
             Err(error) => {
-                tracing::warn!(%error, "could not read from the bridge peer");
+                tracing::warn!(peer_id = shared.peer_id, kind = ?error.kind(),
+                    os_code = error.raw_os_error(), "could not read from the bridge peer");
                 break;
             }
             Ok(_) => {}
@@ -279,12 +300,9 @@ async fn read<R: AsyncRead + Unpin>(
         if text.is_empty() {
             continue;
         }
-        let message = match Message::decode(text) {
-            Ok(message) => message,
-            Err(error) => {
-                tracing::warn!(%error, "the program wrote a line that is not JSON-RPC");
-                continue;
-            }
+        let Ok(message) = Message::decode(text) else {
+            tracing::warn!(peer_id = shared.peer_id, "invalid bridge JSON-RPC frame");
+            continue;
         };
         match message {
             Message::Response { id, outcome } => {
@@ -522,24 +540,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_write_ends_requests_even_while_input_is_open() {
-        let (reader, _input) = tokio::io::duplex(256);
-        let (writer, output) = tokio::io::duplex(256);
-        drop(output);
-        let (notifications, _received) = mpsc::channel(1);
-        let (peer, reading) = Peer::spawn(reader, writer, Arc::new(NoRequests), notifications);
+    async fn write_fault_is_logged_whether_it_or_eof_closes_the_peer() {
+        use tracing::{Event, Metadata, Subscriber, field, span};
 
-        tokio::time::timeout(DEADLINE, async {
-            assert_eq!(
-                peer.request("echo", Value::Null).await,
-                Err(CallError::Closed)
+        struct Capture(Arc<Mutex<Vec<String>>>, Arc<Notify>);
+        impl Subscriber for Capture {
+            fn enabled(&self, _: &Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+                span::Id::from_u64(1)
+            }
+            fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+            fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+            fn enter(&self, _: &span::Id) {}
+            fn exit(&self, _: &span::Id) {}
+            fn event(&self, event: &Event<'_>) {
+                struct Fields(String);
+                impl field::Visit for Fields {
+                    fn record_debug(&mut self, field: &field::Field, value: &dyn std::fmt::Debug) {
+                        self.0.push_str(&format!("{}={value:?} ", field.name()));
+                    }
+                }
+                let mut fields = Fields(String::new());
+                event.record(&mut fields);
+                self.0.lock().unwrap().push(fields.0);
+                if *event.metadata().level() == tracing::Level::WARN {
+                    self.1.notify_one();
+                }
+            }
+        }
+
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let warned = Arc::new(Notify::new());
+        let _capture = tracing::subscriber::set_default(Capture(logs.clone(), warned.clone()));
+        for concurrent_eof in [false, true] {
+            logs.lock().unwrap().clear();
+            let (reader, input) = tokio::io::duplex(1);
+            let (writer, output) = tokio::io::duplex(1);
+            let input = (!concurrent_eof).then_some(input);
+            let (notifications, _) = mpsc::channel(1);
+            let (peer, reading) = Peer::spawn(reader, writer, Arc::new(NoRequests), notifications);
+            tokio::time::timeout(DEADLINE, async {
+                let mut call =
+                    std::pin::pin!(peer.request("private method", json!("private payload")));
+                let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(call.as_mut().poll(&mut context).is_pending());
+                // Both sides are ready before either task runs on this thread.
+                drop(output);
+                reading.await.unwrap();
+                assert_eq!(call.await, Err(CallError::Closed));
+                assert!(peer.is_closed());
+                assert_eq!(peer.notify("tick", Value::Null), Err(CallError::Closed));
+                drop(input);
+                warned.notified().await;
+            })
+            .await
+            .unwrap();
+            let logs = logs.lock().unwrap();
+            assert_eq!(logs.len(), 2);
+            let peer = format!("peer_id={} ", peer.shared.peer_id);
+            assert!(
+                logs.iter()
+                    .all(|line| line.contains(&peer) && !line.contains("private"))
             );
-            reading.await.unwrap();
-            assert!(peer.is_closed());
-            assert_eq!(peer.notify("tick", Value::Null), Err(CallError::Closed));
-        })
-        .await
-        .expect("write failure closes the peer without waiting for EOF");
+            assert!(logs.iter().any(|line| line.contains("request_id=1 ")));
+            assert!(logs.iter().any(|line| line.contains("kind=BrokenPipe ")));
+        }
     }
 
     #[tokio::test]
