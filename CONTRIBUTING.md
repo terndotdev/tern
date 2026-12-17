@@ -62,6 +62,22 @@ It waits for a free slot, naming the worktree and command that hold each one, an
 - `cargo run` would keep the slot until the app quits. Build through a slot, then run the app without one.
 - The locks are in `~/Library/Caches/tern/cargo-slots` (`~/.cache/tern/cargo-slots` on Linux), also when `HOME` is a scratch folder. Nothing there needs cleaning up.
 
+### Seed target folder
+
+A new worktree whose target folder is empty compiles every dependency first. On macOS, keep one built target folder, the seed, and start each worktree's from an APFS clone of it, which takes seconds and almost no space until its files change:
+
+```sh
+export TERN_SEED_DIR=<parent>/seed     # on the APFS volume that holds the worktrees' target folders
+scripts/seed-target.py                 # build the seed, unless it is current
+CARGO_TARGET_DIR=<parent>/<worktree> scripts/seed-target.py --clone
+scripts/seed-target.py --check         # whether the seed fits this checkout (exit code 1: it does not)
+```
+
+- The seed is current while `Cargo.lock`, the toolchain, the `[profile.*]` sections of `Cargo.toml` and the compiler flags in the environment (`RUSTFLAGS`, `CARGO_PROFILE_*`) are the ones it was built with. When a merge changes one, update a checkout of `main` and run `scripts/seed-target.py` there again. It does nothing while the seed is current, so it can run after every merge.
+- A rebuild starts from an empty folder and replaces the seed when it is done, so objects of old dependencies never pile up in it. It needs room for a second seed meanwhile, and clones go on from the old one.
+- It holds the workspace's build, lints and tests, and each crate's lints on their own, because Cargo picks other features for a dependency when a command names one crate. The first `cargo test -p <crate>` in a clone can still compile some dependencies.
+- `--clone` fills only an empty or new folder. When there is no seed, the seed is for another toolchain, profile or flags, or the volume cannot clone, it says so and leaves the folder empty, and the first build compiles everything. A seed whose `Cargo.lock` alone is old is still cloned, since most dependencies in it are still good.
+
 ## Issues
 
 An issue is the brief for the work it asks for, so write it to be done without further instructions. The templates in [.github/ISSUE_TEMPLATE](.github/ISSUE_TEMPLATE) lay out the body.
