@@ -3,7 +3,8 @@
 //! `decide`, what the queue commands decide in `control`, the queue branch of a dispatch in
 //! `queue`, what a message checks and records on its way to a run in `admit`, what a run started
 //! from a message writes in `begin`, how a run's turn starts in `start`, what stopping a thread's
-//! work decides in `stop`, and what answering a runtime request decides in `respond`.
+//! work decides in `stop`, what answering a runtime request decides in `respond`, and what a
+//! context handoff carries and which a run delivers in `handoff`.
 
 use serde_json::{Value, json};
 
@@ -14,6 +15,7 @@ mod admit;
 mod begin;
 mod control;
 mod decide;
+mod handoff;
 mod intake;
 mod queue;
 mod respond;
