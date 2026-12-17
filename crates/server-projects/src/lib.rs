@@ -803,8 +803,9 @@ impl Projects {
     }
 
     /// `projects.writeFile`: writes the file in a folder the server knows,
-    /// never over the files of `server`, whose worktrees folder counts as
-    /// known, with `home` for `~` in the settings. `None` for a payload upstream's schema
+    /// never over the files of `server`, whose worktrees folders (the
+    /// current one and the base folder's former one) count as known, with
+    /// `home` for `~` in the settings. `None` for a payload upstream's schema
     /// refuses. It blocks, so call it off the async threads.
     pub fn write_file(
         &self,
@@ -813,12 +814,19 @@ impl Projects {
         home: &str,
     ) -> Option<Result<write_file::Written, Value>> {
         let worktrees_dir = server.worktrees_dir();
+        let former_worktrees_dir = server.former_worktrees_dir();
         let input = write_file::Input::decode(payload)?;
         let settings = self.settings.current();
         let known = self
             .db
             .read(|transaction| {
-                known::Workspaces::read(transaction, &settings, &worktrees_dir, home)
+                known::Workspaces::read(
+                    transaction,
+                    &settings,
+                    &worktrees_dir,
+                    &former_worktrees_dir,
+                    home,
+                )
             })
             .unwrap_or_else(|error| {
                 tracing::warn!(%error, "could not read the folders files may be written in");
@@ -1380,6 +1388,42 @@ mod tests {
             "title": "Work",
             "workspaceRoot": dir.path().join("work"),
         })
+    }
+
+    /// Files may be written in worktrees under `~/.tern/worktrees`, where new ones go, and under
+    /// the base folder's `worktrees`, where threads made them before; not in a stranger folder.
+    #[test]
+    fn files_are_written_in_the_current_and_former_worktrees_folders() {
+        let (dir, projects) = projects();
+        let base = dir.path();
+        let home = base.join("home");
+        let server = tern_server_files::ServerPaths::own(base, &base.join("userdata"), Some(&home));
+        let folders = [
+            home.join(".tern/worktrees/repo/feature"),
+            base.join("worktrees/repo/older"),
+            base.join("stranger"),
+        ];
+        let written: Vec<bool> = folders
+            .iter()
+            .map(|folder| {
+                std::fs::create_dir_all(folder).unwrap();
+                let payload = json!({
+                    "cwd": folder,
+                    "relativePath": "notes.md",
+                    "contents": "tern",
+                });
+                let home = home.display().to_string();
+                projects
+                    .write_file(&payload, &server, &home)
+                    .unwrap()
+                    .is_ok()
+            })
+            .collect();
+        assert_eq!(written, [true, true, false]);
+        assert_eq!(
+            std::fs::read_to_string(folders[1].join("notes.md")).unwrap(),
+            "tern"
+        );
     }
 
     fn count(projects: &Projects, table: &str) -> i64 {

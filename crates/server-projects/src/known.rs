@@ -36,12 +36,14 @@ pub struct Project {
 
 impl Workspaces {
     /// The projects and thread worktrees in the database, with the managed
-    /// folders from the settings, the server's own `worktrees_dir`, and
-    /// `home` for `~`.
+    /// folders from the settings, the server's own `worktrees_dir`, the
+    /// `former_worktrees_dir` new worktrees went to before it, and `home`
+    /// for `~`.
     pub fn read(
         transaction: &Transaction<'_>,
         settings: &Value,
         worktrees_dir: &str,
+        former_worktrees_dir: &str,
         home: &str,
     ) -> rusqlite::Result<Self> {
         let mut statement = transaction.prepare(
@@ -79,7 +81,7 @@ impl Workspaces {
             })
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Self {
-            managed: managed_directories(settings, worktrees_dir, home),
+            managed: managed_directories(settings, worktrees_dir, former_worktrees_dir, home),
             projects,
             threads,
         })
@@ -188,10 +190,14 @@ fn tracked_folders(json: &str) -> Vec<String> {
         .collect()
 }
 
-/// `managedWorktreesDirectories`: the server's own folder, then the
-/// setting's and the ones it named before, each when it is usable.
-fn managed_directories(settings: &Value, default: &str, home: &str) -> Vec<String> {
+/// `managedWorktreesDirectories`: the server's own folder and the one it
+/// used before (`<base>/worktrees`, whose worktrees threads still work in),
+/// then the setting's and the ones it named before, each when it is usable.
+fn managed_directories(settings: &Value, default: &str, former: &str, home: &str) -> Vec<String> {
     let mut directories = vec![default.to_owned()];
+    if former != default {
+        directories.push(former.to_owned());
+    }
     let current = settings["worktreesDirectory"].as_str().unwrap_or_default();
     let previous = settings["previousWorktreesDirectories"]
         .as_array()
@@ -313,12 +319,48 @@ mod tests {
             "previousWorktreesDirectories": ["/old", "relative", "/"],
         });
         assert_eq!(
-            managed_directories(&settings, "/base/worktrees", "/home/me"),
-            ["/base/worktrees", "/home/me/trees", "/old"]
+            managed_directories(
+                &settings,
+                "/home/me/.tern/worktrees",
+                "/base/worktrees",
+                "/home/me"
+            ),
+            [
+                "/home/me/.tern/worktrees",
+                "/base/worktrees",
+                "/home/me/trees",
+                "/old"
+            ]
+        );
+        // The former folder keeps the worktrees threads made there managed, once.
+        assert_eq!(
+            managed_directories(
+                &Value::Null,
+                "/home/me/.tern/worktrees",
+                "/base/worktrees",
+                "/home/me"
+            ),
+            ["/home/me/.tern/worktrees", "/base/worktrees"]
         );
         assert_eq!(
-            managed_directories(&Value::Null, "/base/worktrees", "/home/me"),
+            managed_directories(
+                &Value::Null,
+                "/base/worktrees",
+                "/base/worktrees",
+                "/home/me"
+            ),
             ["/base/worktrees"]
+        );
+        // A setting that names the former folder does not list it twice.
+        let former = serde_json::json!({ "worktreesDirectory": "/base/worktrees" });
+        assert_eq!(
+            managed_directories(
+                &former,
+                "/home/me/.tern/worktrees",
+                "/base/worktrees",
+                "/home/me"
+            ),
+            ["/home/me/.tern/worktrees", "/base/worktrees"]
         );
     }
 
