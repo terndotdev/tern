@@ -1,12 +1,13 @@
 //! `thread.create` and `message.dispatch` decisions without I/O (`Orchestrator.ts`'s
 //! `dispatchThreadCreate`, `dispatchMessage`, `resolveDeliveryIntent`,
-//! `resolveMessageDispatchIntent`, `modelSwitchSince`, and `usageLimitContinuation`): the events
-//! and effects a command commits, or why it is refused, from the state `tern-server-threads` reads
-//! in its transaction.
+//! `resolveMessageDispatchIntent`, `modelSwitchSince`, `usageLimitContinuation`, and the queue
+//! branch of `dispatchMessage`): the events and effects a command commits, or why it is refused,
+//! from the state `tern-server-threads` reads in its transaction.
 
 use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
+use tern_server_projection_model::composer_context;
 use tern_server_projection_model::thread::Thread;
 use tern_server_wire::schema::js_trim;
 use tern_server_wire::time::{iso, parse_millis};
@@ -19,7 +20,7 @@ use super::steer::{
     steering_execution,
 };
 use crate::threads::decide::limit_recovery_with;
-use crate::threads::plan::{Event, Plan, Refusal};
+use crate::threads::plan::{Effect, Event, Plan, Refusal};
 
 /// `thread.create`, with the fields own mode applies.
 #[derive(Debug, Clone, PartialEq)]
@@ -835,5 +836,313 @@ pub fn steer_mode(
     Ok(Steer::Restart {
         selection_changed,
         policy,
+    })
+}
+
+/// The parts of a message the queue branch stores.
+#[derive(Debug, Clone, Copy)]
+pub struct QueueMessage<'a> {
+    pub message_id: &'a str,
+    pub created_by: &'a str,
+    pub creation_source: &'a str,
+    pub scheduled_task_id: Option<&'a str>,
+    pub attachments: &'a [Value],
+    pub sender_thread_id: Option<&'a str>,
+    /// The records behind the text's context links (`composer_context`).
+    pub context: Option<&'a Value>,
+    /// What an automatic message's turn item shows in its place.
+    pub notification: Option<&'a Value>,
+    /// `freshContext`: the run starts a new native conversation.
+    pub fresh_context: bool,
+    /// `explicitQueue`: it was asked to queue, so an agent's later send may pass it.
+    pub explicit_queue: bool,
+}
+
+/// A message that queues behind the run under way.
+#[derive(Debug, Clone, Copy)]
+pub struct Queued<'a> {
+    pub driver: &'a str,
+    pub thread_id: &'a str,
+    pub message: QueueMessage<'a>,
+    pub behind: &'a Map<String, Value>,
+    pub instance: &'a str,
+    pub model_selection: &'a Value,
+    pub cwd: &'a str,
+    pub run_id: &'a str,
+    pub ordinal: i64,
+    /// The queue is held and the message does not release it.
+    pub held: bool,
+    /// `steerWhenReadyRunId`.
+    pub park_on: Option<&'a str>,
+    pub position: i64,
+    pub now: &'a str,
+    /// The text it stores: a delegated wake's reports its tasks' results.
+    pub text: &'a str,
+    /// A delegated wake's `delegatedCompletion`.
+    pub completion: Option<&'a Value>,
+    /// The ids the run's rows take, as `IdAllocator` makes them from `run_id`.
+    pub ids: QueuedIds<'a>,
+}
+
+/// The ids of a queued run's rows.
+#[derive(Debug, Clone, Copy)]
+pub struct QueuedIds<'a> {
+    /// The run's first attempt (`ids::run_attempt(run_id, 1)`).
+    pub attempt: &'a str,
+    /// Its root node (`ids::root_node`).
+    pub root_node: &'a str,
+    /// The thread's root checkpoint scope (`ids::root_scope`).
+    pub scope: &'a str,
+    /// The provider thread a fresh run reserves (`ids::provider_thread(driver, "pending:<run>")`).
+    pub pending_provider_thread: &'a str,
+}
+
+/// The provider thread a fresh run reserves for itself, which it writes ahead of the run.
+pub fn reserved_provider_thread(queued: &Queued<'_>) -> Option<Map<String, Value>> {
+    queued.message.fresh_context.then(|| {
+        ordered(&[
+            ("id", json!(queued.ids.pending_provider_thread)),
+            ("driver", json!(queued.driver)),
+            ("providerInstanceId", json!(queued.instance)),
+            ("providerSessionId", Value::Null),
+            ("appThreadId", json!(queued.thread_id)),
+            ("ownerNodeId", Value::Null),
+            ("nativeThreadRef", Value::Null),
+            ("nativeConversationHeadRef", Value::Null),
+            ("status", json!("not_loaded")),
+            ("firstRunOrdinal", Value::Null),
+            ("lastRunOrdinal", Value::Null),
+            ("handoffIds", json!([])),
+            ("forkedFrom", Value::Null),
+            ("createdAt", json!(queued.now)),
+            ("updatedAt", json!(queued.now)),
+        ])
+    })
+}
+
+/// What the queue branch reads besides the message.
+#[derive(Debug, Clone, Default)]
+pub struct QueueFacts {
+    /// The provider thread the run goes to: the one a fresh run reserves, the thread's active
+    /// one, or else the one the run ahead runs on.
+    pub provider_thread: Option<Map<String, Value>>,
+    /// `supportsQueuedMessages` of the session that provider thread runs in: `None` without a
+    /// session row, `Some(None)` when the session records none.
+    pub session_queues: Option<Option<bool>>,
+}
+
+/// The queue branch of `dispatchMessage`: the run waits, with its attempt, root node, checkpoint
+/// scope and message, and no turn item until it starts (`queue`). `reserved` is what
+/// `reserved_provider_thread` gave, and `events` and `effects` what the dispatch decided before.
+pub fn queue(
+    queued: &Queued<'_>,
+    reserved: Option<Map<String, Value>>,
+    facts: QueueFacts,
+    mut events: Vec<Event>,
+    effects: Vec<Effect>,
+) -> Result<Plan, Refusal> {
+    let Queued {
+        thread_id,
+        message,
+        behind,
+        instance,
+        model_selection,
+        cwd,
+        run_id,
+        ordinal,
+        held,
+        park_on,
+        position,
+        now,
+        text,
+        completion,
+        ids,
+        ..
+    } = *queued;
+    let Some(provider_thread) = facts.provider_thread else {
+        return Err(not_applied(
+            "a message queued behind a run without a provider thread",
+        ));
+    };
+    if provider_thread["providerInstanceId"].as_str() != Some(instance) {
+        return Err(not_applied("a message queued for another provider"));
+    }
+    // `ensureQueuedMessages`, from the session the provider thread runs in.
+    if provider_thread["providerSessionId"].is_string() && facts.session_queues == Some(Some(false))
+    {
+        return Err(not_applied(
+            "a queued message to a provider that takes none",
+        ));
+    }
+    let provider_thread_id = provider_thread["id"].as_str().unwrap_or_default();
+    let (attempt_id, root_node_id, scope_id) = (ids.attempt, ids.root_node, ids.scope);
+    // A run behind one still preparing its workspace gets its scope when it starts.
+    let scoped = behind.get("status").and_then(Value::as_str) != Some("preparing");
+    let run_scoped = |kind: &'static str, payload: Map<String, Value>| Event {
+        kind,
+        thread_id: thread_id.to_owned(),
+        run_id: Some(run_id.to_owned()),
+        node_id: Some(root_node_id.to_owned()),
+        provider_instance_id: Some(instance.to_owned()),
+        occurred_at: now.to_owned(),
+        payload,
+        ..Event::default()
+    };
+    let mut run = vec![
+        ("id", json!(run_id)),
+        ("threadId", json!(thread_id)),
+        ("ordinal", json!(ordinal)),
+        ("providerInstanceId", json!(instance)),
+        ("modelSelection", model_selection.clone()),
+        ("providerThreadId", json!(provider_thread_id)),
+        ("userMessageId", json!(message.message_id)),
+        ("rootNodeId", json!(root_node_id)),
+        ("activeAttemptId", json!(attempt_id)),
+        ("status", json!("queued")),
+        ("queuePosition", json!(position)),
+    ];
+    if held {
+        run.push(("queueHeld", json!(true)));
+    }
+    if message.explicit_queue {
+        run.push(("explicitQueue", json!(true)));
+    }
+    if let Some(target) = park_on {
+        run.push(("steerWhenReadyRunId", json!(target)));
+    }
+    run.extend([
+        ("requestedAt", json!(now)),
+        ("startedAt", Value::Null),
+        ("completedAt", Value::Null),
+        ("checkpointId", Value::Null),
+        ("contextHandoffId", Value::Null),
+    ]);
+    if message.fresh_context {
+        run.push(("freshContext", json!(true)));
+    }
+    if let Some(reserved) = reserved {
+        events.push(Event {
+            kind: "provider-thread.updated",
+            thread_id: thread_id.to_owned(),
+            provider_instance_id: Some(instance.to_owned()),
+            occurred_at: now.to_owned(),
+            payload: reserved,
+            ..Event::default()
+        });
+    }
+    events.push(run_scoped("run.created", ordered(&run)));
+    events.push(run_scoped(
+        "run-attempt.created",
+        ordered(&[
+            ("id", json!(attempt_id)),
+            ("runId", json!(run_id)),
+            ("attemptOrdinal", json!(1)),
+            ("rootNodeId", json!(root_node_id)),
+            ("providerInstanceId", json!(instance)),
+            ("providerThreadId", json!(provider_thread_id)),
+            ("providerTurnId", Value::Null),
+            ("reason", json!("initial")),
+            ("status", json!("pending")),
+            ("startedAt", Value::Null),
+            ("completedAt", Value::Null),
+        ]),
+    ));
+    events.push(run_scoped(
+        "node.updated",
+        ordered(&[
+            ("id", json!(root_node_id)),
+            ("threadId", json!(thread_id)),
+            ("runId", json!(run_id)),
+            ("parentNodeId", Value::Null),
+            ("rootNodeId", json!(root_node_id)),
+            ("kind", json!("root_turn")),
+            ("status", json!("pending")),
+            ("countsForRun", json!(true)),
+            ("providerThreadId", json!(provider_thread_id)),
+            ("providerTurnId", Value::Null),
+            ("nativeItemRef", Value::Null),
+            ("runtimeRequestId", Value::Null),
+            (
+                "checkpointScopeId",
+                if scoped { json!(scope_id) } else { Value::Null },
+            ),
+            ("startedAt", Value::Null),
+            ("completedAt", Value::Null),
+        ]),
+    ));
+    if scoped {
+        events.push(run_scoped(
+            "checkpoint-scope.created",
+            ordered(&[
+                ("id", json!(scope_id)),
+                ("threadId", json!(thread_id)),
+                ("runId", json!(run_id)),
+                ("nodeId", json!(root_node_id)),
+                ("parentScopeId", Value::Null),
+                ("providerThreadId", json!(provider_thread_id)),
+                ("kind", json!("root_run")),
+                ("ordinalWithinParent", json!(0)),
+                ("advancesAppRunCount", json!(true)),
+                ("cwd", json!(cwd)),
+                ("createdAt", json!(now)),
+            ]),
+        ));
+    }
+    events.push(run_scoped(
+        "message.updated",
+        ordered(&[
+            ("createdBy", json!(message.created_by)),
+            ("creationSource", json!(message.creation_source)),
+            (
+                "scheduledTaskId",
+                message
+                    .scheduled_task_id
+                    .map_or(Value::Null, |task| json!(task)),
+            ),
+            // It names no model, so it runs on the thread's pick when it starts.
+            ("followsThreadSelection", json!(true)),
+            ("id", json!(message.message_id)),
+            ("threadId", json!(thread_id)),
+            ("runId", json!(run_id)),
+            ("nodeId", json!(root_node_id)),
+            ("role", json!("user")),
+            ("text", json!(text)),
+            ("attachments", json!(message.attachments)),
+            ("streaming", json!(false)),
+            ("createdAt", json!(now)),
+            ("updatedAt", json!(now)),
+        ]),
+    ));
+    if let Some(stored) = events.last_mut() {
+        if stored
+            .payload
+            .get("scheduledTaskId")
+            .is_some_and(Value::is_null)
+        {
+            stored.payload.shift_remove("scheduledTaskId");
+        }
+        let sender = message.sender_thread_id.map(|sender| json!(sender));
+        message_with_sender(&mut stored.payload, sender.as_ref());
+        composer_context::insert(&mut stored.payload, message.context);
+        // The queue needs the watch identity to discard a wake after that watch ends.
+        if let Some(notification) = message.notification
+            && notification["source"]["kind"] == "monitor"
+        {
+            stored
+                .payload
+                .shift_insert(0, "notification".into(), notification.clone());
+        }
+        // `followsCurrentConversation`: a delegated wake runs on the thread's pick anyway.
+        if let Some(completion) = completion {
+            stored.payload.shift_remove("followsThreadSelection");
+            stored
+                .payload
+                .insert("delegatedCompletion".into(), completion.clone());
+        }
+    }
+    Ok(Plan {
+        events,
+        effects,
+        ..Plan::default()
     })
 }
