@@ -17,83 +17,19 @@ use super::schemas::{self, ordered};
 use crate::threads::control;
 use crate::threads::decide::{Effect, Event, Plan, Refusal};
 use crate::threads::thread::{self, Thread, iso};
-use tern_server_wire::schema::js_trim;
+use tern_server_threads_model::turns::intake::{
+    ACTORS, FRESH_CONTEXT_DETACH_REASON, MAX_INPUT_CHARS, RunSelection, SOURCES, ShownMessage,
+    Steer, SteerFacts, SteerMessage, UsageLimitFacts, literal, title_set_before_first_message,
+    trimmed,
+};
 
-/// `thread.create`, with the fields own mode applies.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Create {
-    pub project_id: String,
-    pub title: String,
-    pub title_renamed: Option<bool>,
-    pub model_selection: Value,
-    pub runtime_mode: String,
-    pub interaction_mode: String,
-    pub branch: Value,
-    pub worktree_path: Value,
-    pub created_by: String,
-    pub creation_source: String,
-    /// `toolOverrides`: an agent's launch hands the new thread its caller's tools.
-    pub tool_overrides: Option<Value>,
-    pub link_origin: Option<Value>,
-}
-
-/// `DispatchModeLimit`: the modes of the agent a command is sent for, which the thread it
-/// changes and the turn it steers may not exceed.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Limit {
-    pub runtime_mode: String,
-    pub interaction_mode: String,
-}
-
-/// `isRuntimeModeAbove`: the runtime modes from the least to the most access.
-fn runtime_rank(mode: &str) -> usize {
-    RUNTIME_MODES
-        .iter()
-        .position(|known| *known == mode)
-        .unwrap_or(0)
-}
-
-impl Limit {
-    /// `exceededDispatchModeLimit`: which of `modes` is above the limit.
-    pub fn exceeded(&self, runtime_mode: &str, interaction_mode: &str) -> Option<&'static str> {
-        let interaction = |mode: &str| usize::from(mode != "plan");
-        if runtime_rank(runtime_mode) > runtime_rank(&self.runtime_mode) {
-            Some("runtime")
-        } else if interaction(interaction_mode) > interaction(&self.interaction_mode) {
-            Some("interaction")
-        } else {
-            None
-        }
-    }
-
-    /// `OrchestratorThreadAboveModeLimitError` for a thread in `modes`, when they are above it.
-    pub fn refusal(
-        &self,
-        thread_id: &str,
-        runtime_mode: &str,
-        interaction_mode: &str,
-    ) -> Option<Refusal> {
-        let mode = self.exceeded(runtime_mode, interaction_mode)?;
-        Some(Refusal::Caused {
-            name: "OrchestratorThreadAboveModeLimitError",
-            message: format!(
-                "Thread {thread_id} now runs in {runtime_mode}/{interaction_mode} mode, above what \
-                 this caller may change."
-            ),
-            cause: json!({
-                "threadId": thread_id,
-                "mode": mode,
-                "runtimeMode": runtime_mode,
-                "interactionMode": interaction_mode,
-            }),
-        })
-    }
-
-    /// `limitForbidsParkedSteer`: only a caller allowed any turn may park a steer.
-    pub fn forbids_parked_steer(&self) -> bool {
-        self.exceeded("full-access", "default").is_some()
-    }
-}
+pub use tern_server_threads_model::turns::intake::{
+    Create, Limit, Undecoded, WORKSPACE_PREPARATION_INPUT, decode_create, model_selection,
+};
+pub(crate) use tern_server_threads_model::turns::intake::{
+    SUBAGENT_READ_ONLY, is_native_subagent, item_with_sender, message_with_sender,
+    notification_item, previous_work_started_at,
+};
 
 /// The `delegatedCompletion` a wake stores, and its text: each task's result
 /// (`delegatedCompletionWakeDetail`), or why it is not dispatchable.
@@ -203,106 +139,8 @@ pub struct Message {
     pub limit: Option<Limit>,
 }
 
-/// Puts `key` after the last of `after` the object has, or at its end: the schema's order for an
-/// optional field.
-pub(crate) fn insert_after(
-    object: &mut Map<String, Value>,
-    after: &[&str],
-    key: &str,
-    value: Value,
-) {
-    let at = after
-        .iter()
-        .rev()
-        .find_map(|known| object.keys().position(|present| present == known))
-        .map_or(object.len(), |at| at + 1);
-    object.shift_insert(at, key.to_owned(), value);
-}
-
-/// A stored message with its `senderThreadId`, where `OrchestrationV2ConversationMessage` puts
-/// it.
-pub(crate) fn message_with_sender(message: &mut Map<String, Value>, sender: Option<&Value>) {
-    if let Some(sender) = sender.filter(|sender| sender.is_string()) {
-        insert_after(
-            message,
-            &[
-                "creationSource",
-                "scheduledTaskId",
-                "followsThreadSelection",
-            ],
-            "senderThreadId",
-            sender.clone(),
-        );
-    }
-}
-
-/// A user message's turn item with its `senderThreadId`, where the schema puts it.
-pub(crate) fn item_with_sender(item: &mut Map<String, Value>, sender: Option<&Value>) {
-    if let Some(sender) = sender.filter(|sender| sender.is_string()) {
-        insert_after(
-            item,
-            &["messageId", "scheduledTaskId"],
-            "senderThreadId",
-            sender.clone(),
-        );
-    }
-}
-
-/// Why a fresh run detaches the session it leaves.
-const FRESH_CONTEXT_DETACH_REASON: &str = "Started a fresh session.";
-
-/// `WORKSPACE_PREPARATION_INPUT`: the command a preparing run shows.
-pub const WORKSPACE_PREPARATION_INPUT: &str = "Preparing workspace";
-
-/// Why a command's input is not applied: `None` for one the schema refuses, else what own mode
-/// does not apply.
-pub type Undecoded = Option<String>;
-
-const ACTORS: &[&str] = &["user", "agent", "system"];
-const SOURCES: &[&str] = &["web", "mobile", "mcp", "provider", "server"];
-const RUNTIME_MODES: &[&str] = &[
-    "approval-required",
-    "auto-accept-edits",
-    "auto",
-    "full-access",
-];
-const INTERACTION_MODES: &[&str] = &["default", "plan"];
-
-/// How a message with a delivery intent joins the thread's active run.
-enum Steer {
-    /// It queues behind the run.
-    Queue,
-    /// It queues, parked until the run's turn runs (`steerWhenReadyRunId`).
-    Park,
-    /// It steers the run's turn, into it as it runs or by restarting it with itself as the
-    /// input.
-    Restart {
-        selection_changed: bool,
-        policy: super::steer::Policy,
-    },
-}
-
-#[derive(PartialEq)]
-enum Mode {
-    Queue,
-    Steer,
-    Restart,
-}
-
-/// `providerSwitchWaitsForTurn`.
-fn waits_for_turn(turns: &Value) -> bool {
-    turns["supportsQueuedMessages"] == true
-        && !(turns["supportsInterrupt"] == true
-            && turns["supportsSteeringByInterruptRestart"] == true)
-}
-
 /// `resolveDeliveryIntent`, `resolveMessageDispatchIntent`, and the steer branches of
 /// `dispatchMessage` and `dispatchSteerIntoRun`, for a user's message to the active `run`.
-///
-/// `intent` is the message's delivery intent, or `queue` for a report an agent queued from
-/// another thread (`queued_report`): tern's own rule, not upstream's. Such a report reaches a turn
-/// that runs and takes a steer without stopping, as the turn may be the one waiting for it; it
-/// queues anywhere else, as asked.
 fn steer_mode(
     transaction: &Transaction<'_>,
     thread_id: &str,
@@ -311,64 +149,16 @@ fn steer_mode(
     run: &Map<String, Value>,
     model_selection: &Value,
 ) -> rusqlite::Result<Result<Steer, Refusal>> {
-    use super::steer::{selection_change, steering_execution};
     let text = |key: &str| run.get(key).and_then(Value::as_str).unwrap_or_default();
     let (run_id, status) = (text("id"), text("status"));
     let turn_running = super::steer::turn_running(transaction, thread_id, run)?;
     let session_turns = session_turn_capabilities(transaction, run)?;
-    let mut mode = match intent {
-        "steer" => Mode::Steer,
-        "restart" => Mode::Restart,
-        // A run is active before its provider turn starts and after it finishes.
-        _ if matches!(status, "preparing" | "starting") || !turn_running => Mode::Queue,
-        _ if session_turns["supportsActiveSteering"] == true => Mode::Steer,
-        // A queued report never stops the turn it would join.
-        "queue" => Mode::Queue,
-        _ if session_turns["supportsQueuedMessages"] == true => Mode::Queue,
-        _ if session_turns["supportsSteeringByInterruptRestart"] == true => Mode::Restart,
-        _ => Mode::Queue,
-    };
-    // Compaction and sign-out cannot take a steer, and a provider that can neither steer nor
-    // restart its turn takes the message after the turn.
     let target_message = match run.get("userMessageId").and_then(Value::as_str) {
         Some(id) => control::message(transaction, thread_id, id)?,
         None => None,
     };
-    let target_refusal = target_message.as_ref().and_then(|stored| {
-        super::commands::target_refusal(
-            stored
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            stored
-                .get("attachments")
-                .and_then(Value::as_array)
-                .map_or(&[][..], Vec::as_slice),
-        )
-    });
-    if mode == Mode::Steer
-        && (target_refusal.is_some()
-            || (session_turns.is_object()
-                && session_turns["supportsActiveSteering"] != true
-                && waits_for_turn(&session_turns)))
-    {
-        mode = Mode::Queue;
-    }
-    // A provider runs a steered command in place of the turn's task, so commands wait.
-    if mode == Mode::Steer && super::commands::is_slash_command(&message.text, &message.attachments)
-    {
-        mode = Mode::Queue;
-    }
-    // Files the running turn cannot take as it runs would restart it, which a report must not.
-    if intent == "queue"
-        && mode == Mode::Steer
-        && super::steer::attachments_need_restart(&session_turns, &message.attachments)
-    {
-        mode = Mode::Queue;
-    }
-    // A turn that already ended takes the message as a new turn.
-    if mode != Mode::Queue && matches!(status, "running" | "waiting") {
-        let latest: Option<String> = transaction
+    let latest_turn_status = if matches!(status, "running" | "waiting") {
+        transaction
             .prepare_cached(
                 "SELECT status FROM orchestration_v2_projection_provider_turns \
                  WHERE thread_id = ?1 AND run_attempt_id = ?2 \
@@ -379,105 +169,22 @@ fn steer_mode(
                 [thread_id, text("activeAttemptId"), text("rootNodeId")],
                 |row| row.get(0),
             )
-            .optional()?;
-        if latest.as_deref().is_some_and(|turn| {
-            turn == "completed" || (mode == Mode::Restart && turn != "pending" && turn != "running")
-        }) {
-            mode = Mode::Queue;
-        }
-    }
-    // Stop leaves the run running until its provider stops: a plain send queues behind it, and
-    // so does an explicit restart, which has only its start left.
+            .optional()?
+    } else {
+        None
+    };
     let stopped = super::steer::stop_reached(transaction, thread_id, run_id)?;
-    if stopped && (matches!(intent, "auto" | "queue") || mode == Mode::Restart) {
-        mode = Mode::Queue;
-    }
-    // An agent's automatic send must not overtake its own earlier message still queued, or the
-    // agent receives them out of send order. A message it explicitly queued is no such barrier
-    // to an automatic send, but is to a queued report, which keeps every earlier message it
-    // queued, held or not, ahead of it.
-    if matches!(intent, "auto" | "queue")
-        && message.created_by == "agent"
-        && mode != Mode::Queue
-        && own_message_queued(
+    let own_message_queued = if matches!(intent, "auto" | "queue") && message.created_by == "agent"
+    {
+        own_message_queued(
             transaction,
             thread_id,
             message.sender_thread_id.as_deref(),
             intent == "queue",
         )?
-    {
-        mode = Mode::Queue;
-    }
-    let maintenance = super::commands::is_maintenance(&message.text, &message.attachments);
-    if mode == Mode::Restart
-        && !maintenance
-        && target_refusal.is_none()
-        && status == "running"
-        && session_turns["supportsInterrupt"] == true
-        && session_turns["supportsQueuedMessages"] == true
-        && session_turns["supportsSteeringByInterruptRestart"] != true
-    {
-        return Ok(Err(not_applied(
-            "a restart that stops the provider's turn and runs the message next",
-        )));
-    }
-    let parks = mode == Mode::Steer
-        && (matches!(status, "preparing" | "starting") || (status == "running" && !turn_running))
-        && !stopped;
-    // A parked steer is delivered later, without the caller's limit, so only a caller allowed
-    // any turn may park one; such a caller's message waits for its own turn instead.
-    if parks
-        && message
-            .limit
-            .as_ref()
-            .is_some_and(Limit::forbids_parked_steer)
-    {
-        return Ok(Ok(Steer::Queue));
-    }
-    if parks {
-        let Some(facts) = message
-            .steer
-            .as_ref()
-            .filter(|facts| facts.run_id == run_id)
-        else {
-            return Ok(Err(not_applied(
-                "a steer whose run changed while it was decided",
-            )));
-        };
-        let adapter_turns = match &facts.adapter_turns {
-            Ok(turns) => turns,
-            Err(error) => return Ok(Err(Refusal::Dispatch(error.clone()))),
-        };
-        if let Err(refusal) = steering_execution(adapter_turns, false) {
-            return Ok(Err(refusal));
-        }
-        if let Some(cause) = super::commands::steering_refusal(&message.text, &message.attachments)
-        {
-            return Ok(Err(Refusal::Dispatch(cause.to_owned())));
-        }
-        return Ok(Ok(Steer::Park));
-    }
-    if mode == Mode::Queue {
-        return Ok(Ok(Steer::Queue));
-    }
-    let dispatch = |cause: String| Ok(Err(Refusal::Dispatch(cause)));
-    // `ensureSteeringMessage`, then the target's own command.
-    if let Some(cause) = super::commands::steering_refusal(&message.text, &message.attachments) {
-        return dispatch(cause.to_owned());
-    }
-    if let Some(cause) = target_refusal {
-        return dispatch(cause.to_owned());
-    }
-    if status != "running" {
-        return dispatch(format!(
-            "Target run {run_id} is {status} and cannot be steered."
-        ));
-    }
-    if stopped {
-        return dispatch(format!(
-            "Target run {run_id} is stopping and cannot be steered."
-        ));
-    }
+    } else {
+        false
+    };
     let has_session: bool = transaction
         .prepare_cached(
             "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_threads \
@@ -485,41 +192,36 @@ fn steer_mode(
                AND json_extract(payload_json, '$.providerSessionId') IS NOT NULL)",
         )?
         .query_row([text("providerThreadId")], |row| row.get(0))?;
-    if !has_session {
-        return dispatch(format!(
-            "Provider thread {} has no active provider session for steering.",
-            text("providerThreadId")
-        ));
-    }
-    if !turn_running {
-        return dispatch(format!(
-            "No running provider turn found for active run {run_id}."
-        ));
-    }
-    let selection_changed = match selection_change(message.steer.as_ref(), run, model_selection) {
-        Ok(changed) => changed,
-        Err(refusal) => return Ok(Err(refusal)),
+    let turn_started_modes = if message.limit.is_some() {
+        turn_started_modes(transaction, text("activeAttemptId"))?
+    } else {
+        ("full-access".to_owned(), "default".to_owned())
     };
-    let force_restart = mode == Mode::Restart
-        || super::steer::attachments_need_restart(&session_turns, &message.attachments);
-    let policy = match steering_execution(&session_turns, force_restart) {
-        Ok(policy) => policy,
-        Err(refusal) => return Ok(Err(refusal)),
+    let steer_message = SteerMessage {
+        text: &message.text,
+        attachments: &message.attachments,
+        created_by: &message.created_by,
+        limit: message.limit.as_ref(),
+        steer: message.steer.as_ref(),
     };
-    // A steer into the running turn runs in the modes the turn started with.
-    if policy == super::steer::Policy::Active
-        && let Some(limit) = &message.limit
-    {
-        let (runtime_mode, interaction_mode) =
-            turn_started_modes(transaction, text("activeAttemptId"))?;
-        if let Some(refusal) = limit.refusal(thread_id, &runtime_mode, &interaction_mode) {
-            return Ok(Err(refusal));
-        }
-    }
-    Ok(Ok(Steer::Restart {
-        selection_changed,
-        policy,
-    }))
+    let facts = SteerFacts {
+        turn_running,
+        session_turns,
+        target_message,
+        latest_turn_status,
+        stopped,
+        own_message_queued,
+        has_session,
+        turn_started_modes,
+    };
+    Ok(tern_server_threads_model::turns::intake::steer_mode(
+        thread_id,
+        &steer_message,
+        intent,
+        run,
+        model_selection,
+        &facts,
+    ))
 }
 
 /// Whether an agent sent the message from a thread through the tools (`wakeWorkStartedAt`).
@@ -558,33 +260,6 @@ fn delegated_to_sender(
              WHERE thread_id = ?1 AND origin = 'app_owned' AND child_thread_id = ?2)",
         )?
         .query_row([thread_id, sender.as_str()], |row| row.get(0))
-}
-
-/// `orchestrationV2RunWorkStartedAt` of the run that started last, which a run that continues
-/// its work counts from.
-pub(crate) fn previous_work_started_at(runs: &[Map<String, Value>]) -> Option<Value> {
-    let at = |run: &Map<String, Value>| {
-        run.get("startedAt")
-            .and_then(Value::as_str)
-            .and_then(|at| at.parse::<jiff::Timestamp>().ok())
-    };
-    let ordinal =
-        |run: &Map<String, Value>| run.get("ordinal").and_then(Value::as_i64).unwrap_or(0);
-    let previous = runs
-        .iter()
-        .filter(|run| run.get("startedAt").is_some_and(|at| !at.is_null()))
-        .max_by(|left, right| {
-            at(left)
-                .cmp(&at(right))
-                .then(ordinal(left).cmp(&ordinal(right)))
-        })?;
-    Some(
-        ["workStartedAt", "startedAt", "requestedAt"]
-            .iter()
-            .find_map(|key| previous.get(*key).filter(|at| !at.is_null()))
-            .cloned()
-            .unwrap_or(Value::Null),
-    )
 }
 
 /// `turnStartedModes`: the modes the run's active attempt started in, full access when it
@@ -631,133 +306,6 @@ fn own_message_queued(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(senders.iter().any(|queued| queued.as_deref() == sender))
-}
-
-/// `PROVIDER_SEND_TURN_MAX_INPUT_CHARS`, which turn start checks the prompt against.
-const MAX_INPUT_CHARS: usize = 120_000;
-
-fn trimmed(object: &Map<String, Value>, key: &str) -> Option<String> {
-    let text = js_trim(object.get(key)?.as_str()?);
-    (!text.is_empty()).then(|| text.to_owned())
-}
-
-fn literal(object: &Map<String, Value>, key: &str, allowed: &[&str]) -> Result<String, Undecoded> {
-    match object.get(key).and_then(Value::as_str) {
-        Some(value) if allowed.contains(&value) => Ok(value.to_owned()),
-        _ => Err(None),
-    }
-}
-
-/// `ModelSelection`: an instance, a model, and the options it was chosen with, which decode to
-/// their array form (`ProviderOptionSelections`).
-pub fn model_selection(value: Option<&Value>) -> Result<Value, Undecoded> {
-    let Some(Value::Object(selection)) = value else {
-        return Err(None);
-    };
-    if let Some(key) = selection
-        .keys()
-        .find(|key| !matches!(key.as_str(), "instanceId" | "model" | "options"))
-    {
-        return Err(Some(format!("`{key}` of a model selection")));
-    }
-    let (Some(instance), Some(model)) = (
-        trimmed(selection, "instanceId"),
-        trimmed(selection, "model"),
-    ) else {
-        return Err(None);
-    };
-    let mut decoded = json!({ "instanceId": instance, "model": model });
-    match selection.get("options") {
-        None | Some(Value::Null) => {}
-        Some(options) => decoded["options"] = Value::Array(option_selections(options)?),
-    }
-    Ok(decoded)
-}
-
-/// `ProviderOptionSelections`: an array of `{ id, value }`, or the older object of values by id,
-/// which keeps its usable entries (`coerceLegacyOptionsObjectToArray`).
-fn option_selections(options: &Value) -> Result<Vec<Value>, Undecoded> {
-    match options {
-        Value::Array(selections) => selections
-            .iter()
-            .map(|selection| {
-                let selection = selection.as_object().ok_or(None)?;
-                let id = trimmed(selection, "id").ok_or(None)?;
-                let value = match selection.get("value") {
-                    Some(Value::Bool(value)) => json!(value),
-                    Some(Value::String(_)) => json!(trimmed(selection, "value").ok_or(None)?),
-                    _ => return Err(None),
-                };
-                Ok(json!({ "id": id, "value": value }))
-            })
-            .collect(),
-        Value::Object(legacy) => Ok(legacy
-            .iter()
-            .filter_map(|(id, value)| {
-                let id = js_trim(id);
-                let value = match value {
-                    Value::String(text) => {
-                        Some(js_trim(text)).filter(|text| !text.is_empty())?.into()
-                    }
-                    Value::Bool(value) => json!(value),
-                    _ => return None,
-                };
-                (!id.is_empty()).then(|| json!({ "id": id, "value": value }))
-            })
-            .collect()),
-        _ => Err(None),
-    }
-}
-
-/// The fields of `thread.create` own mode applies; any other is refused.
-const CREATE_FIELDS: &[&str] = &[
-    "type",
-    "commandId",
-    "threadId",
-    "projectId",
-    "title",
-    "titleRenamed",
-    "modelSelection",
-    "runtimeMode",
-    "interactionMode",
-    "branch",
-    "worktreePath",
-    "createdBy",
-    "creationSource",
-];
-
-pub fn decode_create(object: &Map<String, Value>) -> Result<Create, Undecoded> {
-    if let Some(key) = object
-        .keys()
-        .find(|key| !CREATE_FIELDS.contains(&key.as_str()))
-    {
-        return Err(Some(format!("`{key}` of `thread.create`")));
-    }
-    let nullable_trimmed = |key: &str| match object.get(key) {
-        Some(Value::Null) => Ok(Value::Null),
-        Some(Value::String(_)) => trimmed(object, key).map(Value::String).ok_or(None),
-        _ => Err(None),
-    };
-    let branch = nullable_trimmed("branch")?;
-    let worktree_path = nullable_trimmed("worktreePath")?;
-    Ok(Create {
-        project_id: trimmed(object, "projectId").ok_or(None)?,
-        title: trimmed(object, "title").ok_or(None)?,
-        title_renamed: match object.get("titleRenamed") {
-            None => None,
-            Some(Value::Bool(renamed)) => Some(*renamed),
-            Some(_) => return Err(None),
-        },
-        model_selection: model_selection(object.get("modelSelection"))?,
-        runtime_mode: literal(object, "runtimeMode", RUNTIME_MODES)?,
-        interaction_mode: literal(object, "interactionMode", INTERACTION_MODES)?,
-        branch,
-        worktree_path,
-        created_by: literal(object, "createdBy", ACTORS)?,
-        creation_source: literal(object, "creationSource", SOURCES)?,
-        tool_overrides: None,
-        link_origin: None,
-    })
 }
 
 /// The fields of `message.dispatch` own mode applies; any other is refused.
@@ -919,45 +467,11 @@ pub fn decode_message(object: &Map<String, Value>) -> Result<Message, Undecoded>
     })
 }
 
-/// `notificationTurnItem`: an automatic message's item shows its notice instead of its text.
-pub(crate) fn notification_item(item: &mut Map<String, Value>, notification: &Map<String, Value>) {
-    for key in [
-        "createdBy",
-        "creationSource",
-        "type",
-        "messageId",
-        "inputIntent",
-        "text",
-        "context",
-        "attachments",
-        "modelSwitch",
-    ] {
-        item.shift_remove(key);
-    }
-    item.insert("type".into(), json!("notification"));
-    item.extend(
-        notification
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone())),
-    );
-}
-
 /// What intake needs to know of the providers: each instance's driver, from the settings, and
 /// whether a bridge can run turns.
 pub trait Providers {
     /// The driver of an instance the bridge hosts, or why own mode does not run it.
     fn driver(&self, instance_id: &str) -> Result<String, String>;
-}
-
-/// `OrchestratorSubagentThreadReadOnlyError`'s message.
-pub(crate) const SUBAGENT_READ_ONLY: &str = "This subagent is run by its provider and cannot take messages. Message the parent thread instead.";
-
-/// `isProviderNativeSubagentThread`.
-pub(crate) fn is_native_subagent(thread: &Thread) -> bool {
-    thread
-        .get("lineage")
-        .is_some_and(|lineage| lineage["relationshipToParent"] == "subagent")
-        && thread.text("creationSource") == Some("provider")
 }
 
 fn not_applied(what: impl Into<String>) -> Refusal {
@@ -977,71 +491,9 @@ pub fn create(
         .query_row([thread_id], |_| Ok(()))
         .optional()?
         .is_some();
-    if exists {
-        return Ok(Err(Refusal::Failed {
-            name: "OrchestratorThreadAlreadyExistsError",
-            message: format!("Thread {thread_id} already exists. Use a new thread id."),
-        }));
-    }
-    let now = iso(now);
-    let instance = create.model_selection["instanceId"].clone();
-    let mut fields = vec![
-        ("createdBy", json!(create.created_by)),
-        ("creationSource", json!(create.creation_source)),
-        ("id", json!(thread_id)),
-        ("projectId", json!(create.project_id)),
-        ("title", json!(create.title)),
-    ];
-    if create.title_renamed == Some(true) {
-        fields.push(("titleRenamed", json!(true)));
-    }
-    fields.extend([
-        ("providerInstanceId", instance.clone()),
-        ("modelSelection", create.model_selection.clone()),
-        ("runtimeMode", json!(create.runtime_mode)),
-        ("interactionMode", json!(create.interaction_mode)),
-        ("branch", create.branch.clone()),
-        ("worktreePath", create.worktree_path.clone()),
-    ]);
-    if let Some(overrides) = &create.tool_overrides {
-        fields.push(("toolOverrides", overrides.clone()));
-    }
-    if let Some(origin) = &create.link_origin {
-        fields.push(("linkOrigin", origin.clone()));
-    }
-    fields.extend([
-        ("activeProviderThreadId", Value::Null),
-        ("pullRequests", json!([])),
-        (
-            "lineage",
-            json!({ "parentThreadId": null, "relationshipToParent": null, "rootThreadId": thread_id }),
-        ),
-        ("forkedFrom", Value::Null),
-        ("createdAt", json!(now)),
-        ("updatedAt", json!(now)),
-        ("archivedAt", Value::Null),
-        ("settledOverride", Value::Null),
-        ("settledAt", Value::Null),
-        ("snoozedUntil", Value::Null),
-        ("snoozedAt", Value::Null),
-        ("lastVisitedAt", Value::Null),
-        ("deletedAt", Value::Null),
-    ]);
-    let Ok(payload) = Thread(ordered(&fields)).encode() else {
-        return Ok(Err(not_applied("a thread Rust cannot write exactly")));
-    };
-    Ok(Ok(Plan {
-        events: vec![Event {
-            kind: "thread.created",
-            thread_id: thread_id.to_owned(),
-            provider_instance_id: instance.as_str().map(str::to_owned),
-            occurred_at: now,
-            thread: Some(payload.clone()),
-            payload,
-            ..Event::default()
-        }],
-        ..Plan::default()
-    }))
+    Ok(tern_server_threads_model::turns::intake::create(
+        exists, thread_id, create, now,
+    ))
 }
 
 /// Decide an initial message against the new thread before committing either one.
@@ -1085,9 +537,7 @@ pub(crate) fn model_switch_since(
     thread_id: &str,
     to: &Value,
 ) -> rusqlite::Result<Value> {
-    // `isShownUserMessageItem`: clients hide pending queued messages, fold async answers into
-    // their question and show `/compact` as a compaction row.
-    let shown: std::collections::HashSet<String> = transaction
+    let user_messages = transaction
         .prepare_cached(
             "SELECT json_extract(payload_json, '$.messageId'), \
              json_extract(payload_json, '$.inputIntent'), status, \
@@ -1097,24 +547,15 @@ pub(crate) fn model_switch_since(
              WHERE thread_id = ?1 AND type = 'user_message'",
         )?
         .query_map([thread_id], |row| {
-            Ok((
-                row.get::<_, Option<String>>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, i64>(4)?,
-            ))
+            Ok(ShownMessage {
+                message_id: row.get(0)?,
+                input_intent: row.get(1)?,
+                status: row.get(2)?,
+                text: row.get(3)?,
+                attachment_count: row.get(4)?,
+            })
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .into_iter()
-        .filter_map(|(id, intent, status, text, attachments)| {
-            let id = id?;
-            let queued = intent.as_deref() == Some("queued_turn") && status == "pending";
-            let compaction = attachments == 0
-                && js_trim(text.as_deref().unwrap_or_default()).to_lowercase() == "/compact";
-            (!queued && !id.starts_with("async-answer:") && !compaction).then_some(id)
-        })
-        .collect();
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     let runs = transaction
         .prepare_cached(
             "SELECT ordinal, status, json_extract(payload_json, '$.modelSelection'), \
@@ -1124,40 +565,19 @@ pub(crate) fn model_switch_since(
              FROM orchestration_v2_projection_runs WHERE thread_id = ?1",
         )?
         .query_map([thread_id], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, bool>(4)?,
-                row.get::<_, Option<String>>(5)?,
-            ))
+            let selection: Option<String> = row.get(2)?;
+            Ok(RunSelection {
+                ordinal: row.get(0)?,
+                status: row.get(1)?,
+                model_selection: selection
+                    .and_then(|selection| serde_json::from_str::<Value>(&selection).ok()),
+                user_message_id: row.get(3)?,
+                has_context_handoff: row.get(4)?,
+                completed_at: row.get(5)?,
+            })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    // `runRanAfter`: the later end, a run still going last, then the higher ordinal.
-    let previous = runs
-        .into_iter()
-        .filter(|(_, status, _, message, handoff, _)| {
-            status != "rolled_back"
-                && status != "queued"
-                && (*handoff || message.as_ref().is_some_and(|id| shown.contains(id)))
-        })
-        .max_by_key(|(ordinal, _, _, _, _, completed)| {
-            let end = completed
-                .as_deref()
-                .and_then(thread::parse_millis)
-                .unwrap_or(i64::MAX);
-            (end, *ordinal)
-        });
-    let from = previous
-        .and_then(|(_, _, selection, ..)| selection)
-        .and_then(|selection| serde_json::from_str::<Value>(&selection).ok());
-    Ok(match from {
-        Some(from) if !super::selection::selections_equal(&from, to) => {
-            json!({ "from": from, "to": to })
-        }
-        _ => Value::Null,
-    })
+    Ok(tern_server_threads_model::turns::intake::model_switch_since(&user_messages, &runs, to))
 }
 
 /// Where the thread's turns run: its worktree, or else its project's folder
@@ -1229,98 +649,41 @@ fn usage_limit_continuation(
         .iter()
         .chain(&shells.archived_threads)
         .find(|shell| shell["id"].as_str() == Some(thread_id))
-        .and_then(|shell| shell["lastErrorClass"].as_str());
+        .and_then(|shell| shell["lastErrorClass"].as_str())
+        .map(str::to_owned);
     let has_pending_request: bool = transaction
         .prepare_cached(
             "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests \
              WHERE thread_id = ?1 AND status = 'pending')",
         )?
         .query_row([thread_id], |row| row.get(0))?;
-    let recovery = thread
-        .get("limitRecovery")
-        .filter(|value| !value.is_null())
-        .cloned();
-    let recovery_auto_resume = recovery
-        .as_ref()
-        .and_then(|r| r.get("autoResume"))
-        .and_then(Value::as_bool)
-        == Some(true);
-    let recovery_request_id = recovery
-        .as_ref()
-        .and_then(|r| r.get("requestId"))
-        .and_then(Value::as_str);
-    let recovery_run_id = recovery
-        .as_ref()
-        .and_then(|r| r.get("runId"))
-        .and_then(Value::as_str);
-    let recovery_reset_at = recovery
-        .as_ref()
-        .and_then(|r| r.get("resetAt"))
-        .and_then(Value::as_str);
-    let recovery_reset_ms = recovery_reset_at.and_then(thread::parse_millis);
-    let failure_class = failure
-        .as_ref()
-        .and_then(|f| f.get("class"))
-        .and_then(Value::as_str);
-    let failure_reset_at = failure
-        .as_ref()
-        .and_then(|f| f.get("resetAt"))
-        .and_then(Value::as_str);
-    let snoozed = thread
-        .millis("snoozedUntil")
-        .is_some_and(|until| until > now);
-    let stale = run.and_then(|r| r.get("id")).and_then(Value::as_str) != Some(source)
-        || failure_class != Some("usage_limit")
-        || shell_last_error_class != Some("usage_limit")
-        || !recovery_auto_resume
-        || recovery_request_id != request_id
-        || recovery_run_id != Some(source)
-        || recovery_reset_at != failure_reset_at
-        || recovery_reset_ms.is_none_or(|ms| ms > now)
-        || thread.archived()
-        || thread.deleted()
-        || thread.settled_override() == Some("settled")
-        || thread.provider_instance_id()
-            != run
-                .and_then(|r| r.get("providerInstanceId"))
-                .and_then(Value::as_str)
-        || has_pending_request
-        || snoozed;
-    if !stale {
-        return Ok(None);
-    }
-    if recovery_auto_resume
-        && recovery_request_id == request_id
-        && recovery_run_id == Some(source)
-        && snoozed
-        && let Some(rec) = &recovery
-    {
-        let bumped = match crate::threads::decide::limit_recovery_with(
-            rec,
-            &[("requestId", json!(command_id))],
-        ) {
-            Ok(bumped) => bumped,
-            Err(refusal) => return Ok(Some(Err(refusal))),
-        };
-        thread.set("limitRecovery", bumped);
-    }
-    let Ok(payload) = thread.encode() else {
-        return Ok(Some(Err(not_applied(
-            "a thread whose stored payload Rust cannot write back exactly",
-        ))));
+    let facts = UsageLimitFacts {
+        latest_failed_run_id: run
+            .and_then(|r| r.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        latest_failed_run_provider_instance_id: run
+            .and_then(|r| r.get("providerInstanceId"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        failure_class: failure
+            .as_ref()
+            .and_then(|f| f.get("class"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        failure_reset_at: failure
+            .as_ref()
+            .and_then(|f| f.get("resetAt"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        shell_last_error_class,
+        has_pending_request,
     };
-    Ok(Some(Ok(Plan {
-        events: vec![Event {
-            kind: "thread.metadata-updated",
-            thread_id: thread_id.to_owned(),
-            provider_instance_id: None,
-            occurred_at: iso(now),
-            thread: Some(payload.clone()),
-            payload,
-            ..Event::default()
-        }],
-        ..Plan::default()
-    })))
+    Ok(
+        tern_server_threads_model::turns::intake::usage_limit_continuation(
+            thread_id, command_id, thread, source, request_id, &facts, now,
+        ),
+    )
 }
 
 /// `dispatchMessage` for a user's message to an idle thread.
@@ -3012,27 +2375,6 @@ fn message_count(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Re
             "SELECT COUNT(*) FROM orchestration_v2_projection_messages WHERE thread_id = ?1",
         )?
         .query_row([thread_id], |row| row.get(0))
-}
-
-/// `hasTitleSetBeforeFirstMessage`: a title other than the seed, chosen before the first
-/// message, stays.
-fn title_set_before_first_message(thread: &Thread, seed: &str) -> bool {
-    if thread.get("titleRenamed") == Some(&json!(true)) {
-        return true;
-    }
-    let title = js_trim(thread.text("title").unwrap_or_default());
-    let placeholder = title.rsplit_once(" thread ").is_some_and(|(_, number)| {
-        !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
-    });
-    !thread.has("forkedFrom")
-        && thread
-            .get("lineage")
-            .and_then(|lineage| lineage.get("sideChat"))
-            != Some(&json!(true))
-        && !title.is_empty()
-        && title != "New thread"
-        && !placeholder
-        && title != js_trim(seed)
 }
 
 #[cfg(test)]
