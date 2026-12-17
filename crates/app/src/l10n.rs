@@ -51,10 +51,6 @@ pub struct Strings {
     pub choose_thread_sections: &'static str,
     pub reset_thread_sections: &'static str,
     pub thread_panel_empty: &'static str,
-    pub limits_all_hidden: &'static str,
-    pub limits_order_save_failed: &'static str,
-    /// The menu item that opens a provider's usage page.
-    pub usage_page_of: fn(&str) -> String,
     pub section_workspace: &'static str,
     pub section_git: &'static str,
     pub section_automations: &'static str,
@@ -240,23 +236,6 @@ pub struct Strings {
     pub reset_to_automatic: &'static str,
 
     // The usage limits in the thread panel.
-    /// A provider's entry in the menu that chooses which show in the thread panel.
-    pub usage_menu_item: fn(&str) -> String,
-    pub usage_needs_access: &'static str,
-    pub usage_unavailable: &'static str,
-    pub usage_not_checked: &'static str,
-    pub refresh_usage: &'static str,
-    pub allow_usage_access: &'static str,
-    pub allow_usage_access_title: &'static str,
-    pub allow_usage_access_body: fn(&str) -> String,
-    pub allow: &'static str,
-    /// The menu item that redeems a banked reset: the provider, the kind of
-    /// reset when it has several, how many are left and when they expire.
-    pub use_reset_of: fn(&str, Option<&str>, u64, Option<&str>) -> String,
-    pub use_reset: &'static str,
-    pub use_reset_title: &'static str,
-    pub use_reset_body: &'static str,
-    pub use_reset_option_body: fn(&str, &str) -> String,
     pub reset_done: &'static str,
     pub reset_nothing: &'static str,
     pub reset_no_credit: &'static str,
@@ -329,9 +308,6 @@ pub static EN: Strings = Strings {
     choose_thread_sections: "Choose what to show",
     reset_thread_sections: "Reset to Default",
     thread_panel_empty: "Nothing to show here.",
-    limits_all_hidden: "Every agent is hidden. Right-click here to show them.",
-    limits_order_save_failed: "Could not save the usage limits order.",
-    usage_page_of: |name| format!("Open {name} Usage Page"),
     section_workspace: "Workspace",
     section_git: "Git",
     section_automations: "Automations",
@@ -520,32 +496,6 @@ pub static EN: Strings = Strings {
     choose_ellipsis: "Choose…",
     reset_to_automatic: "Reset to Automatic",
 
-    usage_menu_item: |name| format!("{name} Usage"),
-    usage_needs_access: "Allow usage access to show this provider's limits.",
-    usage_unavailable: "Could not read limits.",
-    usage_not_checked: "Not checked",
-    refresh_usage: "Refresh Usage Limits",
-    allow_usage_access: "Allow Usage Access",
-    allow_usage_access_title: "Allow usage access?",
-    allow_usage_access_body: |name| {
-        format!(
-            "The server will read {name}'s sign-in and local usage files to show its limits. This is saved on the server."
-        )
-    },
-    allow: "Allow",
-    use_reset_of: |name, kind, count, expires| {
-        let what = kind.map_or_else(|| name.to_owned(), |kind| format!("{name} {kind}"));
-        match expires {
-            Some(expires) => format!("Reset {what} Now ({count} left, expires in {expires})…"),
-            None => format!("Reset {what} Now ({count} left)…"),
-        }
-    },
-    use_reset: "Reset Now",
-    use_reset_title: "Use a reset credit?",
-    use_reset_body: "This redeems one credit on your account and clears the current limit windows. It cannot be undone.",
-    use_reset_option_body: |label, description| {
-        format!("{label}: {description} This cannot be undone.")
-    },
     reset_done: "Limits reset.",
     reset_nothing: "There was nothing to reset.",
     reset_no_credit: "No reset credit was left.",
@@ -618,9 +568,6 @@ pub static KO: Strings = Strings {
     choose_thread_sections: "보일 항목 선택",
     reset_thread_sections: "기본값으로 되돌리기",
     thread_panel_empty: "보여 줄 항목이 없어요.",
-    limits_all_hidden: "모든 에이전트를 숨겼어요. 여기를 우클릭해서 다시 보이게 하세요.",
-    limits_order_save_failed: "사용량 한도를 표시할 순서를 저장하지 못했어요.",
-    usage_page_of: |name| format!("{name} 사용량 페이지 열기"),
     section_workspace: "작업 공간",
     section_git: "Git",
     section_automations: "자동화",
@@ -804,30 +751,6 @@ pub static KO: Strings = Strings {
     choose_ellipsis: "선택…",
     reset_to_automatic: "자동으로 되돌리기",
 
-    usage_menu_item: |name| format!("{name} 사용량"),
-    usage_needs_access: "한도를 보려면 사용량 접근을 허용하세요.",
-    usage_unavailable: "한도를 읽지 못했어요.",
-    usage_not_checked: "확인 안 됨",
-    refresh_usage: "사용량 한도 새로고침",
-    allow_usage_access: "사용량 접근 허용",
-    allow_usage_access_title: "사용량 접근을 허용할까요?",
-    allow_usage_access_body: |name| {
-        format!(
-            "한도를 확인하려고 서버가 {name}의 로그인 정보와 로컬 사용량 파일을 읽어요. 이 설정은 서버에 저장돼요."
-        )
-    },
-    allow: "허용",
-    use_reset_of: |name, kind, count, expires| {
-        let what = kind.map_or_else(|| name.to_owned(), |kind| format!("{name} {kind}"));
-        match expires {
-            Some(expires) => format!("{what} 지금 재설정 ({count}개 남음, {expires} 후 만료)…"),
-            None => format!("{what} 지금 재설정 ({count}개 남음)…"),
-        }
-    },
-    use_reset: "지금 재설정",
-    use_reset_title: "재설정 크레딧을 사용할까요?",
-    use_reset_body: "계정의 크레딧 하나를 써서 지금 한도를 재설정해요. 되돌릴 수 없어요.",
-    use_reset_option_body: |label, description| format!("{label}: {description} 되돌릴 수 없어요."),
     reset_done: "한도를 재설정했어요.",
     reset_nothing: "재설정할 사용량이 없었어요.",
     reset_no_credit: "남은 재설정 크레딧이 없어요.",

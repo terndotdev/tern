@@ -40,8 +40,6 @@ const GAP: f32 = 12.;
 /// The narrowest the conversation gets beside the pinned card. Narrower,
 /// the card opens as a popover instead.
 const MIN_CHAT_WIDTH: f32 = 480.;
-/// The height of a row, upstream's `h-8`.
-const ROW: f32 = 32.;
 /// Time to move between the title bar button and its card.
 const CLOSE_GRACE: Duration = Duration::from_millis(100);
 
@@ -859,16 +857,7 @@ pub(super) fn row(icon: Icon, label: impl IntoElement, cx: &App) -> Div {
 
 /// A row with something other than an icon in the icon's 16px column.
 pub(super) fn row_with(lead: AnyElement, label: impl IntoElement, cx: &App) -> Div {
-    h_flex()
-        .min_h(px(ROW))
-        .px(px(10.))
-        .gap(px(10.))
-        .rounded(px(look::RADIUS_LG))
-        .text_size(px(13.))
-        .font_medium()
-        .text_color(cx.theme().foreground.opacity(0.8))
-        .child(lead)
-        .child(div().flex_1().min_w_0().truncate().child(label))
+    look::thread_panel_row(lead, label, cx)
 }
 
 /// Muted text at a row's end.

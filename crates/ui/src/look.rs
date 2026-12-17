@@ -200,6 +200,26 @@ pub fn panel_header(cx: &App) -> Div {
 /// The height of [`panel_header`].
 pub const PANEL_HEADER_HEIGHT: f32 = 40.;
 
+/// A row of the thread panel's card, upstream's panel row: 32px, `lead` in
+/// its 16px icon column, then its label in 13px medium text at 80%.
+/// Whatever follows sits at its end. The usage limits draw their agents'
+/// headings with it too.
+pub fn thread_panel_row(lead: AnyElement, label: impl IntoElement, cx: &App) -> Div {
+    h_flex()
+        .min_h(px(THREAD_PANEL_ROW_HEIGHT))
+        .px(px(10.))
+        .gap(px(10.))
+        .rounded(px(RADIUS_LG))
+        .text_size(px(13.))
+        .font_medium()
+        .text_color(cx.theme().foreground.opacity(0.8))
+        .child(lead)
+        .child(div().flex_1().min_w_0().truncate().child(label))
+}
+
+/// The height of [`thread_panel_row`], upstream's `h-8`.
+pub const THREAD_PANEL_ROW_HEIGHT: f32 = 32.;
+
 /// A loading spinner, drawn as gpui-component's: its loader icon turning
 /// once every 0.8s, easing in and out. The window turns it between frames,
 /// so a spinner on screen does not render the views around it again on
