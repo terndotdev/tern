@@ -1966,13 +1966,13 @@ pub(crate) fn source_control_backend(cx: &App) -> Option<(ServerKey, Backend)> {
 }
 
 /// The connected server and the model catalog already used by its composer.
-pub(crate) fn new_thread_settings(cx: &App) -> Option<(ServerKey, &ServerConfig, &[ModelChoice])> {
+pub(crate) fn new_thread_settings(cx: &App) -> Option<(&ServerKey, &ServerConfig, &[ModelChoice])> {
     let workspace = cx.try_global::<Links>()?.0.upgrade()?.read(cx);
     if workspace.status() != Some(&ConnectionStatus::Connected) {
         return None;
     }
     Some((
-        workspace.servers.active_key()?.clone(),
+        workspace.servers.active_key()?,
         workspace.server_config()?,
         &workspace.models,
     ))

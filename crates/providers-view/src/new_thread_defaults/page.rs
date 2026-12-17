@@ -1,22 +1,22 @@
 //! The settings page shared by server and project defaults.
 
 use super::*;
-use crate::settings_page::row as setting_row;
 
 impl Render for NewThreadsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = text(cx);
-        let Some((server, _, _)) = workspace::new_thread_settings(cx) else {
+        let Some(origin) = self.app.server(cx).map(|server| server.origin.to_owned()) else {
             return v_flex().pt_2().child(muted(t.connect, cx));
         };
-        if self.server.as_ref() != Some(&server) {
+        if self.server.as_ref() != Some(&origin) {
             self.sync_server(cx);
         }
-        let Some((_, config, models)) = workspace::new_thread_settings(cx) else {
+        let Some(server) = self.app.server(cx) else {
             return v_flex().pt_2().child(muted(t.connect, cx));
         };
+        let (config, models) = (server.config, server.models);
         let (target, project, supported) = if let Some(target) = &self.project {
-            let Some(project) = workspace::project_thread_settings(target, cx) else {
+            let Some(project) = self.app.project(target, cx) else {
                 return v_flex().pt_2().child(muted(t.project_missing, cx));
             };
             (
@@ -26,7 +26,7 @@ impl Render for NewThreadsView {
             )
         } else {
             (
-                Target::Server(server.clone()),
+                Target::Server(origin),
                 None,
                 config.supports_new_thread_defaults(),
             )
@@ -135,7 +135,7 @@ impl Render for NewThreadsView {
             .as_ref()
             .and_then(|env| env.label.as_deref())
             .filter(|label| !label.is_empty())
-            .unwrap_or_else(|| server.label());
+            .unwrap_or(server.label);
         let model_row = |row| {
             if supported {
                 self.model_row(row, defaults, models, &target, project, cx)

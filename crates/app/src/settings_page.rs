@@ -588,7 +588,7 @@ pub struct SettingsPage {
     providers: Entity<ProvidersView>,
     mcp_servers: Entity<mcp_servers::McpServersView>,
     source_control: Entity<tern_git_view::source_control::SourceControlView>,
-    new_threads: Entity<new_thread_defaults::NewThreadsView>,
+    new_threads: Entity<tern_providers_view::new_thread_defaults::NewThreadsView>,
     themes: Entity<themes::ThemesView>,
     /// Scrolls the shown section.
     scroll: ScrollHandle,
@@ -745,7 +745,7 @@ impl SettingsPage {
             providers,
             mcp_servers: cx.new(mcp_servers::McpServersView::new),
             source_control: source_control::view(window, cx),
-            new_threads: cx.new(new_thread_defaults::NewThreadsView::new),
+            new_threads: new_thread_defaults::view(cx),
             themes: cx.new(themes::ThemesView::new),
             scroll,
             provider_detail_scroll: ScrollHandle::new(),
@@ -1048,8 +1048,9 @@ impl SettingsPage {
         self.cancel_recording(cx);
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
-        self.new_threads
-            .update(cx, |view, cx| view.set_project(Some(project), cx));
+        self.new_threads.update(cx, |view, cx| {
+            view.set_project(Some(new_thread_defaults::project(project)), cx)
+        });
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.focus(window, cx);
         cx.notify();
