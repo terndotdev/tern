@@ -492,7 +492,12 @@ impl FilesPanel {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
-        if modifiers.platform && !modifiers.alt && !modifiers.shift && keystroke.key == "f" {
+        // Cmd+F on macOS and Ctrl+F on Linux, as the preview's find.
+        if tern_ui::shortcut::primary_only(modifiers)
+            && !modifiers.alt
+            && !modifiers.shift
+            && keystroke.key == "f"
+        {
             cx.stop_propagation();
             self.focus_search(window, cx);
             return;
@@ -1188,6 +1193,7 @@ pub fn absolute_path(root: &str, relative: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::Focusable as _;
     use gpui_kit::component::Root;
     use gpui_kit::{
         AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
@@ -1254,5 +1260,40 @@ mod tests {
         });
         bar.update(cx, |_, cx| cx.notify());
         assert!(name_in_view(6, cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_platforms_find_chord_focuses_the_search(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        let mut made = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let files = cx.new(|cx| FilesPanel::new(window, cx));
+            made = Some(files.clone());
+            Root::new(files, window, cx)
+        });
+        let files = made.unwrap();
+        // Cmd+F on macOS and Ctrl+F on Linux; the other platform's chord
+        // leaves the rows focused.
+        let (primary, other) = if cfg!(target_os = "linux") {
+            ("ctrl-f", "cmd-f")
+        } else {
+            ("cmd-f", "ctrl-f")
+        };
+        let search_focused = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            files.update_in(cx, |files, window, cx| {
+                files.query.focus_handle(cx).is_focused(window)
+            })
+        };
+        let focus_rows = |cx: &mut VisualTestContext| {
+            files.update_in(cx, |files, window, cx| window.focus(&files.focus, cx));
+            cx.run_until_parked();
+        };
+        focus_rows(cx);
+        cx.simulate_keystrokes(other);
+        assert!(!search_focused(cx), "{other} focused the search");
+        focus_rows(cx);
+        cx.simulate_keystrokes(primary);
+        assert!(search_focused(cx), "{primary} left the search unfocused");
     }
 }
