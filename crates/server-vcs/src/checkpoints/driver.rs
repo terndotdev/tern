@@ -8,7 +8,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use regex::Regex;
 use tern_server_files::node;
-use tern_server_provider::ids;
+use tern_server_ids as ids;
 
 use super::capture_index::{self, ClaimInput};
 use super::process::{

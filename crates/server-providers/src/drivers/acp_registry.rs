@@ -1,7 +1,7 @@
 //! The `acpRegistry` driver, as far as tern runs it: a local ACP agent at an absolute path to a
 //! plain ACP command, such as the dev Replay agent the harnesses configure. Until its first
 //! check its status is the command's, read without starting it; a check starts the agent and
-//! lists what its test session advertises (`tern_server_acp::probe`). Agents from the ACP
+//! lists what its test session advertises (`tern_server_acp_adapter::probe`). Agents from the ACP
 //! registry and commands that are not an absolute path to a file are listed as unavailable.
 
 use std::any::Any;
@@ -10,8 +10,10 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tern_server_acp::adapter::refusal;
-use tern_server_acp::probe::{AuthMethod, Configuration, ProbeFailure, Probed, probe_local_agent};
+use tern_server_acp_adapter::probe::{
+    AuthMethod, Configuration, ProbeFailure, Probed, probe_local_agent,
+};
+use tern_server_acp_adapter::refusal;
 
 use super::claude::models::{CustomModel, custom_models};
 use crate::driver::{CreateInput, Driver, Host, Instance, Metadata};
@@ -20,7 +22,7 @@ use crate::snapshot::{Check, ManagedSnapshot};
 pub const DRIVER: &str = "acpRegistry";
 
 /// What an entry tern does not run says.
-pub use tern_server_acp::adapter::{REGISTRY_AGENT, UNSUPPORTED_COMMAND};
+pub use tern_server_acp_adapter::{REGISTRY_AGENT, UNSUPPORTED_COMMAND};
 
 /// The driver. Its checks open their test session in `cwd`, the server's folder.
 pub struct AcpRegistryDriver {
@@ -333,12 +335,12 @@ mod tests {
         };
         let configuration = Configuration {
             models: vec![
-                tern_server_acp::probe::Model {
+                tern_server_acp_adapter::probe::Model {
                     id: "fast".into(),
                     name: "Fast".into(),
                     reasoning_effort: None,
                 },
-                tern_server_acp::probe::Model {
+                tern_server_acp_adapter::probe::Model {
                     id: "deep".into(),
                     name: "Deep".into(),
                     reasoning_effort: None,

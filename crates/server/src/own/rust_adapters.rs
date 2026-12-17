@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use serde_json::Value;
-use tern_server_acp::adapter::{AcpAdapter, AcpHost, SelfInvocation};
+use tern_server_acp_adapter::{AcpAdapter, AcpHost, SelfInvocation};
+use tern_server_acp_antigravity::driver::AntigravityFlavorDriver;
 use tern_server_claude::adapter::{ClaudeAdapter, ClaudeHost};
 use tern_server_claude::homes::Homes;
 use tern_server_claude::model::ModelCatalog;
@@ -137,9 +138,11 @@ fn acp_host(own: &Arc<Own>, environment: &HostEnvironment, started: &Started) ->
         resolve_attachment_path: Arc::new(move |attachment: &Value| {
             super::assets::names::resolve(&attachments_dir, attachment)
         }),
-        attachments_dir: own.assets.attachments_dir().into(),
-        server_version: crate::store::baseline::SERVER_VERSION.to_owned(),
-        antigravity: started.antigravity.sessions(),
+        drivers: vec![Arc::new(AntigravityFlavorDriver {
+            host: started.antigravity.sessions(),
+            attachments_dir: own.assets.attachments_dir().into(),
+            server_version: crate::store::baseline::SERVER_VERSION.to_owned(),
+        })],
     }
 }
 

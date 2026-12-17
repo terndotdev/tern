@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use tern_server_acp::runtime::{AcpRuntime, Options};
-use tern_server_acp::testing::{FakeAgent, runtime};
+use tern_server_acp_core::runtime::{AcpRuntime, Options};
+use tern_server_acp_core::testing::{FakeAgent, runtime};
 use tern_server_text_generation::Operation;
 
 use super::*;

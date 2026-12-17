@@ -4,8 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::json;
 
 use super::*;
+use crate::CreateInput;
+use crate::Driver;
 use crate::testing::{FakeDriver, host, ready};
-use crate::{CreateInput, Driver};
 
 async fn instance(driver: &FakeDriver, dir: &std::path::Path) -> Arc<dyn crate::Instance> {
     driver

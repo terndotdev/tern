@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use nix::sys::signal::SigSet;
 use tern_server::own;
-use tern_server_acp::antigravity::profile::{BROWSER_HELPER_SUBCOMMAND, run_browser_helper};
+use tern_server_acp_antigravity::profile::{BROWSER_HELPER_SUBCOMMAND, run_browser_helper};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -355,9 +355,10 @@ fn with_runtime(
 }
 
 /// `acp-mcp-bridge` and `acp-mcp-call`, which an ACP agent runs to reach the thread's MCP
-/// server (`tern_server_acp::mcp_bridge`). Nothing is logged: standard output is the agent's.
+/// server (`tern_server_acp_adapter::mcp_bridge`). Nothing is logged: standard output is the
+/// agent's.
 fn acp_mcp(command: &str, args: &[String]) -> ExitCode {
-    use tern_server_acp::mcp_bridge;
+    use tern_server_acp_adapter::mcp_bridge;
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

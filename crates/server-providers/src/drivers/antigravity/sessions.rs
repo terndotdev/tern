@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;
-use tern_server_acp::antigravity::host::{AntigravityHost, PreparedSpawn};
-use tern_server_acp::antigravity::profile::{ProfileInput, prepare_profile};
-use tern_server_acp::rpc::AcpError;
+use tern_server_acp_antigravity::host::{AntigravityHost, PreparedSpawn};
+use tern_server_acp_antigravity::profile::{ProfileInput, prepare_profile};
+use tern_server_acp_core::rpc::AcpError;
 use tokio::sync::watch;
 
 use super::installation::{Executable, ReleaseLease, Source};

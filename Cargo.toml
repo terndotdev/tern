@@ -60,7 +60,9 @@ tern-scheduled = { path = "crates/scheduled" }
 tern-scheduled-view = { path = "crates/scheduled-view" }
 tern-search = { path = "crates/search" }
 tern-search-view = { path = "crates/search-view" }
-tern-server-acp = { path = "crates/server-acp" }
+tern-server-acp-adapter = { path = "crates/server-acp-adapter" }
+tern-server-acp-antigravity = { path = "crates/server-acp-antigravity" }
+tern-server-acp-core = { path = "crates/server-acp-core" }
 tern-server-assets = { path = "crates/server-assets" }
 tern-server-auth = { path = "crates/server-auth" }
 tern-server-bridge = { path = "crates/server-bridge" }
@@ -69,6 +71,7 @@ tern-server-codex = { path = "crates/server-codex" }
 tern-server-command-output = { path = "crates/server-command-output" }
 tern-server-devices = { path = "crates/server-devices" }
 tern-server-files = { path = "crates/server-files" }
+tern-server-ids = { path = "crates/server-ids" }
 tern-server-mcp = { path = "crates/server-mcp" }
 tern-server-agent-tools = { path = "crates/server-agent-tools" }
 tern-server-projection = { path = "crates/server-projection" }

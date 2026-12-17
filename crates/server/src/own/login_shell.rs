@@ -504,7 +504,7 @@ mod tests {
     #[test]
     fn the_users_own_agy_is_found_on_the_login_shells_path_when_tern_starts_from_finder() {
         use std::os::unix::fs::PermissionsExt;
-        use tern_server_acp::antigravity::local::antigravity_instance;
+        use tern_server_acp_antigravity::local::antigravity_instance;
 
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("homebrew/bin");

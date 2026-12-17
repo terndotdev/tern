@@ -8,7 +8,7 @@
 //!   tagged errors a Rust adapter fails with; [`schema`]: the entities it reports, as their
 //!   schemas encode them.
 //! - [`ids`]: the id allocator (`IdAllocator.ts`), so every adapter names its rows as upstream's
-//!   does.
+//!   does, from `tern-server-ids`, which the server's other areas use without the adapters.
 //! - [`runtime_requests`]: the questions and approvals a session waits on.
 //! - [`mcp_sessions`]: what an adapter reads of a thread's prepared MCP session.
 //! - What every Rust adapter shares, ported from upstream's `shared` and `provider-core`
@@ -32,7 +32,6 @@ pub mod error;
 pub mod event;
 pub mod failure;
 pub mod grep_output;
-pub mod ids;
 pub mod instance_environment;
 pub mod instructions;
 pub mod js;
@@ -57,3 +56,4 @@ pub use error::AdapterError;
 pub use event::{EventSink, ProviderEvent, SessionEvent};
 pub use registry::Registry;
 pub use runtime_requests::RuntimeRequests;
+pub use tern_server_ids as ids;

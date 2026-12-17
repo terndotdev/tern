@@ -10,15 +10,15 @@ use futures_util::future::{BoxFuture, Shared};
 use std::time::Duration;
 
 use serde_json::Value;
-use tern_server_acp::antigravity::auth::{
+use tern_server_acp_antigravity::auth::{
     AuthorizationUrlSink, is_antigravity_sign_in_required_error,
 };
-use tern_server_acp::antigravity::local::local_agy_environment;
-use tern_server_acp::antigravity::native::session_files::remove_session_files;
-use tern_server_acp::antigravity::setup::{NoClient, SetupLaunch, setup_runtime_options};
-use tern_server_acp::antigravity::{antigravity_model_options, antigravity_thinking_config};
-use tern_server_acp::rpc::AcpError;
-use tern_server_acp::runtime::{AcpRuntime, ClientHandler, RuntimeEvent, StartResult};
+use tern_server_acp_antigravity::local::local_agy_environment;
+use tern_server_acp_antigravity::native::session_files::remove_session_files;
+use tern_server_acp_antigravity::setup::{NoClient, SetupLaunch, setup_runtime_options};
+use tern_server_acp_antigravity::{antigravity_model_options, antigravity_thinking_config};
+use tern_server_acp_core::rpc::AcpError;
+use tern_server_acp_core::runtime::{AcpRuntime, ClientHandler, RuntimeEvent, StartResult};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::sessions::{Failure, Prepared};
@@ -294,7 +294,7 @@ pub(crate) async fn publish(
                         let _ = acknowledge.send(());
                     }
                     RuntimeEvent::Parsed(parsed) if current(&core) => {
-                        use tern_server_acp::model::AcpParsedSessionEvent as Parsed;
+                        use tern_server_acp_core::model::AcpParsedSessionEvent as Parsed;
                         match parsed {
                             Parsed::ConfigOptionsUpdated { config_options, .. } => {
                                 core.config_options_updated(&config_options, true);

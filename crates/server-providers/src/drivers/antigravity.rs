@@ -43,9 +43,6 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tern_server_acp::antigravity::host::AntigravityHost;
-use tern_server_acp::antigravity::native::runtime_temp::retire_runtime_temp_dirs;
-use tern_server_acp::antigravity::profile::BrowserHelper;
 
 use crate::auth::{AuthFlow, Binding};
 use crate::driver::{CreateInput, Driver, Host, Instance, Metadata};
@@ -56,6 +53,9 @@ use installer::release::Releases;
 use probe::{LocalAuth, Rejections, Update};
 use settings::{Mode, Settings};
 use status::{Probe, Status};
+use tern_server_acp_antigravity::host::AntigravityHost;
+use tern_server_acp_antigravity::native::runtime_temp::retire_runtime_temp_dirs;
+use tern_server_acp_antigravity::profile::BrowserHelper;
 
 pub use keychain::login_keychain;
 pub use probe::KeychainReader;
@@ -547,7 +547,7 @@ impl Core {
         } else {
             "agy"
         };
-        tern_server_acp::antigravity::local::resolve_command_path(
+        tern_server_acp_antigravity::local::resolve_command_path(
             command,
             &self.settings.environment,
         )
