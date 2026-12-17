@@ -965,7 +965,6 @@ pub fn stop_reached(
         .query_row([thread_id, run_id], |row| row.get(0))
 }
 
-/// A provider whose active steering takes no attachments restarts its turn for them.
 /// The queued run, parked until `target_run_id`'s turn runs (`steerWhenReadyRunId`).
 pub fn park_event(
     thread_id: &str,

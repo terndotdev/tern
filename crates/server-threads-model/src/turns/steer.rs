@@ -84,7 +84,7 @@ pub fn selection_change(
     }
 }
 
-/// Whether `attachments` force an interrupt-restart because active steering refuses them.
+/// A provider whose active steering takes no attachments restarts its turn for them.
 pub fn attachments_need_restart(turns: &Value, attachments: &[Value]) -> bool {
     !attachments.is_empty() && turns["activeSteeringAcceptsAttachments"] == false
 }
