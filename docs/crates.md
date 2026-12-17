@@ -26,7 +26,7 @@ Third-party crates tern patches sit outside them too. They live on branches of t
 5. **Each feature has a logic crate and a view crate.** `tern-<feature>` is GPUI-free, so `cargo test -p tern-<feature>` links no GPUI. `tern-<feature>-view` holds its GPUI views and depends only on `tern-ui`, its own logic, Core, and other features' interfaces.
 6. **Each feature has fakes and, where it can run alone, an example.** Fakes sit behind a `testing` cargo feature of the crate they fake. A view crate that can run alone has `examples/` that open its view on fakes or on a scratch server, such as `cargo run -p tern-git-view --example changes`.
 7. **The app only composes.** It holds no feature logic or feature view. The views that read the workspace's state are the exception until the workspace hands each feature its state (see What stays).
-8. **No cycles and no sibling implementation edges.** `scripts/check-layers.py` enforces the layer order and rules 1, 4 and 5 in CI.
+8. **No cycles and no sibling implementation edges.** `scripts/check-layers.py` enforces the layer order and rules 1, 4 and 5 in CI, and keeps each crate within a size budget ([Budgets](#budgets)).
 9. **`serde_json` has one feature set.** The root `[workspace.dependencies]` turns on `float_roundtrip`, `preserve_order` and `raw_value` for every crate, client and server alike, and a crate takes it with `serde_json.workspace = true` and no `features`. Cargo unifies features per build, so a crate that asked for its own would give the crates beside it a different `serde_json::Map` depending on the command: GPUI turns on `preserve_order` for the app, but `cargo test -p tern-protocol` alone used to sort keys. With one set, objects keep the order they came in everywhere, as upstream's JavaScript does, and switching between `-p` and `--workspace` builds does not compile `serde_json` and everything above it again.
 
 ## A feature's parts in Rust
@@ -244,6 +244,22 @@ tier = "core"          # app, feature or core; server crates only
 It also fails when more than one server crate is the app tier.
 
 A dev-dependency may also use another feature's logic crate for its `testing` fakes. An edge that breaks a rule would be listed in `scripts/layers-allowed.txt` (`from -> to`), and the check fails on a listed edge that no longer breaks one, so the list only shrinks. Each stage deleted the lines it fixed, and the file has been empty since stage 12. Keep it so: a new edge that breaks a rule is a design question, not a line to add.
+
+### Budgets
+
+The same script checks how heavy each crate is. Cargo checks and compiles a crate as one unit, so an edit to a large one waits for all of it, and an edit to a crate many others use rebuilds them too.
+
+| Crate | Warns above | Fails above |
+| --- | --- | --- |
+| Any crate | 12,000 lines | 20,000 lines |
+| A hub, which 10 or more workspace crates depend on | | 5,000 lines |
+
+- **Lines** are the non-test lines of Rust under `src/`, comments and blank lines included (`scripts/crate_size.py`). Items under `#[cfg(test)]` and the files of modules declared that way do not count. Code behind a `testing` feature does.
+- **Dependents** are the crates that name the crate in `[dependencies]` or `[build-dependencies]`. Dev-dependencies do not count.
+- **Hubs** are listed in `scripts/hubs.txt`. The check fails until a new hub is added there, and until a crate that is no longer one is removed, so a new hub shows up in review.
+- **Crates over budget** are listed in `scripts/sizes-allowed.txt`, each with the issue that will split it. The list only shrinks: the check fails on a crate the base branch does not list and on a listed crate that fits its budget again. A crate that goes over budget is split, not listed.
+
+A change to a hub's public API goes in its own pull request, before the feature that needs it, as a bump of the upstream baseline goes in its own commit. The rebuild it costs every other branch then happens once, and its review is about the API alone. A type only one feature uses belongs in that feature's crate, not in a hub.
 
 ## Generics and dyn
 

@@ -1,0 +1,228 @@
+"""Tests for the budgets in scripts/check-layers.py: which lines count as
+non-test, when a crate is over its budget, and that the list of crates allowed
+over it only shrinks.
+
+usage: python3 -B -m unittest discover -s scripts -p 'test_*.py'
+"""
+
+import contextlib
+import importlib.util
+import io
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import crate_size
+
+SCRIPT = Path(__file__).with_name("check-layers.py")
+spec = importlib.util.spec_from_file_location("check_layers", SCRIPT)
+check_layers = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check_layers)
+
+
+class NonTestLines(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.crate = Path(folder.name)
+
+    def count(self, **files):
+        for name, source in files.items():
+            path = self.crate / "src" / (name.replace("__", "/") + ".rs")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source)
+        return crate_size.non_test_lines(str(self.crate))
+
+    def test_comments_and_blank_lines_count_and_test_modules_do_not(self):
+        source = "//! Doc.\n\nfn a() {}\n\n#[cfg(test)]\nmod tests {\n    fn b() {}\n}\n"
+        self.assertEqual(self.count(lib=source), 4)
+
+    def test_only_src_counts(self):
+        (self.crate / "tests").mkdir()
+        (self.crate / "tests" / "all.rs").write_text("fn a() {}\n")
+        self.assertEqual(self.count(lib="fn a() {}\n"), 1)
+
+    def test_a_test_modules_files_do_not_count(self):
+        self.assertEqual(
+            self.count(
+                lib="mod a;\n#[cfg(test)]\nmod tests;\n",
+                tests="mod more;\n",
+                tests__more="fn a() {}\n",
+                a='#[cfg(test)]\n#[path = "a_checks.rs"]\nmod tests;\n#[cfg(test)]\nmod fakes;\n',
+                a_checks="fn a() {}\n",
+                a__fakes="fn a() {}\n",
+                fakes="fn counted() {}\n",
+            ),
+            2,
+        )
+
+    def test_a_file_that_is_all_tests_does_not_count(self):
+        self.assertEqual(self.count(lib="fn a() {}\n", a="#![cfg(test)]\nfn a() {}\n"), 1)
+
+    def test_brackets_in_text_do_not_end_a_test_module(self):
+        source = (
+            "#[cfg(test)]\nmod tests {\n"
+            "    const A: &str = \"}\";\n    const B: &str = r#\"}\"}\"#;\n"
+            "    const C: char = '}'; // }\n    fn d<'a>(a: &'a str) {}\n}\nfn e() {}\n"
+        )
+        self.assertEqual(self.count(lib=source), 1)
+
+    def test_a_field_ends_at_its_comma_and_a_function_does_not(self):
+        source = (
+            "struct A {\n    #[cfg(test)]\n    pub a: u8,\n    b: u8,\n}\n"
+            "#[cfg(test)]\nfn c<A, B>(\n    a: A,\n    b: B,\n) {\n}\n"
+        )
+        self.assertEqual(self.count(lib=source), 3)
+
+    def test_code_other_builds_compile_counts(self):
+        for condition in (
+            'any(test, feature = "testing")',
+            "not(test)",
+            'any(target_os = "macos", test)',
+            'feature = "test"',
+        ):
+            with self.subTest(condition):
+                self.assertEqual(self.count(lib=f"#[cfg({condition})]\nfn a() {{}}\n"), 2)
+        self.assertEqual(self.count(lib="#[cfg(all(unix, test))]\nfn a() {}\n"), 0)
+
+
+class Dependents(unittest.TestCase):
+    def test_normal_and_build_dependencies_count_once_and_dev_ones_do_not(self):
+        def package(name, *dependencies):
+            return {
+                "name": name,
+                "dependencies": [{"name": on, "kind": kind} for on, kind in dependencies],
+            }
+
+        packages = [
+            package("wire"),
+            package("a", ("wire", None), ("wire", "build"), ("wire", "dev"), ("serde", None)),
+            package("b", ("wire", "build")),
+            package("c", ("wire", "dev")),
+        ]
+        self.assertEqual(
+            check_layers.count_dependents(packages), {"wire": 2, "a": 0, "b": 0, "c": 0}
+        )
+
+
+class Budgets(unittest.TestCase):
+    def check(self, lines, dependents=0, hubs=(), allowed=(), base=None):
+        return check_layers.check_sizes(
+            {"tern-a": lines},
+            {"tern-a": dependents},
+            set(hubs),
+            dict.fromkeys(allowed, "#1"),
+            None if base is None else dict.fromkeys(base, "#1"),
+        )
+
+    def assertProblem(self, result, text):
+        problems, _ = result
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(text, problems[0])
+
+    def test_a_crate_warns_above_12k_and_fails_above_20k(self):
+        self.assertEqual(self.check(12_000), ([], []))
+        problems, warnings = self.check(12_001)
+        self.assertEqual((problems, len(warnings)), ([], 1))
+        self.assertEqual(self.check(20_000)[0], [])
+        self.assertProblem(self.check(20_001), "over the budget of 20,000")
+
+    def test_a_hub_fails_above_5k(self):
+        self.assertEqual(self.check(5_000, 10, ["tern-a"]), ([], []))
+        self.assertProblem(self.check(5_001, 10, ["tern-a"]), "over a hub's budget of 5,000")
+        self.assertEqual(self.check(5_001, 9), ([], []))
+
+    def test_the_hub_list_matches_the_hubs(self):
+        self.assertProblem(self.check(1, 10), "new hub")
+        self.assertProblem(self.check(1, 9, ["tern-a"]), "only 9 dependents")
+
+    def test_an_allowed_crate_passes_until_it_fits(self):
+        self.assertEqual(self.check(20_001, allowed=["tern-a"], base=["tern-a"]), ([], []))
+        self.assertEqual(
+            self.check(5_001, 10, ["tern-a"], allowed=["tern-a"], base=["tern-a"]), ([], [])
+        )
+        self.assertProblem(self.check(20_000, allowed=["tern-a"], base=["tern-a"]), "fit")
+
+    def test_the_allowed_list_gains_no_crate(self):
+        self.assertProblem(self.check(20_001, allowed=["tern-a"], base=[]), "only shrinks")
+
+    def test_a_listed_name_is_a_crate(self):
+        self.assertProblem(self.check(1, hubs=["tern-gone"]), "no crate")
+        self.assertProblem(self.check(1, allowed=["tern-gone"]), "no crate")
+
+    def test_an_allowed_crate_names_its_issue(self):
+        parse = check_layers.parse_sizes_allowed
+        self.assertEqual(parse("# Why.\n\ntern #462\n", "list"), {"tern": "#462"})
+        for line in ("tern", "tern 462", "tern #soon", "tern #462 later"):
+            with self.subTest(line), self.assertRaises(SystemExit):
+                parse(line, "list")
+
+
+class Base(unittest.TestCase):
+    """The list is compared with the commit the branch left, or the queue's base."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        # A git that calls this test, such as a rebase's, sets GIT_DIR.
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_"))}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        for patch in (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(check_layers, "ROOT", folder.name),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.git("init", "-q", "-b", "main")
+
+    def git(self, *args):
+        identity = ["-c", "user.name=ci", "-c", "user.email=ci@example.invalid"]
+        return subprocess.run(
+            ["git", *identity, *args], cwd=self.root, check=True, text=True, capture_output=True
+        ).stdout.strip()
+
+    def commit(self, allowed):
+        path = self.root / check_layers.SIZES_ALLOWED
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(allowed)
+        self.git("add", ".")
+        self.git("commit", "-q", "--allow-empty", "-m", "list")
+        return self.git("rev-parse", "HEAD")
+
+    def test_a_branch_is_compared_with_where_it_left_main(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.commit("tern #462\n"))
+        self.commit("tern #462\ntern-a #1\n")
+        self.assertEqual(check_layers.base_sizes_allowed(), {"tern": "#462"})
+
+    def test_ci_compares_with_the_events_base(self):
+        base = self.commit("tern #462\n")
+        head = self.commit("tern #462\ntern-a #1\n")
+        event = {"merge_group": {"base_sha": base, "head_sha": head}}
+        previous = os.getcwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, previous)
+        with mock.patch.object(check_layers.ci_changes, "read_event", return_value=event):
+            for name, expected in (
+                ("pull_request", {"tern": "#462"}),
+                ("merge_group", {"tern": "#462"}),
+                ("push", None),
+            ):
+                with self.subTest(name), mock.patch.dict(os.environ, GITHUB_EVENT_NAME=name):
+                    self.assertEqual(check_layers.base_sizes_allowed(), expected)
+
+    def test_without_a_base_or_its_list_nothing_is_compared(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "before the list")
+        message = io.StringIO()
+        with contextlib.redirect_stderr(message):
+            self.assertIsNone(check_layers.base_sizes_allowed())
+        self.assertIn("git fetch origin main", message.getvalue())
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertIsNone(check_layers.base_sizes_allowed())
+
+
+if __name__ == "__main__":
+    unittest.main()

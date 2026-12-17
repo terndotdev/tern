@@ -79,6 +79,7 @@ An issue is the brief for the work it asks for, so write it to be done without f
   - Only the pull request whose base is `main` is merged or has auto-merge on. An upper one merged into the branch below folds both into one large pull request.
   - When the one below merges, GitHub retargets the next to `main`. Rebase it, then mark it ready.
 - **Changes below:** when review changes something an upper pull request uses, rebase the upper branch locally if needed to catch conflicts or behavior shifts, and add a "Changed below this PR" section to its body when you push it. Do not push upper draft pull requests after every commit, fix or merge below; push an upper pull request once it becomes the next one on `main`, or once the changes below have settled, so CI does not re-run on every step.
+- **Hub crates:** a change to the public API of a crate in `scripts/hubs.txt` goes in its own pull request, before the feature that needs it ([docs/crates.md](docs/crates.md#budgets)).
 - **Replacing code:** new code that replaces old code can land dormant behind an opt-in that the tests set. A last, small pull request makes it the default and removes the old code.
 
 ### Commits
@@ -119,7 +120,7 @@ Merging needs `check` and `codex-review`. `main` merges by squash only, through 
 scripts/verify                             # every change: formats, lints and tests what it affects
 HOME=<scratch dir> TERN_KEYCHAIN=off cargo test -p tern-server --locked -- --ignored  # when the server changes: the tests that need Node
 ./scripts/check-colors.sh                  # when a view changes: colors come from the theme
-./scripts/check-layers.py                  # when a crate or dependency changes
+./scripts/check-layers.py                  # when a crate grows or its dependencies change
 python3 -B -m unittest discover -s scripts -p 'test_*.py'  # when a script changes
 ./scripts/check-bridge.sh                  # when bridge/ changes
 ```
