@@ -14,6 +14,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -41,6 +42,7 @@ CARGO = """#!/bin/sh
 [ "$1" = metadata ] && echo '{"packages": [{"name": "tern-git"}]}' && exit
 echo "$*" >> "$CALLS"
 [ -e fail ] && exit 101
+[ -e stall ] && { sleep 60 & echo $! > "$CALLS.child"; wait; }
 [ -e touch ] && echo changed >> Cargo.lock
 mkdir -p "$CARGO_TARGET_DIR/debug/deps"
 touch "$CARGO_TARGET_DIR/debug/deps/$(head -n 1 Cargo.lock).o"
@@ -52,7 +54,6 @@ cat version
 
 def copy_tree(source, destination):
     shutil.copytree(source, destination, dirs_exist_ok=True)
-    return True
 
 
 class SeedTarget(unittest.TestCase):
@@ -180,6 +181,24 @@ class SeedTarget(unittest.TestCase):
         self.assertIn("failed, so the seed stays as it was", output)
         self.assertEqual(self.objects(self.seeds), ["one.o"])
         self.assert_stale("Cargo.lock")
+
+    def test_a_build_that_stalls_is_stopped_with_what_it_started(self):
+        self.build()
+        self.write("Cargo.lock", "two\n")
+        self.write("stall", "")
+        with mock.patch.object(seed_target, "BUILD_SECONDS", 1):
+            code, output = self.run_script()
+        self.assertEqual(code, 1)
+        self.assertIn("did not end within 1 seconds", output)
+        self.assertEqual(self.objects(self.seeds), ["one.o"])
+        child = int(Path(f"{self.calls}.child").read_text())
+        end = time.monotonic() + 30
+        with self.assertRaises(ProcessLookupError):
+            while time.monotonic() < end:
+                os.kill(child, 0)
+                time.sleep(0.02)
+        (self.checkout / "stall").unlink()
+        self.build()
 
     def test_a_checkout_that_changes_during_the_build_makes_no_seed(self):
         self.write("touch", "")

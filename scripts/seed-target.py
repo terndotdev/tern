@@ -53,11 +53,38 @@ import cargo_path  # noqa: E402
 import cargo_slot  # noqa: E402
 
 LOCKFILE = "Cargo.lock"
+# Each is many times what the slowest such command takes, so only a stall reaches it.
+BUILD_SECONDS = 60 * 60
+OTHER_SECONDS = 10 * 60
 HEADER = re.compile(r"\s*\[+\s*([\w-]+)")
 
 
 class Problem(Exception):
     """What stops the run, said to the person who started it."""
+
+
+def finish(command, seconds, **options):
+    """Runs the command to its end and returns its exit code, its output and its errors.
+
+    Out of time, or when this process is stopped, it ends the command with every
+    process it started: cargo's compilers would go on without it.
+    """
+    try:
+        child = subprocess.Popen(command, start_new_session=True, **options)
+    except OSError as error:
+        raise Problem(f"Could not run {command[0]}: {error.strerror}") from None
+    try:
+        output, errors = child.communicate(timeout=seconds)
+    except BaseException as stop:
+        with contextlib.suppress(OSError):  # It just ended.
+            os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+        if isinstance(stop, subprocess.TimeoutExpired):
+            raise Problem(
+                f"{' '.join(command)} did not end within {seconds} seconds, so it was stopped"
+            ) from None
+        raise
+    return child.returncode, output, errors
 
 
 # --- The key ----------------------------------------------------------------
@@ -86,15 +113,13 @@ def profiles(manifest):
 def compiler():
     """The compiler's version, which moves under a toolchain file that names only `1.99`."""
     command = [os.environ.get("RUSTC") or "rustc", "-vV"]
-    try:
-        result = subprocess.run(
-            command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-        )
-    except OSError as error:
-        raise Problem(f"Could not run {command[0]}: {error.strerror}") from None
-    if result.returncode != 0:
-        raise Problem(f"{' '.join(command)} failed:\n{result.stderr.strip()}")
-    return result.stdout
+    pipe = subprocess.PIPE
+    code, version, errors = finish(
+        command, OTHER_SECONDS, cwd=ROOT, stdout=pipe, stderr=pipe, text=True
+    )
+    if code != 0:
+        raise Problem(f"{' '.join(command)} failed:\n{errors.strip()}")
+    return version
 
 
 def flags():
@@ -192,18 +217,17 @@ def remove(folder):
 def run(command, env):
     print(f"$ {' '.join(command)}", file=sys.stderr, flush=True)
     with cargo_slot.held(command, ROOT) as variables:
-        try:
-            code = subprocess.run(command, cwd=ROOT, env={**env, **variables}).returncode
-        except OSError as error:
-            raise Problem(f"Could not run {command[0]}: {error.strerror}") from None
+        code, _, _ = finish(command, BUILD_SECONDS, cwd=ROOT, env={**env, **variables})
     if code != 0:
         raise Problem(f"{' '.join(command)} failed, so the seed stays as it was.")
 
 
 def asked(command):
     """What a cargo command that builds nothing answers, or None when it fails."""
-    result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    return result.stdout if result.returncode == 0 else None
+    code, answer, _ = finish(
+        command, OTHER_SECONDS, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
+    return answer if code == 0 else None
 
 
 def build_commands():
@@ -295,13 +319,16 @@ def check(seed):
 
 
 def copy_tree(source, destination):
-    """Clones the folder, whole or not at all, and returns whether it did."""
+    """Clones the folder, whole or not at all, and returns why it did not, or None."""
     partial = f"{destination}.cloning-{os.getpid()}"
     try:
-        if subprocess.run(["/bin/cp", "-c", "-R", "-p", source, partial]).returncode != 0:
-            return False
+        code, _, _ = finish(["/bin/cp", "-c", "-R", "-p", source, partial], OTHER_SECONDS)
+        if code != 0:
+            return f"cp could not clone {source}"
         os.rename(partial, destination)
-        return True
+        return None
+    except Problem as problem:
+        return str(problem)
     finally:
         shutil.rmtree(partial, ignore_errors=True)
 
@@ -332,8 +359,9 @@ def clone_into(seed, destination):
         # Most dependencies outlive a change of Cargo.lock, and none outlives the others.
         if changed not in ([], [LOCKFILE]):
             return f"the seed is stale ({', '.join(changed)} changed). Run scripts/seed-target.py"
-        if not copy_tree(seed.target, destination):
-            return f"cp could not clone {seed.target}"
+        reason = copy_tree(seed.target, destination)
+        if reason:
+            return reason
     print(f"Cloned the seed into {destination}.")
     if changed:
         print(
