@@ -74,7 +74,7 @@ scripts/seed-target.py --check         # whether the seed fits this checkout (ex
 ```
 
 - The seed is current while `Cargo.lock`, the toolchain, the `[profile.*]` sections of `Cargo.toml` and the compiler flags in the environment (`RUSTFLAGS`, `CARGO_PROFILE_*`) are the ones it was built with. When a merge changes one, update a checkout of `main` and run `scripts/seed-target.py` there again. It does nothing while the seed is current, so it can run after every merge.
-- A rebuild starts from an empty folder and replaces the seed when it is done, so objects of old dependencies never pile up in it. It needs room for a second seed meanwhile, and clones go on from the old one.
+- A rebuild starts from an empty folder and replaces the seed when it is done, so objects of old dependencies never pile up in it. It takes about 20 minutes and 30 GB on an external SSD, with the old seed kept until it is done, so clones go on meanwhile.
 - It holds the workspace's build, lints and tests, and each crate's lints on their own, because Cargo picks other features for a dependency when a command names one crate. The first `cargo test -p <crate>` in a clone can still compile some dependencies.
 - `--clone` fills only an empty or new folder. When there is no seed, the seed is for another toolchain, profile or flags, or the volume cannot clone, it says so and leaves the folder empty, and the first build compiles everything. A seed whose `Cargo.lock` alone is old is still cloned, since most dependencies in it are still good.
 
