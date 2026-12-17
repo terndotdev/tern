@@ -134,7 +134,7 @@ if (($# == 0)); then
 	set -- \
 		tern:bin=tern \
 		tern-server:lib \
-		tern-server-acp \
+		tern-server-acp-adapter \
 		tern-server-threads \
 		tern-server-vcs \
 		tern-server-claude \

@@ -19,7 +19,7 @@ use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure}
 use super::Session;
 use super::finalize::{FinalizeOptions, TurnEnd};
 use super::state::{ActiveTurn, State};
-use crate::adapter::tool_item::{ProjectedToolStatus, tool_status};
+use crate::tool_item::{ProjectedToolStatus, tool_status};
 
 /// `ACP_DEFERRED_FINALIZE_DEBOUNCE`.
 const DEFERRED_FINALIZE_DEBOUNCE: Duration = Duration::from_millis(3000);

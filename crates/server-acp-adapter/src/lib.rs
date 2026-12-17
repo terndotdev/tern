@@ -4,10 +4,9 @@
 //!
 //! [`AcpAdapter`] takes the `acpRegistry` and `antigravity` rows of the server's registry. It
 //! runs a local `acpRegistry` instance at an absolute path to its program on the generic
-//! flavor, and every Antigravity instance on the flavor its driver gives
-//! ([`AcpHost::drivers`]). Any other `acpRegistry` instance, such as
-//! an agent from the ACP registry, fails with what tern runs instead, and so does an agent that
-//! speaks ACP v2, which tern's client does not speak.
+//! flavor, and every Antigravity instance on the flavor its driver gives ([`AcpHost::drivers`]).
+//! Any other `acpRegistry` instance, such as an agent from the ACP registry, fails with what tern
+//! runs instead, and so does an agent that speaks ACP v2, which tern's client does not speak.
 //!
 //! - `host`: what the server lends the adapter.
 //! - `instance`: which instances it runs, and how their agent starts.
@@ -16,10 +15,14 @@
 //! - `tool_item`: how a tool call reads as a turn item.
 //! - `usage`: a turn's token usage from its prompts.
 //! - `schema`: events as upstream's schemas encode them.
+//! - [`mcp_bridge`]: how an agent reaches the thread's MCP server, as `tern-server` subcommands.
+//! - [`probe`]: a check of a local agent, for its provider row.
 
 mod host;
 pub(crate) mod instance;
 mod mcp;
+pub mod mcp_bridge;
+pub mod probe;
 mod schema;
 mod session;
 pub(crate) mod tool_item;
@@ -28,9 +31,8 @@ mod usage;
 use std::sync::Arc;
 
 use serde_json::Value;
-use tern_server_acp_core::capabilities;
-use tern_server_acp_core::errors;
 use tern_server_acp_core::flavor::{Flavor, Generic, LocalInstance};
+use tern_server_acp_core::{capabilities, errors};
 use tern_server_provider::adapter::{Answer, Opened, ProviderAdapter, SessionRuntime};
 use tern_server_provider::selection_transition::acp_selection_transition;
 use tern_server_provider::{AdapterError, EventSink};

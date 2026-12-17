@@ -2,7 +2,6 @@
 # issue that will split it. scripts/check-layers.py fails on a crate added here
 # and on one that fits its budget again, so the list only shrinks.
 tern #462
-tern-server-acp #463
 tern-server-threads #464
 # No issue splits these two yet, so they name the one that set the budgets.
 tern-protocol #461

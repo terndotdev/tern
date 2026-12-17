@@ -16,7 +16,7 @@ use super::prompt::PromptParts;
 use super::state::{ActiveTurn, State};
 use super::text::remember_snapshot_message;
 use super::{NativeIds, Session, now};
-use crate::adapter::schema::object;
+use crate::schema::object;
 
 /// `ACP_LOADED_COMMANDS_WAIT`: agents may advertise a loaded session's commands shortly after
 /// answering `session/load`.

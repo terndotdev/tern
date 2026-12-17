@@ -16,7 +16,7 @@ use tern_server_provider::{AdapterError, Opened};
 use tokio::sync::mpsc;
 
 use super::{AcpSessionRuntime, Session, open};
-use crate::adapter::{AcpHost, SelfInvocation};
+use crate::{AcpHost, SelfInvocation};
 
 pub(super) fn host() -> Arc<AcpHost> {
     Arc::new(AcpHost {

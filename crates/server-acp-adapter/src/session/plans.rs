@@ -8,8 +8,8 @@ use tern_server_wire::uri::encode_uri_component;
 
 use super::state::{PlanOrigin, PlanState, State};
 use super::{NativeIds, Session, now};
-use crate::adapter::schema::object;
-use crate::adapter::tool_item::non_empty_text;
+use crate::schema::object;
+use crate::tool_item::non_empty_text;
 
 impl Session {
     /// `emitPlan`.
@@ -163,7 +163,7 @@ impl Session {
         })));
         self.emit(tern_server_provider::ProviderEvent::PlanUpdated {
             driver: self.driver.into(),
-            plan: crate::adapter::schema::plan(&plan),
+            plan: crate::schema::plan(&plan),
         });
         let mut item = object(json!({
             "id": ids.turn_item(&origin.native_item_id),

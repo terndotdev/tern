@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 
 use super::handler::Handler;
 use super::{Session, open};
-use crate::adapter::{AcpHost, SelfInvocation};
+use crate::{AcpHost, SelfInvocation};
 
 /// A session whose runtimes run on FakeAgents, one per runtime it starts.
 pub(super) fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeAgent>) {

@@ -15,7 +15,7 @@ use super::Session;
 use super::finalize::{FinalizeOptions, TurnEnd};
 use super::follow::{AppContextOffer, PromptRun};
 use super::prompt::{app_context_pair, format_app_context_entry, unsent_app_context};
-use crate::adapter::tool_item::ProjectedToolStatus;
+use crate::tool_item::ProjectedToolStatus;
 
 impl Session {
     /// `steerTurn`: an agent that steers with a prompt gets the message as one; any other

@@ -1,6 +1,6 @@
 [package]
-name = "tern-server-acp"
-description = "tern-server's ACP agents: the client, the generic ACP adapter and its drivers"
+name = "tern-server-acp-adapter"
+description = "tern-server's generic ACP adapter, the check of a local agent and the MCP commands agents run"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

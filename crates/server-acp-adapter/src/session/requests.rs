@@ -24,7 +24,7 @@ use tokio::sync::oneshot;
 
 use super::state::{PendingAnswer, PendingRequest, State};
 use super::{NativeIds, Session, now};
-use crate::adapter::schema::object;
+use crate::schema::object;
 
 /// The runtime policy a turn carries, as the client policy reads it.
 pub(crate) fn runtime_policy(policy: &Value) -> AcpRuntimePolicy {

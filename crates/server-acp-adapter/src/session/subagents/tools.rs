@@ -14,8 +14,8 @@ use super::super::state::State;
 use super::super::tools::should_persist_tool_update;
 use super::super::{NativeIds, Session, now};
 use super::SubagentKey;
-use crate::adapter::schema;
-use crate::adapter::tool_item::{
+use crate::schema;
+use crate::tool_item::{
     ProjectedToolStatus, append_tool_content_text, is_completed_status, tool_status,
 };
 

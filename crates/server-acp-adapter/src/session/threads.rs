@@ -67,9 +67,9 @@ impl Session {
         }
         .await;
         match ensured {
-            Ok(thread) => Ok(Value::Object(crate::adapter::schema::ordered(
+            Ok(thread) => Ok(Value::Object(crate::schema::ordered(
                 &thread,
-                crate::adapter::schema::PROVIDER_THREAD,
+                crate::schema::PROVIDER_THREAD,
             ))),
             Err(cause) => {
                 let error =
@@ -150,7 +150,7 @@ impl Session {
         thread.insert("providerSessionId".into(), json!(self.provider_session_id));
         thread.insert("status".into(), json!("idle"));
         thread.insert("updatedAt".into(), json!(now()));
-        crate::adapter::schema::ordered(&thread, crate::adapter::schema::PROVIDER_THREAD)
+        crate::schema::ordered(&thread, crate::schema::PROVIDER_THREAD)
     }
 
     /// `readThreadSnapshot`.

@@ -16,7 +16,7 @@ use tokio::time::Instant;
 use super::Session;
 use super::finalize::{FinalizeOptions, TurnEnd};
 use super::state::State;
-use crate::adapter::tool_item::{ProjectedToolStatus, tool_status};
+use crate::tool_item::{ProjectedToolStatus, tool_status};
 
 /// `ACP_PROMPT_INACTIVITY_SLICE_MILLIS`: the watchdog looks again at least this often.
 const SLICE: Duration = Duration::from_secs(60);

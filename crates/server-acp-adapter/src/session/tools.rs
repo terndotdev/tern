@@ -18,8 +18,8 @@ use tern_server_provider::mcp_tool_presentation::mcp_tool_presentation;
 
 use super::state::State;
 use super::{NativeIds, Session, now};
-use crate::adapter::schema::object;
-use crate::adapter::tool_item::{
+use crate::schema::object;
+use crate::tool_item::{
     ProjectedToolStatus, acp_mcp_tool_call_output, is_completed_status, node_status,
     set_tool_output_text, standard_tool_item, tool_status,
 };
@@ -195,14 +195,14 @@ impl Session {
                     tool_call
                         .data
                         .get("compactionError")
-                        .and_then(crate::adapter::tool_item::text_from_unknown)
+                        .and_then(crate::tool_item::text_from_unknown)
                 })
                 .flatten()
                 .filter(|summary| !summary.is_empty())
                 .or_else(|| {
                     raw_output
                         .as_ref()
-                        .and_then(crate::adapter::tool_item::text_from_unknown)
+                        .and_then(crate::tool_item::text_from_unknown)
                 });
             if let Some(summary) = summary {
                 item.insert("summary".into(), json!(summary));

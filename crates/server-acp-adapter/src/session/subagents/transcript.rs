@@ -26,8 +26,8 @@ use tokio::sync::watch;
 use super::super::state::State;
 use super::super::{NativeIds, Session, now};
 use super::SubagentKey;
-use crate::adapter::schema;
-use crate::adapter::tool_item::{
+use crate::schema;
+use crate::tool_item::{
     ProjectedToolStatus, acp_mcp_tool_call_output, is_completed_status, standard_tool_item,
     tool_status,
 };

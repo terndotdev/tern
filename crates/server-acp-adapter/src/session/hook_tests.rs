@@ -12,7 +12,7 @@ use tern_server_acp_core::runtime::RuntimeEvent;
 use tern_server_provider::adapter::{Operation, SessionRuntime};
 
 use super::tests::{Harness, host, opened_on, opened_with, start, turn};
-use crate::adapter::AcpHost;
+use crate::AcpHost;
 
 #[derive(Default)]
 struct Hooked {

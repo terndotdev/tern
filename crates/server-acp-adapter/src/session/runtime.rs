@@ -17,7 +17,7 @@ pub(crate) struct AcpSessionRuntime {
 
 impl SessionRuntime for AcpSessionRuntime {
     fn adapter(&self) -> &'static str {
-        crate::adapter::NAME
+        crate::NAME
     }
 
     fn id(&self) -> &str {

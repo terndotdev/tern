@@ -27,7 +27,7 @@ use tokio::sync::mpsc;
 
 use super::tests::{Harness, Opening, host, turn};
 use super::with_usage_limit;
-use crate::adapter::{AcpAdapter, AcpHost, SelfInvocation, resolve_instance};
+use crate::{AcpAdapter, AcpHost, SelfInvocation, resolve_instance};
 
 const LINK: &str = "https://accounts.google.com/o/oauth2/v2/auth?state=abc&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2F";
 

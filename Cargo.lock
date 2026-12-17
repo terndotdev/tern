@@ -8658,7 +8658,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tern-protocol",
- "tern-server-acp",
+ "tern-server-acp-adapter",
  "tern-server-acp-antigravity",
  "tern-server-agent-tools",
  "tern-server-assets",
@@ -8693,7 +8693,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tern-server-acp"
+name = "tern-server-acp-adapter"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
@@ -9046,7 +9046,7 @@ dependencies = [
  "sha2 0.11.3",
  "tar",
  "tempfile",
- "tern-server-acp",
+ "tern-server-acp-adapter",
  "tern-server-acp-antigravity",
  "tern-server-acp-core",
  "tern-server-bridge",

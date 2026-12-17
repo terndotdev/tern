@@ -9,10 +9,10 @@ use tern_server_provider::ids;
 
 use super::state::{ActiveTurn, State};
 use super::{Session, native_ref, now};
-use crate::adapter::schema;
-use crate::adapter::schema::object;
-use crate::adapter::tool_item::{ProjectedToolStatus, tool_status};
-use crate::adapter::usage::acp_per_turn_prompt_usage;
+use crate::schema;
+use crate::schema::object;
+use crate::tool_item::{ProjectedToolStatus, tool_status};
+use crate::usage::acp_per_turn_prompt_usage;
 
 /// How a turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

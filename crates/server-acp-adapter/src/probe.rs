@@ -28,7 +28,7 @@ use tern_server_acp_core::session_config::{
 };
 use tokio::sync::watch;
 
-use crate::adapter::instance::generic_local_instance;
+use crate::instance::generic_local_instance;
 
 const MAX_AUTH_METHODS: usize = 32;
 const MAX_MODELS: usize = 256;

@@ -355,9 +355,10 @@ fn with_runtime(
 }
 
 /// `acp-mcp-bridge` and `acp-mcp-call`, which an ACP agent runs to reach the thread's MCP
-/// server (`tern_server_acp::mcp_bridge`). Nothing is logged: standard output is the agent's.
+/// server (`tern_server_acp_adapter::mcp_bridge`). Nothing is logged: standard output is the
+/// agent's.
 fn acp_mcp(command: &str, args: &[String]) -> ExitCode {
-    use tern_server_acp::mcp_bridge;
+    use tern_server_acp_adapter::mcp_bridge;
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

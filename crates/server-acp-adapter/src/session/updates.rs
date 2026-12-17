@@ -17,7 +17,7 @@ use tern_server_acp_core::policy::{acp_changed_paths_of_tool_call, merge_acp_cha
 
 use super::state::{State, TextKind};
 use super::{NativeIds, Session, now};
-use crate::adapter::tool_item::{
+use crate::tool_item::{
     append_tool_content_text, append_tool_output_text, set_tool_output_text, text_from_unknown,
 };
 

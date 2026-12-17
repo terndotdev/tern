@@ -20,8 +20,8 @@ use tokio::sync::{mpsc, watch};
 use super::handler::Handler;
 use super::state::{Snapshot, State};
 use super::{Negotiated, Session, now};
-use crate::adapter::mcp::McpContext;
-use crate::adapter::schema;
+use crate::mcp::McpContext;
+use crate::schema;
 
 /// A session's state before its agent starts.
 pub(crate) fn initial_state(input: &Value) -> State {
@@ -387,7 +387,7 @@ impl Session {
                     .map(|setup| &setup.session_setup_result["models"]),
             );
         capabilities["sessions"]["supportsModelSwitchInSession"] = json!(can_switch);
-        state.provider_session = crate::adapter::schema::object(json!({
+        state.provider_session = crate::schema::object(json!({
             "id": self.provider_session_id,
             "driver": self.driver,
             "providerInstanceId": self.instance_id,

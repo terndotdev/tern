@@ -11,8 +11,8 @@ use serde_json::{Map, Value, json};
 
 use super::state::{State, TextKind, TextSegment};
 use super::{NativeIds, Session, now};
-use crate::adapter::schema::object;
-use crate::adapter::tool_item::acp_unnamed_text_ends_inside_code;
+use crate::schema::object;
+use crate::tool_item::acp_unnamed_text_ends_inside_code;
 
 /// `ACP_TEXT_FLUSH_INTERVAL`.
 pub(crate) const FLUSH_INTERVAL: Duration = Duration::from_millis(50);

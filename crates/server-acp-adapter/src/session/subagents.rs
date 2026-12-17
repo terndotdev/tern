@@ -30,7 +30,7 @@ use tokio::sync::watch;
 use super::replace::NewThread;
 use super::state::State;
 use super::{NativeIds, Session, native_ref, now};
-use crate::adapter::schema;
+use crate::schema;
 
 pub(crate) use carryover::Carryover;
 pub(crate) use transcript::FinalTranscript;

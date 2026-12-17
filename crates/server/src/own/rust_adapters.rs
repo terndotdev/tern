@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use serde_json::Value;
-use tern_server_acp::adapter::{AcpAdapter, AcpHost, SelfInvocation};
+use tern_server_acp_adapter::{AcpAdapter, AcpHost, SelfInvocation};
 use tern_server_acp_antigravity::driver::AntigravityDriver;
 use tern_server_claude::adapter::{ClaudeAdapter, ClaudeHost};
 use tern_server_claude::homes::Homes;
