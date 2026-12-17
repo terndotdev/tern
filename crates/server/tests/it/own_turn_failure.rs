@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tern_server::bridge::RpcError;
 use tern_server_provider::Registry;
 use tern_server_provider::adapter::{Answer, Opened, Operation, ProviderAdapter, SessionRuntime};
 use tern_server_provider::error::AdapterError;
@@ -41,32 +42,44 @@ impl ProviderAdapter for FakeAdapter {
     }
 
     fn open_session(&self, _: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
-        let id = input["providerSessionId"].as_str().unwrap().to_owned();
-        let opened = Opened {
-            provider_session: json!({
-                "id": id,
-                "driver": "codex",
-                "providerInstanceId": "codex",
-                "threadId": input["threadId"],
-                "status": "ready",
-                "capabilities": {},
-                "extensionStatuses": [],
-                "createdAt": AT,
-                "updatedAt": AT,
-                "lastError": null,
-            })
-            .as_object()
-            .unwrap()
-            .clone(),
-            ..Opened::default()
-        };
-        let session: Arc<dyn SessionRuntime> = Arc::new(FakeSession {
-            id,
-            opened,
-            events: self.events.clone(),
-            failure: self.failure.clone(),
-        });
-        Box::pin(async move { Ok(session) })
+        let events = self.events.clone();
+        let failure = self.failure.clone();
+        Box::pin(async move {
+            let id = input["providerSessionId"]
+                .as_str()
+                .ok_or_else(|| {
+                    AdapterError::Failed(RpcError::new(
+                        RpcError::INVALID_PARAMS,
+                        "missing fixture providerSessionId",
+                    ))
+                })?
+                .to_owned();
+            let provider_session = [
+                ("id", json!(id)),
+                ("driver", json!("codex")),
+                ("providerInstanceId", json!("codex")),
+                ("threadId", input["threadId"].clone()),
+                ("status", json!("ready")),
+                ("capabilities", json!({})),
+                ("extensionStatuses", json!([])),
+                ("createdAt", json!(AT)),
+                ("updatedAt", json!(AT)),
+                ("lastError", Value::Null),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.into(), value))
+            .collect();
+            let session: Arc<dyn SessionRuntime> = Arc::new(FakeSession {
+                id,
+                opened: Opened {
+                    provider_session,
+                    ..Opened::default()
+                },
+                events,
+                failure,
+            });
+            Ok(session)
+        })
     }
 }
 
@@ -144,7 +157,7 @@ impl SessionRuntime for FakeSession {
                                 event,
                             })
                             .await
-                            .unwrap();
+                            .map_err(|_| AdapterError::Closed)?;
                     }
                     Ok(Value::Null)
                 }
@@ -227,9 +240,9 @@ async fn shell_failure(address: &str, failure: &Value) -> TestResult {
 }
 
 async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) -> TestResult {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir()?;
     let workspace = dir.path().join("workspace");
-    std::fs::create_dir(&workspace).unwrap();
+    std::fs::create_dir(&workspace)?;
     let (own, address) = start_own(dir.path()).await?;
     let (tx, rx) = mpsc::channel(8);
     let with_retry = provider_failure.is_some();
@@ -255,7 +268,7 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) -> T
     let cursor = opening
         .iter()
         .find_map(|item| item["snapshotSequence"].as_i64())
-        .unwrap();
+        .ok_or("opening thread snapshot has no sequence cursor")?;
     drop(before);
     let answer = call(&mut socket, 3, DISPATCH, &replay::message(THREAD, 0)).await?;
     assert_eq!(answer["_tag"], "Success", "{answer}");
@@ -264,7 +277,7 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) -> T
         .wait(&json!({"projectId": "p-main", "threadId": THREAD, "timeoutMs": 10_000}))
         .await;
     let RpcAnswer::Exit(Ok(answer)) = answer else {
-        panic!("thread wait failed: {answer:?}");
+        return Err(format!("thread wait failed: {answer:?}").into());
     };
     assert_eq!(answer["timedOut"], false, "{answer}");
     assert_eq!(answer["run"]["status"], "failed", "{answer}");
@@ -278,7 +291,7 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) -> T
         .find(|item| {
             item["event"]["type"] == "run.updated" && item["event"]["payload"]["status"] == "failed"
         })
-        .expect("the failed run was replayed");
+        .ok_or("the failed run is missing from replay")?;
     assert_eq!(settled["event"]["payload"]["failure"], failure);
     drop(socket);
 
@@ -287,10 +300,15 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) -> T
     let snapshot = reopened
         .iter()
         .find(|item| item["kind"] == "snapshot")
-        .unwrap();
+        .ok_or("reopened thread did not send a snapshot")?;
     assert_eq!(snapshot["projection"]["runs"][0]["failure"], failure);
-    let items = snapshot["projection"]["turnItems"].as_array().unwrap();
-    let error = items.iter().find(|item| item["type"] == "error").unwrap();
+    let items = snapshot["projection"]["turnItems"]
+        .as_array()
+        .ok_or("thread snapshot has no turn items")?;
+    let error = items
+        .iter()
+        .find(|item| item["type"] == "error")
+        .ok_or("thread snapshot has no error item")?;
     assert_eq!(error["failure"], failure);
     if with_retry {
         assert_eq!(error["title"], "Usage limit reached");
@@ -305,31 +323,29 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) -> T
     if !with_retry {
         // The previous server stored this shape in the projection. A reconnect can still
         // decode the historical error item, and the shell and wait both explain the failure.
-        own.db
-            .write(|tx| {
-                tx.execute(
-                    "UPDATE orchestration_v2_projection_runs \
+        own.db.write(|tx| {
+            tx.execute(
+                "UPDATE orchestration_v2_projection_runs \
                  SET payload_json = json_remove(payload_json, '$.failure') WHERE thread_id = ?1",
-                    [THREAD],
-                )?;
-                tx.execute(
-                    "UPDATE orchestration_v2_projection_turn_items \
+                [THREAD],
+            )?;
+            tx.execute(
+                "UPDATE orchestration_v2_projection_turn_items \
                  SET payload_json = json_set(payload_json, '$.failure', NULL) \
                  WHERE thread_id = ?1 AND type = 'error'",
-                    [THREAD],
-                )?;
-                Ok::<_, rusqlite::Error>(())
-            })
-            .unwrap();
+                [THREAD],
+            )?;
+            Ok::<_, rusqlite::Error>(())
+        })?;
         let mut legacy = open(&address).await?;
         let items = stream(&mut legacy, None).await?;
         let card = items
             .iter()
             .find_map(|item| item["projection"]["turnItems"].as_array())
-            .unwrap()
+            .ok_or("legacy thread snapshot has no turn items")?
             .iter()
             .find(|item| item["type"] == "error")
-            .unwrap();
+            .ok_or("legacy thread snapshot has no error item")?;
         assert_eq!(card["failure"], failure);
         shell_failure(&address, &failure).await?;
         let answer = own
@@ -342,5 +358,30 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) -> T
             matches!(answer, RpcAnswer::Exit(Ok(result)) if result["run"]["failure"] == failure)
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_turn_adapter_reports_a_closed_event_sink() -> TestResult {
+    let (events, receiver) = mpsc::channel(1);
+    drop(receiver);
+    let fake = FakeAdapter {
+        events,
+        failure: None,
+    };
+    let session = fake
+        .open_session("codex", json!({"providerSessionId": "fixture"}))
+        .await?;
+    let result = tokio::time::timeout(
+        TIMEOUT,
+        session.run(
+            Operation::StartTurn,
+            json!({
+                "threadId": THREAD, "providerThread": {"id": "fixture"}, "runOrdinal": 1,
+            }),
+        ),
+    )
+    .await?;
+    assert_eq!(result, Err(AdapterError::Closed));
     Ok(())
 }

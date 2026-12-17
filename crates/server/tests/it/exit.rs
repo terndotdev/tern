@@ -2,13 +2,16 @@
 //! however that app ends, and a SIGTERM stops it whatever signal mask the
 //! app handed over.
 
-use std::io::{BufRead as _, BufReader};
 use std::path::Path;
-use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
 
-use nix::sys::signal::{SigSet, Signal};
+use nix::sys::signal::{SigSet, Signal, kill, killpg};
+use nix::unistd::Pid;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::{Child, ChildStdout, Command};
+
+use crate::common::TestResult;
 
 /// Far longer than it takes, so a busy CI machine does not fail it.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -20,60 +23,81 @@ fn server(base_dir: &Path) -> Command {
         .args(["--listen", "127.0.0.1:0", "--no-dev-session", "--own"])
         .arg(base_dir)
         .arg("--exit-with-stdin")
-        .env_remove("TERN_NODE");
+        .env_remove("TERN_NODE")
+        .kill_on_drop(true);
     command
 }
 
-/// Reads up to the line the server prints once it listens.
-fn listening(stdout: ChildStdout) -> BufReader<ChildStdout> {
+/// Reads the line the server prints once it listens.
+async fn listening(stdout: ChildStdout) -> TestResult<BufReader<ChildStdout>> {
     let mut stdout = BufReader::new(stdout);
     let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
+    tokio::time::timeout(PATIENCE, stdout.read_line(&mut line))
+        .await
+        .map_err(|_| "tern-server did not announce its listener in time")??;
     assert!(line.starts_with("tern-server listening on "), "{line}");
-    stdout
+    Ok(stdout)
 }
 
-/// How `child` ended, if it ends in time.
-fn ends(child: &mut Child) -> Option<ExitStatus> {
-    let deadline = Instant::now() + PATIENCE;
-    while Instant::now() < deadline {
-        if let Some(status) = child.try_wait().unwrap() {
-            return Some(status);
-        }
-        std::thread::sleep(Duration::from_millis(10));
+/// Waits for the expected exit, stopping and reaping the fixture on a timeout.
+async fn ends(child: &mut Child, failure: &str) -> TestResult<ExitStatus> {
+    if let Ok(status) = tokio::time::timeout(PATIENCE, child.wait()).await {
+        return Ok(status?);
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    None
+    child.start_kill()?;
+    tokio::time::timeout(PATIENCE, child.wait())
+        .await
+        .map_err(|_| "the fixture could not be reaped after SIGKILL")??;
+    Err(failure.to_owned().into())
 }
 
-#[test]
-fn it_stops_when_the_app_dies_and_takes_standard_error_with_it() {
-    let scratch = tempfile::tempdir().unwrap();
+/// The shell and its server have their own process group. Clean up both if a check fails.
+struct AppGroup(Option<Pid>);
+
+impl Drop for AppGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            let _ = killpg(pid, Signal::SIGKILL);
+        }
+    }
+}
+
+#[tokio::test]
+async fn it_stops_when_the_app_dies_and_takes_standard_error_with_it() -> TestResult {
+    let scratch = tempfile::tempdir()?;
     let mut server = server(scratch.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let _stdout = listening(server.stdout.take().unwrap());
-    let mut stderr = BufReader::new(server.stderr.take().unwrap());
-    let mut line = String::new();
-    while !line.contains("serving the base folder") {
-        line.clear();
-        assert!(stderr.read_line(&mut line).unwrap() > 0);
-    }
+        .spawn()?;
+    let _stdout = listening(server.stdout.take().ok_or("missing server stdout")?).await?;
+    let mut stderr = BufReader::new(server.stderr.take().ok_or("missing server stderr")?);
+    tokio::time::timeout(PATIENCE, async {
+        let mut line = String::new();
+        while !line.contains("serving the base folder") {
+            line.clear();
+            if stderr.read_line(&mut line).await? == 0 {
+                return Err(std::io::Error::other(
+                    "server exited before serving its base folder",
+                ));
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "tern-server did not begin serving its base folder in time")??;
     // As when the app is killed: both pipes close at once, so the line it
     // logs on the way out has nowhere to go.
     drop(stderr);
     drop(server.stdin.take());
-    let status = ends(&mut server).expect("tern-server outlived the app");
+    let status = ends(&mut server, "tern-server outlived the app").await?;
     assert!(status.success(), "{status}");
+    Ok(())
 }
 
-#[test]
-fn it_stops_when_the_app_exits_while_its_standard_input_stays_open() {
-    let scratch = tempfile::tempdir().unwrap();
+#[tokio::test]
+async fn it_stops_when_the_app_exits_while_its_standard_input_stays_open() -> TestResult {
+    let scratch = tempfile::tempdir()?;
     let go = scratch.path().join("go");
     // The shell stands in for the app: it starts the server on a pipe this
     // test holds open, and exits once told to.
@@ -91,47 +115,53 @@ while [ ! -e "$2" ]; do sleep 0.05; done"#,
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _held = app.stdin.take();
-    let mut stdout = listening(app.stdout.take().unwrap());
-    std::fs::write(&go, "").unwrap();
-    app.wait().unwrap();
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()?;
+    let pid = app.id().ok_or("missing fixture app pid")?;
+    let mut group = AppGroup(Some(Pid::from_raw(i32::try_from(pid)?)));
+    let _held = app.stdin.take().ok_or("missing fixture app stdin")?;
+    let mut stdout = listening(app.stdout.take().ok_or("missing fixture app stdout")?).await?;
+    std::fs::write(&go, "")?;
+    ends(&mut app, "the fixture app did not exit").await?;
     // The server holds the last copy of the pipe; it closes when it exits.
-    let (closed, closes) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut rest = String::new();
-        let _ = std::io::Read::read_to_string(&mut stdout, &mut rest);
-        let _ = closed.send(());
-    });
-    assert!(
-        closes.recv_timeout(PATIENCE).is_ok(),
-        "tern-server outlived the app"
-    );
+    tokio::time::timeout(PATIENCE, stdout.read_to_end(&mut Vec::new()))
+        .await
+        .map_err(|_| "tern-server outlived the app")??;
+    group.0 = None;
+    Ok(())
 }
 
-#[test]
-fn sigterm_stops_it_even_when_started_with_signals_blocked() {
-    let scratch = tempfile::tempdir().unwrap();
+#[tokio::test]
+async fn sigterm_stops_it_even_when_started_with_signals_blocked() -> TestResult {
+    let scratch = tempfile::tempdir()?;
     let base_dir = scratch.path().to_owned();
+    let runtime = tokio::runtime::Handle::current();
+    let (spawned, server_handle) = tokio::sync::oneshot::channel();
     // A GPUI background thread blocks SIGTERM, and a child it spawns
     // inherits that mask.
-    let mut server = std::thread::spawn(move || {
-        SigSet::from(Signal::SIGTERM).thread_block().unwrap();
-        server(&base_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap()
-    })
-    .join()
-    .unwrap();
-    let _stdout = listening(server.stdout.take().unwrap());
-    let status = Command::new("/bin/kill")
-        .args(["-TERM", &server.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(status.success());
-    assert!(ends(&mut server).is_some(), "tern-server ignored SIGTERM");
+    std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        let result = SigSet::from(Signal::SIGTERM)
+            .thread_block()
+            .map_err(std::io::Error::other)
+            .and_then(|()| {
+                server(&base_dir)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+            });
+        let _ = spawned.send(result);
+    });
+    let mut server = tokio::time::timeout(PATIENCE, server_handle)
+        .await
+        .map_err(|_| "the fixture server did not spawn in time")???;
+    let _stdout = listening(server.stdout.take().ok_or("missing server stdout")?).await?;
+    let pid = server
+        .id()
+        .ok_or("the fixture server exited before SIGTERM")?;
+    kill(Pid::from_raw(i32::try_from(pid)?), Signal::SIGTERM)?;
+    ends(&mut server, "tern-server ignored SIGTERM").await?;
+    Ok(())
 }

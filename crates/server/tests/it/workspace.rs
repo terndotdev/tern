@@ -22,16 +22,16 @@ struct Setup {
 }
 
 async fn setup() -> TestResult<Setup> {
-    let dir = tempfile::tempdir().unwrap();
-    let scratch = dir.path().canonicalize().unwrap();
+    let dir = tempfile::tempdir()?;
+    let scratch = dir.path().canonicalize()?;
     let root = scratch.join("workspace");
-    std::fs::create_dir_all(root.join("main")).unwrap();
+    std::fs::create_dir_all(root.join("main"))?;
     let base = scratch.join("own");
-    std::fs::create_dir_all(base.join("userdata")).unwrap();
+    std::fs::create_dir_all(base.join("userdata"))?;
     // Terminals and scripts start their shells in a scratch home, away from the developer's
     // startup files and history.
     let home = scratch.join("home");
-    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&home)?;
     let (own, address) = start_own_with(&base, scratch_tools(&home)).await?;
     fake_provider::attach(&own);
     let mut socket = open(&address).await?;
@@ -247,9 +247,9 @@ fn launch(command: &str, thread: &str, strategy: Value) -> Value {
 }
 
 /// The project's setup script, written as a project copied from T3 Code holds it.
-fn set_setup_script(db: &Path, command: &str) {
-    let connection = rusqlite::Connection::open(db).unwrap();
-    connection.busy_timeout(Duration::from_secs(10)).unwrap();
+fn set_setup_script(db: &Path, command: &str) -> rusqlite::Result<()> {
+    let connection = rusqlite::Connection::open(db)?;
+    connection.busy_timeout(Duration::from_secs(10))?;
     let scripts = json!([{
         "id": "setup",
         "name": "Setup",
@@ -259,53 +259,47 @@ fn set_setup_script(db: &Path, command: &str) {
         // Waited for before the turn starts, so a failure fails the run.
         "async": false,
     }]);
-    connection
-        .execute(
-            "UPDATE projection_projects SET scripts_json = ?1 WHERE project_id = 'p-main'",
-            [scripts.to_string()],
-        )
-        .unwrap();
+    connection.execute(
+        "UPDATE projection_projects SET scripts_json = ?1 WHERE project_id = 'p-main'",
+        [scripts.to_string()],
+    )?;
+    Ok(())
 }
 
 /// A thread's branch and worktree as the shell has them.
-fn workspace_of(db: &Path, thread: &str) -> (Option<String>, Option<String>) {
-    rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap()
+fn workspace_of(db: &Path, thread: &str) -> rusqlite::Result<(Option<String>, Option<String>)> {
+    rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
         .query_row(
             "SELECT json_extract(payload_json, '$.branch'), json_extract(payload_json, '$.worktreePath') \
              FROM orchestration_v2_projection_threads WHERE thread_id = ?1",
             [thread],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .unwrap()
 }
 
-fn run_status(db: &Path, thread: &str) -> String {
-    rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap()
+fn run_status(db: &Path, thread: &str) -> rusqlite::Result<String> {
+    rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
         .query_row(
             "SELECT status FROM orchestration_v2_projection_runs WHERE thread_id = ?1",
             [thread],
             |row| row.get(0),
         )
-        .unwrap()
 }
 
-fn item_titles(db: &Path, thread: &str) -> Vec<String> {
+fn item_titles(db: &Path, thread: &str) -> rusqlite::Result<Vec<String>> {
     let connection =
-        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap();
-    let mut statement = connection
-        .prepare(
-            "SELECT json_extract(payload_json, '$.title') FROM orchestration_v2_projection_turn_items \
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut statement = connection.prepare(
+        "SELECT json_extract(payload_json, '$.title') FROM orchestration_v2_projection_turn_items \
              WHERE thread_id = ?1 ORDER BY ordinal",
-        )
-        .unwrap();
-    statement
-        .query_map([thread], |row| row.get::<_, Option<String>>(0))
-        .unwrap()
-        .filter_map(|title| title.unwrap())
-        .collect()
+    )?;
+    let mut titles = Vec::new();
+    for title in statement.query_map([thread], |row| row.get::<_, Option<String>>(0))? {
+        if let Some(title) = title? {
+            titles.push(title);
+        }
+    }
+    Ok(titles)
 }
 
 /// Launches into worktrees in own mode: the checks before anything is written, a new worktree
@@ -321,14 +315,14 @@ async fn worktree_launches() -> TestResult {
         _dir,
     } = setup().await?;
     let repository = root.join("main");
-    common::git(&repository, &["init", "-q"]).unwrap();
-    std::fs::write(repository.join("README.md"), "tern\n").unwrap();
-    common::git(&repository, &["add", "."]).unwrap();
-    common::git(&repository, &["commit", "-qm", "first"]).unwrap();
+    common::git(&repository, &["init", "-q"])?;
+    std::fs::write(repository.join("README.md"), "tern\n")?;
+    common::git(&repository, &["add", "."])?;
+    common::git(&repository, &["commit", "-qm", "first"])?;
     let db = own.db.path().to_owned();
     let mut socket = open(&address).await?;
     // tern sends no scripts; a project copied from T3 Code carries them.
-    set_setup_script(&db, "printf prepared > setup.txt");
+    set_setup_script(&db, "printf prepared > setup.txt")?;
 
     // Refused before anything is written.
     let exit = call(
@@ -348,7 +342,7 @@ async fn worktree_launches() -> TestResult {
     assert!(
         error["message"]
             .as_str()
-            .unwrap()
+            .ok_or("fixture RPC error has no message text")?
             .starts_with("Base ref \"nope\" does not resolve to a commit"),
         "{exit}"
     );
@@ -382,15 +376,18 @@ async fn worktree_launches() -> TestResult {
     .await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     settle(&db, "t-wt", 1).await;
-    assert_eq!(run_status(&db, "t-wt"), "completed");
-    let (branch, worktree) = workspace_of(&db, "t-wt");
-    let (branch, worktree) = (branch.unwrap(), PathBuf::from(worktree.unwrap()));
+    assert_eq!(run_status(&db, "t-wt")?, "completed");
+    let (branch, worktree) = workspace_of(&db, "t-wt")?;
+    let (branch, worktree) = (
+        branch.ok_or("fixture worktree has no branch")?,
+        PathBuf::from(worktree.ok_or("fixture thread has no worktree")?),
+    );
     assert!(branch.starts_with("tern/"), "{branch}");
     assert_eq!(
-        std::fs::read_to_string(worktree.join("setup.txt")).unwrap(),
+        std::fs::read_to_string(worktree.join("setup.txt"))?,
         "prepared"
     );
-    let titles = item_titles(&db, "t-wt");
+    let titles = item_titles(&db, "t-wt")?;
     assert!(titles.contains(&"Workspace ready".to_owned()), "{titles:?}");
     assert!(
         titles.contains(&"Branch not renamed".to_owned()),
@@ -398,7 +395,7 @@ async fn worktree_launches() -> TestResult {
     );
 
     // Into the worktree another thread made: its branch is recorded and the script runs again.
-    std::fs::remove_file(worktree.join("setup.txt")).unwrap();
+    std::fs::remove_file(worktree.join("setup.txt"))?;
     let exit = call(
         &mut socket,
         6,
@@ -412,15 +409,15 @@ async fn worktree_launches() -> TestResult {
     .await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     settle(&db, "t-existing", 1).await;
-    assert_eq!(run_status(&db, "t-existing"), "completed");
+    assert_eq!(run_status(&db, "t-existing")?, "completed");
     assert_eq!(
-        workspace_of(&db, "t-existing"),
+        workspace_of(&db, "t-existing")?,
         (Some(branch.clone()), Some(worktree.display().to_string()))
     );
     assert!(worktree.join("setup.txt").exists());
 
     // A setup script that fails fails the run, which keeps its worktree.
-    set_setup_script(&db, "exit 3");
+    set_setup_script(&db, "exit 3")?;
     let exit = call(
         &mut socket,
         8,
@@ -434,11 +431,11 @@ async fn worktree_launches() -> TestResult {
     .await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     settle(&db, "t-named", 1).await;
-    assert_eq!(run_status(&db, "t-named"), "failed");
-    let (branch, worktree) = workspace_of(&db, "t-named");
+    assert_eq!(run_status(&db, "t-named")?, "failed");
+    let (branch, worktree) = workspace_of(&db, "t-named")?;
     assert_eq!(branch.as_deref(), Some("fix/build"));
-    assert!(PathBuf::from(worktree.unwrap()).exists());
-    let titles = item_titles(&db, "t-named");
+    assert!(PathBuf::from(worktree.ok_or("fixture thread has no worktree")?).exists());
+    let titles = item_titles(&db, "t-named")?;
     assert!(
         titles.contains(&"Workspace preparation failed".to_owned()),
         "{titles:?}"
@@ -457,8 +454,8 @@ async fn checkout_status_follows_external_worktree_switches() -> TestResult {
         _dir,
     } = setup().await?;
     let repository = root.join("main");
-    common::git(&repository, &["init", "-qb", "main"]).unwrap();
-    common::git(&repository, &["commit", "--allow-empty", "-qm", "first"]).unwrap();
+    common::git(&repository, &["init", "-qb", "main"])?;
+    common::git(&repository, &["commit", "--allow-empty", "-qm", "first"])?;
     let db = own.db.path();
     let mut socket = open(&address).await?;
     let launched = call(
@@ -474,42 +471,52 @@ async fn checkout_status_follows_external_worktree_switches() -> TestResult {
     .await?;
     assert_eq!(launched["_tag"], "Success", "{launched}");
     settle(db, "t-head", 1).await;
-    assert_eq!(run_status(db, "t-head"), "completed");
-    let recorded = workspace_of(db, "t-head");
+    assert_eq!(run_status(db, "t-head")?, "completed");
+    let recorded = workspace_of(db, "t-head")?;
     assert_eq!(recorded.0.as_deref(), Some("feat/recorded"));
-    let worktree = Path::new(recorded.1.as_deref().unwrap());
+    let worktree = Path::new(
+        recorded
+            .1
+            .as_deref()
+            .ok_or("fixture thread has no recorded worktree")?,
+    );
     let input = json!({"cwd": worktree, "localOnly": true});
 
     let initial = call(&mut socket, 3, "vcs.refreshStatus", &input).await?;
     assert_eq!(initial["value"]["refName"], "feat/recorded", "{initial}");
 
-    common::git(worktree, &["switch", "-qc", "feat/actual"]).unwrap();
+    common::git(worktree, &["switch", "-qc", "feat/actual"])?;
     let moved = call(&mut socket, 4, "vcs.refreshStatus", &input).await?;
     assert_eq!(moved["value"]["refName"], "feat/actual", "{moved}");
 
-    common::git(worktree, &["switch", "-q", "--detach"]).unwrap();
+    common::git(worktree, &["switch", "-q", "--detach"])?;
     let detached = call(&mut socket, 5, "vcs.refreshStatus", &input).await?;
     assert_eq!(detached["value"]["isRepo"], true, "{detached}");
     assert_eq!(detached["value"]["refName"], Value::Null, "{detached}");
 
     common::git(
         &repository,
-        &["worktree", "remove", worktree.to_str().unwrap()],
-    )
-    .unwrap();
+        &[
+            "worktree",
+            "remove",
+            worktree
+                .to_str()
+                .ok_or("fixture worktree path is not UTF-8")?,
+        ],
+    )?;
     let gone = call(&mut socket, 6, "vcs.refreshStatus", &input).await?;
     assert!(
         gone["_tag"] == "Failure" || gone["value"]["isRepo"] == false,
         "{gone}"
     );
-    assert_eq!(workspace_of(db, "t-head"), recorded);
+    assert_eq!(workspace_of(db, "t-head")?, recorded);
     Ok(())
 }
 
 /// A project's settle script, which runs in a thread's worktree once the thread settles.
-fn set_settle_script(db: &Path, command: &str) {
-    let connection = rusqlite::Connection::open(db).unwrap();
-    connection.busy_timeout(Duration::from_secs(10)).unwrap();
+fn set_settle_script(db: &Path, command: &str) -> rusqlite::Result<()> {
+    let connection = rusqlite::Connection::open(db)?;
+    connection.busy_timeout(Duration::from_secs(10))?;
     let scripts = json!([{
         "id": "settle",
         "name": "Settle",
@@ -518,56 +525,49 @@ fn set_settle_script(db: &Path, command: &str) {
         "runOnWorktreeCreate": false,
         "runOnSettle": true,
     }]);
-    connection
-        .execute(
-            "UPDATE projection_projects SET scripts_json = ?1 WHERE project_id = 'p-main'",
-            [scripts.to_string()],
-        )
-        .unwrap();
+    connection.execute(
+        "UPDATE projection_projects SET scripts_json = ?1 WHERE project_id = 'p-main'",
+        [scripts.to_string()],
+    )?;
+    Ok(())
 }
 
 /// Moves every time a thread's activity is read from back to `at`, as if nobody had touched it
 /// since.
-fn age(db: &Path, thread: &str, at: &str) {
-    let connection = rusqlite::Connection::open(db).unwrap();
-    connection.busy_timeout(Duration::from_secs(10)).unwrap();
-    connection
-        .execute(
-            "UPDATE orchestration_v2_projection_messages SET updated_at = ?2 WHERE thread_id = ?1",
-            [thread, at],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "UPDATE orchestration_v2_projection_runs SET requested_at = ?2, completed_at = ?2, \
+fn age(db: &Path, thread: &str, at: &str) -> rusqlite::Result<()> {
+    let connection = rusqlite::Connection::open(db)?;
+    connection.busy_timeout(Duration::from_secs(10))?;
+    connection.execute(
+        "UPDATE orchestration_v2_projection_messages SET updated_at = ?2 WHERE thread_id = ?1",
+        [thread, at],
+    )?;
+    connection.execute(
+        "UPDATE orchestration_v2_projection_runs SET requested_at = ?2, completed_at = ?2, \
              payload_json = json_set(payload_json, '$.startedAt', ?2) WHERE thread_id = ?1",
-            [thread, at],
-        )
-        .unwrap();
+        [thread, at],
+    )?;
+    Ok(())
 }
 
-fn settled(db: &Path, thread: &str) -> (Option<String>, Option<String>) {
-    rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap()
+fn settled(db: &Path, thread: &str) -> rusqlite::Result<(Option<String>, Option<String>)> {
+    rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
         .query_row(
             "SELECT json_extract(payload_json, '$.settledOverride'), json_extract(payload_json, '$.settledAt') \
              FROM orchestration_v2_projection_threads WHERE thread_id = ?1",
             [thread],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .unwrap()
 }
 
-async fn wait_for_file(path: &Path) {
+async fn wait_for_file(path: &Path) -> TestResult {
     let started = Instant::now();
     while !path.exists() {
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "{} never appeared",
-            path.display()
-        );
+        if started.elapsed() >= Duration::from_secs(30) {
+            return Err(format!("{} never appeared", path.display()).into());
+        }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    Ok(())
 }
 
 /// Automatic settlement in own mode: a thread quiet for longer than the setting's seven days
@@ -583,13 +583,13 @@ async fn automatic_settlement() -> TestResult {
         _dir,
     } = setup().await?;
     let repository = root.join("main");
-    common::git(&repository, &["init", "-q"]).unwrap();
-    std::fs::write(repository.join("README.md"), "tern\n").unwrap();
-    common::git(&repository, &["add", "."]).unwrap();
-    common::git(&repository, &["commit", "-qm", "first"]).unwrap();
+    common::git(&repository, &["init", "-q"])?;
+    std::fs::write(repository.join("README.md"), "tern\n")?;
+    common::git(&repository, &["add", "."])?;
+    common::git(&repository, &["commit", "-qm", "first"])?;
     let db = own.db.path().to_owned();
     let mut socket = open(&address).await?;
-    set_settle_script(&db, "printf settled > settled.txt");
+    set_settle_script(&db, "printf settled > settled.txt")?;
 
     for (id, thread) in [(2, "t-quiet"), (3, "t-busy"), (4, "t-recent")] {
         let exit = call(
@@ -605,14 +605,18 @@ async fn automatic_settlement() -> TestResult {
         .await?;
         assert_eq!(exit["_tag"], "Success", "{exit}");
         settle(&db, thread, 1).await;
-        assert_eq!(run_status(&db, thread), "completed");
+        assert_eq!(run_status(&db, thread)?, "completed");
     }
     let last_activity = "2026-01-02T03:04:05.000Z";
-    age(&db, "t-quiet", last_activity);
-    age(&db, "t-busy", last_activity);
+    age(&db, "t-quiet", last_activity)?;
+    age(&db, "t-busy", last_activity)?;
 
     // A program still running in the busy thread's terminal.
-    let busy_worktree = PathBuf::from(workspace_of(&db, "t-busy").1.unwrap());
+    let busy_worktree = PathBuf::from(
+        workspace_of(&db, "t-busy")?
+            .1
+            .ok_or("busy fixture thread has no worktree")?,
+    );
     let attach = json!({ "threadId": "t-busy", "terminalId": "work", "cwd": busy_worktree, "cols": 80, "rows": 24 });
     let mut terminal_socket = open(&address).await?;
     start_stream(&mut terminal_socket, 1, "terminal.attach", &attach).await?;
@@ -639,13 +643,17 @@ async fn automatic_settlement() -> TestResult {
 
     own.threads.sweep().await;
     assert_eq!(
-        settled(&db, "t-quiet"),
+        settled(&db, "t-quiet")?,
         (Some("settled".into()), Some(last_activity.into()))
     );
-    assert_eq!(settled(&db, "t-busy"), (None, None));
-    assert_eq!(settled(&db, "t-recent"), (None, None));
-    let quiet_worktree = PathBuf::from(workspace_of(&db, "t-quiet").1.unwrap());
-    wait_for_file(&quiet_worktree.join("settled.txt")).await;
+    assert_eq!(settled(&db, "t-busy")?, (None, None));
+    assert_eq!(settled(&db, "t-recent")?, (None, None));
+    let quiet_worktree = PathBuf::from(
+        workspace_of(&db, "t-quiet")?
+            .1
+            .ok_or("quiet fixture thread has no worktree")?,
+    );
+    wait_for_file(&quiet_worktree.join("settled.txt")).await?;
     assert!(!busy_worktree.join("settled.txt").exists());
 
     // Once the program ends, the next sweep settles the busy thread too.
@@ -655,9 +663,9 @@ async fn automatic_settlement() -> TestResult {
         "Success"
     );
     own.threads.sweep().await;
-    assert_eq!(settled(&db, "t-busy").0.as_deref(), Some("settled"));
-    wait_for_file(&busy_worktree.join("settled.txt")).await;
-    assert_eq!(settled(&db, "t-recent"), (None, None));
+    assert_eq!(settled(&db, "t-busy")?.0.as_deref(), Some("settled"));
+    wait_for_file(&busy_worktree.join("settled.txt")).await?;
+    assert_eq!(settled(&db, "t-recent")?, (None, None));
     drop(own);
     Ok(())
 }
@@ -672,27 +680,26 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
         root,
         _dir,
     } = setup().await?;
-    let project = root.join("main").canonicalize().unwrap();
+    let project = root.join("main").canonicalize()?;
     let first = project.join("nested/first");
     let excluded = project.join("nested/z-excluded");
     for repository in [&first, &excluded] {
-        std::fs::create_dir_all(repository).unwrap();
-        common::git(repository, &["init", "-qb", "main"]).unwrap();
-        std::fs::write(repository.join("README.md"), "source\n").unwrap();
-        common::git(repository, &["add", "."]).unwrap();
-        common::git(repository, &["commit", "-qm", "first"]).unwrap();
+        std::fs::create_dir_all(repository)?;
+        common::git(repository, &["init", "-qb", "main"])?;
+        std::fs::write(repository.join("README.md"), "source\n")?;
+        common::git(repository, &["add", "."])?;
+        common::git(repository, &["commit", "-qm", "first"])?;
     }
-    std::fs::write(project.join("notes"), "linked source file").unwrap();
+    std::fs::write(project.join("notes"), "linked source file")?;
     let db = own.db.path().to_owned();
-    set_setup_script(&db, "printf ready > setup-resource");
+    set_setup_script(&db, "printf ready > setup-resource")?;
     let mut socket = open(&address).await?;
     let method = "orchestration.launchThread";
     let config = project.join("tern.json");
     std::fs::write(
         &config,
         r#"{"worktreeLayout":{"create":"touch unexpected"}}"#,
-    )
-    .unwrap();
+    )?;
     let custom = launch(
         "c-tracked-custom",
         "t-tracked-custom",
@@ -705,11 +712,11 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
     assert!(
         exit["cause"][0]["error"]["message"]
             .as_str()
-            .unwrap()
+            .ok_or("fixture RPC error has no message text")?
             .contains("worktree layout command")
     );
     assert!(!project.join("unexpected").exists());
-    std::fs::remove_file(config).unwrap();
+    std::fs::remove_file(config)?;
     let refused = launch(
         "c-tracked-denied",
         "t-tracked-denied",
@@ -722,7 +729,7 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
     assert!(
         exit["cause"][0]["error"]["message"]
             .as_str()
-            .unwrap()
+            .ok_or("fixture RPC error has no message text")?
             .contains("not a tracked Git repository")
     );
 
@@ -737,35 +744,32 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
     let exit = call(&mut socket, 3, method, &request).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     settle(&db, "t-tracked", 1).await;
-    assert_eq!(run_status(&db, "t-tracked"), "completed");
-    let (branch, path) = workspace_of(&db, "t-tracked");
+    assert_eq!(run_status(&db, "t-tracked")?, "completed");
+    let (branch, path) = workspace_of(&db, "t-tracked")?;
     assert_eq!(branch.as_deref(), Some("task"));
-    let path = PathBuf::from(path.unwrap());
+    let path = PathBuf::from(path.ok_or("fixture thread has no worktree path")?);
     let checkout = path.join("nested/first");
     assert!(checkout.join(".git").is_file());
     assert!(!path.join("nested/z-excluded").exists());
     assert_eq!(
-        std::fs::read_link(path.join("notes")).unwrap(),
+        std::fs::read_link(path.join("notes"))?,
         project.join("notes")
     );
     assert_eq!(
-        std::fs::read_to_string(path.join("setup-resource")).unwrap(),
+        std::fs::read_to_string(path.join("setup-resource"))?,
         "ready"
     );
 
     let connection =
-        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap();
-    let (project_path, checkouts): (String, String) = connection
-        .query_row(
-            "SELECT project_path, repositories_json FROM task_folders WHERE project_id = 'p-main'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
+        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let (project_path, checkouts): (String, String) = connection.query_row(
+        "SELECT project_path, repositories_json FROM task_folders WHERE project_id = 'p-main'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
     assert_eq!(Path::new(&project_path), path);
     assert_eq!(
-        serde_json::from_str::<Value>(&checkouts).unwrap(),
+        serde_json::from_str::<Value>(&checkouts)?,
         json!([
             { "name": "first", "repositoryPath": first, "worktreePath": checkout }
         ])
@@ -774,10 +778,8 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
     assert_eq!(exit["_tag"], "Success", "{exit}");
     assert_eq!(exit["value"]["resumed"], true, "{exit}");
     assert_eq!(
-        connection
-            .query_row("SELECT count(*) FROM task_folders", [], |row| row
-                .get::<_, i64>(0))
-            .unwrap(),
+        connection.query_row("SELECT count(*) FROM task_folders", [], |row| row
+            .get::<_, i64>(0))?,
         1
     );
 
@@ -786,10 +788,9 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
     std::fs::write(
         excluded.join("tern.json"),
         r#"{"worktreeSparsePatternsPath":"missing-patterns"}"#,
-    )
-    .unwrap();
-    common::git(&excluded, &["add", "tern.json"]).unwrap();
-    common::git(&excluded, &["commit", "-qm", "Missing patterns"]).unwrap();
+    )?;
+    common::git(&excluded, &["add", "tern.json"])?;
+    common::git(&excluded, &["commit", "-qm", "Missing patterns"])?;
     let fails = launch(
         "c-tracked-fails",
         "t-tracked-fails",
@@ -800,28 +801,27 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
     let exit = call(&mut socket, 5, method, &fails).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     settle(&db, "t-tracked-fails", 1).await;
-    assert_eq!(run_status(&db, "t-tracked-fails"), "failed");
-    assert_eq!(workspace_of(&db, "t-tracked-fails").1, None);
+    assert_eq!(run_status(&db, "t-tracked-fails")?, "failed");
+    assert_eq!(workspace_of(&db, "t-tracked-fails")?.1, None);
     assert_eq!(
-        connection
-            .query_row("SELECT count(*) FROM task_folders", [], |row| row
-                .get::<_, i64>(0))
-            .unwrap(),
+        connection.query_row("SELECT count(*) FROM task_folders", [], |row| row
+            .get::<_, i64>(0))?,
         1,
     );
     let repository = first.clone();
-    let output = tokio::task::spawn_blocking(move || {
+    let output = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
         tern_server_vcs::git::Call::new(
             "test.taskWorktrees",
-            repository.to_str().unwrap(),
+            repository
+                .to_str()
+                .ok_or_else(|| std::io::Error::other("fixture repository path is not UTF-8"))?,
             &["worktree", "list", "--porcelain"],
         )
         .timeout(Duration::from_secs(5))
         .run()
-        .unwrap()
+        .map_err(|error| std::io::Error::other(format!("list fixture worktrees: {error:?}")))
     })
-    .await
-    .unwrap();
+    .await??;
     assert_eq!(output.exit_code, 0);
     let registered = &output.stdout;
     assert_eq!(
@@ -834,7 +834,7 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
     );
     assert!(!registered.contains("failed-attempt"), "{registered}");
 
-    set_settle_script(&db, "rm setup-resource && printf cleaned > settled.txt");
+    set_settle_script(&db, "rm setup-resource && printf cleaned > settled.txt")?;
     let exit = call(
         &mut socket,
         6,
@@ -845,7 +845,7 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
     )
     .await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
-    wait_for_file(&path.join("settled.txt")).await;
+    wait_for_file(&path.join("settled.txt")).await?;
     assert!(!path.join("setup-resource").exists());
     assert!(!project.join("settled.txt").exists());
     assert!(checkout.join(".git").is_file());

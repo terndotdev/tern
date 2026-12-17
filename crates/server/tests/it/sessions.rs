@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 use tern_server::own::Own;
 
@@ -17,16 +17,16 @@ const LAUNCH: &str = "orchestration.launchThread";
 
 /// Own mode on a scratch folder with turns on the fake provider, and a project at `root/main`.
 async fn start() -> TestResult<(tempfile::TempDir, PathBuf, Arc<Own>, String)> {
-    let dir = tempfile::tempdir().unwrap();
-    let scratch = dir.path().canonicalize().unwrap();
+    let dir = tempfile::tempdir()?;
+    let scratch = dir.path().canonicalize()?;
     let root = scratch.join("workspace");
-    std::fs::create_dir_all(root.join("main")).unwrap();
+    std::fs::create_dir_all(root.join("main"))?;
     let base = scratch.join("own");
-    std::fs::create_dir_all(base.join("userdata")).unwrap();
+    std::fs::create_dir_all(base.join("userdata"))?;
     // Terminals and scripts start their shells in a scratch home, away from the developer's
     // startup files and history.
     let home = scratch.join("home");
-    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&home)?;
     let (own, address) = start_own_with(&base, scratch_tools(&home)).await?;
     fake_provider::attach(&own);
     Ok((dir, root, own, address))
@@ -82,9 +82,8 @@ async fn idle_release() -> TestResult {
     );
     let exit = call(&mut socket, 2, DISPATCH, &thread("t-idle")).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
-    let session = |db: &Path| -> (String, i64) {
-        Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap()
+    let session = |db: &Path| -> rusqlite::Result<Option<(String, i64)>> {
+        Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
             .query_row(
                 "SELECT status, (SELECT COUNT(*) FROM orchestration_events \
                    WHERE stream_id = 't-idle' AND event_type = 'provider-session.attached') \
@@ -92,44 +91,47 @@ async fn idle_release() -> TestResult {
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .unwrap_or_default()
+            .optional()
     };
     let wait_for = |status: &'static str, db: PathBuf| async move {
         let started = Instant::now();
-        while session(&db).0 != status {
-            assert!(
-                started.elapsed() < Duration::from_secs(30),
-                "the session never became {status}"
-            );
+        while !session(&db)?.is_some_and(|(current, _)| current == status) {
+            if started.elapsed() >= Duration::from_secs(30) {
+                return Err(format!("the session never became {status}").into());
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        TestResult::Ok(())
     };
 
     let exit = call(&mut socket, 3, DISPATCH, &message("t-idle", 0)).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     quiet(&db, "t-idle", 1).await;
-    wait_for("stopped", db.clone()).await;
-    assert_eq!(session(&db).1, 1);
+    wait_for("stopped", db.clone()).await?;
+    assert_eq!(
+        session(&db)?.ok_or("idle provider session is missing")?.1,
+        1
+    );
 
     let exit = call(&mut socket, 4, DISPATCH, &message("t-idle", 1)).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     quiet(&db, "t-idle", 2).await;
     let completed: i64 =
-        Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM orchestration_v2_projection_runs \
+        Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?.query_row(
+            "SELECT COUNT(*) FROM orchestration_v2_projection_runs \
              WHERE thread_id = 't-idle' AND status = 'completed'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+            [],
+            |row| row.get(0),
+        )?;
     assert_eq!(
         completed, 2,
         "the second turn ran on the session opened again"
     );
-    assert_eq!(session(&db).1, 2);
-    wait_for("stopped", db.clone()).await;
+    assert_eq!(
+        session(&db)?.ok_or("idle provider session is missing")?.1,
+        2
+    );
+    wait_for("stopped", db.clone()).await?;
     Ok(())
 }
 
@@ -158,8 +160,7 @@ async fn launch_titles() -> TestResult {
     );
     quiet(&db, "t-title", 1).await;
     let (title, regeneration, run, effect): (String, Option<String>, String, String) =
-        Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap()
+        Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
             .query_row(
                 "SELECT json_extract(thread.payload_json, '$.title'), \
                  json_extract(thread.payload_json, '$.titleRegeneration'), \
@@ -169,8 +170,7 @@ async fn launch_titles() -> TestResult {
                  FROM orchestration_v2_projection_threads AS thread WHERE thread_id = 't-title'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .unwrap();
+            )?;
     assert_eq!(
         (title.as_str(), regeneration, run.as_str(), effect.as_str()),
         ("Launch t-title", None, "completed", "succeeded")
@@ -184,14 +184,15 @@ async fn launch_titles() -> TestResult {
         exit.to_string().contains(r#"is not a Git repository."#),
         "{exit}"
     );
-    let threads: i64 = Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM orchestration_v2_projection_threads WHERE thread_id = 't-worktree'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let threads: i64 = Connection::open_with_flags(
+        &db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?
+    .query_row(
+        "SELECT COUNT(*) FROM orchestration_v2_projection_threads WHERE thread_id = 't-worktree'",
+        [],
+        |row| row.get(0),
+    )?;
     assert_eq!(threads, 0);
     Ok(())
 }

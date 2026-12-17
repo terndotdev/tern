@@ -26,7 +26,7 @@ struct Mcp {
 }
 
 impl Mcp {
-    async fn open(port: u16, token: &str) -> Self {
+    async fn open(port: u16, token: &str) -> TestResult<Self> {
         let mut mcp = Self {
             port,
             token: token.to_owned(),
@@ -34,13 +34,13 @@ impl Mcp {
             client: Client::builder(TokioExecutor::new()).build_http(),
         };
         mcp.post(&json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "mac-app-test", "version": "1" } } }))
-            .await;
+            .await?;
         mcp.post(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
-            .await;
-        mcp
+            .await?;
+        Ok(mcp)
     }
 
-    async fn post(&mut self, message: &Value) -> Value {
+    async fn post(&mut self, message: &Value) -> TestResult<Value> {
         let mut request = hyper::Request::post(format!("http://127.0.0.1:{}/mcp", self.port))
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")
@@ -50,43 +50,53 @@ impl Mcp {
                 .header("mcp-session-id", session)
                 .header("mcp-protocol-version", "2025-06-18");
         }
-        let request = request
-            .body(Full::new(Bytes::from(message.to_string())))
-            .unwrap();
-        let response = self.client.request(request).await.unwrap();
+        let request = request.body(Full::new(Bytes::from(message.to_string())))?;
+        let response = tokio::time::timeout(Duration::from_secs(15), self.client.request(request))
+            .await
+            .map_err(|_| "the Mac app fixture MCP response timed out")??;
         if let Some(session) = response.headers().get("mcp-session-id") {
-            self.session = Some(session.to_str().unwrap().to_owned());
+            self.session = Some(session.to_str()?.to_owned());
         }
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        serde_json::from_slice(&body).unwrap_or(Value::Null)
+        let body = tokio::time::timeout(Duration::from_secs(15), response.into_body().collect())
+            .await
+            .map_err(|_| "the Mac app fixture MCP response body timed out")??
+            .to_bytes();
+        if body.is_empty() {
+            return Ok(Value::Null);
+        }
+        Ok(serde_json::from_slice(&body)?)
     }
 
-    async fn tools(&mut self) -> Vec<String> {
+    async fn tools(&mut self) -> TestResult<Vec<String>> {
         let list = self
             .post(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
-            .await;
+            .await?;
         list["result"]["tools"]
             .as_array()
-            .unwrap()
+            .ok_or("Mac app fixture MCP tool list has no tools array")?
             .iter()
-            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .map(|tool| {
+                tool["name"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "Mac app fixture MCP tool had no name".into())
+            })
             .collect()
     }
 
-    async fn call(&mut self, name: &str, arguments: Value) -> Value {
+    async fn call(&mut self, name: &str, arguments: Value) -> TestResult<Value> {
         self.post(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": name, "arguments": arguments } }))
             .await
     }
 }
 
-fn port(address: &str) -> u16 {
-    address
-        .trim_start_matches("ws://127.0.0.1:")
-        .split('/')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap()
+fn port(address: &str) -> TestResult<u16> {
+    let (endpoint, _) = address
+        .split_once('#')
+        .ok_or("Mac app fixture endpoint has no separator")?;
+    url::Url::parse(endpoint)?
+        .port()
+        .ok_or("Mac app fixture endpoint has no port".into())
 }
 
 /// The text of a tool result, which says why a call failed.
@@ -105,28 +115,27 @@ fn failed(result: &Value) -> bool {
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAABkAAAASw";
 
 /// The next request the fake app's stream sends, acknowledged.
-async fn next_request(app: &mut Socket) -> Value {
+async fn next_request(app: &mut Socket) -> TestResult<Value> {
     loop {
         let message = tokio::time::timeout(Duration::from_secs(10), app.next())
             .await
-            .expect("a request in time")
-            .expect("the socket is open")
-            .unwrap();
+            .map_err(|_| "timed out waiting for a Mac app fixture socket request")?
+            .ok_or("Mac app fixture socket closed before its next request")??;
         let Message::Text(text) = message else {
             continue;
         };
-        let value: Value = serde_json::from_str(&text).unwrap();
+        let value: Value = serde_json::from_str(&text)?;
         for message in value.as_array().cloned().unwrap_or_else(|| vec![value]) {
             if message["_tag"] == "Chunk"
                 && message["requestId"].as_str() == Some(STREAM.to_string().as_str())
             {
                 let ack = json!({ "_tag": "Ack", "requestId": STREAM.to_string() });
-                app.send(Message::text(ack.to_string())).await.unwrap();
+                app.send(Message::text(ack.to_string())).await?;
                 if let Some(item) = message["values"]
                     .as_array()
                     .and_then(|values| values.first())
                 {
-                    return item.clone();
+                    return Ok(item.clone());
                 }
             }
         }
@@ -142,21 +151,21 @@ fn window() -> Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn agents_reach_only_the_shared_window_and_only_while_allowed() -> TestResult {
-    let base = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir()?;
     let (own, address) = start_own(base.path()).await?;
-    let port = port(&address);
+    let port = port(&address)?;
 
     // A session opened while the setting was off lists no Mac app tools and cannot call them.
     let (plain, _) = own.turns.mcp.issue("t-plain", "codex", false, false, false);
-    let mut plain = Mcp::open(port, &plain).await;
+    let mut plain = Mcp::open(port, &plain).await?;
     assert!(
         !plain
             .tools()
-            .await
+            .await?
             .iter()
             .any(|name| name.starts_with("mac_app_"))
     );
-    let refused = plain.post(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "mac_app_status", "arguments": {} } })).await;
+    let refused = plain.post(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "mac_app_status", "arguments": {} } })).await?;
     assert!(
         refused["error"]["message"]
             .as_str()
@@ -165,8 +174,8 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() -> TestRes
     );
 
     let (token, _) = own.turns.mcp.issue("t-mac", "codex", false, false, true);
-    let mut agent = Mcp::open(port, &token).await;
-    let tools = agent.tools().await;
+    let mut agent = Mcp::open(port, &token).await?;
+    let tools = agent.tools().await?;
     for tool in [
         "mac_app_status",
         "mac_app_screenshot",
@@ -180,7 +189,7 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() -> TestRes
     }
 
     // The setting is read on every call: off, nothing goes through.
-    let off = agent.call("mac_app_screenshot", json!({})).await;
+    let off = agent.call("mac_app_screenshot", json!({})).await?;
     assert!(failed(&off) && says(&off).contains("turned off"), "{off}");
 
     let mut client = open(&address).await?;
@@ -195,7 +204,7 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() -> TestRes
     assert_eq!(exit["value"]["enableAgentMacAppAccess"], true);
 
     // On, but no tern app listens yet.
-    let alone = agent.call("mac_app_screenshot", json!({})).await;
+    let alone = agent.call("mac_app_screenshot", json!({})).await?;
     assert!(
         failed(&alone) && says(&alone).contains("not connected"),
         "{alone}"
@@ -212,8 +221,8 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() -> TestRes
         &json!({}),
     )
     .await?;
-    assert_eq!(next_request(&mut app).await, json!({ "type": "ready" }));
-    let empty = agent.call("mac_app_screenshot", json!({})).await;
+    assert_eq!(next_request(&mut app).await?, json!({ "type": "ready" }));
+    let empty = agent.call("mac_app_screenshot", json!({})).await?;
     assert!(
         failed(&empty) && says(&empty).contains("No Mac app window"),
         "{empty}"
@@ -221,7 +230,7 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() -> TestRes
     let shared = call(&mut app, 3, "macApp.share", &json!({ "window": window() })).await?;
     assert_eq!(shared["_tag"], "Success", "{shared}");
 
-    let status = agent.call("mac_app_status", json!({})).await;
+    let status = agent.call("mac_app_status", json!({})).await?;
     assert_eq!(
         status["result"]["structuredContent"]["window"]["windowId"],
         77
@@ -230,10 +239,13 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() -> TestRes
 
     // A screenshot goes to the app and comes back as an image.
     let shot = tokio::spawn(async move {
-        let result = agent.call("mac_app_screenshot", json!({})).await;
-        (agent, result)
+        let result = agent
+            .call("mac_app_screenshot", json!({}))
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok::<_, String>((agent, result))
     });
-    let request = next_request(&mut app).await;
+    let request = next_request(&mut app).await?;
     assert_eq!(request["windowId"], 77);
     assert_eq!(request["action"], json!({ "action": "screenshot" }));
     let answered = call(
@@ -244,7 +256,7 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() -> TestRes
     )
     .await?;
     assert_eq!(answered["_tag"], "Success", "{answered}");
-    let (mut agent, shot) = shot.await.unwrap();
+    let (mut agent, shot) = shot.await??;
     assert!(!failed(&shot), "{shot}");
     assert_eq!(shot["result"]["content"][1]["type"], "image");
     assert_eq!(
@@ -255,12 +267,12 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() -> TestRes
     // Input needs a run under way of the calling thread, which this one has not.
     let idle = agent
         .call("mac_app_click", json!({ "x": 10, "y": 10 }))
-        .await;
+        .await?;
     assert!(failed(&idle), "{idle}");
     // Arguments outside the tool's schema never reach the app.
     let bad = agent
         .call("mac_app_click", json!({ "x": 10, "y": 10, "clicks": 9 }))
-        .await;
+        .await?;
     assert!(
         bad["error"]["message"]
             .as_str()
@@ -289,7 +301,7 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() -> TestRes
         .map_err(|error| error.to_string())?;
         Ok::<_, String>((client, exit))
     });
-    let request = next_request(&mut app).await;
+    let request = next_request(&mut app).await?;
     assert_eq!(
         request["action"],
         json!({ "action": "click", "x": 400.0, "y": 300.0, "button": "left", "clicks": 2, "modifiers": [] })

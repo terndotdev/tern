@@ -10,7 +10,7 @@ const MUTATE: &str = "projects.mutate";
 const SHELL: &str = "orchestration.subscribeShell";
 
 async fn create(socket: &mut Socket, id: &str, folder: &Path) -> TestResult {
-    std::fs::create_dir(folder).unwrap();
+    std::fs::create_dir(folder)?;
     let reply = call(
         socket,
         1,
@@ -43,9 +43,13 @@ async fn snapshot(address: &str) -> TestResult<Vec<Value>> {
         Duration::from_secs(10),
     )
     .await?;
-    Ok(stream.items[0]["snapshot"]["projects"]
+    let snapshot = stream
+        .items
+        .first()
+        .ok_or("project defaults test received no shell snapshot")?;
+    Ok(snapshot["snapshot"]["projects"]
         .as_array()
-        .unwrap()
+        .ok_or("project defaults shell snapshot has no projects")?
         .clone())
 }
 
