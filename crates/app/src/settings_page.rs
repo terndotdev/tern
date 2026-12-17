@@ -587,7 +587,7 @@ pub struct SettingsPage {
     /// The providers section.
     providers: Entity<ProvidersView>,
     mcp_servers: Entity<mcp_servers::McpServersView>,
-    source_control: Entity<source_control::SourceControlView>,
+    source_control: Entity<tern_git_view::source_control::SourceControlView>,
     new_threads: Entity<new_thread_defaults::NewThreadsView>,
     themes: Entity<themes::ThemesView>,
     /// Scrolls the shown section.
@@ -744,7 +744,7 @@ impl SettingsPage {
             scheduled: cx.new(ScheduledTasksView::new),
             providers,
             mcp_servers: cx.new(mcp_servers::McpServersView::new),
-            source_control: cx.new(|cx| source_control::SourceControlView::new(window, cx)),
+            source_control: source_control::view(window, cx),
             new_threads: cx.new(new_thread_defaults::NewThreadsView::new),
             themes: cx.new(themes::ThemesView::new),
             scroll,
@@ -1640,7 +1640,7 @@ impl SettingsPage {
         };
         if let Some(help) = follow_up_help(item, help, cx) {
             // The shortcut can contain a literal backtick.
-            return row_with_help(label, Some(StyledText::new(help)), control, cx);
+            return tern_ui::look::setting_row(label, Some(StyledText::new(help)), control, cx);
         }
         row(label, Some(help), control, cx)
     }
@@ -1996,10 +1996,10 @@ const HEADER_HEIGHT: f32 = 48.;
 
 /// The least height of a setting with what it does under its label, so
 /// rows keep one height whichever control they hold.
-const ROW_HEIGHT: f32 = 64.;
+const ROW_HEIGHT: f32 = tern_ui::look::SETTING_ROW_HEIGHT;
 
 /// The least height of a setting with a label alone, as a shortcut.
-const SHORT_ROW_HEIGHT: f32 = 44.;
+const SHORT_ROW_HEIGHT: f32 = tern_ui::look::SETTING_SHORT_ROW_HEIGHT;
 
 /// One setting: its label and what it does, with its control on the right.
 fn row(
@@ -2008,49 +2008,12 @@ fn row(
     control: AnyElement,
     cx: &App,
 ) -> AnyElement {
-    row_with_help(
+    tern_ui::look::setting_row(
         label,
         help.map(|help| tern_ui::look::with_code(help, cx)),
         control,
         cx,
     )
-}
-
-fn row_with_help(
-    label: &'static str,
-    help: Option<StyledText>,
-    control: AnyElement,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    // As Orca's settings rows: the label and help on the left, the control
-    // against the right edge, a line under each.
-    h_flex()
-        .w_full()
-        .min_h(px(if help.is_some() {
-            ROW_HEIGHT
-        } else {
-            SHORT_ROW_HEIGHT
-        }))
-        .gap_6()
-        .py_2()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(div().text_sm().font_medium().child(label))
-                .children(help.map(|help| {
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(help)
-                })),
-        )
-        .child(div().flex_none().child(control))
-        .into_any_element()
 }
 
 fn follow_up_help(item: Item, help: &str, cx: &App) -> Option<String> {
