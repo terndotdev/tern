@@ -7,14 +7,15 @@
 //! `queue.resume` and `queued-run.start` (`userStarted`), and after a run ends: a completed run
 //! once its checkpoint is recorded, any other at once.
 //!
-//! Own mode starts the queued messages it takes: a user's, in the folder and provider thread it
-//! queued in, on the thread's model or on another model of the thread's provider instance that
-//! the provider applies on its next turn or in a new session. That change is planned through the
-//! bridge (`ProviderSwitchService.plan`), which a write cannot wait on: `start_next` answers
+//! Own mode starts the queued messages it takes, in their queue order: a user's, an agent's, or an
+//! automatic one such as a wake. Each starts in the folder and provider thread it queued in, on
+//! the thread's model or on another model of the thread's provider instance that the provider
+//! applies on its next turn or in a new session. That change is planned through the bridge
+//! (`ProviderSwitchService.plan`), which a write cannot wait on: `start_next` answers
 //! `Started::Prepare`, the caller plans it and asks again with the plan (`Options::selection`).
-//! Anything else it leaves queued with a warning: automatic messages, a model change that
-//! restarts the session, a provider switch, a folder that moved, a reserved provider thread
-//! another run took, and a requested result (the orchestration tools, not ported).
+//! Anything else it leaves queued with a warning: a guest's message, a model change that restarts
+//! the session, a provider switch, a folder that moved, a reserved provider thread another run
+//! took, and a requested result (the orchestration tools, not ported).
 
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
@@ -26,7 +27,7 @@ use super::schemas::{self, RUN, ordered};
 use super::start::write_events;
 use super::write::{Domain, Writer};
 use crate::threads::control::{
-    self, is_active, latest_executed, root_failure_class, scheduled, starts_as_typed, usage_limited,
+    self, is_active, latest_executed, root_failure_class, scheduled, usage_limited,
 };
 use crate::threads::decide::Effect;
 use crate::threads::thread::{self, iso};
@@ -330,23 +331,17 @@ fn start(
     }) else {
         return leave("its message is missing");
     };
-    let monitor_wake = crate::threads::watches::is_monitor_wake(&message);
-    if !(starts_as_typed(&message) || monitor_wake)
-        || message
-            .get("context")
-            .is_some_and(|context| context.get("guest").is_some())
+    if message
+        .get("context")
+        .is_some_and(|context| context.get("guest").is_some())
     {
-        return leave("an automatic message or a guest's");
+        return leave("a guest's message");
     }
     if stored.contains_key("outputSchema") {
         return leave("a requested result (the orchestration tools, not ported)");
     }
     let fresh = stored.get("freshContext") == Some(&json!(true));
-    // `followsCurrentConversation`: a monitor's wake, or a delegated task's, runs on the
-    // thread's current model.
-    let follows = message.get("followsThreadSelection") == Some(&json!(true))
-        || monitor_wake
-        || message.contains_key("delegatedCompletion");
+    let follows = control::follows_thread_selection(&message);
     let thread_selection = app_thread
         .get("modelSelection")
         .cloned()

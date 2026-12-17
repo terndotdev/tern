@@ -1557,26 +1557,24 @@ pub fn message(
             Some(id) => control::message(transaction, thread_id, &id)?,
             None => None,
         };
-        match stored {
-            Some(stored) if control::starts_as_typed(&stored) => {
-                queued_messages.push((run, stored));
-            }
-            _ => {
-                return Ok(Err(not_applied(
-                    "a message to a thread whose queue holds an automatic message",
-                )));
-            }
-        }
+        // The queue never starts a run without its message, so nothing may wait behind one.
+        let Some(stored) = stored else {
+            return Ok(Err(not_applied(
+                "a message to a thread whose queue holds a run without its message",
+            )));
+        };
+        queued_messages.push((run, stored));
     }
     let model_selection = thread.get("modelSelection").cloned().unwrap_or(Value::Null);
     let Some(instance) = model_selection["instanceId"].as_str().map(str::to_owned) else {
         return Ok(Err(not_applied("a thread without a model selection")));
     };
-    // `queueTailModelSelection`: a queued message runs on the model the queue ends with.
+    // `queueTailModelSelection`: a queued message runs on the model the queue ends with, which
+    // one that follows the thread, such as an automatic message, does not change.
     if queue_behind.is_some()
         && park_on.is_none()
         && queued_messages.iter().any(|(run, stored)| {
-            stored.get("followsThreadSelection") != Some(&json!(true))
+            !control::follows_thread_selection(stored)
                 && !super::selection::selections_equal(
                     run.get("modelSelection").unwrap_or(&Value::Null),
                     &model_selection,

@@ -123,15 +123,6 @@ pub(crate) fn message(
     )
 }
 
-/// A message the server or a provider sent on its own: a wake, a delegated result, a scheduled
-/// task's prompt.
-pub(crate) fn automatic(message: &Map<String, Value>) -> bool {
-    ["notification", "delegatedCompletion", "scheduledTaskId"]
-        .iter()
-        .any(|key| message.get(*key).is_some_and(|value| !value.is_null()))
-        || text(message, "createdBy") != Some("user")
-}
-
 /// A scheduled task's prompt, which waits and starts as a user's message does.
 pub(crate) fn scheduled(message: &Map<String, Value>) -> bool {
     message
@@ -142,14 +133,13 @@ pub(crate) fn scheduled(message: &Map<String, Value>) -> bool {
             .all(|key| message.get(*key).is_none_or(Value::is_null))
 }
 
-/// A message that waits and starts as a typed one does: the user's, a scheduled task's prompt,
-/// an agent's (which only gains its sender note), or a delegated task's wake. Notifications are
-/// not ported.
-pub(crate) fn starts_as_typed(message: &Map<String, Value>) -> bool {
-    !automatic(message)
-        || scheduled(message)
-        || (text(message, "createdBy") == Some("agent")
-            && message.get("notification").is_none_or(Value::is_null))
+/// Whether a queued message runs on the model the thread is on when it starts, not the one it
+/// was queued with (`followsCurrentConversation`): a message that names no model, a monitor's
+/// wake or a delegated task's.
+pub(crate) fn follows_thread_selection(message: &Map<String, Value>) -> bool {
+    message.get("followsThreadSelection") == Some(&json!(true))
+        || super::watches::is_monitor_wake(message)
+        || message.contains_key("delegatedCompletion")
 }
 
 /// `isActiveRun`.
@@ -956,22 +946,6 @@ fn stop_thread(
     }
     let thread_id = command.thread_id.as_str();
     let runs = runs(transaction, thread_id)?;
-    for run in runs
-        .iter()
-        .filter(|run| text(run, "status") == Some("queued"))
-    {
-        let message = match text(run, "userMessageId") {
-            Some(id) => message(transaction, thread_id, id)?,
-            None => None,
-        };
-        if message.is_none_or(|message| {
-            !starts_as_typed(&message) && !super::watches::is_monitor_wake(&message)
-        }) {
-            return Ok(Err(not_applied_yet(
-                "stopping a thread whose queue holds an automatic message",
-            )));
-        }
-    }
     let now_iso = iso(now);
     let reason = reason.unwrap_or(STOPPED_BY_USER);
     let mut events = Vec::new();

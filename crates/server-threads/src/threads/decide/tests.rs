@@ -1,7 +1,12 @@
-//! When a change of model or runtime mode waits for the background work it would end (#809).
+//! When a change of model or runtime mode waits for the background work it would end (#809), and
+//! Stop with an automatic message in the queue (#958).
+
+use std::collections::HashSet;
 
 use super::*;
-use crate::turns::intake::tests::{COORDINATOR, Thread as Seeded, coordinator, steers};
+use crate::turns::intake::tests::{
+    COORDINATOR, Thread as Seeded, automatic_messages, coordinator, steers,
+};
 use crate::turns::selection::Plan as Selection;
 
 const AT: &str = "2026-12-10T16:00:00.000Z";
@@ -151,4 +156,39 @@ fn a_model_the_provider_refuses_gives_its_reason() {
         )),
         reason
     );
+}
+
+#[test]
+fn stop_holds_a_queued_automatic_message() {
+    for status in ["running", "completed"] {
+        for (kind, fields) in automatic_messages() {
+            let seeded = coordinator(steers(), status, status);
+            seeded.queued_automatic(2, "claude-opus", &fields);
+            let command = Command {
+                command_id: "stop".into(),
+                thread_id: COORDINATOR.into(),
+                kind: Kind::Stop {
+                    reason: None,
+                    stop_delegated: true,
+                    cancels: None,
+                },
+            };
+            let plan = seeded
+                .db
+                .read(|tx| {
+                    crate::threads::control::stop(tx, &command, None, true, &HashSet::new(), 0)
+                })
+                .unwrap()
+                .unwrap_or_else(|why| panic!("{kind} with a {status} run: {why:?}"));
+            assert!(
+                plan.events.iter().any(|event| {
+                    event.kind == "run.updated"
+                        && event.payload["id"] == "r2"
+                        && event.payload["status"] == "queued"
+                        && event.payload["queueHeld"] == true
+                }),
+                "{kind} with a {status} run was not held"
+            );
+        }
+    }
 }
