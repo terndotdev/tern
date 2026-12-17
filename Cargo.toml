@@ -75,6 +75,7 @@ tern-server-ids = { path = "crates/server-ids" }
 tern-server-mcp = { path = "crates/server-mcp" }
 tern-server-agent-tools = { path = "crates/server-agent-tools" }
 tern-server-projection = { path = "crates/server-projection" }
+tern-server-projection-model = { path = "crates/server-projection-model" }
 tern-server-projects = { path = "crates/server-projects" }
 tern-server-provider = { path = "crates/server-provider" }
 tern-server-providers = { path = "crates/server-providers" }
@@ -83,6 +84,7 @@ tern-server-store = { path = "crates/server-store" }
 tern-server-terminals = { path = "crates/server-terminals" }
 tern-server-text-generation = { path = "crates/server-text-generation" }
 tern-server-threads = { path = "crates/server-threads" }
+tern-server-threads-model = { path = "crates/server-threads-model" }
 tern-server-usage = { path = "crates/server-usage" }
 tern-server-vcs = { path = "crates/server-vcs" }
 tern-server-wire = { path = "crates/server-wire" }

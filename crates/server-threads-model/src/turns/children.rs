@@ -13,10 +13,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
-use super::write::Domain;
+use super::domain::Domain;
 
 /// `isOrchestrationV2WorkActive`.
-pub(super) fn active(status: &Value) -> bool {
+pub fn active(status: &Value) -> bool {
     matches!(status.as_str(), Some("pending" | "running" | "waiting"))
 }
 
@@ -41,7 +41,7 @@ fn background_capable(kind: &Value) -> bool {
 }
 
 /// The run a session's events are routed for (`ProviderEventRouteIdentity`).
-pub(super) struct Identity<'a> {
+pub struct Identity<'a> {
     pub thread_id: &'a str,
     pub run_id: &'a str,
     pub attempt_id: &'a str,
@@ -51,7 +51,7 @@ pub(super) struct Identity<'a> {
 /// `ProviderEventRoutingState`, without inherited background items, which own mode does not
 /// load.
 #[derive(Debug, Clone)]
-pub(super) struct Routing {
+pub struct Routing {
     pub owned_thread_ids: HashSet<String>,
     pub root_turn_ended: bool,
     workflow_member_parents: HashMap<String, String>,
@@ -260,7 +260,7 @@ impl Routing {
 /// `OpenRunOwnedSubagentProjection`: the run's child work still open, as the provider last
 /// reported it. Maps keep the order entries first appeared in, as upstream's do.
 #[derive(Debug, Default, Clone)]
-pub(super) struct Open {
+pub struct Open {
     pub subagents: Map<String, Value>,
     /// The run's subagent items, by subagent id.
     pub turn_items: Map<String, Value>,
@@ -297,7 +297,7 @@ fn track(map: &mut Map<String, Value>, key: &str, value: &Value, open: bool) {
 
 /// What a run tracks of the work its turn started.
 #[derive(Debug, Default)]
-pub(super) struct Children {
+pub struct Children {
     pub open: Open,
     /// `activeChildProviderTurns`.
     pub child_provider_turns: HashSet<String>,
@@ -520,17 +520,17 @@ impl Children {
 }
 
 /// `childTurnsContinue`: a failed turn whose child turns go on.
-pub(super) fn children_continue(terminal: &Value) -> bool {
+pub fn children_continue(terminal: &Value) -> bool {
     terminal["status"] == "failed" && terminal["childTurnsContinue"] == true
 }
 
 /// `isRunOwnedSubagentTerminalStatus`.
-pub(super) fn ends_children(status: &str) -> bool {
+pub fn ends_children(status: &str) -> bool {
     matches!(status, "interrupted" | "failed" | "cancelled")
 }
 
 /// The run a cascade ends work for.
-pub(super) struct Owner<'a> {
+pub struct Owner<'a> {
     pub thread_id: &'a str,
     pub run_id: &'a str,
     pub provider_instance_id: &'a str,
@@ -546,7 +546,7 @@ fn settle(payload: &Value, changes: &[(&str, Value)]) -> Map<String, Value> {
 
 /// `cascadeTerminalizeRunOwnedSubagents`: the run's open subagents, their nodes and items, and
 /// the open items of their child threads, ended with `status`.
-pub(super) fn cascade(owner: &Owner<'_>, open: &Open, status: &str, at: &str) -> Vec<Domain> {
+pub fn cascade(owner: &Owner<'_>, open: &Open, status: &str, at: &str) -> Vec<Domain> {
     let mut events = Vec::new();
     // Linkage outlives the rows: a child node can settle after its subagent did.
     let mut children: HashSet<&str> = open

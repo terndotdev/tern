@@ -9,7 +9,7 @@ use regex::Regex;
 
 use super::text::{self, is_mark, is_space};
 
-const SNIPPET_LENGTH: usize = 240;
+pub(crate) const SNIPPET_LENGTH: usize = 240;
 const SNIPPET_LEAD: usize = 24;
 const ELLIPSIS: u16 = 0x2026;
 

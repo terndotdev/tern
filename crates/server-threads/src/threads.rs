@@ -27,7 +27,7 @@ pub mod launch;
 pub mod legacy_worktrees;
 pub mod limit_recovery;
 pub mod metadata;
-mod opens;
+use tern_server_threads_model::threads::opens;
 pub mod pull_requests;
 pub mod watches;
 pub use tern_server_store::purge;

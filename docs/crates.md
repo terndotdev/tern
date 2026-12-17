@@ -114,6 +114,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-server-usage` | Server, feature | Token usage for `server.getUsageSummary`: Claude's and Codex's transcripts read into records, several at a time (`parallel`) and from where the last read stopped when a file only grew (`transcript`, `claude`, `codex`), and kept on disk in the server's state folder so a restart reads only what changed (`cache`), Antigravity's conversation databases with each call counted once across them (`antigravity`), the folders the provider instances name and the ones still waiting for the user's leave (`sources`), and the records summed by day or hour, provider, model and folder (`aggregate`, `service`). `tern-server`'s `own/usage.rs` answers the RPC over it. |
 | `tern-server-terminals` | Server, feature | Terminal sessions, PTY manager, history store, port discovery (`subscribeDiscoveredLocalServers`, `preview.stopLocalServer`), and project setup/settle scripts (`run_script`). |
 | `tern-server-threads` | Server, feature | Threads and turns in own mode: thread commands, their effects, launches and settlement (`threads`), and turns from a user's message to the settled run, with steering, forks, rollback and recovery (`turns`). |
+| `tern-server-threads-model` | Server, feature, pure | Threads' and turns' decisions without I/O: what a command decides (the events and effects to commit, or why it is refused), the domain event a run decides, the child work it owns and ends with it, when a streaming message reaches storage, the shapes of commands and schemas, and the palette visit a thread open records. |
 | `tern-server-vcs` | Server, feature | Git in own mode (refs, status, checkout and the `git` runner), a launch's worktrees (`worktrees`), GitHub source control reads (`source_control`), and pull request sync and watch decisions (`pull_requests`). |
 | `tern-server-mcp` | Server, feature | Streamable HTTP, MCP session credentials and provider MCP configuration. |
 | `tern-server-agent-tools` | Server, feature | MCP tool catalog and native handlers for threads, projects, pull requests, devices, the Mac app tab (tern's own tools in `fixtures/mac-app-tools.json`) and the panel's browser tabs, which it reaches through the tern app (`preview`), and pages agents wrote, which the app draws for the agent or shows in the conversation (`html`). |
@@ -122,6 +123,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-server-auth` | Server, feature | The credential a socket or request carries and DPoP, own mode's sessions, pairing links and tickets with the auth routes' answers (`access`), and the scope each RPC needs (`scopes`). |
 | `tern-server-command-output` | Server, feature | `subscribeCommandOutput` and the terminal emulation it renders a command's output with. |
 | `tern-server-projection` | Server, feature | The read model: the shell and its stream, thread search, turn items, repository identity and the project enrichment, the shell's RPCs (`shell_reads`), a thread's reads (`reads`), the V1 transcript import (`legacy`), a message's composer context (`composer_context`) and the thread row (`thread`). |
+| `tern-server-projection-model` | Server, feature, pure | The read model's decisions without I/O: a shell row turned into the thread shell, the shell stream's items for the events it follows, thread search's folding, tokens, grading and snippets, and a message's composer context. |
 | `tern-server-store` | Server, core | What the server keeps on disk: own mode's database, the snapshot the reads take, its baseline and migration ledger, the owner lock, the maintenance in the background with the purge of swept and deleted threads, the secret store and the settings file. |
 | `tern-server-wire` | Server, core | The Effect RPC envelope on `/ws`, Effect Schema, Base64Url, an RPC's answer, and JavaScript's time, URI and terminal-text rules, as upstream writes them, and the body of an HTTP answer. |
 | `tern-server-files` | Server, core | The stateless reads of the disk: host resources, browsing, project file reads and search, and a folder's Git refs; and the folder copy the server's repairs of a copied database use. |
@@ -187,7 +189,8 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | Server | `tern-server` | every server crate below |
 | | `tern-server-scheduled` | `tern-server-store`, `tern-server-threads`, `tern-server-projects`, `tern-server-mcp`, `tern-server-projection` |
 | | `tern-server-projects` | `tern-server-files`, `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-threads`, `tern-server-vcs` (dev) |
-| | `tern-server-threads` | `tern-server-bridge`, `tern-server-provider`, `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-mcp`, `tern-server-vcs`, `tern-server-terminals`, `tern-server-text-generation` |
+| | `tern-server-threads` | `tern-server-bridge`, `tern-server-provider`, `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-mcp`, `tern-server-vcs`, `tern-server-terminals`, `tern-server-text-generation`, `tern-server-threads-model` |
+| | `tern-server-threads-model` | |
 | | `tern-server-text-generation` | `tern-server-store`, `tern-server-assets` |
 | | `tern-server-vcs` | `tern-server-files`, `tern-server-store`, `tern-server-projection`, `tern-server-ids`, `tern-server-text-generation` |
 | | `tern-server-mcp` | `tern-server-store` |
@@ -195,7 +198,8 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-server-assets` | `tern-server-files`, `tern-server-store` |
 | | `tern-server-auth` | `tern-server-files`, `tern-server-store` |
 | | `tern-server-command-output` | `tern-server-store` |
-| | `tern-server-projection` | `tern-server-files`, `tern-server-store` |
+| | `tern-server-projection` | `tern-server-files`, `tern-server-store`, `tern-server-projection-model` |
+| | `tern-server-projection-model` | |
 | | `tern-server-acp-adapter` | `tern-server-acp-core`, `tern-server-bridge`, `tern-server-provider`, `tern-server-acp-antigravity` (dev) |
 | | `tern-server-acp-antigravity` | `tern-server-acp-core`, `tern-server-provider` |
 | | `tern-server-claude` | `tern-server-bridge`, `tern-server-files`, `tern-server-provider`, `tern-server-wire` |
@@ -237,6 +241,7 @@ layer = "feature"      # app, feature, core, foundation or server
 feature = "devices"    # feature crates only
 part = "view"          # logic, view or interface; feature crates only
 tier = "core"          # app, feature or core; server crates only
+pure = true            # optional; a crate without I/O
 ```
 
 `scripts/check-layers.py` (Python 3, standard library only) reads `cargo metadata --format-version 1 --no-deps` and fails when a normal or build dependency between workspace crates:
@@ -247,7 +252,7 @@ tier = "core"          # app, feature or core; server crates only
 - goes from a server crate to anything but a server crate or `tern-protocol`, or from anything else to a server crate;
 - points up the server's tiers (app > feature > core).
 
-It also fails when more than one server crate is the app tier.
+It also fails when more than one server crate is the app tier, and when a crate tagged `pure = true` does I/O: it depends on `tokio`, `tokio-*` or `rusqlite`, depends on a workspace crate that is not pure or turns on one's features (its default ones included), or names `std::fs`, `tokio` or `rusqlite` in its code outside comments and text. A test may still use them.
 
 A dev-dependency may also use another feature's logic crate for its `testing` fakes. An edge that breaks a rule would be listed in `scripts/layers-allowed.txt` (`from -> to`), and the check fails on a listed edge that no longer breaks one, so the list only shrinks. Each stage deleted the lines it fixed, and the file has been empty since stage 12. Keep it so: a new edge that breaks a rule is a design question, not a line to add.
 
@@ -339,10 +344,11 @@ Rules:
 1. **Nothing outside the server uses it, and it uses only `tern-protocol`** besides its own crates.
 2. **Tiers point down.** A core crate never uses a feature crate or the app; a feature crate never uses the app.
 3. **One composition root.** Only `tern-server` is the app tier, and only it holds `Own`, the binary and code that reads `Own`.
-4. **Features may use features below them.** Unlike the app's features, a server area may use another directly: threads open MCP sessions, run Git and claim assets, and projects delete their threads. Breaking those edges with interface crates would mean traits where calls are direct, which is a change in design, not a move. The order is the table below, and cargo refuses a cycle. An edge that would point up the table is a design question for this page first.
-5. **Public paths stay.** `tern-server` re-exports each moved module where it was (`tern_server::own::threads`, `tern_server::orchestration::shell`, `tern_server::store`, and the rest), so the binary, the tests and the examples kept their paths.
+4. **Decisions live apart from I/O where they can.** A pure crate (`pure = true`, see The check) holds what an area decides from what it is handed, with no runtime, database or disk, so its invariants are tested in milliseconds without a server. Its area's crate reads the state, hands it in and carries out what comes back, and re-exports the moved modules where they were. `tern-server-wire` is pure without its `http` feature, which only the crates that serve HTTP turn on; `tern-server-projection-model` and `tern-server-threads-model` stand on it alone (#464).
+5. **Features may use features below them.** Unlike the app's features, a server area may use another directly: threads open MCP sessions, run Git and claim assets, and projects delete their threads. Breaking those edges with interface crates would mean traits where calls are direct, which is a change in design, not a move. The order is the table below, and cargo refuses a cycle. An edge that would point up the table is a design question for this page first.
+6. **Public paths stay.** `tern-server` re-exports each moved module where it was (`tern_server::own::threads`, `tern_server::orchestration::shell`, `tern_server::store`, and the rest), so the binary, the tests and the examples kept their paths.
 
-`scripts/check-layers.py` enforces rules 1 to 3 (see The check).
+`scripts/check-layers.py` enforces rules 1 to 3 and keeps the pure crates of rule 4 pure (see The check).
 
 ### What each crate took
 
@@ -356,6 +362,7 @@ Rules:
 | `tern-server-acp-core` | Core | wire, bridge, provider | Split from `tern-server-acp` (#463), which step 18k had added: the ACP client (`rpc`, `handshake`, `stderr`), on `tern-server-bridge`'s codec, the client policy (`policy`), the session model (`model`), the session runtime (`runtime`), and what the adapter and a driver share: `Flavor` with the hooks a driver sets, and `FlavorDriver`, which gives the adapter an instance's flavor (`flavor`). Both are used as `dyn`, so neither side names the other. |
 | `tern-server-store` | Core | wire | `store/` (snapshot, source, the baseline and its migration ledger `ledger.txt`), `own/db.rs`, `own/lock.rs`, `own/secrets.rs`, `own/settings.rs` and `own/settings_secrets.rs` with their baseline JSON, `own/maintenance.rs`, `own/threads/purge.rs`, which maintenance and thread deletion both run, the projection's `SCHEMA_VERSION`, and `statev2-baseline.sql` (now `src/baseline/`), which `db.rs` creates a new database from; `tests/store.rs`. |
 | `tern-server-projection` | Feature | wire, files, store | The read model: `orchestration/` but `schema.rs` (the shell and its stream, search, turn items, repository identity and the project enrichment), the shell's RPCs (`own/shell.rs`, as `shell_reads`), a thread's reads (`own/reads/`), the V1 transcript import (`own/legacy.rs`) and the thread row (`own/threads/thread.rs`); `tests/it/` (`shell`, `search`, `turn_item` and `identity`, with `fixture_db`), their fixtures and recorders. The writers read through it. |
+| `tern-server-projection-model` | Feature, pure | wire | Split from `tern-server-projection` (#464): `shell/thread.rs` with the row types it reads (`Cell`, `ThreadRow`), `shell/items.rs` with the events it reads (`Event`, `Aggregate`), `shell/schemas.rs` and `shell/tools.rs`; `search/`'s `text`, `query`, `matcher` and `snippet`; `composer_context` with its recorded cases. `tern-server-projection` keeps the SQL and re-exports each module where it was, and checks at compile time that the snapshots' `SCHEMA_VERSION` is the store's. `invariant_*` tests check coalescing, what the shell hides of a subagent, `indexOf`, `trim` and the snippet's length on inputs drawn from a fixed seed. |
 | `tern-server-command-output` | Feature | wire, store | `own/command_output/`: `subscribeCommandOutput` and its terminal emulation. |
 | `tern-server-auth` | Feature | wire, files, store | `auth/` (credentials, DPoP), `own/access/` (sessions, pairing, tickets, the auth routes' answers) and `own/scopes.rs` with `rpc-scopes.json`; `tests/it/auth.rs` and `tests/it/issuance.rs` with their fixtures and recorders. |
 | `tern-server-assets` | Feature | wire, files, store | `own/assets/`: uploads, asset URLs and their routes, claims, with `image-extensions.json`, plus document text extraction (`document`, moved from the bridge in step 18b). |
@@ -369,6 +376,7 @@ Rules:
 | `tern-server-terminals` | Feature | wire, store | Terminal viewer ownership, shared grid sizing, `portable-pty` PTY lifecycle, `HistoryStore`, `PortDiscovery`, and project setup/settle scripts (step 18d). |
 | `tern-server-text-generation` | Feature | wire, store, assets | Thread titles, branch names, commit messages and pull request text (step 18e): upstream's prompts, sanitizing and title context, the title retries, a title's linked context (`links`, read through a `LinkResolver` tern-server-vcs implements for GitHub), and its Claude (`claude -p`) and Codex (`codex exec`) runners. Since step 18p-1 a `Router`, which `tern-server-providers` implements, chooses the instance and answers with a launch these runners run or a runner of its own (Antigravity). It holds `foldLatinDiacritics`, which the No project's folders use too. |
 | `tern-server-threads` | Feature | wire, bridge, provider, store, projection, assets, mcp, vcs, terminals, text-generation | `own/threads/` and `own/turns/`: thread commands, effects, launches, settlement, and turns from intake to rollback. They call each other in both directions in nearly every module (about 200 references), so they share a crate, whose root names what they read beside them under `own`. |
+| `tern-server-threads-model` | Feature, pure | wire | Split from `tern-server-threads` (#464): `turns/children.rs`, `turns/stream.rs`, `turns/commands.rs`, `turns/schemas.rs`, `threads/opens.rs`, the domain event (`Domain`, from `turns/write.rs`) and what a command decides (`threads::plan`: `Plan`, its `Event`, `Effect` and `Cascade`, and `Refusal`, from `threads/decide.rs`). `tern-server-threads` re-exports each where it was. `invariant_*` tests check that a streaming message never shows more than it has or less than it showed and keeps its throttle, that turn mode stores no streaming snapshot, and that a thread's opens keep three distinct recent picks and a score of at least one. The decisions that still read the store in the command's transaction (`decide`, `mutate` and their checks in `threads/decide.rs`) stay with it until they take their state as input. |
 | `tern-server-projects` | Feature | threads, projection, assets, store, wire | `own/projects.rs` (now `lib.rs`) and `own/folders.rs`: `projects.mutate`, which deletes a project's threads. |
 | `tern-server-scheduled` | Feature | threads, projects, store, wire | `own/scheduled_tasks/`: the tasks and their runner. |
 

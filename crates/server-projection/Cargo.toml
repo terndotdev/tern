@@ -19,20 +19,16 @@ tier = "feature"
 
 [dependencies]
 jiff.workspace = true
-# remark's fenced code blocks, which hide context links in a message's text from the provider.
-markdown.workspace = true
 regex = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 rustix = { version = "1", features = ["fs", "process"] }
 serde_json.workspace = true
 tern-server-files.workspace = true
+tern-server-projection-model.workspace = true
 tern-server-store.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
-# `String.prototype.normalize`, which thread search folds queries and text with.
-unicode-normalization = "0.1"
-unicode-properties.workspace = true
 url.workspace = true
 
 [dev-dependencies]

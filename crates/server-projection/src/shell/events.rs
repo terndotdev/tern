@@ -6,27 +6,10 @@ use rusqlite::OptionalExtension;
 
 use tern_server_store::Snapshot;
 
+pub use tern_server_projection_model::shell::events::{Aggregate, Event};
+
 /// `READ_PAGE_SIZE` and `Stream.groupedWithin(512, …)`: the events one read takes.
 pub const PAGE: usize = 512;
-
-/// What the shell stream reads of one application event (`toShellApplicationEvent`, plus the
-/// fields `shouldPublishShellApplicationEvent` checks).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub sequence: i64,
-    pub aggregate: Aggregate,
-    pub event_type: String,
-    /// `payload.lineage.relationshipToParent` of a `thread.created`.
-    pub relationship: Option<String>,
-    /// `payload.type` of a `turn-item.updated`.
-    pub item_type: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Aggregate {
-    Project(String),
-    Thread(String),
-}
 
 /// The application events after `after` through `through`, oldest first, at most `PAGE`.
 pub fn read(snapshot: &Snapshot<'_>, after: i64, through: i64) -> rusqlite::Result<Vec<Event>> {

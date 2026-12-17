@@ -20,11 +20,9 @@
 //!   written as `toISOString` writes it, since upstream compares those with
 //!   `Date.parse` and `localeCompare`.
 
-pub mod matcher;
-pub mod query;
-pub mod snippet;
-pub mod text;
 pub mod threads;
+
+pub use tern_server_projection_model::search::{matcher, query, snippet, text};
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -456,20 +454,20 @@ fn hits(
     let mut hits = Vec::new();
     while let Some(row) = rows.next()? {
         let read = || -> Result<Row, Unsure> {
-            if !matches!(row.get_ref(0)?, ValueRef::Integer(_)) {
+            if !matches!(cell(row, 0)?, ValueRef::Integer(_)) {
                 return Err(Unsure);
             }
-            let source = column_text(row.get_ref(4)?)?.ok_or(Unsure)?;
+            let source = column_text(cell(row, 4)?)?.ok_or(Unsure)?;
             if source != "user" && source != "assistant" {
                 return Err(Unsure);
             }
             Ok(Row {
-                message_id: id(row.get_ref(1)?)?,
-                thread_id: id(row.get_ref(2)?)?,
-                project_id: id(row.get_ref(3)?)?,
+                message_id: id(cell(row, 1)?)?,
+                thread_id: id(cell(row, 2)?)?,
+                project_id: id(cell(row, 3)?)?,
                 source,
-                text: column_text(row.get_ref(5)?)?.ok_or(Unsure)?,
-                created_at: column_text(row.get_ref(6)?)?,
+                text: column_text(cell(row, 5)?)?.ok_or(Unsure)?,
+                created_at: column_text(cell(row, 6)?)?,
             })
         };
         match read() {
@@ -480,10 +478,9 @@ fn hits(
     Ok(Ok(hits))
 }
 
-impl From<rusqlite::Error> for Unsure {
-    fn from(_: rusqlite::Error) -> Self {
-        Unsure
-    }
+/// The value at `index` of `row`, or `Unsure` for one SQLite could not give.
+fn cell<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<ValueRef<'a>, Unsure> {
+    row.get_ref(index).map_err(|_| Unsure)
 }
 
 /// A thread's best message.
@@ -619,12 +616,12 @@ fn subjects(
     let mut subjects = HashMap::new();
     while let Some(row) = rows.next()? {
         let read = || -> Result<(String, Subject), Unsure> {
-            let thread_id = id(row.get_ref(0)?)?;
-            let opens = column_text(row.get_ref(1)?)?
+            let thread_id = id(cell(row, 0)?)?;
+            let opens = column_text(cell(row, 1)?)?
                 .and_then(|text| serde_json::from_str::<Value>(&text).ok())
                 .map(|value| opens(&value))
                 .and_then(|value| read_opens(&value));
-            let activity_at = column_text(row.get_ref(2)?)?
+            let activity_at = column_text(cell(row, 2)?)?
                 .map(|text| iso_millis(&text))
                 .transpose()?;
             Ok((thread_id, Subject { activity_at, opens }))

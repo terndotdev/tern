@@ -13,6 +13,8 @@ use rusqlite::{Row, params_from_iter};
 
 use tern_server_store::Snapshot;
 
+pub use tern_server_projection_model::shell::rows::{Cell, ThreadRow};
+
 /// `IDLE_COMPACTION_TEXT` (`packages/contracts/src/orchestrationV2.ts`).
 const IDLE_COMPACTION_TEXT: &str = "/compact";
 
@@ -365,131 +367,60 @@ fn id_list(ids: &[String]) -> String {
     serde_json::to_string(ids).expect("strings encode")
 }
 
-/// A value read as upstream's row would hold it. `node:sqlite` gives SQLite's own types back, so
-/// a column that holds another type than the code expects is a row Rust does not answer.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Cell {
-    Null,
-    Integer(i64),
-    Real(f64),
-    Text(String),
-}
-
-impl Cell {
-    pub(super) fn read_at(row: &Row<'_>, index: usize) -> rusqlite::Result<Self> {
-        Ok(match row.get::<_, Sql>(index)? {
-            Sql::Null => Self::Null,
-            Sql::Integer(n) => Self::Integer(n),
-            Sql::Real(n) => Self::Real(n),
-            Sql::Text(text) => Self::Text(text),
-            // No shell column holds bytes, so a blob fails the read.
-            Sql::Blob(_) => {
-                return Err(rusqlite::Error::InvalidColumnType(
-                    index,
-                    String::new(),
-                    rusqlite::types::Type::Blob,
-                ));
-            }
-        })
-    }
-
-    /// A text column, `None` for SQL `NULL`, and `None` again for another
-    /// type, which upstream's row schema refuses.
-    pub fn text(&self) -> Option<Option<&str>> {
-        match self {
-            Self::Null => Some(None),
-            Self::Text(text) => Some(Some(text)),
-            _ => None,
+/// `row`'s cell at `index` (`Cell`).
+pub(super) fn read_cell(row: &Row<'_>, index: usize) -> rusqlite::Result<Cell> {
+    Ok(match row.get::<_, Sql>(index)? {
+        Sql::Null => Cell::Null,
+        Sql::Integer(n) => Cell::Integer(n),
+        Sql::Real(n) => Cell::Real(n),
+        Sql::Text(text) => Cell::Text(text),
+        // No shell column holds bytes, so a blob fails the read.
+        Sql::Blob(_) => {
+            return Err(rusqlite::Error::InvalidColumnType(
+                index,
+                String::new(),
+                rusqlite::types::Type::Blob,
+            ));
         }
-    }
-
-    /// A flag upstream compares with `=== 1`.
-    pub fn is_one(&self) -> bool {
-        matches!(self, Self::Integer(1))
-    }
+    })
 }
 
-/// `ShellThreadRow`.
-#[derive(Debug, Clone)]
-pub struct ThreadRow {
-    pub thread_id: String,
-    pub payload_json: String,
-    pub fork_run_ids_json: Cell,
-    pub forked_from_run_source_thread_id: Cell,
-    pub worktree_path: Cell,
-    pub latest_run_id: Cell,
-    pub latest_run_status: Cell,
-    pub latest_run_requested_at: Cell,
-    pub latest_run_started_at: Cell,
-    pub latest_run_completed_at: Cell,
-    pub latest_run_stop_requested: Cell,
-    pub latest_run_background_wake: Cell,
-    pub active_run_id: Cell,
-    pub active_run_status: Cell,
-    pub activity_run_status: Cell,
-    pub activity_run_started_at: Cell,
-    pub last_error: Cell,
-    pub terminal_failure_payload_json: Cell,
-    pub blocking_run_id: Cell,
-    pub blocking_run_requested_at: Cell,
-    pub blocking_run_started_at: Cell,
-    pub blocking_run_completed_at: Cell,
-    pub blocking_run_stop_requested: Cell,
-    pub blocking_run_background_wake: Cell,
-    pub blocking_failure_payload_json: Cell,
-    pub pending_request_payload_json: Cell,
-    pub pending_secret_request_payload_json: Cell,
-    pub pending_link_request_payload_json: Cell,
-    pub latest_user_message_at: Cell,
-    pub latest_user_authored_message_at: Cell,
-    pub has_actionable_proposed_plan: Cell,
-}
-
-impl ThreadRow {
-    fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
-        let cell = |index| Cell::read_at(row, index);
-        Ok(Self {
-            thread_id: row.get(0)?,
-            payload_json: row.get(1)?,
-            fork_run_ids_json: cell(2)?,
-            forked_from_run_source_thread_id: cell(3)?,
-            worktree_path: cell(4)?,
-            latest_run_id: cell(5)?,
-            latest_run_status: cell(6)?,
-            latest_run_requested_at: cell(7)?,
-            latest_run_started_at: cell(8)?,
-            latest_run_completed_at: cell(9)?,
-            latest_run_stop_requested: cell(10)?,
-            latest_run_background_wake: cell(11)?,
-            active_run_id: cell(12)?,
-            active_run_status: cell(13)?,
-            activity_run_status: cell(14)?,
-            activity_run_started_at: cell(15)?,
-            last_error: cell(16)?,
-            terminal_failure_payload_json: cell(17)?,
-            blocking_run_id: cell(18)?,
-            blocking_run_requested_at: cell(19)?,
-            blocking_run_started_at: cell(20)?,
-            blocking_run_completed_at: cell(21)?,
-            blocking_run_stop_requested: cell(22)?,
-            blocking_run_background_wake: cell(23)?,
-            blocking_failure_payload_json: cell(24)?,
-            pending_request_payload_json: cell(25)?,
-            pending_secret_request_payload_json: cell(26)?,
-            pending_link_request_payload_json: cell(27)?,
-            latest_user_message_at: cell(28)?,
-            latest_user_authored_message_at: cell(29)?,
-            has_actionable_proposed_plan: cell(30)?,
-        })
-    }
-
-    /// The thread a run fork inherits from, when the row names one.
-    pub fn fork_source(&self) -> Option<&str> {
-        match &self.forked_from_run_source_thread_id {
-            Cell::Text(id) => Some(id),
-            _ => None,
-        }
-    }
+/// A `ShellThreadRow` as `ThreadRow` holds it.
+fn read_thread_row(row: &Row<'_>) -> rusqlite::Result<ThreadRow> {
+    let cell = |index| read_cell(row, index);
+    Ok(ThreadRow {
+        thread_id: row.get(0)?,
+        payload_json: row.get(1)?,
+        fork_run_ids_json: cell(2)?,
+        forked_from_run_source_thread_id: cell(3)?,
+        worktree_path: cell(4)?,
+        latest_run_id: cell(5)?,
+        latest_run_status: cell(6)?,
+        latest_run_requested_at: cell(7)?,
+        latest_run_started_at: cell(8)?,
+        latest_run_completed_at: cell(9)?,
+        latest_run_stop_requested: cell(10)?,
+        latest_run_background_wake: cell(11)?,
+        active_run_id: cell(12)?,
+        active_run_status: cell(13)?,
+        activity_run_status: cell(14)?,
+        activity_run_started_at: cell(15)?,
+        last_error: cell(16)?,
+        terminal_failure_payload_json: cell(17)?,
+        blocking_run_id: cell(18)?,
+        blocking_run_requested_at: cell(19)?,
+        blocking_run_started_at: cell(20)?,
+        blocking_run_completed_at: cell(21)?,
+        blocking_run_stop_requested: cell(22)?,
+        blocking_run_background_wake: cell(23)?,
+        blocking_failure_payload_json: cell(24)?,
+        pending_request_payload_json: cell(25)?,
+        pending_secret_request_payload_json: cell(26)?,
+        pending_link_request_payload_json: cell(27)?,
+        latest_user_message_at: cell(28)?,
+        latest_user_authored_message_at: cell(29)?,
+        has_actionable_proposed_plan: cell(30)?,
+    })
 }
 
 pub fn thread_rows(
@@ -498,7 +429,7 @@ pub fn thread_rows(
 ) -> rusqlite::Result<Vec<ThreadRow>> {
     let (sql, params) = filter.sql();
     let mut statement = snapshot.prepare_cached(&sql)?;
-    let rows = statement.query_map(params_from_iter(params), ThreadRow::read)?;
+    let rows = statement.query_map(params_from_iter(params), read_thread_row)?;
     rows.collect()
 }
 

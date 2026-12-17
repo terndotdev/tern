@@ -3,7 +3,7 @@
 //! How tern-server writes what upstream writes: just enough of Effect Schema (`schema`) and
 //! Effect's `Base64Url` (`encoding`), the Effect RPC envelope on `/ws` (`envelope`), the answer an RPC handler gives ([`Answer`]), times as
 //! `toISOString` writes them (`time`), `encodeURIComponent` (`uri`), `util.stripVTControlCharacters` (`vt`), and the body of an HTTP
-//! answer ([`Body`]), and the names of tern's own MCP tools (`own_tools`). Every other server crate uses it.
+//! answer (`Body`, behind the `http` feature), and the names of tern's own MCP tools (`own_tools`). Every other server crate uses it.
 
 pub mod encoding;
 pub mod envelope;
@@ -38,4 +38,5 @@ pub enum Answer {
 }
 
 /// The body of a response own mode sends.
+#[cfg(feature = "http")]
 pub type Body = http_body_util::combinators::BoxBody<bytes::Bytes, hyper::Error>;

@@ -12,7 +12,6 @@
 //! otherwise, so own mode refuses with upstream's error for the method and a cause that names
 //! what is not ported.
 
-pub mod composer_context;
 pub mod enrich;
 pub mod identity;
 pub mod legacy;
@@ -23,3 +22,5 @@ pub mod shell;
 pub mod shell_reads;
 pub mod thread;
 pub mod turn_item;
+
+pub use tern_server_projection_model::composer_context;

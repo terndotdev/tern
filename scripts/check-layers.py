@@ -9,6 +9,7 @@ Every crate tags itself in its Cargo.toml:
     feature = "devices" # feature crates only
     part = "view"       # logic, view or interface; feature crates only
     tier = "feature"    # app, feature or core; server crates only
+    pure = true         # optional: no I/O (see check_pure)
 
 Edges that break a rule today are listed in scripts/layers-allowed.txt, one
 `from -> to` per line. The list only shrinks: a listed edge that no longer
@@ -20,6 +21,11 @@ others depend on, fails above 5,000, and scripts/hubs.txt lists every hub. The
 crates over budget today are in scripts/sizes-allowed.txt, one `crate #issue`
 per line. That list only shrinks as well: a crate back in budget fails, and so
 does one the base branch does not list.
+
+A pure crate holds decisions without I/O, so its invariants are tested without
+a server: it depends on no tokio or rusqlite, on no workspace crate that is not
+pure itself, turns on no feature of one, and names neither `std::fs`, `tokio`
+nor `rusqlite` in its code.
 
 Cargo links each file of a crate's tests/ as a binary of its own. A crate keeps
 one: a lone tests/<name>.rs, or the modules of tests/it/main.rs, which must name
@@ -51,6 +57,9 @@ LAYERS = set(RANK) | {"server"}
 PARTS = {"logic", "view", "interface"}
 # The server's own tiers, which point down as the layers do.
 TIER = {"core": 0, "feature": 1, "app": 2}
+# What a pure crate may not depend on or name: the runtime, the database and the disk.
+IMPURE_CRATES = ("tokio", "rusqlite")
+IMPURE_CODE = re.compile(r"\bstd\s*::\s*fs\b|\btokio\s*::|\brusqlite\s*::")
 UI = "tern-ui"
 PROTOCOL = "tern-protocol"
 
@@ -90,6 +99,8 @@ def read_tags(packages):
                 problems.append(f"{name}: a server crate needs `tier` (app, feature or core)")
         elif "tier" in tag:
             problems.append(f"{name}: only server crates take `tier`")
+        if not isinstance(tag.get("pure", False), bool):
+            problems.append(f"{name}: `pure` is true or false")
         tags[name] = tag
     apps = sorted(n for n, t in tags.items() if t and t.get("tier") == "app")
     if len(apps) > 1:
@@ -126,6 +137,61 @@ def broken_rule(source, target, tags, dev):
     if a.get("part") == "logic" and target == UI:
         return "a logic crate uses tern-ui"
     return None
+
+
+def impure_dependencies(package, tags, defaults):
+    """Returns why the pure crate `package` depends on something that does I/O.
+
+    `defaults` holds each workspace crate's default features.
+    """
+    problems = []
+    name = package["name"]
+    for dep in package["dependencies"]:
+        if dep["kind"] == "dev":
+            continue
+        on = dep["name"]
+        if on in IMPURE_CRATES or on.startswith("tokio-"):
+            problems.append(f"{name} is pure but depends on {on}")
+        elif on in tags:
+            if not (tags[on] or {}).get("pure"):
+                problems.append(f"{name} is pure but depends on {on}, which is not")
+            elif dep.get("features") or (
+                dep.get("uses_default_features", True) and defaults.get(on)
+            ):
+                problems.append(f"{name} is pure but turns on features of {on}")
+    return problems
+
+
+def impure_code(folder):
+    """Yields `file:line` for each place a crate's src/ names `std::fs`, tokio or rusqlite."""
+    src = os.path.join(folder, "src")
+    for directory, _, files in sorted(os.walk(src)):
+        for file in sorted(files):
+            if not file.endswith(".rs"):
+                continue
+            path = os.path.join(directory, file)
+            with open(path, encoding="utf-8") as handle:
+                code = crate_size.blank(handle.read())
+            for match in IMPURE_CODE.finditer(code):
+                line = code.count("\n", 0, match.start()) + 1
+                yield f"{os.path.relpath(path, folder)}:{line}"
+
+
+def check_pure(packages, tags):
+    """Returns the problems with each pure crate's dependencies and code."""
+    defaults = {
+        package["name"]: package.get("features", {}).get("default", []) for package in packages
+    }
+    problems = []
+    for package in packages:
+        if not (tags.get(package["name"]) or {}).get("pure"):
+            continue
+        problems += impure_dependencies(package, tags, defaults)
+        for place in impure_code(os.path.dirname(package["manifest_path"])):
+            problems.append(
+                f"{package['name']} is pure but {place} names std::fs, tokio or rusqlite"
+            )
+    return problems
 
 
 def edges(packages):
@@ -312,6 +378,7 @@ def main():
         base_sizes_allowed(),
     )
     problems += size_problems
+    problems += check_pure(packages, tags)
     for package in packages:
         problems += check_tests(package["name"], os.path.dirname(package["manifest_path"]))
 

@@ -108,6 +108,85 @@ class Dependents(unittest.TestCase):
         )
 
 
+class Pure(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def package(self, name, *dependencies, code="fn a() {}\n", default=()):
+        folder = self.root / name
+        (folder / "src").mkdir(parents=True)
+        (folder / "src" / "lib.rs").write_text(code)
+        return {
+            "name": name,
+            "manifest_path": str(folder / "Cargo.toml"),
+            "features": {"default": list(default)} if default else {},
+            "dependencies": [
+                {"name": on, "kind": kind, "features": list(features)}
+                for on, kind, features in dependencies
+            ],
+        }
+
+    def check(self, packages, pure=("model", "wire")):
+        tags = {package["name"]: {"pure": package["name"] in pure} for package in packages}
+        return check_layers.check_pure(packages, tags)
+
+    def test_a_pure_crate_on_pure_crates_passes(self):
+        packages = [
+            self.package("wire"),
+            self.package("model", ("wire", None, ()), ("serde_json", None, ())),
+        ]
+        self.assertEqual(self.check(packages), [])
+
+    def test_a_pure_crate_takes_no_tokio_or_rusqlite(self):
+        for on in ("tokio", "rusqlite", "tokio-util"):
+            with self.subTest(on=on):
+                name = f"model-{on}"
+                problems = self.check([self.package(name, (on, None, ()))], (name,))
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"depends on {on}", problems[0])
+
+    def test_a_test_may_use_what_the_crate_does_not(self):
+        self.assertEqual(self.check([self.package("model", ("tokio", "dev", ()))]), [])
+
+    def test_a_pure_crate_uses_only_pure_crates_without_their_features(self):
+        packages = [
+            self.package("store"),
+            self.package("wire", default=("http",)),
+            self.package("model", ("store", None, ()), ("wire", None, ("http",))),
+        ]
+        problems = self.check(packages)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("depends on store, which is not", problems[0])
+        self.assertIn("turns on features of wire", problems[1])
+
+    def test_a_default_feature_counts_as_turned_on(self):
+        packages = [
+            self.package("wire", default=("http",)),
+            self.package("model", ("wire", None, ())),
+        ]
+        problems = self.check(packages)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("turns on features of wire", problems[0])
+
+    def test_code_that_names_io_fails_and_comments_and_text_do_not(self):
+        code = (
+            "// std::fs and tokio:: in a comment\n"
+            "const A: &str = \"rusqlite::Connection\";\n"
+            "fn a() { let _ = std::fs::read(\"a\"); }\n"
+            "use tokio::sync::mpsc;\n"
+        )
+        problems = self.check([self.package("model", code=code)], ("model",))
+        self.assertEqual(
+            [problem.rsplit(" but ", 1)[1] for problem in problems],
+            [
+                "src/lib.rs:3 names std::fs, tokio or rusqlite",
+                "src/lib.rs:4 names std::fs, tokio or rusqlite",
+            ],
+        )
+
+
 class Budgets(unittest.TestCase):
     def check(self, lines, dependents=0, hubs=(), allowed=(), base=None):
         return check_layers.check_sizes(

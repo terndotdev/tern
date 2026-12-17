@@ -5,7 +5,7 @@
 // `projectComposerContextForProvider` on the cases below and writes each with its answer. No
 // server runs. From an upstream checkout at `UPSTREAM_REF`, installed, with Node 26:
 //
-//   node <this file> <checkout> crates/server-projection/tests/fixtures/composer-context.json
+//   node <this file> <checkout> crates/server-projection-model/tests/fixtures/composer-context.json
 
 import { realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

@@ -16,18 +16,7 @@ use super::ids;
 use crate::db::Database;
 use crate::threads::thread::{self, iso};
 
-/// One domain event (`OrchestrationV2DomainEvent`) and what its row records beside the payload.
-#[derive(Debug, Clone, Default)]
-pub struct Domain {
-    pub kind: &'static str,
-    pub thread_id: String,
-    pub run_id: Option<String>,
-    pub node_id: Option<String>,
-    pub driver: Option<String>,
-    pub provider_instance_id: Option<String>,
-    pub occurred_at: String,
-    pub payload: Map<String, Value>,
-}
+pub use tern_server_threads_model::turns::domain::Domain;
 
 /// The `event_command_id` of an event a command commits whose id names no command, as
 /// upstream's `makeSystemEvent` writes one: the marker a delegated task's cancel commits with the
