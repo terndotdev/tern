@@ -66,26 +66,33 @@ struct ClosingSession<'a> {
 
 impl Drop for ClosingSession<'_> {
     fn drop(&mut self) {
-        self.turns
-            .closing_sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(self.id);
+        if let Ok(mut closing) = self.turns.closing_sessions.lock() {
+            closing.remove(self.id);
+        }
+        // Dropping the sender wakes every opener, including after poison.
     }
 }
 
 impl Session {
-    /// `capabilities.turns.supportsNativeResume`.
-    fn native_resume(&self) -> bool {
-        self.reported()["capabilities"]["turns"]["supportsNativeResume"] == true
-    }
-
-    /// The adapter's latest report of the session.
-    pub(super) fn reported(&self) -> Map<String, Value> {
+    pub(super) fn reported(&self) -> Result<Map<String, Value>, String> {
         self.provider_session
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .map(|payload| payload.clone())
+            .map_err(|_| {
+                "The provider session report is poisoned. Restart the server before retrying."
+                    .to_owned()
+            })
+    }
+
+    fn idle_release(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Option<tokio::task::AbortHandle>>, String> {
+        self.idle_release.lock().map_err(|_| {
+            let error =
+                "The provider session idle timer is poisoned. Restart the server before retrying.";
+            tracing::error!(session = self.id, "{error}");
+            error.to_owned()
+        })
     }
 
     /// Whether the session's runtime has the operation.
@@ -94,11 +101,8 @@ impl Session {
     }
 
     fn cancel_idle_release(&self) {
-        if let Some(release) = self
-            .idle_release
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
+        if let Ok(mut timer) = self.idle_release()
+            && let Some(release) = timer.take()
         {
             release.abort();
         }
@@ -106,8 +110,7 @@ impl Session {
 }
 
 /// `writeReleasedSessionEvents`' payload: the session as it opened, stopped.
-fn released(session: &Session, now: &str) -> Map<String, Value> {
-    let mut payload = session.reported();
+fn released(mut payload: Map<String, Value>, now: &str) -> Map<String, Value> {
     payload.shift_remove("startupPhase");
     payload.shift_remove("startupPhaseThreadId");
     payload.insert("status".into(), json!("stopped"));
@@ -123,43 +126,50 @@ impl Turns {
     /// Sets how long an idle session stays before it is released, for every driver; the
     /// harness's runs use it to see a release without waiting half an hour.
     pub fn set_session_idle_timeout(&self, timeout: Duration) {
-        *self
-            .idle_timeout
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(timeout);
+        match self.idle_timeout.lock() {
+            Ok(mut configured) => *configured = Some(timeout),
+            Err(_) => tracing::error!("the provider idle timeout configuration is poisoned"),
+        }
     }
 
     fn idle_timeout(&self, session: &Session) -> Duration {
-        let set = *self
-            .idle_timeout
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        set.unwrap_or(if session.native_resume() {
-            IDLE_TIMEOUT
-        } else {
-            NO_NATIVE_RESUME_IDLE_TIMEOUT
-        })
-        .max(Duration::from_millis(1))
+        let set = match self.idle_timeout.lock() {
+            Ok(configured) => *configured,
+            Err(_) => {
+                tracing::error!(
+                    "the provider idle timeout configuration is poisoned; using the default"
+                );
+                None
+            }
+        };
+        let fallback = || match session.reported() {
+            Ok(payload) if payload["capabilities"]["turns"]["supportsNativeResume"] == true => {
+                IDLE_TIMEOUT
+            }
+            Ok(_) => NO_NATIVE_RESUME_IDLE_TIMEOUT,
+            Err(error) => {
+                tracing::warn!(session = session.id, %error);
+                NO_NATIVE_RESUME_IDLE_TIMEOUT
+            }
+        };
+        set.unwrap_or_else(fallback).max(Duration::from_millis(1))
     }
 
     /// `markBusy`: a turn starts on the session, which keeps it.
-    pub(super) fn mark_busy(&self, session: &Session) {
-        let mut idle = session
-            .idle_release
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pub(super) fn mark_busy(&self, session: &Session) -> Result<(), String> {
+        let mut idle = session.idle_release()?;
         session.busy.store(true, Ordering::SeqCst);
         if let Some(release) = idle.take() {
             release.abort();
         }
+        Ok(())
     }
 
     /// `markIdle`: the session's turn ended, so its idle release is scheduled again.
     pub(super) fn mark_idle(self: &Arc<Self>, thread_id: &str, session: &Arc<Session>) {
-        let mut idle = session
-            .idle_release
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Ok(mut idle) = session.idle_release() else {
+            return;
+        };
         session.busy.store(false, Ordering::SeqCst);
         if let Some(release) = idle.take() {
             release.abort();
@@ -183,17 +193,21 @@ impl Turns {
 
     /// Registers a close while holding the live sessions lock. A new runtime with this id
     /// can open only after the old runtime has released its native conversation.
-    fn begin_close<'a>(&'a self, id: &'a str) -> ClosingSession<'a> {
+    fn begin_close<'a>(&'a self, id: &'a str) -> Option<ClosingSession<'a>> {
         let (done, closing) = watch::channel(());
-        self.closing_sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id.to_owned(), closing);
-        ClosingSession {
+        let Ok(mut sessions) = self.closing_sessions.lock() else {
+            tracing::error!(
+                session = id,
+                "the provider session close registry is poisoned; restart the server"
+            );
+            return None;
+        };
+        sessions.insert(id.to_owned(), closing);
+        Some(ClosingSession {
             turns: self,
             id,
             _done: done,
-        }
+        })
     }
 
     /// `releaseIfStillIdle`: releases the session unless a turn started on it or another
@@ -204,20 +218,22 @@ impl Turns {
             let current = sessions
                 .get(&session.id)
                 .is_some_and(|live| Arc::ptr_eq(live, session));
-            let mut idle = session
-                .idle_release
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Ok(mut idle) = session.idle_release() else {
+                return;
+            };
             if !current
                 || session.busy.load(Ordering::SeqCst)
                 || idle.as_ref().map(tokio::task::AbortHandle::id) != Some(tokio::task::id())
             {
                 return;
             }
+            let Some(closing) = self.begin_close(&session.id) else {
+                return;
+            };
             // The timer owns this teardown now. `close` must not abort it during cleanup.
             idle.take();
             sessions.remove(&session.id);
-            self.begin_close(&session.id)
+            closing
         };
         self.release(thread_id, session).await;
     }
@@ -232,19 +248,33 @@ impl Turns {
     /// `writeReleasedSessionEvents`: records the session stopped and expires its requests.
     async fn write_release(&self, thread_id: &str, session: &Arc<Session>) {
         let now = iso(Timestamp::now().as_millisecond());
-        let payload = released(session, &now);
+        let reported = session.reported();
         let released_at = now.clone();
         let (db, thread_id_owned, session_for_write) =
             (self.db.clone(), thread_id.to_owned(), session.clone());
         let written = tokio::task::spawn_blocking(move || {
             db.write(|transaction| {
+                let payload = match reported {
+                    Ok(payload) => payload,
+                    Err(error) => {
+                        tracing::warn!(session = session_for_write.id, %error, "reloading the stored session report");
+                        let payload: String = transaction.query_row(
+                            "SELECT payload_json FROM orchestration_v2_projection_provider_sessions
+                             WHERE provider_session_id = ?1 AND thread_id = ?2",
+                            [&session_for_write.id, &thread_id_owned],
+                            |row| row.get(0),
+                        )?;
+                        serde_json::from_str(&payload)
+                            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?
+                    }
+                };
                 let mut events = [Domain {
                     kind: "provider-session.updated",
                     thread_id: thread_id_owned.clone(),
                     driver: Some(session_for_write.driver.clone()),
                     provider_instance_id: Some(session_for_write.instance_id.clone()),
+                    payload: released(payload, &now),
                     occurred_at: now,
-                    payload,
                     ..Domain::default()
                 }];
                 let writer = [Writer {
@@ -294,11 +324,16 @@ impl Turns {
     /// Closes the session in the bridge and stops routing its events.
     async fn close(&self, session: &Session) {
         session.cancel_idle_release();
-        let credential = session
-            .mcp_credential
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let credential = match session.mcp_credential.lock() {
+            Ok(mut credential) => credential.take(),
+            Err(_) => {
+                tracing::error!(
+                    session = session.id,
+                    "the provider MCP credential slot is poisoned"
+                );
+                None
+            }
+        };
         if let Some((thread_id, credential)) = credential {
             self.mcp.release(&thread_id, &credential);
         }
@@ -313,13 +348,18 @@ impl Turns {
     pub async fn detach(&self, thread_id: &str, provider_session_id: &str) {
         let detached = {
             let mut sessions = self.sessions.lock().await;
-            match sessions.get(provider_session_id) {
-                Some(session) if session.thread_id == thread_id => {
-                    sessions.remove(provider_session_id)
-                }
-                _ => None,
+            if sessions
+                .get(provider_session_id)
+                .is_none_or(|session| session.thread_id != thread_id)
+            {
+                return;
             }
-            .map(|session| (session, self.begin_close(provider_session_id)))
+            let Some(closing) = self.begin_close(provider_session_id) else {
+                return;
+            };
+            sessions
+                .remove(provider_session_id)
+                .map(|session| (session, closing))
         };
         if let Some((session, _closing)) = detached {
             let released_at = iso(Timestamp::now().as_millisecond());
@@ -400,9 +440,15 @@ impl Turns {
     pub async fn release_session(&self, provider_session_id: &str) {
         let released = {
             let mut sessions = self.sessions.lock().await;
+            if !sessions.contains_key(provider_session_id) {
+                return;
+            }
+            let Some(closing) = self.begin_close(provider_session_id) else {
+                return;
+            };
             sessions
                 .remove(provider_session_id)
-                .map(|session| (session, self.begin_close(provider_session_id)))
+                .map(|session| (session, closing))
         };
         if let Some((session, _closing)) = released {
             self.release(&session.thread_id, &session).await;
@@ -485,12 +531,11 @@ impl Turns {
                     && session.instance_id == caller.provider_instance_id
                     && !session.gone.load(Ordering::SeqCst)
                     && !session.lost.load(Ordering::SeqCst)
-                    && session
-                        .mcp_credential
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .as_ref()
-                        .is_some_and(|(_, id)| *id == caller.credential_id)
+                    && session.mcp_credential.lock().is_ok_and(|credential| {
+                        credential
+                            .as_ref()
+                            .is_some_and(|(_, id)| *id == caller.credential_id)
+                    })
             })
             .cloned()
             .ok_or(Unavailable)?;
@@ -1008,6 +1053,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn poisoned_close_registry_wakes_every_opener_and_refuses_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let turns = Turns::new(
+            Arc::new(crate::db::Database::open(dir.path()).unwrap()),
+            crate::settings::Settings::open(dir.path().join("settings.json")),
+            Arc::default(),
+        );
+        let closing = turns.begin_close("s").unwrap();
+        let thread = json!({ "providerSessionId": "s" });
+        let thread = thread.as_object().unwrap();
+        let first = turns.session("t", thread, "codex", &Value::Null, &Value::Null);
+        let second = turns.session("t", thread, "codex", &Value::Null, &Value::Null);
+        tokio::pin!(first, second);
+        for future in [first.as_mut(), second.as_mut()] {
+            assert!(
+                std::future::Future::poll(
+                    future,
+                    &mut std::task::Context::from_waker(std::task::Waker::noop())
+                )
+                .is_pending()
+            );
+        }
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _held = turns.closing_sessions.lock().unwrap();
+                panic!("synthetic close registry interruption");
+            }))
+            .is_err()
+        );
+        drop(closing);
+        for future in [first, second] {
+            let result = tokio::time::timeout(Duration::from_secs(5), future)
+                .await
+                .unwrap();
+            let Err(error) = result else {
+                panic!("the opener must reject poisoned state");
+            };
+            assert!(error.contains("close registry is poisoned"));
+        }
+    }
+
+    #[tokio::test]
     async fn idle_release_closes_the_writer_before_reopening_the_same_session() {
         let dir = tempfile::tempdir().unwrap();
         let turns = Turns::new(
@@ -1098,7 +1185,7 @@ mod tests {
             "lastError": "old",
         });
         let session = held(opened, false);
-        let payload = released(&session, "2026-12-03T00:00:00.000Z");
+        let payload = released(session.reported().unwrap(), "2026-12-03T00:00:00.000Z");
         assert_eq!(
             Value::Object(payload).to_string(),
             json!({

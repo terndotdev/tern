@@ -47,7 +47,7 @@ pub(super) struct Context {
     pub provider_message: Option<Map<String, Value>>,
 }
 
-fn payload(
+pub(super) fn payload(
     transaction: &Transaction<'_>,
     table: &str,
     key: &str,
@@ -580,7 +580,7 @@ impl Turns {
             && session
                 .loaded
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .map_err(|_| "The loaded provider thread registry is poisoned. Restart the server before retrying.".to_owned())?
                 .get(&thread_id)
                 == Some(&wanted);
         let loaded = if let Some((replacement, _)) = &recovery {
@@ -612,11 +612,10 @@ impl Turns {
                 "providerSessionId": session.id,
                 "existingProviderThread": context.provider_thread,
             });
-            if input["title"].is_null() {
-                input
-                    .as_object_mut()
-                    .expect("an object")
-                    .shift_remove("title");
+            if input["title"].is_null()
+                && let Some(input) = input.as_object_mut()
+            {
+                input.shift_remove("title");
             }
             session
                 .runtime
@@ -670,7 +669,7 @@ impl Turns {
         session
             .loaded
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map_err(|_| "The loaded provider thread registry is poisoned. Restart the server before retrying.".to_owned())?
             .insert(
                 thread_id.clone(),
                 load_key(&loaded, &model_selection, &runtime_policy),
@@ -796,7 +795,7 @@ impl Turns {
                 driver: Some(session.driver.clone()),
                 provider_instance_id: Some(instance_id.clone()),
                 occurred_at: now.clone(),
-                payload: session.reported(),
+                payload: session.reported()?,
                 ..Domain::default()
             },
             Domain {
@@ -1209,13 +1208,14 @@ impl Turns {
         let held_id = provider_thread["providerSessionId"].as_str();
         let mut sessions = loop {
             let sessions = self.sessions.lock().await;
-            let closing = held_id.and_then(|id| {
-                self.closing_sessions
+            let closing = {
+                let closing = self.closing_sessions
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(id)
-                    .cloned()
-            });
+                    .map_err(|_| NotStarted::from(
+                        "The provider session close registry is poisoned. Restart the server before retrying.".to_owned()
+                    ))?;
+                held_id.and_then(|id| closing.get(id).cloned())
+            };
             let Some(mut closing) = closing else {
                 break sessions;
             };
@@ -1234,7 +1234,7 @@ impl Turns {
             && session.thread_id == thread_id
             && session.instance_id == instance_id
         {
-            self.mark_busy(session);
+            self.mark_busy(session)?;
             self.mcp.touch(&thread_id);
             return Ok((session.clone(), false));
         }
@@ -1267,10 +1267,14 @@ impl Turns {
             .as_ref()
             .map(|session| session.credential_id.clone());
         let hub = Arc::new(super::Hub::new(adapter.name()));
-        self.routes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(session_id.clone(), hub.clone());
+        {
+            let mut routes = self.routes().inspect_err(|_| {
+                if let Some(credential) = &credential {
+                    self.mcp.release(&thread_id, credential);
+                }
+            })?;
+            routes.insert(session_id.clone(), hub.clone());
+        }
         let mut input = json!({
             "threadId": thread_id,
             "providerSessionId": session_id,
@@ -1366,7 +1370,7 @@ impl Turns {
                 batch.finish(transaction)
             })
             .map_err(|error: rusqlite::Error| error.to_string())?;
-        self.mark_busy(&session);
+        self.mark_busy(&session)?;
         sessions.insert(session_id, session.clone());
         Ok((session, true))
     }
@@ -1930,6 +1934,10 @@ impl<T: Into<NotStarted>> From<T> for Failure {
 
 /// `LEADING_COMMAND`: a slash command or a skill mention such as `$deploy`, which providers read
 /// from the start of a prompt.
+#[expect(
+    clippy::expect_used,
+    reason = "this fixed pattern uses supported character classes and has balanced groups"
+)]
 static LEADING_COMMAND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(r"^\s*(?:/|\p{Sc}[a-zA-Z0-9:_-]*[a-zA-Z])").expect("a valid pattern")
 });

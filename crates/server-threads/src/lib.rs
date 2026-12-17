@@ -1,3 +1,5 @@
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 //! Threads and turns in own mode: the thread commands tern sends and their effects, launches and
 //! settlement (`threads`), and turns from a user's message to the settled run, with steering,
 //! forks, rollback and recovery (`turns`). The two call each other throughout, so they share a

@@ -254,6 +254,20 @@ pub fn store(
 static PROMPT_HINTS: LazyLock<Mutex<HashMap<String, Map<String, Value>>>> =
     LazyLock::new(Mutex::default);
 const MAX_PROMPT_HINTS: usize = 4096;
+static REPORTED_PROMPT_POISON: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn prompt_hints() -> Option<std::sync::MutexGuard<'static, HashMap<String, Map<String, Value>>>> {
+    match PROMPT_HINTS.lock() {
+        Ok(hints) => Some(hints),
+        Err(_) => {
+            if !REPORTED_PROMPT_POISON.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!("the prompt hint cache is poisoned; storing prompts in full");
+            }
+            None
+        }
+    }
+}
 
 /// The database file a connection's prompt hints are kept under.
 fn hints_file(connection: &rusqlite::Connection) -> String {
@@ -263,11 +277,10 @@ fn hints_file(connection: &rusqlite::Connection) -> String {
 /// Starts `db`'s prompt hints empty, as a server's event store does when it starts.
 pub fn forget_prompt_hints(db: &Database) {
     let file = db.read::<_, rusqlite::Error>(|transaction| Ok(hints_file(transaction)));
-    if let Ok(file) = file {
-        PROMPT_HINTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&file);
+    if let Ok(file) = file
+        && let Some(mut hints) = prompt_hints()
+    {
+        hints.remove(&file);
     }
 }
 
@@ -302,9 +315,7 @@ pub fn append(
         .as_ref()
         .zip(file.as_ref())
         .and_then(|((key, _), file)| {
-            PROMPT_HINTS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+            prompt_hints()?
                 .get(file)
                 .and_then(|hints| hints.get(key))
                 .and_then(Value::as_i64)
@@ -345,10 +356,9 @@ pub fn append(
             ],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-    if let Some(((key, _), file)) = prompt.zip(file) {
-        let mut files = PROMPT_HINTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(((key, _), file)) = prompt.zip(file)
+        && let Some(mut files) = prompt_hints()
+    {
         let hints = files.entry(file).or_default();
         hints.shift_remove(&key);
         let anchor = match hint {
@@ -948,12 +958,21 @@ pub fn apply(
 /// `isInlineWorkOutput`: dynamic tool output the client renders inline, so its work group never
 /// defers. A tool name counts anywhere after the first `"toolName":"`.
 fn inline_work_output(payload_json: &str) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed pattern uses literal alternatives and a balanced noncapturing group"
+    )]
     static INLINE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)htmlRender|(?:tern|t3)McpApp|"viewedImagePath"|sentMessage"#)
             .expect("a valid regex")
     });
+    #[expect(clippy::expect_used, reason = "the fixed pattern is literal text")]
     static TOOL_NAME: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"(?i)"toolName":""#).expect("a valid regex"));
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed pattern uses supported flags and a balanced noncapturing group"
+    )]
     static INLINE_TOOL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?is)(?:delegate.task|send.to.user)""#).expect("a valid regex")
     });

@@ -14,6 +14,7 @@
 //! thread with no run under way (PR 9a refuses the rest), so no command waits on a stream.
 
 use std::collections::{HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -109,12 +110,6 @@ pub struct Batcher {
     backlog: Semaphore,
 }
 
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// `coalesce`: drops a job when a later one of its entity follows in the same stream with no
 /// entity first appearing in between. Kept jobs stay in stream order.
 fn coalesce(stream: u64, jobs: Vec<Job>) -> Vec<Unit> {
@@ -152,6 +147,7 @@ fn coalesce(stream: u64, jobs: Vec<Job>) -> Vec<Unit> {
     }
     let mut out = Vec::with_capacity(kept.len());
     for index in kept {
+        #[expect(clippy::expect_used, reason = "kept records each populated slot once")]
         let mut unit = units[index].take().expect("a kept unit");
         unit.superseded = superseded.remove(&index).unwrap_or_default();
         out.push(unit);
@@ -174,7 +170,7 @@ impl Batcher {
             backlog: Semaphore::new(MAX_QUEUED),
         });
         let weak = Arc::downgrade(&batcher);
-        std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("tern-commit-batch".into())
             .spawn(move || {
                 while let Some(batcher) = weak.upgrade() {
@@ -183,7 +179,10 @@ impl Batcher {
                     }
                 }
             })
-            .expect("the commit batch thread starts");
+        {
+            tracing::error!(%error, "starting the provider commit worker failed");
+            batcher.close();
+        }
         batcher
     }
 
@@ -194,19 +193,24 @@ impl Batcher {
 
     /// A new stream for one run's provider events.
     pub fn stream(self: &Arc<Self>, priority: Option<Priority>) -> StreamHandle {
-        let mut state = lock(&self.state);
-        let id = state.next_stream;
-        state.next_stream += 1;
-        state.streams.insert(
-            id,
-            Stream {
-                priority,
-                jobs: VecDeque::new(),
-                served_at: 0,
-                finishing: false,
-                active: true,
-            },
-        );
+        let id = self.state().ok().and_then(|mut state| {
+            if state.closed {
+                return None;
+            }
+            let id = state.next_stream;
+            state.next_stream += 1;
+            state.streams.insert(
+                id,
+                Stream {
+                    priority,
+                    jobs: VecDeque::new(),
+                    served_at: 0,
+                    finishing: false,
+                    active: true,
+                },
+            );
+            Some(id)
+        });
         StreamHandle {
             id,
             batcher: self.clone(),
@@ -215,11 +219,33 @@ impl Batcher {
 
     /// Stops the worker; queued jobs are cancelled.
     pub fn close(&self) {
-        let mut state = lock(&self.state);
+        if let Ok(mut state) = self.state() {
+            self.fail_queued(&mut state, "the commit batcher closed");
+        }
+    }
+
+    fn state(&self) -> rusqlite::Result<MutexGuard<'_, State>> {
+        self.state.lock().map_err(|poisoned| {
+            let error =
+                "the provider commit queue was poisoned; restart the server before retrying";
+            if !self.backlog.is_closed() {
+                tracing::error!("{error}");
+            }
+            // Use the guard only to terminate the queue and take pending replies.
+            self.fail_queued(&mut poisoned.into_inner(), error);
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ABORT),
+                Some(error.to_owned()),
+            )
+        })
+    }
+
+    fn fail_queued(&self, state: &mut State, error: &str) {
         state.closed = true;
+        self.backlog.close();
         for stream in state.streams.values_mut() {
             for job in stream.jobs.drain(..) {
-                let _ = job.reply.send(Err("the commit batcher closed".to_owned()));
+                let _ = job.reply.send(Err(error.to_owned()));
             }
         }
         self.wake.notify_all();
@@ -260,6 +286,10 @@ impl Batcher {
         let mut bytes = 0;
         let mut dequeued = 0;
         for (id, _) in ready {
+            #[expect(
+                clippy::expect_used,
+                reason = "ready was collected from these streams under the same guard and no entry is removed"
+            )]
             let stream = state.streams.get_mut(&id).expect("a ready stream");
             let mut take = 0;
             while take < stream.jobs.len() && take < MAX_EVENTS - units.len() {
@@ -288,7 +318,9 @@ impl Batcher {
     /// Waits for jobs and commits one batch. `false` once the batcher closed.
     fn serve_once(&self) -> bool {
         let (units, dequeued) = {
-            let mut state = lock(&self.state);
+            let Ok(mut state) = self.state() else {
+                return false;
+            };
             if state.closed {
                 return false;
             }
@@ -296,12 +328,15 @@ impl Batcher {
                 Some(batch) => batch,
                 None => {
                     // Wakes now and then so the thread lets go of a dropped batcher.
-                    drop(
-                        self.wake
-                            .wait_timeout(state, Duration::from_secs(1))
-                            .unwrap_or_else(std::sync::PoisonError::into_inner),
-                    );
-                    return true;
+                    let healthy = self
+                        .wake
+                        .wait_timeout(state, Duration::from_secs(1))
+                        .is_ok();
+                    if !healthy {
+                        // The failed wait released its guard. Terminate the queue before leaving.
+                        drop(self.state());
+                    }
+                    return healthy;
                 }
             }
         };
@@ -310,17 +345,19 @@ impl Batcher {
         true
     }
 
-    fn is_active(&self, stream: u64) -> bool {
-        lock(&self.state)
+    fn is_active(&self, stream: u64) -> rusqlite::Result<bool> {
+        Ok(self
+            .state()?
             .streams
             .get(&stream)
-            .is_some_and(|stream| stream.active)
+            .is_some_and(|stream| stream.active))
     }
 
-    fn deactivate(&self, stream: u64) {
-        if let Some(stream) = lock(&self.state).streams.get_mut(&stream) {
+    fn deactivate(&self, stream: u64) -> rusqlite::Result<()> {
+        if let Some(stream) = self.state()?.streams.get_mut(&stream) {
             stream.active = false;
         }
+        Ok(())
     }
 
     /// `commitPrefix` without the cut: every unit in one transaction.
@@ -333,11 +370,11 @@ impl Batcher {
             replies.push((unit.stream, unit.job.reply, unit.superseded));
             works.push((unit.stream, unit.job.work));
         }
-        let result = self.db.write(|transaction| {
+        let mut write_batch = |transaction: &Transaction<'_>| {
             outcomes.clear();
             let mut batch = Batch::default();
             for (stream, work) in works.drain(..) {
-                if !self.is_active(stream) {
+                if !self.is_active(stream)? {
                     outcomes.push(Err("the stream ended".to_owned()));
                     continue;
                 }
@@ -362,20 +399,43 @@ impl Batcher {
                         batch.touches = touches;
                         batch.projected = projected;
                         batch.node_reads.clear();
-                        self.deactivate(stream);
+                        self.deactivate(stream)?;
                         outcomes.push(Err(error.to_string()));
                     }
                 }
             }
             batch.finish(transaction)
+        };
+        let mut panicked = false;
+        let result = self.db.write(|transaction| {
+            // Convert the unwind to a failed write while the database still owns
+            // its transaction. This rolls it back without poisoning the connection.
+            match catch_unwind(AssertUnwindSafe(|| write_batch(transaction))) {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    panicked = true;
+                    Err(rusqlite::Error::UnwindingPanic)
+                }
+            }
         });
+        if panicked {
+            tracing::error!("provider commit worker panicked; restart the server before retrying");
+            self.close();
+        }
         for (index, (stream, reply, superseded)) in replies.into_iter().enumerate() {
             let outcome = match &result {
-                Ok(()) => outcomes.get(index).cloned().unwrap_or(Ok(())),
+                Ok(()) => outcomes
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_else(|| Err("the commit batcher returned no outcome".to_owned())),
+                Err(_) if panicked => Err(
+                    "the provider commit worker failed; restart the server before retrying"
+                        .to_owned(),
+                ),
                 Err(error) => Err(error.to_string()),
             };
             if outcome.is_err() {
-                self.deactivate(stream);
+                let _ = self.deactivate(stream);
             }
             for job in superseded {
                 let _ = job.reply.send(outcome.clone());
@@ -387,7 +447,7 @@ impl Batcher {
 
 /// One stream's side of the batcher. Dropping it ends the stream and cancels its queued jobs.
 pub struct StreamHandle {
-    id: u64,
+    id: Option<u64>,
     batcher: Arc<Batcher>,
 }
 
@@ -408,9 +468,15 @@ impl StreamHandle {
                 return outcome;
             }
         }
-        let mut state = lock(&self.batcher.state);
+        let mut state = match self.batcher.state() {
+            Ok(state) => state,
+            Err(error) => {
+                let _ = reply.send(Err(error.to_string()));
+                return outcome;
+            }
+        };
         let closed = state.closed;
-        match state.streams.get_mut(&self.id) {
+        match self.id.and_then(|id| state.streams.get_mut(&id)) {
             Some(stream) if !closed && stream.active => {
                 stream.jobs.push_back(Job {
                     key,
@@ -431,7 +497,9 @@ impl StreamHandle {
 
     /// Marks the stream as waiting to run a control after its queued snapshots.
     pub fn set_finishing(&self, finishing: bool) {
-        if let Some(stream) = lock(&self.batcher.state).streams.get_mut(&self.id) {
+        if let Ok(mut state) = self.batcher.state()
+            && let Some(stream) = self.id.and_then(|id| state.streams.get_mut(&id))
+        {
             stream.finishing = finishing;
         }
     }
@@ -439,8 +507,9 @@ impl StreamHandle {
 
 impl Drop for StreamHandle {
     fn drop(&mut self) {
-        let mut state = lock(&self.batcher.state);
-        if let Some(stream) = state.streams.remove(&self.id) {
+        if let Ok(mut state) = self.batcher.state()
+            && let Some(stream) = self.id.and_then(|id| state.streams.remove(&id))
+        {
             let cancelled = stream.jobs.len();
             for job in stream.jobs {
                 let _ = job.reply.send(Err("the stream ended".to_owned()));
@@ -492,5 +561,111 @@ mod tests {
             keys(&coalesce(0, jobs)),
             [("a".to_owned(), 2), ("b".to_owned(), 0)]
         );
+    }
+
+    #[tokio::test]
+    async fn interrupted_batch_rolls_back_and_replies_to_all_waiters() {
+        let (_dir, batcher) = batcher_without_worker();
+        let db = &batcher.db;
+        db.write::<_, rusqlite::Error>(|tx| {
+            tx.execute_batch("CREATE TABLE test_batch_writes (value INTEGER)")
+        })
+        .unwrap();
+        let stream = batcher.stream(None);
+        let (earlier, earlier_reply) = job("same");
+        let (mut interrupted, interrupted_reply) = job("same");
+        interrupted.work = Box::new(|tx, _| {
+            tx.execute("INSERT INTO test_batch_writes VALUES (1)", [])?;
+            panic!("synthetic interruption after a write");
+        });
+        let queued = stream
+            .enqueue("queued".into(), 1, job("unused").0.work)
+            .await;
+        let _remaining = batcher
+            .backlog
+            .acquire_many((MAX_QUEUED - 1) as u32)
+            .await
+            .unwrap();
+        let blocked = stream.enqueue("blocked".into(), 1, job("unused").0.work);
+        tokio::pin!(blocked);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(blocked.as_mut(), &mut context).is_pending());
+
+        let worker = batcher.clone();
+        let worker = tokio::task::spawn_blocking(move || {
+            worker.commit(coalesce(0, vec![earlier, interrupted]));
+        });
+        tokio::time::timeout(Duration::from_secs(5), worker)
+            .await
+            .unwrap()
+            .unwrap();
+        let blocked = tokio::time::timeout(Duration::from_secs(5), blocked)
+            .await
+            .unwrap();
+        for reply in [earlier_reply, interrupted_reply, queued, blocked] {
+            assert!(
+                tokio::time::timeout(Duration::from_secs(5), reply)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_err()
+            );
+        }
+        let writes = db
+            .read::<_, rusqlite::Error>(|tx| {
+                tx.query_row("SELECT COUNT(*) FROM test_batch_writes", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+            })
+            .unwrap();
+        assert_eq!(writes, 0);
+    }
+
+    #[tokio::test]
+    async fn poisoned_batch_queue_stops_before_executing_pending_work() {
+        let (_dir, batcher) = batcher_without_worker();
+        let stream = batcher.stream(None);
+        let queued = stream
+            .enqueue(
+                "queued".into(),
+                1,
+                Box::new(|_, _| panic!("ran poisoned work")),
+            )
+            .await;
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                let _state = batcher.state.lock().unwrap();
+                panic!("synthetic poison");
+            }))
+            .is_err()
+        );
+
+        assert!(!batcher.serve_once());
+        let later = stream
+            .enqueue("later".into(), 1, job("unused").0.work)
+            .await;
+        for reply in [queued, later] {
+            assert!(
+                tokio::time::timeout(Duration::from_secs(5), reply)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_err()
+            );
+        }
+    }
+
+    fn batcher_without_worker() -> (tempfile::TempDir, Arc<Batcher>) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(dir.path()).unwrap());
+        let batcher = Arc::new(Batcher {
+            enabled: true,
+            db,
+            viewers: Arc::default(),
+            state: Mutex::default(),
+            wake: Condvar::new(),
+            backlog: Semaphore::new(MAX_QUEUED),
+        });
+        (dir, batcher)
     }
 }

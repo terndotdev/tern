@@ -18,7 +18,7 @@
 //! which only another server could have made, is dropped.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use tern_server_provider::event::OfferGuard;
@@ -154,19 +154,22 @@ pub(crate) struct Continuations {
 }
 
 impl Continuations {
-    fn lock(&self, thread_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.locks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(thread_id.to_owned())
-            .or_default()
-            .clone()
+    fn lock(&self, thread_id: &str) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        Some(
+            self.locks
+                .lock()
+                .ok()?
+                .entry(thread_id.to_owned())
+                .or_default()
+                .clone(),
+        )
     }
 
     fn unlock(&self, thread_id: &str, lock: &Arc<tokio::sync::Mutex<()>>) {
-        let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         // The map's copy, this one and nobody waiting.
-        if Arc::strong_count(lock) == 2 {
+        if let Ok(mut locks) = self.locks.lock()
+            && Arc::strong_count(lock) == 2
+        {
             locks.remove(thread_id);
         }
     }
@@ -197,9 +200,24 @@ impl Threads {
         };
         let this = self.clone();
         tokio::spawn(async move {
-            let lock = this.continuations.lock(&offer.thread_id);
+            let Some(lock) = this.continuations.lock(&offer.thread_id) else {
+                tracing::error!(
+                    thread = offer.thread_id,
+                    "the continuation registry is poisoned"
+                );
+                offer.guard.0.clear_if_current();
+                return;
+            };
             {
                 let _held = lock.lock().await;
+                if this.continuations.locks.is_poisoned() {
+                    tracing::error!(
+                        thread = offer.thread_id,
+                        "the continuation registry is poisoned"
+                    );
+                    offer.guard.0.clear_if_current();
+                    return;
+                }
                 this.continue_offer(&offer).await;
             }
             this.continuations.unlock(&offer.thread_id, &lock);

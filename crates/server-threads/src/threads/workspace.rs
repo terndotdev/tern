@@ -573,8 +573,13 @@ impl Threads {
     /// its workspace (a delegated task's first run): prepared as a launch's first message is,
     /// asked by the agent of `sender_thread_id`.
     pub(super) fn prepare_run_later(self: &Arc<Self>, run: DeferredRun<'_>, strategy: Strategy) {
-        if !self.preparations.reserve(run.command_id) {
-            return;
+        match self.preparations.reserve(run.command_id) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                tracing::error!(thread = run.thread_id, %error, "the saved run could not be scheduled for preparation");
+                return;
+            }
         }
         self.spawn_preparation(Preparation {
             command_id: run.command_id.to_owned(),
@@ -590,8 +595,20 @@ impl Threads {
     fn spawn_preparation(self: &Arc<Self>, preparation: Preparation) {
         let this = self.clone();
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            self.preparations.release(&preparation.command_id);
+            tracing::error!(
+                thread = preparation.thread_id,
+                "the runtime cannot schedule workspace preparation"
+            );
             return;
         };
+        struct Reservation(Arc<Threads>, String);
+        impl Drop for Reservation {
+            fn drop(&mut self) {
+                self.0.preparations.release(&self.1);
+            }
+        }
+        let reservation = Reservation(this.clone(), preparation.command_id.clone());
         runtime.spawn(async move {
             let outcome = this.prepare(&preparation).await;
             if let Err(failure) = outcome {
@@ -617,7 +634,7 @@ impl Threads {
                     }
                 }
             }
-            this.preparations.release(&preparation.command_id);
+            drop(reservation);
             this.run_effects_later(&preparation.thread_id);
         });
     }
@@ -730,6 +747,10 @@ impl Threads {
                     .await
                     .map_err(update)?;
                 }
+                #[expect(
+                    clippy::expect_used,
+                    reason = "worktree_base returns Some for the Worktree variant matched here"
+                )]
                 let base = worktree_base(strategy).expect("a new worktree's strategy");
                 let plan = self
                     .task_plan(&project, strategy)

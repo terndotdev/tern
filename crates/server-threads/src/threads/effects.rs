@@ -165,6 +165,10 @@ pub fn cancel_unsettled(
     reason: &str,
 ) -> rusqlite::Result<()> {
     let now = now();
+    #[expect(
+        clippy::expect_used,
+        reason = "a slice of strings serializes to a JSON array without failure"
+    )]
     let types = serde_json::to_string(types).expect("strings encode");
     transaction
         .prepare_cached(

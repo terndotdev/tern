@@ -907,18 +907,17 @@ pub(super) fn release(
 pub struct Preparations(Mutex<HashSet<String>>);
 
 impl Preparations {
-    pub(super) fn reserve(&self, command_id: &str) -> bool {
+    pub(super) fn reserve(&self, command_id: &str) -> Result<bool, String> {
         self.0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(command_id.to_owned())
+            .map(|mut reservations| reservations.insert(command_id.to_owned()))
+            .map_err(|_| "Workspace preparation is unavailable. Restart the server to retry the saved launch.".to_owned())
     }
 
     pub(super) fn release(&self, command_id: &str) {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(command_id);
+        if let Ok(mut reservations) = self.0.lock() {
+            reservations.remove(command_id);
+        }
     }
 }
 
@@ -1131,8 +1130,17 @@ impl Threads {
                 )));
             }
         };
-        if launched.prepare && self.preparations.reserve(&launch.command_id) {
-            self.prepare_later(&launch, launched.preparing_run);
+        if launched.prepare {
+            match self.preparations.reserve(&launch.command_id) {
+                Ok(true) => self.prepare_later(&launch, launched.preparing_run),
+                Ok(false) => {}
+                Err(error) => {
+                    return Answer::Exit(Err(launch_error(
+                        &launch,
+                        Failure::new("provision-worktree", error),
+                    )));
+                }
+            }
         }
         self.run_effects_later(&launch.thread_id);
         let mut answer = Map::new();

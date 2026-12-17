@@ -21,6 +21,7 @@
 //! Not ported: inherited background items of earlier runs and workspace handoffs.
 
 use std::collections::{HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -42,6 +43,9 @@ use super::{Session, Turns};
 use crate::threads::decide::Effect;
 use crate::threads::thread::iso;
 
+#[cfg(test)]
+mod tests;
+
 /// `RUN_STOPPED_BY_PROVIDER_REASON`.
 const STOPPED_BY_PROVIDER: &str = "Stopped by the provider";
 
@@ -49,6 +53,7 @@ const STOPPED_BY_PROVIDER: &str = "Stopped by the provider";
 const MAX_PENDING: usize = 64;
 
 /// The run under way, as the running transition wrote it.
+#[derive(Clone)]
 pub(super) struct Run {
     pub thread_id: String,
     pub run: Map<String, Value>,
@@ -67,6 +72,24 @@ pub(super) struct Run {
 }
 
 impl Run {
+    fn reload(&self, transaction: &Transaction<'_>) -> rusqlite::Result<Self> {
+        use super::start::payload;
+        let load = |table, key, id| {
+            payload(transaction, table, key, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
+        };
+        Ok(Self {
+            run: load("runs", "run_id", self.id())?,
+            attempt: load("run_attempts", "attempt_id", self.attempt_id())?,
+            root_node: load("nodes", "node_id", self.root_id())?,
+            provider_thread: load(
+                "provider_threads",
+                "provider_thread_id",
+                &self.provider_thread_id,
+            )?,
+            ..self.clone()
+        })
+    }
+
     fn id(&self) -> &str {
         self.run["id"].as_str().unwrap_or_default()
     }
@@ -140,10 +163,13 @@ enum UsageRefresh {
     LimitReached,
 }
 
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn lock(state: &Mutex<State>) -> rusqlite::Result<MutexGuard<'_, State>> {
+    state.lock().map_err(|_| {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ABORT),
+            Some("the provider run state is poisoned".to_owned()),
+        )
+    })
 }
 
 /// The entity key of a snapshot the batcher takes, or `None` for a control.
@@ -212,15 +238,8 @@ enum Signal {
     End,
 }
 
-async fn consume(
-    turns: Arc<Turns>,
-    session: Arc<Session>,
-    run: Arc<Run>,
-    mode: Mode,
-    mut events: tokio::sync::mpsc::UnboundedReceiver<Value>,
-    started: Instant,
-) {
-    let state = Arc::new(Mutex::new(State {
+fn initial_state(run: &Run, driver: &str, mode: Mode) -> State {
+    State {
         latest_provider_thread: run.provider_thread.clone(),
         root_terminal_seen: false,
         finalized: false,
@@ -239,140 +258,191 @@ async fn consume(
         ),
         children: Children::default(),
         runtime_lost: false,
-        failed_turn_id: ids::failed_provider_turn(&session.driver, &run.attempt),
+        failed_turn_id: ids::failed_provider_turn(driver, &run.attempt),
         refresh_usage: None,
-    }));
+    }
+}
+
+async fn consume(
+    turns: Arc<Turns>,
+    session: Arc<Session>,
+    run: Arc<Run>,
+    mode: Mode,
+    mut events: tokio::sync::mpsc::UnboundedReceiver<Value>,
+    started: Instant,
+) {
+    let state = Arc::new(Mutex::new(initial_state(&run, &session.driver, mode)));
     let stream = turns.batcher.stream(Some(Priority {
         thread_id: run.thread_id.clone(),
         delegated: run.delegated,
     }));
     let mut pending: VecDeque<oneshot::Receiver<Outcome>> = VecDeque::new();
-    let failure = loop {
-        let flush_at = {
-            let state = lock(&state);
-            if state.idle_closed {
-                None
-            } else {
-                state.filter.next_idle_flush_at()
-            }
-        };
-        let signal = tokio::select! {
-            event = events.recv() => event.map_or(Signal::End, Signal::Event),
-            () = sleep_until(flush_at), if flush_at.is_some() => Signal::IdleFlush,
-        };
-        let batched = match &signal {
-            Signal::Event(event) if turns.batcher.enabled() && !lock(&state).root_terminal_seen => {
-                snapshot_key(event)
-            }
-            _ => None,
-        };
-        if let (Some(key), Signal::Event(event)) = (batched, &signal) {
-            if !route(&mut lock(&state), &run, event) {
+    let ingestion: Result<(), String> = async {
+        loop {
+            let flush_at = {
+                let state = lock(&state).map_err(|error| error.to_string())?;
+                if state.idle_closed {
+                    None
+                } else {
+                    state.filter.next_idle_flush_at()
+                }
+            };
+            let signal = tokio::select! {
+                event = events.recv() => event.map_or(Signal::End, Signal::Event),
+                () = sleep_until(flush_at), if flush_at.is_some() => Signal::IdleFlush,
+            };
+            let batched = match &signal {
+                Signal::Event(event)
+                    if turns.batcher.enabled()
+                        && !lock(&state)
+                            .map_err(|error| error.to_string())?
+                            .root_terminal_seen =>
+                {
+                    snapshot_key(event)
+                }
+                _ => None,
+            };
+            if let (Some(key), Signal::Event(event)) = (batched, &signal) {
+                let routed = {
+                    let mut held = lock(&state).map_err(|error| error.to_string())?;
+                    route(&mut held, &run, event)
+                };
+                if !routed {
+                    continue;
+                }
+                let bytes = event.to_string().len();
+                let (run, state, event) = (run.clone(), state.clone(), event.clone());
+                let work = Box::new(move |transaction: &Transaction<'_>, batch: &mut Batch| {
+                    let mut held = lock(&state)?;
+                    process(transaction, batch, &run, &mut held, &event)
+                });
+                pending.push_back(stream.enqueue(key, bytes, work).await);
+                if pending.len() >= MAX_PENDING
+                    && let Err(error) = settle(&mut pending, 1).await
+                {
+                    return Err(error);
+                }
                 continue;
             }
-            let bytes = event.to_string().len();
-            let (run, state, event) = (run.clone(), state.clone(), event.clone());
-            let work = Box::new(move |transaction: &Transaction<'_>, batch: &mut Batch| {
-                process(transaction, batch, &run, &mut lock(&state), &event)
-            });
-            pending.push_back(stream.enqueue(key, bytes, work).await);
-            if pending.len() >= MAX_PENDING
-                && let Err(error) = settle(&mut pending, 1).await
+            // A control waits for the stream's queued snapshots.
+            if !pending.is_empty() {
+                stream.set_finishing(true);
+            }
+            let settled = settle(&mut pending, usize::MAX).await;
+            stream.set_finishing(false);
+            settled?;
+            // A turn that starts running takes the steers parked for it.
+            let started_attempt = match &signal {
+                Signal::Event(event)
+                    if event["type"] == "provider_turn.updated"
+                        && event["providerTurn"]["status"] == "running" =>
+                {
+                    event["providerTurn"]["runAttemptId"]
+                        .as_str()
+                        .map(str::to_owned)
+                }
+                _ => None,
+            };
+            let written = match signal {
+                Signal::End => break,
+                Signal::Event(event) => {
+                    let routed = {
+                        let mut held = lock(&state).map_err(|error| error.to_string())?;
+                        route(&mut held, &run, &event)
+                    };
+                    if routed {
+                        control(
+                            &turns,
+                            &run,
+                            &state,
+                            move |transaction, batch, run, state| {
+                                process(transaction, batch, run, state, &event)
+                            },
+                        )
+                        .await
+                    } else {
+                        Ok(())
+                    }
+                }
+                Signal::IdleFlush => control(&turns, &run, &state, flush_idle).await,
+            };
+            written?;
+            // Once the terminal is stored, as upstream's `ProviderEventIngestor` does, so the limits
+            // show without waiting for the next provider check.
+            if let Some(refresh) = lock(&state)
+                .map_err(|error| error.to_string())?
+                .refresh_usage
+                .take()
+                && let Some(providers) = turns.providers()
             {
-                break Some(error);
+                let since = matches!(refresh, UsageRefresh::Completed).then_some(started);
+                tokio::spawn(providers.refresh_usage(&run.instance_id, since));
             }
-            continue;
-        }
-        // A control waits for the stream's queued snapshots.
-        if !pending.is_empty() {
-            stream.set_finishing(true);
-        }
-        let settled = settle(&mut pending, usize::MAX).await;
-        stream.set_finishing(false);
-        if let Err(error) = settled {
-            break Some(error);
-        }
-        // A turn that starts running takes the steers parked for it.
-        let started_attempt = match &signal {
-            Signal::Event(event)
-                if event["type"] == "provider_turn.updated"
-                    && event["providerTurn"]["status"] == "running" =>
-            {
-                event["providerTurn"]["runAttemptId"]
-                    .as_str()
-                    .map(str::to_owned)
+            if let Some(attempt) = started_attempt {
+                turns.deliver_parked_steers(&run.thread_id, &attempt);
             }
-            _ => None,
-        };
-        let written = match signal {
-            Signal::End => break None,
-            Signal::Event(event) if !route(&mut lock(&state), &run, &event) => Ok(()),
-            Signal::Event(event) => {
-                control(
-                    &turns,
-                    &run,
-                    &state,
-                    move |transaction, batch, run, state| {
-                        process(transaction, batch, run, state, &event)
-                    },
-                )
-                .await
+            if should_stop(&*lock(&state).map_err(|error| error.to_string())?) {
+                break;
             }
-            Signal::IdleFlush => control(&turns, &run, &state, flush_idle).await,
-        };
-        if let Err(error) = written {
-            break Some(error);
+            // A run that keeps reading for background work has ended its turn: its checkpoint, and
+            // the queue behind it, do not wait for that work, as upstream's effect worker does not.
+            if std::mem::take(
+                &mut lock(&state)
+                    .map_err(|error| error.to_string())?
+                    .queued_effects,
+            ) {
+                turns.run_effects_later(&run.thread_id);
+            }
         }
-        // Once the terminal is stored, as upstream's `ProviderEventIngestor` does, so the limits
-        // show without waiting for the next provider check.
-        if let Some(refresh) = lock(&state).refresh_usage.take()
-            && let Some(providers) = turns.providers()
-        {
-            let since = matches!(refresh, UsageRefresh::Completed).then_some(started);
-            tokio::spawn(providers.refresh_usage(&run.instance_id, since));
-        }
-        if let Some(attempt) = started_attempt {
-            turns.deliver_parked_steers(&run.thread_id, &attempt);
-        }
-        if should_stop(&lock(&state)) {
-            break None;
-        }
-        // A run that keeps reading for background work has ended its turn: its checkpoint, and
-        // the queue behind it, do not wait for that work, as upstream's effect worker does not.
-        if std::mem::take(&mut lock(&state).queued_effects) {
-            turns.run_effects_later(&run.thread_id);
-        }
-    };
+        Ok(())
+    }
+    .await;
     drop(stream);
     drop(events);
-    let (ended, finalized, broken) = {
-        let state = lock(&state);
-        let broken = state
-            .terminal
-            .as_ref()
-            .is_some_and(|terminal| terminal["threadDisposition"] == "broken")
-            || state.latest_provider_thread["status"] == "error";
-        (state.terminal.is_none(), state.finalized, broken)
+    let lost = session.lost.load(std::sync::atomic::Ordering::SeqCst);
+    let (state, ended, finalized, broken, poisoned) = match lock(&state) {
+        Ok(mut held) => {
+            held.runtime_lost = lost;
+            let broken = held
+                .terminal
+                .as_ref()
+                .is_some_and(|terminal| terminal["threadDisposition"] == "broken")
+                || held.latest_provider_thread["status"] == "error";
+            (
+                state.clone(),
+                held.terminal.is_none(),
+                held.finalized,
+                broken,
+                false,
+            )
+        }
+        Err(error) => {
+            tracing::error!(run = run.id(), %error, "rebuilding the failure path from the stored run");
+            let mut fresh = initial_state(&run, &session.driver, mode);
+            fresh.runtime_lost = lost;
+            (Arc::new(Mutex::new(fresh)), true, false, true, true)
+        }
     };
     if broken {
-        session
-            .loaded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&run.thread_id);
+        match session.loaded.lock() {
+            Ok(mut loaded) => {
+                loaded.remove(&run.thread_id);
+            }
+            Err(_) => tracing::error!(
+                session = session.id,
+                "the loaded provider thread registry is poisoned"
+            ),
+        }
     }
-    // The provider's process is gone: what outlived the root run can never report again.
-    let lost = session.lost.load(std::sync::atomic::Ordering::SeqCst);
-    lock(&state).runtime_lost = lost;
     if lost && finalized {
         let written = control(&turns, &run, &state, end_work_lost).await;
         if let Err(error) = written {
             tracing::warn!(run = run.id(), %error, "work lost with the provider was not ended");
         }
     }
-    if ended || failure.is_some() {
+    if ended || ingestion.is_err() {
         // A lost session or a failed write: the run would never settle.
-        let message = if failure.is_some() {
+        let message = if ingestion.is_err() || poisoned {
             "The server could not process the provider's turn events."
         } else {
             "Provider event stream ended without a root terminal."
@@ -405,7 +475,13 @@ async fn consume(
                 }
                 // The previous transaction may have rolled back after setting this flag.
                 state.finalized = false;
-                process(transaction, batch, run, state, &terminal)
+                if poisoned {
+                    let stored = run.reload(transaction)?;
+                    state.latest_provider_thread = stored.provider_thread.clone();
+                    process(transaction, batch, &stored, state, &terminal)
+                } else {
+                    process(transaction, batch, run, state, &terminal)
+                }
             },
         )
         .await;
@@ -422,7 +498,13 @@ async fn consume(
         turns.mark_idle(&run.thread_id, &session);
     }
     let (queued_effects, status) = {
-        let state = lock(&state);
+        let Ok(state) = lock(&state) else {
+            tracing::error!(
+                run = run.id(),
+                "the provider run state was poisoned during settlement"
+            );
+            return;
+        };
         let status = state
             .terminal
             .as_ref()
@@ -491,8 +573,12 @@ async fn control(
     tokio::task::spawn_blocking(move || {
         db.write(|transaction| {
             let mut batch = Batch::default();
-            work(transaction, &mut batch, &run, &mut lock(&state))?;
-            batch.finish(transaction)
+            catch_unwind(AssertUnwindSafe(|| {
+                let mut state = lock(&state)?;
+                work(transaction, &mut batch, &run, &mut state)?;
+                batch.finish(transaction)
+            }))
+            .unwrap_or(Err(rusqlite::Error::UnwindingPanic))
         })
     })
     .await

@@ -2165,6 +2165,10 @@ pub fn message(
         ));
     }
     if let Some((switch, Some(prepared))) = &switch {
+        #[expect(
+            clippy::expect_used,
+            reason = "the prepared switch requires covered runs, which read only builds when latest exists"
+        )]
         let latest = switch.latest.as_ref().expect("covered runs have a latest");
         let base_point = match &switch.target_last {
             Some(run) => super::switch::source_point(transaction, thread_id, run)?,
