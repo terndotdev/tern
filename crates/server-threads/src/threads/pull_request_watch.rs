@@ -11,7 +11,8 @@
 //! bridge keeps off.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -161,12 +162,40 @@ struct State {
     thread_tails: HashMap<String, Tails>,
 }
 
+impl State {
+    fn begin_pass(&mut self, unfinished: &mut bool) {
+        // A pass can cache reads before its held wakes reach the database.
+        // A retry must read from the saved watch again if that pass was dropped.
+        if std::mem::replace(unfinished, true) {
+            self.last_reads.clear();
+            self.thread_tails.clear();
+        }
+    }
+}
+
 pub struct PullRequestWatches {
     threads: Arc<Threads>,
     source_control: Arc<SourceControl>,
     state: Mutex<State>,
+    reported_poison: AtomicBool,
     /// A pass reads watches and records new ones, so passes must not overlap.
-    passes: tokio::sync::Mutex<()>,
+    passes: tokio::sync::Mutex<bool>,
+    writes: Arc<tokio::sync::RwLock<()>>,
+}
+
+/// Once dispatch starts, let it finish even if the pass awaiting it is dropped.
+/// The next pass waits for it before reading the saved watches again.
+async fn finish_watch_write(
+    writes: &Arc<tokio::sync::RwLock<()>>,
+    write: impl Future<Output = Result<(), String>> + Send + 'static,
+) -> Result<(), String> {
+    let guard = writes.clone().read_owned().await;
+    tokio::spawn(async move {
+        let _guard = guard;
+        write.await
+    })
+    .await
+    .map_err(|error| format!("the pull request watch write stopped: {error}"))?
 }
 
 fn now_ms() -> f64 {
@@ -296,7 +325,9 @@ impl PullRequestWatches {
             threads,
             source_control,
             state: Mutex::default(),
-            passes: tokio::sync::Mutex::new(()),
+            reported_poison: AtomicBool::new(false),
+            passes: tokio::sync::Mutex::new(false),
+            writes: Arc::default(),
         });
         let sweeper = watches.clone();
         tokio::spawn(async move {
@@ -306,6 +337,17 @@ impl PullRequestWatches {
             }
         });
         watches
+    }
+
+    fn state(&self) -> Result<MutexGuard<'_, State>, String> {
+        self.state.lock().map_err(|_| {
+            let error =
+                "pull request watch state is poisoned; restart the server to resume watches";
+            if !self.reported_poison.swap(true, Ordering::Relaxed) {
+                tracing::error!("{error}");
+            }
+            error.to_owned()
+        })
     }
 
     async fn read(&self, method: &str, input: Value) -> Result<Value, ReadFailure> {
@@ -323,7 +365,9 @@ impl PullRequestWatches {
     }
 
     fn life(&self, target: &Target) {
-        let mut state = self.state.lock().expect("watch state");
+        let Ok(mut state) = self.state() else {
+            return;
+        };
         state
             .lives
             .entry(target.life_key())
@@ -338,12 +382,8 @@ impl PullRequestWatches {
 
     fn woke(&self, target: &Target) {
         self.life(target);
-        if let Some(life) = self
-            .state
-            .lock()
-            .expect("watch state")
-            .lives
-            .get_mut(&target.life_key())
+        if let Ok(mut state) = self.state()
+            && let Some(life) = state.lives.get_mut(&target.life_key())
         {
             life.wakes += 1;
         }
@@ -364,22 +404,19 @@ impl PullRequestWatches {
 
     fn ended(&self, target: &Target, reason: &str) {
         self.life(target);
-        let life = self
-            .state
-            .lock()
-            .expect("watch state")
-            .lives
-            .remove(&target.life_key());
+        let Ok(mut state) = self.state() else {
+            return;
+        };
+        let life = state.lives.remove(&target.life_key());
         if let Some(life) = life {
             Self::report_end(&life, reason);
         }
     }
 
     /// `endedByAgent`: the agent needs no wake for a merge or close it made itself.
-    fn ended_by_agent(&self, target: &Target) -> bool {
-        self.state
-            .lock()
-            .expect("watch state")
+    fn ended_by_agent(&self, target: &Target) -> Result<bool, String> {
+        Ok(self
+            .state()?
             .agent_ends
             .get(&target.thread.id)
             .is_some_and(|commands| {
@@ -388,7 +425,7 @@ impl PullRequestWatches {
                         .as_ref()
                         .is_none_or(|numbers| numbers.contains(&target.number()))
                 })
-            })
+            }))
     }
 
     fn entry(
@@ -413,6 +450,7 @@ impl PullRequestWatches {
         entries: Vec<WatchEntry>,
         wake: Option<(Wake, Option<Vec<Value>>)>,
     ) -> Result<(), String> {
+        drop(self.state()?);
         let uuid = uuid::Uuid::new_v4();
         let wake = wake.map(|(wake, sections)| {
             Box::new(wake_message(
@@ -430,7 +468,11 @@ impl PullRequestWatches {
             thread_id: thread_id.to_owned(),
             kind: Kind::PullRequestWatchSync(Box::new(WatchSync { entries, wake })),
         };
-        self.threads.dispatch_server(command).await
+        let threads = self.threads.clone();
+        finish_watch_write(&self.writes, async move {
+            threads.dispatch_server(command).await
+        })
+        .await
     }
 
     /// `record`: applied only while the same watch is on, so a stop or restart that lands
@@ -514,11 +556,7 @@ impl PullRequestWatches {
             .await;
         if remarks.is_none() {
             // A retry must refresh every tail before advancing the shared remark watermark.
-            self.state
-                .lock()
-                .expect("watch state")
-                .thread_tails
-                .remove(key);
+            self.state().ok()?.thread_tails.remove(key);
         }
         remarks
     }
@@ -556,7 +594,7 @@ impl PullRequestWatches {
         // All tails share one watermark, so newer visible remarks or a changed thread must
         // refresh the entire group before any remarks can advance it.
         let cached: Option<(f64, HashMap<String, Tail>)> = {
-            let state = self.state.lock().expect("watch state");
+            let state = self.state().ok()?;
             state.thread_tails.get(key).and_then(|cached| {
                 let reuse = now - cached.fetched_at < reread_ms
                     && cached.visible_through == visible_through
@@ -623,7 +661,7 @@ impl PullRequestWatches {
             remarks.extend(tail.comments.iter().cloned());
             tails.insert(id, tail);
         }
-        self.state.lock().expect("watch state").thread_tails.insert(
+        self.state().ok()?.thread_tails.insert(
             key.to_owned(),
             Tails {
                 fetched_at: cached.map_or(now, |(at, _)| at),
@@ -653,33 +691,33 @@ impl PullRequestWatches {
         } else {
             "closed"
         };
-        if self.ended_by_agent(target) {
+        if self.ended_by_agent(target)? {
             self.record(target, None, None, None).await?;
             self.ended(target, reason);
             return Ok(());
         }
-        held.lock().expect("held wakes").push(Held {
-            group_key: group_key.to_owned(),
-            target: target.clone(),
-            next: None,
-            ended_watch: None,
-            wake: Owed {
-                wake: end_message(target.number(), target.url(), detail),
-                includes_remarks: false,
-            },
-            reason: Some(reason),
-        });
+        held.lock()
+            .map_err(|_| "the pending watch wakes were poisoned")?
+            .push(Held {
+                group_key: group_key.to_owned(),
+                target: target.clone(),
+                next: None,
+                ended_watch: None,
+                wake: Owed {
+                    wake: end_message(target.number(), target.url(), detail),
+                    includes_remarks: false,
+                },
+                reason: Some(reason),
+            });
         Ok(())
     }
 
     /// `eachTarget`'s failure: whether the step landed; a failed one forgets the group's read.
     fn landed(&self, group_key: &str, target: &Target, result: Result<(), String>) -> bool {
         let Err(error) = result else { return true };
-        self.state
-            .lock()
-            .expect("watch state")
-            .last_reads
-            .remove(group_key);
+        if let Ok(mut state) = self.state() {
+            state.last_reads.remove(group_key);
+        }
         tracing::warn!(thread = target.thread.id, pull_request = group_key, %error, "pull request watch update failed");
         false
     }
@@ -747,13 +785,7 @@ impl PullRequestWatches {
         held: &Mutex<Vec<Held>>,
     ) -> Result<(), String> {
         let now = now_ms();
-        let last = self
-            .state
-            .lock()
-            .expect("watch state")
-            .last_reads
-            .get(&group.key)
-            .cloned();
+        let last = self.state()?.last_reads.get(&group.key).cloned();
         let plan = plan_read(group, last.as_ref(), fingerprint.as_ref(), now);
         if !plan.detail {
             return Ok(());
@@ -771,11 +803,7 @@ impl PullRequestWatches {
             })
         {
             // A new watch or changed host remarks needs a fresh view of every tail.
-            self.state
-                .lock()
-                .expect("watch state")
-                .thread_tails
-                .remove(&group.key);
+            self.state()?.thread_tails.remove(&group.key);
         }
         let reference = Self::reference_of(group);
         let mut detail_input = reference.clone();
@@ -790,18 +818,10 @@ impl PullRequestWatches {
         let detail = match detail_read {
             Ok(detail) => detail,
             Err(failure) => {
-                self.state
-                    .lock()
-                    .expect("watch state")
-                    .last_reads
-                    .remove(&group.key);
+                self.state()?.last_reads.remove(&group.key);
                 let unended = self.end_merged_snapshots(group, held).await;
                 if unended.targets.is_empty() {
-                    self.state
-                        .lock()
-                        .expect("watch state")
-                        .read_failures
-                        .remove(&group.key);
+                    self.state()?.read_failures.remove(&group.key);
                     return Ok(());
                 }
                 let reason = provider_reason(&failure);
@@ -811,15 +831,11 @@ impl PullRequestWatches {
                 // Transport and host failures can outlast the failure limit; keep the watch for
                 // recovery. A bridge that is not answering is one too.
                 if reason == Some("failed") || failure.tag.is_empty() {
-                    self.state
-                        .lock()
-                        .expect("watch state")
-                        .read_failures
-                        .remove(&group.key);
+                    self.state()?.read_failures.remove(&group.key);
                     return Err(failure.message);
                 }
                 let failures = {
-                    let mut state = self.state.lock().expect("watch state");
+                    let mut state = self.state()?;
                     let failures = state.read_failures.entry(group.key.clone()).or_insert(0);
                     *failures += 1;
                     *failures
@@ -831,38 +847,24 @@ impl PullRequestWatches {
                         landed &= self.landed(&group.key, target, result);
                     }
                     if landed {
-                        self.state
-                            .lock()
-                            .expect("watch state")
-                            .read_failures
-                            .remove(&group.key);
+                        self.state()?.read_failures.remove(&group.key);
                     }
                 }
                 return Err(failure.message);
             }
         };
         {
-            let mut state = self.state.lock().expect("watch state");
+            let mut state = self.state()?;
             state.read_failures.remove(&group.key);
         }
         for target in &group.targets {
             self.life(target);
-            if let Some(life) = self
-                .state
-                .lock()
-                .expect("watch state")
-                .lives
-                .get_mut(&target.life_key())
-            {
+            if let Some(life) = self.state()?.lives.get_mut(&target.life_key()) {
                 life.reads += 1;
             }
         }
         if detail["state"] != "open" {
-            self.state
-                .lock()
-                .expect("watch state")
-                .last_reads
-                .remove(&group.key);
+            self.state()?.last_reads.remove(&group.key);
             for target in &group.targets {
                 let result = self.finished(&group.key, target, &detail, held).await;
                 self.landed(&group.key, target, result);
@@ -874,11 +876,7 @@ impl PullRequestWatches {
         let activity = match activity_read {
             Some(Ok(activity)) => Some(activity),
             Some(Err(failure)) => {
-                self.state
-                    .lock()
-                    .expect("watch state")
-                    .thread_tails
-                    .remove(&group.key);
+                self.state()?.thread_tails.remove(&group.key);
                 if provider_reason(&failure) != Some("rate-limited") {
                     tracing::warn!(pull_request = group.key, reason = %failure.message, "pull request watch activity read failed");
                 }
@@ -900,7 +898,7 @@ impl PullRequestWatches {
             None => None,
         };
         {
-            let mut state = self.state.lock().expect("watch state");
+            let mut state = self.state()?;
             let fetched_at = state
                 .thread_tails
                 .get(&group.key)
@@ -973,14 +971,16 @@ impl PullRequestWatches {
             } else {
                 (Some(next), None, None)
             };
-            held.lock().expect("held wakes").push(Held {
-                group_key: group.key.clone(),
-                target: target.clone(),
-                next,
-                ended_watch,
-                wake,
-                reason,
-            });
+            held.lock()
+                .map_err(|_| "the pending watch wakes were poisoned")?
+                .push(Held {
+                    group_key: group.key.clone(),
+                    target: target.clone(),
+                    next,
+                    ended_watch,
+                    wake,
+                    reason,
+                });
             return Ok(());
         }
         if watches_equal(&report.next, &target.watch) {
@@ -1007,11 +1007,9 @@ impl PullRequestWatches {
                 }
             }
             Err(error) => {
-                self.state
-                    .lock()
-                    .expect("watch state")
-                    .last_reads
-                    .remove(&item.group_key);
+                if let Ok(mut state) = self.state() {
+                    state.last_reads.remove(&item.group_key);
+                }
                 tracing::warn!(thread = item.target.thread.id, pull_request = item.group_key, %error, "pull request watch update failed");
             }
         }
@@ -1084,13 +1082,21 @@ impl PullRequestWatches {
 
     /// `pass`: every watch, or with `changed`, only that pull request's.
     async fn pass(self: &Arc<Self>, changed: Option<String>) {
-        let _pass = self.passes.lock().await;
-        if let Err(error) = self.pass_once(changed.as_deref()).await {
-            tracing::warn!(%error, "pull request watch sweep failed");
+        let mut unfinished = self.passes.lock().await;
+        {
+            let Ok(mut state) = self.state() else {
+                return;
+            };
+            state.begin_pass(&mut unfinished);
+        }
+        match self.pass_once(changed.as_deref()).await {
+            Ok(()) => *unfinished = false,
+            Err(error) => tracing::warn!(%error, "pull request watch sweep failed"),
         }
     }
 
     async fn pass_once(self: &Arc<Self>, changed: Option<&str>) -> Result<(), String> {
+        drop(self.writes.write().await);
         let threads = self.threads.clone();
         let linked = tokio::task::spawn_blocking(move || linked_threads(&threads, None))
             .await
@@ -1124,7 +1130,7 @@ impl PullRequestWatches {
         if changed.is_none() {
             let present: HashSet<String> = targets.iter().map(Target::life_key).collect();
             let gone: Vec<Life> = {
-                let mut state = self.state.lock().expect("watch state");
+                let mut state = self.state()?;
                 let keys: Vec<String> = state
                     .lives
                     .keys()
@@ -1169,7 +1175,7 @@ impl PullRequestWatches {
         }
         if changed.is_none() {
             let present: HashSet<&String> = groups.iter().map(|group| &group.key).collect();
-            let mut state = self.state.lock().expect("watch state");
+            let mut state = self.state()?;
             state.read_failures.retain(|key, _| present.contains(key));
             state.last_reads.retain(|key, _| present.contains(key));
             state.thread_tails.retain(|key, _| present.contains(key));
@@ -1193,7 +1199,9 @@ impl PullRequestWatches {
             .buffer_unordered(GROUP_READS)
             .collect::<Vec<()>>()
             .await;
-        let held = held.into_inner().expect("held wakes");
+        let held = held
+            .into_inner()
+            .map_err(|_| "the pending watch wakes were poisoned")?;
         self.send_held(held).await;
         Ok(())
     }
@@ -1237,9 +1245,10 @@ impl PullRequestWatches {
             {
                 // After any pass in flight, which could record a read from before the merge.
                 let _pass = self.passes.lock().await;
-                self.state
-                    .lock()
-                    .expect("watch state")
+                let Ok(mut state) = self.state() else {
+                    return;
+                };
+                state
                     .last_reads
                     .remove(&format!("{project_id} {pull_request}"));
             }
@@ -1255,7 +1264,9 @@ impl PullRequestWatches {
                 if !terminal_run(payload["status"].as_str()) {
                     return;
                 }
-                let mut state = self.state.lock().expect("watch state");
+                let Ok(mut state) = self.state() else {
+                    return;
+                };
                 let State {
                     agent_ends,
                     finished_commands,
@@ -1274,7 +1285,9 @@ impl PullRequestWatches {
             "thread.pull-request-synced" => {
                 let mut unread: Vec<String> = Vec::new();
                 {
-                    let state = self.state.lock().expect("watch state");
+                    let Ok(state) = self.state() else {
+                        return;
+                    };
                     for link in payload["pullRequests"].as_array().into_iter().flatten() {
                         if !visible(link) {
                             continue;
@@ -1318,7 +1331,9 @@ impl PullRequestWatches {
             .to_owned();
         let status = item.get("status").and_then(Value::as_str);
         {
-            let mut state = self.state.lock().expect("watch state");
+            let Ok(mut state) = self.state() else {
+                return;
+            };
             if item.get("type").and_then(Value::as_str) != Some("command_execution")
                 || state.finished_commands.contains(&id)
                 || !shell::is_close_command(input)
@@ -1340,7 +1355,9 @@ impl PullRequestWatches {
             let this = self.clone();
             let (thread_id, id) = (thread_id.to_owned(), id.clone());
             move || {
-                let mut state = this.state.lock().expect("watch state");
+                let Ok(mut state) = this.state() else {
+                    return;
+                };
                 if let Some(commands) = state.agent_ends.get_mut(&thread_id) {
                     commands.remove(&id);
                     if commands.is_empty() {
@@ -1420,5 +1437,67 @@ mod tests {
         };
         let plan = plan_read(&group, Some(&last), Some(&fingerprint), now);
         assert!(plan.detail && !plan.activity);
+    }
+
+    #[test]
+    fn interrupted_watch_pass_drops_reads_that_may_have_unsent_wakes() {
+        let group = Group {
+            key: "g".into(),
+            targets: vec![target(watch())],
+            fingerprint: String::new(),
+        };
+        let now = date_parse("2026-12-06T12:05:00Z");
+        let mut state = State::default();
+        let mut unfinished = false;
+        state.begin_pass(&mut unfinished);
+        state.last_reads.insert(
+            group.key.clone(),
+            LastRead {
+                at: now,
+                fingerprint: String::new(),
+                in_flight: false,
+                remarks_complete: true,
+                watches: HashSet::from([group.targets[0].watch_key()]),
+                status: None,
+                remarks: None,
+            },
+        );
+        let cached = |state: &State| plan_read(&group, state.last_reads.get(&group.key), None, now);
+        assert!(!cached(&state).detail);
+
+        // The first pass was dropped before sending its held wakes.
+        state.begin_pass(&mut unfinished);
+        let retry = cached(&state);
+        assert!(retry.detail && retry.activity);
+    }
+
+    #[tokio::test]
+    async fn interrupted_watch_dispatch_finishes_before_retry_reads() {
+        let writes = Arc::new(tokio::sync::RwLock::new(()));
+        let (entered, writing) = tokio::sync::oneshot::channel();
+        let (release, finish) = tokio::sync::oneshot::channel();
+        let (commit, committed) = tokio::sync::oneshot::channel();
+        let first = writes.clone();
+        let awaiting = tokio::spawn(async move {
+            finish_watch_write(&first, async move {
+                entered.send(()).unwrap();
+                finish.await.unwrap();
+                commit.send(()).unwrap();
+                Ok(())
+            })
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), writing)
+            .await
+            .unwrap()
+            .unwrap();
+        awaiting.abort();
+        assert!(awaiting.await.unwrap_err().is_cancelled());
+        assert!(writes.try_write().is_err());
+        release.send(()).unwrap();
+        let _retry = tokio::time::timeout(Duration::from_secs(5), writes.write())
+            .await
+            .unwrap();
+        committed.await.unwrap();
     }
 }

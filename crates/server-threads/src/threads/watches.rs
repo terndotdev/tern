@@ -20,6 +20,9 @@ use tern_server_projection::shell::schemas::PULL_REQUEST_LINK;
 use tern_server_vcs::pull_requests::{Key, normalize_key};
 use tern_server_wire::schema::encode;
 
+#[cfg(test)]
+mod tests;
+
 /// `thread.pull-request.watch`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WatchRequest {
@@ -655,20 +658,29 @@ pub fn decide_sync(
     let Some(wake) = sync.wake.as_ref().filter(|_| !outdated[0]) else {
         return Ok(Ok(plan));
     };
-    // The message reads the thread as the watches left it.
-    if let Some(event) = plan.events.last()
+    // Intake reads the proposed watch state. Only the plan may persist that
+    // state, since the outer transaction can commit a receipt for a refusal.
+    let decide_wake = || {
+        intake::message(
+            transaction,
+            &command.thread_id,
+            &command.command_id,
+            wake,
+            providers,
+            now,
+        )
+    };
+    let decided = if let Some(event) = plan.events.last()
         && let Some(projected) = &event.thread
     {
-        thread::write(transaction, projected)?;
-    }
-    match intake::message(
-        transaction,
-        &command.thread_id,
-        &command.command_id,
-        wake,
-        providers,
-        now,
-    )? {
+        transaction.execute_batch("SAVEPOINT watch_wake")?;
+        let decided = thread::write(transaction, projected).and_then(|()| decide_wake());
+        transaction.execute_batch("ROLLBACK TO watch_wake; RELEASE watch_wake")?;
+        decided
+    } else {
+        decide_wake()
+    };
+    match decided? {
         Ok(message) => {
             plan.events.extend(message.events);
             plan.effects.extend(message.effects);

@@ -1385,8 +1385,15 @@ impl Threads {
                 | Kind::PullRequestWatchSync(_)
                 | Kind::PullRequestWatchChecksReopen
                 | Kind::PullRequestLinkSync(_) => {
-                    watches::decide(transaction, command, self.turns.as_ref(), now)
-                        .expect("a watch command")?
+                    let Some(decided) =
+                        watches::decide(transaction, command, self.turns.as_ref(), now)
+                    else {
+                        return Ok(Outcome::Failed(Cause::dispatch(
+                            command,
+                            Some("No decision is available for this watch command.".to_owned()),
+                        )));
+                    };
+                    decided?
                 }
                 _ => decide::decide(transaction, command, now)?,
             };

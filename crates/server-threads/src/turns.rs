@@ -127,30 +127,44 @@ impl Hub {
     /// The events published from now on, until the session closes.
     pub fn subscribe(&self) -> mpsc::UnboundedReceiver<Value> {
         let (sender, receiver) = mpsc::unbounded_channel();
-        if !self.closed.load(std::sync::atomic::Ordering::SeqCst) {
-            self.subscribers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(sender);
+        if let Some(mut subscribers) = self.subscribers()
+            && !self.closed.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            subscribers.push(sender);
         }
         receiver
     }
 
     /// Hands an event to every live subscriber.
     pub fn publish(&self, event: &Value) {
-        self.subscribers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|subscriber| subscriber.send(event.clone()).is_ok());
+        if let Some(mut subscribers) = self.subscribers() {
+            subscribers.retain(|subscriber| subscriber.send(event.clone()).is_ok());
+        }
     }
 
     /// Ends every subscription: the session's events stop.
     pub fn close(&self) {
         self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
-        self.subscribers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        if let Some(mut subscribers) = self.subscribers() {
+            subscribers.clear();
+        }
+    }
+
+    fn subscribers(&self) -> Option<std::sync::MutexGuard<'_, Vec<mpsc::UnboundedSender<Value>>>> {
+        match self.subscribers.lock() {
+            Ok(subscribers) => Some(subscribers),
+            Err(poisoned) => {
+                self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+                let mut subscriptions = poisoned.into_inner();
+                if !subscriptions.is_empty() {
+                    tracing::error!(
+                        "the provider event subscriptions are poisoned; ending every subscription"
+                    );
+                    subscriptions.clear();
+                }
+                None
+            }
+        }
     }
 }
 
@@ -341,18 +355,17 @@ impl Turns {
                     .store(true, std::sync::atomic::Ordering::SeqCst);
             }
         }
-        let hubs: Vec<Arc<Hub>> = {
-            let mut routes = self
-                .routes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let gone: Vec<String> = routes
-                .iter()
-                .filter(|(_, hub)| hub.adapter == adapter)
-                .map(|(id, _)| id.clone())
-                .collect();
-            gone.iter().filter_map(|id| routes.remove(id)).collect()
-        };
+        let hubs: Vec<Arc<Hub>> = self.routes().map_or_else(
+            |_| Vec::new(),
+            |mut routes| {
+                let gone: Vec<String> = routes
+                    .iter()
+                    .filter(|(_, hub)| hub.adapter == adapter)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                gone.iter().filter_map(|id| routes.remove(id)).collect()
+            },
+        );
         for hub in hubs {
             hub.close();
         }
@@ -400,12 +413,12 @@ impl Turns {
             self.suggest(&event);
             return;
         }
-        let hub = self
-            .routes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(session_id)
-            .cloned();
+        let hub = {
+            let Ok(routes) = self.routes() else {
+                return;
+            };
+            routes.get(session_id).cloned()
+        };
         let Some(hub) = hub else { return };
         // The session's own record and what belongs to no turn are written here; runs never take
         // them.
@@ -420,14 +433,28 @@ impl Turns {
         hub.publish(&event);
     }
 
+    pub(super) fn routes(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, HashMap<String, Arc<Hub>>>, String> {
+        self.routes.lock().map_err(|poisoned| {
+            let hubs = std::mem::take(&mut *poisoned.into_inner());
+            let message =
+                "The provider event routes are poisoned. Restart the server before retrying.";
+            if !hubs.is_empty() {
+                tracing::error!("{message}");
+            }
+            for hub in hubs.into_values() {
+                hub.close();
+            }
+            message.to_owned()
+        })
+    }
+
     /// Stops routing a session's events, which ends every run's subscription to them.
     pub(super) fn unroute(&self, session_id: &str) {
-        let hub = self
-            .routes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(session_id);
-        if let Some(hub) = hub {
+        if let Ok(mut routes) = self.routes()
+            && let Some(hub) = routes.remove(session_id)
+        {
             hub.close();
         }
     }
@@ -442,10 +469,16 @@ impl Turns {
             .as_object()
             .cloned()
             .unwrap_or_default();
-        *session
-            .provider_session
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = payload.clone();
+        {
+            let Ok(mut reported) = session.provider_session.lock() else {
+                tracing::error!(
+                    session = session_id,
+                    "the provider session report is poisoned"
+                );
+                return;
+            };
+            *reported = payload.clone();
+        }
         let written = tokio::task::spawn_blocking(move || {
             db.write(|transaction| {
                 let mut events = [write::Domain {

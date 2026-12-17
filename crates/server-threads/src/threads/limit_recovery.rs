@@ -3,7 +3,8 @@
 //! `OrchestratorV2.autoArmLimitRecovery` in `orchestration-v2/Orchestrator.ts`.
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -48,6 +49,7 @@ struct DueHintState {
 #[derive(Default)]
 pub struct DueHint {
     state: Mutex<DueHintState>,
+    reported_poison: AtomicBool,
 }
 
 impl DueHint {
@@ -55,19 +57,35 @@ impl DueHint {
         Self::default()
     }
 
+    fn cached_state(&self) -> Option<MutexGuard<'_, DueHintState>> {
+        match self.state.lock() {
+            Ok(state) => Some(state),
+            Err(_) => {
+                if !self.reported_poison.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        "usage-limit recovery hint is poisoned; checking the database each sweep"
+                    );
+                }
+                None
+            }
+        }
+    }
+
     pub fn invalidate(&self) {
-        let mut guard = self.state.lock().expect("DueHint lock poisoned");
-        guard.version = guard.version.wrapping_add(1);
-        guard.hint = None;
+        if let Some(mut state) = self.cached_state() {
+            state.version = state.version.wrapping_add(1);
+            state.hint = None;
+        }
     }
 
     pub fn version(&self) -> u64 {
-        self.state.lock().expect("DueHint lock poisoned").version
+        // After poison, record ignores the version because the cache stays disabled.
+        self.cached_state().map_or(0, |state| state.version)
     }
 
     pub fn is_idle(&self, now_ms: i64) -> bool {
-        let guard = self.state.lock().expect("DueHint lock poisoned");
-        let Some((due_at_ms, checked_at_ms)) = guard.hint else {
+        let Some((due_at_ms, checked_at_ms)) = self.cached_state().and_then(|state| state.hint)
+        else {
             return false;
         };
         let still_future = due_at_ms.is_none_or(|due| due > now_ms);
@@ -75,9 +93,10 @@ impl DueHint {
     }
 
     pub fn record(&self, read_version: u64, due_at_ms: Option<i64>, now_ms: i64) {
-        let mut guard = self.state.lock().expect("DueHint lock poisoned");
-        if guard.version == read_version {
-            guard.hint = Some((due_at_ms, now_ms));
+        if let Some(mut state) = self.cached_state()
+            && state.version == read_version
+        {
+            state.hint = Some((due_at_ms, now_ms));
         }
     }
 }
@@ -225,11 +244,21 @@ impl Threads {
         let mut changes = self.db().changes();
         tokio::spawn(async move {
             let reader = threads.clone();
-            let Ok(Ok(mut cursor)) =
-                tokio::task::spawn_blocking(move || last_sequence(&reader)).await
-            else {
-                return;
+            let mut cursor = match tokio::task::spawn_blocking(move || last_sequence(&reader)).await
+            {
+                Ok(Ok(cursor)) => cursor,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "reading the initial usage-limit recovery cursor failed");
+                    return;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the usage-limit recovery cursor reader stopped");
+                    return;
+                }
             };
+            // The initial sweep can run before the cursor is read. Scan again
+            // for any changes included in that cursor after the first sweep.
+            due_events.invalidate();
             while changes.changed().await.is_ok() {
                 let reader = threads.clone();
                 let events = match tokio::task::spawn_blocking(move || {
@@ -246,7 +275,11 @@ impl Threads {
                         due_events.invalidate();
                         continue;
                     }
-                    Err(_) => return,
+                    Err(error) => {
+                        tracing::warn!(%error, "the usage-limit recovery event reader stopped");
+                        due_events.invalidate();
+                        continue;
+                    }
                 };
                 for (sequence, event_type, payload) in events {
                     cursor = sequence;
@@ -304,7 +337,10 @@ impl Threads {
                 tracing::warn!(%error, "reading usage-limit recovery candidates failed");
                 return;
             }
-            Err(_) => return,
+            Err(error) => {
+                tracing::warn!(%error, "the usage-limit recovery candidate reader stopped");
+                return;
+            }
         };
 
         let mut acted = false;
@@ -358,7 +394,7 @@ impl Threads {
         match wake_read {
             Ok(Ok(wake)) => due.record(read_version, wake, now_ms),
             Ok(Err(error)) => tracing::warn!(%error, "reading limit recovery wake time failed"),
-            Err(_) => {}
+            Err(error) => tracing::warn!(%error, "the limit recovery wake time reader stopped"),
         }
     }
 
@@ -439,7 +475,10 @@ impl Threads {
             Ok(Err(error)) => {
                 tracing::warn!(thread_id, command_id, %error, "auto-arm limit recovery failed");
             }
-            Ok(Ok(Some(Outcome::InterruptUnchanged { .. }))) | Err(_) => {}
+            Ok(Ok(Some(Outcome::InterruptUnchanged { .. }))) => {}
+            Err(error) => {
+                tracing::warn!(thread_id, command_id, %error, "the limit recovery arm worker stopped");
+            }
         }
     }
 }
@@ -590,6 +629,147 @@ mod tests {
         // Matching version records Infinity (None)
         due.record(due.version(), None, BASE_MS);
         assert!(due.is_idle(BASE_MS + 60_000));
+    }
+
+    #[test]
+    fn poisoned_due_hint_cannot_suppress_sweeps() {
+        let due = DueHint::new();
+        let version = due.version();
+        due.record(version, None, BASE_MS);
+        assert!(due.is_idle(BASE_MS));
+
+        let failed_writer = std::panic::catch_unwind(|| {
+            let _state = due.state.lock().unwrap();
+            panic!("synthetic due-hint writer interruption");
+        });
+        assert!(failed_writer.is_err());
+        assert!(!due.is_idle(BASE_MS));
+        due.invalidate();
+        due.record(due.version(), None, BASE_MS);
+        assert!(!due.is_idle(BASE_MS));
+    }
+
+    #[tokio::test]
+    async fn recovery_arm_and_resume_do_not_repeat_after_reopening_the_database() {
+        use crate::turns::intake::tests::{COORDINATOR, coordinator, steers};
+        let fixture = coordinator(steers(), "failed", "failed");
+        let reset_at = "2026-12-10T17:00:00.000Z";
+        fixture
+            .db
+            .write::<_, rusqlite::Error>(|tx| {
+                tx.execute(
+                    "INSERT INTO orchestration_v2_projection_turn_items
+                     (turn_item_id, thread_id, run_id, node_id, ordinal, type, status,
+                      updated_at, payload_json)
+                     VALUES ('test-limit', ?1, 'r1', 'n1', 1, 'error', 'failed', ?2, ?3)",
+                    rusqlite::params![
+                        COORDINATOR,
+                        reset_at,
+                        json!({"type": "error", "status": "failed", "failure": {
+                            "class": "usage_limit", "resetAt": reset_at,
+                            "message": "Fixture usage limit", "code": null
+                        }})
+                        .to_string()
+                    ],
+                )
+            })
+            .unwrap();
+        let dir = fixture.db.path().parent().unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"providerInstances":{"claude":{"driver":"claudeAgent"}}}"#,
+        )
+        .unwrap();
+        let reopen = || {
+            let db = Arc::new(crate::db::Database::open(dir).unwrap());
+            let settings = crate::settings::Settings::open(dir.join("settings.json"));
+            let turns = crate::turns::Turns::new(db.clone(), settings, Arc::default());
+            let registry = tern_server_provider::Registry::new();
+            let adapter = registry.adapter(None);
+            let (_, events) = tokio::sync::mpsc::channel(1);
+            turns.attach(Arc::new(registry.route("claudeAgent", adapter)), events);
+            Threads::new(
+                db.clone(),
+                crate::legacy::Legacy::new(db),
+                dir.to_owned(),
+                turns,
+                crate::assets::Assets::new(dir, dir),
+                Arc::new(tern_server_vcs::worktrees::Worktrees::new(
+                    dir.join("worktrees").display().to_string(),
+                    dir.display().to_string(),
+                )),
+            )
+        };
+        let update = LimitRecoveryUpdate {
+            run_id: "r1".into(),
+            reset_at: reset_at.into(),
+            auto_resume: Some(true),
+            snooze: Some(false),
+        };
+
+        let first = reopen();
+        first
+            .auto_arm_limit_recovery("first-arm", COORDINATOR, update.clone())
+            .await;
+        let committed = last_sequence(&first).unwrap();
+        assert!(committed > 0);
+        drop(first);
+
+        let reopened = reopen();
+        reopened
+            .auto_arm_limit_recovery("retry-arm", COORDINATOR, update)
+            .await;
+        assert_eq!(last_sequence(&reopened).unwrap(), committed);
+        let stored = reopened
+            .db()
+            .read::<_, rusqlite::Error>(|tx| thread::read(tx, COORDINATOR))
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.get("limitRecovery").unwrap()["requestId"],
+            "first-arm"
+        );
+
+        let recovery = LimitRecovery::parse(stored.get("limitRecovery").unwrap()).unwrap();
+        let mut stopped = candidate();
+        stopped.id = COORDINATOR.into();
+        stopped.latest_run_id = "r1".into();
+        stopped.latest_run_completed_at = Some("2026-12-10T16:00:00.000Z".into());
+        stopped.usage_limit_reset_at = Some(reset_at.into());
+        stopped.limit_recovery = Some(recovery);
+        let Some(RecoveryAction::Resume { command }) =
+            limit_recovery_command(&stopped, true, parse_millis(reset_at).unwrap(), false)
+        else {
+            panic!("the fixture must be due for auto-resume");
+        };
+        let message_id = command["messageId"].as_str().unwrap();
+        let command = crate::threads::command::decode(&command).unwrap();
+        let record = |threads: &Threads| {
+            threads
+                .db()
+                .write::<_, rusqlite::Error>(|tx| {
+                    threads.run_in_transaction(tx, &command, &HashSet::new(), None)
+                })
+                .unwrap()
+        };
+        let Outcome::Accepted(sequence) = record(&reopened) else {
+            panic!("the fixture resume must commit");
+        };
+        drop(reopened);
+        let restarted = reopen();
+        assert!(matches!(record(&restarted), Outcome::Accepted(replayed) if replayed == sequence));
+        assert_eq!(last_sequence(&restarted).unwrap(), sequence);
+        let messages: i64 = restarted
+            .db()
+            .read::<_, rusqlite::Error>(|tx| {
+                tx.query_row(
+                "SELECT COUNT(*) FROM orchestration_v2_projection_messages WHERE message_id = ?1",
+                [message_id], |row| row.get(0),
+            )
+            })
+            .unwrap();
+        assert_eq!(messages, 1);
     }
 
     #[test]

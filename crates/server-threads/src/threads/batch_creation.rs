@@ -63,7 +63,12 @@ impl BatchEntry {
                     "senderThreadId": parent_id, "createdBy": "agent", "creationSource": "mcp",
                     "dispatchMode": {"type": "start_immediately"},
                 });
-                intake::decode_message(input.as_object().expect("message object")).map_err(|_| {
+                #[expect(
+                    clippy::expect_used,
+                    reason = "the json object literal above creates an object"
+                )]
+                let object = input.as_object().expect("message object");
+                intake::decode_message(object).map_err(|_| {
                     BatchError::new("invalid_request", "The initial message is invalid.")
                 })
             })
@@ -393,6 +398,11 @@ fn creation_record(
         "targetThreadId": target.id(), "targetRunId": target_run.and_then(|run| run.get("id")),
         "targetProviderInstanceId": model["instanceId"], "targetModel": model["model"],
     });
+    #[expect(
+        clippy::expect_used,
+        reason = "the json object literal above creates an object"
+    )]
+    let payload = payload.as_object().expect("timeline item object").clone();
     Ok(Event {
         kind: "turn-item.updated",
         thread_id: parent.to_owned(),
@@ -400,7 +410,7 @@ fn creation_record(
         node_id: run["rootNodeId"].as_str().map(str::to_owned),
         provider_instance_id: run["providerInstanceId"].as_str().map(str::to_owned),
         occurred_at: at,
-        payload: payload.as_object().expect("timeline item object").clone(),
+        payload,
         ..Event::default()
     })
 }

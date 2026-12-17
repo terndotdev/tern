@@ -174,7 +174,7 @@ impl Turns {
         session
             .loaded
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map_err(|_| "The loaded provider thread registry is poisoned. Restart the server before retrying.".to_owned())?
             .remove(&thread_id);
         let mut existing = provider_thread.clone();
         existing.insert("nativeThreadRef".into(), Value::Null);
@@ -189,11 +189,10 @@ impl Turns {
         if reason.force_new_native_thread() {
             input["forceNewNativeThread"] = json!(true);
         }
-        if input["title"].is_null() {
-            input
-                .as_object_mut()
-                .expect("an object")
-                .shift_remove("title");
+        if input["title"].is_null()
+            && let Some(input) = input.as_object_mut()
+        {
+            input.shift_remove("title");
         }
         let replacement = session
             .runtime

@@ -14,7 +14,8 @@
 //! read cache and its invalidation, which the bridge keeps off.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -131,6 +132,7 @@ pub struct PullRequestSync {
     threads: Arc<Threads>,
     source_control: Arc<SourceControl>,
     state: Mutex<State>,
+    reported_poison: AtomicBool,
     requests: mpsc::UnboundedSender<()>,
 }
 
@@ -150,6 +152,7 @@ impl PullRequestSync {
             threads,
             source_control,
             state: Mutex::default(),
+            reported_poison: AtomicBool::new(false),
             requests,
         });
         let worker = sync.clone();
@@ -165,7 +168,10 @@ impl PullRequestSync {
                         if request.is_none() {
                             return;
                         }
-                        worker.state.lock().expect("sync state").requested_sweep_queued = false;
+                        {
+                            let Ok(mut state) = worker.state() else { return; };
+                            state.requested_sweep_queued = false;
+                        }
                         worker.sweep(Scope::Requested).await;
                     }
                 }
@@ -176,13 +182,28 @@ impl PullRequestSync {
 
     /// `requestSync`: reads the pull request on the next requested sweep, past the cadence.
     pub fn request(&self, key: &Key) {
-        let mut state = self.state.lock().expect("sync state");
+        let Ok(mut state) = self.state() else {
+            return;
+        };
         state.pending.insert(key.text());
         if state.requested_sweep_queued {
             return;
         }
         state.requested_sweep_queued = true;
         let _ = self.requests.send(());
+    }
+
+    fn state(&self) -> Result<MutexGuard<'_, State>, ReadFailure> {
+        self.state.lock().map_err(|_| {
+            let message = "pull request sync state is poisoned; restart the server to resume sync";
+            if !self.reported_poison.swap(true, Ordering::Relaxed) {
+                tracing::error!("{message}");
+            }
+            ReadFailure {
+                message: message.to_owned(),
+                ..ReadFailure::default()
+            }
+        })
     }
 
     async fn read(&self, method: &str, input: Value, options: Value) -> Result<Value, ReadFailure> {
@@ -227,7 +248,7 @@ impl PullRequestSync {
             }
         }
         let due: Vec<(String, Group)> = {
-            let mut state = self.state.lock().expect("sync state");
+            let mut state = self.state().map_err(|failure| failure.message)?;
             let pending = std::mem::take(&mut state.pending);
             for (group_key, entries) in &groups {
                 let Some(key) = Key::of(&entries[0].1) else {
@@ -264,7 +285,7 @@ impl PullRequestSync {
             let Some(key) = Key::of(link) else { continue };
             let pause_key = format!("{}\0{}", thread.project_id, key.host);
             let ready = {
-                let state = self.state.lock().expect("sync state");
+                let state = self.state().map_err(|failure| failure.message)?;
                 let memory = state.memory.get(group_key).cloned().unwrap_or_default();
                 let flagged: Vec<Entry<'_>> = entries
                     .iter()
@@ -293,7 +314,7 @@ impl PullRequestSync {
             {
                 Ok(_) => {}
                 Err(failure) => {
-                    let mut state = self.state.lock().expect("sync state");
+                    let mut state = self.state().map_err(|failure| failure.message)?;
                     if let Some(retry_at) = failure.retry_at {
                         let paused = state.paused_until.entry(pause_key).or_insert(0.0);
                         *paused = paused.max(retry_at);
@@ -327,9 +348,7 @@ impl PullRequestSync {
             .unwrap_or_else(|| tern_server_vcs::pull_requests::normalize_key("", "", 0));
         let reference = reference(&first_thread.project_id, &key, first_link);
         let memory = self
-            .state
-            .lock()
-            .expect("sync state")
+            .state()?
             .memory
             .get(group_key)
             .cloned()
@@ -348,7 +367,7 @@ impl PullRequestSync {
                     || failure.tag == "PullRequestUnavailableError"
                 {
                     // Asking again next sweep will not change it: the slow cadence reads it.
-                    let mut state = self.state.lock().expect("sync state");
+                    let mut state = self.state()?;
                     let memory = state.memory.entry(group_key.to_owned()).or_default();
                     memory.missing = true;
                     memory.last_synced_at = Some(now);
@@ -381,7 +400,7 @@ impl PullRequestSync {
         let known_unstacked = summary_stack == Some(&Value::Null)
             && entries.iter().all(|(_, link)| link["stack"].is_null());
         {
-            let mut state = self.state.lock().expect("sync state");
+            let mut state = self.state()?;
             let memory = state.memory.entry(group_key.to_owned()).or_default();
             memory.missing = false;
             if needs_stack {
@@ -411,7 +430,7 @@ impl PullRequestSync {
                 }
                 Ok(_) => None,
                 Err(failure) if failure.retry_at.is_some() => {
-                    self.flag_stack(group_key);
+                    self.flag_stack(group_key)?;
                     return Err(failure);
                 }
                 Err(failure) => {
@@ -422,7 +441,7 @@ impl PullRequestSync {
         };
         if needs_stack {
             let Some(fetched) = &fetched else {
-                self.flag_stack(group_key);
+                self.flag_stack(group_key)?;
                 return Ok(false);
             };
             stacks_read.insert(group_key.to_owned(), fetched.clone());
@@ -443,13 +462,13 @@ impl PullRequestSync {
                             && !same_layer_numbers(stack, fetched)
                     });
                     if stale {
-                        self.flag_stack(sibling_key);
+                        self.flag_stack(sibling_key)?;
                     }
                 }
             }
         }
         {
-            let mut state = self.state.lock().expect("sync state");
+            let mut state = self.state()?;
             let memory = state.memory.entry(group_key.to_owned()).or_default();
             memory.last_synced_at = Some(now);
             memory.failed = None;
@@ -471,7 +490,7 @@ impl PullRequestSync {
             {
                 Ok(changed) => changed_any |= changed,
                 Err(error) => {
-                    self.flag_stack(group_key);
+                    self.flag_stack(group_key)?;
                     tracing::warn!(thread = %thread.id, key = %key.text(), %error, "pull request sync skipped");
                 }
             }
@@ -479,14 +498,13 @@ impl PullRequestSync {
         Ok(changed_any)
     }
 
-    fn flag_stack(&self, group_key: &str) {
-        self.state
-            .lock()
-            .expect("sync state")
+    fn flag_stack(&self, group_key: &str) -> Result<(), ReadFailure> {
+        self.state()?
             .memory
             .entry(group_key.to_owned())
             .or_default()
             .retry_stack = true;
+        Ok(())
     }
 
     /// `syncEntry`: the stack's other layers linked first, then the snapshot if it changed.
@@ -501,6 +519,7 @@ impl PullRequestSync {
         now_iso: &str,
         linked_this_sweep: &mut HashSet<String>,
     ) -> Result<bool, String> {
+        drop(self.state().map_err(|failure| failure.message)?);
         let key = Key::of(link).ok_or("a link without a key")?;
         let snapshot = &link["snapshot"];
         let previous = (!snapshot.is_null()).then_some(snapshot);
@@ -599,9 +618,10 @@ impl PullRequestSync {
                             .and_then(Value::as_str)
                             .unwrap_or_default(),
                     ) {
-                        self.state
-                            .lock()
-                            .expect("sync state")
+                        let Ok(mut state) = self.state() else {
+                            return;
+                        };
+                        state
                             .close_commands
                             .entry(thread_id.to_owned())
                             .or_default();
@@ -616,7 +636,9 @@ impl PullRequestSync {
                     .unwrap_or_default();
                 if shell::is_close_command(input) {
                     let first = {
-                        let mut state = self.state.lock().expect("sync state");
+                        let Ok(mut state) = self.state() else {
+                            return;
+                        };
                         let ended = state
                             .close_commands
                             .entry(thread_id.to_owned())
@@ -637,13 +659,9 @@ impl PullRequestSync {
             "thread.settled" => self.refresh_unmerged(thread_id).await,
             "run.updated"
                 if terminal_run(payload["status"].as_str())
-                    && self
-                        .state
-                        .lock()
-                        .expect("sync state")
-                        .close_commands
-                        .remove(thread_id)
-                        .is_some() =>
+                    && self.state().is_ok_and(|mut state| {
+                        state.close_commands.remove(thread_id).is_some()
+                    }) =>
             {
                 self.refresh_unmerged(thread_id).await;
             }
@@ -681,13 +699,12 @@ impl PullRequestSync {
         if unsynced.is_empty() {
             return;
         }
-        let missing_any = self
-            .state
-            .lock()
-            .expect("sync state")
-            .memory
-            .values()
-            .any(|memory| memory.missing);
+        let missing_any = {
+            let Ok(state) = self.state() else {
+                return;
+            };
+            state.memory.values().any(|memory| memory.missing)
+        };
         let project = if missing_any {
             let threads = self.threads.clone();
             let id = thread_id.to_owned();
@@ -704,10 +721,10 @@ impl PullRequestSync {
             let Some(key) = Key::of(link) else { continue };
             if let Some(project) = &project {
                 let group_key = format!("{project}\0{}", key.text());
-                if self
-                    .state
-                    .lock()
-                    .expect("sync state")
+                let Ok(state) = self.state() else {
+                    return;
+                };
+                if state
                     .memory
                     .get(&group_key)
                     .is_some_and(|memory| memory.missing)

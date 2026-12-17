@@ -355,6 +355,10 @@ impl Turns {
                 super::ids::provider_thread(&driver, &format!("pending:{run_id}"))
             }
         };
+        #[expect(
+            clippy::expect_used,
+            reason = "read only builds covered runs when latest exists and the empty case returned earlier"
+        )]
         let latest = switch.latest.as_ref().expect("covered runs have a latest");
         let (first, last) = (
             switch.covered.first().map_or(0, ordinal_of),
