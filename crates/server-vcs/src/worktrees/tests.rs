@@ -151,6 +151,77 @@ async fn a_temporary_branch_gets_a_worktree_that_records_its_base() {
     worktrees.remove(&root, &flat.path, None).await.unwrap();
 }
 
+/// New worktrees go to the server's folder (`~/.tern/worktrees` in own mode) while
+/// `worktreesDirectory` is empty, and to the folder the setting names otherwise, `~` there
+/// naming the home.
+#[tokio::test]
+async fn the_setting_moves_new_worktrees_out_of_the_default_folder() {
+    let scratch = tempfile::tempdir().unwrap();
+    let scratch = scratch.path().canonicalize().unwrap();
+    let root = repository(&scratch, "main");
+    let home = scratch.join("home");
+    let worktrees = Worktrees::new(
+        home.join(".tern/worktrees").display().to_string(),
+        home.display().to_string(),
+    );
+    let parent_of = |setting: &str| {
+        let worktrees = &worktrees;
+        let root = &root;
+        let settings = json!({ "worktreesDirectory": setting });
+        async move {
+            let created = worktrees
+                .create(&project(root), &base("main", None, false), &settings)
+                .await
+                .unwrap();
+            Path::new(&created.path).parent().unwrap().to_path_buf()
+        }
+    };
+
+    assert_eq!(parent_of("").await, home.join(".tern/worktrees/main"));
+    assert_eq!(parent_of("~/trees").await, home.join("trees/main"));
+    let chosen = scratch.join("chosen");
+    assert_eq!(
+        parent_of(&chosen.display().to_string()).await,
+        chosen.join("main")
+    );
+}
+
+/// A worktree a thread made under the base folder's `worktrees`, where new ones went before
+/// `~/.tern/worktrees`, is removed with its branch as any other.
+#[tokio::test]
+async fn a_worktree_in_the_former_folder_is_removed_with_its_branch() {
+    let scratch = tempfile::tempdir().unwrap();
+    let scratch = scratch.path().canonicalize().unwrap();
+    let root = repository(&scratch, "main");
+    let former = scratch.join("base/worktrees/main/feature-0a1b2c3d");
+    let former_path = former.display().to_string();
+    git(
+        Path::new(&root),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "tern/feature",
+            &former_path,
+            "main",
+        ],
+    );
+    let home = scratch.join("home");
+    let worktrees = Worktrees::new(
+        home.join(".tern/worktrees").display().to_string(),
+        home.display().to_string(),
+    );
+
+    worktrees
+        .remove(&root, &former_path, Some("tern/feature"))
+        .await
+        .unwrap();
+    assert!(!former.exists());
+    assert!(git(Path::new(&root), &["branch", "--list", "tern/feature"]).is_empty());
+    assert!(!git(Path::new(&root), &["worktree", "list"]).contains(&former_path));
+}
+
 #[tokio::test]
 async fn a_base_from_origin_is_fetched_and_a_gone_one_falls_back() {
     let scratch = tempfile::tempdir().unwrap();
