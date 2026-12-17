@@ -3,9 +3,10 @@
 //! again resumes the thread it had. It takes the `codex`
 //! driver's instances, so a thread on the default `codex` instance runs on it.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{Value, json};
+use tern_server::bridge::RpcError;
 use tern_server::own::Own;
 use tern_server_provider::Registry;
 use tern_server_provider::adapter::{Answer, Opened, Operation, ProviderAdapter, SessionRuntime};
@@ -75,12 +76,7 @@ fn attach_with(
     control: Option<mpsc::UnboundedSender<Turn>>,
 ) {
     let (events, received) = mpsc::channel(64);
-    let adapter = Arc::new(FakeProvider {
-        events,
-        paused,
-        control,
-        background_wait,
-    });
+    let adapter = Arc::new(FakeProvider::new(events, paused, background_wait, control));
     own.turns
         .attach(Arc::new(Registry::new().route("codex", adapter)), received);
 }
@@ -90,11 +86,45 @@ pub fn selection() -> Value {
     json!({ "instanceId": INSTANCE, "model": "gpt-5.4" })
 }
 
-struct FakeProvider {
+pub(crate) struct FakeProvider {
     events: mpsc::Sender<SessionEvent>,
     paused: bool,
     control: Option<mpsc::UnboundedSender<Turn>>,
     background_wait: bool,
+}
+
+impl FakeProvider {
+    pub(crate) fn new(
+        events: mpsc::Sender<SessionEvent>,
+        paused: bool,
+        background_wait: bool,
+        control: Option<mpsc::UnboundedSender<Turn>>,
+    ) -> Self {
+        Self {
+            events,
+            paused,
+            control,
+            background_wait,
+        }
+    }
+}
+
+fn missing_input(field: &str) -> AdapterError {
+    AdapterError::Failed(RpcError::new(
+        RpcError::INVALID_PARAMS,
+        format!("fake provider received invalid {field}"),
+    ))
+}
+
+fn pending_turn(
+    pending: &Mutex<Option<Value>>,
+) -> Result<MutexGuard<'_, Option<Value>>, AdapterError> {
+    pending.lock().map_err(|_| {
+        AdapterError::Failed(RpcError::new(
+            RpcError::INTERNAL,
+            "fake provider turn lock is poisoned",
+        ))
+    })
 }
 
 impl ProviderAdapter for FakeProvider {
@@ -118,35 +148,44 @@ impl ProviderAdapter for FakeProvider {
     }
 
     fn open_session(&self, _: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
-        let id = input["providerSessionId"].as_str().unwrap().to_owned();
-        let opened = Opened {
-            provider_session: json!({
-                "id": id,
-                "driver": "codex",
-                "providerInstanceId": INSTANCE,
-                "threadId": input["threadId"],
-                "status": "ready",
-                "capabilities": {},
-                "extensionStatuses": [],
-                "createdAt": AT,
-                "updatedAt": AT,
-                "lastError": null,
-            })
-            .as_object()
-            .unwrap()
-            .clone(),
-            ..Opened::default()
-        };
-        let session: Arc<dyn SessionRuntime> = Arc::new(FakeSession {
-            id,
-            opened,
-            events: self.events.clone(),
-            paused: self.paused,
-            control: self.control.clone(),
-            background_wait: self.background_wait,
-            pending_terminal: Arc::default(),
-        });
-        Box::pin(async move { Ok(session) })
+        let events = self.events.clone();
+        let paused = self.paused;
+        let control = self.control.clone();
+        let background_wait = self.background_wait;
+        Box::pin(async move {
+            let id = input["providerSessionId"]
+                .as_str()
+                .ok_or_else(|| missing_input("providerSessionId"))?
+                .to_owned();
+            let provider_session = [
+                ("id", json!(id)),
+                ("driver", json!("codex")),
+                ("providerInstanceId", json!(INSTANCE)),
+                ("threadId", input["threadId"].clone()),
+                ("status", json!("ready")),
+                ("capabilities", json!({})),
+                ("extensionStatuses", json!([])),
+                ("createdAt", json!(AT)),
+                ("updatedAt", json!(AT)),
+                ("lastError", Value::Null),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.into(), value))
+            .collect();
+            let session: Arc<dyn SessionRuntime> = Arc::new(FakeSession {
+                id,
+                opened: Opened {
+                    provider_session,
+                    ..Opened::default()
+                },
+                events,
+                paused,
+                control,
+                background_wait,
+                pending_terminal: Arc::default(),
+            });
+            Ok(session)
+        })
     }
 }
 
@@ -235,32 +274,41 @@ impl SessionRuntime for FakeSession {
                             "providerTurnId": turn_id, "providerThreadId": provider_thread_id,
                             "runOrdinal": input["runOrdinal"], "threadDisposition": "reusable",
                     });
-                    let terminal = if paused {
-                        *pending_terminal.lock().unwrap() = Some(terminal);
-                        None
-                    } else {
-                        Some(terminal)
+                    let started = SessionEvent::Event {
+                        session_id: session_id.clone(),
+                        event: turn,
                     };
-                    events
-                        .send(SessionEvent::Event {
-                            session_id: session_id.clone(),
-                            event: turn,
-                        })
-                        .await
-                        .map_err(|_| AdapterError::Closed)?;
-                    if let Some(control) = control {
-                        control
-                            .send(Turn {
-                                thread: input["threadId"].as_str().unwrap().to_owned(),
-                                session_id: session_id.clone(),
-                                events: events.clone(),
-                                pending: pending_terminal,
-                            })
-                            .map_err(|_| AdapterError::Closed)?;
-                    }
-                    if let Some(event) = terminal {
+                    if paused {
+                        let started_slot =
+                            events.reserve().await.map_err(|_| AdapterError::Closed)?;
+                        let mut pending = pending_turn(&pending_terminal)?;
+                        if let Some(control) = control {
+                            let thread = input["threadId"]
+                                .as_str()
+                                .ok_or_else(|| missing_input("threadId"))?;
+                            control
+                                .send(Turn {
+                                    thread: thread.to_owned(),
+                                    session_id,
+                                    events: events.clone(),
+                                    pending: pending_terminal.clone(),
+                                })
+                                .map_err(|_| AdapterError::Closed)?;
+                        }
+                        *pending = Some(terminal);
+                        // A controller cannot take the terminal while this guard is held. Queue
+                        // the running event before releasing it, and only after setup succeeds.
+                        started_slot.send(started);
+                    } else {
                         events
-                            .send(SessionEvent::Event { session_id, event })
+                            .send(started)
+                            .await
+                            .map_err(|_| AdapterError::Closed)?;
+                        events
+                            .send(SessionEvent::Event {
+                                session_id,
+                                event: terminal,
+                            })
                             .await
                             .map_err(|_| AdapterError::Closed)?;
                     }
@@ -268,7 +316,7 @@ impl SessionRuntime for FakeSession {
                 }
                 Operation::InterruptTurn if paused => {
                     let terminal = {
-                        let mut pending = pending_terminal.lock().unwrap();
+                        let mut pending = pending_turn(&pending_terminal)?;
                         if !pending.as_ref().is_some_and(|terminal| {
                             terminal["providerTurnId"] == input["providerTurnId"]
                         }) {
@@ -287,10 +335,13 @@ impl SessionRuntime for FakeSession {
                 }
                 Operation::AwaitBackgroundTasks if background_wait => {
                     let mut thread = input["providerThread"].clone();
-                    let task_id = format!("{}-checks", thread["appThreadId"].as_str().unwrap());
+                    let thread_id = thread["appThreadId"]
+                        .as_str()
+                        .ok_or_else(|| missing_input("appThreadId"))?;
+                    let task_id = format!("{thread_id}-checks");
                     if !input["taskIds"]
                         .as_array()
-                        .unwrap()
+                        .ok_or_else(|| missing_input("taskIds"))?
                         .iter()
                         .any(|id| id.as_str() == Some(&task_id))
                     {
@@ -325,6 +376,10 @@ impl SessionRuntime for FakeSession {
     }
 
     fn close(&self) -> Answer<()> {
-        Box::pin(async { Ok(()) })
+        let pending = self.pending_terminal.clone();
+        Box::pin(async move {
+            pending_turn(&pending)?.take();
+            Ok(())
+        })
     }
 }

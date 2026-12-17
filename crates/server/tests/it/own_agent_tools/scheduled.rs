@@ -20,15 +20,12 @@ async fn start_caller(own: &Own, socket: &mut Socket, id: &str, mode: &str) -> T
     let mut create = thread(id, MAIN, id);
     create["runtimeMode"] = json!(mode);
     dispatch(socket, create).await?;
-    let mut changes = own.db.changes();
+    let changes = own.db.changes();
     dispatch(socket, replay::message(id, 0)).await?;
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while own.shell.thread_shell(id).unwrap()["activityRunStatus"] != "running" {
-            changes.changed().await.unwrap();
-        }
+    wait_for_shell(own, changes, id, |shell| {
+        shell["activityRunStatus"] == "running"
     })
-    .await
-    .expect("the fake provider starts a run");
+    .await?;
     Ok(())
 }
 
@@ -41,14 +38,18 @@ fn new_task(key: &str) -> Value {
     })
 }
 
-fn stored(own: &Own, id: &Value) -> Value {
-    own.scheduled_tasks.list().unwrap()["tasks"]
+fn stored(own: &Own, id: &Value) -> TestResult<Value> {
+    let scheduled = own
+        .scheduled_tasks
+        .list()
+        .map_err(|error| format!("read scheduled test tasks: {error:?}"))?;
+    Ok(scheduled["tasks"]
         .as_array()
-        .unwrap()
+        .ok_or("scheduled task listing has no tasks array")?
         .iter()
         .find(|row| row["id"] == *id)
         .cloned()
-        .unwrap()
+        .ok_or_else(|| format!("scheduled test task {id} is missing"))?)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -88,7 +89,7 @@ async fn schedules_discover_create_edit_run_and_delete_on_the_native_service() -
     assert_eq!(task["projectId"], MAIN);
     assert_eq!(task["boundThreadId"], "scheduler");
     assert_eq!(task["nextRunAt"], Value::Null);
-    let row = stored(&own, id);
+    let row = stored(&own, id)?;
     assert_eq!(row["runtimeMode"], "full-access");
     assert_eq!(row["interactionMode"], "default");
     assert_eq!(row["createdBy"], "agent");
@@ -102,7 +103,7 @@ async fn schedules_discover_create_edit_run_and_delete_on_the_native_service() -
     assert_eq!(success(&update)["freshSession"], true);
     assert_eq!(success(&update)["prompt"], task["prompt"]);
     assert_eq!(success(&update)["schedule"], task["schedule"]);
-    assert_eq!(stored(&own, id)["threadMode"], "fresh_session");
+    assert_eq!(stored(&own, id)?["threadMode"], "fresh_session");
     let retried = caller.invoke(SAVE, request, &[]).await;
     assert_eq!(success(&retried), success(&update));
 
@@ -141,7 +142,7 @@ async fn schedules_discover_create_edit_run_and_delete_on_the_native_service() -
         .unwrap();
     assert_eq!(run_thread["projectId"], OTHER);
     assert_eq!(run_thread["runtimeMode"], "full-access");
-    assert_eq!(stored(&own, &other["scheduledTaskId"])["runCount"], 1);
+    assert_eq!(stored(&own, &other["scheduledTaskId"])?["runCount"], 1);
 
     let delete = json!({"scheduledTaskId": id});
     let removed = caller.invoke(DELETE, delete.clone(), &[]).await;
@@ -201,7 +202,10 @@ async fn schedules_refuse_unauthorized_mutations_and_scope_concurrent_create_key
     let limited_id = &success(&distinct)["scheduledTaskId"];
     assert_ne!(limited_id, id);
     let before = own.scheduled_tasks.list().unwrap();
-    assert_eq!(stored(&own, limited_id)["runtimeMode"], "approval-required");
+    assert_eq!(
+        stored(&own, limited_id)?["runtimeMode"],
+        "approval-required"
+    );
 
     let mut read_only = read_only_client(&own, port(&address));
     read_only.open().await;
@@ -327,7 +331,7 @@ async fn scheduled_task_writes_recheck_task_and_caller_at_the_transaction() -> T
         stale.message,
         "The scheduled task changed. Read it and retry."
     );
-    let current = stored(&own, &json!(id));
+    let current = stored(&own, &json!(id))?;
     assert_eq!(current["title"], "Newer title");
 
     dispatch(
@@ -345,6 +349,6 @@ async fn scheduled_task_writes_recheck_task_and_caller_at_the_transaction() -> T
         denied.message,
         "The calling provider no longer owns an active thread run."
     );
-    assert_eq!(stored(&own, &json!(id)), current);
+    assert_eq!(stored(&own, &json!(id))?, current);
     Ok(())
 }

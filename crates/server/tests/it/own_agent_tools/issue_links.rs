@@ -11,34 +11,29 @@ fn copied_link(forge: &FakeGitHub, number: u64) -> Value {
     })
 }
 
-fn seed_links(own: &Own, links: &Value) {
-    own.db
-        .write::<_, rusqlite::Error>(|tx| {
-            tx.execute(
-                "UPDATE orchestration_v2_projection_threads
+fn seed_links(own: &Own, links: &Value) -> rusqlite::Result<()> {
+    own.db.write(|tx| {
+        tx.execute(
+            "UPDATE orchestration_v2_projection_threads
          SET payload_json = json_set(payload_json, '$.issues', json(?1)) WHERE thread_id = ?2",
-                rusqlite::params![links.to_string(), THREAD],
-            )
-        })
-        .unwrap();
+            rusqlite::params![links.to_string(), THREAD],
+        )?;
+        Ok(())
+    })
 }
 
-fn events(own: &Own) -> Vec<Value> {
+fn events(own: &Own) -> TestResult<Vec<Value>> {
     let db = rusqlite::Connection::open_with_flags(
         own.db.path(),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let mut query = db
-        .prepare(
-            "SELECT payload_json FROM orchestration_events
+    )?;
+    let mut query = db.prepare(
+        "SELECT payload_json FROM orchestration_events
          WHERE stream_id = ?1 AND event_type = 'thread.issue-synced' ORDER BY sequence",
-        )
-        .unwrap();
+    )?;
     query
-        .query_map([THREAD], |row| row.get::<_, String>(0))
-        .unwrap()
-        .map(|row| serde_json::from_str(&row.unwrap()).unwrap())
+        .query_map([THREAD], |row| row.get::<_, String>(0))?
+        .map(|row| Ok(serde_json::from_str(&row?)?))
         .collect()
 }
 
@@ -48,7 +43,7 @@ async fn link_and_unlink_preserve_copied_links_and_commit_only_changes() -> Test
     let (own, address, mut socket, forge) = setup(base.path(), None).await?;
     let mut client = live_agent(&own, &address, &mut socket).await?;
     let manual = copied_link(&forge, 11);
-    seed_links(&own, &json!([manual]));
+    seed_links(&own, &json!([manual]))?;
 
     let proxy = [("tern-tool-exposure", "deferred-proxy")];
     for name in [LINK, UNLINK] {
@@ -86,21 +81,21 @@ async fn link_and_unlink_preserve_copied_links_and_commit_only_changes() -> Test
         .await;
     assert_eq!(success(&repeat)["alreadyLinked"], true);
     assert_eq!(own.shell.thread_shell(THREAD).unwrap()["issues"], before);
-    assert_eq!(events(&own).len(), 1);
+    assert_eq!(events(&own)?.len(), 1);
 
-    let before_unlink = forge.counts().1;
+    let before_unlink = forge.counts()?.1;
     let removed = client.invoke(UNLINK, json!({"key": "7"}), &[]).await;
     assert_eq!(success(&removed)["wasLinked"], true);
     assert_eq!(success(&removed)["url"], url);
     let missing = client.invoke(UNLINK, json!({"key": "7"}), &[]).await;
     assert_eq!(success(&missing)["wasLinked"], false);
     assert!(success(&missing).get("url").is_none());
-    assert_eq!(forge.counts().1, before_unlink);
+    assert_eq!(forge.counts()?.1, before_unlink);
     let listed = client.invoke(LINKS, json!({}), &[]).await;
     assert_eq!(success(&listed)["issues"][0]["title"], "Original title");
     assert_eq!(success(&listed)["issues"].as_array().unwrap().len(), 1);
 
-    let events = events(&own);
+    let events = events(&own)?;
     assert_eq!(events.len(), 2);
     assert_eq!(events[0]["issues"][1]["url"], url);
     assert_eq!(events[1]["issues"], json!([manual]));
@@ -182,8 +177,8 @@ async fn mutations_enforce_owner_client_modes_and_repository_before_issue_lookup
             );
         }
     }
-    assert_eq!(forge.counts(), (0, 0));
-    assert!(events(&own).is_empty());
+    assert_eq!(forge.counts()?, (0, 0));
+    assert!(events(&own)?.is_empty());
     assert_eq!(
         refusal(&owner.invoke(LINK, json!({"key": "9"}), &[]).await)["reason"],
         "unavailable"
@@ -192,7 +187,7 @@ async fn mutations_enforce_owner_client_modes_and_repository_before_issue_lookup
         refusal(&owner.invoke(LINK, json!({"key": "404"}), &[]).await)["reason"],
         "not-found"
     );
-    assert!(events(&own).is_empty());
+    assert!(events(&own)?.is_empty());
 
     let mut other_writer = client_with_scope(&own, port(&address), "orchestration:operate");
     other_writer.open().await;
@@ -210,7 +205,7 @@ async fn mutations_enforce_owner_client_modes_and_repository_before_issue_lookup
         other_writer.invoke(UNLINK, target, &[])
     );
     assert_ne!(success(&one)["wasLinked"], success(&two)["wasLinked"]);
-    assert_eq!(events(&own).len(), 2);
+    assert_eq!(events(&own)?.len(), 2);
     Ok(())
 }
 
@@ -268,7 +263,7 @@ async fn link_rechecks_live_access_and_binding_after_issue_lookup() -> TestResul
             "mode" => assert_eq!(rejected["code"], "runtime_mode_escalation_denied"),
             _ => assert_eq!(rejected["code"], "capability_denied"),
         }
-        assert!(events(&own).is_empty());
+        assert!(events(&own)?.is_empty());
         assert_eq!(
             own.shell.thread_shell(THREAD).unwrap()["issues"],
             Value::Null

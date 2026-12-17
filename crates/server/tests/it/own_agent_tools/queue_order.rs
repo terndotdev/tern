@@ -25,16 +25,15 @@ impl ContinuationGuard for Current {
     }
 }
 
-fn record(own: &Own, sql: &str, id: &str) -> Value {
+fn record(own: &Own, sql: &str, id: &str) -> TestResult<Value> {
     let payload: String = own
         .db
-        .read(|tx| tx.query_row(sql, [id], |row| row.get(0)))
-        .unwrap();
-    serde_json::from_str(&payload).unwrap()
+        .read(|tx| tx.query_row(sql, [id], |row| row.get(0)))?;
+    Ok(serde_json::from_str(&payload)?)
 }
 
 /// Watches a pull request from `TARGET` and queues the wake of its failed checks.
-async fn watch_wake(own: &Own, number: u64) {
+async fn watch_wake(own: &Own, number: u64) -> TestResult {
     let watched = own
         .threads
         .dispatch(&json!({
@@ -55,17 +54,20 @@ async fn watch_wake(own: &Own, number: u64) {
         own,
         "SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ?1",
         TARGET,
-    );
+    )?;
     let watch = thread["pullRequests"]
         .as_array()
-        .unwrap()
+        .ok_or("fixture thread has no pull requests array")?
         .iter()
         .find(|link| link["number"] == number)
-        .unwrap()["watch"]
+        .ok_or_else(|| format!("fixture pull request {number} is missing"))?["watch"]
         .clone();
     let entries = vec![WatchEntry {
         key: tern_server_vcs::pull_requests::normalize_key("github.com", "example/fixture", number),
-        started_at: watch["startedAt"].as_str().unwrap().to_owned(),
+        started_at: watch["startedAt"]
+            .as_str()
+            .ok_or("fixture watch has no start time")?
+            .to_owned(),
         watch: Some(watch),
         checks_pending_before: None,
         ended_watch: None,
@@ -88,6 +90,7 @@ async fn watch_wake(own: &Own, number: u64) {
             wake: Some(Box::new(wake)),
         })),
     });
+    Ok(())
 }
 
 /// Queues the wake of a background command that finished after its turn.
@@ -129,7 +132,7 @@ async fn messages_behind_automatic_ones_run_in_the_order_they_were_sent() -> Tes
     let mut running = turn(&mut turns, TARGET).await;
     wait_run(&own, TARGET, 1, "running").await;
 
-    watch_wake(&own, 12).await;
+    watch_wake(&own, 12).await?;
     wait_run(&own, TARGET, 2, "queued").await;
     dispatch(&mut socket, queue_message(1)).await?;
     wait_run(&own, TARGET, 3, "queued").await;
@@ -179,7 +182,7 @@ async fn messages_behind_automatic_ones_run_in_the_order_they_were_sent() -> Tes
             &own,
             "SELECT payload_json FROM orchestration_v2_projection_messages WHERE message_id = ?1",
             run["userMessageId"].as_str().unwrap(),
-        );
+        )?;
         let id = message["id"].as_str().unwrap();
         match ordinal {
             2 => assert_eq!(id, "watch-wake-12"),
@@ -208,7 +211,7 @@ async fn a_message_after_stop_runs_though_a_watch_wake_was_held() -> TestResult 
     dispatch(&mut socket, replay::message(TARGET, 0)).await?;
     let _stopped = turn(&mut turns, TARGET).await;
     wait_run(&own, TARGET, 1, "running").await;
-    watch_wake(&own, 12).await;
+    watch_wake(&own, 12).await?;
     wait_run(&own, TARGET, 2, "queued").await;
     let stop = json!({"type": "thread.stop", "commandId": "stop", "threadId": TARGET});
     dispatch(&mut socket, stop).await?;

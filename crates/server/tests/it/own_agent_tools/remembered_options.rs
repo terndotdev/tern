@@ -9,7 +9,7 @@ fn effort(value: &str) -> Value {
     json!([{"id": "effort", "value": value}])
 }
 
-async fn choose(fixture: &Fixture, options: Value) {
+async fn choose(fixture: &Fixture, options: Value) -> TestResult {
     fixture
         .own
         .settings
@@ -17,7 +17,8 @@ async fn choose(fixture: &Fixture, options: Value) {
             {"instanceId": fake_provider::INSTANCE, "model": MODEL, "options": options},
         ]}}))
         .await
-        .unwrap();
+        .map_err(|error| format!("update fixture model options: {error:?}"))?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -27,7 +28,7 @@ async fn threads_started_without_options_take_the_ones_the_user_chose() -> TestR
     fixture.providers[0]["models"][1]["capabilities"] = json!({"optionDescriptors": [
         {"id": "effort", "type": "select", "options": [{"id": "low"}, {"id": "medium"}]},
     ]});
-    choose(&fixture, effort("medium")).await;
+    choose(&fixture, effort("medium")).await?;
 
     let launch = |options: Option<Value>| {
         let mut model = json!({"instanceId": fake_provider::INSTANCE, "model": MODEL});
@@ -69,12 +70,12 @@ async fn threads_started_without_options_take_the_ones_the_user_chose() -> TestR
     assert_eq!(success(&delegated)["options"], effort("medium"));
 
     // A level the model no longer offers is left out instead of failing the launch.
-    choose(&fixture, effort("max")).await;
+    choose(&fixture, effort("max")).await?;
     let mut retried = launch(None);
     retried["clientRequestId"] = json!("stale");
     assert_eq!(launched(retried.clone()).await, Value::Null);
     // A retry keeps what the thread was launched with.
-    choose(&fixture, effort("medium")).await;
+    choose(&fixture, effort("medium")).await?;
     assert_eq!(launched(retried).await, Value::Null);
     Ok(())
 }

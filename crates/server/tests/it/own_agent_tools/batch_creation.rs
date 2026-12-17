@@ -18,13 +18,13 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) async fn open() -> TestResult<Self> {
-        let base = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir()?;
         let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
         fake_provider::attach_paused(&own);
         let mut socket = open(&address).await?;
         project(&mut socket, base.path(), PROJECT, "Batch project").await?;
         let worktree = base.path().join("existing-checkout");
-        std::fs::create_dir(&worktree).unwrap();
+        std::fs::create_dir(&worktree)?;
         let mut create = thread(PARENT, PROJECT, "Batch parent");
         create["branch"] = json!("fixture-branch");
         create["worktreePath"] = json!(worktree);
@@ -52,15 +52,12 @@ impl Fixture {
     }
 
     pub(super) async fn start(&mut self) -> TestResult {
-        let mut changes = self.own.db.changes();
+        let changes = self.own.db.changes();
         dispatch(&mut self.socket, replay::message(PARENT, 1)).await?;
-        tokio::time::timeout(Duration::from_secs(15), async {
-            while self.own.shell.thread_shell(PARENT).unwrap()["activityRunStatus"] != "running" {
-                changes.changed().await.unwrap();
-            }
+        wait_for_shell(&self.own, changes, PARENT, |shell| {
+            shell["activityRunStatus"] == "running"
         })
-        .await
-        .unwrap();
+        .await?;
         Ok(())
     }
 
@@ -94,50 +91,46 @@ impl Fixture {
         }
     }
 
-    fn created(&self) -> Vec<Value> {
-        self.own
-            .db
-            .read(|transaction| {
-                transaction
-                    .prepare_cached(
-                        "SELECT payload_json FROM orchestration_v2_projection_turn_items
+    fn created(&self) -> TestResult<Vec<Value>> {
+        let rows = self.own.db.read(|transaction| {
+            transaction
+                .prepare_cached(
+                    "SELECT payload_json FROM orchestration_v2_projection_turn_items
                  WHERE thread_id = ?1 AND type = 'thread_created' ORDER BY ordinal",
-                    )?
-                    .query_map([PARENT], |row| row.get::<_, String>(0))?
-                    .map(|payload| payload.map(|payload| serde_json::from_str(&payload).unwrap()))
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .unwrap()
+                )?
+                .query_map([PARENT], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        rows.iter()
+            .map(|payload| Ok(serde_json::from_str(payload)?))
+            .collect()
     }
 
-    fn batch_thread_count(&self) -> i64 {
-        self.own
-            .db
-            .read(|transaction| {
-                transaction.query_row(
-                    "SELECT COUNT(*) FROM orchestration_v2_projection_threads
+    fn batch_thread_count(&self) -> rusqlite::Result<i64> {
+        self.own.db.read(|transaction| {
+            transaction.query_row(
+                "SELECT COUNT(*) FROM orchestration_v2_projection_threads
                  WHERE project_id = ?1 AND thread_id <> ?2",
-                    [PROJECT, PARENT],
-                    |row| row.get(0),
-                )
-            })
-            .unwrap()
+                [PROJECT, PARENT],
+                |row| row.get(0),
+            )
+        })
     }
 
-    fn first_messages(&self, thread: &Value) -> Vec<Value> {
-        self.own
-            .db
-            .read(|transaction| {
-                transaction
-                    .prepare_cached(
-                        "SELECT payload_json FROM orchestration_v2_projection_messages
+    fn first_messages(&self, thread: &Value) -> TestResult<Vec<Value>> {
+        let thread = thread.as_str().ok_or("fixture thread id is not a string")?;
+        let rows = self.own.db.read(|transaction| {
+            transaction
+                .prepare_cached(
+                    "SELECT payload_json FROM orchestration_v2_projection_messages
                  WHERE thread_id = ?1 AND role = 'user' ORDER BY created_at",
-                    )?
-                    .query_map([thread.as_str().unwrap()], |row| row.get::<_, String>(0))?
-                    .map(|payload| payload.map(|payload| serde_json::from_str(&payload).unwrap()))
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .unwrap()
+                )?
+                .query_map([thread], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        rows.iter()
+            .map(|payload| Ok(serde_json::from_str(payload)?))
+            .collect()
     }
 }
 
@@ -164,12 +157,12 @@ async fn batch_entries_commit_with_first_messages_and_retry_in_order() -> TestRe
             .unwrap()
             .starts_with("Unable to create thread 2:")
     );
-    let prefix = fixture.created();
+    let prefix = fixture.created()?;
     assert_eq!(prefix.len(), 1);
-    assert_eq!(fixture.batch_thread_count(), 1);
+    assert_eq!(fixture.batch_thread_count()?, 1);
     assert_eq!(prefix[0]["title"], "First");
     assert_eq!(
-        fixture.first_messages(&prefix[0]["targetThreadId"])[0]["text"],
+        fixture.first_messages(&prefix[0]["targetThreadId"])?[0]["text"],
         "First prompt"
     );
 
@@ -210,7 +203,7 @@ async fn batch_entries_commit_with_first_messages_and_retry_in_order() -> TestRe
         assert_eq!(shell["runtimeMode"], "approval-required");
         assert_eq!(shell["interactionMode"], "plan");
         assert!(shell["lineage"]["parentThreadId"].is_null());
-        let messages = fixture.first_messages(&reply["threadId"]);
+        let messages = fixture.first_messages(&reply["threadId"])?;
         assert_eq!(messages.len(), usize::from(index < 2));
         if index < 2 {
             assert_eq!(messages[0]["senderThreadId"], PARENT);
@@ -224,9 +217,9 @@ async fn batch_entries_commit_with_first_messages_and_retry_in_order() -> TestRe
     assert_eq!(left[2]["title"], "Batch parent thread 3");
     assert_eq!(left[2]["status"], "idle");
     assert!(left[2]["runId"].is_null());
-    let rows = fixture.created();
+    let rows = fixture.created()?;
     assert_eq!(rows.len(), 3);
-    assert_eq!(fixture.batch_thread_count(), 3);
+    assert_eq!(fixture.batch_thread_count()?, 3);
     for (entry, row) in left.iter().zip(&rows) {
         assert_eq!(row["targetThreadId"], entry["threadId"]);
         assert_eq!(row["targetRunId"], entry["runId"]);
@@ -248,7 +241,7 @@ async fn batch_entries_commit_with_first_messages_and_retry_in_order() -> TestRe
     .await?;
     let denied = fixture.invoke(TOOL, start_idle.clone()).await;
     assert_eq!(refusal(&denied)["code"], "runtime_mode_escalation_denied");
-    assert!(fixture.first_messages(idle).is_empty());
+    assert!(fixture.first_messages(idle)?.is_empty());
     dispatch(
         &mut fixture.socket,
         json!({
@@ -261,16 +254,16 @@ async fn batch_entries_commit_with_first_messages_and_retry_in_order() -> TestRe
     assert_eq!(success(&started)["threads"][2]["threadId"], *idle);
     assert!(success(&started)["threads"][2]["runId"].is_string());
     assert_eq!(
-        fixture.first_messages(idle)[0]["text"],
+        fixture.first_messages(idle)?[0]["text"],
         "Start the idle thread"
     );
-    assert_eq!(fixture.created(), rows);
+    assert_eq!(fixture.created()?, rows);
     let retried = fixture.invoke(TOOL, start_idle).await;
     assert_eq!(
         success(&retried)["threads"][2]["runId"],
         success(&started)["threads"][2]["runId"]
     );
-    assert_eq!(fixture.first_messages(idle).len(), 1);
+    assert_eq!(fixture.first_messages(idle)?.len(), 1);
     Ok(())
 }
 
@@ -352,8 +345,8 @@ async fn batch_creation_requires_the_live_thread_caller_and_validates_limits() -
     ] {
         assert_eq!(fixture.invoke(TOOL, input).await["error"]["code"], -32602);
     }
-    assert_eq!(fixture.batch_thread_count(), 0);
-    assert!(fixture.created().is_empty());
+    assert_eq!(fixture.batch_thread_count()?, 0);
+    assert!(fixture.created()?.is_empty());
 
     let options = [("tern-tool-exposure", "deferred-proxy")];
     let (token, _) =

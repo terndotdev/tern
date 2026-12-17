@@ -307,7 +307,9 @@ async fn pump(
                     if !batch.is_empty() && batch_bytes + *next_sz > MAX_PENDING_BYTES {
                         break;
                     }
-                    let (ev, sz) = pending.pop_front().expect("checked front");
+                    let Some((ev, sz)) = pending.pop_front() else {
+                        break;
+                    };
                     queued_bytes = queued_bytes.saturating_sub(sz);
                     if !is_output(&ev) {
                         lifecycle_count = lifecycle_count.saturating_sub(1);

@@ -754,13 +754,18 @@ async fn answer(mut request: Request<Incoming>, own: Arc<Own>) -> Response<Body>
                 .await;
         socket::serve(socket, own, session).await;
     }));
-    Response::builder()
+    #[expect(
+        clippy::expect_used,
+        reason = "the status and header names are constants, the two fixed values are valid, and derive_accept_key returns base64 ASCII"
+    )]
+    let response = Response::builder()
         .status(StatusCode::SWITCHING_PROTOCOLS)
         .header(header::CONNECTION, "upgrade")
         .header(header::UPGRADE, "websocket")
         .header(header::SEC_WEBSOCKET_ACCEPT, key)
         .body(Empty::new().map_err(|never| match never {}).boxed())
-        .expect("an upgrade response builds")
+        .expect("an upgrade response builds");
+    response
 }
 
 fn is_websocket_upgrade(request: &Request<Incoming>) -> bool {

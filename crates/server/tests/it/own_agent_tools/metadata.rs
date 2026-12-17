@@ -5,19 +5,16 @@ const UPDATE: &str = "tern_thread_update";
 const PROJECT: &str = "p-main";
 
 async fn start_run(own: &Own, socket: &mut Socket, id: &str) -> TestResult {
-    let mut changes = own.db.changes();
+    let changes = own.db.changes();
     dispatch(socket, replay::message(id, 0)).await?;
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while own.shell.thread_shell(id).unwrap()["activityRunStatus"] != "running" {
-            changes.changed().await.unwrap();
-        }
+    wait_for_shell(own, changes, id, |shell| {
+        shell["activityRunStatus"] == "running"
     })
-    .await
-    .expect("the fake provider starts a run");
+    .await?;
     Ok(())
 }
 
-fn operator(own: &Own, port: u16) -> McpClient {
+fn operator(own: &Own, port: u16) -> TestResult<McpClient> {
     let issued = own
         .access
         .issue(
@@ -32,8 +29,8 @@ fn operator(own: &Own, port: u16) -> McpClient {
             },
             jiff::Timestamp::now().as_millisecond(),
         )
-        .unwrap();
-    McpClient::new(port, &issued.token)
+        .map_err(|error| format!("issue test operator session: {error:?}"))?;
+    Ok(McpClient::new(port, &issued.token))
 }
 
 fn desktop_rename(thread_id: &str, title: &str) -> Value {
@@ -253,7 +250,7 @@ async fn title_updates_validate_inputs_and_require_live_write_access() -> TestRe
         "privileged"
     );
 
-    let mut outside = operator(&own, port);
+    let mut outside = operator(&own, port)?;
     outside.open().await;
     let omitted = outside
         .invoke(UPDATE, json!({"action": "regenerate_title"}), &[])

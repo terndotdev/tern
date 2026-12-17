@@ -62,16 +62,19 @@ async fn one_tool_opens_every_tab_of_the_panel() -> TestResult {
     // It changes what the user sees, so it needs a run under way.
     let changes = json!({ "tab": "changes" });
     let idle = agent.invoke(TOOL, changes.clone(), &[]).await;
-    assert!(says(&idle).contains("no longer owns"), "{idle}");
+    assert!(says(&idle)?.contains("no longer owns"), "{idle}");
     let mut agent = running_agent(&own, &mut socket, &address, THREAD).await?;
     let alone = agent.invoke(TOOL, changes.clone(), &[]).await;
-    assert!(says(&alone).contains("No tern app is connected"), "{alone}");
+    assert!(
+        says(&alone)?.contains("No tern app is connected"),
+        "{alone}"
+    );
 
     let unknown = agent.invoke(TOOL, json!({ "tab": "music" }), &[]).await;
     assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
     let misplaced = json!({ "tab": "changes", "path": "src/a.rs" });
     let misplaced = agent.invoke(TOOL, misplaced, &[]).await;
-    assert!(says(&misplaced).contains("path goes with"), "{misplaced}");
+    assert!(says(&misplaced)?.contains("path goes with"), "{misplaced}");
 
     let mut app = follow(&address, THREAD).await?;
     for path in [
@@ -80,12 +83,12 @@ async fn one_tool_opens_every_tab_of_the_panel() -> TestResult {
     ] {
         let outside = json!({ "tab": "file", "path": path });
         let outside = agent.invoke(TOOL, outside, &[]).await;
-        assert!(says(&outside).contains("not a file in this"), "{outside}");
+        assert!(says(&outside)?.contains("not a file in this"), "{outside}");
     }
 
     // The first thing the app hears of is the tab that may open.
     let opening = invoke(agent, TOOL, changes);
-    let request = next_request(&mut app).await;
+    let request = next_request(&mut app).await?;
     assert_eq!(request["threadId"], THREAD);
     assert_eq!(
         request["operation"],
@@ -101,7 +104,7 @@ async fn one_tool_opens_every_tab_of_the_panel() -> TestResult {
     // A file goes by its path from the thread's folder.
     let file = json!({ "tab": "file", "path": folder.join("src/a.rs"), "line": 3 });
     let opening = invoke(agent, TOOL, file);
-    let request = next_request(&mut app).await;
+    let request = next_request(&mut app).await?;
     assert_eq!(
         request["operation"]["panel"],
         json!({ "tab": "file", "path": "src/a.rs", "line": 3 })
@@ -116,7 +119,7 @@ async fn one_tool_opens_every_tab_of_the_panel() -> TestResult {
     // A browser tab opens as `preview_open` opens it.
     let page = json!({ "tab": "preview", "url": "http://localhost:5173" });
     let opening = invoke(agent, TOOL, page);
-    let request = next_request(&mut app).await;
+    let request = next_request(&mut app).await?;
     assert_eq!(request["operation"]["kind"], "open");
     answer(&mut app, &request, status("tab-1")).await?;
     let (_, opened) = opening.await.unwrap();

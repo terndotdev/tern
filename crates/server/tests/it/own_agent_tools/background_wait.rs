@@ -3,13 +3,13 @@ use super::*;
 const TOOL: &str = "tern_background_wait";
 const LIST: &str = "tools/list";
 
-async fn lists_wait(client: &mut McpClient, headers: &[(&str, &str)]) -> bool {
+async fn lists_wait(client: &mut McpClient, headers: &[(&str, &str)]) -> TestResult<bool> {
     let request = json!({ "jsonrpc": "2.0", "id": 4, "method": LIST });
     let (status, response) = client.post(&request, headers).await;
     assert_eq!(status, 200, "{response}");
-    response["result"]["tools"]
+    Ok(response["result"]["tools"]
         .as_array()
-        .unwrap()
+        .ok_or("tool listing has no tools array")?
         .iter()
         .any(|tool| {
             if tool["name"] == TOOL {
@@ -17,22 +17,7 @@ async fn lists_wait(client: &mut McpClient, headers: &[(&str, &str)]) -> bool {
                 return true;
             }
             false
-        })
-}
-
-async fn wait_for_shell(own: &Own, id: &str, check: impl Fn(&Value) -> bool) -> Value {
-    let mut changes = own.db.changes();
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let shell = own.shell.thread_shell(id).unwrap();
-            if check(&shell) {
-                return shell;
-            }
-            changes.changed().await.unwrap();
-        }
-    })
-    .await
-    .expect("the synthetic provider's state reaches the shell")
+        }))
 }
 
 #[tokio::test]
@@ -47,7 +32,10 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
         create["interactionMode"] = json!("plan");
         dispatch(&mut socket, create).await?;
         dispatch(&mut socket, replay::message(id, 1)).await?;
-        let shell = wait_for_shell(&own, id, |shell| shell["status"] == "completed").await;
+        let shell = wait_for_shell(&own, own.db.changes(), id, |shell| {
+            shell["status"] == "completed"
+        })
+        .await?;
         assert!(shell["activeRunId"].is_null(), "{shell}");
         assert_eq!(shell["interactionMode"], "plan");
     }
@@ -65,7 +53,7 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
         .unwrap();
     let mut agent = McpClient::new(port(&address), token);
     agent.open().await;
-    assert!(lists_wait(&mut agent, &[]).await);
+    assert!(lists_wait(&mut agent, &[]).await?);
 
     let proxy = [("tern-tool-exposure", "deferred-proxy")];
     let search = agent
@@ -85,10 +73,10 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
         success(&marked),
         &json!({"matched": ["agent-checks"], "unmatched": ["other-checks", "gone"]}),
     );
-    wait_for_shell(&own, "agent", |shell| {
+    wait_for_shell(&own, own.db.changes(), "agent", |shell| {
         shell["pendingBackgroundTasks"][0]["awaited"] == true
     })
-    .await;
+    .await?;
     assert_eq!(
         own.shell.thread_shell("other").unwrap()["pendingBackgroundTasks"],
         json!([]),
@@ -114,11 +102,11 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
         success(&cleared),
         &json!({"matched": ["agent-checks"], "unmatched": []})
     );
-    wait_for_shell(&own, "agent", |shell| {
+    wait_for_shell(&own, own.db.changes(), "agent", |shell| {
         shell["pendingBackgroundTasks"][0]["taskId"] == "agent-checks"
             && shell["pendingBackgroundTasks"][0]["awaited"] != true
     })
-    .await;
+    .await?;
     let released = agent.invoke("tern_thread_wait", wait, &[]).await;
     let result = success(&released);
     assert_eq!(result["timedOut"], false);
@@ -174,7 +162,7 @@ async fn background_wait_is_hidden_from_other_clients_and_refuses_a_replaced_cre
     let port = port(&address);
     let mut outside = read_only_client(&own, port);
     outside.open().await;
-    assert!(!lists_wait(&mut outside, &[]).await);
+    assert!(!lists_wait(&mut outside, &[]).await?);
     let args = json!({"taskIds": ["agent-checks"]});
     assert_eq!(
         outside.invoke(TOOL, args.clone(), &[]).await["error"]["code"],
@@ -185,7 +173,10 @@ async fn background_wait_is_hidden_from_other_clients_and_refuses_a_replaced_cre
     project(&mut socket, base.path(), "wait-project", "Wait fixture").await?;
     dispatch(&mut socket, thread("agent", "wait-project", "Agent")).await?;
     dispatch(&mut socket, replay::message("agent", 1)).await?;
-    wait_for_shell(&own, "agent", |shell| shell["status"] == "completed").await;
+    wait_for_shell(&own, own.db.changes(), "agent", |shell| {
+        shell["status"] == "completed"
+    })
+    .await?;
 
     let (token, _) = own
         .turns
@@ -193,7 +184,7 @@ async fn background_wait_is_hidden_from_other_clients_and_refuses_a_replaced_cre
         .issue("agent", fake_provider::INSTANCE, false, false, false);
     let mut unsupported = McpClient::new(port, &token);
     unsupported.open().await;
-    assert!(!lists_wait(&mut unsupported, &[]).await);
+    assert!(!lists_wait(&mut unsupported, &[]).await?);
     let proxy = [("tern-tool-exposure", "deferred-proxy")];
     let search = unsupported
         .invoke("tool_search", json!({"query": TOOL}), &proxy)
@@ -226,7 +217,7 @@ async fn background_wait_is_hidden_from_other_clients_and_refuses_a_replaced_cre
         .unwrap();
     let mut replacement = McpClient::new(port, token);
     replacement.open().await;
-    assert!(lists_wait(&mut replacement, &[]).await);
+    assert!(lists_wait(&mut replacement, &[]).await?);
     let refused = replacement.invoke(TOOL, args, &[]).await;
     assert_eq!(refusal(&refused)["code"], "orchestration_error");
     assert_eq!(
