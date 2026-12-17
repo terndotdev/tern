@@ -111,6 +111,8 @@ class Rules(unittest.TestCase):
 
     def test_the_local_check_and_its_hook_run_their_tests(self):
         self.assertEqual(ci_changes.jobs_for("scripts/verify"), {"lint"})
+        self.assertEqual(ci_changes.jobs_for("scripts/cargo-slot"), {"lint"})
+        self.assertEqual(ci_changes.jobs_for("scripts/cargo_slot.py"), {"lint"})
         self.assertEqual(ci_changes.jobs_for("scripts/claude-cargo-guard.py"), {"lint"})
         self.assertEqual(ci_changes.jobs_for(".claude/settings.json"), {"lint"})
 

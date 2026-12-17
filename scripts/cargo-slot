@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Runs a cargo command once one of the machine's build slots is free.
+
+Worktrees share the slots, so builds started in several of them do not swap the
+machine to a halt. While it waits, it says who holds each slot. The slot is free
+again when the command ends or this process does. TERN_CARGO_SLOTS sets how many
+there are (default: 2, 0 for no limit); scripts/cargo_slot.py has the details.
+
+A script that builds works too. `cargo run` would keep the slot until the app
+quits: build through this, then run the app on its own.
+
+usage: scripts/cargo-slot cargo <arguments>
+       scripts/cargo-slot scripts/bundle-macos.sh
+"""
+
+import os
+import signal
+import subprocess
+import sys
+
+# The scripts it imports would leave a __pycache__ in the tree.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import cargo_path  # noqa: E402
+import cargo_slot  # noqa: E402
+
+
+def reached_by_terminal():
+    """Whether a Ctrl-C in the terminal reaches the command without this process."""
+    try:
+        terminal = os.open("/dev/tty", os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        return os.tcgetpgrp(terminal) == os.getpgrp()
+    except OSError:
+        return False
+    finally:
+        os.close(terminal)
+
+
+def run(command, env):
+    """Runs the command to its end and returns its exit code, as a shell gives it.
+
+    A signal that asks this process to stop goes to the command, and the slot
+    stays taken until the command has ended.
+    """
+    child, early = None, []
+
+    def forward(number, _frame):
+        if child is None:
+            early.append(number)
+        elif number != signal.SIGINT or not reached_by_terminal():
+            # A second Ctrl-C would make nextest kill its tests instead of stopping them.
+            child.send_signal(number)
+
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        number = getattr(signal, name, None)
+        # nohup, and a shell for a job in the background, have it ignored.
+        if number and signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, forward)
+    try:
+        child = subprocess.Popen(command, env=env)
+    except OSError as error:
+        print(f"Could not run {command[0]}: {error.strerror}", file=sys.stderr)
+        return 127 if isinstance(error, FileNotFoundError) else 126
+    for number in early:
+        child.send_signal(number)
+    code = child.wait()
+    return code if code >= 0 else 128 - code
+
+
+def main():
+    command = sys.argv[1:]
+    if command[:1] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    if not command:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    if command[0] == "cargo":
+        cargo_path.ensure()
+    try:
+        with cargo_slot.held(command, os.getcwd()) as variables:
+            return run(command, {**os.environ, **variables})
+    except KeyboardInterrupt:  # While it waited.
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

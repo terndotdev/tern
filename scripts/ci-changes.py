@@ -62,6 +62,8 @@ RULES = [
             "scripts/wire_schema.py",
             # What agents run before a push, and the hook that points them at it.
             "scripts/verify",
+            "scripts/cargo-slot",
+            "scripts/cargo_slot.py",
             "scripts/claude-cargo-guard.py",
             ".claude/*",
         ),
