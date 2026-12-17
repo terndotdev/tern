@@ -88,10 +88,25 @@ pub fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let start = node.source_range().map_or(0, |range| range.start);
+    render_at(message, node, start, run, find, window, cx)
+}
+
+/// The code block `node`, made by [`parse`], as [`render`] draws it, for a
+/// block that starts at `start` in the message: a node that stands in for
+/// another, such as a diagram's code, has no place of its own.
+pub(crate) fn render_at(
+    message: &SharedString,
+    node: &MarkdownNode,
+    start: usize,
+    run: Option<RunCommand>,
+    find: Option<&CodeFind>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let Some(fence) = node.data::<Fence>() else {
         return div().into_any_element();
     };
-    let start = node.source_range().map_or(0, |range| range.start);
     let key = (message.clone(), start);
     let wrap = !cx
         .try_global::<Unwrapped>()

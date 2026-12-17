@@ -16,6 +16,9 @@ encoding_rs = "0.8"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 jiff = "1"
 markdown = "1"
+# Mermaid diagrams in Markdown are drawn in Rust, with no browser and nothing
+# fetched; its CLI and PNG output are left out.
+selkie-rs = { version = "0.3", default-features = false }
 gpui-kit = "0.11"
 # Pasted TIFF and BMP images become PNG, and a sent image's size is read
 # from its header.

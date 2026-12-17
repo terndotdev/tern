@@ -697,11 +697,13 @@ pub fn open_in_refusal(error: &RpcError, editor: &str, name: &str, cx: &App) -> 
 /// The markdown at `path`, rendered as the conversation renders it, in a
 /// centered column that scrolls, as upstream's `FileMarkdownPreview`. Its
 /// images are read by tern, files beside it too when `local`
-/// ([`crate::images::markdown_image`]).
+/// ([`crate::images::markdown_image`]), and its Mermaid fences are drawn
+/// as diagrams ([`crate::mermaid`]).
 fn markdown_view(path: &SharedString, text: SharedString, local: bool, cx: &App) -> AnyElement {
     let id = SharedString::from(format!("file-markdown:{path}"));
     let foreground = cx.theme().foreground;
     let code_id = id.clone();
+    let diagram_id = id.clone();
     let folder = Path::new(path.as_ref())
         .parent()
         .map(|folder| folder.to_string_lossy().into_owned());
@@ -710,7 +712,12 @@ fn markdown_view(path: &SharedString, text: SharedString, local: bool, cx: &App)
         .selectable(true)
         .style(crate::markdown_style::chat_style(foreground, cx))
         .list_style(StyleRefinement::default().text_color(foreground))
+        // A Mermaid fence is a diagram; the other fences are code.
+        .markdown_block_parser(crate::mermaid::parse)
         .markdown_block_parser(crate::code_block::parse)
+        .markdown_block_renderer(crate::mermaid::NAME, move |node, window, cx| {
+            crate::mermaid::render(&diagram_id, node, window, cx)
+        })
         .markdown_block_renderer(crate::code_block::NAME, move |node, window, cx| {
             crate::code_block::render(&code_id, node, None, None, window, cx)
         });
@@ -793,9 +800,9 @@ impl Hash for SvgSource {
 
 /// An SVG drawn for the panel, and its size in points.
 #[derive(Clone)]
-struct Drawn {
-    image: Arc<RenderImage>,
-    natural: (f32, f32),
+pub(crate) struct Drawn {
+    pub(crate) image: Arc<RenderImage>,
+    pub(crate) natural: (f32, f32),
 }
 
 /// Draws an SVG off the UI thread, so a large or broken one never holds up
@@ -815,7 +822,9 @@ impl Asset for SvgPicture {
     }
 }
 
-fn draw(renderer: &SvgRenderer, bytes: &[u8]) -> Option<Drawn> {
+/// `bytes`, an SVG, drawn at the size it gives, or `None` when it cannot
+/// be.
+pub(crate) fn draw(renderer: &SvgRenderer, bytes: &[u8]) -> Option<Drawn> {
     // GPUI's parsed SVG keeps its size to itself, so it is read here.
     let size = usvg::Tree::from_data(bytes, &usvg::Options::default())
         .ok()?
