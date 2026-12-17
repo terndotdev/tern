@@ -187,6 +187,31 @@ async fn dispatch(socket: &mut Socket, command: Value) -> TestResult {
     Ok(())
 }
 
+async fn wait_for_shell(
+    own: &Own,
+    mut changes: tokio::sync::watch::Receiver<u64>,
+    id: &str,
+    check: impl Fn(&Value) -> bool,
+) -> TestResult<Value> {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let shell = own
+                .shell
+                .thread_shell(id)
+                .map_err(|error| format!("read synthetic thread {id}'s shell: {error}"))?;
+            if check(&shell) {
+                return Ok(shell);
+            }
+            changes
+                .changed()
+                .await
+                .map_err(|_| format!("database changes ended while waiting for thread {id}"))?;
+        }
+    })
+    .await
+    .map_err(|_| format!("thread {id}'s shell did not reach the expected state"))?
+}
+
 fn thread(id: &str, project: &str, title: &str) -> Value {
     let mut thread = replay::create_thread(id, "default");
     thread["projectId"] = json!(project);

@@ -117,19 +117,41 @@ pub fn repository(path: &Path) -> std::io::Result<()> {
 }
 
 pub async fn connect(address: &str, token: &str) -> TestResult<Socket> {
+    Ok(connect_with_status(address, Some(token))
+        .await?
+        .map_err(|status| format!("test WebSocket upgrade returned HTTP {status}"))?)
+}
+
+/// Keeps an HTTP upgrade refusal separate from an unexpected transport error.
+pub async fn connect_with_status(
+    address: &str,
+    token: Option<&str>,
+) -> TestResult<Result<Socket, u16>> {
     let mut request = address
         .into_client_request()
         .map_err(|error| format!("build test WebSocket request: {error}"))?;
-    request.headers_mut().insert(
-        "authorization",
-        format!("Bearer {token}")
-            .parse()
-            .map_err(|_| "invalid test WebSocket authorization header")?,
-    );
-    let (socket, _) = tokio_tungstenite::connect_async(request)
-        .await
-        .map_err(|error| format!("connect test WebSocket: {error}"))?;
-    Ok(socket)
+    if let Some(token) = token {
+        request.headers_mut().insert(
+            "authorization",
+            format!("Bearer {token}")
+                .parse()
+                .map_err(|_| "invalid test WebSocket authorization header")?,
+        );
+    }
+    match tokio_tungstenite::connect_async(request).await {
+        Ok((socket, _)) => Ok(Ok(socket)),
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+            Ok(Err(response.status().as_u16()))
+        }
+        Err(error) => Err(format!("connect test WebSocket: {error}").into()),
+    }
+}
+
+pub async fn serve_on_loopback(own: Arc<Own>) -> std::io::Result<std::net::SocketAddr> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(own::serve(listener, own));
+    Ok(address)
 }
 
 /// Sends one request and returns its exit, answering pings meanwhile.

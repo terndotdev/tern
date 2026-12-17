@@ -16,9 +16,12 @@ use super::Own;
 
 const KEYBINDINGS: &str = include_str!("baseline/keybindings-defaults.json");
 
-pub fn snapshot(own: &Own) -> Value {
-    let keybindings: Value =
-        serde_json::from_str(KEYBINDINGS).expect("the recorded keybindings are JSON");
+pub fn snapshot(own: &Own) -> serde_json::Result<Value> {
+    snapshot_with_keybindings(own, KEYBINDINGS)
+}
+
+fn snapshot_with_keybindings(own: &Own, source: &str) -> serde_json::Result<Value> {
+    let keybindings: Value = serde_json::from_str(source)?;
     let state = own.state_dir();
     let mut config = json!({
         "cwd": own.cwd,
@@ -48,7 +51,7 @@ pub fn snapshot(own: &Own) -> Value {
     if let Ok(hostname) = sysinfo::System::host_name() {
         config["hostname"] = json!(hostname);
     }
-    json!({ "version": 1, "type": "snapshot", "config": config })
+    Ok(json!({ "version": 1, "type": "snapshot", "config": config }))
 }
 
 pub fn provider_statuses(providers: Value) -> Value {
@@ -57,4 +60,21 @@ pub fn provider_statuses(providers: Value) -> Value {
 
 pub fn settings_updated(settings: Value) -> Value {
     json!({ "version": 1, "type": "settingsUpdated", "payload": { "settings": settings } })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn config_snapshot_returns_a_parse_error_for_invalid_keybindings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let base = tempfile::tempdir()?;
+        let own = Own::open(base.path(), base.path())?;
+        assert!(snapshot_with_keybindings(&own, "{").is_err());
+        let snapshot = snapshot(&own)?;
+        assert!(snapshot["config"]["keybindings"].is_array());
+        assert!(snapshot["config"]["issues"].is_array());
+        Ok(())
+    }
 }

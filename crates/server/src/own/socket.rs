@@ -579,9 +579,14 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             .await;
         }
         "orchestration.subscribeShell" => {
-            let input: Option<Value> =
-                payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
-            match shell::refused_stream(input.as_ref()) {
+            let Some(input) =
+                payload.and_then(|payload| serde_json::from_str::<Value>(payload.get()).ok())
+            else {
+                let defect = "orchestration.subscribeShell payload does not match its schema";
+                socket.send(envelope::defect_exit(id, defect)).await;
+                return;
+            };
+            match shell::refused_stream(Some(&input)) {
                 Some(threads::Answer::Exit(outcome)) => {
                     let exit = match &outcome {
                         Ok(value) => envelope::success_exit(id, value),
@@ -596,7 +601,6 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 }
                 None => {}
             }
-            let input = input.expect("a stream the payload allows has a payload");
             start_stream(socket, id, |socket, id, acks| async move {
                 let db = socket.own.db.clone();
                 let enrichment = socket.own.shell.enrichment.clone();
@@ -1077,7 +1081,19 @@ async fn stream_config(socket: &Socket, id: &RequestKey, mut acks: mpsc::Unbound
     let mut changes = socket.own.settings.subscribe();
     let mut provider_changes = socket.own.providers.changes();
     provider_changes.borrow_and_update();
-    let snapshot = config::snapshot(&socket.own);
+    let snapshot = match config::snapshot(&socket.own) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::error!(%error, "could not read the keybindings bundled with tern-server");
+            socket
+                .finish_defect(
+                    id,
+                    "Could not read the bundled keybindings. Reinstall tern-server and retry.",
+                )
+                .await;
+            return;
+        }
+    };
     let mut last_providers = snapshot["config"]["providers"].clone();
     socket.send(envelope::chunk(id, &[snapshot])).await;
     let mut in_flight = true;
@@ -1400,6 +1416,69 @@ fn probe(now: Timestamp) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn decoded_shell_requests_distinguish_missing_null_and_valid_payloads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let base = tempfile::tempdir()?;
+        let own = Own::open(base.path(), base.path())?;
+        let (out, mut replies) = mpsc::channel(1);
+        let socket = Arc::new(Socket {
+            own,
+            scopes: vec!["orchestration:read".into()],
+            caller: providers::Caller {
+                auth_session_id: "fixture".into(),
+                rpc_client_id: 1,
+            },
+            out,
+            calls: Mutex::default(),
+        });
+        for frame in [
+            r#"{"_tag":"Request","id":1,"tag":"orchestration.subscribeShell"}"#,
+            r#"{"_tag":"Request","id":1,"tag":"orchestration.subscribeShell","payload":null}"#,
+        ] {
+            let requests = envelope::read_frame(frame).ok_or("fixture frame did not decode")?;
+            let request = requests.first().ok_or("fixture frame was empty")?;
+            assert!(request.payload.is_none());
+
+            receive(&socket, request).await;
+
+            let reply: Value = serde_json::from_str(replies.try_recv()?.to_text()?)?;
+            assert_eq!(reply["_tag"], "Exit");
+            assert_eq!(reply["requestId"], 1);
+            assert_eq!(reply["exit"]["_tag"], "Failure");
+            assert_eq!(reply["exit"]["cause"][0]["_tag"], "Die");
+            assert_eq!(
+                reply["exit"]["cause"][0]["defect"],
+                "orchestration.subscribeShell payload does not match its schema"
+            );
+            assert!(socket.calls.lock().await.is_empty());
+        }
+
+        let requests = envelope::read_frame(
+            r#"{"_tag":"Request","id":2,"tag":"orchestration.subscribeShell","payload":{}}"#,
+        )
+        .ok_or("valid request did not decode")?;
+        let request = requests.first().ok_or("valid frame was empty")?;
+        assert!(request.payload.is_some());
+        receive(&socket, request).await;
+        let reply = tokio::time::timeout(Duration::from_secs(5), replies.recv())
+            .await?
+            .ok_or("valid shell stream closed before its snapshot")?;
+        let reply: Value = serde_json::from_str(reply.to_text()?)?;
+        assert_eq!(reply["_tag"], "Chunk");
+        assert_eq!(reply["requestId"], 2);
+        assert_eq!(reply["values"][0]["kind"], "snapshot");
+        let id = request.id.as_ref().ok_or("valid request had no id")?;
+        let call = socket
+            .calls
+            .lock()
+            .await
+            .remove(id)
+            .ok_or("shell stream was not registered")?;
+        call.task.abort();
+        Ok(())
+    }
 
     #[test]
     fn probe_writes_the_time_as_upstream_does() {

@@ -18,12 +18,12 @@
 //! - `shutdown` answers, then the process exits when its input closes, or
 //!   never with `FAKE_SHUTDOWN=hang`.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tern_server::bridge::{CallError, Handler, Peer, RpcError};
+use tern_server::bridge::{CallError, Handler, Notification, Peer, RpcError};
 use tokio::sync::mpsc;
 
 #[derive(Default)]
@@ -34,6 +34,39 @@ struct Fake {
     received: Mutex<Vec<Value>>,
 }
 
+impl Fake {
+    fn peer(&self) -> Result<&Peer, RpcError> {
+        self.peer
+            .get()
+            .ok_or_else(|| RpcError::new(RpcError::INTERNAL, "fake bridge peer is not initialized"))
+    }
+
+    async fn record_notifications(
+        &self,
+        mut notifications: mpsc::Receiver<Notification>,
+    ) -> Result<(), RpcError> {
+        while let Some(notification) = notifications.recv().await {
+            lock_state(&self.received, "notification history")?.push(json!({
+                "method": notification.method,
+                "params": notification.params,
+            }));
+        }
+        Ok(())
+    }
+}
+
+fn lock_state<'a, T>(
+    state: &'a Mutex<T>,
+    description: &str,
+) -> Result<MutexGuard<'a, T>, RpcError> {
+    state.lock().map_err(|_| {
+        RpcError::new(
+            RpcError::INTERNAL,
+            format!("fake bridge {description} lock is poisoned"),
+        )
+    })
+}
+
 struct Unfinished {
     tag: Value,
     cancelled: Arc<Mutex<Vec<Value>>>,
@@ -42,8 +75,12 @@ struct Unfinished {
 
 impl Drop for Unfinished {
     fn drop(&mut self) {
-        if !self.done {
-            self.cancelled.lock().unwrap().push(self.tag.clone());
+        if self.done {
+            return;
+        }
+        match lock_state(&self.cancelled, "cancellation history") {
+            Ok(mut cancelled) => cancelled.push(self.tag.clone()),
+            Err(error) => eprintln!("{}", error.message),
         }
     }
 }
@@ -62,7 +99,6 @@ impl Handler for Answers {
     ) -> BoxFuture<'static, Result<Value, RpcError>> {
         let fake = self.0.clone();
         Box::pin(async move {
-            let peer = fake.peer.get().expect("the peer is set").clone();
             match method.as_str() {
                 "initialize" => {
                     match env("FAKE_INIT").as_deref() {
@@ -70,7 +106,7 @@ impl Handler for Answers {
                         Some("fail") => return Err(RpcError::new(RpcError::FAILED, "no")),
                         _ => {}
                     }
-                    *fake.init.lock().unwrap() = params.clone();
+                    *lock_state(&fake.init, "initialization state")? = params.clone();
                     let protocol = env("FAKE_PROTOCOL")
                         .and_then(|value| value.parse::<u64>().ok())
                         .map_or_else(|| params["protocolVersion"].clone(), Value::from);
@@ -79,7 +115,7 @@ impl Handler for Answers {
                         "pid": std::process::id(),
                     }))
                 }
-                "initialized" => Ok(fake.init.lock().unwrap().clone()),
+                "initialized" => Ok(lock_state(&fake.init, "initialization state")?.clone()),
                 "echo" => Ok(params),
                 "fail" => Err(RpcError {
                     code: RpcError::FAILED,
@@ -97,9 +133,14 @@ impl Handler for Answers {
                     unfinished.done = true;
                     Ok(unfinished.tag.clone())
                 }
-                "cancelled" => Ok(Value::Array(fake.cancelled.lock().unwrap().clone())),
-                "notifications" => Ok(Value::Array(fake.received.lock().unwrap().clone())),
+                "cancelled" => Ok(Value::Array(
+                    lock_state(&fake.cancelled, "cancellation history")?.clone(),
+                )),
+                "notifications" => Ok(Value::Array(
+                    lock_state(&fake.received, "notification history")?.clone(),
+                )),
                 "notify" => {
+                    let peer = fake.peer()?;
                     let method = params["method"].as_str().unwrap_or("tick");
                     let count = params["count"].as_u64().unwrap_or(1);
                     for index in 0..count {
@@ -109,16 +150,19 @@ impl Handler for Answers {
                 }
                 "ask" => {
                     let method = params["method"].as_str().unwrap_or_default();
-                    Ok(match peer.request(method, params["params"].clone()).await {
-                        Ok(value) => json!({ "ok": value }),
-                        Err(CallError::Failed(error)) => json!({ "error": error }),
-                        Err(CallError::Closed) => json!({ "error": "closed" }),
-                    })
+                    Ok(
+                        match fake.peer()?.request(method, params["params"].clone()).await {
+                            Ok(value) => json!({ "ok": value }),
+                            Err(CallError::Failed(error)) => json!({ "error": error }),
+                            Err(CallError::Closed) => json!({ "error": "closed" }),
+                        },
+                    )
                 }
                 "ask_cancel" => {
                     let method = params["method"].as_str().unwrap_or_default();
                     let after = Duration::from_millis(params["after_ms"].as_u64().unwrap_or(50));
-                    let _ = tokio::time::timeout(after, peer.request(method, Value::Null)).await;
+                    let _ = tokio::time::timeout(after, fake.peer()?.request(method, Value::Null))
+                        .await;
                     Ok(Value::Null)
                 }
                 "crash" => {
@@ -136,7 +180,7 @@ impl Handler for Answers {
 async fn main() {
     eprintln!("fake bridge {} started", std::process::id());
     let fake = Arc::new(Fake::default());
-    let (notifications, mut received) = mpsc::channel(16);
+    let (notifications, received) = mpsc::channel(16);
     let (peer, reading) = Peer::spawn(
         tokio::io::stdin(),
         tokio::io::stdout(),
@@ -147,16 +191,100 @@ async fn main() {
     tokio::spawn({
         let fake = fake.clone();
         async move {
-            while let Some(notification) = received.recv().await {
-                fake.received.lock().unwrap().push(json!({
-                    "method": notification.method,
-                    "params": notification.params,
-                }));
+            if let Err(error) = fake.record_notifications(received).await {
+                eprintln!("{}", error.message);
             }
         }
     });
     let _ = reading.await;
     if env("FAKE_SHUTDOWN").as_deref() == Some("hang") {
         std::future::pending::<()>().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn poison<T>(lock: &Mutex<T>) {
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _guard = lock.lock().unwrap();
+                panic!("poison fixture");
+            })
+            .is_err()
+        );
+        assert!(lock.is_poisoned());
+    }
+
+    #[tokio::test]
+    async fn a_missing_peer_only_fails_requests_that_need_it() {
+        let answers = Answers(Arc::new(Fake::default()));
+        let params = json!({"fixture": true});
+        assert_eq!(
+            answers.request("echo".into(), params.clone()).await,
+            Ok(params)
+        );
+        for method in ["notify", "ask", "ask_cancel"] {
+            assert_eq!(
+                answers.request(method.into(), Value::Null).await,
+                Err(RpcError::new(
+                    RpcError::INTERNAL,
+                    "fake bridge peer is not initialized"
+                ))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_poisoned_history_fails_reads_and_stops_notification_recording() {
+        let fake = Arc::new(Fake::default());
+        let answers = Answers(fake.clone());
+        for (method, label) in [
+            ("initialized", "initialization state"),
+            ("cancelled", "cancellation history"),
+            ("notifications", "notification history"),
+        ] {
+            match method {
+                "initialized" => poison(&fake.init),
+                "cancelled" => poison(&fake.cancelled),
+                _ => poison(&fake.received),
+            }
+            assert_eq!(
+                answers.request(method.into(), Value::Null).await,
+                Err(RpcError::new(
+                    RpcError::INTERNAL,
+                    format!("fake bridge {label} lock is poisoned")
+                ))
+            );
+        }
+
+        let (send, received) = mpsc::channel(1);
+        assert!(
+            send.try_send(Notification {
+                method: "fixture".into(),
+                params: Value::Null,
+            })
+            .is_ok()
+        );
+        drop(send);
+        assert_eq!(
+            fake.record_notifications(received).await,
+            Err(RpcError::new(
+                RpcError::INTERNAL,
+                "fake bridge notification history lock is poisoned"
+            ))
+        );
+    }
+
+    #[test]
+    fn dropping_an_unfinished_request_with_poisoned_cancellation_history_does_not_panic() {
+        let cancelled = Arc::new(Mutex::new(Vec::new()));
+        poison(&cancelled);
+        drop(Unfinished {
+            tag: json!("fixture"),
+            cancelled,
+            done: false,
+        });
     }
 }

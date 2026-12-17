@@ -97,7 +97,7 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() -> TestResult
         assert_eq!(success(&duplicate)["state"]["category"], "closed");
         assert_eq!(success(&duplicate)["state"]["closeReason"], "duplicate");
 
-        let before = forge.counts();
+        let before = forge.counts()?;
         let rest_before = forge.rest.lock().unwrap().requests.len();
         let request = invoke(
             &mut client,
@@ -110,7 +110,7 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() -> TestResult
             refusal(&request)["message"],
             "Pass Open, Completed, or Not planned as state."
         );
-        assert_eq!(forge.counts(), before);
+        assert_eq!(forge.counts()?, before);
         assert_eq!(forge.rest.lock().unwrap().requests.len(), rest_before);
 
         let input = json!({
@@ -177,7 +177,7 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() -> TestResult
             writes[6].2,
             json!({"state":"closed","state_reason":"completed"})
         );
-        assert_eq!(forge.counts().0, 13);
+        assert_eq!(forge.counts()?.0, 13);
     }
     Ok(())
 }
@@ -262,7 +262,7 @@ async fn denied_issue_calls_never_read_credentials_or_send_a_write() -> TestResu
         )
         .await;
     assert_eq!(foreign_thread["error"]["code"], -32602);
-    assert_eq!(forge.counts(), (0, 0));
+    assert_eq!(forge.counts()?, (0, 0));
     assert!(forge.rest.lock().unwrap().requests.is_empty());
 
     for key in ["9", "10", "404"] {
@@ -373,7 +373,7 @@ async fn writes_recheck_authority_and_repository_after_preflight() -> TestResult
         pause.resume.notify_one();
         let response = pending.await.unwrap();
         assert_eq!(response["result"]["isError"], true, "{change}: {response}");
-        assert_eq!(forge.counts().0, 1);
+        assert_eq!(forge.counts()?.0, 1);
         assert_eq!(forge.rest.lock().unwrap().requests.len(), 1);
         assert!(writes(&forge).is_empty());
     }

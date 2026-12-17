@@ -195,3 +195,96 @@ async fn launch_titles() -> TestResult {
     assert_eq!(threads, 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn fake_provider_retries_after_invalid_input_and_cleans_up_on_close() -> TestResult {
+    use tern_server_provider::{AdapterError, Operation, ProviderAdapter, SessionEvent};
+    use tokio::sync::mpsc;
+
+    let (send, mut events) = mpsc::channel(4);
+    let (control, mut turns) = mpsc::unbounded_channel();
+    let provider = fake_provider::FakeProvider::new(send, true, false, Some(control));
+    let missing_session = provider
+        .open_session(fake_provider::INSTANCE, json!({}))
+        .await;
+    assert!(matches!(missing_session, Err(AdapterError::Failed(_))));
+    let session = provider
+        .open_session(
+            fake_provider::INSTANCE,
+            json!({"providerSessionId": "fixture"}),
+        )
+        .await?;
+    let invalid = session
+        .run(Operation::StartTurn, json!({"providerTurnOrdinal": 1}))
+        .await;
+    assert!(matches!(invalid, Err(AdapterError::Failed(_))));
+    assert!(events.try_recv().is_err());
+    assert!(turns.try_recv().is_err());
+
+    let turn = json!({"threadId":"thread", "providerTurnOrdinal":1});
+    session.run(Operation::StartTurn, turn.clone()).await?;
+    let SessionEvent::Event { event, .. } = events.try_recv()? else {
+        return Err("fake provider did not publish the start event".into());
+    };
+    assert_eq!(event["providerTurn"]["status"], "running");
+    assert_eq!(turns.try_recv()?.thread, "thread");
+
+    let wrong = session
+        .run(Operation::InterruptTurn, json!({"providerTurnId":"wrong"}))
+        .await;
+    assert_eq!(wrong, Err(AdapterError::Closed));
+    let request = json!({"providerTurnId":"fake-turn-thread-1"});
+    session
+        .run(Operation::InterruptTurn, request.clone())
+        .await?;
+    let SessionEvent::Event { event, .. } = events.try_recv()? else {
+        return Err("fake provider did not publish a terminal event".into());
+    };
+    assert_eq!(event["status"], "interrupted");
+    assert_eq!(
+        session.run(Operation::InterruptTurn, request.clone()).await,
+        Err(AdapterError::Closed)
+    );
+
+    session.run(Operation::StartTurn, turn).await?;
+    let _ = events.try_recv()?;
+    let _ = turns.try_recv()?;
+    session.close().await?;
+    assert_eq!(
+        session.run(Operation::InterruptTurn, request).await,
+        Err(AdapterError::Closed)
+    );
+    assert!(events.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn fake_provider_drops_no_start_or_terminal_event_when_the_controller_is_gone() -> TestResult
+{
+    use tern_server_provider::{AdapterError, Operation, ProviderAdapter};
+    use tokio::sync::mpsc;
+
+    let (send, mut events) = mpsc::channel(4);
+    let (control, turns) = mpsc::unbounded_channel();
+    drop(turns);
+    let provider = fake_provider::FakeProvider::new(send, true, false, Some(control));
+    let session = provider
+        .open_session(
+            fake_provider::INSTANCE,
+            json!({"providerSessionId": "fixture"}),
+        )
+        .await?;
+    let start = json!({"threadId":"thread", "providerTurnOrdinal":1});
+    let end = json!({"providerTurnId":"fake-turn-thread-1"});
+    assert_eq!(
+        session.run(Operation::StartTurn, start).await,
+        Err(AdapterError::Closed)
+    );
+    assert_eq!(
+        session.run(Operation::InterruptTurn, end).await,
+        Err(AdapterError::Closed)
+    );
+    assert!(events.try_recv().is_err());
+    session.close().await?;
+    Ok(())
+}

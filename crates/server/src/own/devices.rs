@@ -7,7 +7,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
-use regex::Regex;
+use regex::{Regex, RegexSet};
 use tern_server_devices::hub::{Invalidation, safe_path};
 
 use super::{Own, access, http, now_ms, shell::Shell};
@@ -20,16 +20,13 @@ const PREFIX: &str = tern_server_devices::HUB_BASE_PATH;
 const READ_SCOPE: &str = "orchestration:read";
 const OPERATE_SCOPE: &str = "orchestration:operate";
 
-fn patterns(sources: &[&str]) -> Vec<Regex> {
-    sources
-        .iter()
-        .map(|source| Regex::new(source).expect("a hub path pattern compiles"))
-        .collect()
-}
-
 /// `ALLOWED_PATHS`: what a client may read.
-static ALLOWED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    patterns(&[
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed short patterns use balanced groups, one character class and valid quantifiers"
+)]
+static ALLOWED: LazyLock<RegexSet> = LazyLock::new(|| {
+    RegexSet::new([
         r"^/api/devices$",
         r"^/vendor/serve-sim/api$",
         r"^/vendor/serve-sim/api/screenshot$",
@@ -41,30 +38,44 @@ static ALLOWED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"^/vendor/serve-emu/api$",
         r"^/vendor/serve-emu/api/(devices|screenshot|stream-mode|stream-settings|accessibility|fold)$",
         r"^/vendor/serve-emu/health$",
-    ])
+    ]).expect("fixed hub paths compile")
 });
 
 /// `MUTABLE_PATHS`: the paths that take methods besides `GET`.
-static MUTABLE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    patterns(&[
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed short patterns use balanced alternations and valid anchors"
+)]
+static MUTABLE: LazyLock<RegexSet> = LazyLock::new(|| {
+    RegexSet::new([
         r"^/vendor/serve-sim/api/screenshot$",
         r"^/vendor/serve-sim/helper/[^/]+/webrtc/(offer|close)$",
         r"^/vendor/serve-emu/webrtc/(offer|close)$",
         r"^/vendor/serve-emu/api/(screenshot|stream-mode|stream-settings)$",
         r"^/vendor/serve-emu/api/fold$",
     ])
+    .expect("fixed hub paths compile")
 });
 
 /// `ALLOWED_WS_PATHS`.
-static SOCKETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    patterns(&[
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed literal paths contain only ordinary characters and valid anchors"
+)]
+static SOCKETS: LazyLock<RegexSet> = LazyLock::new(|| {
+    RegexSet::new([
         r"^/api/devices/ws$",
         r"^/vendor/serve-sim/helper/ws$",
         r"^/vendor/serve-emu/ws$",
     ])
+    .expect("fixed hub paths compile")
 });
 
 /// Writes that tune a stream or fold a device, which control it.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed short pattern has balanced nested alternatives and a valid end anchor"
+)]
 static CONTROLS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"/api/(stream-(mode|settings)|fold)$").expect("compiles"));
 
@@ -84,20 +95,20 @@ enum Admission {
 
 /// The handler's checks before authentication, in its order.
 fn admit(hub_path: &str, method: &Method, upgrade: bool) -> Admission {
-    let matches = |paths: &[Regex]| paths.iter().any(|pattern| pattern.is_match(hub_path));
     if !safe_path(hub_path) {
         return Admission::NotFound;
     }
     let allowed = if upgrade {
-        matches(&SOCKETS)
+        SOCKETS.is_match(hub_path)
     } else {
-        matches(&ALLOWED) || matches(&MUTABLE)
+        ALLOWED.is_match(hub_path) || MUTABLE.is_match(hub_path)
     };
     if !allowed {
         return Admission::NotFound;
     }
     let read_only = method == Method::GET || method == Method::HEAD;
-    if !upgrade && !matches(if read_only { &ALLOWED } else { &MUTABLE }) {
+    let method_paths = if read_only { &ALLOWED } else { &MUTABLE };
+    if !upgrade && !method_paths.is_match(hub_path) {
         return Admission::MethodNotAllowed;
     }
     let controls =
@@ -217,6 +228,14 @@ mod tests {
         assert_eq!(
             get("/vendor/serve-sim/helper/abc/stream.mjpeg"),
             Admission::Needs(READ_SCOPE)
+        );
+        assert_eq!(
+            get("/vendor/serve-sim/api/event-log/events"),
+            Admission::Needs(READ_SCOPE)
+        );
+        assert_eq!(
+            get("/vendor/serve-sim/helper/abc/streamXmjpeg"),
+            Admission::NotFound
         );
         assert_eq!(get("/vendor/serve-sim/exec"), Admission::NotFound);
         assert_eq!(get("/"), Admission::NotFound);

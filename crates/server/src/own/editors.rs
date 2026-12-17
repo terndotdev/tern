@@ -393,11 +393,19 @@ struct Launch {
 }
 
 /// `path:line[:column]` at the end of a target (`TARGET_WITH_POSITION_PATTERN`).
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed pattern has balanced groups, valid digit classes and bounded pattern size"
+)]
 static TARGET_WITH_POSITION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(.*?):(\d+)(?::(\d+))?$").expect("a valid pattern"));
 
 /// A number in a colon-separated part of a path, which Zed would read as a
 /// position.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed pattern uses a digit class and a balanced two-way alternative"
+)]
 static NUMBER_SEGMENT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r":\d+(:|$)").expect("a valid pattern"));
 
@@ -774,6 +782,20 @@ mod tests {
             ["/a", "--line", "7", "/a/b.rs"]
         );
         assert_eq!(args("vscode", "/a/b.rs", None, None), ["/a/b.rs"]);
+    }
+
+    #[test]
+    fn position_patterns_preserve_path_colons_and_written_digits() {
+        let target = r"C:\work\file.rs:007:02";
+        let parsed = parse_target(target).map(|placed| (placed.path, placed.line, placed.column));
+        assert_eq!(
+            parsed,
+            Some((r"C:\work\file.rs", "007".into(), Some("02".into())))
+        );
+        assert!(parse_target(":7").is_none());
+
+        assert!(NUMBER_SEGMENT.is_match("/work/notes:42:part.txt"));
+        assert!(!NUMBER_SEGMENT.is_match("/work/notes:42x"));
     }
 
     #[test]

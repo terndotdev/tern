@@ -3,53 +3,58 @@
 //! opened with it, and closed when the session is revoked; the environment descriptor; and the
 //! runtime file `tern-server --own` keeps while it listens.
 
-use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde_json::Value;
-use tern_server::own::{self, Own};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tern_server::own::Own;
+use tern_server_wire::encoding::base64url;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio::process::Command;
+
+use crate::common::{TestResult, connect, connect_with_status, serve_on_loopback};
 
 const SERVER: &str = env!("CARGO_BIN_EXE_tern-server");
 
-async fn start(dir: &Path) -> (Arc<Own>, u16) {
-    let own = Own::open(dir, dir).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(own::serve(listener, own.clone()));
-    (own, port)
+async fn start(dir: &Path) -> TestResult<(Arc<Own>, u16)> {
+    let own = Own::open(dir, dir)?;
+    let address = serve_on_loopback(own.clone()).await?;
+    Ok((own, address.port()))
 }
 
 /// One HTTP request: the status and body of its answer.
-async fn http(port: u16, method: &str, path: &str, body: &str) -> (u16, String) {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+async fn http(port: u16, method: &str, path: &str, body: &str) -> TestResult<(u16, String)> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\
          Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
-    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.write_all(request.as_bytes()).await?;
     let mut response = String::new();
     tokio::time::timeout(
         Duration::from_secs(10),
         stream.read_to_string(&mut response),
     )
     .await
-    .unwrap()
-    .unwrap();
-    let (head, body) = response.split_once("\r\n\r\n").unwrap();
-    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-    (status, body.to_owned())
+    .map_err(|_| "timed out waiting for the test HTTP response")??;
+    let (head, body) = response
+        .split_once("\r\n\r\n")
+        .ok_or("test HTTP response ended before its header terminator")?;
+    let status = head
+        .split_ascii_whitespace()
+        .nth(1)
+        .ok_or("test HTTP response has no status code")?
+        .parse()?;
+    Ok((status, body.to_owned()))
 }
 
 /// Trades `code` for a session as tern's connect form does.
-async fn pair(port: u16, code: &str) -> (u16, Value) {
+async fn pair(port: u16, code: &str) -> TestResult<(u16, Value)> {
     let form = url::form_urlencoded::Serializer::new(String::new())
         .append_pair(
             "grant_type",
@@ -68,84 +73,64 @@ async fn pair(port: u16, code: &str) -> (u16, Value) {
         .append_pair("client_device_type", "desktop")
         .append_pair("client_os", "macOS")
         .finish();
-    let (status, body) = http(port, "POST", "/oauth/token", &form).await;
-    (status, serde_json::from_str(&body).unwrap())
-}
-
-async fn connect(
-    port: u16,
-    token: &str,
-) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>, u16> {
-    let mut request = format!("ws://127.0.0.1:{port}/ws")
-        .into_client_request()
-        .unwrap();
-    request
-        .headers_mut()
-        .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    match tokio_tungstenite::connect_async(request).await {
-        Ok((socket, _)) => Ok(socket),
-        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
-            Err(response.status().as_u16())
-        }
-        Err(error) => panic!("{error}"),
-    }
+    let (status, body) = http(port, "POST", "/oauth/token", &form).await?;
+    Ok((status, serde_json::from_str(&body)?))
 }
 
 /// The session id a token names.
-fn session_id(token: &str) -> String {
-    let payload = token.split('.').next().unwrap();
-    let standard: String = payload
-        .chars()
-        .map(|c| match c {
-            '-' => '+',
-            '_' => '/',
-            c => c,
-        })
-        .collect();
-    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let (mut bits, mut count, mut bytes) = (0_u32, 0, Vec::new());
-    for byte in standard.bytes() {
-        bits = (bits << 6) | alphabet.iter().position(|c| *c == byte).unwrap() as u32;
-        count += 6;
-        if count >= 8 {
-            count -= 8;
-            bytes.push((bits >> count) as u8);
-        }
-    }
-    let claims: Value = serde_json::from_slice(&bytes).unwrap();
-    claims["sid"].as_str().unwrap().to_owned()
+fn session_id(token: &str) -> TestResult<String> {
+    let (payload, _) = token
+        .split_once('.')
+        .ok_or("test session token has no separator")?;
+    let bytes = base64url(payload).ok_or("test session token payload is not base64url")?;
+    let claims: Value = serde_json::from_slice(&bytes)?;
+    Ok(claims["sid"]
+        .as_str()
+        .ok_or("test session token has no id")?
+        .to_owned())
 }
 
 #[tokio::test]
-async fn a_minted_code_pairs_once_and_revocation_closes_the_socket() {
-    let dir = tempfile::tempdir().unwrap();
-    let (own, port) = start(dir.path()).await;
+async fn a_minted_code_pairs_once_and_revocation_closes_the_socket() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let (own, port) = start(dir.path()).await?;
 
     // Minted from another process while own mode holds the folder, as tern mints one.
-    let output = Command::new(SERVER)
-        .args(["auth", "pairing", "create", "--base-dir"])
+    let mut mint = Command::new(SERVER);
+    mint.kill_on_drop(true);
+    mint.args(["auth", "pairing", "create", "--base-dir"])
         .arg(dir.path())
-        .args(["--json", "--label", "tern", "--ttl", "2m"])
-        .output()
-        .unwrap();
+        .args(["--json", "--label", "tern", "--ttl", "2m"]);
+    let output = tokio::time::timeout(Duration::from_secs(10), mint.output())
+        .await
+        .map_err(|_| "test server did not mint a pairing code in time")??;
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let minted: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let code = minted["credential"].as_str().unwrap();
+    let minted: Value = serde_json::from_slice(&output.stdout)?;
+    let code = minted["credential"]
+        .as_str()
+        .ok_or("minted response has no pairing code")?;
     assert_eq!(minted["label"], "tern");
 
-    let (status, answer) = pair(port, code).await;
+    let (status, answer) = pair(port, code).await?;
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["token_type"], "Bearer");
-    let token = answer["access_token"].as_str().unwrap();
+    let token = answer["access_token"]
+        .as_str()
+        .ok_or("pairing response has no token")?;
     // A code works once.
-    assert_eq!(pair(port, code).await.0, 401);
+    assert_eq!(pair(port, code).await?.0, 401);
 
-    let mut socket = connect(port, token).await.unwrap();
-    assert!(own.access.revoke(&session_id(token), 0).unwrap());
+    let address = format!("ws://127.0.0.1:{port}/ws");
+    let mut socket = connect(&address, token).await?;
+    assert!(
+        own.access
+            .revoke(&session_id(token)?, 0)
+            .map_err(|error| format!("revoke test session: {error:?}"))?
+    );
     let closed = tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(Ok(message)) = socket.next().await {
             if message.is_close() {
@@ -155,54 +140,100 @@ async fn a_minted_code_pairs_once_and_revocation_closes_the_socket() {
     })
     .await;
     assert!(closed.is_ok(), "the revoked session's socket stayed open");
-    assert_eq!(connect(port, token).await.err(), Some(401));
+    assert_eq!(
+        connect_with_status(&address, Some(token)).await?.err(),
+        Some(401)
+    );
+    Ok(())
 }
 
 #[tokio::test]
-async fn the_descriptor_names_the_folders_environment() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_own, port) = start(dir.path()).await;
-    let (status, body) = http(port, "GET", "/.well-known/tern/environment", "").await;
+async fn the_descriptor_names_the_folders_environment() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let (_own, port) = start(dir.path()).await?;
+    let (status, body) = http(port, "GET", "/.well-known/tern/environment", "").await?;
     assert_eq!(status, 200);
-    let descriptor: Value = serde_json::from_str(&body).unwrap();
-    let id = std::fs::read_to_string(dir.path().join("userdata/environment-id")).unwrap();
+    let descriptor: Value = serde_json::from_str(&body)?;
+    let id = std::fs::read_to_string(dir.path().join("userdata/environment-id"))?;
     assert_eq!(descriptor["environmentId"], id.trim());
     assert_eq!(descriptor["orchestrationProtocolVersion"], 2);
     assert_eq!(descriptor["capabilities"]["accessTokenRenewal"], true);
     // An app from before #910 asks at the former route.
-    let former = http(port, "GET", "/.well-known/t3/environment", "").await;
+    let former = http(port, "GET", "/.well-known/t3/environment", "").await?;
     assert_eq!(former, (200, body));
+    Ok(())
 }
 
-#[test]
-fn own_mode_keeps_a_runtime_file_while_it_listens() {
-    let dir = tempfile::tempdir().unwrap();
+#[tokio::test]
+async fn own_mode_keeps_a_runtime_file_while_it_listens() -> TestResult {
+    let dir = tempfile::tempdir()?;
     let mut child = Command::new(SERVER)
         .args(["--listen", "127.0.0.1:0", "--no-dev-session", "--own"])
         .arg(dir.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("server stdout was not piped")?);
     let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let port: u16 = line.trim().rsplit(':').next().unwrap().parse().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), stdout.read_line(&mut line))
+        .await
+        .map_err(|_| "test server did not announce its listener")??;
+    let port: u16 = line
+        .trim()
+        .rsplit_once(':')
+        .ok_or("missing listener port")?
+        .1
+        .parse()?;
+    let pid = child.id().ok_or("test server already exited")?;
     let file = dir.path().join("userdata/server-runtime.json");
-    let runtime: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let runtime: Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
     assert_eq!(runtime["port"], port);
-    assert_eq!(runtime["pid"], child.id());
+    assert_eq!(runtime["pid"], pid);
     assert_eq!(runtime["origin"], format!("http://127.0.0.1:{port}"));
 
-    terminate(child.id());
-    child.wait().unwrap();
+    let mut terminate = Command::new("kill");
+    terminate
+        .args(["-TERM", &pid.to_string()])
+        .kill_on_drop(true);
+    let status = tokio::time::timeout(Duration::from_secs(10), terminate.status())
+        .await
+        .map_err(|_| "sending SIGTERM to the test server timed out")??;
+    assert!(status.success(), "sending SIGTERM failed: {status}");
+    tokio::time::timeout(Duration::from_secs(10), child.wait())
+        .await
+        .map_err(|_| "test server did not exit after SIGTERM")??;
     assert!(!file.exists(), "the runtime file outlived the server");
+    Ok(())
 }
 
-fn terminate(pid: u32) {
-    Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .status()
-        .unwrap();
+#[tokio::test]
+async fn a_truncated_http_response_fails_the_fixture_request() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = async {
+        let (mut peer, _) = listener.accept().await?;
+        // Drain this request's headers, so closing the peer does not reset the connection.
+        let mut headers = Vec::new();
+        while !headers.ends_with(b"\r\n\r\n") {
+            headers.push(peer.read_u8().await?);
+        }
+        peer.write_all(b"HTTP/1.1 200 OK\r\n").await?;
+        peer.shutdown().await
+    };
+    let (response, sent) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(http(port, "GET", "/fixture", ""), server)
+    })
+    .await?;
+    sent?;
+    let Err(error) = response else {
+        return Err("truncated fixture response reported success".into());
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("ended before its header terminator"),
+        "{error}"
+    );
+    Ok(())
 }

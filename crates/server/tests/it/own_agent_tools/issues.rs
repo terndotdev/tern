@@ -58,7 +58,7 @@ enum WriteResponse {
 }
 
 impl FakeGitHub {
-    async fn install(own: &Own, scratch: &Path) -> Self {
+    async fn install(own: &Own, scratch: &Path) -> TestResult<Self> {
         Self::install_with_pause(own, scratch, None).await
     }
 
@@ -66,7 +66,7 @@ impl FakeGitHub {
         own: &Own,
         scratch: &Path,
         pause: Option<Arc<PauseLookup>>,
-    ) -> Self {
+    ) -> TestResult<Self> {
         // Use the existing loopback-only test CA and leaf, never native roots.
         const CA: &[u8] =
             include_bytes!("../../../../server-terminals/tests/fixtures/preview-test-ca.der");
@@ -75,23 +75,21 @@ impl FakeGitHub {
         const KEY: &[u8] =
             include_bytes!("../../../../server-terminals/tests/fixtures/preview-test-key.der");
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(CertificateDer::from(CA)).unwrap();
+        roots.add(CertificateDer::from(CA))?;
         let server = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(
             vec![CertificateDer::from(CERT)],
             PrivatePkcs8KeyDer::from(KEY).into(),
-        )
-        .unwrap();
+        )?;
         let acceptor = TlsAcceptor::from(Arc::new(server));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let host = listener.local_addr().unwrap().to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let host = listener.local_addr()?.to_string();
         let bin = scratch.join("fake-bin");
-        std::fs::create_dir(&bin).unwrap();
+        std::fs::create_dir(&bin)?;
         let gh = bin.join("gh");
         let auth_log = scratch.join("fake-gh.log");
         std::fs::write(
@@ -103,9 +101,8 @@ printf '%s\n' "$4" >> "$AUTH_LOG"
 test "$1 $2 $3 $4" = "auth token --hostname $FAKE_HOST"
 printf '%s\n' issue-fixture-token
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        )?;
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700))?;
         let credentials = Credentials::new(
             [
                 (OsString::from("PATH"), bin.into_os_string()),
@@ -151,22 +148,30 @@ printf '%s\n' issue-fixture-token
                     .unwrap();
             }
         });
-        Self {
+        Ok(Self {
             host,
             requests,
             rest,
             worker,
             auth_log,
-        }
+        })
     }
 
     fn url(&self, path: &str) -> String {
         format!("https://{}/{path}", self.host)
     }
 
-    fn counts(&self) -> (usize, usize) {
-        let creds = std::fs::read_to_string(&self.auth_log).unwrap_or_default();
-        (creds.lines().count(), self.requests.lock().unwrap().len())
+    fn counts(&self) -> TestResult<(usize, usize)> {
+        let creds = match std::fs::read_to_string(&self.auth_log) {
+            Ok(creds) => creds,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
+        let requests = self
+            .requests
+            .lock()
+            .map_err(|_| "fake GitHub request log lock is poisoned")?;
+        Ok((creds.lines().count(), requests.len()))
     }
 }
 
@@ -399,7 +404,7 @@ async fn setup(
     let (own, address) = start_own_with(base, tools).await?;
     fake_provider::attach_paused(&own);
     let mut socket = open(&address).await?;
-    let forge = FakeGitHub::install_with_pause(&own, base, pause).await;
+    let forge = FakeGitHub::install_with_pause(&own, base, pause).await?;
     for (id, repo) in [(PROJECT, "demo"), ("same", "demo"), ("other", "other")] {
         project(&mut socket, base, id, id).await?;
         let root = base.join(id);
@@ -420,15 +425,12 @@ async fn setup(
 }
 
 async fn live_agent(own: &Own, address: &str, socket: &mut Socket) -> TestResult<McpClient> {
-    let mut changes = own.db.changes();
+    let changes = own.db.changes();
     dispatch(socket, replay::message(THREAD, 0)).await?;
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while own.shell.thread_shell(THREAD).unwrap()["activityRunStatus"] != "running" {
-            changes.changed().await.unwrap();
-        }
+    wait_for_shell(own, changes, THREAD, |shell| {
+        shell["activityRunStatus"] == "running"
     })
-    .await
-    .unwrap();
+    .await?;
     let (token, _) = own
         .turns
         .mcp
@@ -468,7 +470,7 @@ async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract()
         thread("issue-reader", "caller-project", "Issue reader"),
     )
     .await?;
-    let forge = FakeGitHub::install(&own, base.path()).await;
+    let forge = FakeGitHub::install(&own, base.path()).await?;
     for (id, repo) in [
         ("caller-project", "demo"),
         ("same-repo", "demo"),
@@ -522,7 +524,7 @@ async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract()
         "IssueProjectNotFoundError"
     );
     assert_eq!(
-        forge.counts(),
+        forge.counts()?,
         (0, 0),
         "denials send neither credential nor API requests"
     );
@@ -617,7 +619,7 @@ async fn stored_issue_links_need_no_forge_and_cannot_be_read_with_a_foreign_thre
     project(&mut socket, base.path(), "p", "Issue project").await?;
     dispatch(&mut socket, thread("with-link", "p", "Copied thread")).await?;
     dispatch(&mut socket, thread("empty", "p", "Older thread")).await?;
-    let forge = FakeGitHub::install(&own, base.path()).await;
+    let forge = FakeGitHub::install(&own, base.path()).await?;
     let link = json!({
         "projectId": "copied-project", "tracker": "github", "host": forge.host,
         "scope": "acme/copied", "key": "11", "url": forge.url("acme/copied/issues/11"),
@@ -652,6 +654,6 @@ async fn stored_issue_links_need_no_forge_and_cannot_be_read_with_a_foreign_thre
         refusal(&outside.invoke(LINKS, json!({}), &[]).await)["_tag"],
         "IssueThreadRequiredError"
     );
-    assert_eq!(forge.counts(), (0, 0));
+    assert_eq!(forge.counts()?, (0, 0));
     Ok(())
 }

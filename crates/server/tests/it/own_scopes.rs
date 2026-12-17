@@ -2,7 +2,6 @@
 //! upstream refused the same calls in `tests/fixtures/scopes.json` (recorded with
 //! `tests/fixtures/record-scopes.ts`).
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -11,11 +10,10 @@ use serde_json::{Value, json};
 use tern_protocol::server::{GET_SETTINGS, ServerSettings, UPDATE_SETTINGS};
 use tern_protocol::usage::GET_SUMMARY;
 use tern_server::own::access::{Client, Issue, SESSION_TTL_MS};
-use tern_server::own::{self, Own};
-use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+use crate::common::{Socket, TestResult, connect, serve_on_loopback};
+use tern_server::own::Own;
 
 const FIXTURE: &str = include_str!("../fixtures/scopes.json");
 
@@ -33,9 +31,7 @@ struct Case {
     exit: Value,
 }
 
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
-async fn open(own: &Arc<Own>, port: u16, scopes: &[String]) -> Socket {
+async fn open(own: &Own, port: u16, scopes: &[String]) -> TestResult<Socket> {
     let issued = own
         .access
         .issue(
@@ -50,50 +46,42 @@ async fn open(own: &Arc<Own>, port: u16, scopes: &[String]) -> Socket {
             },
             jiff::Timestamp::now().as_millisecond(),
         )
-        .unwrap();
-    let mut request = format!("ws://127.0.0.1:{port}/ws")
-        .into_client_request()
-        .unwrap();
-    request.headers_mut().insert(
-        "authorization",
-        format!("Bearer {}", issued.token).parse().unwrap(),
-    );
-    tokio_tungstenite::connect_async(request).await.unwrap().0
+        .map_err(|error| format!("issue test scope session: {error:?}"))?;
+    connect(&format!("ws://127.0.0.1:{port}/ws"), &issued.token).await
 }
 
-/// Sends one request and returns its exit, acknowledging chunks on the way.
-async fn call(socket: &mut Socket, id: u64, tag: &str, payload: &Value) -> Value {
+/// Sends one request and returns its exit, skipping unrelated frames.
+async fn call(socket: &mut Socket, id: u64, tag: &str, payload: &Value) -> TestResult<Value> {
     call_raw(socket, id, tag, &payload.to_string()).await
 }
 
-async fn call_raw(socket: &mut Socket, id: u64, tag: &str, payload: &str) -> Value {
+async fn call_raw(socket: &mut Socket, id: u64, tag: &str, payload: &str) -> TestResult<Value> {
     let tag = json!(tag);
     let request =
         format!(r#"{{"_tag":"Request","id":"{id}","tag":{tag},"payload":{payload},"headers":[]}}"#);
-    socket.send(Message::text(request)).await.unwrap();
+    socket.send(Message::text(request)).await?;
     let key = id.to_string();
     loop {
         let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
             .await
-            .expect("an answer in time")
-            .unwrap()
-            .unwrap();
+            .map_err(|_| format!("scope test request {id} timed out"))?
+            .ok_or_else(|| format!("scope test socket closed before request {id} exited"))??;
         let Message::Text(text) = message else {
             continue;
         };
-        let message: Value = serde_json::from_str(&text).unwrap();
+        let message: Value = serde_json::from_str(&text)?;
         for message in message.as_array().cloned().unwrap_or_else(|| vec![message]) {
             if message["_tag"] == "Exit" && message["requestId"] == key.as_str() {
-                return message["exit"].clone();
+                return Ok(message["exit"].clone());
             }
         }
     }
 }
 
 #[tokio::test]
-async fn custom_prices_require_the_settings_scopes() {
-    let dir = tempfile::tempdir().unwrap();
-    let own = Own::open(dir.path(), dir.path()).unwrap();
+async fn custom_prices_require_the_settings_scopes() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let own = Own::open(dir.path(), dir.path())?;
     own.settings
         .update(&json!({ "patch": { "mcpServers": { "fixture": {
             "transport": { "type": "http", "url": "https://mcp.example.invalid/", "headers": [
@@ -101,12 +89,10 @@ async fn custom_prices_require_the_settings_scopes() {
             ]}
         }}}}))
         .await
-        .unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(own::serve(listener, own.clone()));
-    let mut reader = open(&own, port, &["orchestration:read".into()]).await;
-    let mut writer = open(&own, port, &["settings:write".into()]).await;
+        .map_err(|error| format!("seed test settings: {error}"))?;
+    let port = serve_on_loopback(own.clone()).await?.port();
+    let mut reader = open(&own, port, &["orchestration:read".into()]).await?;
+    let mut writer = open(&own, port, &["settings:write".into()]).await?;
     let patch = json!({ "patch": {
         "usagePriceOverrides": { "example": {
             "inputCostPerMillionTokens": 1, "outputCostPerMillionTokens": 2
@@ -114,21 +100,27 @@ async fn custom_prices_require_the_settings_scopes() {
         "usageModelAliases": {"preview": "example"},
     }});
 
-    async fn denied(socket: &mut Socket, method: &str, input: &Value, permission: &str) {
-        let failure = call(socket, 1, method, input).await;
+    async fn denied(
+        socket: &mut Socket,
+        method: &str,
+        input: &Value,
+        permission: &str,
+    ) -> TestResult {
+        let failure = call(socket, 1, method, input).await?;
         assert_eq!(failure["_tag"], "Failure", "{failure}");
         assert_eq!(
             failure["cause"][0]["error"]["requiredPermission"], permission,
             "{failure}"
         );
+        Ok(())
     }
-    denied(&mut reader, UPDATE_SETTINGS, &patch, "settings:write").await;
-    denied(&mut writer, GET_SETTINGS, &json!({}), "orchestration:read").await;
-    denied(&mut reader, GET_SUMMARY, &json!({}), "diagnostics:read").await;
+    denied(&mut reader, UPDATE_SETTINGS, &patch, "settings:write").await?;
+    denied(&mut writer, GET_SETTINGS, &json!({}), "orchestration:read").await?;
+    denied(&mut reader, GET_SUMMARY, &json!({}), "diagnostics:read").await?;
 
-    let old = call(&mut reader, 2, GET_SETTINGS, &json!({})).await;
+    let old = call(&mut reader, 2, GET_SETTINGS, &json!({})).await?;
     assert_eq!(old["value"]["usagePriceOverrides"], json!({}));
-    let updated = call(&mut writer, 2, UPDATE_SETTINGS, &patch).await;
+    let updated = call(&mut writer, 2, UPDATE_SETTINGS, &patch).await?;
     assert_eq!(updated["_tag"], "Success", "{updated}");
     let duplicate = call_raw(
         &mut writer,
@@ -136,45 +128,45 @@ async fn custom_prices_require_the_settings_scopes() {
         UPDATE_SETTINGS,
         r#"{"patch":{"usageModelAliases":{"preview":"wrong","preview":null}}}"#,
     )
-    .await;
+    .await?;
     assert_eq!(duplicate["_tag"], "Failure", "{duplicate}");
     assert_eq!(
         duplicate["cause"][0]["error"]["_tag"], "ServerSettingsError",
         "{duplicate}"
     );
 
-    let read = call(&mut reader, 3, GET_SETTINGS, &json!({})).await;
+    let read = call(&mut reader, 3, GET_SETTINGS, &json!({})).await?;
     assert_eq!(read["value"], updated["value"]);
     assert!(!read.to_string().contains("fake-bearer"));
     assert_eq!(
         read["value"]["mcpServers"]["fixture"]["transport"]["headers"][0]["valueRedacted"],
         true
     );
-    let parsed: ServerSettings = serde_json::from_value(read["value"].clone()).unwrap();
+    let parsed: ServerSettings = serde_json::from_value(read["value"].clone())?;
     assert_eq!(parsed.usage_prices.usage_price_overrides.len(), 1);
     assert_eq!(
         parsed.usage_prices.usage_model_aliases["preview"],
         "example"
     );
+    Ok(())
 }
 
 #[tokio::test]
-async fn refuses_what_upstream_refuses() {
-    let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+async fn refuses_what_upstream_refuses() -> TestResult {
+    let fixture: Fixture = serde_json::from_str(FIXTURE)?;
     assert!(!fixture.cases.is_empty(), "scopes.json holds no cases");
-    let dir = tempfile::tempdir().unwrap();
-    let own = Own::open(dir.path(), dir.path()).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(own::serve(listener, own.clone()));
+    let dir = tempfile::tempdir()?;
+    let own = Own::open(dir.path(), dir.path())?;
+    let port = serve_on_loopback(own.clone()).await?.port();
     for (id, case) in (1..).zip(&fixture.cases) {
-        let mut socket = open(&own, port, &case.scopes).await;
+        let mut socket = open(&own, port, &case.scopes).await?;
         assert_eq!(case.exit["_tag"], "Failure", "{}", case.name);
-        let exit = call(&mut socket, id, &case.tag, &case.payload).await;
+        let exit = call(&mut socket, id, &case.tag, &case.payload).await?;
         assert_eq!(exit, case.exit, "{}", case.name);
     }
     // With the scope, the same call reaches the method.
-    let mut socket = open(&own, port, &["orchestration:read".to_owned()]).await;
-    let exit = call(&mut socket, 99, "server.probe", &json!({})).await;
+    let mut socket = open(&own, port, &["orchestration:read".to_owned()]).await?;
+    let exit = call(&mut socket, 99, "server.probe", &json!({})).await?;
     assert_eq!(exit["_tag"], "Success");
+    Ok(())
 }
