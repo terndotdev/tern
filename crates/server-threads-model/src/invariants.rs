@@ -8,6 +8,7 @@ use crate::threads::opens::record_open;
 use crate::turns::stream::{Filter, Mode};
 
 mod decide;
+mod intake;
 
 const CASES: usize = 1_000;
 /// The least time between two deliveries of one message (`stream`'s `THROTTLE_MS`).

@@ -9,32 +9,7 @@ use serde_json::{Value, json};
 use super::Turns;
 use crate::threads::thread;
 
-pub use tern_server_threads_model::turns::selection::{Plan, Transition};
-
-/// `canonicalModelSelectionOptions`: each option as its id and its value's text.
-fn options(selection: &Value) -> Vec<(String, String)> {
-    let mut options: Vec<(String, String)> = selection["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|option| {
-            let value = match &option["value"] {
-                Value::String(text) => text.clone(),
-                other => other.to_string(),
-            };
-            (option["id"].as_str().unwrap_or_default().to_owned(), value)
-        })
-        .collect();
-    options.sort();
-    options
-}
-
-/// `modelSelectionsEqual`.
-pub fn selections_equal(left: &Value, right: &Value) -> bool {
-    left["instanceId"] == right["instanceId"]
-        && left["model"] == right["model"]
-        && options(left) == options(right)
-}
+pub use tern_server_threads_model::turns::selection::{Plan, Transition, selections_equal};
 
 /// A session bound to the thread, as the plan reads it.
 struct Bound {
