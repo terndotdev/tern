@@ -7,8 +7,6 @@
 //!
 //! The crate keeps the name of the provider bridge it was written for (`bridge/`).
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod codec;
 pub mod peer;
 pub mod process;

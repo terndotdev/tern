@@ -7,8 +7,6 @@
 //! servers it reads at once (`servers`) with their answers summed (`merge`).
 //! The page is in `tern-usage-view`.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod chart;
 pub mod format;
 pub mod limits;

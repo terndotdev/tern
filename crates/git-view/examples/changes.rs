@@ -3,8 +3,6 @@
 //! recorded in a scratch repository, and opening or copying a file does
 //! nothing.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use tern_git_view::changes_panel::{ChangesEvent, ChangesPanel};

@@ -18,8 +18,6 @@
 //! - [`mcp_bridge`]: how an agent reaches the thread's MCP server, as `tern-server` subcommands.
 //! - [`probe`]: a check of a local agent, for its provider row.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 mod host;
 pub(crate) mod instance;
 mod mcp;

@@ -2,8 +2,6 @@
 //! run under way, which the composer's queue shows and changes, who sent a
 //! message, and the attachments a message carries.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use tern_protocol::ids::{RunId, ScheduledTaskId, ThreadId};
 
 /// Who sent a user message, when it was not the user.

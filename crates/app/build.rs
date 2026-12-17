@@ -1,7 +1,5 @@
 //! Embeds the tern icon in tern.exe. Other targets skip it.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use std::path::Path;
 
 use embed_resource::{CompilationResult, ParamsIncludeDirs};

@@ -4,8 +4,6 @@
 //! project's paths. A file opened shows its crumbs over a stand-in for its
 //! text, with the tree beside it, as the app lays the tab out.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;

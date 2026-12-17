@@ -5,8 +5,6 @@
 //! L switch between the cost, the tokens and the limits, which only the app
 //! draws. Closing the page and allowing access print what they would do.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Theme};
 use gpui_kit::*;
 use tern_ui::text;

@@ -4,8 +4,6 @@
 //! panel, where palettes and dialogs open, the language a window shows its
 //! text in, and drawing a view again from what it measured.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod assets;
 pub mod avatar;
 pub mod banner;

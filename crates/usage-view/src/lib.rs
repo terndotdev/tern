@@ -6,8 +6,6 @@
 //! The app opens it, puts its functions in [`host::Host`] and binds Esc to
 //! [`ClosePage`] in its key context, [`CONTEXT`].
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 mod chart;
 pub mod host;
 mod limits;

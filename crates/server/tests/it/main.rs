@@ -1,8 +1,6 @@
 //! tern-server's integration tests, in one binary so a change links the server once. A new file
 //! here is a module below.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 mod allocator_setting;
 mod bridge;
 mod claude_pipe;

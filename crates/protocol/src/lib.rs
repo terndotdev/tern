@@ -4,8 +4,6 @@
 //! client or server needs it, so the crate grows with the port instead of
 //! mirroring the whole TypeScript package up front.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod activity;
 pub mod attachments;
 pub mod command;

@@ -1,5 +1,3 @@
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! How tern-server writes what upstream writes: just enough of Effect Schema (`schema`) and
 //! Effect's `Base64Url` (`encoding`), the Effect RPC envelope on `/ws` (`envelope`), the answer an RPC handler gives ([`Answer`]), times as
 //! `toISOString` writes them (`time`), `encodeURIComponent` (`uri`), `util.stripVTControlCharacters` (`vt`), and the body of an HTTP

@@ -1,7 +1,5 @@
 //! The provider-independent device service in own mode.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 mod agent;
 mod cloud;
 mod host;

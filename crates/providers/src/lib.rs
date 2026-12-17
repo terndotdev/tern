@@ -4,8 +4,6 @@
 //! and the Claude accounts tern keeps, adding an account to an agent, and
 //! which Claude account tern switches to and when.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod account_setup;
 pub mod accounts;
 pub mod claude_accounts;

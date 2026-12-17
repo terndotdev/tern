@@ -1,5 +1,3 @@
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! Threads' and turns' decisions, apart from the processes, store and bridge they act on: what a
 //! thread command decides, the events and effects to commit or why it is refused
 //! (`threads::plan`), the domain event a run decides (`turns::domain`), the child work a run owns and ends with it

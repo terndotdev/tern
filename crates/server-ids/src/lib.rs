@@ -7,8 +7,6 @@
 //! rows upstream's adapter writes. `allocate.project` is not ported, since nothing outside
 //! upstream's tests makes it.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use tern_server_wire::uri::encode_uri_component;
 
 /// `joinId(prefix, ...parts)`.

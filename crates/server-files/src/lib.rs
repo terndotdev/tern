@@ -1,5 +1,3 @@
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! The stateless reads: host resources, filesystem browsing, project file
 //! reads and search, and a folder's Git branches, answered word for word as
 //! upstream answers them. They only read the disk, apart from [`tree`], which copies a

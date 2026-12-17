@@ -6,8 +6,6 @@
 //! shell tern holds has no guest requests or background wakes, so those
 //! cases are left out.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod badge;
 pub mod mode;
 pub mod mutes;

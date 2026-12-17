@@ -11,8 +11,6 @@
 //! store each command's output in its item), so own mode keeps no live tails; they come with the
 //! drivers that send deltas, at the cutover.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 mod tables;
 pub mod terminal;
 

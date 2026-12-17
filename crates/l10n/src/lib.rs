@@ -1,8 +1,6 @@
 //! The languages tern speaks, and picking a feature's text by them. GPUI-free:
 //! `tern-ui`'s `text` module reads the language a window shows.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 mod locale;
 
 pub use locale::Locale;

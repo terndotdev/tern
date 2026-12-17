@@ -1,5 +1,3 @@
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 mod app_nap;
 mod claude_accounts;
 mod claude_profiles;

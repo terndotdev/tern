@@ -2,8 +2,6 @@
 //! frame, the Xcode tern reads simulator art from, the debug tab that mirrors
 //! another Mac app, and where a screen's picture is drawn.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 #[cfg(target_os = "macos")]
 pub mod device_art;
 pub mod device_list;

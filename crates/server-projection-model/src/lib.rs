@@ -1,5 +1,3 @@
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! The read model's decisions, apart from the database they are read from: a shell row turned
 //! into the thread shell upstream sends and the items the shell stream sends for the events it
 //! follows (`shell`), how thread search folds, tokenizes, grades and cuts a message (`search`),

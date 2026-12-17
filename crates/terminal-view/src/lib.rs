@@ -2,8 +2,6 @@
 //! conversation that the thread's terminals sit in. The workspace keeps
 //! which terminals each server's threads have and lays the drawer out.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod drawer;
 pub mod terminal_view;
 pub mod text;

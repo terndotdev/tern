@@ -4,8 +4,6 @@
 //! header, the search and the footer belong to the app and show here only as
 //! the group's badge and name. Clicks do nothing.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use std::collections::BTreeSet;
 
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};

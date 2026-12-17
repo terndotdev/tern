@@ -1,5 +1,4 @@
 //! Native MCP Streamable HTTP and the bearer credentials of provider sessions.
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod provider_tools;
 mod transport;

@@ -2,8 +2,6 @@
 //! `cargo run -p tern-devices-view --example device_list`. Nothing it shows
 //! is a real device, and its buttons reach no server.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use std::rc::Rc;
 
 use gpui_kit::component::Theme;

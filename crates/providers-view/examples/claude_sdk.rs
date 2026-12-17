@@ -5,8 +5,6 @@
 //! computer's server), `installing`, `failed`, `installed`, `local` or
 //! `dialog`. The buttons do nothing.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use gpui_kit::component::{ActiveTheme as _, Theme, WindowExt as _};
 use gpui_kit::*;
 use serde_json::json;

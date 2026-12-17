@@ -2,8 +2,6 @@
 //! stash holds, the thread's pull request, the dialogs of the Git actions
 //! and the stashes, and checking a pull request out for a new thread.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod changes_panel;
 pub mod checkout;
 pub mod git_actions;
