@@ -73,6 +73,20 @@ struct Shared {
 }
 
 impl Shared {
+    fn with_state<T, R>(
+        &self,
+        state: &Mutex<T>,
+        operation: impl FnOnce(&mut T) -> R,
+    ) -> Result<R, CallError> {
+        match state.lock() {
+            Ok(mut state) => return Ok(operation(&mut state)),
+            Err(poisoned) => drop(poisoned),
+        }
+        tracing::warn!("the bridge peer state is poisoned; closing the connection");
+        self.close();
+        Err(CallError::Closed)
+    }
+
     fn send(&self, message: &Message) -> Result<(), CallError> {
         if self.closed.load(Ordering::Acquire) {
             return Err(CallError::Closed);
@@ -96,7 +110,7 @@ pub struct Peer {
 impl Peer {
     /// Starts reading and writing. Notifications go to `notifications` in
     /// order, and reading waits while that queue is full. The returned task
-    /// ends once the reading side does.
+    /// ends when reading ends or writing fails.
     pub fn spawn<R, W>(
         reader: R,
         writer: W,
@@ -117,8 +131,28 @@ impl Peer {
             closed: AtomicBool::new(false),
             closed_tx,
         });
-        tokio::spawn(write(writer, lines));
-        let reading = tokio::spawn(read(reader, shared.clone(), handler, notifications));
+        let writing = tokio::spawn(write(writer, lines));
+        let reading = tokio::spawn({
+            let shared = shared.clone();
+            async move {
+                let reading = read(reader, &shared, handler, notifications);
+                tokio::pin!(reading);
+                tokio::select! {
+                    biased;
+                    () = &mut reading => {}
+                    result = writing => match result {
+                        // An intentional half-close still lets the peer read replies.
+                        Ok(Ok(())) => reading.await,
+                        Ok(Err(error)) => tracing::warn!(%error, "could not write to the bridge peer"),
+                        Err(error) => tracing::warn!(
+                            panicked = error.is_panic(),
+                            "the bridge writer task failed"
+                        ),
+                    }
+                }
+                shared.close();
+            }
+        });
         (Self { shared }, reading)
     }
 
@@ -128,10 +162,7 @@ impl Peer {
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, answer) = oneshot::channel();
         self.shared
-            .pending
-            .lock()
-            .expect("pending lock")
-            .insert(id, sender);
+            .with_state(&self.shared.pending, |pending| pending.insert(id, sender))?;
         let mut guard = CancelOnDrop {
             shared: &self.shared,
             id,
@@ -143,11 +174,9 @@ impl Peer {
             params,
         }) {
             guard.armed = false;
-            self.shared
-                .pending
-                .lock()
-                .expect("pending lock")
-                .remove(&id);
+            let _ = self
+                .shared
+                .with_state(&self.shared.pending, |pending| pending.remove(&id));
             return Err(error);
         }
         let outcome = answer.await;
@@ -203,12 +232,8 @@ impl Drop for CancelOnDrop<'_> {
         }
         let waiting = self
             .shared
-            .pending
-            .lock()
-            .expect("pending lock")
-            .remove(&self.id)
-            .is_some();
-        if waiting {
+            .with_state(&self.shared.pending, |pending| pending.remove(&self.id));
+        if matches!(waiting, Ok(Some(_))) {
             let _ = self.shared.send(&Message::Notification {
                 method: CANCEL.to_owned(),
                 params: json!({ "id": self.id }),
@@ -220,18 +245,17 @@ impl Drop for CancelOnDrop<'_> {
 async fn write<W: AsyncWrite + Unpin>(
     mut writer: W,
     mut lines: mpsc::UnboundedReceiver<Option<String>>,
-) {
+) -> std::io::Result<()> {
     while let Some(Some(line)) = lines.recv().await {
-        if writer.write_all(line.as_bytes()).await.is_err() || writer.flush().await.is_err() {
-            return;
-        }
+        writer.write_all(line.as_bytes()).await?;
+        writer.flush().await?;
     }
-    let _ = writer.shutdown().await;
+    writer.shutdown().await
 }
 
 async fn read<R: AsyncRead + Unpin>(
     reader: R,
-    shared: Arc<Shared>,
+    shared: &Arc<Shared>,
     handler: Arc<dyn Handler>,
     notifications: mpsc::Sender<Notification>,
 ) {
@@ -240,7 +264,11 @@ async fn read<R: AsyncRead + Unpin>(
     loop {
         line.clear();
         match reader.read_until(b'\n', &mut line).await {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
+            Err(error) => {
+                tracing::warn!(%error, "could not read from the bridge peer");
+                break;
+            }
             Ok(_) => {}
         }
         let Ok(text) = std::str::from_utf8(&line) else {
@@ -261,7 +289,10 @@ async fn read<R: AsyncRead + Unpin>(
         match message {
             Message::Response { id, outcome } => {
                 let Id::Number(id) = id else { continue };
-                let waiter = shared.pending.lock().expect("pending lock").remove(&id);
+                let Ok(waiter) = shared.with_state(&shared.pending, |pending| pending.remove(&id))
+                else {
+                    break;
+                };
                 if let Some(waiter) = waiter {
                     let _ = waiter.send(outcome);
                 }
@@ -273,7 +304,10 @@ async fn read<R: AsyncRead + Unpin>(
                 else {
                     continue;
                 };
-                let task = shared.incoming.lock().expect("incoming lock").remove(&id);
+                let Ok(task) = shared.with_state(&shared.incoming, |incoming| incoming.remove(&id))
+                else {
+                    break;
+                };
                 if let Some(task) = task {
                     task.abort();
                     shared.answer(id, Err(RpcError::new(RpcError::CANCELLED, "cancelled")));
@@ -289,37 +323,49 @@ async fn read<R: AsyncRead + Unpin>(
                 }
             }
             Message::Request { id, method, params } => {
-                let mut incoming = shared.incoming.lock().expect("incoming lock");
                 let answering = handler.request(method, params);
                 let task_shared = shared.clone();
                 let task_id = id.clone();
-                let task = tokio::spawn(async move {
-                    let outcome = answering.await;
-                    // Leaving the map first means a late cancel finds nothing
-                    // and sends no second answer.
-                    let mine = task_shared
-                        .incoming
-                        .lock()
-                        .expect("incoming lock")
-                        .remove(&task_id)
-                        .is_some();
-                    if mine {
-                        task_shared.answer(task_id, outcome);
+                let registered = shared.with_state(&shared.incoming, |incoming| {
+                    if shared.closed.load(Ordering::Acquire) {
+                        return false;
                     }
+                    let task = tokio::spawn(async move {
+                        let outcome = answering.await;
+                        // Leaving the map first means a late cancel finds nothing
+                        // and sends no second answer.
+                        let mine = task_shared.with_state(&task_shared.incoming, |incoming| {
+                            incoming.remove(&task_id)
+                        });
+                        if matches!(mine, Ok(Some(_))) {
+                            task_shared.answer(task_id, outcome);
+                        }
+                    });
+                    incoming.insert(id, task.abort_handle());
+                    true
                 });
-                incoming.insert(id, task.abort_handle());
+                if !matches!(registered, Ok(true)) {
+                    break;
+                }
             }
         }
     }
-    shared.close();
 }
 
 impl Shared {
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        // Dropping the waiters ends their requests with `Closed`.
-        self.pending.lock().expect("pending lock").clear();
-        for (_, task) in self.incoming.lock().expect("incoming lock").drain() {
+        // Discard even poisoned state. Dropping waiters ends requests with `Closed`.
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        for (_, task) in self
+            .incoming
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+        {
             task.abort();
         }
         self.closed_tx.send_replace(true);
@@ -473,5 +519,73 @@ mod tests {
         assert_eq!(outcome, Err(CallError::Closed));
         assert_eq!(a.request("echo", Value::Null).await, Err(CallError::Closed));
         assert!(a.is_closed());
+    }
+
+    #[tokio::test]
+    async fn failed_write_ends_requests_even_while_input_is_open() {
+        let (reader, _input) = tokio::io::duplex(256);
+        let (writer, output) = tokio::io::duplex(256);
+        drop(output);
+        let (notifications, _received) = mpsc::channel(1);
+        let (peer, reading) = Peer::spawn(reader, writer, Arc::new(NoRequests), notifications);
+
+        tokio::time::timeout(DEADLINE, async {
+            assert_eq!(
+                peer.request("echo", Value::Null).await,
+                Err(CallError::Closed)
+            );
+            reading.await.unwrap();
+            assert!(peer.is_closed());
+            assert_eq!(peer.notify("tick", Value::Null), Err(CallError::Closed));
+        })
+        .await
+        .expect("write failure closes the peer without waiting for EOF");
+    }
+
+    #[tokio::test]
+    async fn poisoned_pending_state_closes_the_peer() {
+        let ((peer, _), (_remote, _)) = pair();
+        let pending = &peer.shared.pending;
+        let panicked = std::panic::catch_unwind(|| {
+            let _guard = pending.lock().unwrap();
+            panic!("poison the test peer");
+        });
+        assert!(panicked.is_err());
+
+        assert_eq!(
+            peer.request("echo", Value::Null).await,
+            Err(CallError::Closed)
+        );
+        assert!(peer.is_closed());
+    }
+
+    #[tokio::test]
+    async fn malformed_frame_does_not_hide_a_valid_reply() {
+        let (stream, remote) = tokio::io::duplex(256);
+        let (reader, writer) = tokio::io::split(stream);
+        let (remote_reader, mut remote_writer) = tokio::io::split(remote);
+        let (notifications, _received) = mpsc::channel(1);
+        let (peer, _) = Peer::spawn(reader, writer, Arc::new(NoRequests), notifications);
+
+        tokio::time::timeout(DEADLINE, async {
+            let scripted = async {
+                let mut lines = BufReader::new(remote_reader).lines();
+                let request = lines.next_line().await.unwrap().unwrap();
+                assert_eq!(
+                    request,
+                    r#"{"jsonrpc":"2.0","id":1,"method":"echo","params":null}"#
+                );
+                peer.close_input();
+                assert_eq!(lines.next_line().await.unwrap(), None);
+                remote_writer
+                    .write_all(b"not JSON\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":null}\n")
+                    .await
+                    .unwrap();
+            };
+            let (result, ()) = tokio::join!(peer.request("echo", Value::Null), scripted);
+            assert_eq!(result, Ok(Value::Null));
+        })
+        .await
+        .expect("the valid reply reaches the requester");
     }
 }

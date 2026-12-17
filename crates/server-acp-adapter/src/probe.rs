@@ -264,6 +264,10 @@ async fn open(
     })
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the short literal uses supported regex syntax"
+)]
 static AUTHENTICATION_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:authenticat(?:e|ed|es|ing|ion)|credentials?|log(?:[\s-]+)?in)\b")
         .expect("the pattern compiles")
@@ -430,6 +434,10 @@ fn auth_methods(methods: &Value, (command, args): (&str, &[String])) -> Vec<Auth
 
 /// `terminalAuthCommand`: the sign-in command as a shell shows it.
 fn terminal_command(method: &Value, command: &str, args: &[String]) -> Option<String> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the short literal uses supported regex syntax"
+    )]
     static SHELL_SAFE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_@%+=:,./-]+$").expect("the pattern compiles"));
     let token = |token: &str| {

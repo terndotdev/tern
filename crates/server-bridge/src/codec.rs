@@ -203,6 +203,10 @@ impl Message {
         };
         // Compact JSON escapes every newline inside strings, so the line ends
         // only where the message does.
+        #[expect(
+            clippy::expect_used,
+            reason = "Wire serializes only primitives and JSON values with string keys into an in-memory buffer"
+        )]
         let mut line = serde_json::to_string(&wire).expect("a JSON-RPC message serializes");
         line.push('\n');
         line

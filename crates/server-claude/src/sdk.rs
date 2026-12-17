@@ -10,14 +10,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use base64::Engine as _;
 use serde_json::Value;
 
 /// The variable that names the installed SDK's package folder to the Node program.
 pub const FOLDER_VARIABLE: &str = "TERN_CLAUDE_SDK";
 
 /// The SDK's package on npm.
-pub const PACKAGE: &str = "@anthropic-ai/claude-agent-sdk";
+pub use pin_metadata::PACKAGE;
 
 /// The SDK version tern runs, and the SHA-512 of its npm tarball.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,39 +38,20 @@ impl Pin {
     }
 }
 
-/// The lockfile the adapter's packages are installed from, which Dependabot keeps current.
-const LOCKFILE: &str = include_str!("../../../bridge/package-lock.json");
+mod pin_metadata;
 
 /// The pin in `lockfile`: the version and `sha512-` integrity of the SDK's entry.
 pub fn pin_in(lockfile: &str) -> Result<Pin, String> {
-    let lock: Value =
-        serde_json::from_str(lockfile).map_err(|error| format!("unreadable lockfile: {error}"))?;
-    let entry = &lock["packages"][format!("node_modules/{PACKAGE}")];
-    let version = entry["version"]
-        .as_str()
-        .filter(|version| !version.is_empty())
-        .ok_or_else(|| format!("the lockfile pins no version of {PACKAGE}"))?;
-    let sha512 = entry["integrity"]
-        .as_str()
-        .and_then(|integrity| integrity.strip_prefix("sha512-"))
-        .and_then(|digest| {
-            base64::engine::general_purpose::STANDARD
-                .decode(digest)
-                .ok()
-        })
-        .filter(|digest| digest.len() == 64)
-        .ok_or_else(|| format!("the lockfile has no sha512 integrity for {PACKAGE}"))?;
-    Ok(Pin {
-        version: version.to_owned(),
-        sha512,
-    })
+    let (version, sha512) = pin_metadata::parse(lockfile)?;
+    Ok(Pin { version, sha512 })
 }
 
-/// The SDK tern runs. The lockfile is part of the build and a test reads it, so it is always
-/// there.
+/// The SDK tern runs. Its pin is validated and generated at build time.
 pub fn pin() -> &'static Pin {
-    static PIN: LazyLock<Pin> = LazyLock::new(|| {
-        pin_in(LOCKFILE).unwrap_or_else(|error| panic!("bridge/package-lock.json: {error}"))
+    const METADATA: (&str, &[u8]) = include!(concat!(env!("OUT_DIR"), "/sdk-pin.rs"));
+    static PIN: LazyLock<Pin> = LazyLock::new(|| Pin {
+        version: METADATA.0.to_owned(),
+        sha512: METADATA.1.to_vec(),
     });
     &PIN
 }
@@ -114,6 +94,10 @@ mod tests {
     #[test]
     fn the_lockfile_pins_the_sdk() {
         let pin = pin();
+        assert_eq!(
+            pin_in(include_str!("../../../bridge/package-lock.json")).as_ref(),
+            Ok(pin),
+        );
         assert!(!pin.version.is_empty());
         assert_eq!(pin.sha512.len(), 64);
         assert_eq!(
@@ -136,6 +120,7 @@ mod tests {
         assert!(pin_in(&lockfile("sha1-AAAA")).is_err());
         assert!(pin_in(&lockfile("sha512-c2hvcnQ=")).is_err());
         assert!(pin_in("{}").is_err());
+        assert!(pin_in("{").unwrap_err().contains("unreadable lockfile"));
     }
 
     #[test]

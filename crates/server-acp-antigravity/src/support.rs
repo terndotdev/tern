@@ -29,6 +29,10 @@ pub const OPEN_MODEL_ACCESS_RELEASE: [f64; 3] = [1.0, 5.0, 1.0];
 // `agy acp` 1.5.0 steers a running turn with the next prompt; the 1.4 harness queues it.
 const PROMPT_STEERING_RELEASE: [f64; 3] = [1.0, 5.0, 0.0];
 
+#[expect(
+    clippy::expect_used,
+    reason = "the short literal uses supported regex syntax"
+)]
 static VERSION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:v|agy_acp_server_)?([0-9]+)\.([0-9]+)\.([0-9]+)(?:$|[+\-\s_(])")
         .expect("valid regex")
@@ -192,10 +196,18 @@ pub fn antigravity_runtime_mode_for_session_mode(mode_id: &str) -> Option<&'stat
 
 // Only calls that name tern's server: before agy 1.5.8 "Running <tool>" names no server, so another
 // MCP server's tool of the same name would pass.
+#[expect(
+    clippy::expect_used,
+    reason = "the short literal uses supported regex syntax"
+)]
 static TERN_MCP_TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^Run mcp_tern_([A-Za-z0-9_]+)\??$").expect("valid regex"));
 // call_mcp_tool is the one call whose rawInput names a server and tool; in every other call
 // rawInput is the tool's own arguments.
+#[expect(
+    clippy::expect_used,
+    reason = "the short literal uses supported regex syntax"
+)]
 static PROXIED_MCP_TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^MCP Tool ([A-Za-z0-9_]+)\??$").expect("valid regex"));
 

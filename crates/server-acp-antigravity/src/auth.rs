@@ -35,6 +35,10 @@ const MAX_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// display (`NATIVE_CLI_NO_BROWSER_PREFIX`).
 const NATIVE_CLI_NO_BROWSER_PREFIX: &str = "No browser is available here";
 
+#[expect(
+    clippy::expect_used,
+    reason = "the short literal uses supported regex syntax"
+)]
 static LOOPBACK_REDIRECT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^http://127\.0\.0\.1:[1-9][0-9]{0,4}/$").expect("the pattern compiles")
 });
@@ -159,6 +163,10 @@ pub fn parse_authorization_url(
 /// `antigravityLoginResponse`: what `agy acp --login` reads after its link, the code the
 /// Antigravity page shows or that page's whole URL for this sign-in; none for anything else.
 pub fn antigravity_login_response(pending: &AuthorizationUrl, response: &str) -> Option<String> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the short literal uses supported regex syntax"
+    )]
     static CODE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_./~-]{1,2048}$").expect("the pattern compiles"));
     let value = response.trim_matches(is_js_whitespace);

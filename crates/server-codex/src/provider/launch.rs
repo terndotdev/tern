@@ -224,6 +224,10 @@ pub fn command(
     command
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static CLI_VERSION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|\s)v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\s|$)").expect("a valid pattern")
 });

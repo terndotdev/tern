@@ -2,7 +2,7 @@
 //! writes to the thread's HTTP endpoint and each message the endpoint answers back as a line.
 //! Messages are relayed as they are, without reading them as MCP.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
@@ -37,6 +37,12 @@ struct Relay {
 }
 
 impl Relay {
+    fn session(&self) -> Result<MutexGuard<'_, McpSession>, BridgeError> {
+        self.session
+            .lock()
+            .map_err(|_| BridgeError::new("the MCP session state is poisoned; restart the bridge"))
+    }
+
     fn write(&self, message: &Value) {
         let _ = self.output.send(message.to_string());
     }
@@ -65,14 +71,14 @@ impl Relay {
     }
 
     async fn try_forward(&self, line: String, id: Option<&Value>) -> Result<(), BridgeError> {
-        let session = self.session.lock().unwrap().clone();
+        let session = self.session()?.clone();
         let extra: Vec<_> = self
             .tool_exposure
             .iter()
             .map(|mode| (TOOL_EXPOSURE_HEADER, mode.clone()))
             .collect();
         let response = self.endpoint.post(&session, &extra, line).await?;
-        self.session.lock().unwrap().adopt(&response);
+        self.session()?.adopt(&response);
         if !response.status().is_success() {
             if let Some(id) = id {
                 self.respond_with_error(
@@ -95,7 +101,7 @@ impl Relay {
                 payload => vec![payload],
             };
             for entry in entries {
-                self.session.lock().unwrap().note_protocol_version(&entry);
+                self.session()?.note_protocol_version(&entry);
                 self.write(&entry);
             }
         }

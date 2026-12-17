@@ -13,6 +13,10 @@ use tern_server_wire::schema::js_trim;
 
 use super::output::text_from_unknown;
 
+#[expect(
+    clippy::expect_used,
+    reason = "all four callers pass short fixed literals and interpolate only JS_WS_CLASS"
+)]
 fn regex(pattern: &str) -> Regex {
     Regex::new(&pattern.replace("{ws}", JS_WS_CLASS)).expect("the pattern compiles")
 }
@@ -71,11 +75,19 @@ fn js_f64_string(value: f64) -> String {
     }
     // Rust's `{:e}` writes the shortest digits that read back as the same value.
     let scientific = format!("{value:e}");
+    #[expect(
+        clippy::expect_used,
+        reason = "LowerExp always formats a finite float with an e delimiter"
+    )]
     let (mantissa, exponent) = scientific
         .split_once('e')
         .expect("`{:e}` writes an exponent");
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
     let k = digits.len() as i64;
+    #[expect(
+        clippy::expect_used,
+        reason = "a finite f64 has an integer base-ten exponent between -324 and 308"
+    )]
     let n = exponent.parse::<i64>().expect("the exponent is an integer") + 1;
     if k <= n && n <= 21 {
         format!("{digits}{}", "0".repeat((n - k) as usize))

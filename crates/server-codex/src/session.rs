@@ -280,14 +280,28 @@ async fn wait_for_close(mut closing: CloseWaiter) -> Result<CloseOutcome, Error>
         .await
         .map_err(|_| Error::ThreadCloseTimeout)?
         .map_err(|_| Error::Closed)?;
-    Ok(outcome
-        .as_ref()
-        .expect("a close outcome was published")
-        .clone())
+    outcome.clone().ok_or(Error::Closed)
 }
 
 pub(crate) fn archived(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
     message.contains("codex unarchive")
         || (message.contains("session ") && message.contains(" is archived"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn close_waiter_preserves_rpc_failure_and_distinguishes_disconnect() {
+        let remote_error = RpcError::new(RpcError::FAILED, "the app-server refused to close");
+        let (sender, receiver) = watch::channel(Some(Err(remote_error.clone())));
+        drop(sender);
+        assert_eq!(wait_for_close(receiver).await.unwrap(), Err(remote_error));
+
+        let (sender, receiver) = watch::channel(None);
+        drop(sender);
+        assert!(matches!(wait_for_close(receiver).await, Err(Error::Closed)));
+    }
 }

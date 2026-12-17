@@ -105,7 +105,12 @@ impl Runtime {
             let mut held: Option<HeldTerminal> = None;
             let error = loop {
                 let received = tokio::select! {
-                    terminal = async { held.as_mut().expect("a held terminal").await }, if held.is_some() => {
+                    Some(terminal) = async {
+                        match held.as_mut() {
+                            Some(terminal) => Some(terminal.await),
+                            None => None,
+                        }
+                    }, if held.is_some() => {
                         held = None;
                         if !send(terminal).await {
                             return;

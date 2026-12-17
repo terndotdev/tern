@@ -31,6 +31,10 @@ const STARTUP_WORK_GRACE: Duration = Duration::from_secs(60);
 const STARTUP_WORK_POLL: Duration = Duration::from_millis(500);
 
 /// The version in `initialize`'s `userAgent`, as `codex_cli_rs/0.166.0 (...)` writes it.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static USER_AGENT_VERSION: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"/(\S+)").expect("a valid pattern"));
 
@@ -110,7 +114,12 @@ pub struct Opened {
 
 impl Opened {
     pub fn client(&self) -> &Client {
-        self.client.as_ref().expect("the client lives until drop")
+        #[expect(
+            clippy::expect_used,
+            reason = "construction stores Some and only Drop takes it"
+        )]
+        let client = self.client.as_ref().expect("the client lives until drop");
+        client
     }
 }
 

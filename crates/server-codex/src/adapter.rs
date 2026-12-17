@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tern_server_bridge::codec::RpcError;
 use tern_server_provider::adapter::{Answer, Opened, SessionRuntime};
 use tern_server_provider::instance_environment::HostEnvironment;
@@ -250,13 +250,19 @@ impl Adapter {
         let cwd = required(&input["runtimePolicy"], "cwd")?;
         let process = self.process(&instance, cwd).await?;
         let now = format!("{:.3}", jiff::Timestamp::now());
-        let record = json!({
-            "id": id, "driver": NAME, "providerInstanceId": instance, "status": "ready",
-            "cwd": cwd, "model": input["modelSelection"]["model"], "capabilities": capabilities,
-            "createdAt": now, "updatedAt": now, "lastError": null,
-        });
         let opened = Opened {
-            provider_session: record.as_object().expect("provider session object").clone(),
+            provider_session: Map::from_iter([
+                ("id".into(), Value::from(id.as_str())),
+                ("driver".into(), Value::from(NAME)),
+                ("providerInstanceId".into(), Value::from(instance.as_str())),
+                ("status".into(), Value::from("ready")),
+                ("cwd".into(), Value::from(cwd)),
+                ("model".into(), input["modelSelection"]["model"].clone()),
+                ("capabilities".into(), capabilities),
+                ("createdAt".into(), Value::from(now.as_str())),
+                ("updatedAt".into(), Value::from(now)),
+                ("lastError".into(), Value::Null),
+            ]),
             can_resume_after_restart: true,
             background_tasks_end_with_process: true,
         };

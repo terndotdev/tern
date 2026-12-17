@@ -166,6 +166,10 @@ pub struct FakeQuery {
 impl FakeQuery {
     fn with<T>(&self, read: impl FnOnce(&mut FakeQueryState) -> T) -> T {
         let mut state = self.sdk.state();
+        #[expect(
+            clippy::expect_used,
+            reason = "FakeQuery is constructed from an existing id and FakeSdk never removes recorded queries"
+        )]
         let (_, query) = state
             .queries
             .iter_mut()

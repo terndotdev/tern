@@ -102,6 +102,10 @@ const MAX_ACP_CHANGED_PATHS: usize = 256;
 /// The keys of a tool call's raw input that name a file it changes.
 pub const ACP_RAW_INPUT_PATH_KEYS: [&str; 3] = ["path", "filePath", "file_path"];
 
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static URL_SCHEME_OR_DRIVE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]*:").expect("valid regex"));
 

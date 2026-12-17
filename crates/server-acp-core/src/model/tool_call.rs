@@ -172,6 +172,10 @@ fn normalize_command_value(value: Option<&Value>, verbatim: bool) -> Option<Stri
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static BACKTICK_COMMAND: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("`([^`]+)`").expect("valid regex"));
 

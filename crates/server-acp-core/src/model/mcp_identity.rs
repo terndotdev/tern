@@ -47,6 +47,10 @@ impl AcpMcpToolCallIdentity {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "callers assemble short fixed patterns from escaped names and fixed character classes"
+)]
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("valid regex")
 }

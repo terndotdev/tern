@@ -32,6 +32,10 @@ pub(super) struct Failed {
 
 /// `parseCodexRetryProgress`: "Reconnecting... 2/5".
 fn retry_progress(message: &str) -> Option<(u64, u64)> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed short regex uses supported syntax"
+    )]
     static PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?-u:\b)([0-9]+)\s*/\s*([0-9]+)(?-u:\b)").expect("the pattern compiles")
     });

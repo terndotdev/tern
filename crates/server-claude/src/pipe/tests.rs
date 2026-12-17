@@ -90,6 +90,26 @@ fn start_with_hooks() -> QueryStart {
 }
 
 #[tokio::test]
+async fn poisoned_routes_end_open_queries_and_reject_new_ones() {
+    let (pipe, link, router) = pipe();
+    let mut query = pipe
+        .start(QueryStart::default(), Arc::new(Echo::default()))
+        .await
+        .unwrap();
+    router.poison_for_test();
+
+    let result = pipe
+        .start(QueryStart::default(), Arc::new(Echo::default()))
+        .await;
+    assert!(matches!(result, Err(SdkError::Unavailable(message)) if message.contains("poisoned")));
+    assert_eq!(link.sent().len(), 1);
+    let ended = query.events.try_recv().unwrap();
+    assert!(
+        matches!(ended, QueryEvent::Ended(end) if end.error.as_ref().is_some_and(|error| error.message.contains("poisoned")))
+    );
+}
+
+#[tokio::test]
 async fn a_query_starts_with_its_callbacks_and_hooks_and_hears_its_messages_then_its_end() {
     let (pipe, link, router) = pipe();
     link.answer(Ok((3, Value::Null)));

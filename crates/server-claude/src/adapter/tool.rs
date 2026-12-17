@@ -228,25 +228,45 @@ fn structured_hunks(value: &Value) -> Option<Vec<tern_server_provider::text_diff
         .collect()
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static TOOLS_USED_NOTE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*<tools-used-before-summary>[^<]*</tools-used-before-summary>\s*").unwrap()
 });
+#[expect(
+    clippy::unwrap_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static HAND_BACK_FRAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\[Subagent hand-back\] The text below is the final report of a subagent [^\n]* The report follows:\n").unwrap()
 });
+#[expect(
+    clippy::unwrap_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static USAGE_TRAILER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|\n)<usage>[^<]*</usage>\s*$").unwrap());
 /// `CLAUDE_AGENT_ID_TRAILER` without its backreference, which [`strip_agent_id_trailer`] checks.
+#[expect(
+    clippy::unwrap_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static AGENT_ID_TRAILER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|\n)agentId: ([\w-]+) \(use SendMessage with to: '([\w-]+)'[^\n]*\)\s*$")
         .unwrap()
 });
+#[expect(
+    clippy::unwrap_used,
+    reason = "the fixed short regex uses supported syntax"
+)]
 static INDENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^ {2}").unwrap());
 
 fn strip_agent_id_trailer(text: &str) -> String {
     match AGENT_ID_TRAILER.captures(text) {
         Some(captures) if captures[1] == captures[2] => {
-            let whole = captures.get(0).expect("the match");
+            let whole = captures.get_match();
             format!("{}{}", &text[..whole.start()], &text[whole.end()..])
         }
         _ => text.to_owned(),

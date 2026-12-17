@@ -20,6 +20,10 @@ const NON_SPACE: &str =
 /// A pattern with `{s}` and `{S}` for JavaScript's `\s` and `\S`. Upstream's patterns are not
 /// Unicode-aware: `\b` is ASCII, and `/i` folds ASCII letters only, so the case-insensitive parts
 /// are written `(?i-u:...)`.
+#[expect(
+    clippy::expect_used,
+    reason = "all callers pass fixed short literals and substitute only the two fixed whitespace classes"
+)]
 fn js_regex(pattern: &str) -> Regex {
     Regex::new(&pattern.replace("{s}", SPACE).replace("{S}", NON_SPACE)).expect("a valid pattern")
 }
