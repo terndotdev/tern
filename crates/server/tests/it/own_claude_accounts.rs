@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::common::{self, call, node, open, scratch, scratch_tools, source_bridge};
+use crate::common::{self, TestResult, call, node, open, scratch, scratch_tools, source_bridge};
 
 const CHECK: &str = "server.checkClaudeAccount";
 const FAKE_CLAUDE: &str = concat!(
@@ -36,7 +36,7 @@ fn log(home: &Path) -> std::io::Result<String> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
-async fn each_accounts_limits_are_read_in_its_own_folder() {
+async fn each_accounts_limits_are_read_in_its_own_folder() -> TestResult {
     let node = node().unwrap();
     let (_scratch, root) = scratch().unwrap();
     let home = root.join("home");
@@ -67,7 +67,7 @@ async fn each_accounts_limits_are_read_in_its_own_folder() {
     } });
     fs::write(base.join("userdata/settings.json"), settings.to_string()).unwrap();
 
-    let (own, address) = common::start_own_with(&base, scratch_tools(&home)).await;
+    let (own, address) = common::start_own_with(&base, scratch_tools(&home)).await?;
     let mut bridge = source_bridge(&node)
         .unwrap()
         .env("HOME", &home)
@@ -76,17 +76,17 @@ async fn each_accounts_limits_are_read_in_its_own_folder() {
     bridge.clear_env = true;
     own.attach_bridge(bridge);
 
-    let check = async |home: Value| {
-        let mut socket = open(&address).await;
+    let check = async |home: Value| -> TestResult<Value> {
+        let mut socket = open(&address).await?;
         let input = json!({ "instanceId": "claudeAgent", "homePath": home });
         call(&mut socket, 1, CHECK, &input).await
     };
     // Two at once for one folder: the second waits for the first.
-    let (default, one, two) = tokio::join!(
+    let (default, one, two) = tokio::try_join!(
         check(Value::Null),
         check(json!(personal)),
         check(json!(personal)),
-    );
+    )?;
     for (answer, email, used) in [
         (&default, "default@example.invalid", 10.),
         (&one, "personal@example.invalid", 30.),
@@ -108,7 +108,8 @@ async fn each_accounts_limits_are_read_in_its_own_folder() {
     );
 
     let stranger = root.join("elsewhere");
-    let refused = check(json!(stranger)).await;
+    let refused = check(json!(stranger)).await?;
     assert_eq!(refused["_tag"], "Failure", "{refused}");
     assert!(!stranger.join("fake-log").exists());
+    Ok(())
 }

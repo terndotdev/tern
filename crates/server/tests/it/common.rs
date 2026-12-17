@@ -116,16 +116,29 @@ pub fn repository(path: &Path) -> std::io::Result<()> {
     git(path, &["init", "-q"])
 }
 
-pub async fn connect(address: &str, token: &str) -> Socket {
-    let mut request = address.into_client_request().unwrap();
-    request
-        .headers_mut()
-        .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    tokio_tungstenite::connect_async(request).await.unwrap().0
+pub async fn connect(address: &str, token: &str) -> TestResult<Socket> {
+    let mut request = address
+        .into_client_request()
+        .map_err(|error| format!("build test WebSocket request: {error}"))?;
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {token}")
+            .parse()
+            .map_err(|_| "invalid test WebSocket authorization header")?,
+    );
+    let (socket, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .map_err(|error| format!("connect test WebSocket: {error}"))?;
+    Ok(socket)
 }
 
 /// Sends one request and returns its exit, answering pings meanwhile.
-pub async fn call(socket: &mut Socket, id: u64, method: &str, payload: &Value) -> Value {
+pub async fn call(
+    socket: &mut Socket,
+    id: u64,
+    method: &str,
+    payload: &Value,
+) -> TestResult<Value> {
     answer(socket, id, method, payload, None).await
 }
 
@@ -139,7 +152,7 @@ pub async fn call_beside(
     payload: &Value,
     stream: u64,
     streamed: &mut Streamed,
-) -> Value {
+) -> TestResult<Value> {
     answer(socket, id, method, payload, Some((stream, streamed))).await
 }
 
@@ -148,57 +161,69 @@ async fn answer(
     id: u64,
     method: &str,
     payload: &Value,
-    mut stream: Option<(u64, &mut Streamed)>,
-) -> Value {
-    let request = json!({ "_tag": "Request", "id": id.to_string(), "tag": method, "payload": payload, "headers": [] });
-    socket
-        .send(Message::text(request.to_string()))
-        .await
-        .unwrap();
+    stream: Option<(u64, &mut Streamed)>,
+) -> TestResult<Value> {
+    start_stream(socket, id, method, payload).await?;
     let key = id.to_string();
-    let stream_key = stream.as_ref().map(|(id, _)| id.to_string());
+    let mut stream = stream.map(|(id, streamed)| (id.to_string(), streamed));
     loop {
-        let message = tokio::time::timeout(Duration::from_secs(60), socket.next())
-            .await
-            .expect("an answer in time")
-            .expect("the socket is open")
-            .unwrap();
+        let message = next_message(socket, id, method, Duration::from_secs(60)).await?;
         let Message::Text(text) = message else {
             continue;
         };
-        let value: Value = serde_json::from_str(&text).unwrap();
+        let value: Value = serde_json::from_str(&text)?;
         for message in value.as_array().cloned().unwrap_or_else(|| vec![value]) {
-            let of_stream = stream_key
-                .as_deref()
-                .is_some_and(|stream_key| message["requestId"] == stream_key);
             match message["_tag"].as_str() {
-                Some("Ping") => {
-                    socket
-                        .send(Message::text(r#"{"_tag":"Pong"}"#))
-                        .await
-                        .unwrap();
-                }
+                Some("Ping") => pong(socket).await?,
                 Some("Exit") if message["requestId"] == key.as_str() => {
-                    return message["exit"].clone();
+                    return Ok(message["exit"].clone());
                 }
-                Some("Chunk") if of_stream => {
-                    let (stream, streamed) = stream.as_mut().unwrap();
-                    streamed
-                        .items
-                        .extend(message["values"].as_array().cloned().unwrap_or_default());
-                    let ack = json!({ "_tag": "Ack", "requestId": stream.to_string() });
-                    socket.send(Message::text(ack.to_string())).await.unwrap();
+                tag => {
+                    if let Some((stream_id, streamed)) = stream.as_mut()
+                        && message["requestId"] == stream_id.as_str()
+                    {
+                        match tag {
+                            Some("Chunk") => {
+                                streamed.items.extend(
+                                    message["values"].as_array().cloned().unwrap_or_default(),
+                                );
+                                ack(socket, stream_id).await?;
+                            }
+                            Some("Exit") => streamed.exit = Some(message["exit"].clone()),
+                            _ => {}
+                        }
+                    }
                 }
-                Some("Exit") if of_stream => {
-                    stream.as_mut().unwrap().1.exit = Some(message["exit"].clone());
-                }
-                _ => {}
             }
         }
     }
 }
 
-pub async fn start_own(base_dir: &Path) -> (Arc<Own>, String) {
+async fn next_message(
+    socket: &mut Socket,
+    id: u64,
+    method: &str,
+    wait: Duration,
+) -> TestResult<Message> {
+    Ok(tokio::time::timeout(wait, socket.next())
+        .await
+        .map_err(|_| format!("{method} request {id} timed out after {wait:?}"))?
+        .ok_or_else(|| format!("WebSocket closed before {method} request {id} completed"))?
+        .map_err(|error| format!("receive {method} request {id}: {error}"))?)
+}
+
+async fn pong(socket: &mut Socket) -> TestResult {
+    socket.send(Message::text(r#"{"_tag":"Pong"}"#)).await?;
+    Ok(())
+}
+
+async fn ack(socket: &mut Socket, key: &str) -> TestResult {
+    let ack = json!({ "_tag": "Ack", "requestId": key });
+    socket.send(Message::text(ack.to_string())).await?;
+    Ok(())
+}
+
+pub async fn start_own(base_dir: &Path) -> TestResult<(Arc<Own>, String)> {
     start_own_with(base_dir, Tools::system()).await
 }
 
@@ -216,26 +241,30 @@ pub fn scratch_tools(home: &Path) -> Tools {
 
 /// Own mode whose repository identities are looked up with `tools`, such as Git with a scratch
 /// home.
-pub async fn start_own_with(base_dir: &Path, tools: Tools) -> (Arc<Own>, String) {
-    let own = Own::open_with(base_dir, base_dir, tools).unwrap();
+pub async fn start_own_with(base_dir: &Path, tools: Tools) -> TestResult<(Arc<Own>, String)> {
+    let own = Own::open_with(base_dir, base_dir, tools)?;
     own.set_server_program(env!("CARGO_BIN_EXE_tern-server").into());
     let token = own
         .access
         .issue_cli_session("tests", jiff::Timestamp::now().as_millisecond())
-        .unwrap()
+        .map_err(|error| format!("issue test server session: {error:?}"))?
         .token;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|error| format!("bind test server to loopback: {error}"))?;
+    let address = format!("ws://{}/ws", listener.local_addr()?);
     tokio::spawn(own::serve(listener, own.clone()));
-    (own, connect_address(address, token))
+    Ok((own, connect_address(address, token)))
 }
 
 pub fn connect_address(address: String, token: String) -> String {
     format!("{address}#{token}")
 }
 
-pub async fn open(address_and_token: &str) -> Socket {
-    let (address, token) = address_and_token.split_once('#').unwrap();
+pub async fn open(address_and_token: &str) -> TestResult<Socket> {
+    let (address, token) = address_and_token
+        .split_once('#')
+        .ok_or("test WebSocket address has no session separator")?;
     connect(address, token).await
 }
 
@@ -536,12 +565,18 @@ pub struct Streamed {
 }
 
 /// Starts a streaming request.
-pub async fn start_stream(socket: &mut Socket, id: u64, method: &str, payload: &Value) {
+pub async fn start_stream(
+    socket: &mut Socket,
+    id: u64,
+    method: &str,
+    payload: &Value,
+) -> TestResult {
     let request = json!({ "_tag": "Request", "id": id.to_string(), "tag": method, "payload": payload, "headers": [] });
     socket
         .send(Message::text(request.to_string()))
         .await
-        .unwrap();
+        .map_err(|error| format!("send {method} request {id}: {error}"))?;
+    Ok(())
 }
 
 /// Reads a stream's chunks, acknowledging each, until it ends, `done` holds for its items, or
@@ -552,33 +587,26 @@ pub async fn collect(
     streamed: &mut Streamed,
     done: impl Fn(&[Value]) -> bool,
     quiet: Duration,
-) {
+) -> TestResult {
     let key = id.to_string();
     while streamed.exit.is_none() && !done(&streamed.items) {
-        let Ok(message) = tokio::time::timeout(quiet, socket.next()).await else {
-            return;
+        let Ok(Some(message)) = tokio::time::timeout(quiet, socket.next()).await else {
+            break;
         };
-        let Some(Ok(Message::Text(text))) = message else {
-            if message.is_none() {
-                return;
-            }
+        let Message::Text(text) =
+            message.map_err(|error| format!("receive stream {id}: {error}"))?
+        else {
             continue;
         };
-        let value: Value = serde_json::from_str(&text).unwrap();
+        let value: Value = serde_json::from_str(&text)?;
         for message in value.as_array().cloned().unwrap_or_else(|| vec![value]) {
             match message["_tag"].as_str() {
-                Some("Ping") => {
-                    socket
-                        .send(Message::text(r#"{"_tag":"Pong"}"#))
-                        .await
-                        .unwrap();
-                }
+                Some("Ping") => pong(socket).await?,
                 Some("Chunk") if message["requestId"] == key.as_str() => {
                     streamed
                         .items
                         .extend(message["values"].as_array().cloned().unwrap_or_default());
-                    let ack = json!({ "_tag": "Ack", "requestId": key });
-                    socket.send(Message::text(ack.to_string())).await.unwrap();
+                    ack(socket, &key).await?;
                 }
                 Some("Exit") if message["requestId"] == key.as_str() => {
                     streamed.exit = Some(message["exit"].clone());
@@ -587,24 +615,28 @@ pub async fn collect(
             }
         }
     }
+    Ok(())
 }
 
 /// A plain HTTP GET: its status and body.
-pub async fn http_get(port: u16, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
+pub async fn http_get(
+    port: u16,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> TestResult<(u16, String)> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
     let mut request =
         format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
     request.push_str("\r\n");
-    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.write_all(request.as_bytes()).await?;
     let mut response = Vec::new();
     tokio::time::timeout(Duration::from_secs(60), stream.read_to_end(&mut response))
         .await
-        .expect("an answer in time")
-        .unwrap();
+        .map_err(|_| format!("HTTP GET {path} timed out"))??;
     let split = response
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
@@ -630,8 +662,7 @@ pub async fn http_get(port: u16, path: &str, headers: &[(&str, &str)]) -> (u16, 
         }
         body = decoded;
     }
-    let body = String::from_utf8(body).unwrap();
-    (status, body)
+    Ok((status, String::from_utf8(body)?))
 }
 
 // ---- Recording ----
@@ -720,39 +751,25 @@ pub async fn call_stream(
     id: u64,
     method: &str,
     payload: &Value,
-) -> (Vec<Value>, Value) {
-    let request = json!({ "_tag": "Request", "id": id.to_string(), "tag": method, "payload": payload, "headers": [] });
-    socket
-        .send(Message::text(request.to_string()))
-        .await
-        .unwrap();
+) -> TestResult<(Vec<Value>, Value)> {
+    start_stream(socket, id, method, payload).await?;
     let key = id.to_string();
     let mut items = Vec::new();
     loop {
-        let message = tokio::time::timeout(Duration::from_secs(120), socket.next())
-            .await
-            .expect("an answer in time")
-            .expect("the socket is open")
-            .unwrap();
+        let message = next_message(socket, id, method, Duration::from_secs(120)).await?;
         let Message::Text(text) = message else {
             continue;
         };
-        let value: Value = serde_json::from_str(&text).unwrap();
+        let value: Value = serde_json::from_str(&text)?;
         for message in value.as_array().cloned().unwrap_or_else(|| vec![value]) {
             match message["_tag"].as_str() {
-                Some("Ping") => {
-                    socket
-                        .send(Message::text(r#"{"_tag":"Pong"}"#))
-                        .await
-                        .unwrap();
-                }
+                Some("Ping") => pong(socket).await?,
                 Some("Chunk") if message["requestId"] == key.as_str() => {
                     items.extend(message["values"].as_array().cloned().unwrap_or_default());
-                    let ack = json!({ "_tag": "Ack", "requestId": key });
-                    socket.send(Message::text(ack.to_string())).await.unwrap();
+                    ack(socket, &key).await?;
                 }
                 Some("Exit") if message["requestId"] == key.as_str() => {
-                    return (items, message["exit"].clone());
+                    return Ok((items, message["exit"].clone()));
                 }
                 _ => {}
             }

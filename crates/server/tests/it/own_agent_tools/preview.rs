@@ -34,26 +34,27 @@ pub(super) async fn next_request(app: &mut Socket) -> Value {
 }
 
 /// A fake app that has `thread` on screen.
-pub(super) async fn follow(address: &str, thread: &str) -> Socket {
-    let mut app = open(address).await;
+pub(super) async fn follow(address: &str, thread: &str) -> TestResult<Socket> {
+    let mut app = open(address).await?;
     start_stream(
         &mut app,
         STREAM,
         "previewAutomation.subscribeRequests",
         &json!({}),
     )
-    .await;
+    .await?;
     assert_eq!(next_request(&mut app).await, json!({ "type": "ready" }));
     let report = json!({ "active": true, "threadId": thread, "tabs": [] });
-    let reported = call(&mut app, 2, "previewAutomation.report", &report).await;
+    let reported = call(&mut app, 2, "previewAutomation.report", &report).await?;
     assert_eq!(reported["_tag"], "Success", "{reported}");
-    app
+    Ok(app)
 }
 
-pub(super) async fn answer(app: &mut Socket, request: &Value, result: Value) {
+pub(super) async fn answer(app: &mut Socket, request: &Value, result: Value) -> TestResult {
     let answer = json!({ "requestId": request["requestId"], "result": result });
-    let answered = call(app, 3, "previewAutomation.respond", &answer).await;
+    let answered = call(app, 3, "previewAutomation.respond", &answer).await?;
     assert_eq!(answered["_tag"], "Success", "{answered}");
+    Ok(())
 }
 
 pub(super) fn status(tab: &str) -> Value {
@@ -71,9 +72,9 @@ pub(super) async fn running_agent(
     socket: &mut Socket,
     address: &str,
     thread: &str,
-) -> McpClient {
+) -> TestResult<McpClient> {
     let mut changes = own.db.changes();
-    dispatch(socket, replay::message(thread, 1)).await;
+    dispatch(socket, replay::message(thread, 1)).await?;
     tokio::time::timeout(Duration::from_secs(15), async {
         while own.shell.thread_shell(thread).unwrap()["activityRunStatus"] != "running" {
             changes.changed().await.unwrap();
@@ -88,7 +89,7 @@ pub(super) async fn running_agent(
         .issue(thread, fake_provider::INSTANCE, false, false, false);
     let mut agent = McpClient::new(port(address), &token);
     agent.open().await;
-    agent
+    Ok(agent)
 }
 
 /// Calls a tool while the fake app waits to carry it out.
@@ -109,13 +110,13 @@ pub(super) fn says(response: &Value) -> &str {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() {
+async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     fake_provider::attach_paused(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), "p-preview", "Preview").await;
-    dispatch(&mut socket, thread(THREAD, "p-preview", "Preview")).await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-preview", "Preview").await?;
+    dispatch(&mut socket, thread(THREAD, "p-preview", "Preview")).await?;
     let (token, _) = own
         .turns
         .mcp
@@ -127,14 +128,14 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() {
     let alone = agent.invoke("preview_status", json!({}), &[]).await;
     assert!(says(&alone).contains("No tern app is connected"), "{alone}");
 
-    let mut elsewhere = follow(&address, "another-thread").await;
-    let mut app = follow(&address, THREAD).await;
+    let mut elsewhere = follow(&address, "another-thread").await?;
+    let mut app = follow(&address, THREAD).await?;
 
     // Opening a page needs a run of the thread under way.
     let url = json!({ "url": "http://localhost:5173" });
     let idle = agent.invoke("preview_open", url.clone(), &[]).await;
     assert!(says(&idle).contains("no longer owns"), "{idle}");
-    let agent = running_agent(&own, &mut socket, &address, THREAD).await;
+    let agent = running_agent(&own, &mut socket, &address, THREAD).await?;
 
     // It goes to the app that shows the thread.
     let opening = invoke(agent, "preview_open", url);
@@ -149,9 +150,9 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() {
     );
     // An app the request did not go to cannot answer it.
     let forged = json!({ "requestId": request["requestId"], "result": status("forged") });
-    let refused = call(&mut elsewhere, 3, "previewAutomation.respond", &forged).await;
+    let refused = call(&mut elsewhere, 3, "previewAutomation.respond", &forged).await?;
     assert_eq!(refused["_tag"], "Failure", "{refused}");
-    answer(&mut app, &request, status("tab-1")).await;
+    answer(&mut app, &request, status("tab-1")).await?;
     let (agent, opened) = opening.await.unwrap();
     assert_eq!(success(&opened)["tabId"], "tab-1");
 
@@ -167,7 +168,7 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() {
         "visibleText": "Hello", "accessibilityTree": "- button \"Go\" [ref=e1]",
         "screenshot": { "data": PNG, "width": 1600, "height": 1200 },
     });
-    answer(&mut app, &request, page.clone()).await;
+    answer(&mut app, &request, page.clone()).await?;
     let (agent, snapped) = snapping.await.unwrap();
     let saved = success(&snapped);
     assert_eq!(saved["visibleText"], "Hello");
@@ -181,7 +182,7 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() {
     let request = next_request(&mut app).await;
     let mut broken = page;
     broken["screenshot"]["data"] = json!("bm90IGEgcG5n");
-    answer(&mut app, &request, broken).await;
+    answer(&mut app, &request, broken).await?;
     let (agent, snapped) = snapping.await.unwrap();
     assert!(says(&snapped).contains("PNG"), "{snapped}");
 
@@ -204,7 +205,7 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() {
         "consoleMessages": [{ "level": "error", "text": "Oops" }],
         "screenshot": { "data": PNG, "width": 1600, "height": 1200 },
     });
-    answer(&mut app, &request, drawn).await;
+    answer(&mut app, &request, drawn).await?;
     let (mut agent, previewed) = previewing.await.unwrap();
     let said = success(&previewed);
     assert_eq!(said["contentHeight"], 5000);
@@ -254,4 +255,5 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() {
     outside.open().await;
     let hidden = outside.invoke("preview_status", json!({}), &[]).await;
     assert_eq!(hidden["error"]["code"], -32602, "{hidden}");
+    Ok(())
 }

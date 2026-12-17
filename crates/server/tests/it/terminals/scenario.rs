@@ -43,11 +43,11 @@ pub async fn run(
 ) -> TestResult<Summary> {
     let mut scenario = Scenario::start(address, workspace, node).await?;
     scenario.open_terminal().await?;
-    scenario.drive_terminal().await;
+    scenario.drive_terminal().await?;
     scenario.reattach().await?;
-    scenario.close_terminal().await;
+    scenario.close_terminal().await?;
     scenario.local_server(node).await?;
-    scenario.settle_and_delete(logs_dir).await;
+    scenario.settle_and_delete(logs_dir).await?;
     Ok(scenario.summary)
 }
 
@@ -67,7 +67,7 @@ impl<'a> Scenario<'a> {
     /// A project and two threads, one plain and one on a git worktree for settlement and
     /// cleanup, then the metadata subscription.
     async fn start(address: &'a str, workspace: &'a Path, node: &Path) -> TestResult<Self> {
-        let mut socket = open(address).await;
+        let mut socket = open(address).await?;
         let cwd = workspace.join("main").to_string_lossy().into_owned();
         let wt = workspace.join("wt").to_string_lossy().into_owned();
         let env = json!({
@@ -83,13 +83,13 @@ impl<'a> Scenario<'a> {
             "workspaceRoot": cwd,
         });
         assert_eq!(
-            call(&mut socket, 1, MUTATE, &project).await["_tag"],
+            call(&mut socket, 1, MUTATE, &project).await?["_tag"],
             "Success"
         );
         let mut create_plain = replay::create_thread("t-term", "command-output");
         create_plain["runtimeMode"] = json!("full-access");
         assert_eq!(
-            call(&mut socket, 2, DISPATCH, &create_plain).await["_tag"],
+            call(&mut socket, 2, DISPATCH, &create_plain).await?["_tag"],
             "Success"
         );
         let mut create_wt = replay::create_thread("t-settle", "command-output");
@@ -97,13 +97,13 @@ impl<'a> Scenario<'a> {
         create_wt["branch"] = json!("wt-branch");
         create_wt["worktreePath"] = json!(wt);
         assert_eq!(
-            call(&mut socket, 3, DISPATCH, &create_wt).await["_tag"],
+            call(&mut socket, 3, DISPATCH, &create_wt).await?["_tag"],
             "Success"
         );
 
         // Step 1: Metadata subscription.
-        let mut meta = Stream::start(socket, 10, "subscribeTerminalMetadata", &json!({})).await;
-        meta.until_snapshot().await;
+        let mut meta = Stream::start(socket, 10, "subscribeTerminalMetadata", &json!({})).await?;
+        meta.until_snapshot().await?;
         assert_eq!(meta.items()[0]["type"], "snapshot");
 
         Ok(Self {
@@ -130,7 +130,7 @@ impl<'a> Scenario<'a> {
                     "cwd": self.workspace.join("does-not-exist"),
                 }),
             )
-            .await;
+            .await?;
         self.summary.missing_cwd_tag = missing["cause"][0]["error"]["_tag"]
             .as_str()
             .unwrap_or_default()
@@ -150,7 +150,7 @@ impl<'a> Scenario<'a> {
                     "env": self.env,
                 }),
             )
-            .await;
+            .await?;
         let open_val = &opened["value"];
         self.summary.open_status = open_val["status"]
             .as_str()
@@ -163,7 +163,7 @@ impl<'a> Scenario<'a> {
 
     /// Step 3: Attach, observe, write, resize and clear on `term-1`, then output to keep in history
     /// and exit 7.
-    async fn drive_terminal(&mut self) {
+    async fn drive_terminal(&mut self) -> TestResult {
         let mut attached = Stream::open(
             self.address,
             "terminal.attach",
@@ -175,8 +175,8 @@ impl<'a> Scenario<'a> {
                 "supportsSnapshotSequenceState": true,
             }),
         )
-        .await;
-        attached.until_snapshot().await;
+        .await?;
+        attached.until_snapshot().await?;
 
         let mut observed = Stream::open(
             self.address,
@@ -187,8 +187,8 @@ impl<'a> Scenario<'a> {
                 "supportsSnapshotSequenceState": true,
             }),
         )
-        .await;
-        observed.until_snapshot().await;
+        .await?;
+        observed.until_snapshot().await?;
         self.summary.observe_saw_snapshot = has_type(observed.items(), "snapshot");
 
         attached
@@ -197,8 +197,8 @@ impl<'a> Scenario<'a> {
                 "terminal.write",
                 &write("term-1", "printf 'TERN_FIRST_LINE\\n'\n"),
             )
-            .await;
-        attached.until_output("TERN_FIRST_LINE").await;
+            .await?;
+        attached.until_output("TERN_FIRST_LINE").await?;
         self.summary.attach_saw_write = output_text(attached.items()).contains("TERN_FIRST_LINE");
 
         attached
@@ -212,7 +212,7 @@ impl<'a> Scenario<'a> {
                     "rows": 36,
                 }),
             )
-            .await;
+            .await?;
 
         attached
             .ok(
@@ -220,10 +220,10 @@ impl<'a> Scenario<'a> {
                 "terminal.clear",
                 &json!({ "threadId": "t-term", "terminalId": "term-1" }),
             )
-            .await;
+            .await?;
         attached
             .until(|items| has_type(items, "cleared"), QUIET)
-            .await;
+            .await?;
         self.summary.cleared_event = has_type(attached.items(), "cleared");
 
         attached
@@ -232,10 +232,10 @@ impl<'a> Scenario<'a> {
                 "terminal.write",
                 &write("term-1", "printf 'KEEP_IN_HISTORY\\n'; exit 7\n"),
             )
-            .await;
+            .await?;
         attached
             .until(|items| has_type(items, "exited"), QUIET)
-            .await;
+            .await?;
         self.summary.exited_code = attached
             .items()
             .iter()
@@ -244,6 +244,7 @@ impl<'a> Scenario<'a> {
 
         drop(observed);
         drop(attached);
+        Ok(())
     }
 
     /// Step 4: Resuming keeps the exited state and history, and `restartIfNotRunning` restarts
@@ -260,8 +261,8 @@ impl<'a> Scenario<'a> {
                 "env": self.env,
             }),
         )
-        .await;
-        resumed.until_snapshot().await;
+        .await?;
+        resumed.until_snapshot().await?;
         self.summary.resumed_status = resumed
             .items()
             .first()
@@ -283,11 +284,11 @@ impl<'a> Scenario<'a> {
                 "env": self.env,
             }),
         )
-        .await;
+        .await?;
         let restarts = |i: &Value| i["type"] == "snapshot" || i["type"] == "restarted";
         restarted
             .until(|items| items.iter().any(restarts), QUIET)
-            .await;
+            .await?;
         self.summary.restarted_status = restarted
             .items()
             .iter()
@@ -300,26 +301,27 @@ impl<'a> Scenario<'a> {
                 "terminal.write",
                 &write("term-1", "printf 'AFTER_RESTART\\n'\n"),
             )
-            .await;
-        restarted.until_output("AFTER_RESTART").await;
+            .await?;
+        restarted.until_output("AFTER_RESTART").await?;
         self.summary.restart_saw_write = output_text(restarted.items()).contains("AFTER_RESTART");
         Ok(())
     }
 
     /// Step 5: Closing one terminal sends its metadata removal.
-    async fn close_terminal(&mut self) {
+    async fn close_terminal(&mut self) -> TestResult {
         self.meta
             .ok(
                 20,
                 "terminal.close",
                 &json!({ "threadId": "t-term", "terminalId": "term-1" }),
             )
-            .await;
+            .await?;
         self.meta
             .until(|items| has_metadata_event(items, "remove", "term-1"), QUIET)
-            .await;
+            .await?;
         self.summary.close_single_metadata =
             has_metadata_event(self.meta.items(), "remove", "term-1");
+        Ok(())
     }
 
     /// Step 6: A server a terminal starts is discovered as that terminal's, and
@@ -335,21 +337,21 @@ impl<'a> Scenario<'a> {
                 "env": self.env,
             }),
         )
-        .await;
-        port_terminal.until_snapshot().await;
+        .await?;
+        port_terminal.until_snapshot().await?;
         let server_cmd = format!(
             "{} -e \"require('http').createServer((_,r)=>r.end('ok')).listen(0,'127.0.0.1',function(){{console.log('TERN_PORT='+this.address().port)}})\"\n",
             node.display()
         );
         port_terminal
             .ok(2, "terminal.write", &write("term-port", &server_cmd))
-            .await;
+            .await?;
         port_terminal
             .until(
                 |items| parse_port_marker(&output_text(items)).is_some(),
                 QUIET,
             )
-            .await;
+            .await?;
         let discovered_port = parse_port_marker(&output_text(port_terminal.items()))
             .ok_or("listening node server did not print TERN_PORT=")?;
 
@@ -362,16 +364,16 @@ impl<'a> Scenario<'a> {
                 },
                 QUIET,
             )
-            .await;
+            .await?;
 
         let mut servers =
-            Stream::open(self.address, "subscribeDiscoveredLocalServers", &json!({})).await;
+            Stream::open(self.address, "subscribeDiscoveredLocalServers", &json!({})).await?;
         servers
             .until(
                 |items| owned_server(items, discovered_port).is_some(),
                 Duration::from_secs(15),
             )
-            .await;
+            .await?;
         let entry = owned_server(servers.items(), discovered_port).cloned();
         self.summary.port_discovered_owned = entry.is_some();
         let server_pid = entry.as_ref().and_then(|s| s["pid"].as_u64()).unwrap_or(1);
@@ -382,7 +384,7 @@ impl<'a> Scenario<'a> {
                 "preview.stopLocalServer",
                 &json!({ "pid": server_pid, "port": discovered_port }),
             )
-            .await;
+            .await?;
         self.summary.stop_server_outcome = match stopped["_tag"].as_str() {
             Some("Success") => "Success".to_owned(),
             Some("Failure") => failure_reason(&stopped).unwrap_or("Failure").to_owned(),
@@ -395,7 +397,7 @@ impl<'a> Scenario<'a> {
                 "preview.stopLocalServer",
                 &json!({ "pid": 999_999_u32, "port": free_port()? }),
             )
-            .await;
+            .await?;
         self.summary.stop_missing_tag =
             failure_reason(&stop_missing).unwrap_or_default().to_owned();
         drop(servers);
@@ -405,7 +407,7 @@ impl<'a> Scenario<'a> {
 
     /// Step 7: Settlement (`stopOnSettle`), then deleting a thread cleans up its terminals and
     /// history.
-    async fn settle_and_delete(&mut self, logs_dir: &Path) {
+    async fn settle_and_delete(&mut self, logs_dir: &Path) -> TestResult {
         for (id, terminal_id, stop_on_settle) in
             [(30, "term-ephemeral", true), (31, "term-keep", false)]
         {
@@ -421,7 +423,7 @@ impl<'a> Scenario<'a> {
                         "env": self.env,
                     }),
                 )
-                .await;
+                .await?;
         }
         self.meta
             .ok(
@@ -433,7 +435,7 @@ impl<'a> Scenario<'a> {
                     "threadId": "t-settle",
                 }),
             )
-            .await;
+            .await?;
 
         let ephemeral_removed =
             |items: &[Value]| has_metadata_event(items, "remove", "term-ephemeral");
@@ -441,7 +443,7 @@ impl<'a> Scenario<'a> {
         while Instant::now() < deadline && !ephemeral_removed(self.meta.items()) {
             self.meta
                 .until(ephemeral_removed, Duration::from_millis(200))
-                .await;
+                .await?;
         }
         self.summary.settle_closed_stop_on_settle = ephemeral_removed(self.meta.items());
         self.summary.settle_kept_persistent = metadata_entry(self.meta.items(), "term-keep")
@@ -459,13 +461,13 @@ impl<'a> Scenario<'a> {
                     "threadId": "t-term",
                 }),
             )
-            .await;
+            .await?;
         self.meta
             .until(
                 |items| has_metadata_event(items, "remove", "term-port"),
                 QUIET,
             )
-            .await;
+            .await?;
 
         // Close the remaining `t-settle` terminals before reading the disk.
         self.meta
@@ -474,7 +476,7 @@ impl<'a> Scenario<'a> {
                 "terminal.close",
                 &json!({ "threadId": "t-settle", "deleteHistory": true }),
             )
-            .await;
+            .await?;
 
         self.summary.cleanup_deleted_history = match std::fs::read_dir(logs_dir) {
             Ok(entries) => !entries
@@ -482,6 +484,7 @@ impl<'a> Scenario<'a> {
                 .any(|e| e.file_name().to_string_lossy().contains("t-term")),
             Err(_) => true,
         };
+        Ok(())
     }
 }
 

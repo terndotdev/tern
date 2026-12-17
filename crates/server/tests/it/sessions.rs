@@ -16,7 +16,7 @@ const DISPATCH: &str = "orchestration.dispatchCommand";
 const LAUNCH: &str = "orchestration.launchThread";
 
 /// Own mode on a scratch folder with turns on the fake provider, and a project at `root/main`.
-async fn start() -> (tempfile::TempDir, PathBuf, Arc<Own>, String) {
+async fn start() -> TestResult<(tempfile::TempDir, PathBuf, Arc<Own>, String)> {
     let dir = tempfile::tempdir().unwrap();
     let scratch = dir.path().canonicalize().unwrap();
     let root = scratch.join("workspace");
@@ -27,9 +27,9 @@ async fn start() -> (tempfile::TempDir, PathBuf, Arc<Own>, String) {
     // startup files and history.
     let home = scratch.join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let (own, address) = start_own_with(&base, scratch_tools(&home)).await;
+    let (own, address) = start_own_with(&base, scratch_tools(&home)).await?;
     fake_provider::attach(&own);
-    (dir, root, own, address)
+    Ok((dir, root, own, address))
 }
 
 /// A thread on the fake provider.
@@ -70,17 +70,17 @@ async fn quiet(db: &Path, thread: &str, runs: usize) {
 /// A session whose turn ended is released once it stayed idle, its record
 /// `stopped`, and the thread's next message opens it again.
 #[tokio::test(flavor = "multi_thread")]
-async fn idle_release() {
-    let (_dir, root, own, address) = start().await;
+async fn idle_release() -> TestResult {
+    let (_dir, root, own, address) = start().await?;
     own.turns.set_session_idle_timeout(Duration::from_secs(1));
     let db = own.db.path().to_owned();
-    let mut socket = open(&address).await;
+    let mut socket = open(&address).await?;
     let project = json!({ "type": "project.create", "commandId": "s-p-main", "projectId": "p-main", "title": "Main", "workspaceRoot": root.join("main") });
     assert_eq!(
-        call(&mut socket, 1, "projects.mutate", &project).await["_tag"],
+        call(&mut socket, 1, "projects.mutate", &project).await?["_tag"],
         "Success"
     );
-    let exit = call(&mut socket, 2, DISPATCH, &thread("t-idle")).await;
+    let exit = call(&mut socket, 2, DISPATCH, &thread("t-idle")).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     let session = |db: &Path| -> (String, i64) {
         Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -105,13 +105,13 @@ async fn idle_release() {
         }
     };
 
-    let exit = call(&mut socket, 3, DISPATCH, &message("t-idle", 0)).await;
+    let exit = call(&mut socket, 3, DISPATCH, &message("t-idle", 0)).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     quiet(&db, "t-idle", 1).await;
     wait_for("stopped", db.clone()).await;
     assert_eq!(session(&db).1, 1);
 
-    let exit = call(&mut socket, 4, DISPATCH, &message("t-idle", 1)).await;
+    let exit = call(&mut socket, 4, DISPATCH, &message("t-idle", 1)).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     quiet(&db, "t-idle", 2).await;
     let completed: i64 =
@@ -130,25 +130,26 @@ async fn idle_release() {
     );
     assert_eq!(session(&db).1, 2);
     wait_for("stopped", db.clone()).await;
+    Ok(())
 }
 
 /// A launch that asks for a generated title keeps the one it was launched with when the
 /// generation fails, as it does here where no provider can generate one, and its run still runs.
 /// A launch into a worktree of a project outside Git is refused before anything is written.
 #[tokio::test(flavor = "multi_thread")]
-async fn launch_titles() {
-    let (_dir, root, own, address) = start().await;
+async fn launch_titles() -> TestResult {
+    let (_dir, root, own, address) = start().await?;
     let db = own.db.path().to_owned();
-    let mut socket = open(&address).await;
+    let mut socket = open(&address).await?;
     let project = json!({ "type": "project.create", "commandId": "s-p-main", "projectId": "p-main", "title": "Main", "workspaceRoot": root.join("main") });
     assert_eq!(
-        call(&mut socket, 1, "projects.mutate", &project).await["_tag"],
+        call(&mut socket, 1, "projects.mutate", &project).await?["_tag"],
         "Success"
     );
 
     let mut input = launch("l-title", "t-title", "p-main", true);
     input["generateTitle"] = json!(true);
-    let exit = call(&mut socket, 2, LAUNCH, &input).await;
+    let exit = call(&mut socket, 2, LAUNCH, &input).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     assert!(
         exit.to_string()
@@ -177,7 +178,7 @@ async fn launch_titles() {
 
     let mut input = launch("l-worktree", "t-worktree", "p-main", true);
     input["workspaceStrategy"] = json!({ "type": "worktree", "baseRef": "main" });
-    let exit = call(&mut socket, 3, LAUNCH, &input).await;
+    let exit = call(&mut socket, 3, LAUNCH, &input).await?;
     assert_ne!(exit["_tag"], "Success");
     assert!(
         exit.to_string().contains(r#"is not a Git repository."#),
@@ -192,4 +193,5 @@ async fn launch_titles() {
         )
         .unwrap();
     assert_eq!(threads, 0);
+    Ok(())
 }

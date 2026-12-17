@@ -293,11 +293,11 @@ fn calls(root: &Path) -> Vec<(String, &'static str, Value)> {
     calls
 }
 
-async fn answers(address: &str, root: &Path) -> serde_json::Result<Vec<Value>> {
-    let mut socket = open(address).await;
+async fn answers(address: &str, root: &Path) -> TestResult<Vec<Value>> {
+    let mut socket = open(address).await?;
     let mut answers = Vec::new();
     for (id, (label, method, payload)) in calls(root).into_iter().enumerate() {
-        let exit = call(&mut socket, id as u64 + 1, method, &payload).await;
+        let exit = call(&mut socket, id as u64 + 1, method, &payload).await?;
         answers.push(json!({ "call": label, "exit": normalize_value(&exit, root)? }));
     }
     Ok(answers)
@@ -359,7 +359,7 @@ async fn own_mode_matches_the_recorded_upstream() -> TestResult {
     let dir = std::fs::canonicalize(dir.path())?;
     let root = dir.join("workspace");
     build(&root)?;
-    let (_own, address) = start_own(&dir.join("own")).await;
+    let (_own, address) = start_own(&dir.join("own")).await?;
     let own: Vec<Value> = answers(&address, &root)
         .await?
         .iter()
@@ -415,12 +415,12 @@ async fn a_checkout_a_thread_works_in_keeps_its_branch() -> TestResult {
     let root = dir.join("workspace");
     build(&root)?;
     let repo = root.join("switching");
-    let (own, address) = start_own(&dir.join("own")).await;
-    let mut socket = open(&address).await;
+    let (own, address) = start_own(&dir.join("own")).await?;
+    let mut socket = open(&address).await?;
     let switch = json!({ "cwd": repo, "refName": "local-only" });
 
     seed_thread(&own, &repo, None, "running")?;
-    let refused = call(&mut socket, 1, SWITCH, &switch).await;
+    let refused = call(&mut socket, 1, SWITCH, &switch).await?;
     let error = &refused["cause"][0]["error"];
     assert_eq!(error["command"], "git checkout", "{refused}");
     assert_eq!(
@@ -434,12 +434,12 @@ async fn a_checkout_a_thread_works_in_keeps_its_branch() -> TestResult {
         CREATE,
         &json!({ "cwd": repo, "refName": "side" }),
     )
-    .await;
+    .await?;
     assert_eq!(created["_tag"], "Success", "{created}");
 
     // A thread in a worktree elsewhere does not hold this checkout.
     seed_thread(&own, &repo, Some(&root.join("elsewhere")), "running")?;
-    let switched = call(&mut socket, 3, SWITCH, &switch).await;
+    let switched = call(&mut socket, 3, SWITCH, &switch).await?;
     assert_eq!(switched["value"]["refName"], "local-only", "{switched}");
 
     // Nor does a thread whose run finished.
@@ -450,7 +450,7 @@ async fn a_checkout_a_thread_works_in_keeps_its_branch() -> TestResult {
         SWITCH,
         &json!({ "cwd": repo, "refName": "main" }),
     )
-    .await;
+    .await?;
     assert_eq!(back["value"]["refName"], "main", "{back}");
     Ok(())
 }

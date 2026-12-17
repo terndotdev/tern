@@ -17,19 +17,19 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
-    pub(super) async fn open() -> Self {
+    pub(super) async fn open() -> TestResult<Self> {
         let base = tempfile::tempdir().unwrap();
-        let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+        let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
         fake_provider::attach_paused(&own);
-        let mut socket = open(&address).await;
-        project(&mut socket, base.path(), PROJECT, "Batch project").await;
+        let mut socket = open(&address).await?;
+        project(&mut socket, base.path(), PROJECT, "Batch project").await?;
         let worktree = base.path().join("existing-checkout");
         std::fs::create_dir(&worktree).unwrap();
         let mut create = thread(PARENT, PROJECT, "Batch parent");
         create["branch"] = json!("fixture-branch");
         create["worktreePath"] = json!(worktree);
         create["interactionMode"] = json!("plan");
-        dispatch(&mut socket, create).await;
+        dispatch(&mut socket, create).await?;
         let (_, caller) = own
             .turns
             .mcp
@@ -40,7 +40,7 @@ impl Fixture {
             "supportedRuntimeModes": ["approval-required", "full-access"],
             "models": [{"slug": "gpt-5.4"}, {"slug": "fixture-secondary"}],
         }]);
-        Self {
+        Ok(Self {
             base,
             own,
             socket,
@@ -48,12 +48,12 @@ impl Fixture {
             caller,
             providers,
             exposure: Exposure::default(),
-        }
+        })
     }
 
-    pub(super) async fn start(&mut self) {
+    pub(super) async fn start(&mut self) -> TestResult {
         let mut changes = self.own.db.changes();
-        dispatch(&mut self.socket, replay::message(PARENT, 1)).await;
+        dispatch(&mut self.socket, replay::message(PARENT, 1)).await?;
         tokio::time::timeout(Duration::from_secs(15), async {
             while self.own.shell.thread_shell(PARENT).unwrap()["activityRunStatus"] != "running" {
                 changes.changed().await.unwrap();
@@ -61,6 +61,7 @@ impl Fixture {
         })
         .await
         .unwrap();
+        Ok(())
     }
 
     // Own mode's listener has no live provider catalog in this fixture. Give the MCP dispatcher
@@ -141,9 +142,9 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn batch_entries_commit_with_first_messages_and_retry_in_order() {
-    let mut fixture = Fixture::open().await;
-    fixture.start().await;
+async fn batch_entries_commit_with_first_messages_and_retry_in_order() -> TestResult {
+    let mut fixture = Fixture::open().await?;
+    fixture.start().await?;
     fixture.own.db.write(|db| db.execute_batch(
         "CREATE TRIGGER fail_batch_record BEFORE INSERT ON orchestration_v2_projection_turn_items
          WHEN NEW.type = 'thread_created' AND json_extract(NEW.payload_json, '$.title') = 'Fail this entry'
@@ -244,7 +245,7 @@ async fn batch_entries_commit_with_first_messages_and_retry_in_order() {
             "threadId": idle, "runtimeMode": "full-access",
         }),
     )
-    .await;
+    .await?;
     let denied = fixture.invoke(TOOL, start_idle.clone()).await;
     assert_eq!(refusal(&denied)["code"], "runtime_mode_escalation_denied");
     assert!(fixture.first_messages(idle).is_empty());
@@ -255,7 +256,7 @@ async fn batch_entries_commit_with_first_messages_and_retry_in_order() {
             "threadId": idle, "runtimeMode": "approval-required",
         }),
     )
-    .await;
+    .await?;
     let started = fixture.invoke(TOOL, start_idle.clone()).await;
     assert_eq!(success(&started)["threads"][2]["threadId"], *idle);
     assert!(success(&started)["threads"][2]["runId"].is_string());
@@ -270,11 +271,12 @@ async fn batch_entries_commit_with_first_messages_and_retry_in_order() {
         success(&started)["threads"][2]["runId"]
     );
     assert_eq!(fixture.first_messages(idle).len(), 1);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn batch_creation_requires_the_live_thread_caller_and_validates_limits() {
-    let mut fixture = Fixture::open().await;
+async fn batch_creation_requires_the_live_thread_caller_and_validates_limits() -> TestResult {
+    let mut fixture = Fixture::open().await?;
     let mut outside = read_only_client(&fixture.own, fixture.port);
     outside.open().await;
     let list = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/list"});
@@ -295,7 +297,7 @@ async fn batch_creation_requires_the_live_thread_caller_and_validates_limits() {
         refusal(&fixture.invoke(TOOL, call.clone()).await)["code"],
         "parent_not_active"
     );
-    fixture.start().await;
+    fixture.start().await?;
     let (token, _) = fixture
         .own
         .turns
@@ -366,4 +368,5 @@ async fn batch_creation_requires_the_live_thread_caller_and_validates_limits() {
         .invoke("tool_search", json!({"query": TOOL}), &options)
         .await;
     assert_eq!(success(&search)["tools"][0]["name"], TOOL);
+    Ok(())
 }

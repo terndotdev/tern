@@ -30,14 +30,15 @@ pub(super) async fn delegate(own: &Own, parent: &Value, command: &str) -> String
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn nested_work_waits_for_both_wakes_and_keeps_the_original_run() {
+async fn nested_work_waits_for_both_wakes_and_keeps_the_original_run() -> crate::common::TestResult
+{
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     let mut turns = fake_provider::controlled(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), "p-main", "Delegation").await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-main", "Delegation").await?;
     for id in ["parent", "idle"] {
-        dispatch(&mut socket, thread(id, "p-main", id)).await;
+        dispatch(&mut socket, thread(id, "p-main", id)).await?;
     }
     let mut reader = read_only_client(&own, port(&address));
     reader.open().await;
@@ -53,7 +54,7 @@ async fn nested_work_waits_for_both_wakes_and_keeps_the_original_run() {
         &json!({"threadId": "idle", "runId": null, "status": "idle", "timedOut": false})
     );
 
-    dispatch(&mut socket, replay::message("parent", 1)).await;
+    dispatch(&mut socket, replay::message("parent", 1)).await?;
     let parent = turn(&mut turns, "parent").await;
     let original = wait_run(&own, "parent", 1, "running").await;
     let child = delegate(&own, &original, "child").await;
@@ -96,17 +97,18 @@ async fn nested_work_waits_for_both_wakes_and_keeps_the_original_run() {
     expected["timedOut"] = json!(false);
     expected["resultRun"] = json!({"runId": answer["id"], "status": "completed"});
     assert_eq!(success(&settled), &expected);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cancelling_a_task_releases_the_wait_without_a_wake() {
+async fn cancelling_a_task_releases_the_wait_without_a_wake() -> crate::common::TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     let mut turns = fake_provider::controlled(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), "p-main", "Cancellation").await;
-    dispatch(&mut socket, thread("parent", "p-main", "Parent")).await;
-    dispatch(&mut socket, replay::message("parent", 1)).await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-main", "Cancellation").await?;
+    dispatch(&mut socket, thread("parent", "p-main", "Parent")).await?;
+    dispatch(&mut socket, replay::message("parent", 1)).await?;
     let parent = turn(&mut turns, "parent").await;
     let original = wait_run(&own, "parent", 1, "running").await;
     let child = delegate(&own, &original, "cancel-me").await;
@@ -165,4 +167,5 @@ async fn cancelling_a_task_releases_the_wait_without_a_wake() {
     })
     .await
     .expect("child interrupt finished");
+    Ok(())
 }

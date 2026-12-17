@@ -164,9 +164,9 @@ fn refusal(response: &Value) -> Value {
     serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
 }
 
-async fn project(socket: &mut Socket, root: &std::path::Path, id: &str, title: &str) {
+async fn project(socket: &mut Socket, root: &std::path::Path, id: &str, title: &str) -> TestResult {
     let root = root.join(id);
-    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&root)?;
     let result = call(
         socket,
         1,
@@ -176,13 +176,15 @@ async fn project(socket: &mut Socket, root: &std::path::Path, id: &str, title: &
             "projectId": id, "title": title, "workspaceRoot": root,
         }),
     )
-    .await;
+    .await?;
     assert_eq!(result["_tag"], "Success", "{result}");
+    Ok(())
 }
 
-async fn dispatch(socket: &mut Socket, command: Value) {
-    let result = call(socket, 2, "orchestration.dispatchCommand", &command).await;
+async fn dispatch(socket: &mut Socket, command: Value) -> TestResult {
+    let result = call(socket, 2, "orchestration.dispatchCommand", &command).await?;
     assert_eq!(result["_tag"], "Success", "{command}: {result}");
+    Ok(())
 }
 
 fn thread(id: &str, project: &str, title: &str) -> Value {
@@ -197,10 +199,10 @@ fn thread(id: &str, project: &str, title: &str) -> Value {
 
 /// Replays the pinned upstream tool catalog without Node, the bridge or a provider process.
 #[tokio::test]
-async fn recorded_tool_catalog() {
+async fn recorded_tool_catalog() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
-    let _socket = open(&address).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
+    let _socket = open(&address).await?;
     let port = port(&address);
     let prepared = own
         .turns
@@ -245,36 +247,37 @@ async fn recorded_tool_catalog() {
     }
     own.turns.mcp.revoke_thread("recorded-catalog");
     assert_eq!(client.post(&list, &[]).await.0, 401);
+    Ok(())
 }
 
 #[tokio::test]
-async fn thread_search_defaults_to_the_callers_project_and_includes_messages() {
+async fn thread_search_defaults_to_the_callers_project_and_includes_messages() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     fake_provider::attach(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), "p-main", "Main project").await;
-    project(&mut socket, base.path(), "p-other", "Other project").await;
-    dispatch(&mut socket, thread("title", "p-main", "Jade release")).await;
-    dispatch(&mut socket, thread("message", "p-main", "Status report")).await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-main", "Main project").await?;
+    project(&mut socket, base.path(), "p-other", "Other project").await?;
+    dispatch(&mut socket, thread("title", "p-main", "Jade release")).await?;
+    dispatch(&mut socket, thread("message", "p-main", "Status report")).await?;
     let mut other = thread("other", "p-other", "Jade release elsewhere");
     other["branch"] = json!("feat/jade-rollout");
-    dispatch(&mut socket, other).await;
+    dispatch(&mut socket, other).await?;
     dispatch(
         &mut socket,
         thread("archived", "p-main", "Jade release archive"),
     )
-    .await;
+    .await?;
     dispatch(
         &mut socket,
         json!({
             "type": "thread.archive", "commandId": "archive-thread", "threadId": "archived",
         }),
     )
-    .await;
+    .await?;
     let mut message = replay::message("message", 1);
     message["text"] = json!("The jade release passed the checks.");
-    dispatch(&mut socket, message).await;
+    dispatch(&mut socket, message).await?;
     let (token, _) = own.turns.mcp.issue("title", "codex", false, false, false);
     let mut agent = McpClient::new(port(&address), &token);
     agent.open().await;
@@ -334,15 +337,16 @@ async fn thread_search_defaults_to_the_callers_project_and_includes_messages() {
         )
         .await;
     assert_eq!(success(&response)["matches"][0]["threadId"], "other");
+    Ok(())
 }
 
 #[tokio::test]
-async fn thread_configuration_checks_write_access_live_runs_and_mode_ceilings() {
+async fn thread_configuration_checks_write_access_live_runs_and_mode_ceilings() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     fake_provider::attach_paused(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), "p-main", "Fixture").await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-main", "Fixture").await?;
     for id in ["agent", "target", "broad", "default"] {
         let mut create = thread(id, "p-main", id);
         if id != "default" {
@@ -351,7 +355,7 @@ async fn thread_configuration_checks_write_access_live_runs_and_mode_ceilings() 
         if id == "broad" {
             create["runtimeMode"] = json!("full-access");
         }
-        dispatch(&mut socket, create).await;
+        dispatch(&mut socket, create).await?;
     }
 
     let tool = "tern_thread_configure";
@@ -374,7 +378,7 @@ async fn thread_configuration_checks_write_access_live_runs_and_mode_ceilings() 
     assert_eq!(denied["code"], "parent_not_active");
 
     let mut changes = own.db.changes();
-    dispatch(&mut socket, replay::message("agent", 1)).await;
+    dispatch(&mut socket, replay::message("agent", 1)).await?;
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let shell = own.shell.thread_shell("agent").unwrap();
@@ -406,4 +410,5 @@ async fn thread_configuration_checks_write_access_live_runs_and_mode_ceilings() 
     assert_eq!(success(&read)["modelSelection"], selection);
     assert_eq!(success(&read)["runtimeMode"], "approval-required");
     assert_eq!(success(&read)["interactionMode"], "plan");
+    Ok(())
 }

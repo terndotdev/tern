@@ -391,17 +391,17 @@ impl RestFixture {
 async fn setup(
     base: &Path,
     pause: Option<Arc<PauseLookup>>,
-) -> std::io::Result<(Arc<Own>, String, Socket, FakeGitHub)> {
+) -> TestResult<(Arc<Own>, String, Socket, FakeGitHub)> {
     // The project identity enricher also probes unknown hosts with gh. Keep
     // those background probes out of the issue tool's credential counts.
     let mut tools = scratch_tools(base);
     tools.git = base.join("unused-identity-git");
-    let (own, address) = start_own_with(base, tools).await;
+    let (own, address) = start_own_with(base, tools).await?;
     fake_provider::attach_paused(&own);
-    let mut socket = open(&address).await;
+    let mut socket = open(&address).await?;
     let forge = FakeGitHub::install_with_pause(&own, base, pause).await;
     for (id, repo) in [(PROJECT, "demo"), ("same", "demo"), ("other", "other")] {
-        project(&mut socket, base, id, id).await;
+        project(&mut socket, base, id, id).await?;
         let root = base.join(id);
         repository(&root)?;
         git(
@@ -414,14 +414,14 @@ async fn setup(
             ],
         )?;
     }
-    dispatch(&mut socket, thread(THREAD, PROJECT, "Issue owner")).await;
-    dispatch(&mut socket, thread("other-thread", PROJECT, "Other")).await;
+    dispatch(&mut socket, thread(THREAD, PROJECT, "Issue owner")).await?;
+    dispatch(&mut socket, thread("other-thread", PROJECT, "Other")).await?;
     Ok((own, address, socket, forge))
 }
 
-async fn live_agent(own: &Own, address: &str, socket: &mut Socket) -> McpClient {
+async fn live_agent(own: &Own, address: &str, socket: &mut Socket) -> TestResult<McpClient> {
     let mut changes = own.db.changes();
-    dispatch(socket, replay::message(THREAD, 0)).await;
+    dispatch(socket, replay::message(THREAD, 0)).await?;
     tokio::time::timeout(Duration::from_secs(15), async {
         while own.shell.thread_shell(THREAD).unwrap()["activityRunStatus"] != "running" {
             changes.changed().await.unwrap();
@@ -435,7 +435,7 @@ async fn live_agent(own: &Own, address: &str, socket: &mut Socket) -> McpClient 
         .issue(THREAD, fake_provider::INSTANCE, false, false, false);
     let mut client = McpClient::new(port(address), &token);
     client.open().await;
-    client
+    Ok(client)
 }
 
 async fn agent(own: &Own, address: &str, id: &str) -> McpClient {
@@ -449,25 +449,25 @@ async fn agent(own: &Own, address: &str, id: &str) -> McpClient {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract() {
+async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract() -> TestResult {
     let base = tempfile::tempdir().unwrap();
     // Keep the project identity enricher's background probes out of the issue counts.
     let mut tools = scratch_tools(base.path());
     tools.git = base.path().join("unused-identity-git");
-    let (own, address) = start_own_with(base.path(), tools).await;
-    let mut socket = open(&address).await;
+    let (own, address) = start_own_with(base.path(), tools).await?;
+    let mut socket = open(&address).await?;
     for (id, title) in [
         ("caller-project", "Z Caller"),
         ("same-repo", "A Other"),
         ("different", "Different"),
     ] {
-        project(&mut socket, base.path(), id, title).await;
+        project(&mut socket, base.path(), id, title).await?;
     }
     dispatch(
         &mut socket,
         thread("issue-reader", "caller-project", "Issue reader"),
     )
-    .await;
+    .await?;
     let forge = FakeGitHub::install(&own, base.path()).await;
     for (id, repo) in [
         ("caller-project", "demo"),
@@ -605,16 +605,18 @@ async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract()
         requests[1]["variables"]["q"],
         "is:issue is:closed sort:updated-desc repo:acme/demo"
     );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stored_issue_links_need_no_forge_and_cannot_be_read_with_a_foreign_thread_credential() {
+async fn stored_issue_links_need_no_forge_and_cannot_be_read_with_a_foreign_thread_credential()
+-> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), "p", "Issue project").await;
-    dispatch(&mut socket, thread("with-link", "p", "Copied thread")).await;
-    dispatch(&mut socket, thread("empty", "p", "Older thread")).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p", "Issue project").await?;
+    dispatch(&mut socket, thread("with-link", "p", "Copied thread")).await?;
+    dispatch(&mut socket, thread("empty", "p", "Older thread")).await?;
     let forge = FakeGitHub::install(&own, base.path()).await;
     let link = json!({
         "projectId": "copied-project", "tracker": "github", "host": forge.host,
@@ -651,4 +653,5 @@ async fn stored_issue_links_need_no_forge_and_cannot_be_read_with_a_foreign_thre
         "IssueThreadRequiredError"
     );
     assert_eq!(forge.counts(), (0, 0));
+    Ok(())
 }

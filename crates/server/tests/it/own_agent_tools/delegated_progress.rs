@@ -29,14 +29,14 @@ fn pending(result: &Value, state: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn task_status_waits_for_a_grandchild_and_its_wake() {
+async fn task_status_waits_for_a_grandchild_and_its_wake() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     let mut turns = fake_provider::controlled(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), "p-main", "Delegation").await;
-    dispatch(&mut socket, thread("parent", "p-main", "Parent")).await;
-    dispatch(&mut socket, replay::message("parent", 1)).await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-main", "Delegation").await?;
+    dispatch(&mut socket, thread("parent", "p-main", "Parent")).await?;
+    dispatch(&mut socket, replay::message("parent", 1)).await?;
     let parent = turn(&mut turns, "parent").await;
     let original = wait_run(&own, "parent", 1, "running").await;
     let child = delegate(&own, &original, "child").await;
@@ -105,12 +105,14 @@ async fn task_status_waits_for_a_grandchild_and_its_wake() {
     source
         .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
         .unwrap();
-    let (reopened, address) = start_own_with(restored.path(), scratch_tools(restored.path())).await;
+    let (reopened, address) =
+        start_own_with(restored.path(), scratch_tools(restored.path())).await?;
     let mut reader = parent_client(&reopened, &address).await;
     let saved = status(&mut reader).await;
     assert_eq!(saved["status"], "failed");
     assert_eq!(saved["workState"], "result_available");
     assert_eq!(saved["latestTerminalRunId"], second["id"]);
+    Ok(())
 }
 
 // Hold the fake leaf's turn open and supply the short-lived projections between

@@ -119,7 +119,7 @@ pub(super) async fn run() -> TestResult {
             &workspace,
             file.to_str().ok_or("invalid replay path")?,
         )?;
-        let (own, address) = start_own_with(&replay.base, scratch_tools(&bridge_home)).await;
+        let (own, address) = start_own_with(&replay.base, scratch_tools(&bridge_home)).await?;
         let mut command = source_bridge(&node)?
             .env("HOME", &bridge_home)
             .env(
@@ -197,22 +197,22 @@ async fn decline_each(
     workspace: &Path,
     mode: &str,
     shown: usize,
-) -> rusqlite::Result<()> {
-    let mut socket = open(address).await;
+) -> TestResult {
+    let mut socket = open(address).await?;
     let project = json!({
         "type": "project.create", "commandId": "s-p-main", "projectId": "p-main",
         "title": "Codex approvals", "workspaceRoot": workspace,
     });
-    let reply = call(&mut socket, 1, "projects.mutate", &project).await;
+    let reply = call(&mut socket, 1, "projects.mutate", &project).await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
     let mut create = replay::create_thread(THREAD, "default");
     create["modelSelection"] = json!({ "instanceId": INSTANCE, "model": "gpt-5.4" });
     create["runtimeMode"] = json!(mode);
-    let reply = call(&mut socket, 2, DISPATCH, &create).await;
+    let reply = call(&mut socket, 2, DISPATCH, &create).await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
     let mut message = replay::message(THREAD, 0);
     message["text"] = json!(PROMPT);
-    let reply = call(&mut socket, 3, DISPATCH, &message).await;
+    let reply = call(&mut socket, 3, DISPATCH, &message).await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
 
     let mut declined = Vec::new();
@@ -230,7 +230,7 @@ async fn decline_each(
             "type": "runtime-request.respond", "commandId": format!("answer-{index}"),
             "threadId": THREAD, "requestId": request, "decision": "decline",
         });
-        let reply = call(&mut socket, 4 + index as u64, DISPATCH, &respond).await;
+        let reply = call(&mut socket, 4 + index as u64, DISPATCH, &respond).await?;
         assert_eq!(reply["_tag"], "Success", "{reply}");
         declined.push(request);
     }

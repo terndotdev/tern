@@ -11,7 +11,9 @@ use tern_server_provider::event::SessionEvent;
 use tern_server_wire::Answer as RpcAnswer;
 use tokio::sync::mpsc;
 
-use crate::common::{Socket, Streamed, call, collect, open, replay, start_own, start_stream};
+use crate::common::{
+    Socket, Streamed, TestResult, call, collect, open, replay, start_own, start_stream,
+};
 
 const DISPATCH: &str = "orchestration.dispatchCommand";
 const SUBSCRIBE: &str = "orchestration.subscribeThread";
@@ -161,7 +163,7 @@ impl SessionRuntime for FakeSession {
 }
 
 #[tokio::test]
-async fn failed_turn_without_a_payload_has_a_durable_diagnostic() {
+async fn failed_turn_without_a_payload_has_a_durable_diagnostic() -> TestResult {
     let failure = json!({
         "class": "unknown",
         "message": "The turn failed without an error message.",
@@ -170,26 +172,28 @@ async fn failed_turn_without_a_payload_has_a_durable_diagnostic() {
     });
     tokio::time::timeout(TIMEOUT, check_failed_turn(None, failure))
         .await
-        .expect("the fake provider and socket finish in time");
+        .map_err(|_| "the fake provider and socket did not finish in time")??;
+    Ok(())
 }
 
 #[tokio::test]
-async fn a_reported_usage_limit_keeps_its_diagnostic_and_retry() {
+async fn a_reported_usage_limit_keeps_its_diagnostic_and_retry() -> TestResult {
     let failure = json!({
         "class": "usage_limit", "message": "The fake plan is temporarily out of requests.",
         "code": "rate_limit", "retryable": true, "resetAt": "2099-01-01T00:00:00.000Z",
     });
     tokio::time::timeout(TIMEOUT, check_failed_turn(Some(failure.clone()), failure))
         .await
-        .expect("the fake provider and socket finish in time");
+        .map_err(|_| "the fake provider and socket did not finish in time")??;
+    Ok(())
 }
 
-async fn stream(socket: &mut Socket, after: Option<i64>) -> Vec<Value> {
+async fn stream(socket: &mut Socket, after: Option<i64>) -> TestResult<Vec<Value>> {
     let mut subscribe = json!({"threadId": THREAD, "requestCompletionMarker": true});
     if let Some(after) = after {
         subscribe["afterSequence"] = json!(after);
     }
-    start_stream(socket, 1, SUBSCRIBE, &subscribe).await;
+    start_stream(socket, 1, SUBSCRIBE, &subscribe).await?;
     let mut streamed = Streamed::default();
     collect(
         socket,
@@ -198,13 +202,13 @@ async fn stream(socket: &mut Socket, after: Option<i64>) -> Vec<Value> {
         |items| items.iter().any(|item| item["kind"] == "synchronized"),
         TIMEOUT,
     )
-    .await;
-    streamed.items
+    .await?;
+    Ok(streamed.items)
 }
 
-async fn shell_failure(address: &str, failure: &Value) {
-    let mut socket = open(address).await;
-    start_stream(&mut socket, 1, SHELL, &json!({})).await;
+async fn shell_failure(address: &str, failure: &Value) -> TestResult {
+    let mut socket = open(address).await?;
+    start_stream(&mut socket, 1, SHELL, &json!({})).await?;
     let mut streamed = Streamed::default();
     collect(
         &mut socket,
@@ -213,19 +217,20 @@ async fn shell_failure(address: &str, failure: &Value) {
         |items| items.iter().any(|item| item["kind"] == "snapshot"),
         TIMEOUT,
     )
-    .await;
+    .await?;
     let shell = &streamed.items[0]["snapshot"]["threads"][0];
     assert_eq!(shell["id"], THREAD, "{shell}");
     assert_eq!(shell["lastError"], failure["message"], "{shell}");
     assert_eq!(shell["lastErrorClass"], failure["class"], "{shell}");
     assert_eq!(shell["usageLimitResetAt"], failure["resetAt"], "{shell}");
+    Ok(())
 }
 
-async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) {
+async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) -> TestResult {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
-    let (own, address) = start_own(dir.path()).await;
+    let (own, address) = start_own(dir.path()).await?;
     let (tx, rx) = mpsc::channel(8);
     let with_retry = provider_failure.is_some();
     let adapter = Arc::new(FakeAdapter {
@@ -234,7 +239,7 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) {
     });
     own.turns
         .attach(Arc::new(Registry::new().route("codex", adapter)), rx);
-    let mut socket = open(&address).await;
+    let mut socket = open(&address).await?;
     let project = json!({
         "type": "project.create", "commandId": "create-project", "projectId": "p-main",
         "title": "Failed turn test", "workspaceRoot": workspace,
@@ -242,17 +247,17 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) {
     let mut thread = replay::create_thread(THREAD, "default");
     thread["modelSelection"] = json!({"instanceId": "codex", "model": "gpt-5.4"});
     for (id, method, input) in [(1, "projects.mutate", project), (2, DISPATCH, thread)] {
-        let answer = call(&mut socket, id, method, &input).await;
+        let answer = call(&mut socket, id, method, &input).await?;
         assert_eq!(answer["_tag"], "Success", "{answer}");
     }
-    let mut before = open(&address).await;
-    let opening = stream(&mut before, None).await;
+    let mut before = open(&address).await?;
+    let opening = stream(&mut before, None).await?;
     let cursor = opening
         .iter()
         .find_map(|item| item["snapshotSequence"].as_i64())
         .unwrap();
     drop(before);
-    let answer = call(&mut socket, 3, DISPATCH, &replay::message(THREAD, 0)).await;
+    let answer = call(&mut socket, 3, DISPATCH, &replay::message(THREAD, 0)).await?;
     assert_eq!(answer["_tag"], "Success", "{answer}");
     let answer = own
         .threads
@@ -266,8 +271,8 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) {
     assert_eq!(answer["run"]["failure"], failure, "{answer}");
     drop(socket);
 
-    let mut socket = open(&address).await;
-    let replayed = stream(&mut socket, Some(cursor)).await;
+    let mut socket = open(&address).await?;
+    let replayed = stream(&mut socket, Some(cursor)).await?;
     let settled = replayed
         .iter()
         .find(|item| {
@@ -277,8 +282,8 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) {
     assert_eq!(settled["event"]["payload"]["failure"], failure);
     drop(socket);
 
-    let mut socket = open(&address).await;
-    let reopened = stream(&mut socket, None).await;
+    let mut socket = open(&address).await?;
+    let reopened = stream(&mut socket, None).await?;
     let snapshot = reopened
         .iter()
         .find(|item| item["kind"] == "snapshot")
@@ -295,7 +300,7 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) {
             json!({"attempt": 2, "maxAttempts": 3, "retryDelayMs": 1000})
         );
     }
-    shell_failure(&address, &failure).await;
+    shell_failure(&address, &failure).await?;
 
     if !with_retry {
         // The previous server stored this shape in the projection. A reconnect can still
@@ -316,8 +321,8 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) {
                 Ok::<_, rusqlite::Error>(())
             })
             .unwrap();
-        let mut legacy = open(&address).await;
-        let items = stream(&mut legacy, None).await;
+        let mut legacy = open(&address).await?;
+        let items = stream(&mut legacy, None).await?;
         let card = items
             .iter()
             .find_map(|item| item["projection"]["turnItems"].as_array())
@@ -326,7 +331,7 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) {
             .find(|item| item["type"] == "error")
             .unwrap();
         assert_eq!(card["failure"], failure);
-        shell_failure(&address, &failure).await;
+        shell_failure(&address, &failure).await?;
         let answer = own
             .threads
             .wait(&json!({
@@ -337,4 +342,5 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) {
             matches!(answer, RpcAnswer::Exit(Ok(result)) if result["run"]["failure"] == failure)
         );
     }
+    Ok(())
 }

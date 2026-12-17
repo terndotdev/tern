@@ -54,18 +54,23 @@ pub struct Stream {
 
 impl Stream {
     /// Opens a socket to `address` and starts `method` on it as request 1.
-    pub async fn open(address: &str, method: &str, payload: &Value) -> Self {
-        Self::start(open(address).await, 1, method, payload).await
+    pub async fn open(address: &str, method: &str, payload: &Value) -> TestResult<Self> {
+        Self::start(open(address).await?, 1, method, payload).await
     }
 
     /// Starts `method` as request `id` on a socket that is already open.
-    pub async fn start(mut socket: Socket, id: u64, method: &str, payload: &Value) -> Self {
-        start_stream(&mut socket, id, method, payload).await;
-        Self {
+    pub async fn start(
+        mut socket: Socket,
+        id: u64,
+        method: &str,
+        payload: &Value,
+    ) -> TestResult<Self> {
+        start_stream(&mut socket, id, method, payload).await?;
+        Ok(Self {
             socket,
             id,
             streamed: Streamed::default(),
-        }
+        })
     }
 
     pub fn items(&self) -> &[Value] {
@@ -73,21 +78,22 @@ impl Stream {
     }
 
     /// Reads the stream until `done` holds, it ends, or it stays quiet for `quiet`.
-    pub async fn until(&mut self, done: impl Fn(&[Value]) -> bool, quiet: Duration) {
-        collect(&mut self.socket, self.id, &mut self.streamed, done, quiet).await;
+    pub async fn until(&mut self, done: impl Fn(&[Value]) -> bool, quiet: Duration) -> TestResult {
+        collect(&mut self.socket, self.id, &mut self.streamed, done, quiet).await?;
+        Ok(())
     }
 
-    pub async fn until_snapshot(&mut self) {
-        self.until(|items| has_type(items, "snapshot"), QUIET).await;
+    pub async fn until_snapshot(&mut self) -> TestResult {
+        self.until(|items| has_type(items, "snapshot"), QUIET).await
     }
 
-    pub async fn until_output(&mut self, needle: &str) {
+    pub async fn until_output(&mut self, needle: &str) -> TestResult {
         self.until(|items| output_text(items).contains(needle), QUIET)
-            .await;
+            .await
     }
 
     /// Sends request `id` beside the stream and returns its exit.
-    pub async fn call(&mut self, id: u64, method: &str, payload: &Value) -> Value {
+    pub async fn call(&mut self, id: u64, method: &str, payload: &Value) -> TestResult<Value> {
         call_beside(
             &mut self.socket,
             id,
@@ -100,10 +106,10 @@ impl Stream {
     }
 
     /// Sends request `id` beside the stream and asserts it succeeds.
-    pub async fn ok(&mut self, id: u64, method: &str, payload: &Value) -> Value {
-        let exit = self.call(id, method, payload).await;
+    pub async fn ok(&mut self, id: u64, method: &str, payload: &Value) -> TestResult<Value> {
+        let exit = self.call(id, method, payload).await?;
         assert_eq!(exit["_tag"], "Success", "{method} failed: {exit}");
-        exit
+        Ok(exit)
     }
 }
 

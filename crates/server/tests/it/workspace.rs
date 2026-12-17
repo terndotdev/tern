@@ -21,7 +21,7 @@ struct Setup {
     _dir: tempfile::TempDir,
 }
 
-async fn setup() -> Setup {
+async fn setup() -> TestResult<Setup> {
     let dir = tempfile::tempdir().unwrap();
     let scratch = dir.path().canonicalize().unwrap();
     let root = scratch.join("workspace");
@@ -32,20 +32,20 @@ async fn setup() -> Setup {
     // startup files and history.
     let home = scratch.join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let (own, address) = start_own_with(&base, scratch_tools(&home)).await;
+    let (own, address) = start_own_with(&base, scratch_tools(&home)).await?;
     fake_provider::attach(&own);
-    let mut socket = open(&address).await;
+    let mut socket = open(&address).await?;
     let project = json!({ "type": "project.create", "commandId": "s-p-main", "projectId": "p-main", "title": "Main", "workspaceRoot": root.join("main") });
     assert_eq!(
-        call(&mut socket, 1, "projects.mutate", &project).await["_tag"],
+        call(&mut socket, 1, "projects.mutate", &project).await?["_tag"],
         "Success"
     );
-    Setup {
+    Ok(Setup {
         own,
         address,
         root,
         _dir: dir,
-    }
+    })
 }
 
 /// A thread on the fake provider.
@@ -68,25 +68,25 @@ fn printed(items: &[Value]) -> String {
 /// it, the metadata stream lists it, `terminal.close` stops it, and deleting the thread stops
 /// the terminals it still has (`terminal.cleanup`).
 #[tokio::test(flavor = "multi_thread")]
-async fn terminals() {
+async fn terminals() -> TestResult {
     let Setup {
         own,
         address,
         root,
         _dir,
-    } = setup().await;
-    let mut socket = open(&address).await;
-    let exit = call(&mut socket, 2, DISPATCH, &thread("t-term")).await;
+    } = setup().await?;
+    let mut socket = open(&address).await?;
+    let exit = call(&mut socket, 2, DISPATCH, &thread("t-term")).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
 
-    let mut metadata_socket = open(&address).await;
+    let mut metadata_socket = open(&address).await?;
     start_stream(
         &mut metadata_socket,
         1,
         "subscribeTerminalMetadata",
         &json!({}),
     )
-    .await;
+    .await?;
     let mut metadata = Streamed::default();
     collect(
         &mut metadata_socket,
@@ -95,7 +95,7 @@ async fn terminals() {
         |items| !items.is_empty(),
         Duration::from_secs(60),
     )
-    .await;
+    .await?;
     assert_eq!(
         metadata.items[0]["type"], "snapshot",
         "{:?}",
@@ -112,7 +112,7 @@ async fn terminals() {
             "rows": 24,
         })
     };
-    start_stream(&mut socket, 3, "terminal.attach", &attach("first")).await;
+    start_stream(&mut socket, 3, "terminal.attach", &attach("first")).await?;
     let mut first = Streamed::default();
     collect(
         &mut socket,
@@ -125,11 +125,11 @@ async fn terminals() {
         },
         Duration::from_secs(60),
     )
-    .await;
+    .await?;
     assert!(first.exit.is_none(), "{:?}", first.exit);
 
     let write = json!({ "threadId": "t-term", "terminalId": "first", "data": "echo tern-$((40+2)) \"$PWD\"\r" });
-    let exit = call_beside(&mut socket, 4, "terminal.write", &write, 3, &mut first).await;
+    let exit = call_beside(&mut socket, 4, "terminal.write", &write, 3, &mut first).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     let expected = format!("tern-42 {}", cwd.display());
     collect(
@@ -139,7 +139,7 @@ async fn terminals() {
         |items| printed(items).contains(&expected),
         Duration::from_secs(30),
     )
-    .await;
+    .await?;
     assert!(
         printed(&first.items).contains(&expected),
         "{}\n{:?}",
@@ -158,7 +158,7 @@ async fn terminals() {
         },
         Duration::from_secs(30),
     )
-    .await;
+    .await?;
     assert!(
         metadata
             .items
@@ -169,10 +169,10 @@ async fn terminals() {
     );
 
     let resize = json!({ "threadId": "t-term", "terminalId": "first", "cols": 100, "rows": 30 });
-    let exit = call_beside(&mut socket, 5, "terminal.resize", &resize, 3, &mut first).await;
+    let exit = call_beside(&mut socket, 5, "terminal.resize", &resize, 3, &mut first).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     let close = json!({ "threadId": "t-term", "terminalId": "first", "deleteHistory": true });
-    let exit = call_beside(&mut socket, 6, "terminal.close", &close, 3, &mut first).await;
+    let exit = call_beside(&mut socket, 6, "terminal.close", &close, 3, &mut first).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     collect(
         &mut socket,
@@ -185,11 +185,11 @@ async fn terminals() {
         },
         Duration::from_secs(30),
     )
-    .await;
+    .await?;
 
     // A terminal the thread still has when it is deleted stops with it.
-    let mut second_socket = open(&address).await;
-    start_stream(&mut second_socket, 1, "terminal.attach", &attach("second")).await;
+    let mut second_socket = open(&address).await?;
+    start_stream(&mut second_socket, 1, "terminal.attach", &attach("second")).await?;
     let mut second = Streamed::default();
     collect(
         &mut second_socket,
@@ -202,10 +202,10 @@ async fn terminals() {
         },
         Duration::from_secs(60),
     )
-    .await;
+    .await?;
     let delete =
         json!({ "type": "thread.delete", "commandId": "s-t-term-delete", "threadId": "t-term" });
-    let exit = call_beside(&mut socket, 7, DISPATCH, &delete, 3, &mut first).await;
+    let exit = call_beside(&mut socket, 7, DISPATCH, &delete, 3, &mut first).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     let started = Instant::now();
     while !metadata
@@ -225,9 +225,10 @@ async fn terminals() {
             |_| false,
             Duration::from_millis(500),
         )
-        .await;
+        .await?;
     }
     drop(own);
+    Ok(())
 }
 
 fn launch(command: &str, thread: &str, strategy: Value) -> Value {
@@ -312,20 +313,20 @@ fn item_titles(db: &Path, thread: &str) -> Vec<String> {
 /// branch cannot be renamed (no text generator here), a launch into that worktree, and a launch
 /// on a named branch whose setup script fails, which fails the run.
 #[tokio::test(flavor = "multi_thread")]
-async fn worktree_launches() {
+async fn worktree_launches() -> TestResult {
     let Setup {
         own,
         address,
         root,
         _dir,
-    } = setup().await;
+    } = setup().await?;
     let repository = root.join("main");
     common::git(&repository, &["init", "-q"]).unwrap();
     std::fs::write(repository.join("README.md"), "tern\n").unwrap();
     common::git(&repository, &["add", "."]).unwrap();
     common::git(&repository, &["commit", "-qm", "first"]).unwrap();
     let db = own.db.path().to_owned();
-    let mut socket = open(&address).await;
+    let mut socket = open(&address).await?;
     // tern sends no scripts; a project copied from T3 Code carries them.
     set_setup_script(&db, "printf prepared > setup.txt");
 
@@ -340,7 +341,7 @@ async fn worktree_launches() {
             json!({ "type": "worktree", "baseRef": "nope" }),
         ),
     )
-    .await;
+    .await?;
     assert_eq!(exit["_tag"], "Failure", "{exit}");
     let error = &exit["cause"][0]["error"];
     assert_eq!(error["_tag"], "OrchestrationV2ThreadLaunchError", "{exit}");
@@ -361,7 +362,7 @@ async fn worktree_launches() {
             json!({ "type": "worktree", "baseRef": "main", "branch": "main" }),
         ),
     )
-    .await;
+    .await?;
     assert_eq!(
         exit["cause"][0]["error"]["message"], "Branch \"main\" already exists in project \"Main\".",
         "{exit}"
@@ -378,7 +379,7 @@ async fn worktree_launches() {
             json!({ "type": "worktree", "baseRef": "main" }),
         ),
     )
-    .await;
+    .await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     settle(&db, "t-wt", 1).await;
     assert_eq!(run_status(&db, "t-wt"), "completed");
@@ -408,7 +409,7 @@ async fn worktree_launches() {
             json!({ "type": "existing_worktree", "worktreePath": worktree }),
         ),
     )
-    .await;
+    .await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     settle(&db, "t-existing", 1).await;
     assert_eq!(run_status(&db, "t-existing"), "completed");
@@ -430,7 +431,7 @@ async fn worktree_launches() {
             json!({ "type": "worktree", "baseRef": "main", "branch": "fix/build" }),
         ),
     )
-    .await;
+    .await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     settle(&db, "t-named", 1).await;
     assert_eq!(run_status(&db, "t-named"), "failed");
@@ -443,22 +444,23 @@ async fn worktree_launches() {
         "{titles:?}"
     );
     drop(own);
+    Ok(())
 }
 
 /// A checkout read follows Git and leaves the branch recorded at launch intact.
 #[tokio::test(flavor = "multi_thread")]
-async fn checkout_status_follows_external_worktree_switches() {
+async fn checkout_status_follows_external_worktree_switches() -> TestResult {
     let Setup {
         own,
         address,
         root,
         _dir,
-    } = setup().await;
+    } = setup().await?;
     let repository = root.join("main");
     common::git(&repository, &["init", "-qb", "main"]).unwrap();
     common::git(&repository, &["commit", "--allow-empty", "-qm", "first"]).unwrap();
     let db = own.db.path();
-    let mut socket = open(&address).await;
+    let mut socket = open(&address).await?;
     let launched = call(
         &mut socket,
         2,
@@ -469,7 +471,7 @@ async fn checkout_status_follows_external_worktree_switches() {
             json!({"type": "worktree", "baseRef": "main", "branch": "feat/recorded"}),
         ),
     )
-    .await;
+    .await?;
     assert_eq!(launched["_tag"], "Success", "{launched}");
     settle(db, "t-head", 1).await;
     assert_eq!(run_status(db, "t-head"), "completed");
@@ -478,15 +480,15 @@ async fn checkout_status_follows_external_worktree_switches() {
     let worktree = Path::new(recorded.1.as_deref().unwrap());
     let input = json!({"cwd": worktree, "localOnly": true});
 
-    let initial = call(&mut socket, 3, "vcs.refreshStatus", &input).await;
+    let initial = call(&mut socket, 3, "vcs.refreshStatus", &input).await?;
     assert_eq!(initial["value"]["refName"], "feat/recorded", "{initial}");
 
     common::git(worktree, &["switch", "-qc", "feat/actual"]).unwrap();
-    let moved = call(&mut socket, 4, "vcs.refreshStatus", &input).await;
+    let moved = call(&mut socket, 4, "vcs.refreshStatus", &input).await?;
     assert_eq!(moved["value"]["refName"], "feat/actual", "{moved}");
 
     common::git(worktree, &["switch", "-q", "--detach"]).unwrap();
-    let detached = call(&mut socket, 5, "vcs.refreshStatus", &input).await;
+    let detached = call(&mut socket, 5, "vcs.refreshStatus", &input).await?;
     assert_eq!(detached["value"]["isRepo"], true, "{detached}");
     assert_eq!(detached["value"]["refName"], Value::Null, "{detached}");
 
@@ -495,12 +497,13 @@ async fn checkout_status_follows_external_worktree_switches() {
         &["worktree", "remove", worktree.to_str().unwrap()],
     )
     .unwrap();
-    let gone = call(&mut socket, 6, "vcs.refreshStatus", &input).await;
+    let gone = call(&mut socket, 6, "vcs.refreshStatus", &input).await?;
     assert!(
         gone["_tag"] == "Failure" || gone["value"]["isRepo"] == false,
         "{gone}"
     );
     assert_eq!(workspace_of(db, "t-head"), recorded);
+    Ok(())
 }
 
 /// A project's settle script, which runs in a thread's worktree once the thread settles.
@@ -572,20 +575,20 @@ async fn wait_for_file(path: &Path) {
 /// whose terminal still runs a program stays open until the program ends, and a recent thread
 /// stays open.
 #[tokio::test(flavor = "multi_thread")]
-async fn automatic_settlement() {
+async fn automatic_settlement() -> TestResult {
     let Setup {
         own,
         address,
         root,
         _dir,
-    } = setup().await;
+    } = setup().await?;
     let repository = root.join("main");
     common::git(&repository, &["init", "-q"]).unwrap();
     std::fs::write(repository.join("README.md"), "tern\n").unwrap();
     common::git(&repository, &["add", "."]).unwrap();
     common::git(&repository, &["commit", "-qm", "first"]).unwrap();
     let db = own.db.path().to_owned();
-    let mut socket = open(&address).await;
+    let mut socket = open(&address).await?;
     set_settle_script(&db, "printf settled > settled.txt");
 
     for (id, thread) in [(2, "t-quiet"), (3, "t-busy"), (4, "t-recent")] {
@@ -599,7 +602,7 @@ async fn automatic_settlement() {
                 json!({ "type": "worktree", "baseRef": "main" }),
             ),
         )
-        .await;
+        .await?;
         assert_eq!(exit["_tag"], "Success", "{exit}");
         settle(&db, thread, 1).await;
         assert_eq!(run_status(&db, thread), "completed");
@@ -611,8 +614,8 @@ async fn automatic_settlement() {
     // A program still running in the busy thread's terminal.
     let busy_worktree = PathBuf::from(workspace_of(&db, "t-busy").1.unwrap());
     let attach = json!({ "threadId": "t-busy", "terminalId": "work", "cwd": busy_worktree, "cols": 80, "rows": 24 });
-    let mut terminal_socket = open(&address).await;
-    start_stream(&mut terminal_socket, 1, "terminal.attach", &attach).await;
+    let mut terminal_socket = open(&address).await?;
+    start_stream(&mut terminal_socket, 1, "terminal.attach", &attach).await?;
     let mut terminal = Streamed::default();
     collect(
         &mut terminal_socket,
@@ -625,10 +628,10 @@ async fn automatic_settlement() {
         },
         Duration::from_secs(60),
     )
-    .await;
+    .await?;
     let write = json!({ "threadId": "t-busy", "terminalId": "work", "data": "sleep 600\r" });
     assert_eq!(
-        call(&mut socket, 5, "terminal.write", &write).await["_tag"],
+        call(&mut socket, 5, "terminal.write", &write).await?["_tag"],
         "Success"
     );
     // The terminal manager notices a running program on its next poll.
@@ -648,7 +651,7 @@ async fn automatic_settlement() {
     // Once the program ends, the next sweep settles the busy thread too.
     let close = json!({ "threadId": "t-busy", "terminalId": "work" });
     assert_eq!(
-        call(&mut socket, 6, "terminal.close", &close).await["_tag"],
+        call(&mut socket, 6, "terminal.close", &close).await?["_tag"],
         "Success"
     );
     own.threads.sweep().await;
@@ -656,18 +659,19 @@ async fn automatic_settlement() {
     wait_for_file(&busy_worktree.join("settled.txt")).await;
     assert_eq!(settled(&db, "t-recent"), (None, None));
     drop(own);
+    Ok(())
 }
 
 /// The normal RPC launch and settle commands see the same task folder. The only repositories
 /// and scripts are fixtures inside the test's scratch directory.
 #[tokio::test(flavor = "multi_thread")]
-async fn tracked_folder_launch_and_settlement() {
+async fn tracked_folder_launch_and_settlement() -> TestResult {
     let Setup {
         own,
         address,
         root,
         _dir,
-    } = setup().await;
+    } = setup().await?;
     let project = root.join("main").canonicalize().unwrap();
     let first = project.join("nested/first");
     let excluded = project.join("nested/z-excluded");
@@ -681,7 +685,7 @@ async fn tracked_folder_launch_and_settlement() {
     std::fs::write(project.join("notes"), "linked source file").unwrap();
     let db = own.db.path().to_owned();
     set_setup_script(&db, "printf ready > setup-resource");
-    let mut socket = open(&address).await;
+    let mut socket = open(&address).await?;
     let method = "orchestration.launchThread";
     let config = project.join("tern.json");
     std::fs::write(
@@ -696,7 +700,7 @@ async fn tracked_folder_launch_and_settlement() {
             "type": "worktree", "baseRef": "HEAD",
         }),
     );
-    let exit = call(&mut socket, 1, method, &custom).await;
+    let exit = call(&mut socket, 1, method, &custom).await?;
     assert_eq!(exit["_tag"], "Failure", "{exit}");
     assert!(
         exit["cause"][0]["error"]["message"]
@@ -713,7 +717,7 @@ async fn tracked_folder_launch_and_settlement() {
             "type": "worktree", "baseRef": "HEAD", "repositories": [{ "path": root }],
         }),
     );
-    let exit = call(&mut socket, 2, method, &refused).await;
+    let exit = call(&mut socket, 2, method, &refused).await?;
     assert_eq!(exit["_tag"], "Failure", "{exit}");
     assert!(
         exit["cause"][0]["error"]["message"]
@@ -730,7 +734,7 @@ async fn tracked_folder_launch_and_settlement() {
             "repositories": [{ "path": first }],
         }),
     );
-    let exit = call(&mut socket, 3, method, &request).await;
+    let exit = call(&mut socket, 3, method, &request).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     settle(&db, "t-tracked", 1).await;
     assert_eq!(run_status(&db, "t-tracked"), "completed");
@@ -766,7 +770,7 @@ async fn tracked_folder_launch_and_settlement() {
             { "name": "first", "repositoryPath": first, "worktreePath": checkout }
         ])
     );
-    let exit = call(&mut socket, 4, method, &request).await;
+    let exit = call(&mut socket, 4, method, &request).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     assert_eq!(exit["value"]["resumed"], true, "{exit}");
     assert_eq!(
@@ -793,7 +797,7 @@ async fn tracked_folder_launch_and_settlement() {
             "type": "worktree", "baseRef": "HEAD", "branch": "failed-attempt",
         }),
     );
-    let exit = call(&mut socket, 5, method, &fails).await;
+    let exit = call(&mut socket, 5, method, &fails).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     settle(&db, "t-tracked-fails", 1).await;
     assert_eq!(run_status(&db, "t-tracked-fails"), "failed");
@@ -839,7 +843,7 @@ async fn tracked_folder_launch_and_settlement() {
             "type": "thread.settle", "commandId": "c-tracked-settle", "threadId": "t-tracked",
         }),
     )
-    .await;
+    .await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     wait_for_file(&path.join("settled.txt")).await;
     assert!(!path.join("setup-resource").exists());
@@ -847,4 +851,5 @@ async fn tracked_folder_launch_and_settlement() {
     assert!(checkout.join(".git").is_file());
     assert!(first.join(".git").is_dir());
     assert!(excluded.join(".git").is_dir());
+    Ok(())
 }

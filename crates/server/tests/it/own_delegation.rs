@@ -104,20 +104,20 @@ fn port(address: &str) -> u16 {
 }
 
 #[tokio::test]
-async fn the_tools_act_only_for_a_running_thread() {
+async fn the_tools_act_only_for_a_running_thread() -> TestResult {
     let base = tempfile::tempdir().unwrap();
     let root = base.path().join("demo");
     std::fs::create_dir_all(&root).unwrap();
-    let (own, address) = start_own(base.path()).await;
-    let mut socket = open(&address).await;
+    let (own, address) = start_own(base.path()).await?;
+    let mut socket = open(&address).await?;
     let project = json!({ "type": "project.create", "commandId": "s-p", "projectId": "p-demo", "title": "Demo", "workspaceRoot": root });
     assert_eq!(
-        call(&mut socket, 1, "projects.mutate", &project).await["_tag"],
+        call(&mut socket, 1, "projects.mutate", &project).await?["_tag"],
         "Success"
     );
     let thread = json!({ "type": "thread.create", "commandId": "s-t", "threadId": "t-demo", "projectId": "p-demo", "title": "Demo", "createdBy": "user", "creationSource": "web", "modelSelection": { "instanceId": "codex", "model": "gpt-5.5" }, "runtimeMode": "auto", "interactionMode": "default", "branch": null, "worktreePath": null });
     assert_eq!(
-        call(&mut socket, 2, DISPATCH, &thread).await["_tag"],
+        call(&mut socket, 2, DISPATCH, &thread).await?["_tag"],
         "Success"
     );
 
@@ -197,4 +197,5 @@ async fn the_tools_act_only_for_a_running_thread() {
         )
         .unwrap();
     assert_eq!(tasks, 0);
+    Ok(())
 }

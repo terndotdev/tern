@@ -7,17 +7,17 @@ const THREAD: &str = "panel-thread";
 const TOOL: &str = "tern_panel_open";
 
 #[tokio::test(flavor = "multi_thread")]
-async fn one_tool_opens_every_tab_of_the_panel() {
+async fn one_tool_opens_every_tab_of_the_panel() -> TestResult {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     fake_provider::attach_paused(&own);
-    let mut socket = open(&address).await;
-    project(&mut socket, base.path(), "p-panel", "Panel").await;
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-panel", "Panel").await?;
     let folder = base.path().join("p-panel");
     std::fs::create_dir(folder.join("src")).unwrap();
     std::fs::write(folder.join("src/a.rs"), "one").unwrap();
     std::fs::write(base.path().join("secret.txt"), "secret").unwrap();
-    dispatch(&mut socket, thread(THREAD, "p-panel", "Panel")).await;
+    dispatch(&mut socket, thread(THREAD, "p-panel", "Panel")).await?;
     let (token, _) = own
         .turns
         .mcp
@@ -63,7 +63,7 @@ async fn one_tool_opens_every_tab_of_the_panel() {
     let changes = json!({ "tab": "changes" });
     let idle = agent.invoke(TOOL, changes.clone(), &[]).await;
     assert!(says(&idle).contains("no longer owns"), "{idle}");
-    let mut agent = running_agent(&own, &mut socket, &address, THREAD).await;
+    let mut agent = running_agent(&own, &mut socket, &address, THREAD).await?;
     let alone = agent.invoke(TOOL, changes.clone(), &[]).await;
     assert!(says(&alone).contains("No tern app is connected"), "{alone}");
 
@@ -73,7 +73,7 @@ async fn one_tool_opens_every_tab_of_the_panel() {
     let misplaced = agent.invoke(TOOL, misplaced, &[]).await;
     assert!(says(&misplaced).contains("path goes with"), "{misplaced}");
 
-    let mut app = follow(&address, THREAD).await;
+    let mut app = follow(&address, THREAD).await?;
     for path in [
         "../secret.txt".to_owned(),
         base.path().join("secret.txt").display().to_string(),
@@ -91,7 +91,7 @@ async fn one_tool_opens_every_tab_of_the_panel() {
         request["operation"],
         json!({ "kind": "openPanel", "panel": { "tab": "changes" } })
     );
-    answer(&mut app, &request, json!({ "visible": true })).await;
+    answer(&mut app, &request, json!({ "visible": true })).await?;
     let (agent, opened) = opening.await.unwrap();
     assert_eq!(
         success(&opened),
@@ -106,7 +106,7 @@ async fn one_tool_opens_every_tab_of_the_panel() {
         request["operation"]["panel"],
         json!({ "tab": "file", "path": "src/a.rs", "line": 3 })
     );
-    answer(&mut app, &request, json!({ "visible": false })).await;
+    answer(&mut app, &request, json!({ "visible": false })).await?;
     let (agent, opened) = opening.await.unwrap();
     assert_eq!(
         success(&opened),
@@ -118,7 +118,7 @@ async fn one_tool_opens_every_tab_of_the_panel() {
     let opening = invoke(agent, TOOL, page);
     let request = next_request(&mut app).await;
     assert_eq!(request["operation"]["kind"], "open");
-    answer(&mut app, &request, status("tab-1")).await;
+    answer(&mut app, &request, status("tab-1")).await?;
     let (_, opened) = opening.await.unwrap();
     assert_eq!(success(&opened)["tab"], "preview");
     assert_eq!(success(&opened)["tabId"], "tab-1");
@@ -127,4 +127,5 @@ async fn one_tool_opens_every_tab_of_the_panel() {
     outside.open().await;
     let hidden = outside.invoke(TOOL, json!({ "tab": "docker" }), &[]).await;
     assert_eq!(hidden["error"]["code"], -32602, "{hidden}");
+    Ok(())
 }

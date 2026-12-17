@@ -223,15 +223,15 @@ fn script() -> Vec<Step> {
 
 // ---- Running them ----
 
-async fn run(socket: &mut Socket, steps: &[Step]) -> Vec<Value> {
+async fn run(socket: &mut Socket, steps: &[Step]) -> TestResult<Vec<Value>> {
     let mut replies = Vec::new();
     for (index, (name, method, payload)) in steps.iter().enumerate() {
-        let exit = call(socket, index as u64 + 1, method, payload).await;
+        let exit = call(socket, index as u64 + 1, method, payload).await?;
         replies.push(json!({ "step": name, "exit": exit }));
     }
     // Both run a command's effects after answering it.
     tokio::time::sleep(Duration::from_secs(2)).await;
-    replies
+    Ok(replies)
 }
 
 fn normalized(replies: &[Value], root: &Path) -> serde_json::Result<Vec<Value>> {
@@ -258,9 +258,9 @@ async fn own_mode_matches_the_recorded_upstream() -> TestResult {
         let seed: BTreeMap<String, Vec<Value>> = serde_json::from_value(recorded["seed"].clone())?;
         load_rows(&path, &root, &seed)?;
     }
-    let (own, address) = start_own(&base).await;
-    let mut socket = open(&address).await;
-    let replies = run(&mut socket, &script()).await;
+    let (own, address) = start_own(&base).await?;
+    let mut socket = open(&address).await?;
+    let replies = run(&mut socket, &script()).await?;
     let tables = dump(own.db.path(), &root, Some(TABLES))?;
     let recorded_tables: BTreeMap<String, Vec<String>> =
         serde_json::from_value(recorded["tables"].clone())?;

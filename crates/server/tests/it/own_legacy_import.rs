@@ -121,7 +121,7 @@ struct Target<'a> {
 }
 
 async fn run(target: &Target<'_>, steps: &[Step]) -> TestResult<Vec<(String, Value)>> {
-    let mut socket = open(target.address).await;
+    let mut socket = open(target.address).await?;
     let bearer = format!("Bearer {}", target.token);
     let mut observations = Vec::new();
     for (index, (name, method, payload)) in steps.iter().enumerate() {
@@ -129,7 +129,7 @@ async fn run(target: &Target<'_>, steps: &[Step]) -> TestResult<Vec<(String, Val
         let observed = match *method {
             SUBSCRIBE => {
                 let mut streamed = Streamed::default();
-                start_stream(&mut socket, id, SUBSCRIBE, payload).await;
+                start_stream(&mut socket, id, SUBSCRIBE, payload).await?;
                 collect(
                     &mut socket,
                     id,
@@ -137,7 +137,7 @@ async fn run(target: &Target<'_>, steps: &[Step]) -> TestResult<Vec<(String, Val
                     |items| items.iter().any(|item| item["kind"] == "synchronized"),
                     Duration::from_secs(20),
                 )
-                .await;
+                .await?;
                 if streamed.exit.is_none() {
                     let interrupt = json!({ "_tag": "Interrupt", "requestId": id.to_string() });
                     use futures_util::SinkExt;
@@ -162,11 +162,11 @@ async fn run(target: &Target<'_>, steps: &[Step]) -> TestResult<Vec<(String, Val
                     payload["thread"].as_str().ok_or("missing history thread")?
                 );
                 let (status, body) =
-                    http_get(target.port, &path, &[("authorization", &bearer), PROTOCOL]).await;
+                    http_get(target.port, &path, &[("authorization", &bearer), PROTOCOL]).await?;
                 let body: Value = serde_json::from_str(&body).unwrap_or(Value::String(body));
                 json!({ "status": status, "body": body })
             }
-            _ => json!({ "exit": call(&mut socket, id, method, payload).await }),
+            _ => json!({ "exit": call(&mut socket, id, method, payload).await? }),
         };
         observations.push((name.clone(), observed));
     }
@@ -262,7 +262,7 @@ async fn own_mode_matches_the_recorded_upstream() -> TestResult {
         load_rows(&path, &root, &seed)?;
         path
     };
-    let (_own, address) = start_own(&base).await;
+    let (_own, address) = start_own(&base).await?;
     let (port, token) = recorded_endpoint(&address)?;
     let cursor = recorded["cursor"]
         .as_str()

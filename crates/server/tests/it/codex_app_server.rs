@@ -89,22 +89,22 @@ impl Replay {
     }
 
     async fn run(&self, address: &str, db: &Path, workspace: &Path) -> TestResult {
-        let mut socket = open(address).await;
+        let mut socket = open(address).await?;
         let project = json!({
             "type": "project.create", "commandId": "s-p-main", "projectId": "p-main",
             "title": "Codex replay", "workspaceRoot": workspace,
         });
-        let reply = call(&mut socket, 1, "projects.mutate", &project).await;
+        let reply = call(&mut socket, 1, "projects.mutate", &project).await?;
         assert_eq!(reply["_tag"], "Success", "{reply}");
 
         let mut create = replay::create_thread(THREAD, "default");
         create["modelSelection"] = json!({ "instanceId": INSTANCE, "model": "gpt-5.4" });
-        let reply = call(&mut socket, 2, DISPATCH, &create).await;
+        let reply = call(&mut socket, 2, DISPATCH, &create).await?;
         assert_eq!(reply["_tag"], "Success", "{reply}");
 
         let mut message = replay::message(THREAD, 0);
         message["text"] = json!(PROMPT);
-        let reply = call(&mut socket, 3, DISPATCH, &message).await;
+        let reply = call(&mut socket, 3, DISPATCH, &message).await?;
         assert_eq!(reply["_tag"], "Success", "{reply}");
 
         let settled = async {
@@ -204,7 +204,7 @@ fn tool_transcript(scratch: &Path) -> TestResult<PathBuf> {
 /// (`verifyInstanceLaunch`), and projects the answer and each kind of tool item the turn had.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
-async fn tool_turn() {
+async fn tool_turn() -> TestResult {
     let node = node().unwrap();
     let (_scratch, scratch) = scratch().unwrap();
     let workspace = scratch.join("workspace");
@@ -221,7 +221,7 @@ async fn tool_turn() {
     .unwrap();
     let bridge_home = scratch.join("bridge-home");
     fs::create_dir(&bridge_home).unwrap();
-    let (own, address) = start_own_with(&replay.base, scratch_tools(&bridge_home)).await;
+    let (own, address) = start_own_with(&replay.base, scratch_tools(&bridge_home)).await?;
     let mut command = source_bridge(&node)
         .unwrap()
         .env("HOME", &bridge_home)
@@ -268,6 +268,7 @@ async fn tool_turn() {
             "own mode did not project {kind}: {kinds:?}"
         );
     }
+    Ok(())
 }
 
 /// The Rust client runs a turn on the fake app-server, and the turn's reports end it.
