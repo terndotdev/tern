@@ -1,0 +1,68 @@
+[
+  {
+    "name": "tern_panel_open",
+    "title": "Open a right panel tab",
+    "description": "Open or bring forward a tab of the right panel (side panel, sidebar) beside this thread, for the user to look at. One tool for every `tab`:\n- `file`: show a workspace file by `path`, at `line`.\n- `explorer`: file explorer, the folder's files as a tree.\n- `search`: search text in files, find in project.\n- `source-control`: source control, git status, staging, commits, branches, stashes.\n- `changes`: diff of what this thread's runs changed.\n- `pull-request`: the thread's pull request (PR), its checks and reviews.\n- `device`: iOS simulator or Android emulator. `device_open` picks one.\n- `docker`: Docker containers.\n- `work-board`: work board of the project's threads and GitHub issues.\n- `terminal`: terminal (shell) tab.\n- `side-chat`: side chat forked from this thread.\n- `preview`: browser preview of a web page. `preview_open` has more options.\n- `mac-app`: Mac app window mirror, which the user picks.\nUse it when the user asks to open, show or see one of these instead of printing a link. It takes no keyboard focus. `visible:false` means the user is on another screen and sees the tab once they come to this thread. It returns no contents.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "enum": [
+            "file",
+            "explorer",
+            "search",
+            "source-control",
+            "changes",
+            "pull-request",
+            "device",
+            "docker",
+            "work-board",
+            "terminal",
+            "side-chat",
+            "preview",
+            "mac-app"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "`file` only, required: a text file in this thread's folder, absolute or relative to it."
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295,
+          "description": "`file` only: the line to show, from 1."
+        },
+        "terminalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "`terminal` only: the terminal to show. Default: one the panel has, else a new one."
+        },
+        "newTerminal": {
+          "type": "boolean",
+          "description": "`terminal` only: start another terminal. Not with `terminalId`."
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "`preview` only: the page to load. Omit for the current or a blank tab."
+        }
+      },
+      "required": [
+        "tab"
+      ]
+    },
+    "annotations": {
+      "title": "Open a right panel tab",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  }
+]

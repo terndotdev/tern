@@ -173,6 +173,12 @@ impl AgentTools<'_> {
         if text(shell, "runtimeMode") == "full-access" {
             return Ok(None);
         }
+        self.workspace(shell).await.map(Some)
+    }
+
+    /// The folder the thread `shell` works in: its worktree, else its
+    /// project's folder.
+    pub(crate) async fn workspace(&self, shell: &Value) -> Result<PathBuf, String> {
         let root = match shell["worktreePath"].as_str() {
             Some(root) => root.to_owned(),
             None => {
@@ -180,7 +186,7 @@ impl AgentTools<'_> {
                 text(&project, "workspaceRoot").to_owned()
             }
         };
-        Ok(Some(PathBuf::from(root)))
+        Ok(PathBuf::from(root))
     }
 }
 

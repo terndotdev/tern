@@ -107,6 +107,7 @@ const TERN_MCP_TOOLS: &[&str] = &[
     "tern_worktree_list",
     "tern_preview_list",
     "tern_preview_close",
+    "tern_panel_open",
     "tern_environment_read",
     "tern_environment_links",
     "tern_environment_link",

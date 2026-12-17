@@ -17,6 +17,8 @@ mod interrupt;
 mod issues;
 #[path = "own_agent_tools/metadata.rs"]
 mod metadata;
+#[path = "own_agent_tools/panel.rs"]
+mod panel;
 #[path = "own_agent_tools/preview.rs"]
 mod preview;
 #[path = "own_agent_tools/queue_order.rs"]
@@ -236,6 +238,7 @@ async fn recorded_tool_catalog() {
     let list = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" });
     let recorded = [
         include_str!("../../server-agent-tools/fixtures/tools-list.json"),
+        include_str!("../../server-agent-tools/fixtures/panel-tools.json"),
         include_str!("../../server-agent-tools/fixtures/preview-tools.json"),
     ]
     .map(|tools| serde_json::from_str::<Vec<Value>>(tools).unwrap())

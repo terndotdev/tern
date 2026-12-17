@@ -11,6 +11,7 @@ mod html;
 mod issues;
 mod mac_app;
 mod orchestrator;
+mod panel;
 pub mod preview;
 mod project;
 mod pull_request;
@@ -41,6 +42,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     let mut tools: Vec<Value> = serde_json::from_str(include_str!("../fixtures/tools-list.json"))
         .expect("recorded MCP catalog is a JSON array");
     for own in [
+        include_str!("../fixtures/panel-tools.json"),
         include_str!("../fixtures/mac-app-tools.json"),
         include_str!("../fixtures/preview-tools.json"),
     ] {
@@ -59,6 +61,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
 fn embedded_catalogs_decode() {
     for catalog in [
         include_str!("../fixtures/tools-list.json"),
+        include_str!("../fixtures/panel-tools.json"),
         include_str!("../fixtures/mac-app-tools.json"),
         include_str!("../fixtures/preview-tools.json"),
     ] {
@@ -220,7 +223,7 @@ impl AgentTools<'_> {
             return self.mac_app_available();
         }
         // `hiddenFromOutsideClients`: these act as the calling thread.
-        if preview::is_tool(name) || html::is_tool(name) {
+        if preview::is_tool(name) || html::is_tool(name) || name == panel::TOOL {
             return self.caller.thread_id().is_some();
         }
         if matches!(
@@ -353,6 +356,9 @@ impl AgentTools<'_> {
         }
         if preview::is_tool(name) {
             return Ok(self.preview(name, input).await);
+        }
+        if name == panel::TOOL {
+            return Ok(tool_result(self.open_panel(input).await));
         }
         if html::is_tool(name) {
             return Ok(self.html(name, input).await);
