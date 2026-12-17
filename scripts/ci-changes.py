@@ -48,14 +48,18 @@ RULES = [
     # What lint checks besides the crates, and the scripts' own tests, which lint runs.
     (
         (
+            "scripts/base_commit.py",
             "scripts/check-colors.sh",
             "scripts/check-layers.py",
+            "scripts/check-schema.py",
             "scripts/cargo_path.py",
             "scripts/crate_size.py",
             "scripts/hubs.txt",
             "scripts/layers-allowed.txt",
             "scripts/sizes-allowed.txt",
             "scripts/test_*.py",
+            "scripts/wire_compat.py",
+            "scripts/wire_schema.py",
             # What agents run before a push, and the hook that points them at it.
             "scripts/verify",
             "scripts/claude-cargo-guard.py",

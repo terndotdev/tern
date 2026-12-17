@@ -205,7 +205,7 @@ class Base(unittest.TestCase):
         previous = os.getcwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
-        with mock.patch.object(check_layers.ci_changes, "read_event", return_value=event):
+        with mock.patch.object(check_layers.base_commit.ci_changes, "read_event", return_value=event):
             for name, expected in (
                 ("pull_request", {"tern": "#462"}),
                 ("merge_group", {"tern": "#462"}),

@@ -121,6 +121,7 @@ scripts/verify                             # every change: formats, lints and te
 HOME=<scratch dir> TERN_KEYCHAIN=off cargo test -p tern-server --locked -- --ignored  # when the server changes: the tests that need Node
 ./scripts/check-colors.sh                  # when a view changes: colors come from the theme
 ./scripts/check-layers.py                  # when a crate grows or its dependencies change
+./scripts/check-schema.py                  # when a wire type changes: --write updates the schema
 python3 -B -m unittest discover -s scripts -p 'test_*.py'  # when a script changes
 ./scripts/check-bridge.sh                  # when bridge/ changes
 ```
@@ -129,7 +130,7 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'  # when a script chang
 
 `--workspace` runs are CI's job ([docs/ci.md](docs/ci.md)): do not repeat them locally. In Claude Code, a hook (`.claude/settings.json`) denies them, along with `cargo clean` and a `RUSTFLAGS` or `CARGO_PROFILE_` variable set in front of a command, which rebuild everything. When one is really needed, put `TERN_FULL=1` in front of the command.
 
-CI's `lint` job runs the format check, the colors, the layers and the scripts' tests on every change that needs it. Its `bridge` job also packs the Claude adapter, starts `tern-server` with the pack, and checks the pack on Node 18.14.0 ([docs/ci.md](docs/ci.md)). Run `actionlint` when a workflow changes.
+CI's `lint` job runs the format check, the colors, the layers, the wire schema and the scripts' tests on every change that needs it. Its `bridge` job also packs the Claude adapter, starts `tern-server` with the pack, and checks the pack on Node 18.14.0 ([docs/ci.md](docs/ci.md)). Run `actionlint` when a workflow changes.
 
 `tern-server`'s tests that need Node are `#[ignore]`, so plain `cargo test` skips them, and CI's `server` job runs them with Node. A test that runs turns without a model uses the provider in the test process (`crates/server/tests/common/fake_provider.rs`), which needs no Node.
 

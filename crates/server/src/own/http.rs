@@ -17,6 +17,7 @@ use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{Map, Value};
+use tern_protocol::ORCHESTRATION_PROTOCOL_VERSION;
 
 use super::reads::PageError;
 use super::{Own, access, now_ms};
@@ -24,13 +25,12 @@ use crate::auth::Upgrade;
 use crate::orchestration::schema::js_trim;
 use crate::own::Body;
 
-/// The header that names the protocol, today's first and then the one apps from before #910 send,
-/// and the version it must name.
+/// The header that names the protocol, today's first and then the one apps from before #910 send.
+/// It must name [`ORCHESTRATION_PROTOCOL_VERSION`].
 const PROTOCOL_HEADERS: [&str; 2] = [
     "x-tern-orchestration-protocol",
     "x-t3-orchestration-protocol",
 ];
-const PROTOCOL_VERSION: &str = "2";
 
 /// The thread a history request names, when the path is the history route.
 pub fn history_thread(path: &str) -> Option<String> {
@@ -274,7 +274,7 @@ pub async fn history(
         .iter()
         .find_map(|name| request.headers().get(*name))
         .and_then(|value| value.to_str().ok());
-    if protocol != Some(PROTOCOL_VERSION) {
+    if protocol != Some(ORCHESTRATION_PROTOCOL_VERSION.to_string().as_str()) {
         return schema_error();
     }
     let thread_id = js_trim(&thread_id).to_owned();

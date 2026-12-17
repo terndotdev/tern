@@ -1,4 +1,5 @@
-"""Counts a crate's non-test lines of Rust, for the budgets check-layers.py checks.
+"""Counts a crate's non-test lines of Rust, for the budgets check-layers.py checks,
+and finds what only tests compile, for check-schema.py.
 
 Every line of the `.rs` files under `src/` counts, comments and blank lines
 included, except what only `cargo test` compiles: an item under `#[cfg(test)]`
@@ -81,6 +82,44 @@ def item_end(code, start):
     return len(code) - 1
 
 
+def test_code(path, source, code):
+    """What only tests compile in the file at `path`, whose `blank` text is `code`.
+
+    Returns the spans of its test items, or None when the whole file is for
+    tests, and the files and folders of its test modules.
+    """
+    folder, name = os.path.split(path)
+    stem = name.removesuffix(".rs")
+    inside = folder if stem in ("lib", "main", "mod") else os.path.join(folder, stem)
+    spans, modules, done = [], [], 0
+    for cfg in CFG.finditer(code):
+        if cfg.start() < done:
+            continue  # Inside an item already left out.
+        bracket = closing(code, cfg.end() - 1)
+        if not only_for_tests(code[cfg.end() : bracket]):
+            continue
+        if cfg.group(1):
+            return None, modules + [inside]
+        start = bracket + 2
+        while attribute := ATTRIBUTE.match(code, start):
+            start = closing(code, attribute.end() - 1) + 1
+        done = item_end(code, start) + 1
+        spans.append((cfg.start(), done))
+        if module := MODULE.match(code, start):
+            # `blank` took the path's text, so it is read from the source.
+            if given := PATH.search(source, cfg.start(), start):
+                modules.append(os.path.normpath(os.path.join(folder, given.group(1))))
+            else:
+                base = os.path.join(inside, module.group(1))
+                modules += [base + ".rs", base]
+    return spans, modules
+
+
+def in_modules(path, modules):
+    """Whether the file at `path` belongs to one of the test modules `test_code` found."""
+    return path in modules or path.startswith(tuple(module + os.sep for module in modules))
+
+
 def read(path):
     """The file's non-test lines, and the files and folders of its test modules."""
     with open(path, encoding="utf-8") as file:
@@ -89,31 +128,10 @@ def read(path):
     if "cfg(" not in source:
         return total, []
     code = blank(source)
-    folder, name = os.path.split(path)
-    stem = name.removesuffix(".rs")
-    inside = folder if stem in ("lib", "main", "mod") else os.path.join(folder, stem)
-    skipped, modules, done = 0, [], 0
-    for cfg in CFG.finditer(code):
-        if cfg.start() < done:
-            continue  # Inside an item already left out.
-        bracket = closing(code, cfg.end() - 1)
-        if not only_for_tests(code[cfg.end() : bracket]):
-            continue
-        if cfg.group(1):
-            return 0, modules + [inside]
-        start = bracket + 2
-        while attribute := ATTRIBUTE.match(code, start):
-            start = closing(code, attribute.end() - 1) + 1
-        done = item_end(code, start) + 1
-        skipped += code.count("\n", cfg.start(), done) + 1
-        if module := MODULE.match(code, start):
-            # `blank` took the path's text, so it is read from the source.
-            if given := PATH.search(source, cfg.start(), start):
-                modules.append(os.path.normpath(os.path.join(folder, given.group(1))))
-            else:
-                base = os.path.join(inside, module.group(1))
-                modules += [base + ".rs", base]
-    return total - skipped, modules
+    spans, modules = test_code(path, source, code)
+    if spans is None:
+        return 0, modules
+    return total - sum(code.count("\n", *span) + 1 for span in spans), modules
 
 
 def non_test_lines(crate):
@@ -125,10 +143,4 @@ def non_test_lines(crate):
                 path = os.path.join(folder, name)
                 counts[path], modules = read(path)
                 tests += modules
-    files = set(tests)
-    folders = tuple(test + os.sep for test in tests)
-    return sum(
-        lines
-        for path, lines in counts.items()
-        if path not in files and not path.startswith(folders)
-    )
+    return sum(lines for path, lines in counts.items() if not in_modules(path, tests))

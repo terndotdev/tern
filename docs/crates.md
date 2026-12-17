@@ -100,7 +100,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-core` | Core | The connection to a server and the shell state kept from it, ported from `upstream/packages/client-runtime`, and the small types and commands several features share. |
 | `tern-backend` | Core | Runs the connection off the UI thread, with a generic call and subscribe a feature sends its own calls and streams through, and work on the connection at its start (`on_connect`) or at once (`with_connection`). It dials where its `Route` leads, at the server's address or at the server tern runs on this Mac, and moves the connection when the route changes. |
 | `tern-command-output` | Core | Command output, which the conversation and the Docker tab both show: the ANSI parsing and the styled lines, with GPUI highlights behind its `view` feature. |
-| `tern-protocol` | Foundation | Wire types shared by client and server, ported from `upstream/packages/contracts`. |
+| `tern-protocol` | Foundation | Wire types shared by client and server, ported from `upstream/packages/contracts`, and their schema as text (`schema/`, [CI](ci.md#the-wire-schema)). |
 | `tern-l10n` | Foundation | The languages tern speaks (`Locale`) and picking a table of text by them. |
 | `tern-ui` | Foundation | The design system: theme, controls, icons, surfaces, the hover card and its timing (`hover_card`), the find bar the Changes tab and the terminal share (`find_bar`), and the language a window shows (`text.rs`). |
 | `tern-server` | Server, app | The Rust port of `upstream/apps/server` (`docs/server.md`): the binary and `Own`, over the server's other crates. |

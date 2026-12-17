@@ -45,7 +45,7 @@ Enable automatic code review for the repository in Codex settings with the trigg
 Each job says what it guarantees once it passes.
 
 - **changes** decides which jobs the change needs, from the paths it touches (`scripts/ci-changes.py`; see [When jobs run](#when-jobs-run)).
-- **lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), crates depend on lower layers only and stay within their size budgets (`scripts/check-layers.py`, [crates](crates.md#budgets)), and the scripts' own tests pass (`scripts/test_*.py`, with `unittest`). Nothing compiles.
+- **lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), crates depend on lower layers only and stay within their size budgets (`scripts/check-layers.py`, [crates](crates.md#budgets)), the wire schema is current and the change keeps the protocol compatible (`scripts/check-schema.py`, [The wire schema](#the-wire-schema)), and the scripts' own tests pass (`scripts/test_*.py`, with `unittest`). Nothing compiles.
 - **server**: `tern-server` and its `tern-server-*` crates pass clippy with `-D warnings` and every test on Linux (`cargo nextest`, then the doc tests), and then `tern-server`'s tests that need Node pass with Node 26.13.1 and the Claude adapter's packages installed in `bridge/` ([Tests that need Node](#tests-that-need-node)). They do not use GPUI, so this job needs no system libraries.
 - **client-clippy** and **client-test**: the other crates do the same on Linux, as two jobs side by side, with the system libraries GPUI's Linux backend links against (`scripts/ci-gpui-packages.sh`, which installs them while the cache restores).
 - **macos** (`.github/workflows/macos.yml`, which `ci.yml` calls): the whole workspace passes clippy with `-D warnings` on macOS, which compiles every `cfg(target_os = "macos")` block, and then the crates that have such code (`tern`, `tern-connections`, `tern-devices`, `tern-devices-view`, `tern-notifications-view`, `tern-ui`, `tern-server-files`) pass their tests on macOS, with `TERN_KEYCHAIN=off`. It does not run on pushes to `main` ([When jobs run](#when-jobs-run)).
@@ -59,6 +59,26 @@ Each job says what it guarantees once it passes.
 
 All Rust jobs build with `--locked`, and clippy runs with `-D warnings`.
 
+## The wire schema
+
+`tern` and `tern-server` are separate programs, and either may be older than the other. `crates/protocol/schema/` holds what they say to each other as text: the RPC methods with the types their comments link, the texts both sides compare, and every type of `tern-protocol` and `tern-server-wire` that serde reads or writes, with its JSON names. A pull request that changes the protocol shows it there.
+
+`scripts/check-schema.py` reads the schema from the Rust source, so it needs no build and no dependency, and fails when:
+
+- **The snapshot is stale.** Run `scripts/check-schema.py --write` and commit the result with the change.
+- **The change breaks an older peer.** It compares the source with the base branch's, whatever the snapshot says. Until the version goes up, these fail: removing or renaming a method, a type, a field or a variant; changing a type; a field that is read and becomes required; and a field that is written and may now be missing or `null`. A new optional field, variant, method or type passes, and so does renaming or moving a Rust type whose JSON stays the same.
+
+To pass, keep what was there and add beside it, for example with `#[serde(default)]` or `#[serde(alias = "...")]`. When a break is meant, raise `ORCHESTRATION_PROTOCOL_VERSION` in `crates/protocol/src/lib.rs`, which the app and the server both take. Types that only a `UsageSummary` holds have a version of their own, `usage::CONTRACT_VERSION`.
+
+What it does not see:
+
+- **Hand-written code.** For an `impl Deserialize` it records the names the code mentions, so one that goes is caught and one whose meaning changes is not. A function named in `deserialize_with` is recorded by its name.
+- **JSON built or read without a type**, such as `json!` in `tern-server` or a field that is a `Value`.
+- **Limits and other numbers** in constants, except the versions.
+- **A new variant an older peer cannot read.** Give an enum that may grow a `#[serde(other)]` variant.
+
+It refuses a serde attribute, a type or a macro it does not know, with its file and line, instead of guessing: teach `scripts/wire_schema.py` what it does, with a test. The recorded frames in `crates/protocol/tests/fixtures` stay the source of truth for upstream's shapes.
+
 ## When jobs run
 
 A push to `main` runs every job in `ci.yml` but **macos**: the merge queue already ran it on the same tree, since each entry's commit is what lands on `main`, and GitHub's macOS runners are the ones CI waits for. A pull request runs the jobs its paths need, from its merge commit's difference with its base, and a merge queue entry the jobs its commit's paths need from the queue's base (`scripts/ci-changes.py --event`):
@@ -71,7 +91,7 @@ A push to `main` runs every job in `ci.yml` but **macos**: the merge queue alrea
 | `bridge/` | bridge, server |
 | `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | bridge |
 | `scripts/fetch-upstream.sh`, `UPSTREAM_REF` | none; only porting reads them |
-| `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/verify`, `scripts/claude-cargo-guard.py`, `.claude/` | lint |
+| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/claude-cargo-guard.py`, `.claude/` | lint |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-gpui-packages.sh` | every job |
 | anything else | every job |
 

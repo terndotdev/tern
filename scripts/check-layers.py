@@ -22,12 +22,12 @@ per line. That list only shrinks as well: a crate back in budget fails, and so
 does one the base branch does not list. See docs/crates.md.
 """
 
-import importlib.util
 import json
 import os
 import subprocess
 import sys
 
+import base_commit
 import cargo_path
 import crate_size
 
@@ -35,12 +35,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALLOWED = os.path.join(ROOT, "scripts", "layers-allowed.txt")
 HUBS = os.path.join(ROOT, "scripts", "hubs.txt")
 SIZES_ALLOWED = "scripts/sizes-allowed.txt"
-
-spec = importlib.util.spec_from_file_location(
-    "ci_changes", os.path.join(ROOT, "scripts", "ci-changes.py")
-)
-ci_changes = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ci_changes)
 
 WARN_LINES = 12_000
 MAX_LINES = 20_000
@@ -177,44 +171,18 @@ def parse_sizes_allowed(text, source):
     return allowed
 
 
-def git(*args):
-    return subprocess.run(
-        ["git", *args], cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    )
-
-
-def base_commit():
-    """The commit the change is compared with, or None when there is none."""
-    event_name = os.environ.get("GITHUB_EVENT_NAME")
-    if not event_name:
-        result = git("merge-base", "origin/main", "HEAD")
-        if result.returncode != 0:
-            print(
-                f"Found no origin/main to compare {SIZES_ALLOWED} with, so CI checks that it "
-                "gained no crate. To check it here: git fetch origin main",
-                file=sys.stderr,
-            )
-            return None
-        return result.stdout.strip()
-    commits = ci_changes.diff_range(event_name, ci_changes.read_event())
-    if commits is None:
-        return None  # A push to main, which the merge queue checked.
-    ci_changes.fetch_missing(commits[0])
-    return commits[0]
-
-
 def base_sizes_allowed():
     """The base branch's sizes-allowed.txt, or None when there is none to compare with."""
-    base = base_commit()
+    base = base_commit.find(ROOT, f"{SIZES_ALLOWED} gained no crate")
     if base is None:
         return None
-    listed = git("ls-tree", "--name-only", base, "--", SIZES_ALLOWED)
+    listed = base_commit.git(ROOT, "ls-tree", "--name-only", base, "--", SIZES_ALLOWED)
     if listed.returncode != 0:
         sys.exit(f"git could not read {base}: {listed.stderr.strip()}")
     if not listed.stdout:
         return None
     return parse_sizes_allowed(
-        git("show", f"{base}:{SIZES_ALLOWED}").stdout, f"{base}:{SIZES_ALLOWED}"
+        base_commit.git(ROOT, "show", f"{base}:{SIZES_ALLOWED}").stdout, f"{base}:{SIZES_ALLOWED}"
     )
 
 
