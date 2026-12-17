@@ -1,8 +1,6 @@
 //! A database file that recorded fixture rows are written to, read through the [`Source`] the
 //! ported reads take, as own mode's database is.
 
-#![allow(dead_code)]
-
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, types::Value as Sql};

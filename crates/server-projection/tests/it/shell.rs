@@ -1,18 +1,13 @@
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! Rust's answers to `orchestration.getArchivedShellSnapshot` and `orchestration.subscribeShell`,
 //! checked byte for byte against the frames a scratch upstream sent for the same rows
 //! (`fixtures/record-shell.ts`), on a database built from the schema recorded at the baseline,
 //! and the cases Rust does not answer.
 
-mod fixture_db;
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use fixture_db::Fixture;
-use fixture_db::{Live, Reader};
+use crate::fixture_db::{self, Fixture, Live, Reader};
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use tern_server_projection::enrich::{Available, Enrichment, Resolve};
@@ -22,7 +17,7 @@ use tern_server_projection::shell::{self, stream};
 use tern_server_store::{Snapshot, Source};
 use tern_server_wire::envelope;
 
-const ROWS: &str = include_str!("fixtures/shell-rows.json");
+const ROWS: &str = include_str!("../fixtures/shell-rows.json");
 
 /// Tables whose rows the projection's triggers write; the recorded rows replace what the
 /// triggers wrote while the others went in.

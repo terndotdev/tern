@@ -1,22 +1,17 @@
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! Rust's answers to `orchestration.searchThreads`, checked byte for byte against frames
 //! a scratch upstream sent for the same rows (`fixtures/record-search.ts`), with its search
 //! index and without it, on a database built from the schema recorded at the baseline, and the
 //! cases Rust does not answer.
 
-mod fixture_db;
-
 use std::path::PathBuf;
 
-use fixture_db::Fixture;
-use fixture_db::Reader;
+use crate::fixture_db::{self, Fixture, Reader};
 use rusqlite::Connection;
 use serde_json::Value;
 use tern_server_projection::search::{self, Input, Refusal};
 use tern_server_wire::envelope;
 
-const ROWS: &str = include_str!("fixtures/search-rows.json");
+const ROWS: &str = include_str!("../fixtures/search-rows.json");
 
 /// The recorded rows in a scratch database, and the connection that writes it.
 struct Upstream {

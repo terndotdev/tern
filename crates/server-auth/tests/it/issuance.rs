@@ -4,11 +4,7 @@
 //! `tests/fixtures/record-issuance.ts`). Each request is replayed against own mode at the time
 //! upstream saw it, and own mode must answer, sign and write as upstream did.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-#[path = "common/fixture.rs"]
-mod fixture;
-use fixture::{TestResult, base64};
+use crate::fixture::{self, TestResult, base64};
 
 use std::path::Path;
 use std::sync::Arc;
@@ -24,7 +20,7 @@ use tern_server_auth::access::http::{self, Body, Request};
 use tern_server_auth::{self as auth, Upgrade};
 use tern_server_store::db::Database;
 
-const FIXTURE: &str = include_str!("fixtures/issuance.json");
+const FIXTURE: &str = include_str!("../fixtures/issuance.json");
 /// The port of the scratch upstream that answered, which DPoP proofs name.
 const HOST: &str = "127.0.0.1:3941";
 /// The headers the recorder kept from each answer.

@@ -1,5 +1,3 @@
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! Rust's answers to `orchestration.getTurnItem`, checked byte for byte
 //! against frames a scratch upstream server sent for the same rows
 //! (`fixtures/record-turn-items.ts`), read from own mode's database
@@ -14,7 +12,7 @@ use tern_server_store::Source;
 use tern_server_store::db::Database;
 use tern_server_wire::envelope;
 
-const ROWS: &str = include_str!("fixtures/turn-items.json");
+const ROWS: &str = include_str!("../fixtures/turn-items.json");
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

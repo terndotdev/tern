@@ -1,4 +1,4 @@
-//! A program for the process and peer tests (`tests/bridge.rs`). It speaks
+//! A program for the process and peer tests (`tests/it/bridge.rs`). It speaks
 //! the framing and handshake of `tern-server-bridge` and nothing else; each
 //! method exercises one thing the Rust side must handle.
 //!

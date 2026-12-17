@@ -6,10 +6,8 @@
 //! `/SEED` and the home directory `/HOME`; tests put the real ones back.
 //!
 //! To record again, seed a folder with
-//! `TERN_SEED_DIR=<dir> cargo test -p tern-server --test reads -- --ignored seed_for_recording`
+//! `TERN_SEED_DIR=<dir> cargo test -p tern-server-files --test it -- --ignored reads::seed_for_recording`
 //! and point the recorder at it.
-
-#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

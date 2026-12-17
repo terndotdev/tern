@@ -1,14 +1,11 @@
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! Rust's answers to the stateless reads, checked against frames recorded
 //! from a real upstream server on the same workspace (`support::seed`).
-
-mod support;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::support;
 use serde_json::Value;
 use serde_json::value::RawValue;
 use tern_server_files::{self as reads, Outcome, Read, Reads, ServerPaths};

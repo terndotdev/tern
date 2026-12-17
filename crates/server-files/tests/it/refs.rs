@@ -1,12 +1,9 @@
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! Rust's answers to `vcs.listRefs`, checked against frames recorded from a
 //! real upstream server on the same repositories (`support::seed_refs`).
 
-mod support;
-
 use std::path::{Path, PathBuf};
 
+use crate::support;
 use serde_json::Value;
 use serde_json::value::RawValue;
 use tern_server_files::{self as reads, Outcome, Read, Reads};

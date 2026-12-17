@@ -1,5 +1,3 @@
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! Rust's repository identities, checked byte for byte against what
 //! upstream's own `RepositoryIdentityResolver` gave the same folders
 //! (`fixtures/record-repository-identities.ts`).
@@ -18,7 +16,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tern_server_projection::identity::{self, Identity, Tools};
 
-const RECORDED: &str = include_str!("fixtures/repository-identities.json");
+const RECORDED: &str = include_str!("../fixtures/repository-identities.json");
 
 /// Why a case is Unsure in Rust even before any refine: its remotes are not ASCII.
 const NON_ASCII: &str = "Rust reads only ASCII remotes";

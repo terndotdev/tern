@@ -1,5 +1,5 @@
 // Records the repository identities upstream's own `RepositoryIdentityResolver` gives scratch
-// repositories, for `tests/identity.rs`.
+// repositories, for `tests/it/identity.rs`.
 //
 // Each case is a list of steps that build a folder: git commands, files, folders and symlinks.
 // The recorder builds every case under `<scratch>/cases`, resolves the case's folder with

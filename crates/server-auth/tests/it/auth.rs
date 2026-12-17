@@ -4,11 +4,7 @@
 //! (recorded with `tests/fixtures/record-auth.ts`). The rows are read from a
 //! database built from the baseline schema.
 
-#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-#[path = "common/fixture.rs"]
-mod fixture;
-use fixture::{TestResult, base64};
+use crate::fixture::{self, TestResult, base64};
 
 use std::sync::{Arc, Mutex};
 
@@ -21,8 +17,8 @@ use tern_server_auth::{
     self as auth, Cause, Failure, SessionRow, Sessions, Undecided, Upgrade, Verified,
 };
 
-const BASELINE: &str = include_str!("../../server-store/src/baseline/statev2-baseline.sql");
-const FIXTURE: &str = include_str!("fixtures/auth.json");
+const BASELINE: &str = include_str!("../../../server-store/src/baseline/statev2-baseline.sql");
+const FIXTURE: &str = include_str!("../fixtures/auth.json");
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
