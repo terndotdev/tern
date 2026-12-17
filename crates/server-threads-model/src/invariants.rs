@@ -1,12 +1,13 @@
 //! Threads' and turns' invariants, each checked on many inputs drawn from a fixed seed, so a
 //! failure names the input and runs again the same way. What a thread command decides is in
-//! `decide`.
+//! `decide`, and what the queue commands decide in `control`.
 
 use serde_json::{Value, json};
 
 use crate::threads::opens::record_open;
 use crate::turns::stream::{Filter, Mode};
 
+mod control;
 mod decide;
 mod intake;
 

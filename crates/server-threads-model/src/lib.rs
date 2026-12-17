@@ -3,7 +3,8 @@
 //! (`threads::plan`), the domain event a run decides (`turns::domain`), the child work a run owns and ends with it
 //! (`turns::children`), when a streaming message reaches storage (`turns::stream`), the shapes
 //! of commands and of the schemas events are written in (`turns::commands`, `turns::schemas`),
-//! and the palette visit a thread open records (`threads::opens`).
+//! what the queue commands decide (`threads::control`), and the palette visit a thread open
+//! records (`threads::opens`).
 //!
 //! Nothing here runs a task, opens a database or touches a file: `tern-server-threads` reads the
 //! state, hands it in and carries out what comes back, so these rules are tested without a

@@ -4,9 +4,11 @@
 //! `queued-run.cancel`, `queued-run.edit`, `queue.resume` and `queued-run.start`, and the two
 //! commands effects send: `thread.background-work.settle` and `runtime-request.delivery.fail`.
 //!
-//! Each decision reads the projection in the command's transaction, as `decide` does. Stop ends a
-//! provider's native subagents with the run (`endNativeSubagentTrees`) and ends the thread's
-//! pull request watches while holding its queue.
+//! Each decision reads the projection in the command's transaction, as `decide` does; what the
+//! queue commands decide from those reads is `tern-server-threads-model`'s `threads::control`,
+//! whose run helpers are re-exported here where the other decisions use them. Stop ends a
+//! provider's native subagents with the run (`endNativeSubagentTrees`) and ends the thread's pull
+//! request watches while holding its queue.
 
 use std::collections::HashSet;
 
@@ -20,8 +22,13 @@ use super::decide::{
 };
 use super::thread::{Thread, iso};
 use crate::turns::ids;
-use crate::turns::schemas::{self, RUN, ordered};
-use tern_server_wire::schema::js_trim;
+use crate::turns::schemas::{self, ordered};
+use tern_server_threads_model::threads::control as model;
+use tern_server_threads_model::threads::control::{scoped, settled};
+
+pub(crate) use tern_server_threads_model::threads::control::{
+    hold_event, is_active, latest_executed, scheduled,
+};
 
 type Decided = Result<Plan, Refusal>;
 
@@ -123,16 +130,6 @@ pub(crate) fn message(
     )
 }
 
-/// A scheduled task's prompt, which waits and starts as a user's message does.
-pub(crate) fn scheduled(message: &Map<String, Value>) -> bool {
-    message
-        .get("scheduledTaskId")
-        .is_some_and(|value| !value.is_null())
-        && ["notification", "delegatedCompletion"]
-            .iter()
-            .all(|key| message.get(*key).is_none_or(Value::is_null))
-}
-
 /// Whether a queued message runs on the model the thread is on when it starts, not the one it
 /// was queued with (`followsCurrentConversation`): a message that names no model, a monitor's
 /// wake or a delegated task's.
@@ -140,33 +137,6 @@ pub(crate) fn follows_thread_selection(message: &Map<String, Value>) -> bool {
     message.get("followsThreadSelection") == Some(&json!(true))
         || super::watches::is_monitor_wake(message)
         || message.contains_key("delegatedCompletion")
-}
-
-/// `isActiveRun`.
-pub(crate) fn is_active(run: &Map<String, Value>) -> bool {
-    matches!(
-        text(run, "status"),
-        Some("preparing" | "starting" | "running" | "waiting")
-    )
-}
-
-/// `latestExecutedRun`: the run that ran last, a queued run or one cancelled before it started
-/// left out.
-pub(crate) fn latest_executed(runs: &[Map<String, Value>]) -> Option<&Map<String, Value>> {
-    let end = |run: &Map<String, Value>| {
-        text(run, "completedAt")
-            .and_then(super::thread::parse_millis)
-            .unwrap_or(i64::MAX)
-    };
-    let ordinal =
-        |run: &Map<String, Value>| run.get("ordinal").and_then(Value::as_i64).unwrap_or(0);
-    runs.iter()
-        .filter(|run| text(run, "status") != Some("queued"))
-        .filter(|run| {
-            !(text(run, "status") == Some("cancelled")
-                && run.get("startedAt").is_none_or(Value::is_null))
-        })
-        .max_by_key(|run| (end(run), ordinal(run)))
 }
 
 /// `latestRootProviderFailure`: the failed run's last error on its root node.
@@ -256,54 +226,6 @@ pub(crate) fn usage_limit_holds_queue(
     Ok(current
         && text(&failure, "class") == Some("usage_limit")
         && latest_executed(runs).and_then(|run| text(run, "id")) == text(limited, "id"))
-}
-
-/// An event of the command, scoped as `emit` scopes it.
-fn scoped(
-    kind: &'static str,
-    thread_id: &str,
-    run_id: Option<&str>,
-    node_id: Option<&str>,
-    provider_instance_id: Option<&str>,
-    now: &str,
-    payload: Map<String, Value>,
-) -> Event {
-    Event {
-        kind,
-        thread_id: thread_id.to_owned(),
-        run_id: run_id.map(str::to_owned),
-        node_id: node_id.map(str::to_owned),
-        provider_instance_id: provider_instance_id.map(str::to_owned),
-        occurred_at: now.to_owned(),
-        payload,
-        ..Event::default()
-    }
-}
-
-/// `{ ...payload, status, completedAt }`.
-fn settled(payload: &Map<String, Value>, status: &str, now: &str) -> Map<String, Value> {
-    let mut out = payload.clone();
-    out.insert("status".into(), json!(status));
-    out.insert("completedAt".into(), json!(now));
-    out
-}
-
-/// A run's `run.updated` with its queue hold changed: run, provider instance, no node.
-pub(crate) fn hold_event(
-    thread_id: &str,
-    run: &Map<String, Value>,
-    held: bool,
-    now: &str,
-) -> Event {
-    scoped(
-        "run.updated",
-        thread_id,
-        text(run, "id"),
-        None,
-        text(run, "providerInstanceId"),
-        now,
-        schemas::with(run, &[("queueHeld", json!(held))], RUN),
-    )
 }
 
 /// `dispatchRuntimeRequestRespond` for a live approval or question.
@@ -1356,10 +1278,10 @@ fn queued_run(
     if let Err(refusal) = load(transaction, &command.thread_id)? {
         return Ok(Err(refusal));
     }
-    let run = runs(transaction, &command.thread_id)?
-        .into_iter()
-        .find(|run| text(run, "id") == Some(run_id) && text(run, "status") == Some("queued"));
-    Ok(run.ok_or_else(|| Refusal::Dispatch(format!("Run {run_id} is not queued."))))
+    Ok(model::queued_run(
+        runs(transaction, &command.thread_id)?,
+        run_id,
+    ))
 }
 
 /// `dispatchQueuedRunCancel`: the run, its attempt and its root node cancelled.
@@ -1379,38 +1301,25 @@ pub fn queued_cancel(
         None => None,
     };
     let now = iso(now);
+    let explicit = matches!(command.kind, Kind::QueuedRunCancel { .. });
     let mut events = Vec::new();
-    if let Some(message) = queued_message {
-        if message
-            .get("context")
-            .is_some_and(|context| context.get("guest").is_some())
-        {
-            return Ok(Err(not_applied(
-                "cancelling a guest's message",
-                "guest links are not ported",
-            )));
-        }
-        if message.contains_key("delegatedCompletion") {
-            // Interrupt also selects queued runs here. Only explicit cancellation dismisses a wake.
-            if !matches!(command.kind, Kind::QueuedRunCancel { .. }) {
-                return Ok(Err(not_applied(
-                    "interrupting a delegated result's wake",
-                    "cancel the queued run instead",
-                )));
+    if let Some(message) = &queued_message {
+        match model::queued_cancel(message, explicit) {
+            Err(refusal) => return Ok(Err(refusal)),
+            Ok(model::Cancel::Run) => {}
+            Ok(model::Cancel::Wake) => {
+                let Some(disposal) = super::delegation::completion::dispose_queued_wake(
+                    transaction,
+                    thread_id,
+                    &run,
+                    message,
+                    &now,
+                )?
+                else {
+                    return Ok(Err(model::stale_wake(run_id)));
+                };
+                events = disposal;
             }
-            let Some(disposal) = super::delegation::completion::dispose_queued_wake(
-                transaction,
-                thread_id,
-                &run,
-                &message,
-                &now,
-            )?
-            else {
-                return Ok(Err(Refusal::Dispatch(format!(
-                    "Run {run_id} no longer matches the pending delegated results."
-                ))));
-            };
-            events = disposal;
         }
     }
     events.extend(cancellation(transaction, thread_id, &run, &now)?);
@@ -1427,8 +1336,6 @@ pub(crate) fn cancellation(
     run: &Map<String, Value>,
     now: &str,
 ) -> rusqlite::Result<Vec<Event>> {
-    let run_id = text(run, "id");
-    let instance = text(run, "providerInstanceId");
     let root = match text(run, "rootNodeId") {
         Some(id) => node(transaction, id)?,
         None => None,
@@ -1437,42 +1344,13 @@ pub(crate) fn cancellation(
         Some(id) => attempt(transaction, id)?,
         None => None,
     };
-    let mut cancelled = run.clone();
-    cancelled.insert("status".into(), json!("cancelled"));
-    cancelled.insert("queuePosition".into(), Value::Null);
-    cancelled.insert("completedAt".into(), json!(now));
-    let mut events = vec![scoped(
-        "run.updated",
+    Ok(model::cancellation(
         thread_id,
-        run_id,
-        text(run, "rootNodeId"),
-        instance,
+        run,
+        root.as_ref(),
+        attempt.as_ref(),
         now,
-        cancelled,
-    )];
-    if let (Some(attempt), Some(root)) = (&attempt, &root) {
-        events.push(scoped(
-            "run-attempt.updated",
-            thread_id,
-            run_id,
-            text(root, "id"),
-            instance,
-            now,
-            settled(attempt, "cancelled", now),
-        ));
-    }
-    if let Some(root) = &root {
-        events.push(scoped(
-            "node.updated",
-            thread_id,
-            run_id,
-            text(root, "id"),
-            instance,
-            now,
-            settled(root, "cancelled", now),
-        ));
-    }
-    Ok(events)
+    ))
 }
 
 /// What archiving a thread cancels (`thread.archive`): its queued and preparing runs, the
@@ -1507,25 +1385,11 @@ pub(crate) fn deletion_cancellation(
         )?
         .query_map([thread_id], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    for request in requests {
-        let mut payload: Map<String, Value> = serde_json::from_str(&request).unwrap_or_default();
-        let node_id = text(&payload, "nodeId").map(str::to_owned);
-        payload.insert("status".into(), json!("cancelled"));
-        payload.insert(
-            "responseCapability".into(),
-            json!({ "type": "not_resumable", "reason": "The thread was deleted." }),
-        );
-        payload.insert("resolvedAt".into(), json!(now));
-        events.push(scoped(
-            "runtime-request.updated",
-            thread_id,
-            None,
-            node_id.as_deref(),
-            None,
-            now,
-            payload,
-        ));
-    }
+    let requests = requests
+        .iter()
+        .map(|request| serde_json::from_str(request).unwrap_or_default())
+        .collect();
+    events.extend(model::deleted_requests(thread_id, requests, now));
     Ok(events)
 }
 
@@ -1539,33 +1403,8 @@ fn cancel_runs(
     now: &str,
 ) -> rusqlite::Result<Vec<Event>> {
     let runs = runs(transaction, thread_id)?;
-    let cancelled: Vec<&Map<String, Value>> = runs
-        .iter()
-        .filter(|run| text(run, "status").is_some_and(|status| statuses.contains(&status)))
-        .collect();
+    let cancelled = model::cancelled_runs(&runs, statuses);
     let ids: Vec<&str> = cancelled.iter().filter_map(|run| text(run, "id")).collect();
-    let instance_of = |run_id: Option<&str>| {
-        cancelled
-            .iter()
-            .find(|run| text(run, "id") == run_id)
-            .and_then(|run| text(run, "providerInstanceId"))
-    };
-    let mut events = Vec::new();
-    for run in &cancelled {
-        let mut payload = (*run).clone();
-        payload.insert("status".into(), json!("cancelled"));
-        payload.insert("queuePosition".into(), Value::Null);
-        payload.insert("completedAt".into(), json!(now));
-        events.push(scoped(
-            "run.updated",
-            thread_id,
-            text(run, "id"),
-            None,
-            text(run, "providerInstanceId"),
-            now,
-            payload,
-        ));
-    }
     let listed = json!(ids).to_string();
     let rows = |sql: &str| -> rusqlite::Result<Vec<Map<String, Value>>> {
         transaction
@@ -1576,73 +1415,39 @@ fn cancel_runs(
             .map(|row| row.map(|payload| serde_json::from_str(&payload).unwrap_or_default()))
             .collect()
     };
-    for run in cancelled
-        .iter()
-        .filter(|run| preparation && text(run, "status") == Some("preparing"))
-    {
-        let run_id = text(run, "id");
-        let item = rows(
-            "SELECT payload_json FROM orchestration_v2_projection_turn_items \
+    let preparing = preparation
+        && cancelled
+            .iter()
+            .any(|run| text(run, "status") == Some("preparing"));
+    let underway = model::Underway {
+        commands: if preparing {
+            rows(
+                "SELECT payload_json FROM orchestration_v2_projection_turn_items \
+                 WHERE thread_id = ?1 AND run_id IN (SELECT value FROM json_each(?2)) \
+                   AND type = 'command_execution' ORDER BY ordinal ASC, turn_item_id ASC",
+            )?
+        } else {
+            Vec::new()
+        },
+        attempts: rows(
+            "SELECT payload_json FROM orchestration_v2_projection_run_attempts \
              WHERE thread_id = ?1 AND run_id IN (SELECT value FROM json_each(?2)) \
-               AND type = 'command_execution' ORDER BY ordinal ASC, turn_item_id ASC",
-        )?
-        .into_iter()
-        .find(|item| {
-            text(item, "runId") == run_id
-                && text(item, "input") == Some(crate::turns::intake::WORKSPACE_PREPARATION_INPUT)
-                && text(item, "status") == Some("running")
-        });
-        if let Some(mut item) = item {
-            let node_id = text(&item, "nodeId").map(str::to_owned);
-            item.insert("status".into(), json!("cancelled"));
-            item.insert("title".into(), json!("Workspace preparation cancelled"));
-            item.insert("completedAt".into(), json!(now));
-            item.insert("updatedAt".into(), json!(now));
-            events.push(scoped(
-                "turn-item.updated",
-                thread_id,
-                run_id,
-                node_id.as_deref(),
-                text(run, "providerInstanceId"),
-                now,
-                item,
-            ));
-        }
-    }
-    for attempt in rows(
-        "SELECT payload_json FROM orchestration_v2_projection_run_attempts \
-         WHERE thread_id = ?1 AND run_id IN (SELECT value FROM json_each(?2)) \
-           AND status IN ('pending', 'running') ORDER BY run_id ASC, attempt_ordinal ASC",
-    )? {
-        let run_id = text(&attempt, "runId").map(str::to_owned);
-        events.push(scoped(
-            "run-attempt.updated",
-            thread_id,
-            run_id.as_deref(),
-            text(&attempt, "rootNodeId"),
-            instance_of(run_id.as_deref()),
-            now,
-            settled(&attempt, "cancelled", now),
-        ));
-    }
-    for node in rows(
-        "SELECT payload_json FROM orchestration_v2_projection_nodes \
-         WHERE thread_id = ?1 AND run_id IN (SELECT value FROM json_each(?2)) \
-           AND status IN ('pending', 'running', 'waiting') \
-         ORDER BY COALESCE(started_at, ''), node_id ASC",
-    )? {
-        let run_id = text(&node, "runId").map(str::to_owned);
-        events.push(scoped(
-            "node.updated",
-            thread_id,
-            run_id.as_deref(),
-            text(&node, "id"),
-            instance_of(run_id.as_deref()),
-            now,
-            settled(&node, "cancelled", now),
-        ));
-    }
-    Ok(events)
+               AND status IN ('pending', 'running') ORDER BY run_id ASC, attempt_ordinal ASC",
+        )?,
+        nodes: rows(
+            "SELECT payload_json FROM orchestration_v2_projection_nodes \
+             WHERE thread_id = ?1 AND run_id IN (SELECT value FROM json_each(?2)) \
+               AND status IN ('pending', 'running', 'waiting') \
+             ORDER BY COALESCE(started_at, ''), node_id ASC",
+        )?,
+    };
+    Ok(model::cancel_runs(
+        thread_id,
+        &cancelled,
+        preparation,
+        underway,
+        now,
+    ))
 }
 
 /// `dispatchQueuedRunEdit` of the text, and of the composer context when one is sent.
@@ -1654,107 +1459,41 @@ pub fn queued_edit(
     context: Option<&Value>,
     now: i64,
 ) -> rusqlite::Result<Decided> {
-    if js_trim(new_text).is_empty() {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Queued run {run_id} cannot be edited to an empty message."
-        ))));
+    if let Err(refusal) = model::edit_text(run_id, new_text) {
+        return Ok(Err(refusal));
     }
     let run = match queued_run(transaction, command, run_id)? {
         Ok(run) => run,
         Err(refusal) => return Ok(Err(refusal)),
     };
     let thread_id = command.thread_id.as_str();
-    let Some(queued_message) = (match text(&run, "userMessageId") {
+    let queued_message = match text(&run, "userMessageId") {
         Some(id) => message(transaction, thread_id, id)?,
         None => None,
-    }) else {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Queued run {run_id} has no user message."
-        ))));
     };
-    if queued_message.contains_key("delegatedCompletion")
-        || queued_message.contains_key("notification")
-    {
-        return Ok(Err(Refusal::Dispatch(
-            "Automatic completion deliveries cannot be edited.".to_owned(),
-        )));
-    }
-    if queued_message
-        .get("context")
-        .is_some_and(|context| context.get("guest").is_some())
-    {
-        return Ok(Err(Refusal::Dispatch(
-            "A guest's message cannot be edited. Cancel it instead.".to_owned(),
-        )));
-    }
-    if run.contains_key("outputSchema") {
-        return Ok(Err(not_applied(
-            "editing a run that owes a result",
-            "requested results come with the orchestration tools, not ported",
-        )));
-    }
-    let now_iso = iso(now);
-    let instance = text(&run, "providerInstanceId");
-    let root_id = text(&run, "rootNodeId");
-    let mut events = Vec::new();
-    // A parked steer edited into a command waits for its own turn instead.
-    let attachments = queued_message
-        .get("attachments")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-    if run.contains_key("steerWhenReadyRunId")
-        && crate::turns::commands::is_slash_command(new_text, attachments)
-    {
-        let mut unparked = run.clone();
-        unparked.shift_remove("steerWhenReadyRunId");
-        events.push(scoped(
-            "run.updated",
+    let item = match &queued_message {
+        Some(queued_message) => payload(
+            transaction,
+            "SELECT payload_json FROM orchestration_v2_projection_turn_items \
+             WHERE thread_id = ?1 AND type = 'user_message' \
+               AND json_extract(payload_json, '$.messageId') = ?2 LIMIT 1",
+            [thread_id, text(queued_message, "id").unwrap_or_default()],
+        )?,
+        None => None,
+    };
+    let now = iso(now);
+    Ok(model::queued_edit(
+        model::Edit {
             thread_id,
-            Some(run_id),
-            root_id,
-            instance,
-            &now_iso,
-            unparked,
-        ));
-    }
-    let mut edited = queued_message.clone();
-    edited.insert("text".into(), json!(new_text));
-    crate::composer_context::insert(&mut edited, context);
-    edited.insert("updatedAt".into(), json!(now_iso));
-    events.push(scoped(
-        "message.updated",
-        thread_id,
-        Some(run_id),
-        root_id,
-        instance,
-        &now_iso,
-        edited,
-    ));
-    let item = payload(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_turn_items \
-         WHERE thread_id = ?1 AND type = 'user_message' \
-           AND json_extract(payload_json, '$.messageId') = ?2 LIMIT 1",
-        [thread_id, text(&queued_message, "id").unwrap_or_default()],
-    )?;
-    if let Some(mut item) = item {
-        item.insert("text".into(), json!(new_text));
-        crate::composer_context::insert(&mut item, context);
-        item.insert("updatedAt".into(), json!(now_iso));
-        events.push(scoped(
-            "turn-item.updated",
-            thread_id,
-            Some(run_id),
-            root_id,
-            instance,
-            &now_iso,
-            item,
-        ));
-    }
-    Ok(Ok(Plan {
-        events,
-        ..Plan::default()
-    }))
+            run_id,
+            new_text,
+            context,
+            now: &now,
+        },
+        &run,
+        queued_message.as_ref(),
+        item,
+    ))
 }
 
 /// `queue.resume` and `queued-run.start`: every queued run released. The run starts after the
@@ -1770,56 +1509,26 @@ pub fn queue_resume(
         Err(refusal) => return Ok(Err(refusal)),
     };
     let thread_id = command.thread_id.as_str();
-    if thread.archived() || thread.deleted() {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Thread {thread_id} is not active."
-        ))));
-    }
     let runs = runs(transaction, thread_id)?;
-    if let Some(selected) = selected {
-        let run = runs
-            .iter()
-            .find(|run| text(run, "id") == Some(selected) && text(run, "status") == Some("queued"));
-        let selected_message = match run.and_then(|run| text(run, "userMessageId")) {
-            Some(id) => message(transaction, thread_id, id)?,
-            None => None,
-        };
-        let startable = selected_message.is_some_and(|message| {
-            !message.contains_key("delegatedCompletion") && !message.contains_key("notification")
-        });
-        if !startable || runs.iter().any(is_active) {
-            return Ok(Err(Refusal::Dispatch(
-                "A queued user message can only be sent now while the thread is stopped."
-                    .to_owned(),
-            )));
-        }
-    }
-    if usage_limited(transaction, &runs)? {
-        return Ok(Err(not_applied_yet("resuming a queue a usage limit holds")));
-    }
-    let now_iso = iso(now);
-    let queued: Vec<&Map<String, Value>> = runs
-        .iter()
-        .filter(|run| text(run, "status") == Some("queued"))
-        .collect();
-    if queued.is_empty() {
-        let mut event = match thread_event("thread.metadata-updated", &thread, &now_iso) {
-            Ok(event) => event,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
-        event.provider_instance_id = None;
-        return Ok(Ok(Plan {
-            events: vec![event],
-            ..Plan::default()
-        }));
-    }
-    Ok(Ok(Plan {
-        events: queued
-            .into_iter()
-            .map(|run| hold_event(thread_id, run, false, &now_iso))
-            .collect(),
-        ..Plan::default()
-    }))
+    let selected_message = match selected
+        .and_then(|selected| model::selected_run(&runs, selected))
+        .and_then(|run| text(run, "userMessageId"))
+    {
+        Some(id) => message(transaction, thread_id, id)?,
+        None => None,
+    };
+    let usage_limited = usage_limited(transaction, &runs)?;
+    let now = iso(now);
+    Ok(model::queue_resume(
+        &thread,
+        &model::Resume {
+            thread_id,
+            runs: &runs,
+            selected: selected.map(|_| selected_message.as_ref()),
+            usage_limited,
+            now: &now,
+        },
+    ))
 }
 
 /// What `settle_interrupted` settles.
