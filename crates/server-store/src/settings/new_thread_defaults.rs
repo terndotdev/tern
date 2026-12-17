@@ -5,6 +5,19 @@ use tern_server_wire::schema::js_trim;
 
 const MODELS: [&str; 2] = ["defaultModelSelection", "fallbackModelSelection"];
 
+/// The server-wide switch that holds threads agents launch to the defaults above, even when
+/// the agent names a model of its own. Projects have no override of it.
+pub const ENFORCE_FOR_AGENTS: &str = "enforceNewThreadDefaultsForAgents";
+
+/// The new value of [`ENFORCE_FOR_AGENTS`] in `patch`, if it sets one.
+pub fn enforcement(patch: &Map<String, Value>) -> Result<Option<bool>, &'static str> {
+    match patch.get(ENFORCE_FOR_AGENTS) {
+        None => Ok(None),
+        Some(Value::Bool(enforce)) => Ok(Some(*enforce)),
+        Some(_) => Err("enforceNewThreadDefaultsForAgents must be a boolean"),
+    }
+}
+
 pub fn changes(patch: &Map<String, Value>) -> Result<Vec<(&'static str, Value)>, &'static str> {
     let mut changes = Vec::new();
     for key in MODELS {

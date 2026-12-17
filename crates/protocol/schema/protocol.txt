@@ -2135,12 +2135,14 @@ type server::NewThreadDefaults (read) = {
   fallbackModelSelection?: shell::ModelSelection | null | null (read by `present`)
   defaultRuntimeMode?: string | null
   defaultThreadEnvMode?: server::ThreadEnvMode | null
+  enforceNewThreadDefaultsForAgents?: bool | null
 }
 type server::NewThreadDefaultsPatch (written) = {
   defaultModelSelection?: shell::ModelSelection | null
   fallbackModelSelection?: shell::ModelSelection | null
   defaultRuntimeMode?: string | null
   defaultThreadEnvMode?: server::ThreadEnvMode | null
+  enforceNewThreadDefaultsForAgents?: bool
 }
 type server::OptionChoice (read) = {
   id: string

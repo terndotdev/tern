@@ -186,6 +186,9 @@ pub struct NewThreadDefaults {
     pub fallback_model_selection: Option<Option<ModelSelection>>,
     pub default_runtime_mode: Option<String>,
     pub default_thread_env_mode: Option<ThreadEnvMode>,
+    /// Whether threads agents launch take these defaults even when the agent names a model.
+    /// `None` when the server cannot hold agents to them.
+    pub enforce_new_thread_defaults_for_agents: Option<bool>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -325,6 +328,9 @@ pub struct NewThreadDefaultsPatch {
     pub default_runtime_mode: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_thread_env_mode: Option<Option<ThreadEnvMode>>,
+    /// Server settings only: projects have no override of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enforce_new_thread_defaults_for_agents: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
