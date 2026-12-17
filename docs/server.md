@@ -27,6 +27,14 @@ tern-server --listen 127.0.0.1:0 --own <dir> --exit-with-stdin --no-dev-session 
 - **Settings.** Settings, Local server, has the Node path only. The settings that paired with, started and fronted the server tern used to connect to are gone, and the keys they left in tern's `settings.json` are dropped when it is next written.
 - **The code.** `tern_connections::front` decides which server tern runs and runs the process, GPUI-free and tested; `tern_connections::local_server` names this Mac's entry and when to start the server again; `tern_connections::node` finds and checks Node. `tern_connections_view::front` gives each followed server's backend its route and restarts the server; `tern_connections_view::local` adds this Mac's entry. `tern_backend::Route` dials and moves the connection.
 
+### Credential storage on Linux
+
+The desktop app saves connection tokens in the default collection of the desktop's Secret Service. When the keyring is unavailable, the app cannot reconnect using a saved token. A new pairing can still connect for the current run, and the app warns that it could not save the connection. The app removes a legacy token from its file only after it confirms the keyring copy. To restore saved connections, start or unlock the keyring and restart tern.
+
+For isolated development and tests, `TERN_KEYCHAIN=off` explicitly selects `tokens.json` under `~/Library/Application Support/tern`. Use it with a scratch `HOME`. The default mode has no automatic file fallback.
+
+`tern-server` stores credentials from its settings in `<base>/userdata/secrets/`, beside the redacted `<base>/userdata/settings.json`. The desktop-launched server uses `~/Library/Application Support/tern/server` as its base. For a standalone server, the base is the directory passed to `--own`. This file store works without Secret Service or a desktop login.
+
 ## Former names
 
 What tern writes, sends and shows is named tern. Until #910 much of it kept the names of T3 Code, which tern is ported from, and a name that is stored or that an older client sends is still read:
