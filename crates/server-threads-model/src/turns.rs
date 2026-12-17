@@ -1,9 +1,11 @@
 //! Turn decisions: the domain event a run decides (`domain`), the child work it owns (`children`),
 //! when a streaming message reaches storage (`stream`), what a model selection change plans
 //! (`selection`), steering policy (`steer`), `thread.create` and `message.dispatch` decisions
-//! (`intake`), what a message that starts a run at once writes (`begin`), what starting a run's
-//! turn decides (`start`), and the shapes of commands and schemas (`commands`, `schemas`).
+//! (`intake`), what a message checks and records on its way to a run (`admit`), what a message
+//! that starts a run at once writes (`begin`), what starting a run's turn decides (`start`), and
+//! the shapes of commands and schemas (`commands`, `schemas`).
 
+pub mod admit;
 pub mod begin;
 pub mod children;
 pub mod commands;
