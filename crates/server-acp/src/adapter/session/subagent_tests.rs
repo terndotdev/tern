@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tern_server_provider::event::SessionEvent;
 
 use super::tests::{Harness, opened_with, start};
-use crate::adapter::flavor::{
+use crate::flavor::{
     Flavor, SubagentStatus, SubagentUpdate, TranscriptEntry, TranscriptKind, TranscriptRequest,
 };
 use crate::model::{AcpToolCallState, AcpToolCallStatus};

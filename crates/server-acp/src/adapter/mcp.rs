@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 use tern_server_provider::mcp_sessions::McpSessionConfig;
 
-use crate::adapter::flavor::McpToolExposure;
+use crate::flavor::McpToolExposure;
 use crate::mcp_bridge::TOOL_EXPOSURE_HEADER;
 use crate::runtime::Activation;
 

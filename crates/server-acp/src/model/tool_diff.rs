@@ -34,7 +34,7 @@ fn diff_blocks(content: Option<&Value>) -> Vec<&Map<String, Value>> {
 
 /// `structuredFileChanges`: every change a `diff` block lists with an operation and a path, as
 /// `{ operation, path, oldPath?, fileType?, mimeType? }`, trimmed.
-pub(crate) fn structured_file_changes(tool_call: &AcpToolCallState) -> Vec<Map<String, Value>> {
+pub fn structured_file_changes(tool_call: &AcpToolCallState) -> Vec<Map<String, Value>> {
     let Some(content) = tool_call.data.get("content") else {
         return Vec::new();
     };
@@ -70,7 +70,7 @@ pub(crate) fn structured_file_changes(tool_call: &AcpToolCallState) -> Vec<Map<S
 
 /// `acpToolCallSnippetEdit`: the recorded `(oldStr, newStr)` of the one `diff` block when its
 /// patch is a `snippet`, which has no known location, so no view numbers it from line 1.
-pub(crate) fn acp_tool_call_snippet_edit(content: Option<&Value>) -> Option<(String, String)> {
+pub fn acp_tool_call_snippet_edit(content: Option<&Value>) -> Option<(String, String)> {
     let diffs = diff_blocks(content);
     let [diff] = diffs.as_slice() else {
         return None;
@@ -88,7 +88,7 @@ pub(crate) fn acp_tool_call_snippet_edit(content: Option<&Value>) -> Option<(Str
 
 /// `acpToolCallDiffUnpreviewable`: whether a flavor marked a diff `omitted` (too large) or
 /// `snippet` (line unknown); the checkpoint diff shows it instead.
-pub(crate) fn acp_tool_call_diff_unpreviewable(content: Option<&Value>) -> bool {
+pub fn acp_tool_call_diff_unpreviewable(content: Option<&Value>) -> bool {
     content
         .and_then(Value::as_array)
         .into_iter()
@@ -189,7 +189,7 @@ fn diff_block_patch(diff: &Map<String, Value>) -> Option<(String, Option<&str>)>
 /// text, with Git headers for a bare hunk of one known change, or a patch made from its recorded
 /// old and new text. Once any section has a Git header, every made one gets its own, since diff
 /// parsers split at Git headers. `None` when a block is unpreviewable or none has a patch.
-pub(crate) fn acp_tool_call_diff_patch(content: Option<&Value>) -> Option<String> {
+pub fn acp_tool_call_diff_patch(content: Option<&Value>) -> Option<String> {
     if !content.is_some_and(Value::is_array) || acp_tool_call_diff_unpreviewable(content) {
         return None;
     }

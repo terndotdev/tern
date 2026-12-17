@@ -13,9 +13,9 @@ use tern_server_provider::{AdapterError, Opened};
 use tokio::sync::mpsc;
 
 use super::{AcpSessionRuntime, Session, open};
-use crate::adapter::flavor::{Flavor, Generic};
-use crate::adapter::instance::LocalInstance;
 use crate::adapter::{AcpHost, SelfInvocation};
+use crate::flavor::LocalInstance;
+use crate::flavor::{Flavor, Generic};
 use crate::testing::FakeAgent;
 
 pub(super) fn host() -> Arc<AcpHost> {
@@ -25,9 +25,7 @@ pub(super) fn host() -> Arc<AcpHost> {
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
-        attachments_dir: "/attachments".into(),
-        server_version: "0.0.0".into(),
-        antigravity: Arc::new(crate::antigravity::host::NoAntigravityHost),
+        drivers: Vec::new(),
     })
 }
 
@@ -116,7 +114,7 @@ pub(super) struct Opening {
     pub agent: FakeAgent,
     session: Arc<Session>,
     events: mpsc::Receiver<SessionEvent>,
-    task: tokio::task::JoinHandle<Result<(), crate::adapter::errors::Failure>>,
+    task: tokio::task::JoinHandle<Result<(), crate::errors::Failure>>,
 }
 
 impl Opening {
@@ -147,7 +145,7 @@ impl Opening {
     }
 
     /// Why the session did not open.
-    pub(super) async fn failure(self) -> crate::adapter::errors::Failure {
+    pub(super) async fn failure(self) -> crate::errors::Failure {
         self.task.await.unwrap().expect_err("the open fails")
     }
 

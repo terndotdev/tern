@@ -13,7 +13,7 @@ use super::replace::NewThread;
 use super::state::{PendingAnswer, Snapshot};
 use super::turn::{native_session_id, use_provider_thread_identity};
 use super::{Session, now};
-use crate::adapter::errors::{self, Failure};
+use crate::errors::{self, Failure};
 use crate::rpc::AcpError;
 
 /// `ACP_STOP_CONFIRM_TIMEOUT_MS`.

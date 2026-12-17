@@ -52,7 +52,6 @@ mod wakes;
 mod watchdog;
 
 pub(crate) use follow::with_usage_limit;
-pub(crate) use prompt::image_mime_type_from_bytes;
 
 #[cfg(test)]
 mod tests;
@@ -96,9 +95,8 @@ use tern_server_wire::uri::encode_uri_component;
 use tokio::sync::mpsc;
 
 use super::AcpHost;
-use super::flavor::Flavor;
-use super::instance::LocalInstance;
 use super::schema;
+use crate::flavor::{Flavor, LocalInstance};
 pub(crate) use runtime::AcpSessionRuntime;
 pub(crate) use state::State;
 

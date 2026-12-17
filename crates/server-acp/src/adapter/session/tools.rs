@@ -11,12 +11,12 @@ use tern_server_provider::mcp_tool_presentation::mcp_tool_presentation;
 
 use super::state::State;
 use super::{NativeIds, Session, now};
-use crate::adapter::flavor::{SubagentStatus, ToolCallFiles};
 use crate::adapter::schema::object;
 use crate::adapter::tool_item::{
     ProjectedToolStatus, acp_mcp_tool_call_output, is_completed_status, node_status,
     set_tool_output_text, standard_tool_item, tool_status,
 };
+use crate::flavor::{SubagentStatus, ToolCallFiles};
 use crate::model::{
     AcpToolCallState, AcpToolCallStatus, MAX_AGENT_TERMINAL_OUTPUT_CHARS,
     apply_acp_agent_terminal_update, extract_mcp_tool_call_identity, merge_tool_call_state,

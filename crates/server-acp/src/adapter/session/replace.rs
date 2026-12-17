@@ -9,8 +9,8 @@ use super::follow::with_usage_limit;
 use super::state::{Candidate, Snapshot, State};
 use super::turn::{native_session_id, use_provider_thread_identity};
 use super::{Session, now};
-use crate::adapter::errors::{self, Failure};
 use crate::adapter::schema;
+use crate::errors::{self, Failure};
 use crate::rpc::AcpError;
 use crate::runtime::{AcpRuntime, StartResult};
 

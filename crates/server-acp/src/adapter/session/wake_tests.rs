@@ -10,7 +10,7 @@ use tern_server_provider::adapter::{Operation, SessionRuntime};
 use tern_server_provider::event::{OfferGuard, SessionEvent};
 
 use super::tests::{Harness, opened_with, start, turn};
-use crate::adapter::flavor::Flavor;
+use crate::flavor::Flavor;
 use crate::testing::FakeAgent;
 
 /// A flavor that defers finalize and offers continuations, as Antigravity's does.

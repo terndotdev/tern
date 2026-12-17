@@ -11,9 +11,9 @@ use tokio::sync::oneshot;
 
 use super::state::{PendingAnswer, PendingRequest, State};
 use super::{NativeIds, Session, now};
-use crate::adapter::flavor::{PermissionQuestion, PermissionRespond};
 use crate::adapter::schema::object;
 use crate::elicitation::{ElicitationQuestionForm, parse_elicitation_form, with_optional_choices};
+use crate::flavor::{PermissionQuestion, PermissionRespond};
 use crate::model::{
     parse_permission_request, with_tracked_changed_paths, with_tracked_permission_tool_call,
     with_unknown_changed_paths,

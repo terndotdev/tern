@@ -12,12 +12,12 @@ use tokio::sync::{mpsc, watch};
 use super::handler::Handler;
 use super::state::{Snapshot, State};
 use super::{Negotiated, Session, now};
-use crate::adapter::capabilities::{
-    can_switch_model_in_session, negotiated_capabilities, read_capabilities,
-};
-use crate::adapter::errors::{self, Failure};
 use crate::adapter::mcp::McpContext;
 use crate::adapter::schema;
+use crate::capabilities::{
+    can_switch_model_in_session, negotiated_capabilities, read_capabilities,
+};
+use crate::errors::{self, Failure};
 use crate::model::{AcpParsedSessionEvent, AcpUnreadToolCalls};
 use crate::policy::AcpClientPolicyGrants;
 use crate::rpc::{AcpError, Spawn};

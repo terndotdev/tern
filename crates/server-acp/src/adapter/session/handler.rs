@@ -9,7 +9,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use super::Session;
-use crate::adapter::flavor::RuntimeUpdates;
+use crate::flavor::RuntimeUpdates;
 use crate::model::unread_tool_call_update;
 use crate::rpc::AcpError;
 use crate::runtime::ClientHandler;

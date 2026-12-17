@@ -18,10 +18,10 @@ use super::launches::{
 use super::paths::{EntryKind, managed_path, read_dir_names, read_text};
 use super::proto::{InvokeChild, InvokeRecord, decode_invoke_record, planner_invoke_call_ids};
 use super::{AppDataDir, MAX_STEP_BYTES, brain_segments, is_native_id};
-use crate::adapter::flavor::Sibling;
 use crate::antigravity::text::{
     TOOL_TEXT_LIMIT, bound_antigravity_tool_text, is_cut_antigravity_tool_text,
 };
+use crate::flavor::Sibling;
 use crate::model::js::{JS_DOT, js_trim};
 
 const INVOKE_SUBAGENT_STEP_TYPE: i64 = 127;

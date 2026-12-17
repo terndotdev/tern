@@ -9,7 +9,7 @@ use tern_server_provider::adapter::{Operation, SessionRuntime};
 use tokio::time::Instant;
 
 use super::tests::{Harness, opened_with, start};
-use crate::adapter::flavor::{Flavor, PromptOutcome, PromptOutcomeCheck};
+use crate::flavor::{Flavor, PromptOutcome, PromptOutcomeCheck};
 use crate::model::AcpToolCallState;
 
 const TIMEOUT: Duration = Duration::from_secs(15 * 60);

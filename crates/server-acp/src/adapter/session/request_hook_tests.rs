@@ -8,8 +8,8 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use super::tests::{Harness, Opening, host, opened_with, policy, start};
-use crate::adapter::flavor::{Flavor, PermissionQuestion};
 use crate::elicitation::{ElicitationQuestionForm, UserInputOption, UserInputQuestion};
+use crate::flavor::{Flavor, PermissionQuestion};
 use crate::rpc::AcpError;
 
 /// A flavor whose modes are permission levels, as Antigravity's are. `policy_modes` sets the

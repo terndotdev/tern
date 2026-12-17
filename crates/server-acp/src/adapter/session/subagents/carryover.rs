@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::super::state::State;
 use super::super::{Session, now};
 use super::SubagentKey;
-use crate::adapter::flavor::{SubagentStatus, ToolCallFiles};
+use crate::flavor::{SubagentStatus, ToolCallFiles};
 use crate::model::AcpParsedSessionEvent;
 use crate::model::parse_session_update_event;
 

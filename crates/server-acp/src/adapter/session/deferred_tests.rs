@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 use super::handler::Handler;
 use super::tests::{Harness, opened_with, start};
-use crate::adapter::flavor::{CommandHold, Flavor, SubagentStatus, SubagentUpdate};
+use crate::flavor::{CommandHold, Flavor, SubagentStatus, SubagentUpdate};
 use crate::model::AcpToolCallState;
 use crate::rpc::AcpError;
 use crate::runtime::ClientHandler;

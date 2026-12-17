@@ -1,7 +1,6 @@
-//! What the server lends the adapter: instance settings, the environment, the MCP sessions and
-//! attachment paths.
+//! What the server lends the adapter: instance settings, the environment, the MCP sessions,
+//! attachment paths and the drivers with a flavor of their own.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -9,13 +8,10 @@ use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_provider::mcp_sessions::McpSessions;
 
 use super::mcp::SelfInvocation;
-use crate::antigravity::host::AntigravityHost;
+use crate::flavor::{AttachmentPath, FlavorDriver};
 
 /// A provider instance's settings entry by its id.
 pub type InstanceSettings = Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;
-
-/// An attachment's saved path, when its id resolves inside the attachments folder.
-pub type AttachmentPath = Arc<dyn Fn(&Value) -> Option<String> + Send + Sync>;
 
 /// What the server lends the adapter.
 pub struct AcpHost {
@@ -30,10 +26,7 @@ pub struct AcpHost {
     pub mcp: Arc<dyn McpSessions>,
     /// `resolveAttachmentPath`: an attachment's saved path.
     pub resolve_attachment_path: AttachmentPath,
-    /// `host.paths.attachmentsDir`, which Antigravity's agent may read through tern.
-    pub attachments_dir: PathBuf,
-    /// The server's version, which Antigravity's `clientInfo` carries.
-    pub server_version: String,
-    /// The provider registry's side of Antigravity instances.
-    pub antigravity: Arc<dyn AntigravityHost>,
+    /// The drivers with a flavor of their own, asked in order for an instance that is not
+    /// `acpRegistry`'s.
+    pub drivers: Vec<Arc<dyn FlavorDriver>>,
 }

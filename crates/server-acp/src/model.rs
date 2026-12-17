@@ -10,6 +10,8 @@
 //! - [`permission`]: what a permission request asks about, what an id-only request takes from its
 //!   tracked call, and tool calls with a dropped notification.
 //! - [`session_update`]: [`parse_session_update_event`] and the events it gives.
+//! - [`tool_diff`]: the file changes a tool call names and the patch it shows.
+//! - [`image`]: the image type a file's first bytes show.
 //! - [`content`]: the text a content block shows.
 //! - [`terminal`]: agent-owned terminals.
 //! - [`config`]: config option lookups and session modes.
@@ -19,6 +21,7 @@
 pub mod config;
 pub mod content;
 pub mod emission;
+pub mod image;
 pub mod js;
 pub mod mcp_identity;
 pub mod permission;
@@ -26,6 +29,7 @@ pub mod replay;
 pub mod session_update;
 pub mod terminal;
 pub mod tool_call;
+pub mod tool_diff;
 pub mod tool_output;
 
 pub use config::{
@@ -38,6 +42,7 @@ pub use emission::{
     AcpToolCallEmitDecision, AcpToolCallEmitDecisionInput, decide_tool_call_update_emission,
     tool_call_progress_length, tool_call_visible_output_changed,
 };
+pub use image::image_mime_type_from_bytes;
 pub use mcp_identity::{AcpMcpToolCallIdentity, extract_mcp_tool_call_identity};
 pub use permission::{
     AcpPermissionRequest, AcpUnreadToolCalls, MAX_UNREAD_TOOL_CALLS, UnreadToolCallUpdate,
@@ -57,3 +62,7 @@ pub use terminal::{
     AcpAgentTerminalState, MAX_AGENT_TERMINAL_OUTPUT_CHARS, apply_acp_agent_terminal_update,
 };
 pub use tool_call::{AcpToolCallState, AcpToolCallStatus, merge_tool_call_state};
+pub use tool_diff::{
+    acp_tool_call_diff_patch, acp_tool_call_diff_unpreviewable, acp_tool_call_snippet_edit,
+    structured_file_changes,
+};

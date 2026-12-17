@@ -8,11 +8,11 @@ use super::super::state::State;
 use super::super::tools::should_persist_tool_update;
 use super::super::{NativeIds, Session, now};
 use super::SubagentKey;
-use crate::adapter::flavor::ToolCallFiles;
 use crate::adapter::schema;
 use crate::adapter::tool_item::{
     ProjectedToolStatus, append_tool_content_text, is_completed_status, tool_status,
 };
+use crate::flavor::ToolCallFiles;
 use crate::model::{
     AcpParsedSessionEvent, AcpToolCallState, AcpToolCallStatus, acp_content_block_display_text,
     extract_mcp_tool_call_identity, merge_tool_call_state, parse_session_update_event,

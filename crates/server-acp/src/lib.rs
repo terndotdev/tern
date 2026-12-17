@@ -7,6 +7,9 @@
 //!
 //! - [`adapter`]: the generic ACP adapter.
 //! - [`antigravity`]: what Antigravity's flavor of the adapter makes of agy's messages.
+//! - [`flavor`]: the hooks a driver adds to the adapter, and what a driver gives it.
+//! - [`capabilities`]: what a session can do.
+//! - [`errors`]: the errors the adapter fails with.
 //! - [`rpc`]: the agent's process and the JSON-RPC connection on its stdio.
 //! - [`handshake`]: `initialize` and authentication.
 //! - [`mcp_bridge`]: how an agent reaches the thread's MCP server, as `tern-server` subcommands.
@@ -20,7 +23,10 @@
 
 pub mod adapter;
 pub mod antigravity;
+pub mod capabilities;
 pub mod elicitation;
+pub mod errors;
+pub mod flavor;
 pub mod handshake;
 pub mod mcp_bridge;
 pub mod model;

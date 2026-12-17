@@ -10,8 +10,8 @@ use tokio::sync::mpsc;
 
 use super::handler::Handler;
 use super::{Session, open};
-use crate::adapter::instance::LocalInstance;
 use crate::adapter::{AcpHost, SelfInvocation};
+use crate::flavor::LocalInstance;
 use crate::rpc::AcpError;
 use crate::runtime::ClientHandler;
 use crate::testing::FakeAgent;
@@ -24,9 +24,7 @@ pub(super) fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeA
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
-        attachments_dir: "/attachments".into(),
-        server_version: "0.0.0".into(),
-        antigravity: Arc::new(crate::antigravity::host::NoAntigravityHost),
+        drivers: Vec::new(),
     });
     let (sink, _events) = mpsc::channel(1024);
     let state = open::initial_state(&input);
@@ -44,7 +42,7 @@ pub(super) fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeA
         host,
         sink,
         state,
-        Arc::new(crate::adapter::flavor::Generic),
+        Arc::new(crate::flavor::Generic),
     );
     let mut agents = Vec::new();
     for _ in 0..runtimes {

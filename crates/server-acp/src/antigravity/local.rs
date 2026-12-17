@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use tern_server_provider::instance_environment::{expand_home_path, merge_instance_environment};
 
-use crate::adapter::instance::{expand_home_path, merge_instance_environment};
 use crate::rpc::AcpError;
 
 /// The driver Antigravity instances have.

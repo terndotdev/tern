@@ -11,7 +11,7 @@ use super::deferred::DetachedTools;
 use super::finalize::TurnEnd;
 use super::subagents::{Carryover, FinalTranscript, SubagentKey, Subagents, TurnSubagents};
 use super::wakes::Wakes;
-use crate::adapter::flavor::McpToolExposure;
+use crate::flavor::McpToolExposure;
 use crate::model::{AcpAgentTerminalState, AcpToolCallState, AcpUnreadToolCalls};
 use crate::policy::AcpClientPolicyGrants;
 use crate::rpc::AcpError;

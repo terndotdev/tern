@@ -4,22 +4,19 @@
 //!
 //! [`AcpAdapter`] takes the `acpRegistry` and `antigravity` rows of the server's registry. It
 //! runs a local `acpRegistry` instance at an absolute path to its program on the generic
-//! flavor, and every Antigravity instance on its own. Any other `acpRegistry` instance, such as
+//! flavor, and every Antigravity instance on the flavor its driver gives
+//! ([`AcpHost::drivers`]). Any other `acpRegistry` instance, such as
 //! an agent from the ACP registry, fails with what tern runs instead, and so does an agent that
 //! speaks ACP v2, which tern's client does not speak.
 //!
 //! - `host`: what the server lends the adapter.
 //! - `instance`: which instances it runs, and how their agent starts.
-//! - `capabilities`: what a session can do.
 //! - `mcp`: tern's MCP server as the agent gets it.
 //! - `session`: one session and its operations.
 //! - `tool_item`: how a tool call reads as a turn item.
 //! - `usage`: a turn's token usage from its prompts.
-//! - `schema` and `errors`: events and errors as upstream's schemas encode them.
+//! - `schema`: events as upstream's schemas encode them.
 
-pub(crate) mod capabilities;
-pub(crate) mod errors;
-pub(crate) mod flavor;
 mod host;
 pub(crate) mod instance;
 mod mcp;
@@ -30,18 +27,16 @@ mod usage;
 
 use std::sync::Arc;
 
-use flavor::Flavor;
 use serde_json::Value;
 use tern_server_provider::adapter::{Answer, Opened, ProviderAdapter, SessionRuntime};
 use tern_server_provider::selection_transition::acp_selection_transition;
 use tern_server_provider::{AdapterError, EventSink};
 
-use crate::antigravity::flavor::Antigravity;
-use crate::antigravity::local::antigravity_instance;
-pub use host::{AcpHost, AttachmentPath, InstanceSettings};
+use crate::flavor::{Flavor, Generic, LocalInstance};
+use crate::{capabilities, errors};
+pub use host::{AcpHost, InstanceSettings};
 pub use instance::{REGISTRY_AGENT, UNSUPPORTED_COMMAND, refusal, runs_local_agent};
 pub use mcp::SelfInvocation;
-pub(crate) use session::image_mime_type_from_bytes;
 
 /// What names the adapter in logs.
 pub const NAME: &str = "acp";
@@ -63,10 +58,7 @@ impl AcpAdapter {
     }
 
     /// The instance as the adapter runs it, with its driver's flavor, or why it does not run it.
-    fn resolve(
-        &self,
-        instance_id: &str,
-    ) -> Result<(instance::LocalInstance, Arc<dyn Flavor>), AdapterError> {
+    fn resolve(&self, instance_id: &str) -> Result<(LocalInstance, Arc<dyn Flavor>), AdapterError> {
         let entry = (self.host.instance)(instance_id).ok_or_else(|| not_listed(instance_id))?;
         resolve_instance(instance_id, &entry, &self.host)
     }
@@ -79,41 +71,26 @@ fn not_listed(instance_id: &str) -> AdapterError {
     ))
 }
 
-/// [`AcpAdapter::resolve`] for the settings `entry`. A managed Antigravity instance's spawn comes
-/// from the provider registry, which keeps its profile, installation and sign-in
-/// (`AcpHost::antigravity`).
+/// [`AcpAdapter::resolve`] for the settings `entry`. An instance that is not
+/// `acpRegistry`'s runs on the flavor of the driver that takes it ([`AcpHost::drivers`]).
 fn resolve_instance(
     instance_id: &str,
     entry: &Value,
     host: &AcpHost,
-) -> Result<(instance::LocalInstance, Arc<dyn Flavor>), AdapterError> {
+) -> Result<(LocalInstance, Arc<dyn Flavor>), AdapterError> {
     if entry["driver"] == instance::DRIVER {
         return match instance::generic_local_instance(entry, &(host.environment)()) {
-            Some(local) => Ok((local, Arc::new(flavor::Generic))),
+            Some(local) => Ok((local, Arc::new(Generic))),
             None => Err(AdapterError::Unavailable(
                 instance::refusal_advice(entry).to_owned(),
             )),
         };
     }
-    let antigravity = antigravity_instance(entry, &(host.environment)())
-        .ok_or_else(|| not_listed(instance_id))?;
-    // The flavor makes each runtime's spawn, as upstream's `makeRuntime` does: the user's own
-    // agy, or what the registry prepares for a managed instance.
-    let local = instance::LocalInstance {
-        command: "agy".into(),
-        args: vec!["acp".to_owned()],
-        env: antigravity.environment.clone(),
-        auth_method_id: Some("oauth-personal".to_owned()),
-        custom_models: Vec::new(),
-    };
-    let flavor = Antigravity::new(
-        instance_id,
-        antigravity,
-        host.antigravity.clone(),
-        host.attachments_dir.display().to_string(),
-        host.server_version.clone(),
-    );
-    Ok((local, Arc::new(flavor)))
+    let environment = (host.environment)();
+    host.drivers
+        .iter()
+        .find_map(|driver| driver.instance(instance_id, entry, &environment))
+        .ok_or_else(|| not_listed(instance_id))
 }
 
 impl ProviderAdapter for AcpAdapter {

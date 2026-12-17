@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use tern_server_provider::adapter_error::Cause;
-pub(crate) use tern_server_provider::adapter_error::{
+pub use tern_server_provider::adapter_error::{
     Tagged, compaction_unsupported, ensure_thread, fork_thread, interrupt, interrupt_timeout,
     open_session, protocol, protocol_with, read_snapshot, resume_thread, rollback_thread,
     runtime_request_response, steer_run, steer_unsupported, turn_start,
@@ -13,7 +13,7 @@ use crate::rpc::AcpError;
 
 /// An error the adapter raised: a tagged error of upstream's, or the agent's.
 #[derive(Debug, Clone)]
-pub(crate) enum Failure {
+pub enum Failure {
     Acp(AcpError),
     Tagged(Box<Tagged>),
 }
@@ -32,7 +32,7 @@ impl From<Tagged> for Failure {
 
 impl Failure {
     /// The error as its schema encodes it, the form a cause takes.
-    pub(crate) fn encode(&self) -> Value {
+    pub fn encode(&self) -> Value {
         match self {
             Self::Acp(error) => error.encode(),
             Self::Tagged(error) => error.encode(),
@@ -42,7 +42,7 @@ impl Failure {
     /// The error as `makeProviderFailure` reads upstream's live one: its schema's fields with its
     /// `message`, down its causes. The wire form has no `message`, which the curated failure
     /// text of an error such as `ProviderCompactionUnsupportedError` comes from.
-    pub(crate) fn live(&self) -> Value {
+    pub fn live(&self) -> Value {
         match self {
             Self::Acp(error) => {
                 let mut live = error.encode();
@@ -55,7 +55,7 @@ impl Failure {
 
     /// What the agent said in the error answers down the failure's causes, with their data, for
     /// a flavor to read. An error of this client's own, such as a closed transport, says nothing.
-    pub(crate) fn agent_text(&self) -> Option<String> {
+    pub fn agent_text(&self) -> Option<String> {
         fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
             match value {
                 Value::String(text) => out.push(text),
@@ -86,7 +86,7 @@ impl Failure {
         (!text.is_empty()).then(|| text.join("\n"))
     }
 
-    pub(crate) fn tag(&self) -> &str {
+    pub fn tag(&self) -> &str {
         match self {
             Self::Acp(error) => error.tag(),
             Self::Tagged(error) => error.tag,
@@ -94,7 +94,7 @@ impl Failure {
     }
 
     /// The agent's error, when it is one.
-    pub(crate) fn acp(&self) -> Option<&AcpError> {
+    pub fn acp(&self) -> Option<&AcpError> {
         match self {
             Self::Acp(error) => Some(error),
             Self::Tagged(_) => None,
@@ -102,7 +102,7 @@ impl Failure {
     }
 
     /// `refusedWithSessionIntact`: the agent refused the model, or `/compact`, before any prompt.
-    pub(crate) fn refused_with_session_intact(&self) -> bool {
+    pub fn refused_with_session_intact(&self) -> bool {
         matches!(
             self.tag(),
             "AcpModelSelectionError" | "ProviderCompactionUnsupportedError"
@@ -125,7 +125,7 @@ impl Cause for Failure {
 }
 
 /// `AcpModelSelectionError`.
-pub(crate) fn model_selection(model: &str, cause: Value) -> Tagged {
+pub fn model_selection(model: &str, cause: Value) -> Tagged {
     Tagged::new(
         "AcpModelSelectionError",
         format!(

@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 
 use super::assert_matches;
 use super::native_kit::{CHILD, ROOT, write_brain, write_swarm_worker, write_transcript};
-use crate::adapter::flavor::{TranscriptEntry, TranscriptKind, TranscriptRequest};
 use crate::antigravity::native::AppDataDir;
 use crate::antigravity::native::child_work::read_subagent_transcript;
 use crate::antigravity::native::entries::{EntryOptions, transcript_to_subagent_entries};
+use crate::flavor::{TranscriptEntry, TranscriptKind, TranscriptRequest};
 use crate::model::AcpToolCallStatus;
 
 fn entries(contents: &str, prompt: &str, finalize: bool) -> Vec<TranscriptEntry> {

@@ -3,13 +3,11 @@
 //!
 //! - `standard_tool_item`: what `emitTool` reads of a tool call, then the item it builds.
 //! - `output`: the text a tool's output shows, its exit code, and its MCP result.
-//! - `diff`: the file changes a tool call names and the patch it shows.
 //! - `web_search`: a search call an agent ran on the web.
 //! - `build`: `buildAcpStandardToolTurnItem` itself.
 //! - `text`: stop reasons that end a turn unfinished, and streamed text cut inside code.
 
 mod build;
-mod diff;
 mod output;
 mod text;
 mod web_search;
@@ -20,10 +18,11 @@ mod tests;
 use serde_json::{Map, Value};
 use tern_server_wire::schema::js_trim;
 
-use crate::model::{AcpToolCallState, AcpToolCallStatus};
+use crate::model::{
+    AcpToolCallState, AcpToolCallStatus, acp_tool_call_diff_patch, structured_file_changes,
+};
 use crate::policy::unknown_record;
 
-pub(crate) use diff::{acp_tool_call_diff_patch, structured_file_changes};
 pub(crate) use output::{
     acp_mcp_tool_call_output, append_tool_content_text, append_tool_output_text, command_exit_code,
     non_empty_text, set_tool_output_text, text_from_unknown,

@@ -10,10 +10,10 @@ use tern_server_provider::tool_activity::{
 use tern_server_wire::schema::{js_trim, utf16_len};
 
 use super::ProjectedToolStatus;
-use super::diff::{acp_tool_call_diff_unpreviewable, acp_tool_call_snippet_edit};
 use super::output::{acp_projected_command_exit_code, text_from_unknown};
 use super::web_search::{acp_backend_web_search, web_search_label};
 use crate::model::AcpToolCallState;
+use crate::model::{acp_tool_call_diff_unpreviewable, acp_tool_call_snippet_edit};
 use crate::policy::unknown_record;
 
 /// The first nonblank string at one of `keys`, trimmed.

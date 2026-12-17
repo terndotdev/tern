@@ -11,7 +11,7 @@ use tern_server_provider::adapter::{Operation, SessionRuntime};
 
 use super::tests::{Harness, host, opened_on, opened_with, start, turn};
 use crate::adapter::AcpHost;
-use crate::adapter::flavor::{AttachmentPromptInput, Flavor};
+use crate::flavor::{AttachmentPromptInput, Flavor};
 use crate::runtime::RuntimeEvent;
 
 #[derive(Default)]
@@ -133,9 +133,7 @@ fn host_with(path: &std::path::Path) -> Arc<AcpHost> {
         invocation: base.invocation.clone(),
         mcp: base.mcp.clone(),
         resolve_attachment_path: Arc::new(move |_| Some(path.clone())),
-        attachments_dir: "/attachments".into(),
-        server_version: "0.0.0".into(),
-        antigravity: Arc::new(crate::antigravity::host::NoAntigravityHost),
+        drivers: Vec::new(),
     })
 }
 

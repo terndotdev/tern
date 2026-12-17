@@ -28,8 +28,8 @@ use tokio::sync::watch;
 use super::replace::NewThread;
 use super::state::State;
 use super::{NativeIds, Session, native_ref, now};
-use crate::adapter::flavor::{SubagentStatus, SubagentUpdate, TranscriptEntry};
 use crate::adapter::schema;
+use crate::flavor::{SubagentStatus, SubagentUpdate, TranscriptEntry};
 use crate::model::AcpToolCallState;
 
 pub(crate) use carryover::Carryover;

@@ -19,15 +19,14 @@ use tokio::sync::mpsc;
 
 use super::tests::{Harness, Opening, host, turn};
 use super::with_usage_limit;
-use crate::adapter::errors::{self, Failure};
-use crate::adapter::flavor::Flavor;
 use crate::adapter::{AcpAdapter, AcpHost, SelfInvocation, resolve_instance};
 use crate::antigravity::auth::{
     ANTIGRAVITY_AUTH_STDOUT_PREFIX, ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
 };
-use crate::antigravity::flavor::Antigravity;
+use crate::antigravity::driver::AntigravityDriver;
 use crate::antigravity::host::{AntigravityHost, NoAntigravityHost, PreparedSpawn};
-use crate::antigravity::local::antigravity_instance;
+use crate::errors::{self, Failure};
+use crate::flavor::{Flavor, FlavorDriver};
 use crate::rpc::AcpError;
 
 const LINK: &str = "https://accounts.google.com/o/oauth2/v2/auth?state=abc&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2F";
@@ -70,15 +69,19 @@ fn agy_folder() -> tempfile::TempDir {
     dir
 }
 
+fn driver(host: Arc<dyn AntigravityHost>) -> AntigravityDriver {
+    AntigravityDriver {
+        host,
+        attachments_dir: "/attachments".into(),
+        server_version: "1.2.3".into(),
+    }
+}
+
 fn flavor(dir: &Path) -> Arc<dyn Flavor> {
-    let instance = antigravity_instance(&entry(dir, "existing"), &server_environment(dir)).unwrap();
-    Arc::new(Antigravity::new(
-        "agy",
-        instance,
-        Arc::new(NoAntigravityHost),
-        "/attachments".to_owned(),
-        "1.2.3".to_owned(),
-    ))
+    let (_, flavor) = driver(Arc::new(NoAntigravityHost))
+        .instance("agy", &entry(dir, "existing"), &server_environment(dir))
+        .unwrap();
+    flavor
 }
 
 fn policy(dir: &Path) -> Value {
@@ -156,9 +159,7 @@ fn each_driver_runs_with_its_own_flavor_and_a_registry_agent_does_not_run() {
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
-        attachments_dir: "/attachments".into(),
-        server_version: "1.2.3".into(),
-        antigravity: Arc::new(crate::antigravity::host::NoAntigravityHost),
+        drivers: vec![Arc::new(driver(Arc::new(NoAntigravityHost)))],
     };
     let generic = json!({
         "driver": "acpRegistry",
@@ -271,14 +272,10 @@ impl AntigravityHost for FakeRegistry {
 }
 
 fn managed(dir: &Path, registry: Arc<FakeRegistry>) -> Arc<dyn Flavor> {
-    let instance = antigravity_instance(&entry(dir, "managed"), &server_environment(dir)).unwrap();
-    Arc::new(Antigravity::new(
-        "agy",
-        instance,
-        registry,
-        "/attachments".to_owned(),
-        "1.2.3".to_owned(),
-    ))
+    let (_, flavor) = driver(registry)
+        .instance("agy", &entry(dir, "managed"), &server_environment(dir))
+        .unwrap();
+    flavor
 }
 
 fn initialize(version: &str) -> Value {
@@ -412,9 +409,7 @@ async fn the_users_agy_starts_with_its_environment_and_a_sign_in_link_on_stderr_
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
-        attachments_dir: "/attachments".into(),
-        server_version: "1.2.3".into(),
-        antigravity: Arc::new(crate::antigravity::host::NoAntigravityHost),
+        drivers: vec![Arc::new(driver(Arc::new(NoAntigravityHost)))],
     };
     let (sink, _events): (EventSink, _) = mpsc::channel(1024);
     let adapter = AcpAdapter::new(host, sink);
@@ -800,9 +795,7 @@ async fn an_agent_that_speaks_acp_v2_fails_to_open_with_why() {
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
-        attachments_dir: "/attachments".into(),
-        server_version: "1.2.3".into(),
-        antigravity: Arc::new(NoAntigravityHost),
+        drivers: vec![Arc::new(driver(Arc::new(NoAntigravityHost)))],
     };
     let (sink, _events): (EventSink, _) = mpsc::channel(1024);
     let adapter = AcpAdapter::new(host, sink);

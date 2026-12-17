@@ -23,12 +23,14 @@
 //! - [`profile`]: a managed instance's private profile, environment and browser helper.
 //! - [`setup`]: the runtimes the provider registry starts for itself.
 //! - [`host`]: what the flavor asks of the provider registry and tells it.
+//! - [`driver`]: the instances that run on the flavor, as the adapter asks for them.
 //! - `flavor`: the adapter's Antigravity flavor, every hook on the helpers above.
 
 pub mod auth;
 pub mod client_files;
+pub mod driver;
 pub mod edit_location;
-pub(crate) mod flavor;
+mod flavor;
 pub mod host;
 pub mod local;
 pub mod native;

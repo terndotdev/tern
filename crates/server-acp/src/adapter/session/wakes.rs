@@ -21,7 +21,7 @@ use super::Session;
 use super::finalize::TurnEnd;
 use super::state::State;
 use super::updates::{is_monitor_chatter, root_update_ingests_output};
-use crate::adapter::flavor::ToolCallFiles;
+use crate::flavor::ToolCallFiles;
 use crate::model::{
     AcpParsedSessionEvent, AcpToolCallStatus, acp_content_block_display_text,
     parse_session_update_event,

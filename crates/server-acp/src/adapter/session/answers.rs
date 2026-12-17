@@ -9,7 +9,7 @@ use tokio::sync::watch;
 
 use super::state::{PendingAnswer, PendingRequest, State};
 use super::{Session, now};
-use crate::adapter::errors::{self, Failure};
+use crate::errors::{self, Failure};
 use crate::rpc::AcpError;
 
 /// How long an answer may take to reach the agent's input.

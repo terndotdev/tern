@@ -42,14 +42,14 @@ use super::{
     normalize_antigravity_session_update, normalize_antigravity_tool_call_with,
     read_antigravity_client_text_file, read_antigravity_pre_edit_file,
 };
-use crate::adapter::capabilities::acp_provider_capabilities;
-use crate::adapter::errors::Failure;
-use crate::adapter::flavor::{
+use crate::capabilities::acp_provider_capabilities;
+use crate::elicitation::ElicitationQuestionForm;
+use crate::errors::Failure;
+use crate::flavor::{
     AttachmentPromptInput, CommandHold, Flavor, FlavorRuntime, McpToolExposure, PermissionQuestion,
     PromptOutcomeCheck, RuntimeUpdates, SubagentStatus, SubagentUpdate, ToolCallFiles,
     TranscriptEntry, TranscriptRequest,
 };
-use crate::elicitation::ElicitationQuestionForm;
 use crate::model::{AcpParsedSessionEvent, AcpToolCallState, AcpToolCallStatus};
 use crate::policy::{AcpPermissionDisposition, AcpRuntimePolicy};
 use crate::rpc::AcpError;

@@ -18,13 +18,13 @@ use tokio::sync::watch;
 use super::super::state::State;
 use super::super::{NativeIds, Session, now};
 use super::SubagentKey;
-use crate::adapter::flavor::{
-    Sibling, SubagentStatus, ToolCallFiles, TranscriptEntry, TranscriptKind, TranscriptRequest,
-};
 use crate::adapter::schema;
 use crate::adapter::tool_item::{
     ProjectedToolStatus, acp_mcp_tool_call_output, is_completed_status, standard_tool_item,
     tool_status,
+};
+use crate::flavor::{
+    Sibling, SubagentStatus, ToolCallFiles, TranscriptEntry, TranscriptKind, TranscriptRequest,
 };
 use crate::model::{
     AcpParsedSessionEvent, AcpToolCallStatus, extract_mcp_tool_call_identity,

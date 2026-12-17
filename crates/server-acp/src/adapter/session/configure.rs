@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::Session;
 use super::state::{NativeBuild, State};
-use crate::adapter::errors::{self, Failure};
+use crate::errors::{self, Failure};
 use crate::model::find_model_config_option;
 use crate::rpc::AcpError;
 use crate::runtime::config::{ConfigValue, WriteOptions};

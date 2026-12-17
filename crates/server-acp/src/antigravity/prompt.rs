@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tern_server_provider::tool_output::PROVIDER_SEND_TURN_MAX_IMAGE_BYTES;
 
 use super::client_files::decode_utf8;
-use crate::adapter::image_mime_type_from_bytes;
+use crate::model::image_mime_type_from_bytes;
 use crate::model::js::js_trim;
 use crate::rpc::AcpError;
 

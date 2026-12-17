@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde_json::Value;
-pub(crate) use tern_server_provider::instance_environment::{
-    expand_home_path, merge_instance_environment,
-};
+use tern_server_provider::instance_environment::merge_instance_environment;
+
+use crate::flavor::LocalInstance;
 
 /// The driver whose instances this module reads.
 pub const DRIVER: &str = "acpRegistry";
@@ -22,20 +22,6 @@ pub const REGISTRY_AGENT: &str = "tern runs only local ACP agents.";
 /// Why a local agent whose command is not an absolute path to a file does not run.
 pub const UNSUPPORTED_COMMAND: &str =
     "tern runs a local ACP agent only from an absolute path to a plain ACP command.";
-
-/// A local instance the Rust adapter runs.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct LocalInstance {
-    /// The absolute executable.
-    pub command: PathBuf,
-    pub args: Vec<String>,
-    /// The agent's environment: the server's, with the instance's variables over it.
-    pub env: HashMap<String, String>,
-    /// `authMethodId`, when set.
-    pub auth_method_id: Option<String>,
-    /// `customModels`' slugs (`readCustomModelEntries`).
-    pub custom_models: Vec<String>,
-}
 
 /// The instance `entry` (a `providerInstances` value of the settings, secrets materialized) as
 /// the generic adapter runs it, or `None` when it does not run ([`refusal`]). `host` is the

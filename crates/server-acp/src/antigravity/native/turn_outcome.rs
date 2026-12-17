@@ -32,7 +32,7 @@ use tern_server_provider::failure::{
 
 use super::AppDataDir;
 use super::paths::{EntryKind, managed_path, profile_root};
-use crate::adapter::flavor::{PromptOutcome, PromptOutcomeCheck};
+use crate::flavor::{PromptOutcome, PromptOutcomeCheck};
 use crate::model::js::{JS_WS_CLASS, js_trim};
 
 /// `CORTEX_STEP_TYPE_ERROR_MESSAGE` in the native trajectory.

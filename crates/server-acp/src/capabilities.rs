@@ -3,11 +3,11 @@
 
 use serde_json::{Value, json};
 
-use super::flavor::Flavor;
+use crate::flavor::Flavor;
 use crate::model::find_model_config_option;
 
 /// `AcpProviderCapabilitiesV2`, in the schema's order.
-pub(crate) fn acp_provider_capabilities() -> Value {
+pub fn acp_provider_capabilities() -> Value {
     json!({
         "sessions": {
             "supportsMultipleProviderThreadsPerSession": false,
@@ -106,7 +106,7 @@ pub(crate) fn acp_provider_capabilities() -> Value {
 
 /// `readCapabilities`: the flavor's, with whether the agent runs `/goal` itself when the flavor
 /// says.
-pub(crate) fn read_capabilities(flavor: &dyn Flavor) -> Value {
+pub fn read_capabilities(flavor: &dyn Flavor) -> Value {
     let mut capabilities = flavor.capabilities();
     if let Some(goals) = flavor.supports_native_goals() {
         capabilities["turns"]["supportsNativeGoals"] = json!(goals);
@@ -115,17 +115,14 @@ pub(crate) fn read_capabilities(flavor: &dyn Flavor) -> Value {
 }
 
 /// `canSwitchModelInSession`: the session offers a model option or a model list.
-pub(crate) fn can_switch_model_in_session(
-    config_options: &[Value],
-    models: Option<&Value>,
-) -> bool {
+pub fn can_switch_model_in_session(config_options: &[Value], models: Option<&Value>) -> bool {
     find_model_config_option(Some(config_options)).is_some()
         || models.is_some_and(|models| !models.is_null())
 }
 
 /// `negotiatedCapabilities` over the flavor's `base`, with no late model option and no fork
 /// from a turn; an agent that `steers` takes a prompt mid-turn as a steer.
-pub(crate) fn negotiated_capabilities(
+pub fn negotiated_capabilities(
     base: Value,
     initialize_result: &Value,
     session_setup_result: &Value,
@@ -200,7 +197,7 @@ mod tests {
             true
         );
         assert!(
-            read_capabilities(&crate::adapter::flavor::Generic)["turns"]
+            read_capabilities(&crate::flavor::Generic)["turns"]
                 .get("supportsNativeGoals")
                 .is_none()
         );

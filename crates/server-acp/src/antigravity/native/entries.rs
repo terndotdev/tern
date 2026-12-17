@@ -9,10 +9,10 @@ use tern_server_provider::js::{is_js_whitespace, js_trim_start};
 use super::transcript::{
     STEP_TEXT_CAP, TranscriptStep, TranscriptToolCall, cap_text, decode_steps, tool_arguments,
 };
-use crate::adapter::flavor::{TranscriptEntry, TranscriptKind};
 use crate::antigravity::payload::sanitize_antigravity_tool_payload;
 use crate::antigravity::swarm::js_spread;
 use crate::antigravity::text::bound_antigravity_tool_text;
+use crate::flavor::{TranscriptEntry, TranscriptKind};
 use crate::model::js::js_trim;
 use crate::model::{AcpToolCallState, AcpToolCallStatus};
 

@@ -1,32 +1,60 @@
 //! What a driver adds to the generic ACP adapter (`AcpAdapterV2Flavor`). The generic flavor,
-//! which `acpRegistry` instances run, adds nothing; Antigravity's
-//! ([`crate::antigravity::flavor`]) sets the hooks below. Only the hooks Antigravity or the
-//! generic path uses are ported: the ones only the dropped drivers set
+//! which `acpRegistry` instances run, adds nothing; Antigravity's sets the hooks below. Only the
+//! hooks Antigravity or the generic path uses are ported: the ones only the dropped drivers set
 //! (`docs/bridge-to-rust.md`, "Decided") are not.
+//!
+//! The adapter reaches a driver only through [`FlavorDriver`] and [`Flavor`], so neither names
+//! the other.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
-use super::capabilities::acp_provider_capabilities;
-use super::errors::Failure;
-use super::host::AttachmentPath;
+use crate::capabilities::acp_provider_capabilities;
 use crate::elicitation::{ElicitationQuestionForm, UserInputQuestion};
+use crate::errors::Failure;
 use crate::model::AcpToolCallState;
 use crate::policy::{AcpPermissionDisposition, AcpRuntimePolicy, acp_permission_disposition};
 use crate::rpc::AcpError;
 use crate::runtime::{AcpRuntime, Options, RuntimeEvent, StartResult};
 
+/// A local instance the Rust adapter runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalInstance {
+    /// The absolute executable.
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    /// The agent's environment: the server's, with the instance's variables over it.
+    pub env: HashMap<String, String>,
+    /// `authMethodId`, when set.
+    pub auth_method_id: Option<String>,
+    /// `customModels`' slugs (`readCustomModelEntries`).
+    pub custom_models: Vec<String>,
+}
+
+/// A driver whose instances run on a flavor of its own.
+pub trait FlavorDriver: Send + Sync + 'static {
+    /// The instance `entry` (a `providerInstances` value of the settings, secrets materialized)
+    /// as the adapter runs it, with its flavor, or `None` when it is not this driver's.
+    /// `environment` is the one the server's agents start from.
+    fn instance(
+        &self,
+        instance_id: &str,
+        entry: &Value,
+        environment: &HashMap<String, String>,
+    ) -> Option<(LocalInstance, Arc<dyn Flavor>)>;
+}
+
+/// An attachment's saved path, when its id resolves inside the attachments folder.
+pub type AttachmentPath = Arc<dyn Fn(&Value) -> Option<String> + Send + Sync>;
+
 /// A subagent's status (`AcpAdapterV2SubagentUpdate["status"]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "no flavor reports a tool call's subagent as completed"
-)]
-pub(crate) enum SubagentStatus {
+pub enum SubagentStatus {
     Pending,
     Running,
     Idle,
@@ -37,7 +65,7 @@ pub(crate) enum SubagentStatus {
 }
 
 impl SubagentStatus {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
             Self::Running => "running",
@@ -50,19 +78,19 @@ impl SubagentStatus {
     }
 
     /// `acpSubagentStatusIsTerminal`.
-    pub(crate) fn is_terminal(self) -> bool {
+    pub fn is_terminal(self) -> bool {
         !self.blocks_settlement()
     }
 
     /// `acpSubagentStatusBlocksTurnSettlement`.
-    pub(crate) fn blocks_settlement(self) -> bool {
+    pub fn blocks_settlement(self) -> bool {
         matches!(self, Self::Running | Self::Pending)
     }
 }
 
 /// `AcpAdapterV2SubagentUpdate`: a subagent as a tool call of the agent's reports it.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SubagentUpdate {
+pub struct SubagentUpdate {
     pub native_task_id: String,
     pub prompt: String,
     pub title: Option<String>,
@@ -76,7 +104,7 @@ pub(crate) struct SubagentUpdate {
 
 /// What an entry of a subagent's transcript is (`AcpSubagentTranscriptEntry["kind"]`).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum TranscriptKind {
+pub enum TranscriptKind {
     Reasoning {
         text: String,
         running: bool,
@@ -99,7 +127,7 @@ pub(crate) enum TranscriptKind {
 }
 
 impl TranscriptKind {
-    pub(crate) fn name(&self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Self::Reasoning { .. } => "reasoning",
             Self::Tool { .. } => "tool",
@@ -112,7 +140,7 @@ impl TranscriptKind {
 
 /// `AcpSubagentTranscriptEntry`: one entry of what a subagent did, as its transcript records it.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct TranscriptEntry {
+pub struct TranscriptEntry {
     pub item_id: String,
     pub kind: TranscriptKind,
     pub created_at: Option<String>,
@@ -122,7 +150,7 @@ pub(crate) struct TranscriptEntry {
 
 /// A sibling subagent of the same root session (`readSubagentTranscript`'s `siblings`).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Sibling {
+pub struct Sibling {
     pub native_task_id: String,
     pub title: Option<String>,
     pub prompt: String,
@@ -130,7 +158,7 @@ pub(crate) struct Sibling {
 
 /// `readSubagentTranscript`'s input.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct TranscriptRequest {
+pub struct TranscriptRequest {
     pub session_id: String,
     pub native_task_id: String,
     pub child_session_id: Option<String>,
@@ -142,7 +170,7 @@ pub(crate) struct TranscriptRequest {
 
 /// What `makeRuntime` gives the session: the runtime's options, and what the flavor wraps around
 /// its updates.
-pub(crate) struct FlavorRuntime {
+pub struct FlavorRuntime {
     pub options: Options,
     pub updates: Option<Arc<dyn RuntimeUpdates>>,
 }
@@ -150,7 +178,7 @@ pub(crate) struct FlavorRuntime {
 /// What a flavor's `makeRuntime` wraps around one runtime's `handleSessionUpdate` and
 /// `handleReadTextFile`. The session runs both under one lock per runtime, with the projection
 /// of what they return, so a served read takes turns with the agent's updates.
-pub(crate) trait RuntimeUpdates: Send + Sync {
+pub trait RuntimeUpdates: Send + Sync {
     /// The update the session projects for the agent's `notification`; `None` drops it.
     fn update(&self, notification: Value) -> Option<Value>;
 
@@ -159,7 +187,7 @@ pub(crate) trait RuntimeUpdates: Send + Sync {
 }
 
 /// The flavor's hooks. Every default is the generic flavor's.
-pub(crate) trait Flavor: Send + Sync + 'static {
+pub trait Flavor: Send + Sync + 'static {
     /// `driver`: the driver the sessions report.
     fn driver(&self) -> &'static str {
         "acpRegistry"
@@ -512,21 +540,17 @@ pub(crate) trait Flavor: Send + Sync + 'static {
 
 /// `extractPermissionQuestion`'s answer: the question, and the permission response the user's
 /// answers make (`None` cancels).
-pub(crate) struct PermissionQuestion {
+pub struct PermissionQuestion {
     pub question: UserInputQuestion,
     pub respond: PermissionRespond,
 }
 
 /// What answers a permission question: the permission response for the user's answers.
-pub(crate) type PermissionRespond = Box<dyn Fn(&Map<String, Value>) -> Option<Value> + Send + Sync>;
+pub type PermissionRespond = Box<dyn Fn(&Map<String, Value>) -> Option<Value> + Send + Sync>;
 
 /// `deferMcpTools`'s modes (`McpToolExposureMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "only the dropped drivers defer their tools without the proxy"
-)]
-pub(crate) enum McpToolExposure {
+pub enum McpToolExposure {
     /// `true`: optional tools are listed on demand.
     Deferred,
     /// `"proxy"`: a fixed core set with `tool_search` and `tool_call`, for an agent that freezes
@@ -536,7 +560,7 @@ pub(crate) enum McpToolExposure {
 
 impl McpToolExposure {
     /// The mode's name, as the header and the instructions carry it.
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Deferred => "deferred",
             Self::DeferredProxy => "deferred-proxy",
@@ -545,7 +569,7 @@ impl McpToolExposure {
 }
 
 /// What `buildAttachmentPrompt` is handed.
-pub(crate) struct AttachmentPromptInput {
+pub struct AttachmentPromptInput {
     /// The message's text, with the attachments' paths.
     pub text: String,
     pub attachments: Vec<Value>,
@@ -557,13 +581,13 @@ pub(crate) struct AttachmentPromptInput {
 /// `postSettleCommandHold`: how long a settled turn waits on a running command with nothing
 /// else going on before it completes anyway.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CommandHold {
+pub struct CommandHold {
     pub timeout: Duration,
 }
 
 /// What a prompt that looked fine really ended as (`AcpPromptOutcomeFailure | "completed"`).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum PromptOutcome {
+pub enum PromptOutcome {
     /// The agent had finished the prompt after all.
     Completed,
     /// A failure the clean stop or the silence hid: the agent restarts, and a `broken`
@@ -578,7 +602,7 @@ pub(crate) enum PromptOutcome {
 
 /// `watchPromptOutcome`'s check, armed before the prompt is sent. It reads local files, so it
 /// is called off the session's lock.
-pub(crate) trait PromptOutcomeCheck: Send + Sync {
+pub trait PromptOutcomeCheck: Send + Sync {
     /// The prompt's real outcome, from its answer; `retired` when the watchdog stopped it.
     /// `None` when nothing was hidden.
     fn check(&self, result: &Value, retired: bool) -> Option<PromptOutcome>;
@@ -586,7 +610,7 @@ pub(crate) trait PromptOutcomeCheck: Send + Sync {
 
 /// What [`Flavor::normalize_tool_call`] may read of the files a tool call names.
 #[derive(Clone, Copy)]
-pub(crate) enum ToolCallFiles<'a> {
+pub enum ToolCallFiles<'a> {
     /// Only the call's status and subagent are used, which no file changes: nothing is read.
     Unread,
     /// The files read off the lock before the update ([`Flavor::tool_call_files`]).
@@ -595,7 +619,7 @@ pub(crate) enum ToolCallFiles<'a> {
 
 impl ToolCallFiles<'_> {
     /// The pre-edit contents at `path`, if captured before projection.
-    pub(crate) fn read(&self, path: &str) -> Option<String> {
+    pub fn read(&self, path: &str) -> Option<String> {
         match self {
             Self::Unread => None,
             Self::Read(files) => files.get(path).cloned().flatten(),
@@ -604,6 +628,6 @@ impl ToolCallFiles<'_> {
 }
 
 /// The generic flavor (`makeAcpRegistryAdapterV2`'s for a plain agent).
-pub(crate) struct Generic;
+pub struct Generic;
 
 impl Flavor for Generic {}
