@@ -586,20 +586,16 @@ impl PullRequestsPage {
         if let Some(result) = &self.pulls.result
             && result.truncated
         {
-            let footer = if self.reads.loading_more() {
-                h_flex()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(tern_ui::look::Spinner::new().small())
-                    .child(text.loading_more)
-                    .into_any_element()
-            } else {
-                let page = page.clone();
-                common::small_button("pulls-more", text.load_more_pull_requests, move |_, cx| {
+            let page = page.clone();
+            let footer = common::load_more(
+                "pulls-more",
+                self.reads.loading_more(),
+                text,
+                move |_, cx| {
                     let _ = page.update(cx, |page, cx| page.read(true, cx));
-                })
-            };
+                },
+                cx,
+            );
             list = list.child(h_flex().w_full().justify_center().py_3().child(footer));
         }
         list.into_any_element()
@@ -671,9 +667,15 @@ impl PullRequestsPage {
             .is_some_and(|result| result.truncated)
             .then(|| {
                 let page = cx.weak_entity();
-                common::small_button("pulls-more", text.load_more_pull_requests, move |_, cx| {
-                    let _ = page.update(cx, |page, cx| page.read(true, cx));
-                })
+                common::load_more(
+                    "pulls-more",
+                    self.reads.loading_more(),
+                    text,
+                    move |_, cx| {
+                        let _ = page.update(cx, |page, cx| page.read(true, cx));
+                    },
+                    cx,
+                )
             });
         if self.query.filtered() {
             common::empty(

@@ -244,6 +244,46 @@ pub(crate) fn small_button(
         .into_any_element()
 }
 
+/// The footer both pages end their list with while the server has more:
+/// a `Load more` button, or the spinner alone while that read is out. Both
+/// states sit in the small button's height, so the list does not jump when
+/// one turns into the other. A failed read is no longer out, so the button
+/// comes back for another try.
+pub(crate) fn load_more(
+    id: &'static str,
+    loading: bool,
+    text: &'static Text,
+    on: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let footer = h_flex()
+        .id(id)
+        .debug_selector(|| "listing-load-more".into())
+        .h_6()
+        .items_center()
+        .justify_center();
+    if loading {
+        footer
+            .role(Role::ProgressIndicator)
+            .aria_label(text.loading_more)
+            .text_color(cx.theme().muted_foreground)
+            .child(
+                div()
+                    .debug_selector(|| "listing-load-more-spinner".into())
+                    .child(look::Spinner::new().small()),
+            )
+            .into_any_element()
+    } else {
+        footer
+            .child(
+                div()
+                    .debug_selector(|| "listing-load-more-button".into())
+                    .child(small_button("load-more", text.load_more, on)),
+            )
+            .into_any_element()
+    }
+}
+
 /// Why a read gave nothing, as the page says it.
 pub(crate) fn problem_line(problem: &Problem, text: &'static Text) -> String {
     match problem {
