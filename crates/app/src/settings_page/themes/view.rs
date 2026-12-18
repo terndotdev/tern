@@ -68,110 +68,182 @@ impl ThemesView {
                             ),
                     ),
             )
-            .children(MODES.map(|mode| {
-                let selected = library.selected(mode);
-                let builtin_name = match mode {
-                    ThemeMode::Light => "tern Light",
-                    ThemeMode::Dark => "tern Dark",
-                };
+            .child(
                 v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .pb_1()
-                            .text_sm()
-                            .font_semibold()
-                            .child(mode_label(mode, cx)),
-                    )
-                    .child(self.theme_row(
-                        mode,
-                        builtin_name,
-                        &Palette::default(),
-                        None,
-                        selected.is_none(),
-                        cx,
-                    ))
-                    .children(library.themes().filter_map(|theme| {
-                        Some(self.theme_row(
-                            mode,
-                            &theme.name,
-                            theme.palette(mode)?,
-                            Some(theme),
-                            selected == Some(theme),
-                            cx,
-                        ))
-                    }))
-            }))
+                    .gap_2()
+                    .child(self.theme_entry(0, None, &library, cx))
+                    .children(
+                        library.themes().enumerate().map(|(idx, theme)| {
+                            self.theme_entry(idx + 1, Some(theme), &library, cx)
+                        }),
+                    ),
+            )
     }
 
-    fn theme_row(
+    /// One theme with the light and dark variants it has. `custom` is `None`
+    /// for the built-in theme, which has both.
+    fn theme_entry(
         &self,
-        mode: ThemeMode,
-        name: &str,
-        palette: &Palette,
+        idx: usize,
         custom: Option<&CustomTheme>,
-        selected: bool,
+        library: &themes::Library,
         cx: &mut Context<Self>,
     ) -> Div {
         let t = text(cx);
+        let builtin = Palette::default();
+        let variants: Vec<(ThemeMode, &Palette, bool)> = MODES
+            .into_iter()
+            .filter_map(|mode| {
+                let palette = match custom {
+                    Some(theme) => theme.palette(mode)?,
+                    None => &builtin,
+                };
+                Some((mode, palette, library.selected(mode) == custom))
+            })
+            .collect();
+        let in_use = variants.iter().all(|(_, _, chosen)| *chosen);
+        let use_label = match variants.as_slice() {
+            [(mode, ..)] if mode.is_dark() => t.use_dark,
+            [_] => t.use_light,
+            _ => t.use_both,
+        };
+        let name = custom.map_or(SharedString::from(themes::BUILT_IN_NAME), |theme| {
+            theme.name.clone().into()
+        });
         let custom_name = custom.map(|theme| theme.name.clone());
-        let id = |action| SharedString::from(format!("theme-{}-{name}-{action}", mode.name()));
-        h_flex()
-            .gap_3()
-            .min_h(px(48.))
-            .rounded(cx.theme().radius)
+        let id = |action: &str| SharedString::from(format!("theme-{idx}-{action}"));
+        let active = cx.theme().mode;
+        let header = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_medium()
+                            .child(name.clone()),
+                    )
+                    .when(custom.is_none(), |row| row.child(hint(t.built_in, cx))),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        action(id("use"), if in_use { t.selected } else { t.use_theme })
+                            .outline()
+                            .when(in_use, |button| button.icon(Lucide::Check))
+                            .selected(in_use)
+                            .disabled(in_use)
+                            .tooltip(use_label)
+                            .accessibility_label(format!("{use_label}: {name}"))
+                            .on_click(cx.listener({
+                                let custom_name = custom_name.clone();
+                                move |this, _, _, cx| {
+                                    let result = themes::use_theme(custom_name.as_deref(), cx)
+                                        .map_err(Error::from);
+                                    this.finish(result, cx);
+                                }
+                            })),
+                    )
+                    .when_some(custom.cloned(), |row, custom| {
+                        let deleting = custom.clone();
+                        let mode = themes::editor_mode(&custom, active);
+                        row.child(action(id("edit"), t.edit).ghost().on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.open_editor(
+                                    custom.clone(),
+                                    Some(custom.clone()),
+                                    mode,
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )))
+                        .child(
+                            action(id("delete"), t.delete).ghost().on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.error = None;
+                                    this.panel = Panel::Delete(deleting.clone());
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    }),
+            );
+        v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(cx.theme().radius_lg)
             .border_1()
             .border_color(cx.theme().border)
-            .px_3()
+            .child(header)
             .child(
-                h_flex().gap_1().flex_none().children(
-                    [
-                        "background",
-                        "primary.background",
-                        "sidebar.background",
-                        "foreground",
-                    ]
-                    .into_iter()
-                    .filter_map(role)
-                    .map(|role| swatch(palette.color(role, mode).to_hsla(), cx)),
-                ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_medium()
-                    .child(name.to_owned()),
-            )
-            .when(custom.is_none(), |row| row.child(hint(t.built_in, cx)))
-            .child(
-                action(id("use"), if selected { t.selected } else { t.use_theme })
-                    .outline()
-                    .selected(selected)
-                    .disabled(selected)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let result =
-                            themes::select(mode, custom_name.as_deref(), cx).map_err(Error::from);
-                        this.finish(result, cx);
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .children(variants.into_iter().map(|(mode, palette, chosen)| {
+                        self.variant(idx, &name, mode, palette, chosen, custom_name.clone(), cx)
                     })),
             )
-            .when_some(custom.cloned(), |row, custom| {
-                let deleting = custom.clone();
-                row.child(action(id("edit"), t.edit).ghost().on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.open_editor(custom.clone(), Some(custom.clone()), mode, window, cx);
-                    },
-                )))
-                .child(action(id("delete"), t.delete).ghost().on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.error = None;
-                        this.panel = Panel::Delete(deleting.clone());
-                        cx.notify();
-                    },
-                )))
-            })
+    }
+
+    /// One variant of a theme, which chooses it for that appearance only.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a variant is drawn from its theme's parts"
+    )]
+    fn variant(
+        &self,
+        idx: usize,
+        theme: &str,
+        mode: ThemeMode,
+        palette: &Palette,
+        chosen: bool,
+        custom_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let t = text(cx);
+        let label = mode_label(mode, cx);
+        let help = if mode.is_dark() {
+            t.use_dark
+        } else {
+            t.use_light
+        };
+        Button::new(SharedString::from(format!("theme-{idx}-{}", mode.name())))
+            .small()
+            .outline()
+            .selected(chosen)
+            .toggled(chosen)
+            .tooltip(help)
+            .accessibility_label(format!("{theme}, {label}"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Icon::new(if mode.is_dark() {
+                            Lucide::Moon
+                        } else {
+                            Lucide::Sun
+                        })
+                        .size_3p5(),
+                    )
+                    .child(label)
+                    .child(swatches(palette, mode, cx))
+                    .when(chosen, |row| row.child(Icon::new(Lucide::Check).size_3p5())),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if chosen {
+                    return;
+                }
+                let result = themes::select(mode, custom_name.as_deref(), cx).map_err(Error::from);
+                this.finish(result, cx);
+            }))
     }
 
     fn editor(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
@@ -391,6 +463,20 @@ impl ThemesView {
 
 fn action(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id).small().label(label)
+}
+
+fn swatches(palette: &Palette, mode: ThemeMode, cx: &App) -> Div {
+    h_flex().gap_1().flex_none().children(
+        [
+            "background",
+            "primary.background",
+            "sidebar.background",
+            "foreground",
+        ]
+        .into_iter()
+        .filter_map(role)
+        .map(|role| swatch(palette.color(role, mode).to_hsla(), cx)),
+    )
 }
 
 fn swatch(color: Hsla, cx: &App) -> Div {

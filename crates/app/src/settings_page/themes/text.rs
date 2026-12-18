@@ -16,6 +16,9 @@ pub(in crate::settings_page) struct Text {
     pub built_in: &'static str,
     pub selected: &'static str,
     pub use_theme: &'static str,
+    pub use_both: &'static str,
+    pub use_light: &'static str,
+    pub use_dark: &'static str,
     pub edit: &'static str,
     pub delete: &'static str,
     pub delete_help: &'static str,
@@ -47,7 +50,7 @@ pub(in crate::settings_page) fn every_language() -> [&'static Text; 2] {
 
 const EN: Text = Text {
     title: "Color themes",
-    help: "Choose a palette for each appearance or create your own.",
+    help: "Choose a theme for light and dark, or a different one for each, or create your own.",
     keywords: "custom themes import palette CSS VS Code colors",
     light: "Light",
     dark: "Dark",
@@ -56,6 +59,9 @@ const EN: Text = Text {
     built_in: "Built in",
     selected: "Selected",
     use_theme: "Use theme",
+    use_both: "Use for light and dark",
+    use_light: "Use for light",
+    use_dark: "Use for dark",
     edit: "Edit",
     delete: "Delete",
     delete_help: "If this theme is selected, the affected appearance will return to its built-in theme.",
@@ -77,7 +83,7 @@ const EN: Text = Text {
 
 const KO: Text = Text {
     title: "색상 테마",
-    help: "라이트 및 다크 모드의 색상 테마를 선택하거나 직접 만들 수 있어요.",
+    help: "라이트와 다크 모드에 같은 테마나 각각 다른 테마를 고르거나 직접 만들 수 있어요.",
     keywords: "사용자 지정 테마 가져오기 팔레트 CSS VS Code 색상",
     light: "라이트",
     dark: "다크",
@@ -86,6 +92,9 @@ const KO: Text = Text {
     built_in: "기본 제공",
     selected: "선택됨",
     use_theme: "사용",
+    use_both: "라이트와 다크 모드에 사용",
+    use_light: "라이트 모드에 사용",
+    use_dark: "다크 모드에 사용",
     edit: "편집",
     delete: "삭제",
     delete_help: "사용 중인 테마를 삭제하면 해당 모드에 기본 테마가 적용돼요.",
@@ -198,6 +207,10 @@ pub(super) fn error(error: &Error, cx: &App) -> String {
         Error::Library(themes::Error::Duplicate) => (
             "That theme name is already in use. Pick another name.",
             "이미 사용하는 테마 이름이에요. 다른 이름을 입력하세요.",
+        ),
+        Error::Library(themes::Error::Reserved) => (
+            "That is the built-in theme’s name. Pick another name.",
+            "기본 테마의 이름이에요. 다른 이름을 입력하세요.",
         ),
         Error::Library(themes::Error::Changed) => (
             "This theme changed in another window. Reopen the editor and try again.",
