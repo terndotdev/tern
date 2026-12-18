@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Map, Value};
 
-use super::js;
+use crate::js;
 use crate::turn_item::{
     FORMER_MCP_APP_OUTPUT_KEY, MCP_APP_OUTPUT_KEY, mcp_app_entry, mcp_app_reference,
 };

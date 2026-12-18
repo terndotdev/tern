@@ -8,7 +8,9 @@
 use serde_json::{Map, Value};
 
 use super::js;
-use super::tool_output::{command_indicates_failure, compact_dynamic_tool_output};
+use tern_server_projection_model::tool_output::{
+    command_indicates_failure, compact_dynamic_tool_output,
+};
 use crate::turn_item::truncate;
 use tern_server_wire::schema::js_trim;
 
