@@ -321,7 +321,7 @@ As upstream's `UsagePage` (`tern-usage-view`). The sidebar footer's chart button
 
 ### Terminal
 
-- **Tabs:** `look::tab_strip`, 40px with a `border` under it, of the same pill tabs as the right panel, one per terminal in the drawer, with "오른쪽 패널로 옮기기" (`PanelRight`), New Terminal and Hide on the right. A terminal moved to the panel leaves the drawer's tabs, and the drawer closes with its last one (see Right panel, Terminal).
+- **Tabs:** `look::tab_strip`, 40px with a `border` under it, of the same pill tabs as the right panel, one per terminal in the drawer, with "오른쪽 패널로 옮기기" (`PanelRight`), New Terminal and Hide on the right. A terminal moved to the panel leaves the drawer's tabs, and the drawer closes with its last one (see Right panel, Terminal). The strip, and a panel terminal's header, are `tern-terminal-view`'s `surfaces`.
 - **Text:** the theme's monospaced font at its mono size, rows 1.25 times the font size, each glyph in its own cell.
 - **Colors:** the page's `background` and `foreground`, the cursor in `caret`, the selection in `selection`. The 16 ANSI colors are the `terminal` object of each theme in `tern.json`; programs can still set 256 and true colors.
 - **Cursor:** the program's shape while the terminal has focus, a hollow block while it does not.
