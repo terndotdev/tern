@@ -49,6 +49,14 @@ pub(super) fn status_dot(tone: Tone, cx: &App) -> Div {
     div().flex_none().size(px(6.)).rounded_full().bg(color)
 }
 
+/// Moving between the list and a provider's page always moves focus, so Tab
+/// and Escape carry on from the control that took the user there. Its ring
+/// shows only while the keyboard is in use, as GPUI's `focus_visible` styles
+/// do, so a pointer press leaves no ring behind on the control it focused.
+fn focus_visible(window: &Window) -> bool {
+    window.last_input_was_keyboard()
+}
+
 fn awaiting_providers(state: Option<&ProvidersState>) -> bool {
     state.is_some_and(|state| state.connected && state.providers.is_none())
 }
@@ -150,6 +158,7 @@ impl ProvidersView {
     pub(super) fn render_overview(
         &self,
         state: Option<&ProvidersState>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let known = state.is_some_and(|state| state.providers.is_some());
@@ -172,7 +181,7 @@ impl ProvidersView {
                         .aria_label(pt(cx).loading)
                         .into_any_element(),
                     (true, Service::Google) => provider_row_skeleton(cx).into_any_element(),
-                    _ => self.summary_row(service, state, cx),
+                    _ => self.summary_row(service, state, window, cx),
                 }
             }))
             .into_any_element()
@@ -182,6 +191,7 @@ impl ProvidersView {
         &self,
         service: Service,
         state: Option<&ProvidersState>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let pt = pt(cx);
@@ -231,6 +241,7 @@ impl ProvidersView {
             .border_color(theme.border)
             .accessibility_label(label)
             .track_focus(&self.navigation.overview[slot(service)])
+            .focus_ring(focus_visible(window))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_account_page(service, window, cx);
             }))
@@ -283,6 +294,7 @@ impl ProvidersView {
                     pt.back_to_providers,
                 )
                 .track_focus(&self.navigation.back)
+                .focus_ring(focus_visible(window))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.back_to_overview(window, cx);
                 })),

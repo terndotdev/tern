@@ -1862,7 +1862,7 @@ impl Render for ProvidersView {
         let state = shown(cx);
         match self.navigation.service {
             Some(service) => self.render_account_page(service, state.as_ref(), window, cx),
-            None => self.render_overview(state.as_ref(), cx),
+            None => self.render_overview(state.as_ref(), window, cx),
         }
     }
 }
