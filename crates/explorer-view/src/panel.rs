@@ -266,13 +266,19 @@ impl FilesPanel {
         self.pane_width
     }
 
+    /// How wide the tree shows beside a file in `available`: as wide as it
+    /// was made, less what the file needs to keep
+    /// [`PANE_CONTENT_MIN_WIDTH`], as upstream measures the row each time it
+    /// resizes. A narrower panel takes from the tree first, down to its
+    /// minimum, and gives it back when it widens again.
+    pub fn pane_width_within(&self, available: Pixels) -> Pixels {
+        fit_pane_width(self.pane_width, available)
+    }
+
     /// Makes the tree `width` wide beside a file, within its bounds and
     /// leaving the file `available` less [`PANE_CONTENT_MIN_WIDTH`].
     pub fn set_pane_width(&mut self, width: Pixels, available: Pixels, cx: &mut Context<Self>) {
-        let max = (available - px(PANE_CONTENT_MIN_WIDTH))
-            .min(px(PANE_MAX_WIDTH))
-            .max(px(PANE_MIN_WIDTH));
-        self.pane_width = width.clamp(px(PANE_MIN_WIDTH), max);
+        self.pane_width = fit_pane_width(width, available);
         cx.notify();
     }
 
@@ -1191,6 +1197,16 @@ pub fn absolute_path(root: &str, relative: &str) -> String {
     format!("{}/{relative}", root.trim_end_matches('/'))
 }
 
+/// `width` for the tree beside a file in `available`, within the tree's
+/// bounds and leaving the file [`PANE_CONTENT_MIN_WIDTH`] while the tree can
+/// give it.
+fn fit_pane_width(width: Pixels, available: Pixels) -> Pixels {
+    let max = (available - px(PANE_CONTENT_MIN_WIDTH))
+        .min(px(PANE_MAX_WIDTH))
+        .max(px(PANE_MIN_WIDTH));
+    width.clamp(px(PANE_MIN_WIDTH), max)
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::Focusable as _;
@@ -1200,7 +1216,7 @@ mod tests {
         Styled as _, TestAppContext, VisualTestContext, Window, div, px,
     };
 
-    use super::FilesPanel;
+    use super::{FilesPanel, PANE_MIN_WIDTH, fit_pane_width};
 
     /// The bar of crumbs over a file, `width` wide.
     struct Bar {
@@ -1295,5 +1311,15 @@ mod tests {
         focus_rows(cx);
         cx.simulate_keystrokes(primary);
         assert!(search_focused(cx), "{primary} left the search unfocused");
+    }
+
+    #[test]
+    fn a_narrower_panel_takes_from_the_tree_first() {
+        // The default tree in the narrowest tool panel would leave the file
+        // 104 wide: the tree gives way down to its minimum instead.
+        assert_eq!(fit_pane_width(px(256.), px(360.)), px(PANE_MIN_WIDTH));
+        assert_eq!(fit_pane_width(px(256.), px(480.)), px(224.));
+        // With room, the tree keeps the width it was made.
+        assert_eq!(fit_pane_width(px(256.), px(600.)), px(256.));
     }
 }
