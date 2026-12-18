@@ -4,7 +4,8 @@
 //! (`intake`), what a message checks and records on its way to a run (`admit`), what a message
 //! that starts a run at once writes (`begin`), what starting a run's turn decides (`start`), what
 //! a context handoff carries and which a run delivers (`handoff`), what `thread.fork` decides and
-//! what a fork's first run hands over (`fork`), what recovery decides after a restart or shutdown
+//! what a fork's first run hands over (`fork`), what a side chat's first message hands over
+//! (`side_chat`), what recovery decides after a restart or shutdown
 //! and the events its reconcile builds (`recovery`), the background work a restart cut and the
 //! note it leaves (`restart_note`), what rewinding a thread to a checkpoint decides (`rollback`),
 //! where a fresh context starts and which provider thread a message goes back to (`boundary`),
@@ -25,6 +26,7 @@ pub mod restart_note;
 pub mod rollback;
 pub mod schemas;
 pub mod selection;
+pub mod side_chat;
 pub mod start;
 pub mod steer;
 pub mod stream;

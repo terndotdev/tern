@@ -2,7 +2,9 @@
 //!
 //! Rust reads what the generation needs (the thread, its project, the messages: the launch's
 //! first message for an initial title, the conversation's user and assistant messages for a
-//! regeneration) and checks that the request is still the thread's. `tern-server-text-generation`
+//! regeneration) and checks that the request is still the thread's, as
+//! `tern-server-threads-model`'s `threads::titles` decides from the records it reads.
+//! `tern-server-text-generation`
 //! generates the title with upstream's prompts and retries (Claude and Codex in Rust, other
 //! providers through the bridge), and Rust commits the
 //! outcome as `thread.title.regeneration.complete` (`<request id>:title-complete`): the new
@@ -18,13 +20,18 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tern_server_text_generation::TitleOutcome;
+use tern_server_threads_model::threads::titles::{
+    self as decide, Messages, Prepared, Project, Run,
+};
 
 use super::Threads;
-use super::decide::{Effect, Event, Plan, Refusal};
+use super::decide::{Plan, Refusal};
 use super::launch::commit_internal;
 use super::thread::{self, iso};
+
+pub(crate) use tern_server_threads_model::threads::titles::Outcome;
 
 /// A claimed `thread-title.generate` effect.
 pub(crate) struct Job {
@@ -34,32 +41,83 @@ pub(crate) struct Job {
     pub kind: Value,
 }
 
-/// How a generation ended (`Outcome` upstream).
-#[derive(Debug, PartialEq)]
-pub(crate) enum Outcome {
-    Renamed(String),
-    Unchanged,
-    Failed(String),
-}
-
-impl From<TitleOutcome> for Outcome {
-    fn from(outcome: TitleOutcome) -> Self {
-        match outcome {
-            TitleOutcome::Renamed(title) => Self::Renamed(title),
-            TitleOutcome::Unchanged => Self::Unchanged,
-            TitleOutcome::Failed(message) => Self::Failed(message),
-        }
+/// The outcome the generator reported.
+fn outcome(outcome: TitleOutcome) -> Outcome {
+    match outcome {
+        TitleOutcome::Renamed(title) => Outcome::Renamed(title),
+        TitleOutcome::Unchanged => Outcome::Unchanged,
+        TitleOutcome::Failed(message) => Outcome::Failed(message),
     }
 }
 
-/// What `prepare` found.
-enum Prepared {
-    /// The request is no longer the thread's.
-    Stale,
-    /// It ends without generating anything.
-    Done(Outcome),
-    /// What the title is generated from.
-    Generate(Value),
+/// What a generation reads in the transaction it prepares in.
+struct Store<'a, 'b>(&'a Transaction<'b>);
+
+impl decide::Reads for Store<'_, '_> {
+    type Error = rusqlite::Error;
+
+    fn thread(&mut self, thread_id: &str) -> rusqlite::Result<Option<thread::Thread>> {
+        Ok(thread::read(self.0, thread_id)?.and_then(Result::ok))
+    }
+
+    fn project(&mut self, project_id: &str) -> rusqlite::Result<Option<Project>> {
+        self.0
+            .prepare_cached(
+                "SELECT title, workspace_root FROM projection_projects \
+                 WHERE project_id = ?1 AND deleted_at IS NULL",
+            )?
+            .query_row([project_id], |row| {
+                Ok(Project {
+                    title: row.get(0)?,
+                    workspace_root: row.get(1)?,
+                })
+            })
+            .optional()
+    }
+
+    fn messages(&mut self, thread_id: &str, which: Messages<'_>) -> rusqlite::Result<Vec<Value>> {
+        let messages: Vec<String> = match which {
+            Messages::Initial(message_id) => self
+                .0
+                .prepare_cached(
+                    "SELECT payload_json FROM orchestration_v2_projection_messages \
+                     WHERE thread_id = ?1 AND message_id = ?2 \
+                     ORDER BY created_at ASC, message_id ASC",
+                )?
+                .query_map([thread_id, message_id], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?,
+            Messages::Conversation => self
+                .0
+                .prepare_cached(
+                    "SELECT payload_json FROM orchestration_v2_projection_messages \
+                     WHERE thread_id = ?1 AND role IN ('user', 'assistant') \
+                     ORDER BY created_at ASC, message_id ASC",
+                )?
+                .query_map([thread_id], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?,
+        };
+        Ok(messages
+            .iter()
+            .filter_map(|message| serde_json::from_str(message).ok())
+            .collect())
+    }
+
+    fn runs(&mut self, thread_id: &str) -> rusqlite::Result<Vec<Run>> {
+        self.0
+            .prepare_cached(
+                "SELECT run_id, ordinal, status, json_extract(payload_json, '$.completedAt') \
+                 FROM orchestration_v2_projection_runs WHERE thread_id = ?1",
+            )?
+            .query_map([thread_id], |row| {
+                Ok(Run {
+                    id: row.get(0)?,
+                    ordinal: row.get(1)?,
+                    status: row.get(2)?,
+                    completed_at: row.get(3)?,
+                })
+            })?
+            .collect()
+    }
 }
 
 /// The thread's current title request, if it is `request_id`.
@@ -71,11 +129,7 @@ fn current(
     let Some(Ok(thread)) = thread::read(transaction, thread_id)? else {
         return Ok(None);
     };
-    let requested = thread
-        .get("titleRegeneration")
-        .and_then(|regeneration| regeneration.get("requestId"))
-        .and_then(Value::as_str);
-    Ok((!thread.deleted() && requested == Some(request_id)).then_some(thread))
+    Ok(decide::is_current(&thread, request_id).then_some(thread))
 }
 
 fn prepare(
@@ -84,154 +138,7 @@ fn prepare(
     request_id: &str,
     kind: &Value,
 ) -> rusqlite::Result<Prepared> {
-    let Some(thread) = current(transaction, thread_id, request_id)? else {
-        return Ok(Prepared::Stale);
-    };
-    let project_id = thread.text("projectId").unwrap_or_default().to_owned();
-    let project: Option<(String, String)> = transaction
-        .prepare_cached(
-            "SELECT title, workspace_root FROM projection_projects \
-             WHERE project_id = ?1 AND deleted_at IS NULL",
-        )?
-        .query_row([&project_id], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()?;
-    let Some((project_title, workspace_root)) = project else {
-        return Ok(Prepared::Done(Outcome::Failed(
-            "This thread's project no longer exists.".to_owned(),
-        )));
-    };
-    let messages: Vec<String> = match kind["messageId"].as_str() {
-        Some(message_id) if kind["type"] == "initial" => transaction
-            .prepare_cached(
-                "SELECT payload_json FROM orchestration_v2_projection_messages \
-                 WHERE thread_id = ?1 AND message_id = ?2 \
-                 ORDER BY created_at ASC, message_id ASC",
-            )?
-            .query_map([thread_id, message_id], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?,
-        _ => transaction
-            .prepare_cached(
-                "SELECT payload_json FROM orchestration_v2_projection_messages \
-                 WHERE thread_id = ?1 AND role IN ('user', 'assistant') \
-                 ORDER BY created_at ASC, message_id ASC",
-            )?
-            .query_map([thread_id], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?,
-    };
-    let messages: Vec<Value> = messages
-        .iter()
-        .filter_map(|message| serde_json::from_str(message).ok())
-        .collect();
-    let mut input = json!({
-        "kind": kind,
-        "projectId": project_id,
-        "projectTitle": project_title,
-        "workspaceRoot": workspace_root,
-        "worktreePath": thread.get("worktreePath").cloned().unwrap_or(Value::Null),
-        "threadTitle": thread.text("title").unwrap_or_default(),
-        "messages": messages,
-    });
-    if let Some(source) = fork_source(transaction, &thread)? {
-        input["forkSource"] = source;
-    }
-    Ok(Prepared::Generate(input))
-}
-
-/// `forkSource`: the messages a fork inherited from its ancestors, oldest first, and the title
-/// of the thread it was forked from; `None` for a thread that is no fork, or one whose source is
-/// gone.
-fn fork_source(
-    transaction: &Transaction<'_>,
-    thread: &thread::Thread,
-) -> rusqlite::Result<Option<Value>> {
-    let mut title: Option<Value> = None;
-    let mut history: Vec<Vec<Value>> = Vec::new();
-    let mut seen = std::collections::HashSet::from([thread.id().to_owned()]);
-    let mut current = thread.clone();
-    while let Some(forked) = current
-        .get("forkedFrom")
-        .filter(|forked| {
-            forked["type"] == "run"
-                && current
-                    .get("lineage")
-                    .is_none_or(|lineage| lineage["sideChat"] != true)
-        })
-        .cloned()
-    {
-        let (Some(parent), Some(run_id)) = (forked["threadId"].as_str(), forked["runId"].as_str())
-        else {
-            break;
-        };
-        let (parent, run_id) = (parent.to_owned(), run_id.to_owned());
-        if !seen.insert(parent.clone()) {
-            break;
-        }
-        // A deleted source should not cost the fork its title.
-        let Some(Ok(source)) = thread::read(transaction, &parent)? else {
-            return Ok(None);
-        };
-        // `forkInheritedRunOrdinals`: a run rewound before the fork was never the fork's.
-        let forked_at = current
-            .text("createdAt")
-            .and_then(thread::parse_millis)
-            .unwrap_or(i64::MAX);
-        let ordinals: std::collections::HashMap<String, i64> = transaction
-            .prepare_cached(
-                "SELECT run_id, ordinal, status, json_extract(payload_json, '$.completedAt') \
-                 FROM orchestration_v2_projection_runs WHERE thread_id = ?1",
-            )?
-            .query_map([&parent], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .into_iter()
-            .filter(|(_, _, status, completed)| {
-                !(status == "rolled_back"
-                    && completed
-                        .as_deref()
-                        .and_then(thread::parse_millis)
-                        .is_some_and(|at| at < forked_at))
-            })
-            .map(|(id, ordinal, ..)| (id, ordinal))
-            .collect();
-        let Some(&fork_ordinal) = ordinals.get(&run_id) else {
-            break;
-        };
-        let imported = source.text("historyOrigin") == Some("v1_import");
-        let messages: Vec<String> = transaction
-            .prepare_cached(
-                "SELECT payload_json FROM orchestration_v2_projection_messages \
-                 WHERE thread_id = ?1 AND role IN ('user', 'assistant') \
-                 ORDER BY created_at ASC, message_id ASC",
-            )?
-            .query_map([&parent], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        let messages = messages
-            .iter()
-            .filter_map(|message| serde_json::from_str::<Value>(message).ok())
-            .filter(|message| {
-                message["streaming"] != true
-                    && match message["runId"].as_str() {
-                        None => imported,
-                        Some(run) => ordinals.get(run).is_some_and(|at| *at <= fork_ordinal),
-                    }
-            })
-            .collect();
-        history.push(messages);
-        if title.is_none() {
-            title = source.get("title").cloned();
-        }
-        current = source;
-    }
-    history.reverse();
-    Ok(title.map(|title| {
-        json!({ "title": title, "messages": history.into_iter().flatten().collect::<Vec<_>>() })
-    }))
+    decide::prepare(&mut Store(transaction), thread_id, request_id, kind)
 }
 
 /// `thread.title.regeneration.complete` as upstream's decider applies it: `None` when the
@@ -243,67 +150,13 @@ fn complete_plan(
     regenerate: bool,
     outcome: &Outcome,
 ) -> rusqlite::Result<Option<Result<Plan, Refusal>>> {
-    let Some(mut thread) = current(transaction, thread_id, request_id)? else {
+    let Some(thread) = current(transaction, thread_id, request_id)? else {
         return Ok(None);
     };
     let now = iso(Timestamp::now().as_millisecond());
-    let previous = thread.text("title").map(str::to_owned);
-    if let Outcome::Renamed(title) = outcome {
-        // The command's title is a `TrimmedNonEmptyString`.
-        let title = tern_server_wire::schema::js_trim(title);
-        if title.is_empty() {
-            return Ok(Some(Err(Refusal::Dispatch(
-                "The generated title is empty.".to_owned(),
-            ))));
-        }
-        thread.set("title", json!(title));
-        thread.set("titleRenamed", json!(false));
-    }
-    if regenerate {
-        let mut last = serde_json::Map::new();
-        let (status, message) = match outcome {
-            Outcome::Renamed(_) => ("renamed", None),
-            Outcome::Unchanged => ("unchanged", None),
-            Outcome::Failed(message) => ("failed", Some(message)),
-        };
-        last.insert("status".into(), json!(status));
-        if let Some(message) = message {
-            last.insert("message".into(), json!(message));
-        }
-        last.insert("requestId".into(), json!(request_id));
-        last.insert("completedAt".into(), json!(now));
-        thread.set("lastTitleRegeneration", Value::Object(last));
-    }
-    thread.set("titleRegeneration", Value::Null);
-    thread.set("updatedAt", json!(now));
-    let Ok(payload) = thread.encode() else {
-        return Ok(Some(Err(Refusal::NotApplied(
-            "a thread Rust cannot write exactly".to_owned(),
-        ))));
-    };
-    let mut plan = Plan {
-        events: vec![Event {
-            kind: "thread.metadata-updated",
-            thread_id: thread_id.to_owned(),
-            provider_instance_id: thread.provider_instance_id().map(str::to_owned),
-            occurred_at: now,
-            thread: Some(payload.clone()),
-            payload,
-            ..Event::default()
-        }],
-        ..Plan::default()
-    };
-    let title = thread.text("title").map(str::to_owned);
-    if title != previous {
-        plan.effects.push(Effect {
-            id: format!("effect:{request_id}:title-complete:provider-session.apply-thread-title"),
-            request: json!({
-                "type": "provider-session.apply-thread-title",
-                "title": title,
-            }),
-        });
-    }
-    Ok(Some(Ok(plan)))
+    Ok(Some(decide::complete(
+        thread_id, thread, request_id, regenerate, outcome, &now,
+    )))
 }
 
 /// Commits the outcome. `Err` carries why the effect failed.
@@ -362,7 +215,7 @@ impl Threads {
             Prepared::Generate(input) => {
                 let settings = self.turns.settings();
                 let generation = self.text_generation.clone();
-                Some(generation.thread_title(&settings, &input).await.into())
+                Some(outcome(generation.thread_title(&settings, &input).await))
             }
         };
         let db = self.db.clone();
