@@ -670,7 +670,7 @@ pub fn picked_account(methods: &[AuthMethod], chosen: Option<&str>) -> String {
 /// `ProviderAuthenticationSection` for a provider the server signs in, and
 /// as its summary for one whose CLI keeps its own sign-in. `auth` is the
 /// server's sign-in state, for a provider it signs in. `cli_login` says
-/// whether tern can run the CLI's sign-in, on a server on this Mac.
+/// whether tern can launch the CLI's sign-in for this provider and server.
 pub fn account(
     service: Service,
     provider: &ServerProvider,
