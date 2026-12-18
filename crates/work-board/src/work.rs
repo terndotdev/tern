@@ -41,20 +41,8 @@ impl WorkState {
     /// about (the app picks it as the Pull Request tab does). `None` for a
     /// thread that never ran.
     pub fn of(thread: &ThreadShell, pull_request: Option<&ThreadPullRequestLink>) -> Option<Self> {
-        if thread.pending_runtime_request.is_some() {
-            return Some(Self::NeedsInput);
-        }
-        if thread.status.is_live() {
-            return Some(Self::Working);
-        }
-        if thread.status == ShellThreadStatus::Failed {
-            return Some(
-                if thread.last_error_class.as_deref() == Some("usage_limit") {
-                    Self::UsageLimit
-                } else {
-                    Self::Failed
-                },
-            );
+        if let Some(state) = Self::of_run(thread) {
+            return Some(state);
         }
         if let Some(link) = pull_request {
             match &link.snapshot {
@@ -78,6 +66,29 @@ impl WorkState {
             || thread.latest_run_requested_at.is_some()
             || thread.latest_run_completed_at.is_some();
         ran.then_some(Self::Done)
+    }
+
+    /// Where `thread`'s run stands on its own, whatever its pull request
+    /// says: it waits on the user, runs, or failed (on a usage limit or
+    /// otherwise). `None` when no run waits, goes or failed, so only its
+    /// pull request or that it is done could say more.
+    pub fn of_run(thread: &ThreadShell) -> Option<Self> {
+        if thread.pending_runtime_request.is_some() {
+            return Some(Self::NeedsInput);
+        }
+        if thread.status.is_live() {
+            return Some(Self::Working);
+        }
+        if thread.status == ShellThreadStatus::Failed {
+            return Some(
+                if thread.last_error_class.as_deref() == Some("usage_limit") {
+                    Self::UsageLimit
+                } else {
+                    Self::Failed
+                },
+            );
+        }
+        None
     }
 }
 

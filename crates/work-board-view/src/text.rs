@@ -49,6 +49,9 @@ pub struct Text {
     pub resolve_prompt: fn(u64, &str, &str) -> String,
     pub needs_input: &'static str,
     pub failed: &'static str,
+    /// A pull request's thread whose turn failed, told apart from the
+    /// checks that failed beside it.
+    pub agent_failed: &'static str,
     pub usage_limit: &'static str,
     pub waiting_for_review: &'static str,
     pub working: &'static str,
@@ -94,6 +97,16 @@ impl Text {
             WorkState::Done => self.done,
         }
     }
+
+    /// What a pull request's row says of its thread's run
+    /// (`PullThread::run`): a failed turn reads as the agent's, so it is not
+    /// taken for the checks' failure beside it.
+    pub fn run(&self, state: WorkState) -> &'static str {
+        match state {
+            WorkState::Failed => self.agent_failed,
+            state => self.state(state),
+        }
+    }
 }
 
 static EN: Text = Text {
@@ -129,6 +142,7 @@ static EN: Text = Text {
     },
     needs_input: "Needs input",
     failed: "Failed",
+    agent_failed: "Agent failed",
     usage_limit: "Usage limit hit",
     waiting_for_review: "Waiting for review",
     working: "Working",
@@ -189,6 +203,7 @@ static KO: Text = Text {
     },
     needs_input: "입력 필요",
     failed: "실패",
+    agent_failed: "에이전트 실패",
     usage_limit: "한도 도달",
     waiting_for_review: "리뷰 대기",
     working: "작업 중",

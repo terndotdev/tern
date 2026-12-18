@@ -20,7 +20,12 @@ use crate::work::{Candidate, WorkState, candidates};
 pub struct PullThread {
     pub id: ThreadId,
     pub title: String,
-    pub state: WorkState,
+    /// Where its run stands, only when the agent's own: it runs, waits on
+    /// the user, hit a usage limit or failed ([`WorkState::of_run`]).
+    /// `None` when only the pull request could say more (on CI, in review,
+    /// to merge, done), which the row shows from GitHub's own draft, checks
+    /// and review instead.
+    pub run: Option<WorkState>,
 }
 
 /// An open pull request as the board shows it.
@@ -113,11 +118,13 @@ fn row(entry: &PullRequestListEntry, candidates: &[Candidate<'_>]) -> PullRow {
     let thread = candidates
         .iter()
         .filter(|candidate| works_on(candidate.thread, entry))
+        // The thread named is picked by its whole state, the pull
+        // request's part included, as an issue's is.
         .min_by(|a, b| a.order(b))
         .map(|candidate| PullThread {
             id: candidate.thread.id.clone(),
             title: candidate.thread.title.clone(),
-            state: candidate.state,
+            run: WorkState::of_run(candidate.thread),
         });
     PullRow {
         number: entry.number,
@@ -260,11 +267,50 @@ mod tests {
             Some(PullThread {
                 id: ThreadId("fails".into()),
                 title: "fails".into(),
-                state: WorkState::Failed,
+                run: Some(WorkState::Failed),
             })
         );
         let rows = board(&listing, &threads[2..]);
         assert_eq!(rows[0].thread, None, "settled, or of another repository");
+    }
+
+    #[test]
+    fn a_pull_request_names_only_the_agents_own_state_of_its_thread() {
+        let listing = listing(json!([entry(70, json!({}))]));
+        let run = |extra: Value| {
+            let mut link = pull_request(70, "open", Some("failing"));
+            if let Some(checks) = extra.get("checks") {
+                link["snapshot"]["checksState"] = checks.clone();
+            }
+            let mut thread = json!({"pullRequests": [link]});
+            if let (Value::Object(thread), Value::Object(extra)) = (&mut thread, extra) {
+                thread.extend(extra.into_iter().filter(|(key, _)| key != "checks"));
+            }
+            let rows = board(&listing, &[ran("t", thread)]);
+            let thread = rows[0].thread.clone().expect("the thread stays linked");
+            thread.run
+        };
+        // The pull request's checks failing is GitHub's to say, not the
+        // agent's: the thread stays linked with no state of its own.
+        assert_eq!(run(json!({})), None);
+        for checks in ["pending", "passing"] {
+            assert_eq!(run(json!({"checks": checks})), None, "{checks}");
+        }
+        assert_eq!(run(json!({"status": "running"})), Some(WorkState::Working));
+        assert_eq!(
+            run(json!({"status": "failed"})),
+            Some(WorkState::Failed),
+            "a failed turn is the agent's"
+        );
+        assert_eq!(
+            run(json!({"status": "failed", "lastErrorClass": "usage_limit"})),
+            Some(WorkState::UsageLimit)
+        );
+        let request = json!({"id": "r", "kind": "command", "createdAt": RAN});
+        assert_eq!(
+            run(json!({"status": "waiting", "pendingRuntimeRequest": request})),
+            Some(WorkState::NeedsInput)
+        );
     }
 
     #[test]

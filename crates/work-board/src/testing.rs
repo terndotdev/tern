@@ -71,7 +71,15 @@ pub fn threads(now: Timestamp) -> Vec<ThreadShell> {
                 kind: "user_input".into(),
                 created_at: iso(-1),
             }),
+            pull_requests: vec![link(212, Open, Pending, None)],
             ..ran("board-input", "Split the composer's menu", -1)
+        },
+        ThreadShell {
+            status: ShellThreadStatus::Failed,
+            last_error: Some("The provider stopped the turn.".into()),
+            last_error_class: Some("provider_error".into()),
+            pull_requests: vec![link(214, Open, Passing, None)],
+            ..ran("board-agent-failed", "Trim the device panel's toolbar", -11)
         },
         ThreadShell {
             pull_requests: vec![link(197, Merged, Passing, None)],
@@ -247,6 +255,11 @@ pub fn pull_requests() -> PullRequestListResult {
         entries: vec![
             PullRequestListEntry {
                 checks_state: Some(ChecksState::Pending),
+                review_decision: None,
+                ..entry(212, "refactor(composer-view): split the composer's menu", 1)
+            },
+            PullRequestListEntry {
+                checks_state: Some(ChecksState::Pending),
                 labels: vec![label("app", "1d76db"), label("feat", "0e8a16")],
                 ..entry(203, "feat(app): show the work board in the sidebar", 4)
             },
@@ -257,6 +270,14 @@ pub fn pull_requests() -> PullRequestListResult {
             PullRequestListEntry {
                 labels: vec![label("server", "5319e7")],
                 ..entry(198, "feat(server): serve settings in own mode", 9)
+            },
+            PullRequestListEntry {
+                labels: vec![label("ui", "fbca04")],
+                ..entry(
+                    214,
+                    "fix(devices-view): trim the device panel's toolbar",
+                    11,
+                )
             },
             PullRequestListEntry {
                 is_draft: true,

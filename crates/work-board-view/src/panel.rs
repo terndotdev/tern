@@ -499,9 +499,12 @@ impl WorkBoardPanel {
 
     /// A pull request's row in the shape of an issue's: GitHub's open or
     /// draft glyph, its number and title with who opened it at the end,
-    /// over the state of the thread on it, Draft, its checks, its review and
-    /// its labels. A click opens the thread on it, or the pull request on
-    /// GitHub.
+    /// over its thread's run when the agent's own (working, needs input, a
+    /// usage limit, a failed turn), Draft, its checks, its review and its
+    /// labels. GitHub's draft, checks and review say where the pull request
+    /// waits, so the thread's states that only repeat them are left out. A
+    /// click opens the thread on it, whatever its state, or the pull
+    /// request on GitHub.
     fn pull_row(&self, row: &PullRow, text: &'static Text, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = SharedString::from(format!("work-board-panel-pull-{}", row.number));
@@ -529,12 +532,17 @@ impl WorkBoardPanel {
         let meta = h_flex()
             .min_w_0()
             .gap_1p5()
-            .children(row.thread.as_ref().map(|thread| {
-                div()
-                    .flex_none()
-                    .text_color(state_color(thread.state, cx))
-                    .child(text.state(thread.state))
-            }))
+            .children(
+                row.thread
+                    .as_ref()
+                    .and_then(|thread| thread.run)
+                    .map(|run| {
+                        div()
+                            .flex_none()
+                            .text_color(state_color(run, cx))
+                            .child(text.run(run))
+                    }),
+            )
             .when(row.draft, |this| {
                 this.child(div().flex_none().child(text.draft))
             })
