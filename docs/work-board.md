@@ -83,13 +83,15 @@ A failed read leaves the issues of the last good read in place under the line.
 
 Under the issues, the board lists the open pull requests of the project's GitHub repository. The server reads them with `pullRequests.list`, as the Pull Requests page does, for the project alone (`projectId`), open ones only, at most the 100 updated last; when there are more, a line under the list says so. They come in GitHub's order, the one updated last first (`tern_work_board::pulls`).
 
-Each row takes the shape of an issue's: GitHub's glyph, the open pull request in green or a draft muted, then its number and title with the initial of who opened it at the end, over a line of meta: the state of the thread working on it, "Draft" for a draft, its checks (an icon and words: running, passed, failed), its review (approved, changes requested, review required), and its first three labels as GitHub's label pills with `+N` for the rest.
+Each row takes the shape of an issue's: GitHub's glyph, the open pull request in green or a draft muted, then its number and title with the initial of who opened it at the end, over a line of meta: where the run of the thread working on it stands, when the agent's own, "Draft" for a draft, its checks (an icon and words: running, passed, failed), its review (approved, changes requested, review required), and its first three labels as GitHub's label pills with `+N` for the rest.
+
+The row names the thread's run only when GitHub's draft, checks and review cannot say it (`WorkState::of_run`): Working, Needs input, Usage limit hit, and a failed turn, which reads "Agent failed" so it is not taken for the checks failing beside it. Waiting on CI, Waiting for review, Waiting to merge, Done, and Failed for failing checks only repeat what the pull request's own marks say, so the row leaves them out. The thread stays linked whatever its state: a click opens it, and its row shows picked while it is on screen.
 
 A thread works on a pull request when the pull request is among the thread's own (`pullRequests` in the thread list): the same number in the same repository. Among several, the one whose state comes first in the order above wins, then the one changed last.
 
 ### Controls
 
-- A click on a pull request opens the thread working on it, or, with none, opens the pull request on GitHub.
+- A click on a pull request opens the thread working on it, whatever its state, or, with none, opens the pull request on GitHub.
 - Resting the pointer on a pull request shows **Open on GitHub** at its end.
 
 ### When it cannot
