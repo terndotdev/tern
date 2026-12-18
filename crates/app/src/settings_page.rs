@@ -232,7 +232,15 @@ impl Section {
             .collect(),
             Section::Files => vec![Item::OpenFiles],
             Section::Notifications => vec![Item::Notifications, Item::InAppNotifications],
-            Section::Devices => vec![Item::DeviceFrame, Item::AutoFloat, Item::Xcode],
+            Section::Devices => {
+                let mut items = vec![Item::DeviceFrame, Item::AutoFloat];
+                // Xcode, and the simulator frames tern reads from it, are
+                // only on macOS.
+                if cfg!(target_os = "macos") {
+                    items.push(Item::Xcode);
+                }
+                items
+            }
             Section::Integrations => vec![Item::GitCli, Item::DockerCli],
             Section::SourceControl => vec![Item::SourceControl],
             Section::NewThreads => vec![Item::NewThreads],
@@ -2191,6 +2199,40 @@ mod tests {
     };
     use crate::l10n;
     use gpui_kit::TestAppContext;
+
+    #[test]
+    fn xcode_is_a_device_setting_only_on_macos() {
+        let holding: Vec<Section> = Section::ALL
+            .into_iter()
+            .filter(|section| section.items().contains(&Item::Xcode))
+            .collect();
+        let expected = if cfg!(target_os = "macos") {
+            vec![Section::Devices]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(holding, expected);
+        // The search finds the setting only where the section lists it.
+        let sections = searchable(
+            |_| ["", ""],
+            |item| match item {
+                Item::Xcode => vec!["Xcode"],
+                _ => Vec::new(),
+            },
+        );
+        let found = search::find("xcode", &sections);
+        let expected = if cfg!(target_os = "macos") {
+            vec![(Section::Devices, vec![Item::Xcode])]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(found, expected);
+        // The other device settings stay on every platform.
+        assert_eq!(
+            Section::Devices.items()[..2],
+            [Item::DeviceFrame, Item::AutoFloat]
+        );
+    }
 
     #[test]
     fn custom_themes_are_part_of_appearance() {

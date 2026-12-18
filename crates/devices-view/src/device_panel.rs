@@ -438,7 +438,8 @@ impl DevicePanel {
     }
 
     /// Whether a simulator's frame is drawn without Xcode's chrome for its
-    /// screen, which the user may want to point tern at Xcode for.
+    /// screen, which the user may want to point tern at Xcode for. Away from
+    /// macOS there is no Xcode to point at, so the menu offers none.
     fn xcode_frame_missing(&self) -> bool {
         if self.platform != DevicePlatform::Ios {
             return false;
@@ -452,7 +453,7 @@ impl DevicePanel {
                 .is_none()
         }
         #[cfg(not(target_os = "macos"))]
-        true
+        false
     }
 
     /// The picture to lay over the screen for `overlay`. One drawn for it
