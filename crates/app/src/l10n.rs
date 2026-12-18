@@ -298,7 +298,13 @@ pub static EN: Strings = Strings {
     menu_open_files: "Open Files",
     open_in_tern: "In tern",
     open_with_their_app: "With Their App",
-    open_in_finder: "In Finder",
+    open_in_finder: if cfg!(target_os = "macos") {
+        "In Finder"
+    } else if cfg!(target_os = "windows") {
+        "In File Explorer"
+    } else {
+        "In File Manager"
+    },
     open_in_browser: "In Browser",
     thread_panel: "Thread Panel",
     toggle_thread_panel: "Toggle Thread Panel",
@@ -355,7 +361,13 @@ pub static EN: Strings = Strings {
     copy_folder_path: "Folder Path",
     copy_path: "Copy Path",
     mark_read: "Mark as read",
-    reveal_in_finder: "Reveal in Finder",
+    reveal_in_finder: if cfg!(target_os = "macos") {
+        "Reveal in Finder"
+    } else if cfg!(target_os = "windows") {
+        "Show in File Explorer"
+    } else {
+        "Show in File Manager"
+    },
     cut: "Cut",
     paste: "Paste",
     select_all: "Select All",
@@ -455,7 +467,13 @@ pub static EN: Strings = Strings {
     github_star_retry: "Try again",
     setting_open_files: "Open files",
     setting_open_files_help: "Where files named in the conversation open.",
-    setting_open_files_keywords: "viewer finder browser app",
+    setting_open_files_keywords: if cfg!(target_os = "macos") {
+        "viewer finder browser app"
+    } else if cfg!(target_os = "windows") {
+        "viewer file explorer browser app"
+    } else {
+        "viewer file manager browser app"
+    },
     shortcuts_search: "Search commands or keys",
     shortcuts_reset_all: "Reset All",
     no_shortcuts_found: |query| format!("No shortcuts found for “{query}”"),
@@ -558,7 +576,13 @@ pub static KO: Strings = Strings {
     menu_open_files: "파일 열기",
     open_in_tern: "tern에서",
     open_with_their_app: "기본 앱으로",
-    open_in_finder: "Finder에서",
+    open_in_finder: if cfg!(target_os = "macos") {
+        "Finder에서"
+    } else if cfg!(target_os = "windows") {
+        "파일 탐색기에서"
+    } else {
+        "파일 관리자에서"
+    },
     open_in_browser: "브라우저에서",
     thread_panel: "스레드 패널",
     toggle_thread_panel: "스레드 패널 보기/숨기기",
@@ -612,7 +636,13 @@ pub static KO: Strings = Strings {
     copy_folder_path: "폴더 경로",
     copy_path: "경로 복사",
     mark_read: "읽음으로 표시",
-    reveal_in_finder: "Finder에서 보기",
+    reveal_in_finder: if cfg!(target_os = "macos") {
+        "Finder에서 보기"
+    } else if cfg!(target_os = "windows") {
+        "파일 탐색기에서 보기"
+    } else {
+        "파일 관리자에서 보기"
+    },
     cut: "잘라내기",
     paste: "붙여넣기",
     select_all: "모두 선택",
@@ -710,7 +740,13 @@ pub static KO: Strings = Strings {
     github_star_retry: "다시 시도",
     setting_open_files: "파일 열기",
     setting_open_files_help: "대화 속 파일 링크를 누르면 열 곳을 정해요.",
-    setting_open_files_keywords: "뷰어 Finder 브라우저 앱",
+    setting_open_files_keywords: if cfg!(target_os = "macos") {
+        "뷰어 Finder 브라우저 앱"
+    } else if cfg!(target_os = "windows") {
+        "뷰어 파일 탐색기 브라우저 앱"
+    } else {
+        "뷰어 파일 관리자 브라우저 앱"
+    },
     shortcuts_search: "명령이나 키로 검색",
     shortcuts_reset_all: "모두 되돌리기",
     no_shortcuts_found: |query| format!("“{query}”에 해당하는 단축키가 없어요"),

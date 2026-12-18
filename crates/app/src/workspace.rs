@@ -1442,7 +1442,7 @@ impl Workspace {
             OpenWith::Tern => self.open_in_tern(link, folder, window, cx),
             OpenWith::DefaultApp => cx.open_with_system(path),
             OpenWith::Finder => cx.reveal_path(path),
-            OpenWith::Browser => file_panel::open_in_browser(path),
+            OpenWith::Browser => file_panel::open_in_browser(path, window, cx),
         }
     }
 

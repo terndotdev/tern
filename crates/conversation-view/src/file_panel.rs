@@ -4,7 +4,6 @@
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
-use std::process::Command as Process;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -885,25 +884,11 @@ fn language(path: &str) -> Option<&'static str> {
     })
 }
 
-/// Opens `path` in the default web browser. macOS has no command for the
-/// browser itself, so this asks Launch Services which app opens web pages.
-pub fn open_in_browser(path: &Path) {
-    let browser = Process::new("/usr/bin/osascript")
-        .args([
-            "-l",
-            "JavaScript",
-            "-e",
-            "ObjC.import('AppKit'); $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString('https://example.com')).path.js",
-        ])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        .filter(|browser| !browser.is_empty())
-        .unwrap_or_else(|| "Safari".to_owned());
-    let _ = Process::new("/usr/bin/open")
-        .arg("-a")
-        .arg(browser)
-        .arg(path)
-        .spawn();
+/// Opens a file in the system's default web browser.
+pub fn open_in_browser(path: &Path, window: &mut Window, cx: &mut App) {
+    let path = path.to_path_buf();
+    let failure = crate::text::t(cx).browser_open_failed;
+    crate::desktop::launch(window.window_handle(), failure, cx, move |runtime| {
+        runtime.block_on(crate::desktop::open_browser(&path))
+    });
 }

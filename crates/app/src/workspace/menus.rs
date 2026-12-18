@@ -464,7 +464,7 @@ impl Workspace {
                 cx.reveal_path(std::path::Path::new(&file.path))
             }
             (LinkItem::OpenInBrowser, Some(file)) => {
-                file_panel::open_in_browser(std::path::Path::new(&file.path))
+                file_panel::open_in_browser(std::path::Path::new(&file.path), window, cx)
             }
             (LinkItem::OpenInBrowser, None) => cx.open_url(href),
             (LinkItem::CopyPath, Some(file)) => copy_text(&file.path, cx),

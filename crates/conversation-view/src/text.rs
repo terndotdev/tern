@@ -154,6 +154,8 @@ pub struct Text {
     pub image_save: &'static str,
     pub image_copy_address: &'static str,
     pub image_open_in_preview: &'static str,
+    pub image_open_failed: &'static str,
+    pub browser_open_failed: &'static str,
     /// A page an agent shows that did not load, with its `{title}`.
     pub page_failed: &'static str,
     pub page_again: &'static str,
@@ -269,7 +271,13 @@ pub static EN: Text = Text {
     copy_selection: "Copy Selection",
     rewind_ellipsis: "Rewind…",
     link_open_in_tern: "Open in tern",
-    link_open_in_finder: "Reveal in Finder",
+    link_open_in_finder: if cfg!(target_os = "macos") {
+        "Reveal in Finder"
+    } else if cfg!(target_os = "windows") {
+        "Show in File Explorer"
+    } else {
+        "Show in File Manager"
+    },
     link_open_in_browser: "Open in Browser",
     copy_link: "Copy Link",
     link_open_thread: "Open Thread",
@@ -278,7 +286,13 @@ pub static EN: Text = Text {
     copy_command: "Copy Command",
     copy_output: "Copy Output",
     copy_path: "Copy Path",
-    reveal_in_finder: "Reveal in Finder",
+    reveal_in_finder: if cfg!(target_os = "macos") {
+        "Reveal in Finder"
+    } else if cfg!(target_os = "windows") {
+        "Show in File Explorer"
+    } else {
+        "Show in File Manager"
+    },
 
     file_line: |line| format!("line {line}"),
     file_line_cut_short: |line| format!("line {line}, cut short by the server"),
@@ -303,7 +317,7 @@ pub static EN: Text = Text {
     open_in_editor: |editor| format!("Open in {editor}"),
     choose_editor: "Choose editor",
     file_explorer: "File Explorer",
-    files_app: "Files",
+    files_app: "File Manager",
     editor_not_found: |editor, command| {
         format!(
             "Couldn't find {editor} on the server. Check that the {command} command is installed."
@@ -376,7 +390,13 @@ pub static EN: Text = Text {
     image_copy: "Copy Image",
     image_save: "Save Image…",
     image_copy_address: "Copy Image Address",
-    image_open_in_preview: "Open in Preview",
+    image_open_in_preview: if cfg!(target_os = "macos") {
+        "Open in Preview"
+    } else {
+        "Open in Default Image Viewer"
+    },
+    image_open_failed: "Couldn’t open the image. Save a copy and open it in an image viewer.",
+    browser_open_failed: "Couldn’t open the file in your browser. Check your default browser or open the file in tern.",
     page_failed: "Unable to load {title}",
     page_again: "Try again",
     image_close: "Close",
@@ -478,7 +498,13 @@ pub static KO: Text = Text {
     copy_selection: "선택한 텍스트 복사",
     rewind_ellipsis: "되감기…",
     link_open_in_tern: "tern에서 열기",
-    link_open_in_finder: "Finder에서 보기",
+    link_open_in_finder: if cfg!(target_os = "macos") {
+        "Finder에서 보기"
+    } else if cfg!(target_os = "windows") {
+        "파일 탐색기에서 보기"
+    } else {
+        "파일 관리자에서 보기"
+    },
     link_open_in_browser: "브라우저에서 열기",
     copy_link: "링크 복사",
     link_open_thread: "스레드 열기",
@@ -487,7 +513,13 @@ pub static KO: Text = Text {
     copy_command: "명령 복사",
     copy_output: "출력 복사",
     copy_path: "경로 복사",
-    reveal_in_finder: "Finder에서 보기",
+    reveal_in_finder: if cfg!(target_os = "macos") {
+        "Finder에서 보기"
+    } else if cfg!(target_os = "windows") {
+        "파일 탐색기에서 보기"
+    } else {
+        "파일 관리자에서 보기"
+    },
 
     file_line: |line| format!("{line}행"),
     file_line_cut_short: |line| format!("{line}행, 서버에서 잘림"),
@@ -514,7 +546,7 @@ pub static KO: Text = Text {
     open_in_editor: |editor| format!("{editor}에서 열기"),
     choose_editor: "편집기 선택",
     file_explorer: "파일 탐색기",
-    files_app: "파일",
+    files_app: "파일 관리자",
     editor_not_found: |editor, command| {
         format!(
             "서버에서 {editor} 앱을 찾지 못했어요. {command} 명령이 설치되어 있는지 확인하세요."
@@ -587,7 +619,13 @@ pub static KO: Text = Text {
     image_copy: "이미지 복사",
     image_save: "이미지 저장…",
     image_copy_address: "이미지 주소 복사",
-    image_open_in_preview: "미리보기에서 열기",
+    image_open_in_preview: if cfg!(target_os = "macos") {
+        "미리보기에서 열기"
+    } else {
+        "기본 이미지 뷰어에서 열기"
+    },
+    image_open_failed: "이미지를 열지 못했어요. 사본을 저장한 뒤 이미지 뷰어에서 열어 보세요.",
+    browser_open_failed: "브라우저에서 파일을 열지 못했어요. 기본 브라우저 설정을 확인하거나 tern에서 파일을 열어 보세요.",
     page_failed: "{title} 페이지를 불러오지 못했어요",
     page_again: "다시 시도",
     image_close: "닫기",
@@ -696,5 +734,27 @@ fn duration_ko(minutes: i64) -> String {
         (0, minutes) => format!("{minutes}분"),
         (hours, 0) => format!("{hours}시간"),
         (hours, minutes) => format!("{hours}시간 {minutes}분"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_labels_follow_the_platform_in_both_languages() {
+        let en = text(Locale::English);
+        let ko = text(Locale::Korean);
+        if cfg!(target_os = "macos") {
+            assert_eq!(en.image_open_in_preview, "Open in Preview");
+            assert_eq!(ko.image_open_in_preview, "미리보기에서 열기");
+            assert_eq!(en.link_open_in_finder, "Reveal in Finder");
+            assert_eq!(ko.link_open_in_finder, "Finder에서 보기");
+        } else if cfg!(target_os = "linux") {
+            assert_eq!(en.image_open_in_preview, "Open in Default Image Viewer");
+            assert_eq!(ko.image_open_in_preview, "기본 이미지 뷰어에서 열기");
+            assert_eq!(en.link_open_in_finder, "Show in File Manager");
+            assert_eq!(ko.link_open_in_finder, "파일 관리자에서 보기");
+        }
     }
 }

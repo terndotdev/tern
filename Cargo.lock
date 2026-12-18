@@ -8423,11 +8423,14 @@ version = "0.0.0"
 dependencies = [
  "gpui-kit",
  "image",
+ "tempfile",
  "tern-conversation",
  "tern-core",
  "tern-l10n",
  "tern-ui",
+ "tokio",
  "ureq",
+ "url",
  "usvg 0.46.0",
 ]
 
