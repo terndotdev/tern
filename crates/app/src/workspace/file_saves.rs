@@ -33,6 +33,9 @@ pub(super) struct FileSave {
     /// The file as it is on disk now, when it changed after the edits not
     /// saved yet: kept until the user overwrites it or reloads it.
     newer: Option<Newer>,
+    /// The next write goes without reading the file first: the user chose
+    /// to overwrite one tern could not compare.
+    overwrite: bool,
 }
 
 /// A file on disk that changed after the edits not saved yet.
@@ -383,6 +386,7 @@ impl Workspace {
                 backend,
                 timer: None,
                 newer: None,
+                overwrite: false,
             });
         save.queue.change(text, Instant::now());
         self.pump_save(target, cx);
@@ -435,11 +439,10 @@ impl Workspace {
         let Some(target) = self.active_file().and_then(FilePanel::save_target).cloned() else {
             return;
         };
-        let Some(newer) = self
-            .file_saves
-            .get_mut(&target)
-            .and_then(|save| save.newer.take())
-        else {
+        let Some(save) = self.file_saves.get_mut(&target) else {
+            return;
+        };
+        let Some(newer) = save.newer.take() else {
             return;
         };
         match newer {
@@ -447,10 +450,9 @@ impl Workspace {
             Newer::Text(newer) => {
                 self.file_disk.insert(target.clone(), fingerprint(&newer));
             }
-            // Nothing to compare with: written as the user chose.
-            Newer::TooLarge => {
-                self.file_disk.remove(&target);
-            }
+            // Nothing to compare with: this one write goes as the user
+            // chose, and any later one is checked again.
+            Newer::TooLarge => save.overwrite = true,
         }
         self.mark_files(&target);
         self.save_file(&target, cx);
@@ -475,8 +477,9 @@ impl Workspace {
             .unwrap_or_default();
         let Newer::Text(newer) = newer else {
             // Read again, it opens cut short and read-only in place of the
-            // edits.
-            self.file_disk.remove(&target);
+            // edits. What tern last saw stays, so a save from another tab
+            // of the file, which still has its editor, is checked again
+            // and asks rather than writing over the larger file.
             self.mark_files(&target);
             self.pump_save(target.clone(), cx);
             self.read_for_panel(target.cwd, path, None);
@@ -634,7 +637,12 @@ impl Workspace {
                 let written = fingerprint(&contents);
                 // With auto save off, the file is read first, so one that
                 // changed on disk since is not overwritten without asking.
-                let seen = self.file_disk.get(&target).copied().filter(|_| !auto_save);
+                let overwrite = std::mem::take(&mut save.overwrite);
+                let seen = self
+                    .file_disk
+                    .get(&target)
+                    .copied()
+                    .filter(|_| !auto_save && !overwrite);
                 let backend = save.backend.clone();
                 let Some(seen) = seen else {
                     let answer = backend.call(WRITE_FILE, write_input(&target, contents));
@@ -776,6 +784,73 @@ mod changed_tests {
         // Gone or unreadable: written as auto save would.
         assert_eq!(changed_since(seen, None), None);
     }
+
+    #[test]
+    fn a_file_too_large_to_compare_stays_checked_after_reload_or_overwrite() {
+        crate::workspace::test_support::run_in_scratch(concat!(
+            module_path!(),
+            "::too_large_in_scratch"
+        ));
+    }
+
+    #[gpui_kit::test]
+    #[ignore = "runs in the subprocess with a scratch home"]
+    fn too_large_in_scratch(cx: &mut gpui_kit::TestAppContext) {
+        use crate::workspace::test_support::{FOLDER, SERVER, open_window};
+        use tern_backend::Event;
+        use tern_connections::servers::ServerKey;
+        use tern_conversation::file_save::SaveTarget;
+        use tern_protocol::ids::ThreadId;
+
+        let (workspace, cx) = open_window(cx);
+        let target = SaveTarget::of_read(SERVER, FOLDER, "one.rs", false, false).unwrap();
+        let open = |this: &mut super::Workspace, cx: &mut gpui_kit::Context<super::Workspace>| {
+            let path = format!("{FOLDER}/one.rs");
+            this.read_for_panel(FOLDER.into(), path.clone(), None);
+            let read = Event::FileRead {
+                cwd: FOLDER.into(),
+                path,
+                line: None,
+                result: Ok(ReadFileResult {
+                    relative_path: "one.rs".into(),
+                    contents: "as left".into(),
+                    truncated: false,
+                    read_only: false,
+                }),
+            };
+            this.receive(&ServerKey(SERVER.into()), read, cx);
+        };
+        cx.update(|_, cx| {
+            crate::prefs::set_auto_save(false, cx);
+            workspace.update(cx, |this, cx| {
+                this.select(Some(ThreadId("a".into())), cx);
+                open(this, cx);
+            });
+            let save = workspace.update(cx, |this, cx| this.file_saver(cx));
+            save(&target, "edited".into(), cx);
+        });
+        let seen = Some(fingerprint("as left"));
+        workspace.update(cx, |this, cx| {
+            // Reload lets the edits go but keeps what tern last saw, so a
+            // save from another tab of the file asks again.
+            this.file_saves.get_mut(&target).unwrap().newer = Some(Newer::TooLarge);
+            this.reload_file(cx);
+            assert!(!this.file_pending(Some(&target)));
+            assert_eq!(this.file_disk.get(&target).copied(), seen);
+        });
+        cx.update(|_, cx| {
+            let save = workspace.update(cx, |this, cx| this.file_saver(cx));
+            save(&target, "edited again".into(), cx);
+        });
+        workspace.update(cx, |this, cx| {
+            // Overwrite skips the check for its one write only.
+            this.file_saves.get_mut(&target).unwrap().newer = Some(Newer::TooLarge);
+            this.overwrite_file(cx);
+            let save = &this.file_saves[&target];
+            assert!(save.newer.is_none() && !save.overwrite);
+            assert_eq!(this.file_disk.get(&target).copied(), seen);
+        });
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -848,6 +923,7 @@ mod tests {
                     backend,
                     timer: None,
                     newer: None,
+                    overwrite: false,
                 },
             );
             workspace.file_edited(target.clone(), "last edit".into(), cx);
