@@ -260,6 +260,7 @@ fn codex_setup_requires_a_successful_create_on_the_original_server(cx: &mut Test
     for (origin, success, enter) in [
         ("two", true, false),
         ("one", false, false),
+        ("one", false, true),
         ("one", true, false),
         ("one", true, true),
     ] {
@@ -327,6 +328,12 @@ fn codex_setup_requires_a_successful_create_on_the_original_server(cx: &mut Test
             .unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
+            if !success {
+                assert!(
+                    gpui_kit::base::test_support::find(window, &[], &"add-account-later".into())
+                        .is_some()
+                );
+            }
             assert_eq!(
                 cx.global::<Writes>().0.take(),
                 if success && origin == "one" {

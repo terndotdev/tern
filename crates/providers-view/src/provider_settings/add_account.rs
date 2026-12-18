@@ -311,6 +311,11 @@ impl AddAccount {
             (_, Some(auth)) if auth.phase == AuthPhase::Starting => pt.starting.into(),
             (_, Some(auth)) if auth.phase == AuthPhase::Verifying => pt.verifying.into(),
             (_, Some(auth)) if auth.phase == AuthPhase::Waiting => pt.finish_in_browser.into(),
+            _ if self.error.is_some()
+                && matches!(self.stage, Stage::Setup { created: false, .. }) =>
+            {
+                return Empty.into_any_element();
+            }
             _ => pt.preparing_account.into(),
         };
         let fraction = downloading.and_then(|install| {
