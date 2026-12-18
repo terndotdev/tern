@@ -101,7 +101,7 @@ The heavy jobs run beside the others, not after them. Install only a `main` comm
 
 ## Release workflow
 
-`.github/workflows/release.yml` is the release entry point. On creation of a `v*` tag it checks that `v1.YYYYMMDD.N` matches the workspace version and that the tagged commit is on `main`. Runs for a tag are serialized. **Run workflow** on `main` builds and smoke-tests the selected commit without credentials for signing or asset uploads. Branch pushes and pull requests do not start the release workflow.
+`.github/workflows/release.yml` is the release entry point. How a release is cut around it, and how macOS builds are signed, are in [Releases](release.md). On creation of a `v*` tag it checks that `v1.YYYYMMDD.N` matches the workspace version and that the tagged commit is on `main`. Runs for a tag are serialized. **Run workflow** on `main` builds and smoke-tests the selected commit without credentials for signing or asset uploads. Branch pushes and pull requests do not start the release workflow.
 
 Manual runs call `release-bundle.yml` and `release-linux.yml` in parallel after validation. Both build the same commit. Linux uses the validated workspace version and `upload-artifacts: false`, so it tests the installed packages without handing them off for signing. Neither workflow uploads artifacts on a dry run.
 

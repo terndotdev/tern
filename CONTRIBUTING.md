@@ -6,6 +6,7 @@ This page holds the rules every issue and pull request follows, whether a person
 
 - [docs/git.md](docs/git.md): commits, size, stacks, merging and cleaning up after.
 - [docs/ci.md](docs/ci.md): what CI checks.
+- [docs/release.md](docs/release.md): how a release is cut and how the macOS app is signed.
 - [docs/crates.md](docs/crates.md): where code goes.
 - [SECURITY.md](SECURITY.md): credentials and trust boundaries.
 - [docs/repository.md](docs/repository.md): who has access, outside contributions from a fork, and the rulesets that guard branches.
