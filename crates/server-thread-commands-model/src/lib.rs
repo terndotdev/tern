@@ -9,11 +9,12 @@
 //! decide and which queued wakes stay current (`threads::watches`), what the pull request sync
 //! and watches decide of the links they read (`threads::pull_request_sync`,
 //! `threads::pull_request_watch`), what a delegated task's progress, result and delivery decide
-//! (`threads::delegation`), the palette visit a thread open records (`threads::opens`), the
-//! domain event a run decides (`turns::domain`), what `thread.create` and a dispatch's queue and
-//! steering decide (`turns::intake`, `turns::steer`), what a model selection change plans
-//! (`turns::selection`), and the shapes of commands and of the schemas events are written in
-//! (`turns::commands`, `turns::schemas`).
+//! (`threads::delegation`), what a thread launch and its workspace preparation decide of what
+//! they read (`threads::launch`, `threads::workspace`), the palette visit a thread open records
+//! (`threads::opens`), the domain event a run decides (`turns::domain`), what `thread.create` and
+//! a dispatch's queue and steering decide (`turns::intake`, `turns::steer`), what a model
+//! selection change plans (`turns::selection`), and the shapes of commands and of the schemas
+//! events are written in (`turns::commands`, `turns::schemas`).
 //!
 //! Split from `tern-server-threads-model`, which re-exports each module where it was and holds
 //! the turns' decisions above these. Nothing here runs a task, opens a database or touches a
