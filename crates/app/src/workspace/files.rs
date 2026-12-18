@@ -303,9 +303,18 @@ impl Workspace {
             .as_mut()?;
         let parts = file.render_parts(menu, &self.file_focus, window, cx);
         let subheader = panel.update(cx, |panel, cx| panel.render_subheader(parts.actions, cx));
+        // A tool panel made narrower takes from the tree before the file, so
+        // the file and its find bar keep room to show.
+        let available = self
+            .docks
+            .as_ref()
+            .map(|layout| layout.tools_right_and_width().1);
         let (explorer, width) = {
             let panel = panel.read(cx);
-            (panel.explorer_open(), panel.pane_width())
+            let width = available.map_or(panel.pane_width(), |available| {
+                panel.pane_width_within(available)
+            });
+            (panel.explorer_open(), width)
         };
         let border = cx.theme().border.opacity(0.6);
         let dragging = self.files_pane_dragged;
