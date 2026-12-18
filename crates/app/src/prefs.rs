@@ -141,6 +141,10 @@ pub struct Prefs {
     pub files: Kept,
     /// Whether a markdown file opens rendered rather than as its code.
     pub render_markdown: bool,
+    /// Whether a file edited in the panel is saved on its own once the user
+    /// pauses, or only when the user saves it. Upstream has no such
+    /// setting (`docs/ui.md`).
+    pub auto_save: bool,
     /// The editor the user last chose to open files in, which a click opens
     /// while the server has it (upstream's `t3code:last-editor`).
     pub last_editor: Option<String>,
@@ -190,6 +194,7 @@ impl Default for Prefs {
             model_options: RememberedOptions::default(),
             files: Kept::default(),
             render_markdown: false,
+            auto_save: true,
             last_editor: None,
         }
     }
@@ -519,6 +524,10 @@ fn parse(text: &str) -> Prefs {
             .get("renderMarkdown")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
+        auto_save: value
+            .get("autoSave")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
         last_editor: key("lastEditor")
             .filter(|id| !id.is_empty())
             .map(str::to_owned),
@@ -623,6 +632,7 @@ fn written(prefs: &Prefs) -> String {
         ("autoShowFloatingPreview", json!(prefs.auto_float)),
         ("showSkillsInSlashMenu", json!(prefs.skills_in_slash_menu)),
         ("renderMarkdown", json!(prefs.render_markdown)),
+        ("autoSave", json!(prefs.auto_save)),
         ("lastEditor", json!(prefs.last_editor)),
         ("followUpBehavior", json!(prefs.follow_up.key())),
         ("dockerCliPath", json!(prefs.docker_cli)),
@@ -787,6 +797,18 @@ pub fn set_device_frame(on: bool, cx: &mut App) {
 /// it for the next launch.
 pub fn set_auto_float(on: bool, cx: &mut App) {
     update(cx, |prefs| prefs.auto_float = on);
+}
+
+/// Whether a file edited in the panel saves on its own, read without
+/// copying the rest of the settings, as each edit asks.
+pub fn auto_save(cx: &App) -> bool {
+    cx.try_global::<Prefs>().is_none_or(|prefs| prefs.auto_save)
+}
+
+/// Saves edited files on their own or only when the user saves them, and
+/// keeps it for the next launch.
+pub fn set_auto_save(on: bool, cx: &mut App) {
+    update(cx, |prefs| prefs.auto_save = on);
 }
 
 /// Lists skills in the composer's `/` menu, or leaves them to `$`, and

@@ -158,8 +158,23 @@ impl Workspace {
 
     /// Closes a tab. A live device the agent opened floats over the
     /// conversation instead, with the setting on, as upstream's does. One
-    /// the user opened closes.
+    /// the user opened closes. The last tab of a file with edits not saved
+    /// asks first, with auto save off.
     pub(super) fn close_panel_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
+        if let Some(target) = self.unsaved_in_tab(tab, cx) {
+            let (tab, owner) = (tab.clone(), self.panels.on_screen().clone());
+            self.ask_unsaved(
+                vec![target],
+                move |this, cx| {
+                    // The tab is closed where it was asked about.
+                    if *this.panels.on_screen() == owner {
+                        this.let_go(&tab, cx);
+                    }
+                },
+                cx,
+            );
+            return;
+        }
         if let (PanelTab::Tool(ToolTab::Device), Some((device, _, _))) = (tab, &self.device)
             && !self.user_opened(device)
             && tern_devices::mini_player::floats_on_close(prefs::get(cx).auto_float, true)

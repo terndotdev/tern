@@ -94,6 +94,8 @@ enum Item {
     OpenFiles,
     /// Where web links open, where the panel has a browser tab.
     OpenLinks,
+    /// Whether a file edited in the panel saves on its own.
+    AutoSave,
     Notifications,
     InAppNotifications,
     DeviceFrame,
@@ -240,6 +242,7 @@ impl Section {
                 if tern_preview_view::host::SUPPORTED {
                     items.push(Item::OpenLinks);
                 }
+                items.push(Item::AutoSave);
                 items
             }
             Section::Notifications => vec![Item::Notifications, Item::InAppNotifications],
@@ -412,6 +415,11 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             t.setting_open_links,
             t.setting_open_links_help,
             t.setting_open_links_keywords,
+        ],
+        Item::AutoSave => [
+            t.setting_auto_save,
+            t.setting_auto_save_help,
+            t.setting_auto_save_keywords,
         ],
         Item::Notifications => [
             notifications_text(cx).setting_notifications,
@@ -1482,6 +1490,13 @@ impl SettingsPage {
                     crate::set_menus(cx);
                 },
             ),
+            Item::AutoSave => Switch::new("auto-save")
+                .checked(prefs.auto_save)
+                .on_change(|on, _, cx| {
+                    prefs::set_auto_save(*on, cx);
+                    crate::workspace::auto_save_changed(cx);
+                })
+                .into_any_element(),
             Item::OpenLinks => picker(
                 "open-links",
                 vec![

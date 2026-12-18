@@ -76,6 +76,14 @@ impl Keep for ThreadPanel {
 
 impl ThreadPanel {
     /// The files it shows, in tabs of their own and in Files tabs.
+    pub(super) fn open_files(&self) -> impl Iterator<Item = &FilePanel> {
+        self.files.values().chain(
+            self.files_tabs
+                .iter()
+                .filter_map(|tab| tab.preview.as_ref()),
+        )
+    }
+
     pub(super) fn open_files_mut(&mut self) -> impl Iterator<Item = &mut FilePanel> {
         self.files.values_mut().chain(
             self.files_tabs
@@ -219,13 +227,19 @@ impl Workspace {
     }
 
     /// Closes every panel, as the window leaves the server they are about.
-    /// The last edits of their files still go to the server that read them.
+    /// The last edits of their files still go to the server that read them,
+    /// with auto save on. With it off, they wait for the user, who was
+    /// asked before the server changed.
     pub(super) fn close_panels(&mut self, cx: &mut Context<Self>) {
         self.flush_files(cx);
         let open = self.panel.tabs.is_shown();
         self.panels.clear();
         self.panel = ThreadPanel::default();
         self.panel_reads.clear();
+        // No tab shows a file now.
+        let saves = &self.file_saves;
+        self.file_disk
+            .retain(|target, _| saves.contains_key(target));
         if open && self.panel_on_launch.is_some() {
             // No thread showed yet.
             self.panel.tabs.toggle_collapsed();
