@@ -21,9 +21,17 @@ fn key(name: &str) -> String {
     name.to_lowercase()
 }
 
+/// The built-in theme's name in the library.
+pub const BUILT_IN_NAME: &str = "tern";
+
+/// Names a new custom theme cannot take, in lowercase: the built-in theme's,
+/// and `tern Light` and `tern Dark`, as it was listed before.
+const RESERVED: [&str; 3] = [BUILT_IN_NAME, "tern light", "tern dark"];
+
 #[derive(Debug)]
 pub enum Error {
     Duplicate,
+    Reserved,
     Changed,
     Write(io::Error),
 }
@@ -78,6 +86,26 @@ impl Library {
         Ok(())
     }
 
+    /// Uses a theme for every appearance it has a palette for, leaving the
+    /// others on their current choice. `None` is the built-in theme, which has
+    /// both.
+    fn use_theme(&mut self, name: Option<&str>) -> Result<(), Error> {
+        let Some(name) = name else {
+            self.selected.clear();
+            return Ok(());
+        };
+        let id = key(name);
+        let theme = self.custom.get(&id).ok_or(Error::Changed)?;
+        let modes: Vec<ThemeMode> = MODES
+            .into_iter()
+            .filter(|mode| theme.palette(*mode).is_some())
+            .collect();
+        for mode in modes {
+            self.selected.insert(mode, id.clone());
+        }
+        Ok(())
+    }
+
     fn save_theme(
         &mut self,
         theme: CustomTheme,
@@ -86,11 +114,14 @@ impl Library {
     ) -> Result<(), Error> {
         let id = key(&theme.name);
         let old = original.map(|theme| key(&theme.name));
-        if id == "tern light"
-            || id == "tern dark"
-            || (old.as_ref() != Some(&id) && self.custom.contains_key(&id))
-        {
-            return Err(Error::Duplicate);
+        // A theme saved under a reserved name before it was reserved keeps it.
+        if old.as_ref() != Some(&id) {
+            if RESERVED.contains(&id.as_str()) {
+                return Err(Error::Reserved);
+            }
+            if self.custom.contains_key(&id) {
+                return Err(Error::Duplicate);
+            }
         }
         if let Some((old, original)) = old.zip(original) {
             if self.custom.get(&old) != Some(original) {
@@ -119,6 +150,20 @@ impl Library {
 
 pub fn select(mode: ThemeMode, name: Option<&str>, cx: &mut App) -> Result<(), Error> {
     update(cx, |library| library.select(mode, name))
+}
+
+pub fn use_theme(name: Option<&str>, cx: &mut App) -> Result<(), Error> {
+    update(cx, |library| library.use_theme(name))
+}
+
+/// The palette the editor opens on: the one for the appearance on screen, or
+/// the theme's only palette when it has none for it.
+pub fn editor_mode(theme: &CustomTheme, on_screen: ThemeMode) -> ThemeMode {
+    if theme.palette(on_screen).is_some() {
+        on_screen
+    } else {
+        theme.primary
+    }
 }
 
 pub fn save_theme(
@@ -247,12 +292,87 @@ mod tests {
             library.save_theme(original.clone(), Some(&original), ThemeMode::Light),
             Err(Error::Changed)
         ));
-        let builtin = harbor().named("tern Dark").unwrap();
-        assert!(matches!(
-            library.save_theme(builtin, None, ThemeMode::Dark),
-            Err(Error::Duplicate)
-        ));
         assert_eq!(library.themes().collect::<Vec<_>>(), [&renamed]);
+    }
+
+    #[test]
+    fn using_a_theme_sets_every_appearance_it_has_and_keeps_the_rest() {
+        let mut library = Library::default();
+        let both = harbor();
+        let dark = CustomTheme::new(ThemeMode::Dark).named("Night").unwrap();
+        library
+            .save_theme(both.clone(), None, ThemeMode::Dark)
+            .unwrap();
+        library
+            .save_theme(dark.clone(), None, ThemeMode::Dark)
+            .unwrap();
+        library.select(ThemeMode::Light, None).unwrap();
+
+        library.use_theme(Some("harbor")).unwrap();
+        assert_eq!(library.selected(ThemeMode::Light), Some(&both));
+        assert_eq!(library.selected(ThemeMode::Dark), Some(&both));
+
+        // A theme with one palette leaves the other appearance as it was.
+        library.use_theme(Some(&dark.name)).unwrap();
+        assert_eq!(library.selected(ThemeMode::Light), Some(&both));
+        assert_eq!(library.selected(ThemeMode::Dark), Some(&dark));
+
+        library.use_theme(None).unwrap();
+        for mode in MODES {
+            assert!(library.selected(mode).is_none());
+        }
+
+        let before = library.clone();
+        assert!(matches!(
+            library.use_theme(Some("missing")),
+            Err(Error::Changed)
+        ));
+        assert_eq!(library, before);
+    }
+
+    #[test]
+    fn the_built_in_names_are_reserved_but_a_saved_one_still_loads_and_saves() {
+        let mut library = Library::default();
+        for name in ["tern", "TERN", "tern Light", "tern dark"] {
+            let theme = harbor().named(name).unwrap();
+            assert!(matches!(
+                library.save_theme(theme, None, ThemeMode::Dark),
+                Err(Error::Reserved)
+            ));
+        }
+        let harbor = harbor();
+        library
+            .save_theme(harbor.clone(), None, ThemeMode::Dark)
+            .unwrap();
+        assert!(matches!(
+            library.save_theme(
+                harbor.clone().named("tern").unwrap(),
+                Some(&harbor),
+                ThemeMode::Dark
+            ),
+            Err(Error::Reserved)
+        ));
+
+        let saved = CustomTheme::new(ThemeMode::Dark).named("tern").unwrap();
+        let json = json!({ "custom": [saved.to_json()], "dark": "tern" });
+        let mut library = Library::from_json(&json);
+        assert_eq!(library.selected(ThemeMode::Dark), Some(&saved));
+        let mut edited = saved.clone();
+        edited.set_palette(ThemeMode::Light, Palette::default());
+        library
+            .save_theme(edited.clone(), Some(&saved), ThemeMode::Light)
+            .unwrap();
+        assert_eq!(library.selected(ThemeMode::Light), Some(&edited));
+    }
+
+    #[test]
+    fn the_editor_opens_on_the_appearance_on_screen_or_the_only_palette() {
+        let both = harbor();
+        let dark = CustomTheme::new(ThemeMode::Dark);
+        for mode in MODES {
+            assert_eq!(editor_mode(&both, mode), mode);
+            assert_eq!(editor_mode(&dark, mode), ThemeMode::Dark);
+        }
     }
 
     #[test]
