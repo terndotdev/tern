@@ -28,7 +28,7 @@ use tern_server_threads_model::threads::stop;
 use tern_server_threads_model::threads::stop::STOPPED_BY_USER;
 
 pub(crate) use tern_server_threads_model::threads::control::{
-    hold_event, is_active, latest_executed, scheduled,
+    follows_thread_selection, hold_event, is_active, latest_executed, scheduled,
 };
 
 type Decided = Result<Plan, Refusal>;
@@ -126,21 +126,12 @@ pub(crate) fn message(
     )
 }
 
-/// Whether a queued message runs on the model the thread is on when it starts, not the one it
-/// was queued with (`followsCurrentConversation`): a message that names no model, a monitor's
-/// wake or a delegated task's.
-pub(crate) fn follows_thread_selection(message: &Map<String, Value>) -> bool {
-    message.get("followsThreadSelection") == Some(&json!(true))
-        || super::watches::is_monitor_wake(message)
-        || message.contains_key("delegatedCompletion")
-}
-
 /// `latestRootProviderFailure`: the failed run's last error on its root node.
 pub(crate) fn root_failure(
     transaction: &Transaction<'_>,
     run: &Map<String, Value>,
 ) -> rusqlite::Result<Option<Map<String, Value>>> {
-    if text(run, "status") != Some("failed") {
+    if !model::has_root_failure(run) {
         return Ok(None);
     }
     let failure: Option<String> = transaction
@@ -178,7 +169,9 @@ pub(crate) fn usage_limited(
     runs: &[Map<String, Value>],
 ) -> rusqlite::Result<bool> {
     match latest_executed(runs) {
-        Some(run) => Ok(root_failure_class(transaction, run)?.as_deref() == Some("usage_limit")),
+        Some(run) => Ok(model::usage_limit(
+            root_failure_class(transaction, run)?.as_deref(),
+        )),
         None => Ok(false),
     }
 }
@@ -191,15 +184,10 @@ pub(crate) fn usage_limit_holds_queue(
     runs: &[Map<String, Value>],
     instance: Option<&str>,
 ) -> rusqlite::Result<bool> {
-    let own: Vec<Map<String, Value>> = runs
-        .iter()
-        .filter(|run| text(run, "providerInstanceId") == instance)
-        .cloned()
-        .collect();
-    let Some(limited) = latest_executed(&own) else {
+    let Some(limited) = model::instance_latest_executed(runs, instance) else {
         return Ok(false);
     };
-    let Some(failure) = root_failure(transaction, limited)? else {
+    let Some(failure) = root_failure(transaction, &limited)? else {
         return Ok(false);
     };
     let session_error: Option<String> = transaction
@@ -215,13 +203,12 @@ pub(crate) fn usage_limit_holds_queue(
         .query_row(rusqlite::params![thread_id, instance], |row| row.get(0))
         .optional()
         .map(Option::flatten)?;
-    // `threadErrorSummary`: a session error other than the failure's own is the current one.
-    let current = session_error
-        .as_deref()
-        .is_none_or(|error| text(&failure, "message") == Some(error));
-    Ok(current
-        && text(&failure, "class") == Some("usage_limit")
-        && latest_executed(runs).and_then(|run| text(run, "id")) == text(limited, "id"))
+    Ok(model::usage_limit_holds_queue(
+        runs,
+        &limited,
+        &failure,
+        session_error.as_deref(),
+    ))
 }
 
 /// `dispatchRuntimeRequestRespond` for a live approval or question: the request, its session and
@@ -958,12 +945,8 @@ fn cancel_runs(
             .map(|row| row.map(|payload| serde_json::from_str(&payload).unwrap_or_default()))
             .collect()
     };
-    let preparing = preparation
-        && cancelled
-            .iter()
-            .any(|run| text(run, "status") == Some("preparing"));
     let underway = model::Underway {
-        commands: if preparing {
+        commands: if model::cancels_preparation(&cancelled, preparation) {
             rows(
                 "SELECT payload_json FROM orchestration_v2_projection_turn_items \
                  WHERE thread_id = ?1 AND run_id IN (SELECT value FROM json_each(?2)) \
