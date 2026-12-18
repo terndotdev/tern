@@ -24,8 +24,9 @@ tern-l10n.workspace = true
 tern-ui.workspace = true
 
 [dev-dependencies]
-# The examples show the Changes tab on a recorded thread's changes, and the
-# Source Control section on a fake server's settings with no server behind it.
+# The examples show the Changes tab on a recorded thread's changes, the Source
+# Control tab on a fake folder's stashes, and the Source Control section on a
+# fake server's settings with no server behind it.
 tern-backend = { workspace = true, features = ["testing"] }
 tern-git = { workspace = true, features = ["testing"] }
 
