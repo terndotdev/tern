@@ -1372,7 +1372,7 @@ fn thread_menu(
             dispatch(&workspace, sidebar_command::archive_thread(id), cx)
         }))
         .separator()
-        .item(action(t.delete_ellipsis, delete_dialog))
+        .item(action(st.delete_ellipsis, delete_dialog))
 }
 
 fn move_pin(workspace: &WeakEntity<Workspace>, thread: ThreadId, up: bool, cx: &mut App) {

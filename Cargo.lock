@@ -9465,6 +9465,7 @@ dependencies = [
  "tern-protocol",
  "tern-sidebar",
  "tern-ui",
+ "tokio",
 ]
 
 [[package]]

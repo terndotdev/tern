@@ -50,7 +50,7 @@ use tern_sidebar::selection::Selection;
 use tern_sidebar::title::{self, Outcome};
 use tern_sidebar::undo::{self, Undos};
 use tern_sidebar::visits::{Visit, VisitTracker};
-use tern_sidebar::{ShellSidebar as _, archive, pin_order, search, snooze};
+use tern_sidebar::{ShellSidebar as _, pin_order, search, snooze};
 
 use crate::l10n::{self, t};
 use crate::prefs;
@@ -142,7 +142,6 @@ use menus::FileAction;
 
 /// The workspace's key context, for shortcuts a focused field should win.
 pub const CONTEXT: &str = "Workspace";
-pub use archive_page::CONTEXT as ARCHIVE_CONTEXT;
 pub use file_saves::{close_when_saved, finish_file_saves, quit_when_saved};
 pub use listings::install_listings;
 pub use mcp_sign_in::McpSignIns;
@@ -231,9 +230,7 @@ pub struct Workspace {
     /// The stashes of the thread's folder.
     stashes: stash::ThreadStashes,
     /// The archive page while it shows in place of the conversation.
-    archive: Option<archive_page::ArchivePage>,
-    /// Holds focus on the archive page, so Esc reaches it.
-    archive_focus: FocusHandle,
+    archive: Option<Entity<tern_sidebar_view::archive::ArchivePage>>,
     /// Where focus was before the archive opened, to go back to.
     focus_before_archive: Option<FocusHandle>,
     /// The Pull Requests or Issues page while it shows in place of the
@@ -603,7 +600,6 @@ impl Workspace {
             visits: VisitTracker::default(),
             _pending_visit: None,
             archive: None,
-            archive_focus: cx.focus_handle(),
             focus_before_archive: None,
             listing: None,
             focus_before_listing: None,
@@ -1859,7 +1855,7 @@ impl Render for Workspace {
                         .min_h_0()
                         .children(sidebar)
                         .map(|this| match (&self.archive, &self.listing) {
-                            (Some(archive), _) => this.child(self.render_archive_page(archive, cx)),
+                            (Some(archive), _) => this.child(archive.clone()),
                             (None, Some(listing)) => this.child(Self::render_listing(listing)),
                             (None, None) => this.children(main.map(|main| {
                                 div().flex_1().min_w_0().min_h_0().h_full().child(main)
