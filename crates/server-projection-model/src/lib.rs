@@ -21,6 +21,7 @@ pub mod search;
 pub mod shell;
 pub mod thread;
 pub mod turn_item;
+pub mod visibility;
 
 #[cfg(test)]
 mod invariants;

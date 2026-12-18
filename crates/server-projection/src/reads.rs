@@ -16,8 +16,9 @@ mod paging;
 mod projection;
 mod records;
 mod tool_output;
-pub mod visibility;
 mod wire;
+
+pub use tern_server_projection_model::visibility;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
