@@ -182,6 +182,28 @@ pub struct Loaded {
     pub natural: Extent,
     /// Whether it is a vector, which draws sharp at any size.
     pub vector: bool,
+    /// Its pixels, decoded off the UI thread with its bytes for a file or a
+    /// web image, so it draws on the frame it is ready. GPUI decodes `image`
+    /// itself on the frame that first draws it and asks the view it was
+    /// drawn in for another frame, which an image inside a text view can
+    /// wait on until something else draws the window.
+    pub pixels: Option<Arc<RenderImage>>,
+}
+
+impl Loaded {
+    /// With its pixels decoded, a vector's by `svg`.
+    fn decoded(mut self, svg: SvgRenderer) -> Self {
+        self.pixels = self.image.to_image_data(svg).ok();
+        self
+    }
+
+    /// What it is drawn from: its pixels once decoded.
+    pub(crate) fn source(&self) -> ImageSource {
+        match &self.pixels {
+            Some(pixels) => ImageSource::Render(pixels.clone()),
+            None => ImageSource::Image(self.image.clone()),
+        }
+    }
 }
 
 /// `bytes` as an image GPUI draws, or `None` when they hold none.
@@ -202,6 +224,7 @@ fn loaded(image: Arc<Image>) -> Option<Loaded> {
             image,
             natural: Extent::new(1., 1.),
             vector: true,
+            pixels: None,
         });
     }
     let (width, height) = image::ImageReader::new(Cursor::new(&image.bytes))
@@ -213,6 +236,7 @@ fn loaded(image: Arc<Image>) -> Option<Loaded> {
         image,
         natural: Extent::new(width as f32, height as f32),
         vector: false,
+        pixels: None,
     })
 }
 
@@ -250,12 +274,12 @@ pub fn load(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Task<Optio
             Some(SentImage::Loading) | None => return None,
         },
         Source::File(path) => {
-            let path = path.clone();
-            executor.spawn(async move { read_file(&path).and_then(decode) })
+            let (path, svg) = (path.clone(), cx.svg_renderer());
+            executor.spawn(async move { Some(read_file(&path).and_then(decode)?.decoded(svg)) })
         }
         Source::Web(url) => {
-            let url = url.to_string();
-            executor.spawn(async move { fetch(&url).and_then(decode) })
+            let (url, svg) = (url.to_string(), cx.svg_renderer());
+            executor.spawn(async move { Some(fetch(&url).and_then(decode)?.decoded(svg)) })
         }
     })
 }
@@ -687,7 +711,7 @@ pub fn thumbnail(
     let state = cached(item, cx);
     let size = shown_size(state.as_ref(), most);
     let picture = match state {
-        Some(MediaState::Ready(loaded)) => img(loaded.image)
+        Some(MediaState::Ready(loaded)) => img(loaded.source())
             .size_full()
             .rounded(radius)
             .object_fit(ObjectFit::Contain)
@@ -1042,7 +1066,10 @@ fn render_state(
 ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
     match state {
         MediaState::Loading => None,
-        MediaState::Ready(loaded) => loaded.image.use_render_image(window, cx).map(Ok),
+        MediaState::Ready(loaded) => match loaded.pixels {
+            Some(pixels) => Some(Ok(pixels)),
+            None => loaded.image.use_render_image(window, cx).map(Ok),
+        },
         MediaState::Failed => Some(Err(unreadable())),
     }
 }
