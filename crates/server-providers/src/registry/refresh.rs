@@ -52,6 +52,12 @@ impl Registry {
         // Held over the read and the builds, so a request that comes meanwhile checks the
         // instances built for the new `PATH`.
         let mut last = self.refresh.path_read.lock().await;
+        // A CLI installed where the driver looks besides `PATH`, as Anthropic's installer puts
+        // Claude Code in `~/.local/bin`, leaves `PATH` as it was.
+        let installed = self.installed_since();
+        if !installed.is_empty() {
+            self.rebuild(&installed).await;
+        }
         if last.is_some_and(|read| read.elapsed() < PATH_TTL) || self.without_cli().is_empty() {
             return;
         }
@@ -66,6 +72,16 @@ impl Registry {
         if !missing.is_empty() {
             self.rebuild(&missing).await;
         }
+    }
+
+    /// The instances without a CLI whose driver now finds one off `PATH`.
+    fn installed_since(&self) -> Vec<String> {
+        let missing = self.without_cli();
+        self.live()
+            .into_iter()
+            .filter(|(id, _, instance)| missing.contains(id) && instance.cli_installed_since())
+            .map(|(id, _, _)| id)
+            .collect()
     }
 
     /// The enabled instances whose CLI the last check did not find.

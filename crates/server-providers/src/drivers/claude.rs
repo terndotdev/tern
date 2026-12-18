@@ -277,6 +277,14 @@ impl Instance for ClaudeInstance {
         Box::pin(async {})
     }
 
+    fn cli_installed_since(&self) -> bool {
+        let host = (self.shared.host.environment)();
+        claude_instance::binary::installed_since(
+            &self.shared.settings.settings.binary_path,
+            claude_instance::native_home(&host),
+        )
+    }
+
     fn close(&self) {
         if let Some(watch) = &self.watch {
             watch.abort();
@@ -387,6 +395,8 @@ impl Shared {
             snapshot["accentColor"] = json!(color);
         }
         snapshot["continuation"] = json!({ "groupKey": self.continuation_key });
+        // tern's own: the app signs in with the `claude` the server runs.
+        snapshot["binaryPath"] = json!(self.settings.settings.binary_path);
         snapshot
     }
 
