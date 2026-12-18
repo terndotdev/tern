@@ -15,6 +15,8 @@ pub const AUTH_RESPOND: &str = "provider.auth.respond";
 pub const AUTH_CANCEL: &str = "provider.auth.cancel";
 /// Takes an [`AuthRemoveMethodInput`] and returns an [`AuthState`].
 pub const AUTH_REMOVE_METHOD: &str = "provider.auth.removeMethod";
+/// Takes an [`AuthSelectAccountInput`] and returns an [`AuthState`].
+pub const AUTH_SELECT_ACCOUNT: &str = "provider.auth.selectAccount";
 /// Takes a [`SetupInput`] and returns an [`AuthState`].
 pub const AUTH_LOGOUT: &str = "provider.auth.logout";
 /// Takes a [`SetupInput`] and streams [`AuthState`]s, starting with the one
@@ -59,6 +61,15 @@ pub struct FlowInput {
 #[serde(rename_all = "camelCase")]
 pub struct AuthRemoveMethodInput {
     pub instance_id: String,
+    pub method_id: String,
+}
+
+/// Selects a saved registration on the instance that listed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthSelectAccountInput {
+    pub instance_id: String,
+    /// The opaque ID from [`SavedAccount`]. The server checks it again.
     pub method_id: String,
 }
 
@@ -111,6 +122,11 @@ pub struct AuthState {
     /// provider listed them.
     #[serde(default, deserialize_with = "known_methods")]
     pub methods: Option<Vec<AuthMethod>>,
+    /// All saved registrations in display order, independent of the capped
+    /// sign-in methods. Offer selection only when the server supplies this
+    /// list. An empty list means it supports selection but has no accounts.
+    #[serde(default)]
+    pub accounts: Option<Vec<SavedAccount>>,
     /// The step the flow waits on.
     #[serde(default, deserialize_with = "lenient_interaction")]
     pub interaction: Option<AuthInteraction>,
@@ -135,6 +151,18 @@ impl AuthPhase {
     pub fn is_active(self) -> bool {
         matches!(self, Self::Starting | Self::Waiting | Self::Verifying)
     }
+}
+
+/// Display information for a registration. Credentials stay on the server.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAccount {
+    pub method_id: String,
+    pub display_name: String,
+    /// The account in use, independent of the last sign-in hint.
+    pub active: bool,
+    /// Whether the user can select this account without signing in again.
+    pub can_select: bool,
 }
 
 /// One way to sign in, such as a ChatGPT account saved before.
@@ -272,5 +300,80 @@ impl InstallPhase {
     /// Whether an install is under way.
     pub fn is_active(self) -> bool {
         matches!(self, Self::Downloading | Self::Extracting | Self::Verifying)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn selection_sends_only_the_instance_and_registration_ids() {
+        let input = AuthSelectAccountInput {
+            instance_id: "work".into(),
+            method_id: "chatgpt-profile:oaiapp_example".into(),
+        };
+        assert_eq!(AUTH_SELECT_ACCOUNT, "provider.auth.selectAccount");
+        assert_eq!(
+            serde_json::to_value(input).unwrap(),
+            json!({
+                "instanceId": "work", "methodId": "chatgpt-profile:oaiapp_example"
+            })
+        );
+    }
+
+    #[test]
+    fn an_older_server_does_not_offer_selection_even_with_sign_in_methods() {
+        let mut frame = json!({
+            "instanceId":"work", "phase":"idle",
+            "methods":[{"id":"chatgpt","name":"Sign in"}]
+        });
+        let old: AuthState = serde_json::from_value(frame.clone()).unwrap();
+        assert_eq!(old.accounts, None);
+        frame["accounts"] = json!([]);
+        let empty: AuthState = serde_json::from_value(frame).unwrap();
+        assert_eq!(empty.accounts, Some(vec![]));
+        assert_eq!(old.methods, empty.methods);
+    }
+
+    #[test]
+    fn saved_accounts_keep_their_order_and_identity_beyond_the_sign_in_list() {
+        let accounts: Vec<_> = (1..=31)
+            .map(|n| {
+                json!({
+                    "methodId": format!("chatgpt-profile:oaiapp_{n}"),
+                    "displayName": "same@example.test",
+                    "active": n == 31,
+                    "canSelect": n != 2
+                })
+            })
+            .collect();
+        let frame = json!({
+            "instanceId":"work", "phase":"idle",
+            "methods":[{"id":"chatgpt","name":"Sign in"}],
+            "accounts": accounts
+        });
+        // The fields an older client reads still decode from the new frame.
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PreviousState {
+            instance_id: String,
+            phase: AuthPhase,
+            methods: Option<Vec<AuthMethod>>,
+        }
+        let previous: PreviousState = serde_json::from_value(frame.clone()).unwrap();
+        let current: AuthState = serde_json::from_value(frame).unwrap();
+        assert_eq!(previous.instance_id, current.instance_id);
+        assert_eq!(previous.phase, current.phase);
+        assert_eq!(previous.methods, current.methods);
+        let listed = current.accounts.unwrap();
+        assert_eq!(listed.len(), 31);
+        for (n, account) in (1..).zip(listed) {
+            assert_eq!(account.method_id, format!("chatgpt-profile:oaiapp_{n}"));
+            assert_eq!(account.display_name, "same@example.test");
+            assert_eq!(account.active, n == 31);
+            assert_eq!(account.can_select, n != 2);
+        }
     }
 }
