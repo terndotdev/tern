@@ -83,6 +83,11 @@ pub struct Text {
     /// The command palette's way to float the screen.
     pub float_screen: &'static str,
     pub close_window: &'static str,
+    /// The floating player's actions, and the title of a screen's
+    /// separate window.
+    pub back_to_panel: &'static str,
+    pub close_floating: &'static str,
+    pub preview_window: fn(&str) -> String,
     /// Over a floating screen whose stream is reconnecting.
     pub reconnecting: &'static str,
     /// Opens the device's screen in a window of its own, and that window's
@@ -479,6 +484,9 @@ static EN: Text = Text {
     float: "Float Device Over Chat",
     float_screen: "Float Screen",
     close_window: "Close Separate Window",
+    back_to_panel: "Open in Right Panel",
+    close_floating: "Close Floating Preview",
+    preview_window: |name| format!("Preview — {name}"),
     reconnecting: "Reconnecting…",
     open_in_window: "Open in Separate Window",
     choose_xcode: "Choose Xcode…",
@@ -531,6 +539,9 @@ static KO: Text = Text {
     float: "대화 위에 기기 띄우기",
     float_screen: "화면 띄우기",
     close_window: "별도 창 닫기",
+    back_to_panel: "오른쪽 패널에서 열기",
+    close_floating: "띄운 화면 닫기",
+    preview_window: |name| format!("미리 보기 — {name}"),
     reconnecting: "다시 연결하는 중…",
     open_in_window: "별도 창으로 열기",
     choose_xcode: "Xcode 선택…",
