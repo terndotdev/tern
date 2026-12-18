@@ -615,7 +615,7 @@ pub struct SettingsPage {
     scheduled: Entity<ScheduledTasksView>,
     /// The providers section.
     providers: Entity<ProvidersView>,
-    mcp_servers: Entity<mcp_servers::McpServersView>,
+    mcp_servers: Entity<tern_conversation_view::mcp_servers::McpServersView>,
     source_control: Entity<tern_git_view::source_control::SourceControlView>,
     new_threads: Entity<tern_providers_view::new_thread_defaults::NewThreadsView>,
     themes: Entity<themes::ThemesView>,
@@ -773,7 +773,7 @@ impl SettingsPage {
             _git_check_task: None,
             scheduled: cx.new(ScheduledTasksView::new),
             providers,
-            mcp_servers: cx.new(mcp_servers::McpServersView::new),
+            mcp_servers: mcp_servers::view(cx),
             source_control: source_control::view(window, cx),
             new_threads: new_thread_defaults::view(cx),
             themes: cx.new(themes::ThemesView::new),

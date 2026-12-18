@@ -1,6 +1,7 @@
 //! The dialog that adds or edits an MCP server.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -13,6 +14,7 @@ use tern_conversation::mcp_servers::{Draft, Kind, Problem, Variable};
 use tern_protocol::mcp::McpServerConfig;
 use tern_ui::look::{self, Lucide};
 
+use super::Host;
 use super::text::{Text, text};
 
 /// One variable's row: its fields, and whether its value is a secret.
@@ -25,6 +27,8 @@ struct VariableRow {
 }
 
 pub(super) struct McpServerForm {
+    /// What the form saves through.
+    app: Rc<dyn Host>,
     /// The saved name of the server being edited, `None` for a new one.
     editing: Option<String>,
     /// The servers as saved, so a name is not taken twice.
@@ -44,6 +48,7 @@ pub(super) struct McpServerForm {
 
 impl McpServerForm {
     pub(super) fn new(
+        app: Rc<dyn Host>,
         editing: Option<String>,
         saved: BTreeMap<String, McpServerConfig>,
         window: &mut Window,
@@ -85,6 +90,7 @@ impl McpServerForm {
             );
         }
         let mut form = Self {
+            app,
             editing,
             saved,
             name,
@@ -213,7 +219,7 @@ impl McpServerForm {
                 return;
             }
         };
-        let Some(answer) = super::send(patch, cx) else {
+        let Some(answer) = self.app.send(patch, cx) else {
             self.error = Some(t.connect.into());
             cx.notify();
             return;
