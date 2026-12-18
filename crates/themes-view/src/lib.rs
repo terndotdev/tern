@@ -5,6 +5,8 @@
 
 mod editor;
 pub mod library;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod text;
 mod view;
 

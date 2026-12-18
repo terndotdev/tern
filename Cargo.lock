@@ -9501,6 +9501,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tern-l10n",
+ "tern-themes-view",
  "tern-ui",
 ]
 

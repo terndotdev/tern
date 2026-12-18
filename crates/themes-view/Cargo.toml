@@ -13,7 +13,8 @@ feature = "themes"
 part = "view"
 
 [features]
-# The section's text in every language, for the settings page's tests.
+# A theme library kept in memory with no settings file behind it, and the
+# section's text in every language, for tests and the example.
 testing = []
 
 [dependencies]
@@ -24,6 +25,8 @@ tern-ui.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+# The example shows the section on a library kept in memory.
+tern-themes-view = { path = ".", features = ["testing"] }
 
 [lints]
 workspace = true
