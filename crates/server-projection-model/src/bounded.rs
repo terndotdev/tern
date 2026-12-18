@@ -1,9 +1,10 @@
 //! A bounded snapshot's projection (`buildBoundedThreadProjection` in `threadHistoryPaging.ts`):
-//! the projection as `OrchestrationV2ThreadProjection` encodes it, the bytes a row costs, and
-//! the recent window a bounded snapshot keeps with the plans, handoffs, messages and pending
-//! request cards it needs.
+//! the projection as `OrchestrationV2ThreadProjection` encodes it, the bytes a row costs, the
+//! recent window a bounded snapshot keeps with the plans, handoffs, messages and pending
+//! request cards it needs, and the snapshot item `subscribeThread` sends (`ThreadStream.ts`)
+//! with the projection as the wire carries it (`projectThreadProjectionForWire`).
 //!
-//! `tern-server-projection` reads the snapshot, projects it for the wire and hands it in.
+//! `tern-server-projection` reads the snapshot and hands it in.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -12,7 +13,8 @@ use serde_json::{Map, Value, json};
 
 use crate::js;
 use crate::paging::{self, HistoryItem, PAGE_POLICY, Policy};
-use crate::projection::{Projected, Projection, Record};
+use crate::projection::{Projected, Projection, Record, Snapshot};
+use crate::wire;
 
 /// The key order a schema's encoder writes a context handoff in.
 pub const CONTEXT_HANDOFF_FIELDS: &[&str] = &[
@@ -445,4 +447,69 @@ fn bounded_messages(projection: &Projection, turn_items: &[Arc<Record>]) -> Vec<
         })
         .cloned()
         .collect()
+}
+
+/// `projectThreadProjectionForWire`. Items shared by `turnItems` and `visibleTurnItems` are
+/// projected once.
+pub fn project_for_wire(mut projection: Projection) -> Projection {
+    let mut projected: HashMap<(String, String), Arc<Record>> = HashMap::new();
+    let mut project = |item: &Arc<Record>| {
+        let key = (
+            text(item, "threadId").unwrap_or_default().to_owned(),
+            text(item, "id").unwrap_or_default().to_owned(),
+        );
+        projected
+            .entry(key)
+            .or_insert_with(|| Arc::new(wire::project_turn_item((**item).clone())))
+            .clone()
+    };
+    for checkpoint in &mut projection.checkpoints {
+        wire::cap_checkpoint(checkpoint);
+    }
+    projection.context_handoffs = projection
+        .context_handoffs
+        .into_iter()
+        .map(wire::project_context_handoff)
+        .collect();
+    projection.turn_items = projection.turn_items.iter().map(&mut project).collect();
+    for row in &mut projection.visible_turn_items {
+        row.item = project(&row.item);
+    }
+    projection
+}
+
+/// The snapshot item for a bounded snapshot (`buildBoundedThreadStreamSnapshot`).
+pub fn bounded_item(snapshot: Snapshot) -> Value {
+    let projection = project_for_wire(snapshot.projection);
+    let bounded = build(projection, snapshot.sequence);
+    let mut item = Map::new();
+    item.insert("kind".into(), "snapshot".into());
+    item.insert("snapshotSequence".into(), snapshot.sequence.into());
+    item.insert("projection".into(), projection_value(&bounded.projection));
+    item.insert(
+        "historyCursor".into(),
+        bounded.history_cursor.map_or(Value::Null, Value::String),
+    );
+    item.insert("hasMoreHistory".into(), bounded.has_more_history.into());
+    item.insert(
+        "latestLocalTurnOrdinal".into(),
+        bounded
+            .latest_local_turn_ordinal
+            .map_or(Value::Null, Value::from),
+    );
+    let mut item = Value::Object(item);
+    js::to_wire(&mut item);
+    item
+}
+
+/// The snapshot item for a whole snapshot.
+pub fn whole_item(snapshot: Snapshot) -> Value {
+    let projection = project_for_wire(snapshot.projection);
+    let mut item = json!({
+        "kind": "snapshot",
+        "snapshotSequence": snapshot.sequence,
+        "projection": projection_value(&projection),
+    });
+    js::to_wire(&mut item);
+    item
 }

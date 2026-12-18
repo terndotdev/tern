@@ -50,6 +50,13 @@ pub struct Projection {
     pub visible_turn_items: Vec<Projected>,
 }
 
+/// A thread snapshot: the projection and the sequence it was read at.
+#[derive(Debug)]
+pub struct Snapshot {
+    pub sequence: i64,
+    pub projection: Projection,
+}
+
 fn text<'a>(record: &'a Record, key: &str) -> Option<&'a str> {
     record.get(key).and_then(Value::as_str)
 }

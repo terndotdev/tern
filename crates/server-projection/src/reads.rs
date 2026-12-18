@@ -7,7 +7,6 @@
 //! `ThreadViewers.ts` and the reads of `ProjectionStore.ts` and `OrchestrationEventStore.ts`
 //! they make.
 
-mod bounded;
 mod events;
 mod history;
 mod listing;
@@ -15,7 +14,7 @@ mod projection;
 mod records;
 
 pub use tern_server_projection_model::visibility;
-use tern_server_projection_model::{js, paging, wire};
+use tern_server_projection_model::{bounded, js, paging, wire};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
