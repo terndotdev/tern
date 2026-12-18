@@ -247,21 +247,6 @@ impl UpdateSettingsInput {
         }
     }
 
-    /// Lets the server read `instance`'s sign-in and usage files to show its
-    /// limits, keeping the rest of its saved settings as `saved` holds them.
-    pub fn allow_usage_access(
-        instance: &str,
-        driver: &str,
-        saved: Option<&serde_json::Value>,
-    ) -> Self {
-        let mut config = match saved {
-            Some(serde_json::Value::Object(config)) => config.clone(),
-            _ => serde_json::Map::from_iter([("driver".to_owned(), driver.into())]),
-        };
-        config.insert("usageAccess".to_owned(), "allowed".into());
-        Self::upsert_instance(instance, config.into())
-    }
-
     /// Grant access only for the entry the client reviewed. An implicit
     /// default has no saved entry. Older servers reject the new operation,
     /// so callers must surface that failure and never retry as an upsert.
