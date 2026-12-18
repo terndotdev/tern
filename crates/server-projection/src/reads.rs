@@ -13,10 +13,9 @@ mod history;
 mod listing;
 mod projection;
 mod records;
-mod wire;
 
 pub use tern_server_projection_model::visibility;
-use tern_server_projection_model::{js, paging};
+use tern_server_projection_model::{js, paging, wire};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

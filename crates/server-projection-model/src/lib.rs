@@ -36,6 +36,7 @@ pub mod thread;
 pub mod tool_output;
 pub mod turn_item;
 pub mod visibility;
+pub mod wire;
 
 #[cfg(test)]
 mod invariants;
