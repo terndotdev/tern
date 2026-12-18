@@ -161,3 +161,86 @@ fn a_page_that_failed_waits_for_the_retry(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(*asked.borrow(), ["c1", "c1"]);
 }
+
+/// A row of the conversation at `position`, of the run `run-1`.
+fn item(position: usize, id: &str, content: Value) -> Value {
+    let mut item = json!({
+        "id": id, "threadId": "thread", "runId": "run-1", "ordinal": position,
+        "status": "completed",
+        "updatedAt": format!("2026-12-01T09:00:{position:02}Z"),
+    });
+    for (key, value) in content.as_object().unwrap() {
+        item[key] = value.clone();
+    }
+    json!({
+        "position": position,
+        "visibility": "local",
+        "sourceThreadId": "thread",
+        "sourceItemId": id,
+        "item": item,
+    })
+}
+
+fn command(position: usize, id: &str) -> Value {
+    item(
+        position,
+        id,
+        json!({ "type": "command_execution", "input": "cargo test", "exitCode": 0 }),
+    )
+}
+
+/// The rows as they show: messages by id, folds and groups by whether they
+/// are open.
+fn shown(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
+    use super::super::{GroupShape, Row};
+    view.read_with(cx, |view, _| {
+        view.rows
+            .iter()
+            .map(|row| match row {
+                Row::Message { id, .. } => id.to_string(),
+                Row::Turn { open, .. } => format!("turn open={open}"),
+                Row::Work(group) => match group.shape {
+                    GroupShape::Single => format!("step {}", group.id),
+                    _ => format!("group {} open={}", group.id, group.open),
+                },
+                row => format!("{row:?}"),
+            })
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn what_shows_does_not_fold_away_when_older_rows_land(cx: &mut TestAppContext) {
+    // The newest page begins partway through a finished turn, after its
+    // prompt and its first step.
+    let newest = vec![
+        command(2, "c2"),
+        item(
+            3,
+            "a1",
+            json!({ "type": "assistant_message", "messageId": "a1", "text": "Done." }),
+        ),
+    ];
+    let (view, asked, _subscription, cx) = thread(cx, newest, Some("c1"));
+    assert_eq!(shown(&view, cx), ["step c2", "a1"]);
+    assert_eq!(*asked.borrow(), ["c1"]);
+
+    // The page before it brings the prompt, which folds the turn, and the
+    // step before, which joins the one shown under one line. Both stay open.
+    let older = vec![
+        item(
+            0,
+            "u1",
+            json!({
+                "type": "user_message", "messageId": "u1",
+                "inputIntent": "turn_start", "text": "Run the tests",
+            }),
+        ),
+        command(1, "c1"),
+    ];
+    answer(&view, "c1", Ok(page(older, None)), cx);
+    assert_eq!(
+        shown(&view, cx),
+        ["u1", "turn open=true", "group c1 open=true", "a1"]
+    );
+}
