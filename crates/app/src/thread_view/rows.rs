@@ -565,11 +565,11 @@ impl ThreadView {
         )
     }
 
+    /// The retry after a page failed, drawn as the conversation's other
+    /// retries are, with an edge and an icon, so it reads apart from the
+    /// reason beside it.
     fn load_earlier_button(&self, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        Button::new("load-earlier")
-            .xsmall()
-            .ghost()
-            .label(label)
+        look::row_button("load-earlier", Lucide::RotateCcw, label)
             .on_click(cx.listener(|this, _, _, cx| this.load_older(cx)))
             .into_any_element()
     }
