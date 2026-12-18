@@ -1,6 +1,5 @@
 //! The conversation as rows: messages, plans, and steps of work.
 
-use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 
 use std::ops::Range;
@@ -928,6 +927,52 @@ pub(super) fn step(
     }
 }
 
+/// What the steps ask of the thread view.
+impl steps::Host for ThreadView {
+    fn toggle_step(&mut self, step: SharedString, need: Need, row: usize, cx: &mut Context<Self>) {
+        ThreadView::toggle_step(self, step, need, row, cx);
+    }
+
+    fn toggle_group(&mut self, group: SharedString, cx: &mut Context<Self>) {
+        ThreadView::toggle_group(self, group, cx);
+    }
+
+    fn retry_restarted_run(&mut self, run: RunId, cx: &mut Context<Self>) {
+        ThreadView::retry_restarted_run(self, run, cx);
+    }
+
+    fn sign_in(
+        &mut self,
+        target: McpSignInStartInput,
+        notice_at: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(ThreadViewEvent::McpSignIn(target, notice_at));
+    }
+
+    fn folder(&self) -> Option<SharedString> {
+        self.folder.clone()
+    }
+
+    fn text_size(cx: &App) -> f32 {
+        prefs::get(cx).text_size.pixels()
+    }
+
+    fn mute_notices(server: &str, failure: McpStartupFailure, cx: &mut App) {
+        prefs::set_mcp_notice_muted(server, failure, true, cx);
+    }
+
+    fn switch_account(step: &SharedString, run: &RunId, cx: &App) -> Option<AnyElement> {
+        if !tern_providers_view::host::accounts_shown(cx)
+            .limited_runs
+            .contains(run)
+        {
+            return None;
+        }
+        tern_providers_view::switch::switch_control(step, true, cx)
+    }
+}
+
 /// Shared state each row reads while drawing.
 pub(super) struct RowDraw<'a> {
     pub expanded: &'a HashSet<SharedString>,
@@ -1420,7 +1465,7 @@ fn render_row(
                 )
                 .into_any_element()
         }
-        Row::Work(group) => render_group(index, group, expanded, view, cx),
+        Row::Work(group) => steps::render_group(index, group, expanded, view, cx),
         Row::Approval {
             request,
             kind,
@@ -1516,510 +1561,6 @@ fn render_row(
                 .into_any_element()
         }
     }
-}
-
-/// The icon of a kind of step, as upstream's `toolGroupSummaryIconName`.
-fn action_icon(action: Option<Action>) -> Lucide {
-    match action {
-        Some(Action::Thinking) => Lucide::Brain,
-        Some(Action::Command) => Lucide::Terminal,
-        Some(Action::Read) => Lucide::Eye,
-        Some(Action::Edit) => Lucide::SquarePen,
-        Some(Action::CodeSearch) => Lucide::Search,
-        Some(Action::WebSearch) => Lucide::Globe,
-        Some(Action::Subagent) => Lucide::Bot,
-        Some(Action::ThreadCreate) => Lucide::MessagesSquare,
-        Some(Action::Approval) => Lucide::MessageCircle,
-        Some(Action::Mcp | Action::Tool) => Lucide::Wrench,
-        Some(Action::Update) => Lucide::Zap,
-        None => Lucide::Hammer,
-    }
-}
-
-/// A group of steps: one step as it is, or a line that sums them up and
-/// opens to show each, then the images they opened.
-fn render_group(
-    row: usize,
-    group: &Group,
-    expanded: &HashSet<SharedString>,
-    view: &WeakEntity<ThreadView>,
-    cx: &App,
-) -> AnyElement {
-    let steps = || {
-        group
-            .steps
-            .iter()
-            .map(|step| render_step(row, step, expanded.contains(&step.id), view, cx))
-    };
-    let header = match &group.shape {
-        GroupShape::Single => None,
-        GroupShape::Summary {
-            text,
-            failed,
-            action,
-        } => Some(group_line(
-            group,
-            action_icon(*action),
-            text.clone(),
-            *failed,
-            false,
-            view,
-            cx,
-        )),
-        GroupShape::Live {
-            label,
-            action,
-            running,
-        } => Some(group_line(
-            group,
-            action_icon(Some(*action)),
-            label.clone(),
-            0,
-            *running,
-            view,
-            cx,
-        )),
-    };
-    let show_steps = header.is_none() || group.open;
-    v_flex()
-        .children(header)
-        .when(show_steps, |this| this.children(steps()))
-        .when(!group.images.is_empty(), |this| {
-            this.child(render_images(row, &group.images, view, cx))
-        })
-        .into_any_element()
-}
-
-/// A group's own line: its icon, what it did, how many steps failed, and a
-/// chevron. The line of the turn under way names the step it is on, with a
-/// spinner while that step runs.
-fn group_line(
-    group: &Group,
-    icon: Lucide,
-    label: SharedString,
-    failed: usize,
-    running: bool,
-    view: &WeakEntity<ThreadView>,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    let live = matches!(group.shape, GroupShape::Live { .. });
-    let hover = SharedString::from(format!("group-{}", group.id));
-    let (view, id) = (view.clone(), group.id.clone());
-    // Upstream's `WorkLogLine`: a 24px icon slot, then the label, in a row
-    // at least 24px high, with no fill on hover.
-    h_flex()
-        .id(SharedString::from(format!("group-line-{}", group.id)))
-        .group(hover.clone())
-        .gap_1p5()
-        .min_w_0()
-        .min_h_6()
-        .px(px(2.))
-        .py_0p5()
-        .rounded_md()
-        .text_sm()
-        .line_height(relative(1.625))
-        .cursor_pointer()
-        .child(h_flex().flex_none().w_6().justify_center().child(
-            Icon::new(icon).size_4().text_color(if live {
-                theme.foreground
-            } else {
-                theme.muted_foreground
-            }),
-        ))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(if live {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
-                })
-                .child(label),
-        )
-        .when(running, |this| {
-            this.child(
-                div()
-                    .flex_none()
-                    .child(Spinner::new().xsmall().color(theme.muted_foreground)),
-            )
-        })
-        .when(failed > 0, |this| {
-            this.child(
-                h_flex()
-                    .flex_none()
-                    .gap_1()
-                    .text_xs()
-                    .text_color(theme.danger)
-                    .child(Icon::new(Lucide::CircleX).size_3())
-                    .child((t(cx).steps_failed)(failed)),
-            )
-        })
-        .child(
-            div()
-                .id(SharedString::from(format!("group-chevron-{}", group.id)))
-                .flex_none()
-                .text_color(theme.muted_foreground)
-                .when(!group.open, |this| {
-                    this.invisible()
-                        .group_hover(hover.clone(), |style| style.visible())
-                })
-                .child(
-                    Icon::new(if group.open {
-                        Lucide::ChevronDown
-                    } else {
-                        Lucide::ChevronRight
-                    })
-                    .size_3p5(),
-                ),
-        )
-        .on_click(move |_, _, cx| {
-            let id = id.clone();
-            // The view outlives its list, so the update only fails while it closes.
-            let _ = view.update(cx, |view, cx| view.toggle_group(id, cx));
-        })
-        .into_any_element()
-}
-
-/// The images a group's steps opened, as upstream's
-/// `ViewedImagesTimelineRow`: thumbnails at most 10rem high in their own
-/// shape, which open in the viewer among the group's other images. A path
-/// the thread's folder does not hold shows nothing.
-fn render_images(
-    row: usize,
-    images: &[SharedString],
-    view: &WeakEntity<ThreadView>,
-    cx: &App,
-) -> AnyElement {
-    let folder = view.upgrade().and_then(|view| view.read(cx).folder.clone());
-    let gallery: images::Items = images
-        .iter()
-        .filter_map(|path| image_path(path, folder.as_deref()))
-        .map(images::ViewerItem::file)
-        .collect();
-    let rem = prefs::get(cx).text_size.pixels();
-    let most = tern_conversation::image_viewer::Extent::new(30. * rem, 10. * rem);
-    h_flex()
-        .flex_wrap()
-        .items_start()
-        .gap_2()
-        .pt_1()
-        .px(px(2.))
-        .children(gallery.iter().enumerate().filter_map(|(index, item)| {
-            let id = SharedString::from(format!("step-image-{row}-{index}"));
-            let thumbnail = images::thumbnail(id, item, most, cx)?;
-            Some(images::viewable(thumbnail, &gallery, index, view))
-        }))
-        .into_any_element()
-}
-
-/// Where an image a step opened is on this computer: its path, under the
-/// thread's folder when relative, or `None` when it is not there.
-pub(super) fn image_path(path: &str, folder: Option<&str>) -> Option<std::path::PathBuf> {
-    let path = std::path::Path::new(path);
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::path::Path::new(folder?).join(path)
-    };
-    path.is_file().then_some(path)
-}
-
-/// Ported from `WorkLogRow` in `upstream/apps/web`, as one line per step.
-pub(super) fn render_step(
-    row: usize,
-    step: &Step,
-    expanded: bool,
-    view: &WeakEntity<ThreadView>,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    // Upstream's work row: the status, then the label in muted text that
-    // brightens on hover, then a chevron at the end when there is more to
-    // show.
-    let status = match (&step.sign_in, step.status) {
-        (Some(sign_in), _) => sign_in_status(&sign_in.state, cx),
-        (None, WorkStatus::InProgress) => Spinner::new()
-            .xsmall()
-            .color(theme.muted_foreground)
-            .into_any_element(),
-        // An error or a notice says what it is by its color.
-        (None, _) if step.tone == Tone::Error => Icon::new(Lucide::CircleAlert)
-            .size_4()
-            .text_color(theme.danger)
-            .into_any_element(),
-        (None, _) if step.tone == Tone::Warning => Icon::new(Lucide::CircleAlert)
-            .size_4()
-            .text_color(theme.warning)
-            .into_any_element(),
-        // A step shows what kind it is, as upstream's tool icons, in the
-        // danger color when it failed.
-        (None, WorkStatus::Completed | WorkStatus::Idle | WorkStatus::Failed) => {
-            Icon::new(match (step.tone, step.action) {
-                (Tone::Info, Action::Update) => Lucide::Zap,
-                (_, action) => action_icon(Some(action)),
-            })
-            .size_4()
-            .text_color(if step.failed {
-                theme.danger
-            } else {
-                theme.muted_foreground
-            })
-            .into_any_element()
-        }
-        (None, WorkStatus::Declined | WorkStatus::Stopped) => Icon::new(Lucide::Ban)
-            .size_3p5()
-            .text_color(theme.warning)
-            .into_any_element(),
-    };
-    let label_color = match step.tone {
-        Tone::Error => theme.danger,
-        Tone::Warning => theme.warning,
-        _ if step.status == WorkStatus::InProgress => theme.foreground,
-        _ => theme.muted_foreground,
-    };
-    let group = SharedString::from(format!("step-{}", step.id));
-    let line = h_flex()
-        .id(step.id.clone())
-        .group(group.clone())
-        .gap_1p5()
-        .min_w_0()
-        .min_h_6()
-        .px(px(2.))
-        .py_0p5()
-        .rounded_md()
-        .text_sm()
-        .line_height(relative(1.625))
-        .child(
-            div()
-                .flex_none()
-                .w_6()
-                .h_4()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(status),
-        )
-        .map(|this| match &step.sign_in {
-            Some(sign_in) => this.child(sign_in_label(sign_in, cx)),
-            None => this.child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(label_color)
-                    .child(step.label.clone()),
-            ),
-        })
-        .when_some(step.server.clone(), |this, server| {
-            this.child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(server),
-            )
-        })
-        .when_some(
-            step.sign_in
-                .as_ref()
-                .and_then(|sign_in| sign_in_action(row, sign_in, view, cx)),
-            |this, action| this.child(action),
-        )
-        .when_some(switch_account_action(step, cx), |this, action| {
-            this.child(action)
-        })
-        .when_some(step.mute.as_ref(), |this, (server, failure)| {
-            this.child(mute_action(row, server, *failure, cx))
-        })
-        .when_some(
-            step.retry
-                .as_ref()
-                .map(|retry| restart_retry_action(row, retry, view, cx)),
-            |this, action| this.child(action),
-        )
-        .when(step.detail.is_some() || step.fetch, |this| {
-            let need = if step.fetch {
-                Need::Fetch
-            } else if step.status == WorkStatus::InProgress
-                && matches!(step.detail, Some(StepDetail::Command { .. }))
-            {
-                Need::Follow
-            } else {
-                Need::Nothing
-            };
-            let (view, id) = (view.clone(), step.id.clone());
-            let foreground = theme.foreground;
-            this.cursor_pointer()
-                .child(
-                    // At the row's end, always shown, as upstream's work
-                    // rows end with their disclosure.
-                    div()
-                        .flex_none()
-                        .ml_auto()
-                        .pl_2()
-                        .text_color(theme.muted_foreground)
-                        .child(
-                            Icon::new(if expanded {
-                                Lucide::ChevronDown
-                            } else {
-                                Lucide::ChevronRight
-                            })
-                            .size_3p5(),
-                        ),
-                )
-                .on_click(move |_, _, cx| {
-                    let id = id.clone();
-                    // The view outlives its list, so the update only fails while it closes.
-                    let _ = view.update(cx, |view, cx| view.toggle_step(id, need, row, cx));
-                })
-                .group_hover(group.clone(), move |style| style.text_color(foreground))
-        });
-    let line = match &step.detail {
-        Some(StepDetail::Command { input, output }) => {
-            let (input, output) = (input.clone(), output.clone());
-            line.context_menu(move |menu, _, cx| {
-                menus::command_menu(menu, &input, output.as_ref().map(|output| &output.text), cx)
-            })
-            .into_any_element()
-        }
-        _ => line.into_any_element(),
-    };
-    let mono = theme.mono_font_family.clone();
-    let detail = step.detail.as_ref().filter(|_| expanded).map(|detail| {
-        let body = div()
-            .ml(px(28.))
-            .px_3()
-            .py_2()
-            .rounded(px(look::RADIUS_LG))
-            .border_1()
-            .border_color(look::code_border(cx))
-            .bg(look::code_surface(cx))
-            .text_xs()
-            .whitespace_normal();
-        match detail {
-            StepDetail::Code(text) => body
-                .font_family(mono.clone())
-                .child(text.clone())
-                .into_any_element(),
-            StepDetail::Command { input, output } => body
-                .font_family(mono.clone())
-                .child(div().child(format!("$ {input}")))
-                .when_some(output.as_ref(), |this, output| {
-                    this.child(
-                        div()
-                            .mt_2()
-                            .text_color(theme.muted_foreground)
-                            .child(styled_output(output, cx)),
-                    )
-                })
-                .when(output.is_none() && step.fetch, |this| {
-                    this.child(
-                        div()
-                            .mt_2()
-                            .text_color(theme.muted_foreground)
-                            .child(t(cx).loading_output),
-                    )
-                })
-                .into_any_element(),
-            StepDetail::Lines(text) => body
-                .font_family(mono.clone())
-                .child(text.clone())
-                .into_any_element(),
-            StepDetail::Tool { input, output, app } => body
-                .font_family(mono.clone())
-                .map(|this| match input {
-                    StepInput::None => this,
-                    StepInput::Text(text) => this.child(div().child(text.clone())),
-                    // Each field's name in muted text, then its value, as upstream lists them.
-                    StepInput::Fields(fields) => this.child(v_flex().gap_0p5().children(
-                        fields.iter().map(|(key, value)| {
-                            h_flex()
-                                .items_start()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_color(theme.muted_foreground)
-                                        .child(key.clone()),
-                                )
-                                .child(div().min_w_0().child(value.clone()))
-                        }),
-                    )),
-                })
-                .when_some(output.clone(), |this, output| {
-                    this.child(
-                        div()
-                            .when(*input != StepInput::None, |this| this.mt_2())
-                            .text_color(theme.muted_foreground)
-                            .child(output),
-                    )
-                })
-                .when(*app, |this| {
-                    this.child(
-                        h_flex()
-                            .mt_2()
-                            .gap_1p5()
-                            .items_start()
-                            .font_family(theme.font_family.clone())
-                            .text_color(theme.muted_foreground)
-                            .child(Icon::new(Lucide::AppWindow).size_3p5().flex_none().mt_0p5())
-                            .child(div().min_w_0().child(t(cx).mcp_app_note)),
-                    )
-                })
-                .when(output.is_none() && step.fetch, |this| {
-                    this.child(
-                        div()
-                            .mt_2()
-                            .text_color(theme.muted_foreground)
-                            .child(t(cx).loading_output),
-                    )
-                })
-                .into_any_element(),
-            StepDetail::Diff(text) => body
-                .font_family(mono.clone())
-                .children(text.lines().map(|line| {
-                    let color = if line.starts_with("+++") || line.starts_with("---") {
-                        theme.muted_foreground
-                    } else if line.starts_with('+') {
-                        theme.success
-                    } else if line.starts_with('-') {
-                        theme.danger
-                    } else if line.starts_with("@@") {
-                        theme.info
-                    } else {
-                        theme.foreground
-                    };
-                    div()
-                        .text_color(color)
-                        .child(SharedString::from(line.to_owned()))
-                }))
-                .into_any_element(),
-            StepDetail::Text(text) => body
-                .text_color(theme.muted_foreground)
-                .child(
-                    TextView::markdown(
-                        SharedString::from(format!("{}-detail", step.id)),
-                        text.clone(),
-                    )
-                    .selectable(true),
-                )
-                .into_any_element(),
-        }
-    });
-    // A diff the stream left out has nothing to show until it arrives.
-    let loading = (expanded && step.fetch && step.detail.is_none()).then(|| {
-        div()
-            .ml(px(28.))
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(t(cx).loading)
-    });
-    v_flex()
-        .gap_1()
-        .child(line)
-        .children(detail)
-        .children(loading)
 }
 
 /// The hover group of a message, whose actions show while it is pointed at.
@@ -2280,16 +1821,6 @@ fn debug_output() -> Option<&'static str> {
     None
 }
 
-/// A command's output in its colors and styles, on the step's background.
-fn styled_output(output: &CommandText, cx: &App) -> StyledText {
-    let highlights = tern_command_output::view::highlights(
-        output.spans.iter().copied(),
-        tern_ui::look::code_surface(cx),
-        cx,
-    );
-    StyledText::new(output.text.clone()).with_highlights(highlights)
-}
-
 /// The user's words as typed, with each file mention shown by its file's
 /// name on a chip-like fill, as upstream draws it.
 /// A message of the user's as typed, its mentions named, with `found`, the
@@ -2327,169 +1858,6 @@ fn user_text(text: &SharedString, found: &[(Range<usize>, bool)], cx: &App) -> A
     StyledText::new(shown)
         .with_highlights(highlights)
         .into_any_element()
-}
-
-/// A sign-in notice's status: a key while it needs a sign-in, a spinner
-/// while one is under way, and how the last one ended.
-fn sign_in_status(state: &NoticeState, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    match state {
-        NoticeState::Needed => Icon::new(Lucide::KeyRound)
-            .size_3p5()
-            .text_color(theme.warning)
-            .into_any_element(),
-        NoticeState::Running => Spinner::new()
-            .xsmall()
-            .color(theme.muted_foreground)
-            .into_any_element(),
-        NoticeState::Failed(_) => Icon::new(Lucide::CircleX)
-            .size_3p5()
-            .text_color(theme.danger)
-            .into_any_element(),
-        NoticeState::SignedIn => Icon::new(Lucide::Check)
-            .size_3()
-            .text_color(theme.success)
-            .into_any_element(),
-    }
-}
-
-/// A sign-in notice's sentence, built from its server's name, which stands
-/// out from the rest, then why the last attempt failed, if it did.
-fn sign_in_label(sign_in: &StepSignIn, cx: &App) -> AnyElement {
-    let t = t(cx);
-    let theme = cx.theme();
-    let (before, after) = match &sign_in.state {
-        NoticeState::Needed => t.mcp_needs_sign_in,
-        NoticeState::Running => t.mcp_signing_in,
-        NoticeState::Failed(_) => t.mcp_sign_in_failed,
-        NoticeState::SignedIn => t.mcp_signed_in,
-    };
-    let reason = match &sign_in.state {
-        NoticeState::Failed(reason) => Some(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_xs()
-                .text_color(theme.danger)
-                .child(SharedString::from(reason.clone())),
-        ),
-        _ => None,
-    };
-    h_flex()
-        .min_w_0()
-        .gap_2()
-        .child({
-            let server = &sign_in.target.server;
-            let text = format!("{before}{server}{after}");
-            let name = HighlightStyle {
-                color: Some(theme.foreground),
-                font_weight: Some(FontWeight::MEDIUM),
-                ..Default::default()
-            };
-            let range = before.len()..before.len() + server.len();
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(theme.muted_foreground)
-                .child(StyledText::new(text).with_highlights([(range, name)]))
-        })
-        .children(reason)
-        .into_any_element()
-}
-
-/// What a sign-in notice offers: Sign In while it needs one, Try Again once
-/// one failed, and nothing while one is under way or done, as upstream's
-/// `McpSignInAction`.
-fn sign_in_action(
-    row: usize,
-    sign_in: &StepSignIn,
-    view: &WeakEntity<ThreadView>,
-    cx: &App,
-) -> Option<AnyElement> {
-    let t = t(cx);
-    let (icon, label) = match sign_in.state {
-        NoticeState::Needed => (Lucide::KeyRound, t.mcp_sign_in),
-        NoticeState::Failed(_) => (Lucide::RotateCcw, t.mcp_try_again),
-        NoticeState::Running | NoticeState::SignedIn => return None,
-    };
-    let (view, target, at) = (
-        view.clone(),
-        sign_in.target.clone(),
-        sign_in.notice_at.clone(),
-    );
-    Some(
-        look::row_button(("mcp-sign-in", row), icon, label)
-            .flex_none()
-            .tooltip((t.mcp_sign_in_title)(&sign_in.target.server))
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                let event = ThreadViewEvent::McpSignIn(target.clone(), at.clone());
-                let _ = view.update(cx, |_, cx| cx.emit(event));
-            })
-            .into_any_element(),
-    )
-}
-
-/// On a notice that an MCP server failed to start: hides that server's
-/// notices of this kind in every thread, which Settings shows again.
-fn mute_action(
-    row: usize,
-    server: &SharedString,
-    failure: McpStartupFailure,
-    cx: &App,
-) -> AnyElement {
-    let t = t(cx);
-    let server = server.clone();
-    look::row_button(("mcp-notice-mute", row), Lucide::BellOff, t.mcp_notice_mute)
-        .flex_none()
-        .tooltip((t.mcp_notice_mute_title)(&server))
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            prefs::set_mcp_notice_muted(&server, failure, true, cx);
-        })
-        .into_any_element()
-}
-
-/// On the latest notice that a server restart cancelled a turn, while the
-/// turn can be continued: Retry, which continues it as the server's own
-/// continuation does, spinning until the run starts or the server refuses.
-fn restart_retry_action(
-    row: usize,
-    retry: &StepRetry,
-    view: &WeakEntity<ThreadView>,
-    cx: &App,
-) -> AnyElement {
-    let t = t(cx);
-    let label = if retry.pending {
-        t.restart_retrying
-    } else {
-        t.restart_retry
-    };
-    let (view, run) = (view.clone(), retry.run.clone());
-    look::row_button(("restart-retry", row), Lucide::RotateCcw, label)
-        .flex_none()
-        .loading(retry.pending)
-        .disabled(retry.pending)
-        .tooltip(t.restart_retry_title)
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            let run = run.clone();
-            let _ = view.update(cx, |view, cx| view.retry_restarted_run(run, cx));
-        })
-        .into_any_element()
-}
-
-/// On the notice of a Claude run a usage limit stopped, while it stays
-/// stopped: a switch to another account, or a way to add one.
-fn switch_account_action(step: &Step, cx: &App) -> Option<AnyElement> {
-    let run = step.usage_limit.as_ref()?;
-    if !tern_providers_view::host::accounts_shown(cx)
-        .limited_runs
-        .contains(run)
-    {
-        return None;
-    }
-    tern_providers_view::switch::switch_control(&step.id, true, cx)
 }
 
 /// Made-up MCP rows for a debug build run with `TERN_DEBUG_MCP` set, after

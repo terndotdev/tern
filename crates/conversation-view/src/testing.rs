@@ -1,0 +1,249 @@
+//! Steps as an agent takes them, with no thread behind them, for tests and
+//! the example. Behind the `testing` feature.
+
+use std::collections::HashSet;
+
+use gpui_kit::SharedString;
+use tern_conversation::mcp::NoticeState;
+use tern_conversation::timeline::{Tone, WorkStatus};
+use tern_conversation::work_log::Action;
+use tern_protocol::ids::{ProviderThreadId, RunId, ThreadId};
+use tern_protocol::mcp::McpSignInStartInput;
+use tern_protocol::thread::McpStartupFailure;
+
+use crate::steps::{
+    CommandText, Group, GroupShape, Step, StepDetail, StepInput, StepRetry, StepSignIn,
+};
+
+/// What a test run printed, in its colors.
+const TEST_OUTPUT: &str = "\u{1b}[1mRUN\u{1b}[0m  v1.6.0 /workspace/sample\n\n \u{1b}[32m✓\u{1b}[0m src/math.test.ts \u{1b}[2m(12 tests)\u{1b}[0m 4ms\n\n\u{1b}[1m Test Files \u{1b}[0m \u{1b}[1;32m1 passed\u{1b}[0m \u{1b}[2m(1)\u{1b}[0m\n";
+
+/// A diff of one file, as an edit shows it.
+const DIFF: &str = "--- a/src/math.ts\n+++ b/src/math.ts\n@@ -1,3 +1,7 @@\n export function sum(a: number, b: number) {\n   return a + b;\n }\n+\n+export function clamp(value: number, low: number, high: number) {\n+  return Math.min(Math.max(value, low), high);\n+}\n";
+
+/// A step that did what it was asked, with nothing else to offer.
+fn step(id: &str, label: &str, action: Action, detail: Option<StepDetail>) -> Step {
+    Step {
+        id: id.to_owned().into(),
+        label: label.to_owned().into(),
+        action,
+        failed: false,
+        detail,
+        fetch: false,
+        status: WorkStatus::Completed,
+        tone: Tone::Tool,
+        server: None,
+        sign_in: None,
+        mute: None,
+        usage_limit: None,
+        retry: None,
+    }
+}
+
+/// One step, shown as it is.
+fn single(step: Step) -> Group {
+    Group {
+        id: step.id.clone(),
+        steps: [step].into(),
+        shape: GroupShape::Single,
+        open: false,
+        images: [].into(),
+    }
+}
+
+/// A turn's steps: the turn under way on the command it runs, a finished
+/// group open to its steps with one that failed, a closed group of edits,
+/// an edit, a thought, an MCP tool call with an app tern cannot show, a
+/// sign-in notice whose notices can be hidden, an error a retry continues,
+/// and a declined command.
+pub fn groups() -> Vec<Group> {
+    let running = Step {
+        status: WorkStatus::InProgress,
+        ..step(
+            "live-test",
+            "cargo test",
+            Action::Command,
+            Some(StepDetail::Command {
+                input: "cargo test".into(),
+                output: None,
+            }),
+        )
+    };
+    let read = step(
+        "live-read",
+        "Read Cargo.toml",
+        Action::Read,
+        Some(StepDetail::Code(
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\n".into(),
+        )),
+    );
+    let tests = step(
+        "summary-test",
+        "vp test run",
+        Action::Command,
+        Some(StepDetail::Command {
+            input: "vp test run".into(),
+            output: Some(CommandText::finished(None, TEST_OUTPUT)),
+        }),
+    );
+    let lint = Step {
+        failed: true,
+        status: WorkStatus::Failed,
+        ..step(
+            "summary-lint",
+            "vp lint",
+            Action::Command,
+            Some(StepDetail::Command {
+                input: "vp lint".into(),
+                output: Some(CommandText::finished(
+                    None,
+                    "src/math.ts:6:3  error  Missing return type\n",
+                )),
+            }),
+        )
+    };
+    let tasks = step(
+        "summary-tasks",
+        "Tasks 2/3",
+        Action::Update,
+        Some(StepDetail::Lines(
+            "✓ Read the package manifest\n✓ Add a clamp helper\n○ Run the tests".into(),
+        )),
+    );
+    let edits = ["src/math.ts", "src/index.ts"].map(|path| {
+        step(
+            &format!("edit-{path}"),
+            &format!("Edited {path}"),
+            Action::Edit,
+            None,
+        )
+    });
+    let tool = Step {
+        server: Some("notion".into()),
+        ..step(
+            "tool-search",
+            "search",
+            Action::Mcp,
+            Some(StepDetail::Tool {
+                input: StepInput::Fields(
+                    [("query", "Q4 roadmap"), ("limit", "5")]
+                        .map(|(key, value)| (key.into(), value.into()))
+                        .into(),
+                ),
+                output: Some("Found 2 pages:\n- Q4 roadmap\n- Roadmap archive".into()),
+                app: true,
+            }),
+        )
+    };
+    let sign_in = Step {
+        tone: Tone::Info,
+        status: WorkStatus::Idle,
+        sign_in: Some(StepSignIn {
+            target: McpSignInStartInput {
+                thread_id: ThreadId("thread-1".to_owned()),
+                provider_thread_id: ProviderThreadId("provider-thread-1".to_owned()),
+                server: "linear".to_owned(),
+            },
+            notice_at: Some("2026-12-18T09:00:00.000Z".to_owned()),
+            state: NoticeState::Needed,
+        }),
+        mute: Some(("linear".into(), McpStartupFailure::SignIn)),
+        ..step(
+            "notice-sign-in",
+            "The linear MCP server needs you to sign in.",
+            Action::Update,
+            None,
+        )
+    };
+    let restarted = Step {
+        tone: Tone::Error,
+        status: WorkStatus::Failed,
+        retry: Some(StepRetry {
+            run: RunId("run-2".to_owned()),
+            pending: false,
+        }),
+        ..step(
+            "notice-restart",
+            "The server restarted, so the turn stopped.",
+            Action::Update,
+            None,
+        )
+    };
+    let declined = Step {
+        status: WorkStatus::Declined,
+        failed: true,
+        ..step(
+            "declined-push",
+            "git push --force",
+            Action::Command,
+            Some(StepDetail::Command {
+                input: "git push --force".into(),
+                output: None,
+            }),
+        )
+    };
+    vec![
+        Group {
+            id: read.id.clone(),
+            steps: [read, running].into(),
+            shape: GroupShape::Live {
+                label: "Running cargo test".into(),
+                action: Action::Command,
+                running: true,
+            },
+            open: false,
+            images: [].into(),
+        },
+        Group {
+            id: tests.id.clone(),
+            steps: [tasks, tests, lint].into(),
+            shape: GroupShape::Summary {
+                text: "Ran 2 commands and updated the tasks".into(),
+                failed: 1,
+                action: None,
+            },
+            open: true,
+            images: [].into(),
+        },
+        Group {
+            id: edits[0].id.clone(),
+            steps: edits.into(),
+            shape: GroupShape::Summary {
+                text: "Edited 2 files".into(),
+                failed: 0,
+                action: Some(Action::Edit),
+            },
+            open: false,
+            images: [].into(),
+        },
+        single(step(
+            "edit-diff",
+            "Edited src/math.ts",
+            Action::Edit,
+            Some(StepDetail::Diff(DIFF.into())),
+        )),
+        single(Step {
+            tone: Tone::Thinking,
+            ..step(
+                "thought",
+                "The user wants a clamp helper beside sum.",
+                Action::Thinking,
+                Some(StepDetail::Text(
+                    "The user wants a **clamp** helper beside `sum`, then the tests.".into(),
+                )),
+            )
+        }),
+        single(tool),
+        single(sign_in),
+        single(restarted),
+        single(declined),
+    ]
+}
+
+/// The steps of [`groups`] that start open to their detail.
+pub fn expanded() -> HashSet<SharedString> {
+    ["summary-test", "summary-lint", "edit-diff", "tool-search"]
+        .into_iter()
+        .map(SharedString::from)
+        .collect()
+}
