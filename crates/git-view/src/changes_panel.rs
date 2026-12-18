@@ -552,6 +552,8 @@ impl ChangesPanel {
         div()
             .flex_none()
             .h(px(FILE_ROW_HEIGHT * count.min(FILE_ROWS) as f32))
+            // The rows' fills sit 4px in, as the Files tab's.
+            .px_1()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(list)
@@ -805,9 +807,11 @@ fn file_row(
     let (path, exists) = (file.path.clone(), file.status != FileStatus::Deleted);
     h_flex()
         .id(("changed-file", index))
+        .w_full()
         .h(px(FILE_ROW_HEIGHT))
-        // 8px in, the border's 1px included.
-        .px(px(7.))
+        // The text 8px from the panel's edge, with the list's 4px and the
+        // border's 1px.
+        .px(px(3.))
         .gap_2()
         .text_xs()
         .cursor_pointer()
