@@ -12,8 +12,9 @@
 //! which threads settle on their own and when in `settlement`, what usage-limit recovery
 //! decides in `limit_recovery`, where a fresh context starts and what a provider switch hands
 //! over in `switch`, what the pull request watch and link commands decide and which queued
-//! wakes they leave current in `watches`, and what a title generation reads and its completion
-//! writes in `titles`.
+//! wakes they leave current in `watches`, what a title generation reads and its completion
+//! writes in `titles`, and how provider-native subagents end and what a single subagent's Stop
+//! requires in `subagents`.
 
 use serde_json::{Value, json};
 
@@ -37,6 +38,7 @@ mod settlement;
 mod side_chat;
 mod start;
 mod stop;
+mod subagents;
 mod switch;
 mod titles;
 mod watches;
