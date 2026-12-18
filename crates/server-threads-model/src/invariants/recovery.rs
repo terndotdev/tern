@@ -152,7 +152,7 @@ fn task(draw: &mut Draw) -> Value {
     })
 }
 
-fn projection(draw: &mut Draw) -> Projection {
+pub(super) fn projection(draw: &mut Draw) -> Projection {
     let thread = thread(draw);
     let runs: Vec<Record> = (1..=draw.below(6))
         .map(|ordinal| run(draw, ordinal))
