@@ -32,7 +32,30 @@ pub(super) struct FileSave {
     timer: Option<Task<()>>,
     /// The file as it is on disk now, when it changed after the edits not
     /// saved yet: kept until the user overwrites it or reloads it.
-    newer: Option<String>,
+    newer: Option<Newer>,
+}
+
+/// A file on disk that changed after the edits not saved yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Newer {
+    /// Its text now, which a reload shows.
+    Text(String),
+    /// It grew past what the server reads whole, so tern cannot tell what
+    /// changed: a reload reads it again, and it opens read-only.
+    TooLarge,
+}
+
+/// What a save with auto save off finds on disk, `read` before the write,
+/// when tern last saw the file as `seen`: whether it changed since. A file
+/// cut short cannot be compared and counts as changed, so the larger file
+/// is not replaced without asking. One that cannot be read, such as one
+/// deleted, is written as it would be with auto save on.
+fn changed_since(seen: u64, read: Option<ReadFileResult>) -> Option<Newer> {
+    let read = read?;
+    if read.truncated {
+        return Some(Newer::TooLarge);
+    }
+    (fingerprint(&read.contents) != seen).then_some(Newer::Text(read.contents))
 }
 
 /// The server's answer to one write.
@@ -327,7 +350,7 @@ impl Workspace {
         };
         let seen = self.file_disk.get(target);
         if !prefs::auto_save(cx) && seen.is_some_and(|seen| *seen != read) {
-            save.newer = Some(contents.to_owned());
+            save.newer = Some(Newer::Text(contents.to_owned()));
             self.mark_files(target);
         }
     }
@@ -418,7 +441,16 @@ impl Workspace {
         else {
             return;
         };
-        self.file_disk.insert(target.clone(), fingerprint(&newer));
+        match newer {
+            // Saved over what the user saw, should it change once more.
+            Newer::Text(newer) => {
+                self.file_disk.insert(target.clone(), fingerprint(&newer));
+            }
+            // Nothing to compare with: written as the user chose.
+            Newer::TooLarge => {
+                self.file_disk.remove(&target);
+            }
+        }
         self.mark_files(&target);
         self.save_file(&target, cx);
     }
@@ -436,9 +468,21 @@ impl Workspace {
             return;
         };
         save.queue.discard();
+        let path = self
+            .active_file()
+            .map(|file| file.path().to_string())
+            .unwrap_or_default();
+        let Newer::Text(newer) = newer else {
+            // Read again, it opens cut short and read-only in place of the
+            // edits.
+            self.file_disk.remove(&target);
+            self.mark_files(&target);
+            self.pump_save(target.clone(), cx);
+            self.read_for_panel(target.cwd, path, None);
+            return;
+        };
         self.file_disk.insert(target.clone(), fingerprint(&newer));
-        let path = self.active_file().map(|file| file.path().to_string());
-        let fresh = FilePanel::new(path.unwrap_or_default(), None, newer, false);
+        let fresh = FilePanel::new(path, None, newer, false);
         for open in std::iter::once(&mut self.panel)
             .chain(self.panels.away_mut())
             .flat_map(own_panel::ThreadPanel::open_files_mut)
@@ -480,6 +524,14 @@ impl Workspace {
             })
     }
 
+    /// Whether the edits of the file at `target` go through `backend`.
+    #[cfg(test)]
+    pub(super) fn saves_through(&self, target: &SaveTarget, backend: &Backend) -> bool {
+        self.file_saves
+            .get(target)
+            .is_some_and(|save| save.backend.same_backend(backend))
+    }
+
     /// Whether an edit is on its way to the server, not waiting for the
     /// user to pause.
     #[cfg(test)]
@@ -508,6 +560,16 @@ impl Workspace {
         target
             .and_then(|target| self.file_saves.get(target))
             .is_some_and(|save| save.queue.pending())
+    }
+
+    /// Sends the edits waiting for the server at `key` through `backend`, its
+    /// new connection, as one paired again or added back after removal.
+    pub(super) fn rebind_file_saves(&mut self, key: &ServerKey, backend: &Backend) {
+        for (target, save) in &mut self.file_saves {
+            if target.server == key.origin() {
+                save.backend = backend.clone();
+            }
+        }
     }
 
     /// Forgets how the file at `target` was on disk, once no tab shows it
@@ -583,14 +645,10 @@ impl Workspace {
                     },
                 );
                 cx.spawn(async move |this, cx| {
-                    // A file that cannot be read now, such as one deleted,
-                    // is written as it would be with auto save on.
-                    if let Ok(Ok(now)) = read.await
-                        && !now.truncated
-                        && fingerprint(&now.contents) != seen
-                    {
+                    let now = read.await.ok().and_then(Result::ok);
+                    if let Some(newer) = changed_since(seen, now) {
                         let _ = this.update(cx, |this, cx| {
-                            this.file_changed_on_disk(target, revision, now.contents, cx)
+                            this.file_changed_on_disk(target, revision, newer, cx)
                         });
                         return;
                     }
@@ -610,7 +668,7 @@ impl Workspace {
         &mut self,
         target: SaveTarget,
         revision: u64,
-        newer: String,
+        newer: Newer,
         cx: &mut Context<Self>,
     ) {
         let Some(save) = self.file_saves.get_mut(&target) else {
@@ -677,6 +735,38 @@ impl Workspace {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod changed_tests {
+    use super::{Newer, ReadFileResult, changed_since, fingerprint};
+
+    fn read(contents: &str, truncated: bool) -> Option<ReadFileResult> {
+        Some(ReadFileResult {
+            relative_path: "a.rs".into(),
+            contents: contents.into(),
+            truncated,
+            read_only: false,
+        })
+    }
+
+    #[test]
+    fn a_save_asks_unless_the_file_on_disk_is_as_tern_left_it() {
+        let seen = fingerprint("as left");
+        assert_eq!(changed_since(seen, read("as left", false)), None);
+        assert_eq!(
+            changed_since(seen, read("changed", false)),
+            Some(Newer::Text("changed".into()))
+        );
+        // Grown past what the server reads whole: it cannot be compared,
+        // so it is not replaced without asking.
+        assert_eq!(
+            changed_since(seen, read("as left", true)),
+            Some(Newer::TooLarge)
+        );
+        // Gone or unreadable: written as auto save would.
+        assert_eq!(changed_since(seen, None), None);
     }
 }
 

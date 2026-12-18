@@ -931,10 +931,24 @@ impl Workspace {
 
     /// Starts following `endpoint`'s server beside the others, and makes it
     /// the active one.
+    /// Pairing again with the server on screen replaces its connection and
+    /// closes the panels, so it asks first about their edits not saved.
     fn connect(&mut self, endpoint: Endpoint, cx: &mut Context<Self>) {
-        if let Some(key) = self.follow(endpoint, cx) {
-            self.switch_server(key, |_, _| {}, cx);
-        }
+        let again = self.servers.is_active(&ServerKey(endpoint.origin.clone()));
+        let unsaved = if again {
+            self.unsaved_shown(cx)
+        } else {
+            Vec::new()
+        };
+        self.ask_unsaved(
+            unsaved,
+            move |this, cx| {
+                if let Some(key) = this.follow(endpoint, cx) {
+                    this.switch_server(key, |_, _| {}, cx);
+                }
+            },
+            cx,
+        );
     }
 
     fn connection_error(&mut self, error: SharedString) {
@@ -1010,6 +1024,9 @@ impl Workspace {
             }
         });
         self.sidebar_epoch += 1;
+        // Edits still waiting for this server go through the new connection,
+        // as the one they had stops.
+        self.rebind_file_saves(&key, &backend);
         // A server it replaces stops as its backend and events drop.
         self.servers.insert(
             key.clone(),

@@ -212,6 +212,40 @@ fn leave_in_scratch(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn pairing_again_asks_and_keeps_the_edits_on_the_new_connection() {
+    run("pair_again_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn pair_again_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    edit(&workspace, "edited", cx);
+    // Pairing again with the server on screen asks before its panels close.
+    workspace.update(cx, |this, cx| {
+        let endpoint = tern_core::Endpoint {
+            origin: SERVER.into(),
+            bearer_token: "again".into(),
+        };
+        this.connect(endpoint, cx);
+    });
+    draw(cx);
+    click("dialog-cancel", cx);
+    assert!(tab_open(&workspace, cx));
+    assert_eq!(state(&workspace, cx), (Some("edited".into()), false));
+
+    // The new connection carries the edits still waiting.
+    let backend = Backend::unconnected();
+    workspace.update(cx, |this, cx| {
+        let (_, events) = tokio::sync::mpsc::unbounded_channel();
+        let started = Ok((backend.clone(), events));
+        this.finish_start(ServerKey(SERVER.into()), "again".into(), started, cx);
+        assert!(this.saves_through(&target(), &backend));
+    });
+    assert_eq!(state(&workspace, cx), (Some("edited".into()), false));
+}
+
+#[test]
 fn a_file_changed_on_disk_is_not_overwritten_without_asking() {
     run("disk_in_scratch");
 }
