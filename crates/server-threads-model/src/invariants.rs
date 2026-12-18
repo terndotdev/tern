@@ -5,8 +5,8 @@
 //! from a message writes in `begin`, how a run's turn starts in `start`, what stopping a thread's
 //! work decides in `stop`, what answering a runtime request decides in `respond`, what a
 //! context handoff carries and which a run delivers in `handoff`, what recovery decides after a
-//! restart or shutdown, with the cut work it notes, in `recovery`, and the events its reconcile
-//! builds in `reconcile`.
+//! restart or shutdown, with the cut work it notes, in `recovery`, the events its reconcile
+//! builds in `reconcile`, and what rewinding a thread to a checkpoint decides in `rollback`.
 
 use serde_json::{Value, json};
 
@@ -23,6 +23,7 @@ mod queue;
 mod reconcile;
 mod recovery;
 mod respond;
+mod rollback;
 mod start;
 mod stop;
 

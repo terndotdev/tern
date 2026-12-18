@@ -406,7 +406,7 @@ The harness `crates/server/tests/own_tracked_folders.rs` does the same for track
 
 ### Rewinding in own mode
 
-PR 10e: `checkpoint.rollback` and its `provider-thread.rollback` effect (`crates/server-threads/src/turns/rollback.rs`), ported from `dispatchCheckpointRollback`, `dispatchCheckpointRollbackFail` and `CheckpointRollbackService.execute`:
+PR 10e: `checkpoint.rollback` and its `provider-thread.rollback` effect (`crates/server-threads/src/turns/rollback.rs`, with what it decides of the records it reads in `crates/server-threads-model/src/turns/rollback.rs`), ported from `dispatchCheckpointRollback`, `dispatchCheckpointRollbackFail` and `CheckpointRollbackService.execute`:
 
 - **The command** checks the thread's active provider thread and session, the provider's rollback capabilities and the target checkpoint as upstream does, records the request on the thread (`rollbackRequestId`, the last failure cleared), and queues `provider-thread.rollback`.
 - **The effect** reads the rollback context (`getCheckpointRollbackContext`), opens the thread's session if none is live, and, when runs follow the target, rolls the provider's conversation back through the adapter (`rollbackThread`). Then it restores the files (`tern-server-vcs::checkpoints::Checkpoints::restore`) and deletes the refs of the checkpoints after the target, and writes the provider thread the provider returned, those checkpoints `stale`, and the runs after the target and their root nodes `rolled_back`. A rollback that fails sends `checkpoint.rollback.fail`, which shows upstream's message on the thread: Git's index lock explained, anything else the generic one. Upstream retries the effect first, as it retries every effect; own mode tries once, as it does every effect.
