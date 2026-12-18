@@ -25,6 +25,7 @@ use tern_core::panel::{ToolLayout, ToolTab};
 use tern_explorer::kept::Kept;
 use tern_l10n::Locale;
 use tern_notifications::mode::NotificationMode;
+use tern_preview::links::OpenLinksWith;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::thread::McpStartupFailure;
@@ -47,6 +48,8 @@ pub struct Prefs {
     pub account_display_orders: Arc<DisplayOrders>,
     /// Where files named in the conversation open.
     pub open_files_with: OpenWith,
+    /// Where web links in the conversation open.
+    pub open_links_with: OpenLinksWith,
     /// Light or dark.
     pub appearance: Appearance,
     /// Saved custom palettes and the choice for each appearance.
@@ -149,6 +152,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             open_files_with: OpenWith::default(),
+            open_links_with: OpenLinksWith::default(),
             appearance: Appearance::default(),
             themes: Arc::default(),
             language: Language::default(),
@@ -361,6 +365,9 @@ fn parse(text: &str) -> Prefs {
         open_files_with: key("openFilesWith")
             .and_then(OpenWith::from_key)
             .unwrap_or_default(),
+        open_links_with: key("openLinksWith")
+            .and_then(OpenLinksWith::from_key)
+            .unwrap_or_default(),
         appearance: key("appearance")
             .and_then(Appearance::from_key)
             .unwrap_or_default(),
@@ -541,6 +548,7 @@ fn written(prefs: &Prefs) -> String {
     let fields = [
         ("accountDisplayOrders", json!(*prefs.account_display_orders)),
         ("openFilesWith", json!(prefs.open_files_with.key())),
+        ("openLinksWith", json!(prefs.open_links_with.key())),
         ("appearance", json!(prefs.appearance.key())),
         ("themes", prefs.themes.to_json()),
         ("language", json!(prefs.language.key())),
@@ -703,6 +711,11 @@ pub fn get(cx: &App) -> Prefs {
 /// Sets where files open, and keeps it for the next launch.
 pub fn set_open_files_with(choice: OpenWith, cx: &mut App) {
     update(cx, |prefs| prefs.open_files_with = choice);
+}
+
+/// Sets where web links open, and keeps it for the next launch.
+pub fn set_open_links_with(choice: OpenLinksWith, cx: &mut App) {
+    update(cx, |prefs| prefs.open_links_with = choice);
 }
 
 /// Sets the language, and keeps it for the next launch.
@@ -1219,6 +1232,16 @@ mod tests {
     }
 
     #[test]
+    fn web_links_open_in_the_browser_until_the_user_picks_tern() {
+        assert_eq!(parse("{}").open_links_with, OpenLinksWith::Browser);
+        let prefs = Prefs {
+            open_links_with: OpenLinksWith::Tern,
+            ..Prefs::default()
+        };
+        assert_eq!(parse(&written(&prefs)), prefs);
+    }
+
+    #[test]
     fn list_continuation_is_on_for_old_prefs_and_saves_an_explicit_off() {
         let old = r#"{"appearance":"dark","chatWidth":"wide"}"#;
         let mut prefs = parse(old);
@@ -1241,7 +1264,7 @@ mod tests {
     #[test]
     fn unknown_values_take_their_defaults() {
         let prefs = parse(
-            r#"{"openFilesWith": "vim", "appearance": "sepia", "language": "fr",
+            r#"{"openFilesWith": "vim", "openLinksWith": "safari", "appearance": "sepia", "language": "fr",
                 "notifications": "yes", "chatWidth": "huge", "textSize": 40,
                 "panelWidth": 20, "threadPanelPinned": "no", "deviceFrame": 1,
                 "xcodePath": ""}"#,

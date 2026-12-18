@@ -1,0 +1,94 @@
+//! Where a web link clicked in the conversation opens: in a browser tab of
+//! tern's panel, or in the system's default browser.
+
+use url::Url;
+
+use crate::address::Target;
+
+/// Where the user opens web links from the conversation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OpenLinksWith {
+    /// In a browser tab of tern's panel.
+    Tern,
+    /// In the system's default browser, as tern always did.
+    #[default]
+    Browser,
+}
+
+impl OpenLinksWith {
+    pub const ALL: [OpenLinksWith; 2] = [OpenLinksWith::Tern, OpenLinksWith::Browser];
+
+    /// The name settings store.
+    pub fn key(self) -> &'static str {
+        match self {
+            OpenLinksWith::Tern => "tern",
+            OpenLinksWith::Browser => "browser",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|choice| choice.key() == key)
+    }
+
+    /// What a browser tab opens for `href` under this choice, or `None` when
+    /// the system opens it: by choice, because this platform has no browser
+    /// tab (`tab_supported` off), or because `href` is not a web page, such
+    /// as a `mailto:` link or another app's scheme.
+    pub fn tab_for(self, href: &str, tab_supported: bool) -> Option<Target> {
+        if self != OpenLinksWith::Tern || !tab_supported {
+            return None;
+        }
+        web_page(href).map(Target::Web)
+    }
+}
+
+/// The page `href` names, if it is an `http` or `https` address with a host.
+fn web_page(href: &str) -> Option<String> {
+    let url = Url::parse(href.trim()).ok()?;
+    let web = matches!(url.scheme(), "http" | "https");
+    (web && url.host().is_some()).then(|| url.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn web_pages_open_in_a_tab_only_when_chosen_and_supported() {
+        let page = "https://example.com/docs?q=1#top";
+        assert_eq!(
+            OpenLinksWith::Tern.tab_for(page, true),
+            Some(Target::Web(page.to_owned()))
+        );
+        assert_eq!(
+            OpenLinksWith::Tern.tab_for(" http://localhost:3000 ", true),
+            Some(Target::Web("http://localhost:3000/".to_owned()))
+        );
+        assert_eq!(OpenLinksWith::Browser.tab_for(page, true), None);
+        // Without a browser tab the system's browser opens it.
+        assert_eq!(OpenLinksWith::Tern.tab_for(page, false), None);
+    }
+
+    #[test]
+    fn other_schemes_go_to_the_system() {
+        for href in [
+            "mailto:someone@example.com",
+            "tel:+15551234",
+            "slack://open",
+            "ftp://example.com/file",
+            "javascript:alert(1)",
+            "not a link",
+        ] {
+            assert_eq!(OpenLinksWith::Tern.tab_for(href, true), None, "{href}");
+        }
+    }
+
+    #[test]
+    fn the_choice_reads_back_from_its_key() {
+        assert_eq!(OpenLinksWith::default(), OpenLinksWith::Browser);
+        for choice in OpenLinksWith::ALL {
+            assert_eq!(OpenLinksWith::from_key(choice.key()), Some(choice));
+        }
+        assert_eq!(OpenLinksWith::from_key("safari"), None);
+    }
+}

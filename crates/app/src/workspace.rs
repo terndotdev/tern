@@ -1426,8 +1426,9 @@ impl Workspace {
     }
 
     /// Opens a link from the conversation: a thread an agent linked to in
-    /// tern, a web page in the browser, a file where the user chose to open
-    /// files.
+    /// tern, a web page where the user chose to open links, a file where the
+    /// user chose to open files. Any other link, such as `mailto:`, goes to
+    /// the system.
     pub fn open_link(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
         if thread_links::scheme_len(href.trim_start().as_bytes()).is_some() {
             if let Some(link) = thread_links::parse(href) {
@@ -1440,7 +1441,13 @@ impl Workspace {
         }
         let folder = self.thread_folder();
         let Some(link) = file_links::parse(href, folder.as_deref()) else {
-            cx.open_url(href);
+            let tab = prefs::get(cx)
+                .open_links_with
+                .tab_for(href, tern_preview_view::host::SUPPORTED);
+            match tab {
+                Some(page) => self.open_in_preview(page, window, cx),
+                None => cx.open_url(href),
+            }
             return;
         };
         let path = std::path::Path::new(&link.path);

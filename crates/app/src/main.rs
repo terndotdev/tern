@@ -22,6 +22,7 @@ use tern_conversation::file_links::OpenWith;
 use tern_core::Endpoint;
 use tern_git_view::CopyPullRequestNumber;
 use tern_git_view::text::t as git_text;
+use tern_preview::links::OpenLinksWith;
 use tern_search_view::text::t as search_text;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
 use tern_sidebar_view::text::t as sidebar_text;
@@ -125,6 +126,10 @@ gpui_kit::actions!(
         OpenFilesInFinder,
         /// Opens files named in the conversation in the default browser.
         OpenFilesInBrowser,
+        /// Opens web links in the conversation in a browser tab of the panel.
+        OpenLinksInTern,
+        /// Opens web links in the conversation in the default browser.
+        OpenLinksInBrowser,
         /// Draws tern light or dark as macOS is set.
         AppearanceSystem,
         /// Draws tern light.
@@ -169,6 +174,7 @@ fn servers() -> saved::Saved {
 pub(crate) fn set_menus(cx: &mut App) {
     let Prefs {
         open_files_with: open_with,
+        open_links_with,
         appearance,
         language,
         notification_mode,
@@ -202,6 +208,15 @@ pub(crate) fn set_menus(cx: &mut App) {
             os_action: None,
             checked: open_with == choice,
             disabled: false,
+        };
+    // Without a browser tab in the panel, links open only in the browser.
+    let link =
+        |label: &'static str, action: Box<dyn Action>, choice: OpenLinksWith| MenuItem::Action {
+            name: label.into(),
+            action,
+            os_action: None,
+            checked: open_links_with == choice,
+            disabled: choice == OpenLinksWith::Tern && !tern_preview_view::host::SUPPORTED,
         };
     cx.set_menus([
         Menu::new("tern").items([
@@ -279,6 +294,18 @@ pub(crate) fn set_menus(cx: &mut App) {
                     t.open_in_browser,
                     Box::new(OpenFilesInBrowser),
                     OpenWith::Browser,
+                ),
+            ])),
+            MenuItem::submenu(Menu::new(t.menu_open_links).items([
+                link(
+                    t.open_in_tern,
+                    Box::new(OpenLinksInTern),
+                    OpenLinksWith::Tern,
+                ),
+                link(
+                    t.open_in_default_browser,
+                    Box::new(OpenLinksInBrowser),
+                    OpenLinksWith::Browser,
                 ),
             ])),
             MenuItem::separator(),
@@ -491,6 +518,16 @@ fn main() -> std::process::ExitCode {
             cx.on_action(move |_: &OpenFilesInFinder, cx| finder(cx));
             let browser = choose(OpenWith::Browser);
             cx.on_action(move |_: &OpenFilesInBrowser, cx| browser(cx));
+            let open_links = |choice: OpenLinksWith| {
+                move |cx: &mut App| {
+                    prefs::set_open_links_with(choice, cx);
+                    set_menus(cx);
+                }
+            };
+            let links_in_tern = open_links(OpenLinksWith::Tern);
+            cx.on_action(move |_: &OpenLinksInTern, cx| links_in_tern(cx));
+            let links_in_browser = open_links(OpenLinksWith::Browser);
+            cx.on_action(move |_: &OpenLinksInBrowser, cx| links_in_browser(cx));
             let look = |choice: Appearance| {
                 move |cx: &mut App| {
                     prefs::set_appearance(choice, cx);
