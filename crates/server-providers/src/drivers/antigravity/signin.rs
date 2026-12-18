@@ -385,6 +385,23 @@ impl Drop for AbortOnDrop {
     }
 }
 
+// The registry can retire an instance while its sessions stop or agy starts.
+// A replacement with the same id shares the directory, but not the old request.
+fn ensure_current(core: &Arc<Core>, operation: &str) -> Result<(), Failure> {
+    if core
+        .shared
+        .core(&core.id)
+        .is_some_and(|live| Arc::ptr_eq(&live, core))
+    {
+        Ok(())
+    } else {
+        Err(Failure::setup(
+            operation,
+            "This provider instance is no longer available.",
+        ))
+    }
+}
+
 /// `runSignIn`, after the sessions stopped: the code sign-in when it applies, then a throwaway
 /// session that proves the sign-in and lists the models.
 async fn sign_in(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
@@ -426,6 +443,7 @@ async fn code_login(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
         .tempdir()
         .map_err(|_| failed("Could not create an Antigravity setup workspace."))?;
     let prepared = core.prepare(&core.settings.environment).await?;
+    ensure_current(core, "start")?;
     let mut env = prepared.env.clone();
     env.remove("DISPLAY");
     env.remove("WAYLAND_DISPLAY");
@@ -499,6 +517,7 @@ async fn code_login(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
 
 /// The sign-out's work: agy forgets the sign-in, then the account goes from the status.
 async fn logout(core: &Arc<Core>) -> Result<(), Failure> {
+    ensure_current(core, "logout")?;
     let runtime = disposable(core, None).await?;
     let result = async {
         let initialized = runtime.runtime.initialize().await.map_err(Failure::Acp)?;
@@ -508,6 +527,7 @@ async fn logout(core: &Arc<Core>) -> Result<(), Failure> {
                 "This Antigravity version does not support sign-out. Update the provider.",
             ));
         }
+        ensure_current(core, "logout")?;
         runtime
             .runtime
             .request("logout", json!({}))

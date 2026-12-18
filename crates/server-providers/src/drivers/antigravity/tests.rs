@@ -8,6 +8,8 @@ use super::*;
 use crate::auth::flow::StopSessions;
 use crate::driver::UsageAccess;
 
+mod accounts;
+
 /// A stand-in for `agy`: its version, its usage, the code sign-in of `acp --login`, and an ACP
 /// agent with two models that needs the sign-in and can forget it. A stored sign-in that says
 /// "expired" is one it refuses. It notes each run and each ACP request in `acp.log` beside it.
@@ -68,6 +70,10 @@ for line in sys.stdin:
         result = {"protocolVersion": 1, "agentInfo": {"name": "agy", "version": "1.5.12"},
                   "agentCapabilities": {"loadSession": True, "auth": {"logout": True}}}
     elif method == "logout":
+        if os.path.exists(os.path.join(home, "refuse-logout")):
+            print(json.dumps({"jsonrpc": "2.0", "id": message["id"],
+                              "error": {"code": -32603, "message": "fake refusal"}}), flush=True)
+            continue
         os.remove(token)
     elif method == "session/new":
         result = {"sessionId": "6f1c2a52-8a1e-4d7a-9c2b-1d2e3f4a5b6c", "configOptions": config(),
@@ -154,11 +160,15 @@ impl Fixture {
     }
 
     async fn instance(&self, config: Value) -> Arc<dyn Instance> {
+        self.named_instance("antigravity", config).await
+    }
+
+    async fn named_instance(&self, id: &str, config: Value) -> Arc<dyn Instance> {
         let path = format!("{}:/usr/bin:/bin", self.dir.path().join("bin").display());
         let variable = |name: &str, value: &str| json!({ "name": name, "value": value });
         self.driver
             .create(CreateInput {
-                instance_id: "antigravity".into(),
+                instance_id: id.into(),
                 display_name: None,
                 accent_color: None,
                 environment: json!([
