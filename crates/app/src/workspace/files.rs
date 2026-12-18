@@ -7,6 +7,7 @@ use tern_conversation::file_links::FileLink;
 use tern_conversation_view::file_panel::FilePanel;
 use tern_core::RpcError;
 use tern_core::panel::PanelTab;
+use tern_explorer_view::files_tab::{self, ShownFile};
 use tern_explorer_view::panel::{FilesEvent, FilesPanel, absolute_path};
 use tern_protocol::project::{
     LIST_ENTRIES, ListEntriesResult, SEARCH_ENTRIES, SearchEntriesResult,
@@ -14,8 +15,7 @@ use tern_protocol::project::{
 
 use super::*;
 
-/// What a drag on the edge of the tree beside a file carries.
-pub(super) struct FilesPaneResize;
+pub(super) use tern_explorer_view::files_tab::FilesPaneResize;
 
 /// One Files tab.
 pub(super) struct FilesTab {
@@ -271,105 +271,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A Files tab: the tree alone, or under the crumbs of the folder
-    /// they went to, or beside the file it shows.
-    pub(super) fn render_files_tab(
-        &mut self,
-        id: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let tab = self.files_tab(id)?;
-        let panel = tab.panel.clone();
-        let previewing = panel.read(cx).previewing() && tab.preview.is_some();
-        if !previewing {
-            let subheader = panel.update(cx, |panel, cx| panel.render_subheader(Vec::new(), cx));
-            return Some(
-                v_flex()
-                    .id(("files-tab", id))
-                    .size_full()
-                    .children(subheader)
-                    .child(div().flex_1().min_h_0().child(panel))
-                    .into_any_element(),
-            );
-        }
-        let menu = self.file_menu(cx);
-        let file = self
-            .panel
-            .files_tabs
-            .iter_mut()
-            .find(|tab| tab.id == id)?
-            .preview
-            .as_mut()?;
-        let parts = file.render_parts(menu, &self.file_focus, window, cx);
-        let subheader = panel.update(cx, |panel, cx| panel.render_subheader(parts.actions, cx));
-        // A tool panel made narrower takes from the tree before the file, so
-        // the file and its find bar keep room to show.
-        let available = self
-            .docks
-            .as_ref()
-            .map(|layout| layout.tools_right_and_width().1);
-        let (explorer, width) = {
-            let panel = panel.read(cx);
-            let width = available.map_or(panel.pane_width(), |available| {
-                panel.pane_width_within(available)
-            });
-            (panel.explorer_open(), width)
-        };
-        let border = cx.theme().border.opacity(0.6);
-        let dragging = self.files_pane_dragged;
-        let pane = explorer.then(|| {
-            div()
-                .relative()
-                .flex_none()
-                .w(width)
-                .h_full()
-                .border_l_1()
-                .border_color(border)
-                .child(panel.clone())
-                .child(
-                    // The tree's left edge, dragged to resize it.
-                    right_panel::resize_edge("files-pane-edge", dragging, cx)
-                        .left(px(-3.))
-                        .on_drag(FilesPaneResize, |_, _, _, cx| {
-                            cx.new(|_| right_panel::NoDragImage)
-                        })
-                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                            if event.click_count() == 2
-                                && let Some(tab) = this.files_tab(id)
-                            {
-                                tab.panel
-                                    .clone()
-                                    .update(cx, |panel, cx| panel.reset_pane_width(cx));
-                            }
-                        })),
-                )
-        });
-        Some(
-            v_flex()
-                .id(("files-tab", id))
-                .size_full()
-                .children(subheader)
-                .children(parts.notice)
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            div()
-                                .key_context(file_panel::CONTEXT)
-                                .track_focus(&self.file_focus)
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .child(parts.body),
-                        )
-                        .children(pane),
-                )
-                .into_any_element(),
-        )
-    }
-
     /// The tree spans from the drag position to the tool panel's right edge.
     pub(super) fn drag_files_pane(&mut self, x: Pixels, cx: &mut Context<Self>) {
         let (Some(tab), Some(layout)) = (self.active_files_tab(), &self.docks) else {
@@ -509,6 +410,47 @@ impl Workspace {
                 .thread_view
                 .update(cx, |view, cx| view.add_file_mention(path, window, cx)),
         }
+    }
+}
+
+impl files_tab::Host for Workspace {
+    fn files_tree(&self, id: u64) -> Option<(Entity<FilesPanel>, bool)> {
+        let tab = self.files_tab(id)?;
+        Some((tab.panel.clone(), tab.preview.is_some()))
+    }
+
+    fn shown_file(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ShownFile> {
+        let menu = self.file_menu(cx);
+        let file = self
+            .panel
+            .files_tabs
+            .iter_mut()
+            .find(|tab| tab.id == id)?
+            .preview
+            .as_mut()?;
+        let parts = file.render_parts(menu, &self.file_focus, window, cx);
+        Some(ShownFile {
+            actions: parts.actions,
+            notice: parts.notice,
+            body: parts.body,
+            key_context: file_panel::CONTEXT,
+            focus: self.file_focus.clone(),
+        })
+    }
+
+    fn files_tab_room(&self) -> Option<Pixels> {
+        self.docks
+            .as_ref()
+            .map(|layout| layout.tools_right_and_width().1)
+    }
+
+    fn files_pane_dragged(&self) -> bool {
+        self.files_pane_dragged
     }
 }
 
