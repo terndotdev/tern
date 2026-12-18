@@ -930,6 +930,19 @@ pub fn message(
     };
 
     let switching = instance_changed && !fresh;
+    // The selection may have changed while an ordinary handoff was being prepared.
+    if switching
+        && message.scheduled_task_id.is_none()
+        && let Some(active) = &dispatched
+        && !matches!(
+            super::switch::google_switch(active, &instance, Some(&driver)),
+            Ok(None)
+        )
+    {
+        return Ok(Err(Refusal::Dispatch(
+            super::switch::ACCOUNT_CHANGED.into(),
+        )));
+    }
     // `legacyImportRecoveryHandoff`: the switch path hands an imported transcript over too.
     if switching && super::imported::before_first_completed_run(transaction, thread_id)? {
         return Ok(Err(not_applied(

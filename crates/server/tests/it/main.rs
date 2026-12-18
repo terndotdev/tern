@@ -2,6 +2,7 @@
 //! here is a module below.
 
 mod allocator_setting;
+mod antigravity_switch;
 mod bridge;
 mod claude_pipe;
 mod codex_app_server;

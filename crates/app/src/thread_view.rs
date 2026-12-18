@@ -814,6 +814,20 @@ impl ThreadView {
         self.open.as_ref()
     }
 
+    /// The conversation on screen, once its stream has caught up.
+    pub(super) fn conversation_for(
+        &self,
+        id: &ThreadId,
+    ) -> Option<&tern_protocol::thread::ThreadProjection> {
+        if self.open.as_ref() != Some(id) || self.closed.is_some() || !self.thread.synchronized {
+            return None;
+        }
+        self.thread
+            .projection
+            .as_ref()
+            .filter(|p| &p.thread.id == id)
+    }
+
     pub fn set_composer_controls(&mut self, controls: ComposerControls) {
         self.composer_controls = Some(controls);
     }
