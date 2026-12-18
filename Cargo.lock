@@ -8427,6 +8427,7 @@ dependencies = [
  "tern-conversation",
  "tern-core",
  "tern-l10n",
+ "tern-protocol",
  "tern-ui",
  "tokio",
  "ureq",

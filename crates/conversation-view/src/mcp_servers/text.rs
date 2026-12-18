@@ -1,14 +1,16 @@
 use gpui_kit::App;
 use tern_l10n::Locale;
 
-pub(crate) fn text(cx: &App) -> &'static Text {
+/// The MCP servers section's text in the language the window shows.
+pub fn text(cx: &App) -> &'static Text {
     match tern_ui::text::locale(cx) {
         Locale::English => &EN,
         Locale::Korean => &KO,
     }
 }
 
-pub(crate) struct Text {
+/// The MCP servers section's text, in English and Korean.
+pub struct Text {
     pub title: &'static str,
     pub help: &'static str,
     pub keywords: &'static str,

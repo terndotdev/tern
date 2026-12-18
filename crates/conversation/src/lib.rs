@@ -1,5 +1,6 @@
 //! The conversation: the open thread's state as its stream builds it, its
-//! timeline and work log, messages, tool output, MCP notices, Markdown,
+//! timeline and work log, messages, tool output, MCP notices, the MCP
+//! servers settings' form as a draft, Markdown,
 //! rewinds, questions, the chips in a user message's text, finding text in it, the messages on their way to the server, the context meter, the message rail, the image
 //! viewer, links to files and where they open, links to threads, which files show as a picture, the HTML images of a Markdown file, its Mermaid diagrams, when the agent may
 //! have changed the thread's files, side chats, and the commands
@@ -20,6 +21,7 @@ pub mod image_viewer;
 pub mod limit_recovery;
 pub mod markdown;
 pub mod mcp;
+pub mod mcp_servers;
 pub mod mermaid;
 pub mod message_context;
 pub mod message_rail;
@@ -29,6 +31,8 @@ pub mod own_tools;
 pub mod questions;
 pub mod rewind;
 pub mod side_chat;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod thread;
 pub mod timeline;
 pub mod tool_output;

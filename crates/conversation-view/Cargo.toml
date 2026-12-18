@@ -1,6 +1,6 @@
 [package]
 name = "tern-conversation-view"
-description = "The conversation's views that stand apart from the thread view: its images and their menu, the image viewer, code blocks, Mermaid diagrams, the file panel, the notice that a file could not open, and its text"
+description = "The conversation's views that stand apart from the thread view: its images and their menu, the image viewer, code blocks, Mermaid diagrams, the file panel, the notice that a file could not open, the MCP servers settings section, and its text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,8 +19,9 @@ tempfile = "3"
 tern-conversation.workspace = true
 tern-core.workspace = true
 tern-l10n.workspace = true
+tern-protocol.workspace = true
 tern-ui.workspace = true
-tokio = { workspace = true, features = ["io-util", "process"] }
+tokio = { workspace = true, features = ["io-util", "process", "sync"] }
 ureq.workspace = true
 url.workspace = true
 usvg.workspace = true
@@ -28,6 +29,7 @@ usvg.workspace = true
 [dev-dependencies]
 # The example's code block and file are colored as the app colors them.
 gpui-kit = { workspace = true, features = ["tree-sitter-rust"] }
+tern-conversation = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
