@@ -10,7 +10,7 @@ mod callback;
 mod jwt;
 mod registration;
 mod selection;
-pub use selection::Candidate;
+pub use selection::{Candidate, selected_client};
 
 pub use callback::{CallbackServer, callback_url, page};
 pub use jwt::{Claims, Rejected, verify};
@@ -482,6 +482,11 @@ impl ChatGptAuth {
 
     /// Keep registration order independent of the active connection.
     pub async fn methods(&self) -> Result<Vec<Value>, Failure> {
+        self.options().await.map(|(methods, _)| methods)
+    }
+
+    /// Read the sign-in menu and the full account list from the same records.
+    pub async fn options(&self) -> Result<(Vec<Value>, Vec<Value>), Failure> {
         let saved = self.registrations.read().await?;
         let sessions = self.store.saved().await?;
         let current_id = sessions
@@ -528,7 +533,7 @@ impl ChatGptAuth {
             }
             methods.push(method);
         }
-        Ok(methods)
+        Ok((methods, self.account_list(&saved, &sessions)))
     }
 
     /// Runs a sign-in with `method`, from the page it shows to the saved connection.

@@ -45,7 +45,56 @@ fn bound(profile: &Registration, record: &Record) -> bool {
         && jwt::matches_saved_identity(record)
 }
 
+/// Only a saved profile ID can identify a manual switch target.
+pub fn selected_client(method: &str) -> Result<&str, Failure> {
+    method
+        .strip_prefix(super::PROFILE_METHOD)
+        .filter(|id| super::callback::is_app_client(id))
+        .ok_or_else(missing)
+}
+
 impl ChatGptAuth {
+    fn verified(&self, profile: &Registration, record: &Record) -> bool {
+        bound(profile, record)
+            && (self.endpoints.discovery_url.is_some()
+                || record.issuer.as_deref() == Some(super::ISSUER))
+    }
+
+    pub(super) fn account_list(
+        &self,
+        saved: &super::Registrations,
+        sessions: &chatgpt::Saved,
+    ) -> Vec<serde_json::Value> {
+        let current = sessions.active();
+        saved
+            .profiles
+            .iter()
+            .map(|profile| {
+                let client = &profile.client_id;
+                let active = current.is_some_and(|record| record.client_id == *client);
+                let session = sessions
+                    .sessions
+                    .iter()
+                    .find(|record| record.client_id == *client);
+                let selectable = !active
+                    && session.is_some_and(|record| {
+                        record.shares_tokens() && self.verified(profile, record)
+                    });
+                let label = profile.connection_label.as_deref().unwrap_or_default();
+                let email = profile
+                    .email()
+                    .or_else(|| session.and_then(|s| s.email.as_deref()));
+                let name = email
+                    .filter(|s| !s.trim().is_empty())
+                    .map_or_else(|| label.to_owned(), |email| format!("{email} · {label}"));
+                serde_json::json!({
+                    "methodId": format!("{}{client}",super::PROFILE_METHOD),
+                    "displayName": name, "active":active, "canSelect":selectable
+                })
+            })
+            .collect()
+    }
+
     async fn registered(&self, client: &str) -> Result<Record, Failure> {
         let registrations = self.registrations.read().await?;
         let mut profiles = registrations
@@ -63,9 +112,7 @@ impl ChatGptAuth {
         let record = sessions.next().ok_or_else(missing)?;
         if profiles.next().is_some()
             || sessions.next().is_some()
-            || !bound(profile, &record)
-            || (self.endpoints.discovery_url.is_none()
-                && record.issuer.as_deref() != Some(super::ISSUER))
+            || !self.verified(profile, &record)
         {
             return Err(missing());
         }

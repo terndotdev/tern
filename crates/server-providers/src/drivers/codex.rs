@@ -226,6 +226,11 @@ impl CodexInstance {
         matches!(self.kind, Kind::Managed(_))
     }
 
+    pub(crate) async fn select_method(&self, method: &str) -> Result<(), Failure> {
+        let client = tern_server_codex::provider::oauth::selected_client(method)?;
+        self.select_account(client).await
+    }
+
     /// Select a saved registration without signing out other accounts.
     /// This is separate from starting an interactive OAuth flow, which
     /// intentionally stops sessions and invalidates all of their grants.

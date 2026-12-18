@@ -80,6 +80,18 @@ pub trait Authenticator: Send + Sync + 'static {
     }
     /// The sign-in methods the provider offers now (`ProviderAuthMethod[]`).
     fn methods(&self) -> BoxFuture<'static, Result<Vec<Value>, SetupError>>;
+    /// The sign-in menu and, on providers supporting manual selection,
+    /// every saved account in display order.
+    fn options(&self) -> BoxFuture<'static, Result<SignInOptions, SetupError>> {
+        let methods = self.methods();
+        Box::pin(async move {
+            Ok(SignInOptions {
+                methods: methods.await?,
+                accounts: None,
+            })
+        })
+    }
+
     /// The method a start without one uses, before the first listed.
     fn default_method(&self) -> Option<String> {
         None
@@ -127,6 +139,20 @@ struct Flow {
     response: Option<tokio::task::AbortHandle>,
 }
 
+pub struct SignInOptions {
+    pub methods: Vec<Value>,
+    pub accounts: Option<Vec<Value>>,
+}
+
+impl SignInOptions {
+    fn apply(self, state: &mut Value) {
+        state["methods"] = Value::Array(self.methods);
+        if let Some(accounts) = self.accounts {
+            state["accounts"] = Value::Array(accounts);
+        }
+    }
+}
+
 struct Inner {
     operation: Operation,
     active: Option<Flow>,
@@ -148,6 +174,8 @@ pub struct AuthFlow {
     /// Serializes the steps that read and change the operation with what they publish.
     lock: tokio::sync::Mutex<()>,
     state: watch::Sender<Shown>,
+    // Discard a late initial read after a newer refresh or removal.
+    options_revision: Mutex<u64>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -340,12 +368,13 @@ impl AuthFlow {
                 next_owned: 0,
             }),
             lock: tokio::sync::Mutex::new(()),
+            options_revision: Mutex::new(0),
             state: watch::channel((None, empty)).0,
         });
         let weak = Arc::downgrade(&flow);
         tokio::spawn(async move {
             if let Some(flow) = weak.upgrade() {
-                flow.refresh_methods().await;
+                flow.read_options(0).await;
             }
         });
         flow
@@ -369,6 +398,9 @@ impl AuthFlow {
             empty["methods"] = methods.clone();
         } else {
             empty["methods"] = json!([]);
+        }
+        if let Some(accounts) = self.state.borrow().1.get("accounts") {
+            empty["accounts"] = accounts.clone();
         }
         empty
     }
@@ -421,13 +453,29 @@ impl AuthFlow {
 
     /// Reads the methods again; a failure keeps the ones known and says why.
     pub async fn refresh_methods(&self) {
-        match self.authenticator.methods().await {
-            Ok(methods) => self
-                .state
-                .send_modify(|(_, state)| state["methods"] = json!(methods)),
+        let revision = {
+            let mut current = lock(&self.options_revision);
+            *current = current.wrapping_add(1);
+            *current
+        };
+        self.read_options(revision).await;
+    }
+
+    async fn read_options(&self, revision: u64) {
+        let options = self.authenticator.options().await;
+        let current = lock(&self.options_revision);
+        if *current != revision {
+            return;
+        }
+        match options {
+            Ok(options) => self.state.send_modify(|(_, state)| options.apply(state)),
             Err(error) => self.state.send_modify(|(_, state)| {
                 if state.get("methods").is_none() {
                     state["methods"] = json!([]);
+                }
+                // A stale account must never be presented as the new selection.
+                if let Some(object) = state.as_object_mut() {
+                    object.remove("accounts");
                 }
                 state["message"] = json!(error.detail);
             }),
@@ -737,9 +785,11 @@ impl AuthFlow {
                 ));
             }
             self.authenticator.remove_method(method).await?;
-            let methods = self.authenticator.methods().await?;
+            let options = self.authenticator.options().await?;
+            let mut current = lock(&self.options_revision);
+            *current = current.wrapping_add(1);
             let mut state = empty_state(&self.instance_id, &self.binding);
-            state["methods"] = json!(methods);
+            options.apply(&mut state);
             self.set_state(None, state.clone());
             Ok(state)
         }))

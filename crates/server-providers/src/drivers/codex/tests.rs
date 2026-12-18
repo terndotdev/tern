@@ -49,6 +49,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_settings(&json!({}))
+    }
+
+    fn with_settings(settings: &Value) -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(scratch.path()).unwrap();
         let bin = root.join("bin");
@@ -62,7 +66,7 @@ impl Fixture {
         }
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let base = crate::testing::host(&root.join("base"), &json!({})).unwrap();
+        let base = crate::testing::host(&root.join("base"), settings).unwrap();
         let environment = HashMap::from([
             (
                 "PATH".to_owned(),
