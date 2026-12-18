@@ -1237,23 +1237,23 @@ impl SettingsPage {
                             .id(section.title(cx))
                             .w_full()
                             .gap_2()
-                            .px_3()
-                            .py_1p5()
-                            .rounded(px(look::RADIUS_LG))
-                            .border_1()
+                            // The thread sidebar's row: its corners and
+                            // fills, with no border. The padding keeps each
+                            // row 34px tall and its icon 13px in.
+                            .px(px(13.))
+                            .py(px(7.))
+                            .rounded(px(look::RADIUS_MD))
                             .text_sm()
                             .cursor_pointer()
                             .map(|this| {
                                 if current {
                                     this.bg(theme.sidebar_accent)
-                                        .border_color(theme.ring.opacity(0.25))
                                         .font_medium()
                                         .text_color(theme.sidebar_accent_foreground)
                                 } else {
-                                    this.border_color(transparent_black())
-                                        .text_color(theme.sidebar_foreground.opacity(0.6))
+                                    this.text_color(theme.sidebar_foreground.opacity(0.6))
                                         .hover(|this| {
-                                            this.bg(theme.sidebar_accent.opacity(0.6))
+                                            this.bg(theme.sidebar_accent.opacity(0.5))
                                                 .text_color(theme.sidebar_foreground)
                                         })
                                 }
