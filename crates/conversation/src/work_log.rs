@@ -139,21 +139,10 @@ pub struct Context<'a> {
 
 /// The rows of the conversation.
 pub fn rows<'a>(entries: Vec<Entry<'a>>, context: Context<'a>) -> Vec<Row<'a>> {
-    let runs: HashMap<&RunId, &Run> = context.runs.iter().map(|run| (&run.id, run)).collect();
+    let runs = runs(context);
     let turns = turns(&entries);
-    let live_turn = context
-        .working
-        .then(|| turns.len().checked_sub(1))
-        .flatten();
-    let mut folds: HashMap<usize, (Turn<'a>, HashSet<usize>)> = HashMap::new();
-    for (index, turn) in turns.iter().enumerate() {
-        if Some(index) == live_turn {
-            continue;
-        }
-        if let Some(fold) = fold(&entries, turn, &runs, context) {
-            folds.insert(turn.start, fold);
-        }
-    }
+    let live_turn = live_turn(&turns, context);
+    let mut folds = folds(&entries, &turns, live_turn, &runs, context);
 
     let mut rows = Vec::new();
     let mut hidden: HashSet<usize> = HashSet::new();
@@ -205,6 +194,118 @@ pub fn rows<'a>(entries: Vec<Entry<'a>>, context: Context<'a>) -> Vec<Row<'a>> {
         rows.push(Row::Working { since });
     }
     rows
+}
+
+fn runs<'a>(context: Context<'a>) -> HashMap<&'a RunId, &'a Run> {
+    context.runs.iter().map(|run| (&run.id, run)).collect()
+}
+
+/// The turn under way, which never folds: the last one while a run works.
+fn live_turn(turns: &[TurnSpan<'_>], context: Context<'_>) -> Option<usize> {
+    context
+        .working
+        .then(|| turns.len().checked_sub(1))
+        .flatten()
+}
+
+/// The folds of the finished turns, by the entry each starts at, with the
+/// entries each hides while closed.
+fn folds<'a>(
+    entries: &[Entry<'a>],
+    turns: &[TurnSpan<'a>],
+    live_turn: Option<usize>,
+    runs: &HashMap<&'a RunId, &'a Run>,
+    context: Context<'_>,
+) -> HashMap<usize, (Turn<'a>, HashSet<usize>)> {
+    turns
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| Some(*index) != live_turn)
+        .filter_map(|(_, turn)| Some((turn.start, fold(entries, turn, runs, context)?)))
+        .collect()
+}
+
+/// What shows at the top of the loaded rows that the page before them can
+/// fold away once it lands. A long thread's newest page can begin partway
+/// through a turn: that turn shows whole until the page with its prompt folds
+/// it, and the steps the page begins with can join older steps under one
+/// summary line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Top {
+    /// The items of the turn the rows begin in, while its prompt is not
+    /// loaded.
+    turn: Vec<TurnItemId>,
+    /// The steps the rows begin with, while they show: a single step, or a
+    /// group opened.
+    group: Vec<TurnItemId>,
+}
+
+/// What shows at the top of `entries`, the loaded rows.
+pub fn top(entries: &[Entry<'_>], context: Context<'_>) -> Top {
+    let turn = match turns(entries).first() {
+        Some(turn) if turn.prompt.is_none() => entries[turn.start..turn.end]
+            .iter()
+            .flat_map(entry_ids)
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    let group = match entries.first() {
+        Some(Entry::Work(steps)) => {
+            let shown: Vec<&Work<'_>> = steps.iter().filter(|step| shows(step)).collect();
+            let open = shown.len() == 1
+                || shown
+                    .first()
+                    .is_some_and(|first| context.open_groups.contains(first.id.as_str()));
+            if open {
+                shown.iter().map(|step| step.id.clone()).collect()
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    };
+    Top { turn, group }
+}
+
+/// What to open so that what showed at the top before older rows landed
+/// still shows in `entries`, which now hold them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reopen {
+    /// The turns, by [`Turn::key`], that would fold it away.
+    pub turns: Vec<String>,
+    /// The group, by [`Group::id`], that would close over its steps.
+    pub group: Option<String>,
+}
+
+/// What to open in `entries` so that `top`, what showed at the top of the
+/// rows before the older ones in `entries` landed, still shows.
+pub fn keep_showing<'a>(top: &Top, entries: &[Entry<'a>], context: Context<'a>) -> Reopen {
+    let turns = if top.turn.is_empty() {
+        Vec::new()
+    } else {
+        let shown: HashSet<&TurnItemId> = top.turn.iter().collect();
+        let runs = runs(context);
+        let spans = self::turns(entries);
+        let live_turn = live_turn(&spans, context);
+        folds(entries, &spans, live_turn, &runs, context)
+            .into_values()
+            .filter(|(turn, _)| !turn.open && turn.hidden.iter().any(|id| shown.contains(id)))
+            .map(|(turn, _)| turn.key)
+            .collect()
+    };
+    let group = top.group.first().and_then(|first| {
+        entries.iter().find_map(|entry| match entry {
+            Entry::Work(steps) if steps.iter().any(|step| step.id == first) => {
+                let mut shown = steps.iter().filter(|step| shows(step));
+                let id = shown.next()?.id;
+                (shown.next().is_some() && !context.open_groups.contains(id.as_str()))
+                    .then(|| id.0.clone())
+            }
+            _ => None,
+        })
+    });
+    Reopen { turns, group }
 }
 
 /// The answers that close their response, which alone show their actions
@@ -1157,6 +1258,100 @@ mod tests {
         };
         assert_eq!(turn.key, "r1");
         assert_eq!(turn.hidden.len(), 5);
+    }
+
+    #[test]
+    fn a_turn_the_newest_page_cuts_stays_open_once_its_prompt_lands() {
+        let runs = finished_run(
+            "2026-12-01T09:00:00Z",
+            "2026-12-01T09:01:04Z",
+            RunStatus::Completed,
+        );
+        // The newest page begins after the prompt, so the turn shows whole.
+        let newest = long_turn().split_off(2);
+        assert_eq!(
+            shape(&rows(newest.clone(), context(runs, false))),
+            ["Assistant", "Step(c2)", "Assistant"]
+        );
+        let top = top(&newest, context(runs, false));
+
+        // The page before it brings the prompt, which would fold the turn
+        // away under the rows read so far.
+        let loaded = long_turn();
+        assert_eq!(
+            shape(&rows(loaded.clone(), context(runs, false))),
+            ["User", "Turn(1분 4초 동안 작업함)", "Assistant"]
+        );
+        let reopen = keep_showing(&top, &loaded, context(runs, false));
+        assert_eq!(reopen.turns, ["r1"]);
+        assert_eq!(reopen.group, None);
+
+        let opened: &'static HashSet<String> =
+            Box::leak(Box::new(reopen.turns.into_iter().collect()));
+        let context = Context {
+            open_turns: opened,
+            ..context(runs, false)
+        };
+        assert_eq!(
+            shape(&rows(loaded, context)),
+            [
+                "User",
+                "Turn(1분 4초 동안 작업함)",
+                "Group(명령 1개 실행함 및 파일 1개 읽음)",
+                "Assistant",
+                "Step(c2)",
+                "Assistant"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_turn_already_folded_stays_folded_when_older_rows_land() {
+        let runs = finished_run(
+            "2026-12-01T09:00:00Z",
+            "2026-12-01T09:01:04Z",
+            RunStatus::Completed,
+        );
+        let newest = long_turn();
+        let top = top(&newest, context(runs, false));
+        let mut loaded = vec![message("u0", Author::User, "2026-12-01T08:59:00Z")];
+        loaded.extend(newest);
+        assert_eq!(
+            keep_showing(&top, &loaded, context(runs, false)),
+            Reopen::default()
+        );
+    }
+
+    #[test]
+    fn a_step_that_joins_older_steps_keeps_showing() {
+        // The newest page begins with one step, which shows as it is.
+        let newest = vec![
+            Entry::Work(vec![step("c3", Action::Command)]),
+            message("a1", Author::Assistant, "2026-12-01T09:00:20Z"),
+        ];
+        let top = top(&newest, context(&[], false));
+        // The page before it brings the steps before it, under one closed line.
+        let loaded = vec![
+            Entry::Work(vec![
+                step("c1", Action::Command),
+                step("c2", Action::Command),
+                step("c3", Action::Command),
+            ]),
+            message("a1", Author::Assistant, "2026-12-01T09:00:20Z"),
+        ];
+        let reopen = keep_showing(&top, &loaded, context(&[], false));
+        assert_eq!(reopen.group.as_deref(), Some("c1"));
+
+        // A closed group stays closed.
+        let closed = vec![Entry::Work(vec![
+            step("c2", Action::Command),
+            step("c3", Action::Command),
+        ])];
+        let top = self::top(&closed, context(&[], false));
+        assert_eq!(
+            keep_showing(&top, &loaded, context(&[], false)),
+            Reopen::default()
+        );
     }
 
     #[test]
