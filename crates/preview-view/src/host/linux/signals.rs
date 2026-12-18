@@ -10,9 +10,8 @@ use tern_preview::host::{HostEvent, HostEvents, Navigation};
 use tern_preview::navigation::{Decision, decide, decide_staying};
 use tern_protocol::preview_automation::{Dialog, DialogKind};
 use webkit6::{
-    LoadEvent, NavigationPolicyDecision, NetworkError, NetworkSession, PolicyDecision,
-    PolicyDecisionType, PolicyError, ResponsePolicyDecision, ScriptDialog, ScriptDialogType,
-    WebView, prelude::*,
+    LoadEvent, NavigationPolicyDecision, NetworkError, PolicyDecision, PolicyDecisionType,
+    PolicyError, ResponsePolicyDecision, ScriptDialog, ScriptDialogType, WebView, prelude::*,
 };
 
 use super::files::Files;
@@ -29,12 +28,7 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn connect(
-        view: &WebView,
-        network: &NetworkSession,
-        files: Rc<Files>,
-        events: HostEvents,
-    ) -> Rc<Self> {
+    pub(super) fn connect(view: &WebView, files: Rc<Files>, events: HostEvents) -> Rc<Self> {
         let state = Rc::new(Self {
             files,
             events,
@@ -88,12 +82,11 @@ impl State {
         });
         let asked = state.clone();
         view.connect_script_dialog(move |_, dialog| asked.ask(dialog));
-        // The preview has no UI to grant native resources or save downloads.
+        // The preview has no UI to grant native resources.
         view.connect_permission_request(|_, request| {
             request.deny();
             true
         });
-        network.connect_download_started(|_, download| download.cancel());
         view.connect_context_menu(|_, _, _| true);
         state
     }

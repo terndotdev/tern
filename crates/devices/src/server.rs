@@ -140,44 +140,59 @@ pub enum ScreenshotError {
     Failed,
 }
 
+/// Whether the client can show the hub's live video and forward its input.
+pub const LIVE_VIEW_AVAILABLE: bool = cfg!(target_os = "macos");
+
 /// Takes a picture of `device`'s screen through the hub, as a PNG.
+/// The hub captures the still directly, independent of the video stream.
 pub fn screenshot(
     backend: &Backend,
     device: String,
     platform: DevicePlatform,
 ) -> impl Future<Output = Result<Vec<u8>, ScreenshotError>> + use<> {
-    #[cfg(target_os = "macos")]
-    {
-        let (reply, answer) = tokio::sync::oneshot::channel();
+    let session = backend.session();
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    if let Some(connection) = session.clone() {
         backend.with(move |watched: &mut Watched, endpoint, _| {
-            let url = crate::device::screenshot_url(
+            // A queued request may reach the backend after a reconnect.
+            if reply.is_closed() || !connection.is_connected() {
+                return;
+            }
+            let Some(url) = crate::device::screenshot_url(
                 &endpoint.origin,
                 &watched.hub_base_path,
                 &device,
                 platform,
-            );
+            ) else {
+                let _ = reply.send(Err(ScreenshotError::Failed));
+                return;
+            };
             let token = endpoint.bearer_token.clone();
-            // ureq blocks; the backend's thread must not wait on it.
-            std::thread::spawn(move || {
-                let _ = reply.send(post_screenshot(&url, &token));
-            });
+            // ureq blocks; the backend's thread must not wait on it. If the
+            // worker cannot start, dropping its closure closes the reply.
+            let _ = std::thread::Builder::new()
+                .name("tern-device-screenshot".into())
+                .spawn(move || {
+                    let _ = reply.send(post_screenshot(&url, &token));
+                });
         });
-        async move { answer.await.unwrap_or(Err(ScreenshotError::Failed)) }
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (backend, device, platform);
-        async { Err(ScreenshotError::Failed) }
+    async move {
+        let session = session.ok_or(ScreenshotError::Failed)?;
+        tokio::select! {
+            result = answer => result.unwrap_or(Err(ScreenshotError::Failed)),
+            () = session.disconnected() => Err(ScreenshotError::Failed),
+        }
     }
 }
 
-#[cfg(target_os = "macos")]
 fn post_screenshot(url: &str, token: &str) -> Result<Vec<u8>, ScreenshotError> {
     use std::io::Read as _;
     use std::time::Duration;
 
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(20)))
         .build()
         .into();
@@ -397,8 +412,6 @@ pub fn send_input(backend: &Backend, message: Vec<u8>) {
 /// The device being followed, kept on the backend's thread across
 /// connections like the open thread.
 struct Watched {
-    // Only the macOS device stream and screenshots read it.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     hub_base_path: String,
     id: Option<Watch>,
     #[cfg(target_os = "macos")]
@@ -536,5 +549,110 @@ pub fn respond_mac_app(
             Ok(result) => result.map(drop).map_err(|error| error.to_string()),
             Err(_) => Err("the connection closed".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod screenshot_tests {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::TcpListener;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    fn serve_once(response: Vec<u8>) -> (String, thread::JoinHandle<Vec<String>>) {
+        let socket = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = format!("ws://{}", socket.local_addr().unwrap());
+        socket.set_nonblocking(true).unwrap();
+        let served = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut connection = loop {
+                match socket.accept() {
+                    Ok((connection, _)) => break connection,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("fixture failed to accept: {error}"),
+                }
+            };
+            connection
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            connection
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let headers: Vec<_> = BufReader::new(&mut connection)
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|line| !line.is_empty())
+                .collect();
+            connection.write_all(&response).unwrap();
+            headers
+        });
+        (endpoint, served)
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_completes_when_the_backend_is_offline() {
+        let result = screenshot(
+            &Backend::unconnected(),
+            "fixture".into(),
+            DevicePlatform::Ios,
+        )
+        .await;
+        assert_eq!(result, Err(ScreenshotError::Failed));
+    }
+
+    #[test]
+    fn a_screenshot_posts_to_the_hub_and_returns_its_png() {
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\0\0\0\0";
+        let mut reply = format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+            png.len()
+        )
+        .into_bytes();
+        reply.extend_from_slice(png);
+        let (origin, served) = serve_once(reply);
+        let url =
+            crate::device::screenshot_url(&origin, "/test-hub", "fixture", DevicePlatform::Android)
+                .unwrap();
+        assert_eq!(post_screenshot(&url, "fixture-only").unwrap(), png);
+        let headers = served.join().unwrap();
+        assert_eq!(
+            headers.first().map(String::as_str),
+            Some("POST /test-hub/vendor/serve-emu/api/screenshot?device=fixture HTTP/1.1")
+        );
+        assert!(
+            headers
+                .iter()
+                .any(|line| line.eq_ignore_ascii_case("authorization: Bearer fixture-only"))
+        );
+    }
+
+    #[test]
+    fn a_screenshot_does_not_follow_a_hub_redirect() {
+        let other = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        other.set_nonblocking(true).unwrap();
+        let address = other.local_addr().unwrap();
+        let reply = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{address}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let (origin, served) = serve_once(reply.into_bytes());
+        let url =
+            crate::device::screenshot_url(&origin, "/test-hub", "fixture", DevicePlatform::Ios)
+                .unwrap();
+        assert_eq!(
+            post_screenshot(&url, "fixture-only"),
+            Err(ScreenshotError::Status(307))
+        );
+        served.join().unwrap();
+        assert_eq!(
+            other.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 }

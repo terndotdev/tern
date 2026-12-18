@@ -156,6 +156,7 @@ pub struct RailStrings {
     /// Why a screenshot did not come: the hub's HTTP status, an incomplete
     /// picture, or no answer.
     pub screenshot_status: fn(u16) -> String,
+    pub live_view_unavailable: &'static str,
     pub screenshot_incomplete: &'static str,
     pub screenshot_failed: &'static str,
     /// Where a screenshot was saved.
@@ -188,6 +189,7 @@ static EN_RAIL: RailStrings = RailStrings {
     restore_view: "Restore view",
     fold: "Fold device",
     unfold: "Unfold device",
+    live_view_unavailable: "Live device view is unavailable on this computer.",
     screenshot_status: |status| format!("Screenshot capture failed ({status}). Try again."),
     screenshot_incomplete: "The device returned an incomplete screenshot. Try again.",
     screenshot_failed: "Screenshot capture failed. Try again.",
@@ -220,6 +222,7 @@ static KO_RAIL: RailStrings = RailStrings {
     restore_view: "보기 초기화",
     fold: "기기 접기",
     unfold: "기기 펼치기",
+    live_view_unavailable: "이 컴퓨터에서는 기기 화면을 실시간으로 볼 수 없어요.",
     screenshot_status: |status| format!("스크린샷을 찍지 못했어요({status}). 다시 시도하세요."),
     screenshot_incomplete: "기기가 스크린샷을 끝까지 보내지 않았어요. 다시 시도하세요.",
     screenshot_failed: "스크린샷을 찍지 못했어요. 다시 시도하세요.",
