@@ -92,7 +92,6 @@ pub struct Strings {
     // Thread and project menus.
     pub mark_unread: &'static str,
     pub rename: &'static str,
-    pub delete_ellipsis: &'static str,
     pub remove_ellipsis: &'static str,
     /// The Copy submenu of a thread's menu, and what it copies.
     pub copy_title: &'static str,
@@ -362,7 +361,6 @@ pub static EN: Strings = Strings {
 
     mark_unread: "Mark as unread",
     rename: "Rename…",
-    delete_ellipsis: "Delete…",
     remove_ellipsis: "Remove…",
     copy_title: "Title",
     copy_thread_link: "Thread Link",
@@ -645,7 +643,6 @@ pub static KO: Strings = Strings {
 
     mark_unread: "읽지 않음으로 표시",
     rename: "이름 변경…",
-    delete_ellipsis: "삭제…",
     remove_ellipsis: "제거…",
     copy_title: "제목",
     copy_thread_link: "스레드 링크",

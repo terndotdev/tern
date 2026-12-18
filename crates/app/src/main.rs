@@ -45,8 +45,6 @@ gpui_kit::actions!(
         OpenScheduledTasks,
         /// Opens the form for a new scheduled task.
         NewScheduledTask,
-        /// Leaves the archive for the view it replaced.
-        CloseArchive,
         /// Shows the pull requests of every project in place of the
         /// conversation, or goes back from them.
         OpenPullRequests,

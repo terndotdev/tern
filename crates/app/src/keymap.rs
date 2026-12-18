@@ -20,6 +20,7 @@ use tern_sidebar_interface::{
     JumpToThread1, JumpToThread2, JumpToThread3, JumpToThread4, JumpToThread5, JumpToThread6,
     JumpToThread7, JumpToThread8, JumpToThread9,
 };
+use tern_sidebar_view::archive::CloseArchive;
 use tern_terminal_view::{
     ClearTerminal, CloseTerminal, NewTerminal, NextTerminal, PreviousTerminal, ToggleTerminal,
 };
@@ -347,7 +348,7 @@ pub static SHORTCUTS: [Shortcut; 77] = [
         Threads,
         "archive.close",
         Some("escape"),
-        Some(workspace::ARCHIVE_CONTEXT),
+        Some(tern_sidebar_view::archive::CONTEXT),
         CloseArchive,
         |locale l| tern_sidebar_view::text::text(l).close_archive
     ),

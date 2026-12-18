@@ -121,6 +121,7 @@ pub struct Text {
     pub move_to_project: &'static str,
     pub archive: &'static str,
     pub restore: &'static str,
+    pub delete_ellipsis: &'static str,
 
     /// The menu of several picked threads.
     pub threads_selected: fn(usize) -> String,
@@ -260,6 +261,7 @@ static EN: Text = Text {
     move_to_project: "Move to Project",
     archive: "Archive",
     restore: "Restore",
+    delete_ellipsis: "Delete…",
 
     threads_selected: |count| format!("{count} threads selected"),
     mark_read_count: |count| format!("Mark {count} as Read"),
@@ -398,6 +400,7 @@ static KO: Text = Text {
     move_to_project: "프로젝트로 이동",
     archive: "보관",
     restore: "복원",
+    delete_ellipsis: "삭제…",
 
     threads_selected: |count| format!("스레드 {count}개 선택됨"),
     mark_read_count: |count| format!("{count}개 읽음으로 표시"),
