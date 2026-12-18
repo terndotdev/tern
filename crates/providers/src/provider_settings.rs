@@ -266,6 +266,20 @@ pub fn binary_path(saved: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The binary a sign-in runs: the path the user saved, else the one the
+/// server says it runs, which is a full path when the server found it off
+/// `PATH`, as Anthropic's installer leaves Claude Code.
+pub fn run_binary(saved: Option<&Value>, provider: Option<&ServerProvider>) -> Option<String> {
+    binary_path(saved).or_else(|| {
+        provider?
+            .binary_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+    })
+}
+
 /// The saved instance, or a new one of `driver`, with its config.
 fn instance_with(saved: Option<&Value>, driver: &str) -> (Map<String, Value>, Map<String, Value>) {
     let instance = match saved {
@@ -2386,6 +2400,27 @@ mod tests {
             "Switch to s•••@example.com"
         );
         assert_eq!(mask_email_in("Switch to Work", None), "Switch to Work");
+    }
+
+    #[test]
+    fn a_sign_in_runs_the_saved_path_else_the_one_the_server_found() {
+        let found = provider(
+            "claudeAgent",
+            "claudeAgent",
+            json!({ "binaryPath": "/Users/me/.local/bin/claude" }),
+        );
+        let saved = json!({ "config": { "binaryPath": " /opt/claude " } });
+        assert_eq!(
+            run_binary(Some(&saved), Some(&found)).as_deref(),
+            Some("/opt/claude")
+        );
+        assert_eq!(
+            run_binary(None, Some(&found)).as_deref(),
+            Some("/Users/me/.local/bin/claude")
+        );
+        let older = provider("claudeAgent", "claudeAgent", json!({}));
+        assert_eq!(run_binary(None, Some(&older)), None);
+        assert_eq!(run_binary(None, None), None);
     }
 
     #[test]
