@@ -4,10 +4,10 @@
 //! (`thread.pull-request-link.sync`). Settlement reads those snapshots, so a thread whose pull
 //! request merged settles (`settlement`), and the watches read them too (`pull_request_watch`).
 //!
-//! The GitHub reads run in `tern-server-vcs`; what to read, when, and
-//! what to commit is decided here. It also links the other layers of a native stack, links a pull
-//! request an agent opened with `gh pr create`, and makes a push forget whether a watch's checks
-//! were running (`thread.pull-request-watch.checks-reopen`).
+//! The GitHub reads run in `tern-server-vcs`; what to read, when, and what to commit is decided
+//! here and in `tern_server_threads_model::threads::pull_request_sync`. It also links the other
+//! layers of a native stack, links a pull request an agent opened with `gh pr create`, and makes
+//! a push forget whether a watch's checks were running (`thread.pull-request-watch.checks-reopen`).
 //!
 //! Left out: the state changes upstream's own pull request writes report (`subscribeStateChanges`
 //! of `PullRequestService` and `GitManager`), which the minute's sweep stands in for, and the
@@ -20,6 +20,11 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
+use tern_server_threads_model::threads::pull_request_sync::{
+    CloseCommands, FOLLOWED, Group, checks_answered, checks_reopen_id, created_link, group_key,
+    groups, native_stack, native_stack_key, pause_key, settles_soon, synced_links, unlinked_layers,
+    unmerged_keys, unsynced,
+};
 use tokio::sync::mpsc;
 
 use super::command::{Command, Kind};
@@ -30,21 +35,15 @@ use tern_server_vcs::pull_requests::sync::{
     Entry, Memory, is_due, next_backoff, same_layer_numbers, snapshot_fields,
     snapshot_fields_equal, stacks_equal, with_known_mergeability,
 };
-use tern_server_vcs::pull_requests::{Key, shell, visible};
+use tern_server_vcs::pull_requests::{Key, shell};
 use tern_server_vcs::source_control::{ReadFailure, SourceControl};
 
 /// How often the full sweep runs (`Schedule.spaced("1 minute")`).
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
-/// A thread with linked pull requests (`ProjectionThreadPullRequests`).
-#[derive(Debug, Clone)]
-pub struct LinkedThread {
-    pub id: String,
-    pub project_id: String,
-    pub subagent: bool,
-    pub settled: bool,
-    pub pull_requests: Vec<Value>,
-}
+pub use tern_server_threads_model::threads::pull_request_sync::{
+    LinkedThread, reference, terminal_run, work_active,
+};
 
 /// `getThreadsWithPullRequests`: the threads not deleted or archived with a link, oldest
 /// update first; or one thread, whatever its links.
@@ -75,38 +74,8 @@ pub fn linked_threads(
         Ok(rows
             .iter()
             .filter_map(|payload| serde_json::from_str::<Value>(payload).ok())
-            .map(|thread| LinkedThread {
-                id: thread["id"].as_str().unwrap_or_default().to_owned(),
-                project_id: thread["projectId"].as_str().unwrap_or_default().to_owned(),
-                subagent: thread["lineage"]["relationshipToParent"] == "subagent",
-                settled: thread["settledOverride"] == "settled"
-                    || !thread.get("settledAt").is_none_or(Value::is_null),
-                pull_requests: thread["pullRequests"].as_array().cloned().unwrap_or_default(),
-            })
+            .map(|thread| LinkedThread::read(&thread))
             .collect())
-    })
-}
-
-/// `isOrchestrationV2WorkActive`.
-pub fn work_active(status: Option<&str>) -> bool {
-    matches!(status, Some("pending" | "running" | "waiting"))
-}
-
-/// `isTerminalRunStatus`.
-pub fn terminal_run(status: Option<&str>) -> bool {
-    matches!(
-        status,
-        Some("completed" | "failed" | "cancelled" | "interrupted" | "rolled_back")
-    )
-}
-
-/// The reference a read names (`PullRequestRef`).
-pub fn reference(project_id: &str, key: &Key, link: &Value) -> Value {
-    json!({
-        "projectId": project_id,
-        "host": key.host,
-        "repository": link["repository"],
-        "number": key.number,
     })
 }
 
@@ -124,8 +93,7 @@ struct State {
     /// Keys asked for since the last sweep began.
     pending: HashSet<String>,
     requested_sweep_queued: bool,
-    /// Threads that ran a close command this run, with the commands already read for.
-    close_commands: HashMap<String, HashSet<String>>,
+    close_commands: CloseCommands,
 }
 
 pub struct PullRequestSync {
@@ -135,9 +103,6 @@ pub struct PullRequestSync {
     reported_poison: AtomicBool,
     requests: mpsc::UnboundedSender<()>,
 }
-
-/// A group's links: the thread and the link of each.
-type Group = Vec<(LinkedThread, Value)>;
 
 fn now_ms() -> f64 {
     Timestamp::now().as_millisecond() as f64
@@ -234,19 +199,7 @@ impl PullRequestSync {
             .map_err(|error| error.to_string())?;
         let now = now_ms();
         let now_iso = iso(now as i64);
-        let mut groups: Vec<(String, Group)> = Vec::new();
-        let mut index: HashMap<String, usize> = HashMap::new();
-        for thread in &linked {
-            for link in thread.pull_requests.iter().filter(|link| visible(link)) {
-                let Some(key) = Key::of(link) else { continue };
-                let group_key = format!("{}\0{}", thread.project_id, key.text());
-                let at = *index.entry(group_key.clone()).or_insert_with(|| {
-                    groups.push((group_key, Vec::new()));
-                    groups.len() - 1
-                });
-                groups[at].1.push((thread.clone(), link.clone()));
-            }
-        }
+        let groups = groups(&linked);
         let due: Vec<(String, Group)> = {
             let mut state = self.state().map_err(|failure| failure.message)?;
             let pending = std::mem::take(&mut state.pending);
@@ -283,7 +236,7 @@ impl PullRequestSync {
         for (group_key, entries) in &due {
             let (thread, link) = &entries[0];
             let Some(key) = Key::of(link) else { continue };
-            let pause_key = format!("{}\0{}", thread.project_id, key.host);
+            let pause_key = pause_key(&thread.project_id, &key);
             let ready = {
                 let state = self.state().map_err(|failure| failure.message)?;
                 let memory = state.memory.get(group_key).cloned().unwrap_or_default();
@@ -421,14 +374,7 @@ impl PullRequestSync {
                 )
                 .await
             {
-                Ok(stack) if stack.is_null() => Some(Value::Null),
-                Ok(Value::Object(stack)) => {
-                    let mut native = Map::new();
-                    native.insert("kind".into(), json!("native"));
-                    native.extend(stack);
-                    Some(Value::Object(native))
-                }
-                Ok(_) => None,
+                Ok(stack) => native_stack(stack),
                 Err(failure) if failure.retry_at.is_some() => {
                     self.flag_stack(group_key)?;
                     return Err(failure);
@@ -528,50 +474,26 @@ impl PullRequestSync {
         let changed = snapshot.is_null()
             || !snapshot_fields_equal(snapshot, &Value::Object(fields.clone()))
             || !stacks_equal(&link["stack"], &next_stack);
-        // Settled threads get snapshots, not new links; a dismissed layer is never added again.
-        if !thread.settled
-            && let Some(layers) = fetched.and_then(|stack| stack["layers"].as_array())
-        {
-            for layer in layers {
-                let Some(number) = layer["number"].as_u64() else {
-                    continue;
-                };
-                let layer_key = Key {
-                    host: key.host.clone(),
-                    repository: link["repository"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_lowercase(),
-                    number,
-                };
-                let dedupe = format!("{}:{}", thread.id, layer_key.text());
-                if linked_this_sweep.contains(&dedupe)
-                    || thread
-                        .pull_requests
-                        .iter()
-                        .any(|existing| Key::of(existing).as_ref() == Some(&layer_key))
-                {
-                    continue;
-                }
-                let Some(url) = link["url"]
-                    .as_str()
-                    .and_then(|url| shell::sibling_url(url, number))
-                else {
-                    continue;
-                };
-                let command = json!({
-                    "type": "thread.pull-request.link",
-                    "commandId": format!("server:pr-stack-link:{}:{}", thread.id, uuid::Uuid::new_v4()),
-                    "threadId": thread.id,
-                    "host": layer_key.host,
-                    "repository": link["repository"],
-                    "number": number,
-                    "url": url,
-                    "source": "stack",
-                });
-                self.threads.link_pull_request(&command).await?;
-                linked_this_sweep.insert(dedupe);
-            }
+        for layer in unlinked_layers(thread, link, &key, fetched, linked_this_sweep) {
+            let number = layer.key.number;
+            let Some(url) = link["url"]
+                .as_str()
+                .and_then(|url| shell::sibling_url(url, number))
+            else {
+                continue;
+            };
+            let command = json!({
+                "type": "thread.pull-request.link",
+                "commandId": format!("server:pr-stack-link:{}:{}", thread.id, uuid::Uuid::new_v4()),
+                "threadId": thread.id,
+                "host": layer.key.host,
+                "repository": link["repository"],
+                "number": number,
+                "url": url,
+                "source": "stack",
+            });
+            self.threads.link_pull_request(&command).await?;
+            linked_this_sweep.insert(layer.dedupe);
         }
         if changed {
             let mut snapshot = fields;
@@ -598,11 +520,8 @@ impl PullRequestSync {
                     .await
             }
             "thread.pull-request-synced" => {
-                let links: Vec<Value> = payload["pullRequests"]
-                    .as_array()
-                    .map(|links| links.iter().filter(|link| visible(link)).cloned().collect())
-                    .unwrap_or_default();
-                self.request_unsynced(thread_id, &links).await;
+                self.request_unsynced(thread_id, &synced_links(payload))
+                    .await;
             }
             "turn-item.updated" => {
                 let Some(item) = payload.as_object() else {
@@ -621,10 +540,7 @@ impl PullRequestSync {
                         let Ok(mut state) = self.state() else {
                             return;
                         };
-                        state
-                            .close_commands
-                            .entry(thread_id.to_owned())
-                            .or_default();
+                        state.close_commands.started(thread_id);
                     }
                     return;
                 }
@@ -639,15 +555,9 @@ impl PullRequestSync {
                         let Ok(mut state) = self.state() else {
                             return;
                         };
-                        let ended = state
-                            .close_commands
-                            .entry(thread_id.to_owned())
-                            .or_default();
-                        ended.insert(
-                            item.get("id")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
+                        state.close_commands.ended(
+                            thread_id,
+                            item.get("id").and_then(Value::as_str).unwrap_or_default(),
                         )
                     };
                     if first {
@@ -659,9 +569,9 @@ impl PullRequestSync {
             "thread.settled" => self.refresh_unmerged(thread_id).await,
             "run.updated"
                 if terminal_run(payload["status"].as_str())
-                    && self.state().is_ok_and(|mut state| {
-                        state.close_commands.remove(thread_id).is_some()
-                    }) =>
+                    && self
+                        .state()
+                        .is_ok_and(|mut state| state.close_commands.run_ended(thread_id)) =>
             {
                 self.refresh_unmerged(thread_id).await;
             }
@@ -678,24 +588,14 @@ impl PullRequestSync {
         else {
             return;
         };
-        for thread in linked {
-            for link in thread.pull_requests.iter().filter(|link| visible(link)) {
-                let state = link["snapshot"]["state"].as_str();
-                if (state == Some("open") || state == Some("closed"))
-                    && let Some(key) = Key::of(link)
-                {
-                    self.request(&key);
-                }
-            }
+        for key in unmerged_keys(&linked) {
+            self.request(&key);
         }
     }
 
     /// `requestUnsyncedLinks`: a new link reads at once, unless its host could not find it.
     async fn request_unsynced(&self, thread_id: &str, links: &[Value]) {
-        let unsynced: Vec<&Value> = links
-            .iter()
-            .filter(|link| link["snapshot"].is_null())
-            .collect();
+        let unsynced = unsynced(links);
         if unsynced.is_empty() {
             return;
         }
@@ -720,13 +620,12 @@ impl PullRequestSync {
         for link in unsynced {
             let Some(key) = Key::of(link) else { continue };
             if let Some(project) = &project {
-                let group_key = format!("{project}\0{}", key.text());
                 let Ok(state) = self.state() else {
                     return;
                 };
                 if state
                     .memory
-                    .get(&group_key)
+                    .get(&group_key(project, &key))
                     .is_some_and(|memory| memory.missing)
                 {
                     continue;
@@ -749,17 +648,7 @@ impl PullRequestSync {
             .unwrap_or_default();
         let item_id = item.get("id").and_then(Value::as_str).unwrap_or_default();
         for (key, url) in shell::created_by(input, output) {
-            let command = json!({
-                "type": "thread.pull-request.link",
-                // Stable per command, so a repeated settlement cannot relink one the user unlinked.
-                "commandId": format!("server:pr-created-link:{thread_id}:{item_id}:{}", key.text()),
-                "threadId": thread_id,
-                "host": key.host,
-                "repository": key.repository,
-                "number": key.number,
-                "url": url,
-                "source": "created",
-            });
+            let command = created_link(thread_id, item_id, &key, &url);
             if let Err(error) = self.threads.link_pull_request(&command).await {
                 tracing::warn!(thread_id, %error, "linking a pull request a command created failed");
             }
@@ -782,19 +671,12 @@ impl PullRequestSync {
         else {
             return;
         };
-        let answered = linked.iter().any(|thread| {
-            thread
-                .pull_requests
-                .iter()
-                .any(|link| link["watch"].get("checksPending").is_some())
-        });
-        if !answered {
+        if !checks_answered(&linked) {
             return;
         }
         let item_id = item.get("id").and_then(Value::as_str).unwrap_or_default();
         let command = Command {
-            // Stable per command, so a repeated settlement clears an answer read since only once.
-            command_id: format!("server:pr-push-checks:{thread_id}:{item_id}"),
+            command_id: checks_reopen_id(thread_id, item_id),
             thread_id: thread_id.to_owned(),
             kind: Kind::PullRequestWatchChecksReopen,
         };
@@ -802,17 +684,6 @@ impl PullRequestSync {
             tracing::warn!(thread_id, %error, "reopening a watch's checks after a push failed");
         }
     }
-}
-
-/// `nativeStackKeyOf`: a stack's id is unique only within its repository.
-fn native_stack_key(link: &Value, stack: &Value) -> String {
-    let key = Key::of(link);
-    format!(
-        "{}/{}#stack:{}",
-        key.as_ref().map_or("", |key| key.host.as_str()),
-        key.as_ref().map_or("", |key| key.repository.as_str()),
-        stack["id"].as_str().unwrap_or_default()
-    )
 }
 
 impl Threads {
@@ -826,15 +697,6 @@ impl Threads {
         }
     }
 }
-
-/// The events the pull request reactors follow.
-const FOLLOWED: [&str; 5] = [
-    "turn-item.updated",
-    "run.updated",
-    "thread.pull-request-link-updated",
-    "thread.pull-request-synced",
-    "thread.settled",
-];
 
 /// The followed events committed after `cursor`: their sequence, thread, type and payload.
 fn events_after(
@@ -914,16 +776,7 @@ impl Threads {
                     watches.react(&thread_id, &kind, &payload);
                     let sync = sync.clone();
                     sync.react(&thread_id, &kind, &payload).await;
-                    // Upstream's settlement checks a thread again when its pull requests or a
-                    // run of it changed, so a merge settles it without waiting out the sweep.
-                    let ended_run =
-                        kind == "run.updated" && terminal_run(payload["status"].as_str());
-                    if ended_run
-                        || matches!(
-                            kind.as_str(),
-                            "thread.pull-request-link-updated" | "thread.pull-request-synced"
-                        )
-                    {
+                    if settles_soon(&kind, &payload) {
                         threads.settle_soon();
                     }
                 }
