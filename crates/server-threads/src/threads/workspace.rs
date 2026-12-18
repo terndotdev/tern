@@ -30,12 +30,16 @@ use tern_server_text_generation::{Error as GenerationError, Operation};
 pub use tern_server_vcs::worktrees::is_temporary_branch;
 use tern_server_vcs::{checkpoints::folders::ProjectTrackedFolder, worktrees};
 
-use super::decide::{Event, Plan, Refusal};
+use super::decide::{Plan, Refusal};
 use super::launch::{self, Failure, Launch, Strategy, commit_internal, record};
 use super::thread::{self, iso};
 use super::{Answer, Threads};
 use crate::turns::intake::WORKSPACE_PREPARATION_INPUT;
 use crate::turns::{ids, schemas, stores, write};
+use tern_server_threads_model::threads::launch::not_waiting;
+use tern_server_threads_model::threads::workspace::{
+    self as decided, ErrorItem, Expected, Preparing, awaits_preparation, failure_detail, text,
+};
 
 /// The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT: Duration = Duration::from_secs(20);
@@ -99,13 +103,6 @@ pub fn read_project(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result
         .optional()
 }
 
-/// What a `thread.metadata.update` the preparation sends checks first.
-#[derive(Default)]
-struct Expected<'a> {
-    branch: Option<Option<&'a str>>,
-    worktree_path: Option<Option<&'a str>>,
-}
-
 /// `thread.metadata.update` with a branch and a worktree, refused as upstream's when the thread
 /// moved since the preparation read it.
 fn metadata_update(
@@ -115,78 +112,18 @@ fn metadata_update(
     worktree_path: Option<&str>,
     expected: &Expected<'_>,
 ) -> rusqlite::Result<Result<Plan, Refusal>> {
-    let mut thread = match thread::read(transaction, thread_id)? {
-        None => return Ok(Err(Refusal::Missing)),
-        Some(Err(_)) => {
-            return Ok(Err(Refusal::NotApplied(
-                "a thread whose stored payload Rust cannot write back exactly".to_owned(),
-            )));
-        }
-        Some(Ok(thread)) => thread,
-    };
-    if thread.deleted() {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Thread {thread_id} is deleted."
-        ))));
-    }
-    if let Some(path) = expected.worktree_path
-        && path != thread.text("worktreePath")
-    {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Thread {thread_id} worktree changed before the metadata update could be applied."
-        ))));
-    }
-    if let Some(branch) = expected.branch
-        && branch != thread.text("branch")
-    {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Thread {thread_id} branch changed before the metadata update could be applied."
-        ))));
-    }
-    let now = iso(Timestamp::now().as_millisecond());
-    thread.set("branch", branch.map_or(Value::Null, |branch| json!(branch)));
-    thread.set(
-        "worktreePath",
-        worktree_path.map_or(Value::Null, |path| json!(path)),
-    );
-    thread.set("updatedAt", json!(now));
-    let Ok(payload) = thread.encode() else {
-        return Ok(Err(Refusal::NotApplied(
-            "a thread Rust cannot write exactly".to_owned(),
-        )));
-    };
-    Ok(Ok(Plan {
-        events: vec![Event {
-            kind: "thread.metadata-updated",
-            thread_id: thread_id.to_owned(),
-            provider_instance_id: thread.provider_instance_id().map(str::to_owned),
-            occurred_at: now,
-            thread: Some(payload.clone()),
-            payload,
-            ..Event::default()
-        }],
-        ..Plan::default()
-    }))
+    Ok(decided::metadata_update(
+        thread::read(transaction, thread_id)?,
+        thread_id,
+        branch,
+        worktree_path,
+        expected,
+        Timestamp::now().as_millisecond(),
+    ))
 }
 
 /// `preparedRunState`: a run still preparing, with its attempt, root node, provider thread and
 /// preparation item.
-struct Preparing {
-    run: Map<String, Value>,
-    attempt: Map<String, Value>,
-    node: Map<String, Value>,
-    provider_thread: Map<String, Value>,
-    item: Map<String, Value>,
-}
-
-fn text(record: &Map<String, Value>, key: &str) -> String {
-    record
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
-}
-
 fn preparing(transaction: &Transaction<'_>, run_id: &str) -> rusqlite::Result<Option<Preparing>> {
     let Some(run) = record(
         transaction,
@@ -196,7 +133,7 @@ fn preparing(transaction: &Transaction<'_>, run_id: &str) -> rusqlite::Result<Op
     else {
         return Ok(None);
     };
-    if run.get("status").and_then(Value::as_str) != Some("preparing") {
+    if !awaits_preparation(&run) {
         return Ok(None);
     }
     let attempt = record(
@@ -239,36 +176,6 @@ fn preparing(transaction: &Transaction<'_>, run_id: &str) -> rusqlite::Result<Op
     })
 }
 
-fn not_waiting(run_id: &str) -> Refusal {
-    Refusal::Dispatch(format!(
-        "Run {run_id} is not awaiting workspace preparation."
-    ))
-}
-
-/// One event of the run, at its root node.
-fn run_event(
-    state: &Preparing,
-    thread_id: &str,
-    kind: &'static str,
-    now: &str,
-    payload: Map<String, Value>,
-) -> Event {
-    Event {
-        kind,
-        thread_id: thread_id.to_owned(),
-        run_id: Some(text(&state.run, "id")),
-        node_id: Some(text(&state.node, "id")),
-        provider_instance_id: state
-            .run
-            .get("providerInstanceId")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        occurred_at: now.to_owned(),
-        payload,
-        ..Event::default()
-    }
-}
-
 /// `dispatchPreparedRunProgress`: the preparation item's title for the phase.
 fn progress(
     transaction: &Transaction<'_>,
@@ -279,27 +186,12 @@ fn progress(
     let Some(state) = preparing(transaction, run_id)? else {
         return Ok(Err(not_waiting(run_id)));
     };
-    let now = iso(Timestamp::now().as_millisecond());
-    let mut item = state.item.clone();
-    item.insert(
-        "title".into(),
-        json!(if worktree {
-            "Preparing worktree"
-        } else {
-            "Starting setup script"
-        }),
-    );
-    item.insert("updatedAt".into(), json!(now));
-    Ok(Ok(Plan {
-        events: vec![run_event(
-            &state,
-            thread_id,
-            "turn-item.updated",
-            &now,
-            item,
-        )],
-        ..Plan::default()
-    }))
+    Ok(Ok(decided::progress(
+        &state,
+        thread_id,
+        worktree,
+        Timestamp::now().as_millisecond(),
+    )))
 }
 
 /// `dispatchPreparedRunFail`: the attempt, root node and preparation item failed, an error item
@@ -313,87 +205,30 @@ fn fail(
     let Some(state) = preparing(transaction, run_id)? else {
         return Ok(Err(not_waiting(run_id)));
     };
-    let now = iso(Timestamp::now().as_millisecond());
-    let failed = |mut payload: Map<String, Value>| {
-        payload.insert("status".into(), json!("failed"));
-        payload.insert("completedAt".into(), json!(now));
-        payload
-    };
-    let mut item = state.item.clone();
-    item.insert("status".into(), json!("failed"));
-    item.insert("title".into(), json!("Workspace preparation failed"));
-    item.insert("output".into(), json!(message));
-    item.insert("exitCode".into(), json!(1));
-    item.insert("completedAt".into(), json!(now));
-    item.insert("updatedAt".into(), json!(now));
+    let now = Timestamp::now().as_millisecond();
     let ordinal: i64 = transaction
         .prepare_cached(
             "SELECT COALESCE(MAX(json_extract(payload_json, '$.ordinal')), 0) + 1 \
              FROM orchestration_v2_projection_turn_items WHERE thread_id = ?1",
         )?
         .query_row([thread_id], |row| row.get(0))?;
-    let failure = terminal_failure(&json!({
-        "class": "validation_error",
-        "message": message,
-        "code": "workspace_preparation_failed",
-        "retryable": false,
-    }))
-    .into_owned();
-    let error = schemas::ordered(&[
-        (
-            "id",
-            json!(ids::provider_item(
-                &text(&state.provider_thread, "driver"),
-                &format!("workspace-preparation-failure:{run_id}")
-            )),
-        ),
-        ("threadId", json!(thread_id)),
-        ("runId", json!(run_id)),
-        ("nodeId", json!(text(&state.node, "id"))),
-        (
-            "providerThreadId",
-            json!(text(&state.provider_thread, "id")),
-        ),
-        ("providerTurnId", Value::Null),
-        ("nativeItemRef", Value::Null),
-        ("parentItemId", Value::Null),
-        ("ordinal", json!(ordinal)),
-        ("status", json!("failed")),
-        ("title", json!("Workspace preparation failed")),
-        ("startedAt", json!(now)),
-        ("completedAt", json!(now)),
-        ("updatedAt", json!(now)),
-        ("type", json!("error")),
-        ("failure", failure.clone()),
-    ]);
-    let mut run = failed(state.run.clone());
-    run.insert("failure".into(), failure);
-    let event = |kind, payload| run_event(&state, thread_id, kind, &now, payload);
-    Ok(Ok(Plan {
-        events: vec![
-            event("run-attempt.updated", failed(state.attempt.clone())),
-            event("node.updated", failed(state.node.clone())),
-            event("turn-item.updated", item),
-            event("turn-item.updated", error),
-            event("run.updated", run),
-        ],
-        ..Plan::default()
-    }))
-}
-
-/// `failureDetail` of a `ThreadLaunchError`.
-fn failure_detail(failure: &Failure) -> String {
-    let detail = match &failure.cause {
-        Value::String(text) => text.clone(),
-        cause => cause
-            .get("message")
-            .and_then(Value::as_str)
-            .map_or_else(|| cause.to_string(), str::to_owned),
-    };
-    format!(
-        "Workspace preparation failed during {}: {detail}",
-        failure.operation.replace('-', " ")
-    )
+    let failure = terminal_failure(&decided::preparation_failure(message)).into_owned();
+    let id = ids::provider_item(
+        &text(&state.provider_thread, "driver"),
+        &decided::failure_item_ref(run_id),
+    );
+    Ok(Ok(decided::failed(
+        &state,
+        thread_id,
+        run_id,
+        message,
+        ErrorItem {
+            id: &id,
+            ordinal,
+            failure,
+        },
+        now,
+    )))
 }
 
 /// What a launch into a new worktree asked for, or `None` for another strategy.
@@ -440,9 +275,8 @@ struct Preparation {
 }
 
 /// `projectCommandsForAgent` without linked environments: whether the project's own code (its
-/// setup script) may run for a preparation an agent asked for. Only a thread in Full access may
-/// have it run: the one the agent asked from, or the one prepared when it named none. A thread
-/// that cannot be read counts as below Full access.
+/// setup script) may run for a preparation an agent asked for, by the modes of the thread that
+/// asked. A thread that cannot be read counts as below Full access.
 fn agent_may_run_project_commands(
     transaction: &Transaction<'_>,
     asker: &str,
@@ -456,10 +290,9 @@ fn agent_may_run_project_commands(
         )?
         .query_row([asker], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
-    Ok(matches!(
-        modes,
-        Some((Some(runtime), Some(interaction))) if runtime == "full-access" && interaction == "default"
-    ))
+    Ok(decided::may_run_project_commands(modes.as_ref().map(
+        |(runtime, interaction)| (runtime.as_deref(), interaction.as_deref()),
+    )))
 }
 
 impl Threads {
@@ -558,13 +391,15 @@ impl Threads {
                 .message
                 .as_ref()
                 .map(|message| (message.text.clone(), message.attachments.clone())),
-            asked_by_agent: match &launch.message {
-                Some(message) if message.created_by == "agent" => {
-                    Some(message.sender_thread_id.clone())
-                }
-                Some(_) => None,
-                None => (launch.create.created_by == "agent").then_some(None),
-            },
+            asked_by_agent: decided::asked_by_agent(
+                launch.message.as_ref().map(|message| {
+                    (
+                        message.created_by.as_str(),
+                        message.sender_thread_id.as_deref(),
+                    )
+                }),
+                &launch.create.created_by,
+            ),
         };
         self.spawn_preparation(preparation);
     }
@@ -687,8 +522,7 @@ impl Threads {
                     && let Some(Ok(thread)) = thread::read(transaction, &thread)?
                     && let Some(path) = thread.text("worktreePath")
                     && let Some(task) = stores::containing(transaction, path)?
-                    && task["projectId"] == id
-                    && task["projectPath"] == path
+                    && decided::resumes_task_folder(&task, &id, path)
                 {
                     resumed_task_path = Some(path.to_owned());
                 }
@@ -878,10 +712,8 @@ impl Threads {
             let permitted = match asked_by_agent {
                 None => true,
                 Some(asker) => {
-                    let (db, asker) = (
-                        self.db.clone(),
-                        asker.clone().unwrap_or_else(|| thread_id.clone()),
-                    );
+                    let (db, asker) =
+                        (self.db.clone(), decided::asker(asker.as_deref(), thread_id));
                     tokio::task::spawn_blocking(move || {
                         db.read(|transaction| agent_may_run_project_commands(transaction, &asker))
                     })
@@ -899,18 +731,8 @@ impl Threads {
             } else {
                 json!({ "status": "no-script" })
             };
-            if ran["status"] == "started"
-                && ran["async"] != true
-                && let Some(code) = ran.get("exitCode")
-                && code != 0
-            {
-                let code = code
-                    .as_i64()
-                    .map_or_else(|| "no exit code".to_owned(), |code| code.to_string());
-                return Err(Failure::new(
-                    "run-setup-script",
-                    format!("Setup script exited with {code}."),
-                ));
+            if let Some(failure) = decided::setup_failure(&ran) {
+                return Err(failure);
             }
         }
         if let Some(rename) = rename {
@@ -952,31 +774,25 @@ impl Threads {
                     ..
                 } = preparation;
                 let command = format!("{command_id}:workspace");
-                if super::read_receipt(transaction, &command)?.is_some() {
-                    return Ok(Err("The launch workspace was already decided.".to_owned()));
-                }
-                let can_bind = thread::read(transaction, &thread_id)?
-                    .and_then(Result::ok)
-                    .is_some_and(|thread| {
-                        thread.text("projectId") == Some(&project_id)
-                            && !thread.has("archivedAt")
-                            && thread.settled_override() != Some("settled")
-                    });
-                if !can_bind
-                    || read_project(transaction, &project_id)?
-                        .is_none_or(|project| project.root != project_root)
+                let workspace_decided = super::read_receipt(transaction, &command)?.is_some();
+                let thread = thread::read(transaction, &thread_id)?.and_then(Result::ok);
+                let current = read_project(transaction, &project_id)?;
+                let run = match &run_id {
+                    Some(run_id) => {
+                        Some((run_id.as_str(), preparing(transaction, run_id)?.is_some()))
+                    }
+                    None => None,
+                };
+                let reads = decided::TaskFolderReads {
+                    decided: workspace_decided,
+                    thread: thread.as_ref(),
+                    project_root: current.as_ref().map(|project| project.root.as_str()),
+                    run,
+                };
+                if let Some(refusal) =
+                    decided::task_folder_refusal(&reads, &project_id, &project_root)
                 {
-                    return Ok(Err(
-                        "The launch's thread or project changed while preparing its workspace."
-                            .to_owned(),
-                    ));
-                }
-                if let Some(run_id) = &run_id
-                    && preparing(transaction, run_id)?.is_none()
-                {
-                    return Ok(Err(format!(
-                        "Run {run_id} is no longer awaiting workspace preparation."
-                    )));
+                    return Ok(Err(refusal));
                 }
                 let plan = metadata_update(
                     transaction,
@@ -1225,19 +1041,5 @@ mod tests {
         ] {
             assert!(!is_temporary_branch(name), "{name}");
         }
-    }
-
-    #[test]
-    fn a_failed_step_reads_as_upstreams_preparation_failure() {
-        let failure = Failure::new("provision-worktree", json!({ "message": "no such ref" }));
-        assert_eq!(
-            failure_detail(&failure),
-            "Workspace preparation failed during provision worktree: no such ref"
-        );
-        let failure = Failure::new("resolve-project", "Project no longer exists.");
-        assert_eq!(
-            failure_detail(&failure),
-            "Workspace preparation failed during resolve project: Project no longer exists."
-        );
     }
 }
