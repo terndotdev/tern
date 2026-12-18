@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="#지원-os">지원 OS</a> ·
-  <a href="#소스에서-실행하기">시작하기</a> ·
+  <a href="#macos에-설치하기">시작하기</a> ·
   <a href="#구조">코드 지도</a> ·
   <a href="CONTRIBUTING.md">기여하기</a>
 </p>
@@ -28,9 +28,45 @@
 
 | OS | 지원 범위 |
 | --- | --- |
-| macOS | 기준 플랫폼이에요. `tern.app` 번들, 브라우저 미리보기, 키체인과 알림을 지원해요. |
+| macOS | 기준 플랫폼이에요. Apple Silicon용 [디스크 이미지](#macos에-설치하기)로 설치할 수 있고, 브라우저 미리보기, 키체인과 알림을 지원해요. |
 | Linux | 소스에서 빌드해 실행할 수 있어요. WebKitGTK 미리보기, Secret Service를 통한 연결 토큰 저장과 [데스크톱 알림](docs/notifications.md#linux-banners)을 지원해요. |
 | Windows | 현재 지원하지 않아요. |
+
+## macOS에 설치하기
+
+Apple Silicon Mac에서는 [GitHub Releases](https://github.com/terndotdev/tern/releases/latest)에 올라온 디스크 이미지로 설치할 수 있어요. Intel Mac용 이미지는 아직 없으니 [소스에서 실행하기](#소스에서-실행하기)를 따라 주세요.
+
+[tern-macos-arm64.dmg 내려받기](https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg)
+
+터미널에서 받으려면 아래 명령을 실행하세요. 최신 버전의 디스크 이미지를 받아서 열어요.
+
+```sh
+curl -fL -o tern-macos-arm64.dmg https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg
+open tern-macos-arm64.dmg
+```
+
+1. 열린 창에서 `tern.app`을 `Applications` 폴더 바로가기로 끌어다 놓으세요. 이전 버전이 있다고 물으면 `대치`를 누르세요.
+2. 복사가 끝나면 Finder 사이드바의 `tern` 옆 꺼내기 버튼을 누르거나 `hdiutil detach /Volumes/tern`을 실행해 디스크 이미지를 꺼내세요. 받은 `tern-macos-arm64.dmg` 파일은 지워도 돼요.
+3. `응용 프로그램` 폴더나 Spotlight에서 tern을 실행하세요. 디스크 이미지 안의 앱이 아니라 복사한 앱을 실행해야 해요.
+
+새 버전이 나오면 같은 방법으로 받아 기존 앱을 대치하세요. 앱 안에서 업데이트하는 기능은 아직 없어요.
+
+사용할 에이전트의 CLI는 따로 설치하고 로그인하세요. Codex는 `codex` 명령을 사용해요. Claude Code는 `claude` 명령과 Node.js 22.18 이상, npm이 필요하고, [Claude Agent SDK](#앱에서-claude-agent-sdk-설치하기)는 앱에서 설치해요. Antigravity는 `agy` 명령을 사용해요.
+
+### 서명과 처음 실행
+
+지금 배포하는 앱은 Apple Developer ID 인증서가 아닌 임시(ad hoc) 서명만 되어 있고, Apple의 공증(notarization)을 받지 않았어요. 그래서 처음 실행할 때 받은 방법에 따라 다음처럼 동작해요.
+
+- **`curl`로 받았다면** 파일에 격리 속성이 붙지 않아 Gatekeeper 확인 없이 바로 열려요.
+- **브라우저로 받았다면** Apple이 악성 코드가 없는지 확인할 수 없다는 안내창이 뜨고 앱이 열리지 않아요. `완료`를 누른 뒤 `시스템 설정` > `개인정보 보호 및 보안`의 보안 항목에서 `그래도 열기`를 누르고, 다시 뜨는 안내창에서 한 번 더 열기를 선택하세요. 한 번 허용하면 다음부터는 묻지 않아요.
+
+`그래도 열기`가 보이지 않으면 아래 명령으로 복사한 앱의 격리 속성을 지운 뒤 다시 실행하세요.
+
+```sh
+xattr -dr com.apple.quarantine /Applications/tern.app
+```
+
+임시 서명은 빌드마다 달라져요. 그래서 새 버전으로 바꾸면 키체인에 저장한 연결 정보에 접근하거나 화면 기록, 손쉬운 사용 권한을 쓸 때 macOS가 다시 허용을 물을 수 있어요. Developer ID 서명과 공증은 준비 중이에요.
 
 ## 소스에서 실행하기
 

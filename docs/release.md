@@ -69,7 +69,7 @@ Releases are signed in GitHub Actions, never on a maintainer's Mac, so every rel
 On 2026-12-18:
 
 - No release has been tagged yet. The workspace version is `0.0.0`.
-- Tag runs only smoke-test the macOS bundle. `READY_PLATFORMS` is empty, so no draft is staged.
-- `release-bundle.yml` builds no DMG and returns no artifact ID (#714), and tag runs do not build Linux packages (#729, #664).
+- Tag runs smoke-test the macOS bundle, pack and check `tern-macos-arm64.dmg`, and stage it on a prerelease draft: `READY_PLATFORMS` is `macos` ([CI](ci.md#release-workflow)). Until the signing job exists, the image holds the ad hoc signed bundle, not notarized, and the README says what people see on first launch ([macOS에 설치하기](../README.md#macos에-설치하기)).
+- Tag runs do not build Linux packages (#729, #664).
 - The `curl` installer and in-app updater are #420.
 - The hardened runtime, the `release` environment, the signing job and the tag ruleset do not exist yet. A change to a ruleset or an environment updates [Repository](repository.md) in the same pull request.
