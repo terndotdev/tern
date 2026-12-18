@@ -441,7 +441,13 @@ impl Render for AddAccount {
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .child(Icon::new(Lucide::Info).size_3p5().flex_none().mt_0p5())
-                                .child((pt.several_accounts_note)(agent)),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .child((pt.several_accounts_note)(agent)),
+                                ),
                         )
                     })
                     .into_any_element()
