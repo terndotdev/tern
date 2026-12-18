@@ -3,16 +3,16 @@
 use std::io;
 use std::path::Path;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use std::process::{Output, Stdio};
+use std::process::Stdio;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::time::Duration;
 
 use gpui_kit::component::notification::{Notification, NotificationDelivery};
 use gpui_kit::component::*;
 use gpui_kit::*;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-use tokio::process::Command;
 use tokio::runtime::{Builder, Runtime};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use tokio::{io::AsyncReadExt as _, process::Command};
 
 pub(crate) fn launch(
     window: AnyWindowHandle,
@@ -44,13 +44,39 @@ pub(crate) fn show_failure(window: AnyWindowHandle, failure: &'static str, cx: &
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-async fn run(command: &mut Command) -> io::Result<Output> {
-    command
+async fn run(command: &mut Command, capture_stdout: bool) -> io::Result<Vec<u8>> {
+    let mut child = command
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(10), command.output()).await??;
-    if output.status.success() {
+        .stdout(if capture_stdout {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut output = Vec::new();
+    let stdout = child.stdout.take();
+    let read = async {
+        if let Some(stdout) = stdout {
+            stdout.take(16 * 1024).read_to_end(&mut output).await?;
+        }
+        Ok(())
+    };
+    let status = match tokio::time::timeout(Duration::from_secs(10), async {
+        let (status, ()) = tokio::try_join!(child.wait(), read)?;
+        Ok::<_, io::Error>(status)
+    })
+    .await
+    {
+        Ok(result) => result?,
+        Err(elapsed) => {
+            // Give Tokio time to reap the killed child before its runtime closes.
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.kill()).await;
+            return Err(elapsed.into());
+        }
+    };
+    if status.success() {
         Ok(output)
     } else {
         Err(io::Error::other("desktop launcher failed"))
@@ -59,7 +85,7 @@ async fn run(command: &mut Command) -> io::Result<Output> {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn handoff(command: &mut Command) -> io::Result<()> {
-    run(command.stdout(Stdio::null())).await.map(|_| ())
+    run(command, false).await.map(|_| ())
 }
 
 #[cfg(target_os = "macos")]
@@ -69,12 +95,12 @@ pub(crate) async fn open_browser(path: &Path) -> io::Result<()> {
         "JavaScript",
         "-e",
         "ObjC.import('AppKit'); $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString('https://example.com')).path.js",
-    ]))
+    ]), true)
     .await
     .ok();
     let browser = browser
         .as_ref()
-        .and_then(|output| std::str::from_utf8(&output.stdout).ok())
+        .and_then(|output| std::str::from_utf8(output).ok())
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .unwrap_or("Safari");
@@ -90,8 +116,12 @@ pub(crate) async fn open_browser(path: &Path) -> io::Result<()> {
 pub(crate) async fn open_browser(path: &Path) -> io::Result<()> {
     // Opening the file directly with xdg-open uses the file's MIME association.
     // Ask for the web browser explicitly, then give it the encoded file URI.
-    let browser = run(Command::new("xdg-settings").args(["get", "default-web-browser"])).await?;
-    let args = linux_browser_args(&browser.stdout, path)?;
+    let browser = run(
+        Command::new("xdg-settings").args(["get", "default-web-browser"]),
+        true,
+    )
+    .await?;
+    let args = linux_browser_args(&browser, path)?;
     match handoff(Command::new("gtk4-launch").args(&args)).await {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             handoff(Command::new("gtk-launch").args(args)).await
