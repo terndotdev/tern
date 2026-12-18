@@ -283,7 +283,7 @@ impl Workspace {
         let mut answers = Vec::new();
         for (target, save) in &mut self.file_saves {
             save.queue.flush();
-            if let Next::Write { contents, .. } = save.queue.next(now) {
+            if let Next::Write { contents, .. } = save.queue.next(now, true) {
                 answers.push(save.backend.call(WRITE_FILE, write_input(target, contents)));
             }
         }
@@ -302,7 +302,7 @@ impl Workspace {
         let Some(save) = self.file_saves.get_mut(&target) else {
             return;
         };
-        match save.queue.next(Instant::now()) {
+        match save.queue.next(Instant::now(), true) {
             Next::Idle => {
                 if save.queue.settled() && !save.queue.pending() {
                     self.file_saves.remove(&target);

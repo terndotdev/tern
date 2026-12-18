@@ -5,6 +5,10 @@
 //! finds newer edits behind it is followed by one more. Closing the file
 //! writes what is left at once.
 //!
+//! With auto save off, which upstream does not have, an edit waits for the
+//! user to save it: nothing is written until [`SaveQueue::flush`] asks, and
+//! [`SaveQueue::discard`] lets the edits go.
+//!
 //! This is the plan only: the app keeps one [`SaveQueue`] per file, runs
 //! the timer it asks for and the write it hands out, and reports back.
 
@@ -67,8 +71,9 @@ pub struct SaveQueue {
     /// The revision a write is under way for.
     writing: Option<u64>,
     last_change: Option<Instant>,
-    /// Write without waiting for the pause: the file closed.
-    flushing: bool,
+    /// Write without waiting for the pause, through this revision: the file
+    /// closed or the user saved it.
+    flushing: Option<u64>,
     /// The revision whose write failed, and why. It is not tried again
     /// until the user edits again or the file closes.
     failed: Option<(u64, String)>,
@@ -79,7 +84,7 @@ impl SaveQueue {
     /// one editor each report its change, and the same text again is no
     /// new edit.
     pub fn change(&mut self, contents: String, now: Instant) {
-        if self.latest_revision > 0 && contents == self.latest {
+        if self.last_change.is_some() && contents == self.latest {
             return;
         }
         self.latest = contents;
@@ -88,9 +93,9 @@ impl SaveQueue {
     }
 
     /// Writes what is left without waiting for the pause, as when the file
-    /// closes. A write that failed is tried once more.
+    /// closes or the user saves it. A write that failed is tried once more.
     pub fn flush(&mut self) {
-        self.flushing = true;
+        self.flushing = Some(self.latest_revision);
         if let Some((revision, _)) = &self.failed
             && *revision == self.latest_revision
         {
@@ -98,9 +103,23 @@ impl SaveQueue {
         }
     }
 
+    /// Lets go of the edits not written yet, as the user chose not to save
+    /// them. A write already under way still ends, and only its edits are
+    /// still on their way.
+    pub fn discard(&mut self) {
+        self.latest_revision = self.writing.map_or(self.confirmed_revision, |writing| {
+            writing.max(self.confirmed_revision)
+        });
+        self.failed = None;
+        self.flushing = None;
+        // The text the edits left is no longer the file's, so the same
+        // text typed again is a new edit.
+        self.last_change = None;
+    }
+
     /// Whether edits are not written yet: the tab shows it.
     pub fn pending(&self) -> bool {
-        self.latest_revision != self.confirmed_revision
+        self.latest_revision > self.confirmed_revision
     }
 
     /// The edits not written yet, as upstream's `unconfirmedContents`: a
@@ -122,8 +141,9 @@ impl SaveQueue {
         self.writing.is_none() && (!self.pending() || self.failed.is_some())
     }
 
-    /// What to do at `now`.
-    pub fn next(&mut self, now: Instant) -> Next {
+    /// What to do at `now`: with `auto_save` on, write once the user
+    /// pauses; with it off, only what [`SaveQueue::flush`] asked for.
+    pub fn next(&mut self, now: Instant, auto_save: bool) -> Next {
         if self.writing.is_some() || !self.pending() {
             return Next::Idle;
         }
@@ -134,7 +154,14 @@ impl SaveQueue {
         {
             return Next::Idle;
         }
-        if !self.flushing
+        let asked = self
+            .flushing
+            .is_some_and(|through| through > self.confirmed_revision);
+        if !auto_save && !asked {
+            return Next::Idle;
+        }
+        if auto_save
+            && self.flushing.is_none()
             && let Some(last) = self.last_change
         {
             let waited = now.saturating_duration_since(last);
@@ -162,7 +189,7 @@ impl SaveQueue {
             Err(why) => self.failed = Some((revision, why)),
         }
         if !self.pending() {
-            self.flushing = false;
+            self.flushing = None;
         }
     }
 }
@@ -182,20 +209,20 @@ mod tests {
     fn an_edit_waits_for_the_pause_then_writes_the_newest_text() {
         let start = Instant::now();
         let mut queue = SaveQueue::default();
-        assert_eq!(queue.next(start), Next::Idle);
+        assert_eq!(queue.next(start, true), Next::Idle);
         queue.change("a".into(), start);
         queue.change("ab".into(), start + Duration::from_millis(200));
         // A second panel of the file reports the same edit.
         queue.change("ab".into(), start + Duration::from_millis(250));
         assert!(queue.pending());
         assert_eq!(
-            queue.next(start + Duration::from_millis(300)),
+            queue.next(start + Duration::from_millis(300), true),
             Next::Wait(Duration::from_millis(400))
         );
-        let (revision, contents) = write(queue.next(start + Duration::from_millis(700)));
+        let (revision, contents) = write(queue.next(start + Duration::from_millis(700), true));
         assert_eq!(contents, "ab");
         // One write at a time.
-        assert_eq!(queue.next(start + Duration::from_secs(2)), Next::Idle);
+        assert_eq!(queue.next(start + Duration::from_secs(2), true), Next::Idle);
         queue.finished(revision, Ok(()));
         assert!(!queue.pending());
         assert!(queue.settled());
@@ -206,11 +233,11 @@ mod tests {
         let start = Instant::now();
         let mut queue = SaveQueue::default();
         queue.change("one".into(), start);
-        let (first, _) = write(queue.next(start + DEBOUNCE));
+        let (first, _) = write(queue.next(start + DEBOUNCE, true));
         queue.change("two".into(), start + DEBOUNCE);
         queue.finished(first, Ok(()));
         assert!(queue.pending());
-        let (_, contents) = write(queue.next(start + DEBOUNCE * 2));
+        let (_, contents) = write(queue.next(start + DEBOUNCE * 2, true));
         assert_eq!(contents, "two");
     }
 
@@ -220,26 +247,84 @@ mod tests {
         let mut queue = SaveQueue::default();
         queue.change("draft".into(), start);
         queue.flush();
-        let (revision, _) = write(queue.next(start));
+        let (revision, _) = write(queue.next(start, true));
         queue.finished(revision, Err("disk full".into()));
         assert_eq!(queue.failure(), Some("disk full"));
         assert!(queue.settled());
         // A file opened again shows the draft, not the server's copy.
         assert_eq!(queue.unconfirmed(), Some("draft"));
         // Not retried on its own, so a refused write does not loop.
-        assert_eq!(queue.next(start + DEBOUNCE * 4), Next::Idle);
+        assert_eq!(queue.next(start + DEBOUNCE * 4, true), Next::Idle);
         // Closing tries once more.
         queue.flush();
-        let (revision, _) = write(queue.next(start + DEBOUNCE * 4));
+        let (revision, _) = write(queue.next(start + DEBOUNCE * 4, true));
         queue.finished(revision, Err("disk full".into()));
         // A new edit tries again after the pause.
         queue.change("draft!".into(), start + DEBOUNCE * 5);
         assert_eq!(queue.failure(), Some("disk full"));
-        let (revision, contents) = write(queue.next(start + DEBOUNCE * 6));
+        let (revision, contents) = write(queue.next(start + DEBOUNCE * 6, true));
         assert_eq!(contents, "draft!");
         queue.finished(revision, Ok(()));
         assert_eq!(queue.failure(), None);
         assert_eq!(queue.unconfirmed(), None);
+    }
+
+    #[test]
+    fn with_auto_save_off_an_edit_waits_for_the_user_to_save_it() {
+        let start = Instant::now();
+        let mut queue = SaveQueue::default();
+        queue.change("one".into(), start);
+        assert_eq!(queue.next(start + DEBOUNCE * 10, false), Next::Idle);
+        assert!(queue.pending());
+        // Not settled: nothing will write it on its own.
+        assert!(!queue.settled());
+        // Saving writes at once, without the pause.
+        queue.flush();
+        let (revision, contents) = write(queue.next(start, false));
+        assert_eq!(contents, "one");
+        // An edit made while it is written waits for the next save.
+        queue.change("two".into(), start + DEBOUNCE);
+        queue.finished(revision, Ok(()));
+        assert_eq!(queue.unconfirmed(), Some("two"));
+        assert_eq!(queue.next(start + DEBOUNCE * 10, false), Next::Idle);
+        queue.flush();
+        let (revision, contents) = write(queue.next(start + DEBOUNCE * 10, false));
+        assert_eq!(contents, "two");
+        queue.finished(revision, Ok(()));
+        assert!(!queue.pending() && queue.settled());
+    }
+
+    #[test]
+    fn turning_auto_save_on_writes_the_edits_waiting() {
+        let start = Instant::now();
+        let mut queue = SaveQueue::default();
+        queue.change("waiting".into(), start);
+        assert_eq!(queue.next(start + DEBOUNCE * 4, false), Next::Idle);
+        let (_, contents) = write(queue.next(start + DEBOUNCE * 4, true));
+        assert_eq!(contents, "waiting");
+    }
+
+    #[test]
+    fn discarded_edits_are_not_written_and_the_same_text_counts_again() {
+        let start = Instant::now();
+        let mut queue = SaveQueue::default();
+        queue.change("draft".into(), start);
+        queue.discard();
+        assert!(!queue.pending() && queue.settled());
+        assert_eq!(queue.unconfirmed(), None);
+        assert_eq!(queue.next(start + DEBOUNCE * 4, true), Next::Idle);
+        queue.change("draft".into(), start + DEBOUNCE);
+        assert_eq!(queue.unconfirmed(), Some("draft"));
+
+        // A save already under way still ends; the edits after it go.
+        queue.flush();
+        let (revision, _) = write(queue.next(start + DEBOUNCE, false));
+        queue.change("draft and more".into(), start + DEBOUNCE * 2);
+        queue.discard();
+        assert!(queue.pending() && !queue.settled());
+        queue.finished(revision, Ok(()));
+        assert!(!queue.pending() && queue.settled());
+        assert_eq!(queue.next(start + DEBOUNCE * 4, true), Next::Idle);
     }
 
     #[test]
