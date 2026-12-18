@@ -57,33 +57,17 @@ impl Workspace {
     /// files, with the instance's saved settings, as the thread panel's
     /// limits do.
     fn allow_usage_from_page(
-        &self,
+        &mut self,
         server: String,
         request: UsageAccessRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = ServerKey(server);
-        let saved = self
-            .servers
-            .get(&key)
-            .and_then(|server| server.config.as_ref())
-            .and_then(|config| config.settings.provider_instances.get(&request.instance_id))
-            .cloned();
-        let name = tern_usage::providers::label(&request.provider);
-        let workspace = cx.weak_entity();
-        let (instance, driver) = (request.instance_id, request.driver);
-        tern_providers_view::limits::allow_access_dialog(
-            name,
-            move |cx| {
-                let _ = workspace.update(cx, |this, _| {
-                    if let Some(server) = this.servers.get(&key) {
-                        server
-                            .backend
-                            .allow_usage_access(&instance, &driver, saved.as_ref());
-                    }
-                });
-            },
+        self.allow_access_dialog(
+            limits::AccessSource::Page(ServerKey(server)),
+            request.instance_id,
+            request.driver,
+            tern_usage::providers::label(&request.provider),
             window,
             cx,
         );

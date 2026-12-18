@@ -26,6 +26,7 @@ impl Server {
 
 /// What the limits section asks of the workspace.
 struct LimitsHost {
+    server: ServerKey,
     workspace: WeakEntity<Workspace>,
 }
 
@@ -50,12 +51,20 @@ impl view::Host for LimitsHost {
         &self,
         instance: &str,
         driver: &str,
-        saved: Option<&serde_json::Value>,
+        name: &str,
+        window: &mut Window,
         cx: &mut App,
     ) {
-        let _ = self.workspace.update(cx, |this, _| {
-            if let Some(backend) = this.backend() {
-                backend.allow_usage_access(instance, driver, saved);
+        let _ = self.workspace.update(cx, |this, cx| {
+            if this.servers.is_active(&self.server) {
+                this.allow_access_dialog(
+                    AccessSource::Thread(self.server.clone()),
+                    instance.to_owned(),
+                    driver.to_owned(),
+                    name,
+                    window,
+                    cx,
+                );
             }
         });
     }
@@ -95,6 +104,7 @@ impl Workspace {
     pub(super) fn render_limits(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let section = self.limits_section(cx)?;
         let host: Rc<dyn view::Host> = Rc::new(LimitsHost {
+            server: ServerKey(section.server.to_owned()),
             workspace: cx.weak_entity(),
         });
         view::section(&section, &host, cx)
@@ -108,7 +118,6 @@ impl Workspace {
         Some(Section {
             server: &key.0,
             providers: &config.providers,
-            saved: &config.settings.provider_instances,
             choices: prefs::get(cx).usage_providers,
             connected: server.status == ConnectionStatus::Connected,
             refreshing: server.limits_refresh.is_shown(),
@@ -669,4 +678,259 @@ pub(super) fn add_debug_limits(providers: &mut Vec<ServerProvider>) {
         more.into_iter()
             .filter_map(|provider| serde_json::from_value::<ServerProvider>(provider).ok()),
     );
+}
+
+pub(super) enum AccessSource {
+    Thread(ServerKey),
+    Page(ServerKey),
+}
+
+// The page requests transcript access independently of live limit reports.
+fn still_needs_limits(providers: &[ServerProvider], instance: &str, driver: &str) -> bool {
+    usage_limits::providers(providers).iter().any(|item| {
+        item.instance_id == instance
+            && item.driver.unwrap_or(item.instance_id) == driver
+            && matches!(item.state, usage_limits::LimitsState::NeedsAccess)
+    })
+}
+
+fn same_saved(
+    settings: &ServerSettings,
+    instance: &str,
+    saved: Option<&serde_json::Value>,
+) -> bool {
+    settings.provider_instances.get(instance) == saved
+}
+
+fn can_request(instance: &str, driver: &str, saved: Option<&serde_json::Value>) -> bool {
+    use tern_providers::provider_settings::{Service, is_enabled};
+    is_enabled(saved, driver)
+        && match saved {
+            Some(entry) => entry["driver"] == driver && entry["usageAccess"].is_null(),
+            None => Service::ALL
+                .iter()
+                .any(|s| s.default_instance() == instance && s.driver() == driver),
+        }
+}
+
+/// A prompt belongs to one instance on one live connection.
+pub(super) struct AccessAsk {
+    session: tern_backend::Session,
+    from_thread: bool,
+    instance: String,
+    driver: String,
+    saved: Option<serde_json::Value>,
+}
+
+impl Server {
+    fn pending_access(&self, ask: &Rc<AccessAsk>) -> bool {
+        self.usage_prompt
+            .as_ref()
+            .is_some_and(|pending| pending.ptr_eq(&Rc::downgrade(ask)))
+            && self
+                .backend
+                .session()
+                .is_some_and(|session| session.same_connection(&ask.session))
+    }
+
+    pub(super) fn check_limits_prompt(&mut self, providers: &[ServerProvider]) {
+        if let Some(ask) = self.usage_prompt.as_ref().and_then(std::rc::Weak::upgrade)
+            && ask.from_thread
+            && !still_needs_limits(providers, &ask.instance, &ask.driver)
+        {
+            self.usage_prompt = None;
+        }
+    }
+
+    /// A removal followed by a recreation must not revive an old prompt.
+    pub(super) fn check_usage_prompt(&mut self, settings: &ServerSettings) {
+        if let Some(ask) = self.usage_prompt.as_ref().and_then(std::rc::Weak::upgrade)
+            && !same_saved(settings, &ask.instance, ask.saved.as_ref())
+        {
+            self.usage_prompt = None;
+        }
+    }
+}
+
+impl Workspace {
+    pub(super) fn allow_access_dialog(
+        &mut self,
+        source: AccessSource,
+        instance: String,
+        driver: String,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (key, from_thread) = match source {
+            AccessSource::Thread(key) => (key, true),
+            AccessSource::Page(key) => (key, false),
+        };
+        let Some(server) = self.servers.get_mut(&key) else {
+            return;
+        };
+        let (Some(session), Some(config)) = (server.backend.session(), server.config.as_ref())
+        else {
+            return;
+        };
+        if from_thread && !still_needs_limits(&config.providers, &instance, &driver) {
+            return;
+        }
+        let saved = config.settings.provider_instances.get(&instance).cloned();
+        if !can_request(&instance, &driver, saved.as_ref()) {
+            return;
+        }
+        let ask = Rc::new(AccessAsk {
+            from_thread,
+            session,
+            instance,
+            driver,
+            saved,
+        });
+        server.usage_prompt = Some(Rc::downgrade(&ask));
+        let workspace = cx.weak_entity();
+        view::allow_access_dialog(
+            name,
+            move |cx| {
+                let _ = workspace.update(cx, |this, cx| this.confirm_usage(&key, &ask, cx));
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn confirm_usage(&mut self, key: &ServerKey, ask: &Rc<AccessAsk>, cx: &mut Context<Self>) {
+        use tern_protocol::server::{GET_SETTINGS, UPDATE_SETTINGS, UpdateSettingsInput};
+        if !self
+            .servers
+            .get(key)
+            .is_some_and(|server| server.pending_access(ask))
+        {
+            return;
+        }
+        let ask = ask.clone();
+        let key = key.clone();
+        let session = ask.session.clone();
+        cx.spawn(async move |this, cx| {
+            // A live socket does not guarantee a live settings subscription.
+            let Ok(settings) = session
+                .call::<_, ServerSettings>(GET_SETTINGS, serde_json::json!({}))
+                .await
+            else {
+                return;
+            };
+            if !same_saved(&settings, &ask.instance, ask.saved.as_ref()) {
+                return;
+            }
+            // A provider or the prompt itself may have changed during the read.
+            let valid = this.update(cx, |this, _| {
+                let Some(server) = this.servers.get_mut(&key) else {
+                    return false;
+                };
+                if !server.pending_access(&ask) {
+                    return false;
+                }
+                server.usage_prompt = None;
+                server.config.as_ref().is_some_and(|config| {
+                    same_saved(&config.settings, &ask.instance, ask.saved.as_ref())
+                })
+            });
+            if !matches!(valid, Ok(true)) {
+                return;
+            }
+            let input = UpdateSettingsInput::allow_usage_access(
+                &ask.instance,
+                &ask.driver,
+                ask.saved.as_ref(),
+            );
+            let result = session
+                .call::<_, ServerSettings>(UPDATE_SETTINGS, input)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(current) = this
+                    .servers
+                    .get(&key)
+                    .and_then(|server| server.backend.session())
+                else {
+                    return;
+                };
+                if !current.same_connection(&session) {
+                    return;
+                }
+                let event = match result {
+                    Ok(settings) => Event::Settings(settings),
+                    Err(error) => Event::CommandFailed(Attempt::Change, error.to_string()),
+                };
+                this.receive(&key, event, cx);
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::{ServerProvider, ServerSettings, same_saved, still_needs_limits};
+    use serde_json::json;
+
+    #[test]
+    fn limits_prompt_requires_the_same_eligible_provider() {
+        let mut provider: ServerProvider = serde_json::from_value(json!({
+            "instanceId":"shared", "driver":"codex", "enabled":true, "installed":true,
+            "status":"ready", "models":[], "usageLimits":{"checkedAt":"2026-12-17T00:00:00Z","needsUsageAccess":true}
+        })).unwrap();
+        let valid =
+            |p: &ServerProvider| still_needs_limits(std::slice::from_ref(p), "shared", "codex");
+        assert!(valid(&provider));
+        assert!(!still_needs_limits(&[], "shared", "codex"));
+        assert!(!still_needs_limits(
+            std::slice::from_ref(&provider),
+            "shared",
+            "claudeAgent"
+        ));
+        provider.installed = false;
+        assert!(!valid(&provider));
+        provider.installed = true;
+        provider.usage_limits = None;
+        assert!(!valid(&provider));
+    }
+
+    #[test]
+    fn only_implicit_defaults_may_start_without_settings() {
+        use super::can_request;
+        assert!(can_request("codex", "codex", None));
+        assert!(!can_request("custom", "codex", None));
+        assert!(!can_request(
+            "custom",
+            "codex",
+            Some(&json!({"driver":"claudeAgent"}))
+        ));
+        assert!(!can_request(
+            "custom",
+            "codex",
+            Some(&json!({"driver":"codex","enabled":false}))
+        ));
+        assert!(!can_request(
+            "custom",
+            "codex",
+            Some(&json!({"driver":"codex","usageAccess":"denied"}))
+        ));
+    }
+
+    #[test]
+    fn settings_read_checks_only_the_prompted_entry() {
+        let mut settings = ServerSettings::default();
+        let saved = json!({"driver":"codex", "label":"first"});
+        assert!(!same_saved(&settings, "shared", Some(&saved)));
+        settings
+            .provider_instances
+            .insert("shared".into(), saved.clone());
+        settings
+            .provider_instances
+            .insert("other".into(), json!({}));
+        assert!(same_saved(&settings, "shared", Some(&saved)));
+        assert!(!same_saved(&settings, "shared", None));
+        settings.provider_instances["shared"]["label"] = json!("second");
+        assert!(!same_saved(&settings, "shared", Some(&saved)));
+    }
 }

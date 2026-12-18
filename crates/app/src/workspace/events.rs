@@ -64,6 +64,7 @@ impl Workspace {
                     self.side_view.update(cx, ThreadView::reset);
                 }
                 if !connected {
+                    server.usage_prompt = None;
                     server.limits_timer = None;
                 }
                 // The Usage page shows how each server's connection stands.
@@ -168,6 +169,8 @@ impl Workspace {
                 #[cfg(debug_assertions)]
                 limits::add_debug_limits(&mut config.providers);
                 server.remember_usage(&config.providers);
+                server.check_usage_prompt(&config.settings);
+                server.check_limits_prompt(&config.providers);
                 server.config = Some(config);
                 self.sync_model_options(from);
                 self.limits_arrived(from, cx);
@@ -184,6 +187,7 @@ impl Workspace {
                 #[cfg(debug_assertions)]
                 limits::add_debug_limits(&mut providers);
                 server.remember_usage(&providers);
+                server.check_limits_prompt(&providers);
                 if let Some(config) = &mut server.config {
                     config.providers = providers;
                     self.limits_arrived(from, cx);
@@ -196,6 +200,7 @@ impl Workspace {
                 return;
             }
             Event::Settings(settings) => {
+                server.check_usage_prompt(&settings);
                 if let Some(config) = &mut server.config {
                     config.settings = settings.clone();
                 }

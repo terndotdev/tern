@@ -28,7 +28,6 @@ const SERVER: &str = "ws://127.0.0.1:3773";
 /// panel's, and what it shows.
 struct Example {
     providers: Vec<ServerProvider>,
-    saved: serde_json::Map<String, serde_json::Value>,
     choices: ProviderChoices,
     host: Rc<dyn Host>,
 }
@@ -38,7 +37,6 @@ impl Example {
         Section {
             server: SERVER,
             providers: &self.providers,
-            saved: &self.saved,
             choices: self.choices.clone(),
             connected: true,
             refreshing: false,
@@ -96,12 +94,22 @@ impl Host for FakeHost {
 
     fn close_popover(&self, _: &mut App) {}
 
-    fn allow_access(&self, instance: &str, _: &str, _: Option<&serde_json::Value>, cx: &mut App) {
-        self.change(cx, |example| {
-            if let Some(provider) = example.provider(instance) {
-                provider.usage_limits = testing::antigravity_limits(Timestamp::now());
-            }
-        });
+    fn allow_access(&self, instance: &str, _: &str, name: &str, window: &mut Window, cx: &mut App) {
+        let example = self.example.clone();
+        let instance = instance.to_owned();
+        limits::allow_access_dialog(
+            name,
+            move |cx| {
+                let _ = example.update(cx, |example, cx| {
+                    if let Some(provider) = example.provider(&instance) {
+                        provider.usage_limits = testing::antigravity_limits(Timestamp::now());
+                        cx.notify();
+                    }
+                });
+            },
+            window,
+            cx,
+        );
     }
 
     fn use_reset(&self, instance: &str, _: Option<&str>, cx: &mut App) {
@@ -167,7 +175,6 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 cx.new(|cx| Example {
                     providers: testing::usage_limits_providers(Timestamp::now()),
-                    saved: serde_json::Map::new(),
                     choices: ProviderChoices::default(),
                     host: Rc::new(FakeHost {
                         example: cx.weak_entity(),
