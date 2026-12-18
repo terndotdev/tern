@@ -200,31 +200,11 @@ impl ThreadView {
             .collect();
         let kept_tail = kept.len();
         let same_tail = kept.iter().take_while(|same| **same).count();
-        let had_rail = self.has_rail();
-        let prompts = rows
-            .iter()
-            .filter(|row| {
-                matches!(
-                    row,
-                    Row::Message {
-                        author: Author::User,
-                        ..
-                    }
-                )
-            })
-            .count();
-        self.turns = prompts;
         self.rows = rows;
         self.keep_texts(cx);
-        let rewrap = had_rail != self.has_rail();
         self.scroller.update(cx, |scroller, cx| {
             if old != new || kept_tail != new - unchanged {
                 scroller.splice(unchanged..old - kept_tail, new - unchanged - kept_tail, cx);
-            }
-            // The column narrows or widens for the rail, so every row wraps anew.
-            if rewrap {
-                scroller.remeasure(cx);
-                return;
             }
             // Rows that only changed keep their place and get a new height.
             let changed = new - kept_tail..new - same_tail;
@@ -520,7 +500,6 @@ impl ThreadView {
         let view = cx.weak_entity();
         let images = self.sent_images.clone();
         let width = column_width(cx);
-        let inset = self.lane_inset();
         let heights = self.message_heights.clone();
         let paint = self.find_paint(cx);
         let scroller_state = self.scroller.clone();
@@ -547,7 +526,6 @@ impl ThreadView {
                 in_lane(
                     render_row(index, &rows[index], &draw, marks.as_ref(), window, cx),
                     width,
-                    inset,
                 )
                 .pb(row_gap(&rows[index], rows.get(index + 1)))
                 .into_any_element()

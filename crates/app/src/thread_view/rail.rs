@@ -70,17 +70,6 @@ pub(super) fn probe(
 }
 
 impl ThreadView {
-    /// Whether the conversation has a rail, which the column narrows for.
-    pub(super) fn has_rail(&self) -> bool {
-        !self.rows.is_empty() && message_rail::shows(self.turns)
-    }
-
-    /// How much further in than the list's gutter the column and the
-    /// composer sit on each side, to leave the rail its room.
-    pub fn lane_inset(&self) -> Pixels {
-        px(message_rail::side_room(self.has_rail()) - message_rail::GUTTER)
-    }
-
     /// The row the reader is at: where the list laid the rows out, read now
     /// so a scroll moves the lit tick in the same frame, or the row read when
     /// it last laid them out while it has not laid out the rows that changed.
@@ -251,7 +240,6 @@ impl ThreadView {
                                 .children(popover.map(deferred))
                                 .child(ticks),
                             column_width(cx),
-                            self.lane_inset(),
                         )),
                 )
                 .into_any_element(),
