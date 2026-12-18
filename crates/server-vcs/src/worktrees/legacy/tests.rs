@@ -14,11 +14,20 @@ fn git(dir: &Path, args: &[&str]) -> std::io::Result<String> {
     let output = command
         .arg("-C")
         .arg(dir)
+        // Without the last two, `git commit` starts `git maintenance run --auto --detach`,
+        // which holds `.git/objects/maintenance.lock` past the commit's return and removes it a
+        // moment later. In a repository under the legacy folder that is a change no `copy`
+        // made, seen by `snapshot` as a vanished entry or a new folder time. The server's own
+        // Git calls turn it off the same way.
         .args([
             "-c",
             "protocol.file.allow=always",
             "-c",
             "commit.gpgsign=false",
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
         ])
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
