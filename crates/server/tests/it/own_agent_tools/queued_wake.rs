@@ -208,17 +208,7 @@ async fn a_restart_does_not_offer_either_dismissed_result_again() -> TestResult 
     let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     let mut socket = open(&address).await?;
     let (_turns, busy, sibling, wake) = queued(&own, &mut socket, base.path()).await?;
-    // A second result that arrives before the command joins the queued wake.
-    let mut changes = own.db.changes();
-    sibling.finish("completed").await?;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while task(&own, "sibling")?["completionDelivery"]["state"] != "claimed" {
-            changes.changed().await?;
-        }
-        Ok::<_, Box<dyn std::error::Error>>(())
-    })
-    .await
-    .map_err(|_| "sibling completion was not claimed")??;
+    join_wake(&own, sibling).await?;
     dispatch(&mut socket, cancel("both", &wake)).await?;
     busy.finish("completed").await?;
     wait_run(&own, "parent", 2, "completed").await?;
@@ -286,5 +276,64 @@ async fn a_restart_does_not_offer_either_dismissed_result_again() -> TestResult 
     assert_eq!(task(&again, "child")?, saved[0]);
     fresh.finish("completed").await?;
     wait_run(&again, "parent", 5, "completed").await?;
+    Ok(())
+}
+
+async fn join_wake(own: &Own, sibling: fake_provider::Turn) -> TestResult {
+    // A second result that arrives before the command joins the queued wake.
+    let mut changes = own.db.changes();
+    sibling.finish("completed").await?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while task(own, "sibling")?["completionDelivery"]["state"] != "claimed" {
+            changes.changed().await?;
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
+    .await
+    .map_err(|_| "sibling completion was not claimed")??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn task_cancel_removes_only_its_result_from_a_shared_queued_wake() -> TestResult {
+    let base = tempfile::tempdir()?;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
+    let mut socket = open(&address).await?;
+    let (mut turns, busy, sibling, wake) = queued(&own, &mut socket, base.path()).await?;
+    join_wake(&own, sibling).await?;
+    let prepared = own.turns.mcp.session("parent").unwrap();
+    let token = prepared
+        .authorization_header
+        .strip_prefix("Bearer ")
+        .unwrap();
+    let mut agent = McpClient::new(port(&address)?, token);
+    agent.open().await?;
+    let child = task(&own, "child")?;
+    let other = task(&own, "sibling")?;
+    let input = json!({"taskId":child["id"], "clientRequestId":"dismiss-child"});
+    for _ in 0..2 {
+        let reply = agent.invoke("task_cancel", input.clone(), &[]).await?;
+        assert_eq!(success(&reply)["status"], "completed");
+        let cancelled = task(&own, "child")?;
+        assert_eq!(cancelled["result"], child["result"]);
+        assert_eq!(cancelled["completionDelivery"]["state"], "disposed");
+        assert_eq!(task(&own, "sibling")?, other);
+        let updated = message(&own, &wake)?;
+        assert_eq!(
+            updated["delegatedCompletion"]["taskIds"],
+            json!([other["id"]])
+        );
+        assert!(
+            !updated["text"]
+                .as_str()
+                .unwrap()
+                .contains(child["id"].as_str().unwrap())
+        );
+    }
+    busy.finish("completed").await?;
+    let delivered = turn(&mut turns, "parent").await?;
+    wait_run(&own, "parent", 3, "running").await?;
+    delivered.finish("completed").await?;
+    wait_run(&own, "parent", 3, "completed").await?;
     Ok(())
 }

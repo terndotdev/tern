@@ -8,11 +8,10 @@
 //! passes; a wait that ends without the result makes the task wake the parent instead.
 //!
 //! A finished run can still be waiting for its children. Still to port:
-//! follow-up messages in a task's child thread, and the check that a cancel does not stop a
-//! thread its user raised above this thread's modes.
+//! follow-up messages in a task's child thread.
 use serde_json::{Map, Value, json};
-use tern_server_threads::threads::delegation::{DelegationError, instance_enabled};
-use tern_server_wire::uri::encode_uri_component;
+pub(super) use tern_server_threads::threads::delegation::stable_command_id;
+use tern_server_threads::threads::delegation::{Cancellation, DelegationError, instance_enabled};
 
 use super::{AgentTools, Caller, ToolResult, remembered_options, text};
 
@@ -31,16 +30,6 @@ pub(super) const RUNNING_TASK_NEXT: &str = "Completion wakes this thread. Do not
 /// `DEFAULT_WAIT_TIMEOUT_MS` and `MAX_WAIT_TIMEOUT_MS`.
 const DEFAULT_WAIT_MS: u64 = 30_000;
 const MAX_WAIT_MS: u64 = 45_000;
-
-/// `stableCommandId`: a command the tools send, the same for the same request.
-pub(super) fn stable_command_id(namespace: &str, operation: &str, key: &str) -> String {
-    format!(
-        "command:mcp:{}:{}:{}",
-        encode_uri_component(namespace),
-        encode_uri_component(operation),
-        encode_uri_component(key)
-    )
-}
 
 /// `endsTaskWait`: the task ended, asks a question or waits on an approval.
 fn ends_wait(result: &Value) -> bool {
@@ -877,9 +866,10 @@ impl AgentTools<'_> {
         }
         let delegated = self
             .threads
-            .delegate(&request)
+            .delegate_from(caller, &request)
             .await
             .map_err(|error| match error {
+                DelegationError::Denied(code, message) => failure(code, message),
                 DelegationError::Disabled(message) => failure("invalid_request", message),
                 DelegationError::Refused(message) => failure(
                     "orchestration_error",
@@ -1016,11 +1006,21 @@ impl AgentTools<'_> {
         let task_id = text(input, "taskId");
         let current = self.read_task(parent_id, task_id, false, false).await?;
         let child_id = text(&current, "childThreadId").to_owned();
+        // `assertStoppable`: check the entire tree before the first stop or disposal.
+        // Dispatch also checks each target under the write lock in case its modes change.
+        let (limit, targets) = self
+            .threads
+            .cancellation_modes(parent_id, &child_id)
+            .await
+            .map_err(|error| failure("orchestration_error", error))?;
+        for target in targets {
+            resolve_runtime_mode(&limit.runtime_mode, Some(&target.runtime_mode), "", &[])?;
+            resolve_interaction_mode(&limit.interaction_mode, Some(&target.interaction_mode))?;
+        }
         let key = input["clientRequestId"]
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let namespace = self.caller.namespace();
         let reason = match input["reason"].as_str() {
             None => "Stopped by an agent".to_owned(),
             Some(reason) => format!("Stopped by an agent: {reason}"),
@@ -1030,74 +1030,8 @@ impl AgentTools<'_> {
             .delegated_task(parent_id, task_id)
             .map_err(|error| failure("orchestration_error", error))?
             .unwrap_or_default();
-        let dispose = || async {
-            if records["task"]["completionDelivery"]["state"] == "disposed" {
-                return Ok(());
-            }
-            let command_id = stable_command_id(namespace, "cancel-task-completion-delivery", &key);
-            self.threads
-                .dispose_delegated_task(&command_id, parent_id, task_id)
-                .await
-                .map_err(|error| {
-                    failure(
-                        "orchestration_error",
-                        format!("Unable to dispose delegated task {task_id} completion delivery: {error}"),
-                    )
-                })
-        };
-        let stop = || async {
-            let command_id = stable_command_id(namespace, "cancel-task", &key);
-            self.threads
-                .cancel_delegated_task(&command_id, parent_id, task_id, &child_id, &reason)
-                .await
-                .map_err(|error| {
-                    failure(
-                        "task_not_cancellable",
-                        format!("Unable to stop delegated task {task_id}: {error}"),
-                    )
-                })?;
-            // Stop keeps the queue for Resume; a cancel takes the task's queued turns, the
-            // parent's follow-ups among them, off it.
-            let stopped = self
-                .threads
-                .delegated_task(parent_id, task_id)
-                .map_err(|error| failure("orchestration_error", error))?
-                .unwrap_or_default();
-            let queued = stopped["runs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|run| {
-                    run["status"] == "queued"
-                        && (run["delegatedTaskId"] == task_id
-                            || run["id"] == current["childRunId"]
-                            || stopped["userMessages"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .any(|message| {
-                                    message["id"] == run["userMessageId"]
-                                        && message["senderThreadId"] == parent_id
-                                }))
-                });
-            for run in queued {
-                let run_id = text(run, "id");
-                let command_id =
-                    stable_command_id(namespace, &format!("cancel-task-queued-run:{run_id}"), &key);
-                self.threads
-                    .cancel_delegated_queued_run(&command_id, &child_id, run_id)
-                    .await
-                    .map_err(|error| failure("orchestration_error", error))?;
-            }
-            Ok::<_, String>(())
-        };
         let status = text(&current, "status");
-        if TERMINAL.contains(&status) {
-            // The child can still run work for another turn, so it is stopped either way.
-            stop().await?;
-            dispose().await?;
-            return Ok(json!({ "taskId": task_id, "status": status }));
-        }
+        let terminal = TERMINAL.contains(&status);
         let runs = records["runs"].as_array().map_or(&[][..], Vec::as_slice);
         let interruptible = runs.iter().any(|run| {
             matches!(
@@ -1106,17 +1040,27 @@ impl AgentTools<'_> {
             ) || (run["status"] == "queued"
                 && (run["delegatedTaskId"] == task_id || run["id"] == current["childRunId"]))
         });
-        if current["workState"] != "waiting_for_children" && !interruptible {
+        if !terminal && current["workState"] != "waiting_for_children" && !interruptible {
             return Err(failure(
                 "task_not_cancellable",
                 format!("Delegated task {task_id} has no interruptible child run."),
             ));
         }
-        stop().await?;
-        if let Err(error) = dispose().await {
-            tracing::warn!(task = task_id, %error, "a cancelled task's delivery was not disposed");
-        }
-        Ok(json!({ "taskId": task_id, "status": "cancel_requested" }))
+        self.threads
+            .cancel_delegated_task(Cancellation {
+                caller: caller.clone(),
+                limit,
+                key,
+                reason,
+                task_id: task_id.to_owned(),
+                child_id,
+                child_run_id: text(&current, "childRunId").to_owned(),
+            })
+            .await
+            .map_err(|error| failure(error.code, error.message))?;
+        Ok(
+            json!({ "taskId": task_id, "status": if terminal { status } else { "cancel_requested" } }),
+        )
     }
 
     /// `readTask` for a task on this server; `acknowledge`: a result it reads is the parent's,

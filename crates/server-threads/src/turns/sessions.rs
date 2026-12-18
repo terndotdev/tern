@@ -495,6 +495,30 @@ impl Turns {
         }
     }
 
+    /// Keep the owning session attached across a delegation or cancellation. Enter from a
+    /// blocking worker before taking the database writer, as when opening a session.
+    pub(crate) fn with_delegation_session<T>(
+        &self,
+        caller: &crate::mcp::ThreadCaller,
+        write: impl FnOnce(&Session, &std::collections::HashSet<String>) -> T,
+    ) -> Option<T> {
+        let sessions = self.sessions.blocking_lock();
+        let owner = sessions.values().find(|session| {
+            session.thread_id == caller.thread_id
+                && session.instance_id == caller.provider_instance_id
+                && session
+                    .mcp_credential
+                    .lock()
+                    .ok()
+                    .as_deref()
+                    .and_then(Option::as_ref)
+                    .is_some_and(|(thread, id)| {
+                        thread == &caller.thread_id && id == &caller.credential_id
+                    })
+        })?;
+        Some(write(owner, &sessions.keys().cloned().collect()))
+    }
+
     /// Marks background work on the active provider thread, even between runs. Only the
     /// credential issued to the session that holds that provider thread can change its waits.
     pub(crate) async fn await_background_tasks(
