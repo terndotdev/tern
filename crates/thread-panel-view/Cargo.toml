@@ -19,5 +19,9 @@ tern-protocol.workspace = true
 tern-thread-panel.workspace = true
 tern-ui.workspace = true
 
+[dev-dependencies]
+# The example shows the card on a fake task list.
+tern-thread-panel = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true

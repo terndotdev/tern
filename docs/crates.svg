@@ -1,153 +1,156 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3008 1690" width="3008" height="1690" font-family="-apple-system, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3158 1690" width="3158" height="1690" font-family="-apple-system, Helvetica, Arial, sans-serif">
 <title>tern's crates by layer</title>
 <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" fill="#56606b"/></marker></defs>
-<rect width="3008" height="1690" fill="#ffffff"/>
-<rect x="24" y="24" width="2960" height="78" rx="10" fill="#efe7fb" stroke="#7c5cc4" stroke-opacity="0.5"/>
+<rect width="3158" height="1690" fill="#ffffff"/>
+<rect x="24" y="24" width="3110" height="78" rx="10" fill="#efe7fb" stroke="#7c5cc4" stroke-opacity="0.5"/>
 <text x="38" y="50" font-size="15" font-weight="600" fill="#7c5cc4">App</text>
-<rect x="24" y="158" width="2960" height="258" rx="10" fill="#e6f1fb" stroke="#3d7bbf" stroke-opacity="0.5"/>
+<rect x="24" y="158" width="3110" height="258" rx="10" fill="#e6f1fb" stroke="#3d7bbf" stroke-opacity="0.5"/>
 <text x="38" y="184" font-size="15" font-weight="600" fill="#3d7bbf">Feature</text>
 <text x="38" y="201.0" font-size="12" fill="#3d7bbf">view</text>
 <text x="38" y="291.0" font-size="12" fill="#3d7bbf">interface</text>
 <text x="38" y="381.0" font-size="12" fill="#3d7bbf">logic</text>
-<rect x="24" y="472" width="2960" height="78" rx="10" fill="#e8f5ec" stroke="#3f8f5a" stroke-opacity="0.5"/>
+<rect x="24" y="472" width="3110" height="78" rx="10" fill="#e8f5ec" stroke="#3f8f5a" stroke-opacity="0.5"/>
 <text x="38" y="498" font-size="15" font-weight="600" fill="#3f8f5a">Core</text>
-<rect x="24" y="606" width="2960" height="78" rx="10" fill="#fbf1e2" stroke="#b07a2a" stroke-opacity="0.5"/>
+<rect x="24" y="606" width="3110" height="78" rx="10" fill="#fbf1e2" stroke="#b07a2a" stroke-opacity="0.5"/>
 <text x="38" y="632" font-size="15" font-weight="600" fill="#b07a2a">Foundation</text>
-<rect x="24" y="740" width="2960" height="78" rx="10" fill="#f1f1f1" stroke="#7a7a7a" stroke-opacity="0.5" stroke-dasharray="5 4"/>
+<rect x="24" y="740" width="3110" height="78" rx="10" fill="#f1f1f1" stroke="#7a7a7a" stroke-opacity="0.5" stroke-dasharray="5 4"/>
 <text x="38" y="766" font-size="15" font-weight="600" fill="#7a7a7a">Server app</text>
-<rect x="24" y="874" width="2960" height="618" rx="10" fill="#f1f1f1" stroke="#7a7a7a" stroke-opacity="0.5" stroke-dasharray="5 4"/>
+<rect x="24" y="874" width="3110" height="618" rx="10" fill="#f1f1f1" stroke="#7a7a7a" stroke-opacity="0.5" stroke-dasharray="5 4"/>
 <text x="38" y="900" font-size="15" font-weight="600" fill="#7a7a7a">Server feature</text>
-<rect x="24" y="1548" width="2960" height="78" rx="10" fill="#f1f1f1" stroke="#7a7a7a" stroke-opacity="0.5" stroke-dasharray="5 4"/>
+<rect x="24" y="1548" width="3110" height="78" rx="10" fill="#f1f1f1" stroke="#7a7a7a" stroke-opacity="0.5" stroke-dasharray="5 4"/>
 <text x="38" y="1574" font-size="15" font-weight="600" fill="#7a7a7a">Server core</text>
-<text x="1641.0" y="67.0" font-size="12" fill="#1f2328">uses every crate below but the server</text>
-<text x="1641.0" y="783.0" font-size="12" fill="#1f2328">uses every server crate below</text>
-<path d="M609.0,494 C609.0,464 1559.0,464 1559.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-backend → tern-core</title></path>
+<text x="1716.0" y="67.0" font-size="12" fill="#1f2328">uses every crate below but the server</text>
+<text x="1716.0" y="783.0" font-size="12" fill="#1f2328">uses every server crate below</text>
+<path d="M634.0,494 C634.0,464 1634.0,464 1634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-backend → tern-core</title></path>
 <path d="M509.0,360 C509.0,332.0 659.0,332.0 659.0,304" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-composer → tern-conversation-interface</title></path>
 <path d="M509.0,360 C509.0,332.0 359.0,332.0 359.0,304" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-composer → tern-providers-interface</title></path>
 <path d="M509.0,214 L509.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-composer-view → tern-composer</title></path>
-<path d="M2009.0,214 C2009.0,354.0 609.0,354.0 609.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-connections-view → tern-backend</title></path>
+<path d="M2009.0,214 C2009.0,354.0 634.0,354.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-connections-view → tern-backend</title></path>
 <path d="M2009.0,214 L2009.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-connections-view → tern-connections</title></path>
 <path d="M659.0,360 C659.0,332.0 659.0,332.0 659.0,304" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-conversation → tern-conversation-interface</title></path>
+<path d="M659.0,214 C659.0,354.0 2634.0,354.0 2634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-conversation-view → tern-command-output</title></path>
 <path d="M605.0,214 C575.0,254 575.0,320 605.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-conversation-view → tern-conversation</title></path>
-<path d="M1259.0,394 C1259.0,444.0 609.0,444.0 609.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-devices → tern-backend</title></path>
-<path d="M1259.0,214 C1259.0,354.0 609.0,354.0 609.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-devices-view → tern-backend</title></path>
+<path d="M659.0,180 C659.0,150 659.0,150 659.0,180" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"><title>tern-conversation-view → tern-conversation-view</title></path>
+<path d="M1259.0,394 C1259.0,444.0 634.0,444.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-devices → tern-backend</title></path>
+<path d="M1259.0,214 C1259.0,354.0 634.0,354.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-devices-view → tern-backend</title></path>
 <path d="M1259.0,214 L1259.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-devices-view → tern-devices</title></path>
-<path d="M959.0,394 C959.0,444.0 2509.0,444.0 2509.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-docker → tern-command-output</title></path>
-<path d="M959.0,214 C959.0,354.0 2509.0,354.0 2509.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-docker-view → tern-command-output</title></path>
+<path d="M959.0,394 C959.0,444.0 2634.0,444.0 2634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-docker → tern-command-output</title></path>
+<path d="M959.0,214 C959.0,354.0 2634.0,354.0 2634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-docker-view → tern-command-output</title></path>
 <path d="M959.0,214 L959.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-docker-view → tern-docker</title></path>
 <path d="M2159.0,214 L2159.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-explorer-view → tern-explorer</title></path>
 <path d="M809.0,360 C809.0,330 659.0,330 659.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"><title>tern-git → tern-conversation</title></path>
-<path d="M809.0,214 C809.0,354.0 609.0,354.0 609.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-git-view → tern-backend</title></path>
+<path d="M809.0,214 C809.0,354.0 634.0,354.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-git-view → tern-backend</title></path>
 <path d="M809.0,214 L809.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-git-view → tern-git</title></path>
-<path d="M2309.0,214 C2309.0,354.0 609.0,354.0 609.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-listings-view → tern-backend</title></path>
+<path d="M2309.0,214 C2309.0,354.0 634.0,354.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-listings-view → tern-backend</title></path>
 <path d="M2309.0,214 L2309.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-listings-view → tern-listings</title></path>
 <path d="M1559.0,214 L1559.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-notifications-view → tern-notifications</title></path>
-<path d="M1409.0,394 C1409.0,444.0 609.0,444.0 609.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-preview → tern-backend</title></path>
-<path d="M1409.0,214 C1409.0,354.0 609.0,354.0 609.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-preview-view → tern-backend</title></path>
+<path d="M1409.0,394 C1409.0,444.0 634.0,444.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-preview → tern-backend</title></path>
+<path d="M1409.0,214 C1409.0,354.0 634.0,354.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-preview-view → tern-backend</title></path>
 <path d="M1409.0,214 L1409.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-preview-view → tern-preview</title></path>
 <path d="M359.0,360 C359.0,332.0 359.0,332.0 359.0,304" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-providers → tern-providers-interface</title></path>
-<path d="M359.0,214 C359.0,354.0 609.0,354.0 609.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-providers-view → tern-backend</title></path>
+<path d="M359.0,214 C359.0,354.0 634.0,354.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-providers-view → tern-backend</title></path>
 <path d="M305.0,214 C275.0,254 275.0,320 305.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-providers-view → tern-providers</title></path>
 <path d="M359.0,214 L359.0,270" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-providers-view → tern-providers-interface</title></path>
-<path d="M209.0,394 C209.0,444.0 609.0,444.0 609.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-scheduled → tern-backend</title></path>
-<path d="M209.0,214 C209.0,354.0 609.0,354.0 609.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-scheduled-view → tern-backend</title></path>
+<path d="M209.0,394 C209.0,444.0 634.0,444.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-scheduled → tern-backend</title></path>
+<path d="M209.0,214 C209.0,354.0 634.0,354.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-scheduled-view → tern-backend</title></path>
 <path d="M209.0,214 C209.0,242.0 359.0,242.0 359.0,270" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-scheduled-view → tern-providers-interface</title></path>
 <path d="M209.0,214 L209.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-scheduled-view → tern-scheduled</title></path>
-<path d="M1709.0,214 C1709.0,354.0 609.0,354.0 609.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-search-view → tern-backend</title></path>
+<path d="M1709.0,214 C1709.0,354.0 634.0,354.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-search-view → tern-backend</title></path>
 <path d="M1709.0,214 L1709.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-search-view → tern-search</title></path>
 <path d="M1709.0,214 C1709.0,287.0 1859.0,287.0 1859.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"><title>tern-search-view → tern-sidebar</title></path>
 <path d="M1709.0,214 C1709.0,242.0 1859.0,242.0 1859.0,270" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-search-view → tern-sidebar-interface</title></path>
-<path d="M252.75,1436 C252.75,1406 490.25,1406 490.25,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"><title>tern-server-acp-adapter → tern-server-acp-antigravity</title></path>
-<path d="M252.75,1470 C252.75,1520.0 337.57142857142856,1520.0 337.57142857142856,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-acp-adapter → tern-server-acp-core</title></path>
-<path d="M252.75,1470 C252.75,1520.0 744.7142857142857,1520.0 744.7142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-acp-adapter → tern-server-bridge</title></path>
-<path d="M252.75,1470 C252.75,1520.0 1966.1428571428573,1520.0 1966.1428571428573,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-acp-adapter → tern-server-provider</title></path>
-<path d="M490.25,1470 C490.25,1520.0 337.57142857142856,1520.0 337.57142857142856,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-acp-antigravity → tern-server-acp-core</title></path>
-<path d="M490.25,1470 C490.25,1520.0 1966.1428571428573,1520.0 1966.1428571428573,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-acp-antigravity → tern-server-provider</title></path>
-<path d="M337.57142857142856,1570 C337.57142857142856,1540 744.7142857142857,1540 744.7142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-acp-core → tern-server-bridge</title></path>
-<path d="M337.57142857142856,1570 C337.57142857142856,1540 1966.1428571428573,1540 1966.1428571428573,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-acp-core → tern-server-provider</title></path>
-<path d="M1559.0,930 C1559.0,1183.0 727.75,1183.0 727.75,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-assets</title></path>
-<path d="M1559.0,930 C1559.0,1183.0 1915.25,1183.0 1915.25,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-devices</title></path>
-<path d="M1559.0,930 C1559.0,1250.0 1151.857142857143,1250.0 1151.857142857143,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-files</title></path>
-<path d="M1559.0,930 C1559.0,1183.0 2152.75,1183.0 2152.75,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-mcp</title></path>
-<path d="M1559.0,930 C1559.0,1138.0 609.0,1138.0 609.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-projection</title></path>
-<path d="M1559.0,930 L1559.0,986" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-scheduled</title></path>
-<path d="M1505.0,930 C1475.0,970 1475.0,1126 1505.0,1166" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-threads</title></path>
-<path d="M1559.0,930 C1559.0,1093.0 2271.5,1093.0 2271.5,1256" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-vcs</title></path>
-<path d="M727.75,1470 C727.75,1520.0 1151.857142857143,1520.0 1151.857142857143,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-assets → tern-server-files</title></path>
-<path d="M727.75,1470 C727.75,1520.0 2373.285714285714,1520.0 2373.285714285714,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-assets → tern-server-store</title></path>
-<path d="M965.25,1470 C965.25,1520.0 1151.857142857143,1520.0 1151.857142857143,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-auth → tern-server-files</title></path>
-<path d="M965.25,1470 C965.25,1520.0 2373.285714285714,1520.0 2373.285714285714,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-auth → tern-server-store</title></path>
-<path d="M1202.75,1470 C1202.75,1520.0 744.7142857142857,1520.0 744.7142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-claude → tern-server-bridge</title></path>
-<path d="M1202.75,1470 C1202.75,1520.0 1151.857142857143,1520.0 1151.857142857143,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-claude → tern-server-files</title></path>
-<path d="M1202.75,1470 C1202.75,1520.0 1966.1428571428573,1520.0 1966.1428571428573,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-claude → tern-server-provider</title></path>
-<path d="M1440.25,1470 C1440.25,1520.0 744.7142857142857,1520.0 744.7142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-codex → tern-server-bridge</title></path>
-<path d="M1440.25,1470 C1440.25,1520.0 1966.1428571428573,1520.0 1966.1428571428573,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-codex → tern-server-provider</title></path>
-<path d="M1440.25,1470 C1440.25,1520.0 2373.285714285714,1520.0 2373.285714285714,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-codex → tern-server-store</title></path>
-<path d="M1677.75,1470 C1677.75,1520.0 2373.285714285714,1520.0 2373.285714285714,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-command-output → tern-server-store</title></path>
-<path d="M1915.25,1470 C1915.25,1520.0 2373.285714285714,1520.0 2373.285714285714,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-devices → tern-server-store</title></path>
-<path d="M2152.75,1470 C2152.75,1520.0 2373.285714285714,1520.0 2373.285714285714,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-mcp → tern-server-store</title></path>
-<path d="M609.0,1380 C609.0,1475.0 1151.857142857143,1475.0 1151.857142857143,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projection → tern-server-files</title></path>
-<path d="M609.0,1380 C609.0,1408.0 2390.25,1408.0 2390.25,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projection → tern-server-projection-model</title></path>
-<path d="M609.0,1380 C609.0,1475.0 2373.285714285714,1475.0 2373.285714285714,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projection → tern-server-store</title></path>
-<path d="M1559.0,1110 C1559.0,1273.0 727.75,1273.0 727.75,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projects → tern-server-assets</title></path>
-<path d="M1559.0,1110 C1559.0,1340.0 1151.857142857143,1340.0 1151.857142857143,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projects → tern-server-files</title></path>
-<path d="M1559.0,1110 C1559.0,1228.0 609.0,1228.0 609.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projects → tern-server-projection</title></path>
-<path d="M1559.0,1110 C1559.0,1340.0 2373.285714285714,1340.0 2373.285714285714,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projects → tern-server-store</title></path>
-<path d="M1559.0,1110 L1559.0,1166" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projects → tern-server-threads</title></path>
-<path d="M1559.0,1110 C1559.0,1183.0 2271.5,1183.0 2271.5,1256" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"><title>tern-server-projects → tern-server-vcs</title></path>
-<path d="M1966.1428571428573,1570 C1966.1428571428573,1540 744.7142857142857,1540 744.7142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-provider → tern-server-bridge</title></path>
-<path d="M1966.1428571428573,1570 C1966.1428571428573,1540 1559.0000000000002,1540 1559.0000000000002,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-provider → tern-server-ids</title></path>
-<path d="M846.5,1290 C846.5,1363.0 252.75,1363.0 252.75,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-acp-adapter</title></path>
-<path d="M846.5,1290 C846.5,1363.0 490.25,1363.0 490.25,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-acp-antigravity</title></path>
-<path d="M846.5,1290 C846.5,1430.0 337.57142857142856,1430.0 337.57142857142856,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-acp-core</title></path>
-<path d="M846.5,1290 C846.5,1430.0 744.7142857142857,1430.0 744.7142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-bridge</title></path>
-<path d="M846.5,1290 C846.5,1363.0 1202.75,1363.0 1202.75,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-claude</title></path>
-<path d="M846.5,1290 C846.5,1363.0 1440.25,1363.0 1440.25,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-codex</title></path>
-<path d="M846.5,1290 C846.5,1430.0 1966.1428571428573,1430.0 1966.1428571428573,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-provider</title></path>
-<path d="M846.5,1290 C846.5,1430.0 2373.285714285714,1430.0 2373.285714285714,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-store</title></path>
-<path d="M846.5,1290 C846.5,1318.0 1559.0,1318.0 1559.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-text-generation</title></path>
-<path d="M1559.0,1020 C1559.0,1228.0 2152.75,1228.0 2152.75,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-scheduled → tern-server-mcp</title></path>
-<path d="M1559.0,1020 C1559.0,1183.0 609.0,1183.0 609.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-scheduled → tern-server-projection</title></path>
-<path d="M1559.0,1020 L1559.0,1076" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-scheduled → tern-server-projects</title></path>
-<path d="M1559.0,1020 C1559.0,1295.0 2373.285714285714,1295.0 2373.285714285714,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-scheduled → tern-server-store</title></path>
-<path d="M1505.0,1020 C1475.0,1060 1475.0,1126 1505.0,1166" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-scheduled → tern-server-threads</title></path>
-<path d="M2627.75,1470 C2627.75,1520.0 2373.285714285714,1520.0 2373.285714285714,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-terminals → tern-server-store</title></path>
-<path d="M1559.0,1380 C1559.0,1408.0 727.75,1408.0 727.75,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-text-generation → tern-server-assets</title></path>
-<path d="M1559.0,1380 C1559.0,1475.0 2373.285714285714,1475.0 2373.285714285714,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-text-generation → tern-server-store</title></path>
-<path d="M1559.0,1200 C1559.0,1318.0 727.75,1318.0 727.75,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-assets</title></path>
-<path d="M1559.0,1200 C1559.0,1385.0 744.7142857142857,1385.0 744.7142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-bridge</title></path>
-<path d="M1559.0,1200 C1559.0,1318.0 1915.25,1318.0 1915.25,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-devices</title></path>
-<path d="M1559.0,1200 C1559.0,1318.0 2152.75,1318.0 2152.75,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-mcp</title></path>
-<path d="M1559.0,1200 C1559.0,1273.0 609.0,1273.0 609.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-projection</title></path>
-<path d="M1559.0,1200 C1559.0,1385.0 1966.1428571428573,1385.0 1966.1428571428573,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-provider</title></path>
-<path d="M1559.0,1200 C1559.0,1385.0 2373.285714285714,1385.0 2373.285714285714,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-store</title></path>
-<path d="M1559.0,1200 C1559.0,1318.0 2627.75,1318.0 2627.75,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-terminals</title></path>
-<path d="M1559.0,1200 L1559.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-text-generation</title></path>
-<path d="M1559.0,1200 C1559.0,1273.0 2509.0,1273.0 2509.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-threads-model</title></path>
-<path d="M1559.0,1200 C1559.0,1228.0 2271.5,1228.0 2271.5,1256" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-vcs</title></path>
-<path d="M2509.0,1380 C2509.0,1408.0 2390.25,1408.0 2390.25,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads-model → tern-server-projection-model</title></path>
-<path d="M2865.25,1470 C2865.25,1520.0 1966.1428571428573,1520.0 1966.1428571428573,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-usage → tern-server-provider</title></path>
-<path d="M2271.5,1290 C2271.5,1430.0 1151.857142857143,1430.0 1151.857142857143,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-files</title></path>
-<path d="M2271.5,1290 C2271.5,1430.0 1559.0000000000002,1430.0 1559.0000000000002,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-ids</title></path>
-<path d="M2271.5,1290 C2271.5,1318.0 609.0,1318.0 609.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-projection</title></path>
-<path d="M2271.5,1290 C2271.5,1363.0 2390.25,1363.0 2390.25,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-projection-model</title></path>
-<path d="M2271.5,1290 C2271.5,1430.0 2373.285714285714,1430.0 2373.285714285714,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-store</title></path>
-<path d="M2271.5,1290 C2271.5,1318.0 1559.0,1318.0 1559.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-text-generation</title></path>
+<path d="M259.0,1436 C259.0,1406 509.0,1406 509.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"><title>tern-server-acp-adapter → tern-server-acp-antigravity</title></path>
+<path d="M259.0,1470 C259.0,1520.0 348.2857142857143,1520.0 348.2857142857143,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-acp-adapter → tern-server-acp-core</title></path>
+<path d="M259.0,1470 C259.0,1520.0 776.8571428571429,1520.0 776.8571428571429,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-acp-adapter → tern-server-bridge</title></path>
+<path d="M259.0,1470 C259.0,1520.0 2062.5714285714284,1520.0 2062.5714285714284,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-acp-adapter → tern-server-provider</title></path>
+<path d="M509.0,1470 C509.0,1520.0 348.2857142857143,1520.0 348.2857142857143,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-acp-antigravity → tern-server-acp-core</title></path>
+<path d="M509.0,1470 C509.0,1520.0 2062.5714285714284,1520.0 2062.5714285714284,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-acp-antigravity → tern-server-provider</title></path>
+<path d="M348.2857142857143,1570 C348.2857142857143,1540 776.8571428571429,1540 776.8571428571429,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-acp-core → tern-server-bridge</title></path>
+<path d="M348.2857142857143,1570 C348.2857142857143,1540 2062.5714285714284,1540 2062.5714285714284,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-acp-core → tern-server-provider</title></path>
+<path d="M1634.0,930 C1634.0,1183.0 759.0,1183.0 759.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-assets</title></path>
+<path d="M1634.0,930 C1634.0,1183.0 2009.0,1183.0 2009.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-devices</title></path>
+<path d="M1634.0,930 C1634.0,1250.0 1205.4285714285713,1250.0 1205.4285714285713,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-files</title></path>
+<path d="M1634.0,930 C1634.0,1183.0 2259.0,1183.0 2259.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-mcp</title></path>
+<path d="M1634.0,930 C1634.0,1138.0 634.0,1138.0 634.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-projection</title></path>
+<path d="M1634.0,930 L1634.0,986" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-scheduled</title></path>
+<path d="M1580.0,930 C1550.0,970 1550.0,1126 1580.0,1166" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-threads</title></path>
+<path d="M1634.0,930 C1634.0,1093.0 2384.0,1093.0 2384.0,1256" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-agent-tools → tern-server-vcs</title></path>
+<path d="M759.0,1470 C759.0,1520.0 1205.4285714285713,1520.0 1205.4285714285713,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-assets → tern-server-files</title></path>
+<path d="M759.0,1470 C759.0,1520.0 2491.142857142857,1520.0 2491.142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-assets → tern-server-store</title></path>
+<path d="M1009.0,1470 C1009.0,1520.0 1205.4285714285713,1520.0 1205.4285714285713,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-auth → tern-server-files</title></path>
+<path d="M1009.0,1470 C1009.0,1520.0 2491.142857142857,1520.0 2491.142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-auth → tern-server-store</title></path>
+<path d="M1259.0,1470 C1259.0,1520.0 776.8571428571429,1520.0 776.8571428571429,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-claude → tern-server-bridge</title></path>
+<path d="M1259.0,1470 C1259.0,1520.0 1205.4285714285713,1520.0 1205.4285714285713,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-claude → tern-server-files</title></path>
+<path d="M1259.0,1470 C1259.0,1520.0 2062.5714285714284,1520.0 2062.5714285714284,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-claude → tern-server-provider</title></path>
+<path d="M1509.0,1470 C1509.0,1520.0 776.8571428571429,1520.0 776.8571428571429,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-codex → tern-server-bridge</title></path>
+<path d="M1509.0,1470 C1509.0,1520.0 2062.5714285714284,1520.0 2062.5714285714284,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-codex → tern-server-provider</title></path>
+<path d="M1509.0,1470 C1509.0,1520.0 2491.142857142857,1520.0 2491.142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-codex → tern-server-store</title></path>
+<path d="M1759.0,1470 C1759.0,1520.0 2491.142857142857,1520.0 2491.142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-command-output → tern-server-store</title></path>
+<path d="M2009.0,1470 C2009.0,1520.0 2491.142857142857,1520.0 2491.142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-devices → tern-server-store</title></path>
+<path d="M2259.0,1470 C2259.0,1520.0 2491.142857142857,1520.0 2491.142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-mcp → tern-server-store</title></path>
+<path d="M634.0,1380 C634.0,1475.0 1205.4285714285713,1475.0 1205.4285714285713,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projection → tern-server-files</title></path>
+<path d="M634.0,1380 C634.0,1408.0 2509.0,1408.0 2509.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projection → tern-server-projection-model</title></path>
+<path d="M634.0,1380 C634.0,1475.0 2491.142857142857,1475.0 2491.142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projection → tern-server-store</title></path>
+<path d="M1634.0,1110 C1634.0,1273.0 759.0,1273.0 759.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projects → tern-server-assets</title></path>
+<path d="M1634.0,1110 C1634.0,1340.0 1205.4285714285713,1340.0 1205.4285714285713,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projects → tern-server-files</title></path>
+<path d="M1634.0,1110 C1634.0,1228.0 634.0,1228.0 634.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projects → tern-server-projection</title></path>
+<path d="M1634.0,1110 C1634.0,1340.0 2491.142857142857,1340.0 2491.142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projects → tern-server-store</title></path>
+<path d="M1634.0,1110 L1634.0,1166" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-projects → tern-server-threads</title></path>
+<path d="M1634.0,1110 C1634.0,1183.0 2384.0,1183.0 2384.0,1256" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"><title>tern-server-projects → tern-server-vcs</title></path>
+<path d="M2062.5714285714284,1570 C2062.5714285714284,1540 776.8571428571429,1540 776.8571428571429,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-provider → tern-server-bridge</title></path>
+<path d="M2062.5714285714284,1570 C2062.5714285714284,1540 1634.0,1540 1634.0,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-provider → tern-server-ids</title></path>
+<path d="M884.0,1290 C884.0,1363.0 259.0,1363.0 259.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-acp-adapter</title></path>
+<path d="M884.0,1290 C884.0,1363.0 509.0,1363.0 509.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-acp-antigravity</title></path>
+<path d="M884.0,1290 C884.0,1430.0 348.2857142857143,1430.0 348.2857142857143,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-acp-core</title></path>
+<path d="M884.0,1290 C884.0,1430.0 776.8571428571429,1430.0 776.8571428571429,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-bridge</title></path>
+<path d="M884.0,1290 C884.0,1363.0 1259.0,1363.0 1259.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-claude</title></path>
+<path d="M884.0,1290 C884.0,1363.0 1509.0,1363.0 1509.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-codex</title></path>
+<path d="M884.0,1290 C884.0,1430.0 2062.5714285714284,1430.0 2062.5714285714284,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-provider</title></path>
+<path d="M884.0,1290 C884.0,1430.0 2491.142857142857,1430.0 2491.142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-store</title></path>
+<path d="M884.0,1290 C884.0,1318.0 1634.0,1318.0 1634.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-providers → tern-server-text-generation</title></path>
+<path d="M1634.0,1020 C1634.0,1228.0 2259.0,1228.0 2259.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-scheduled → tern-server-mcp</title></path>
+<path d="M1634.0,1020 C1634.0,1183.0 634.0,1183.0 634.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-scheduled → tern-server-projection</title></path>
+<path d="M1634.0,1020 L1634.0,1076" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-scheduled → tern-server-projects</title></path>
+<path d="M1634.0,1020 C1634.0,1295.0 2491.142857142857,1295.0 2491.142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-scheduled → tern-server-store</title></path>
+<path d="M1580.0,1020 C1550.0,1060 1550.0,1126 1580.0,1166" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-scheduled → tern-server-threads</title></path>
+<path d="M2759.0,1470 C2759.0,1520.0 2491.142857142857,1520.0 2491.142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-terminals → tern-server-store</title></path>
+<path d="M1634.0,1380 C1634.0,1408.0 759.0,1408.0 759.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-text-generation → tern-server-assets</title></path>
+<path d="M1634.0,1380 C1634.0,1475.0 2491.142857142857,1475.0 2491.142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-text-generation → tern-server-store</title></path>
+<path d="M1634.0,1200 C1634.0,1318.0 759.0,1318.0 759.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-assets</title></path>
+<path d="M1634.0,1200 C1634.0,1385.0 776.8571428571429,1385.0 776.8571428571429,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-bridge</title></path>
+<path d="M1634.0,1200 C1634.0,1318.0 2009.0,1318.0 2009.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-devices</title></path>
+<path d="M1634.0,1200 C1634.0,1318.0 2259.0,1318.0 2259.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-mcp</title></path>
+<path d="M1634.0,1200 C1634.0,1273.0 634.0,1273.0 634.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-projection</title></path>
+<path d="M1634.0,1200 C1634.0,1385.0 2062.5714285714284,1385.0 2062.5714285714284,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-provider</title></path>
+<path d="M1634.0,1200 C1634.0,1385.0 2491.142857142857,1385.0 2491.142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-store</title></path>
+<path d="M1634.0,1200 C1634.0,1318.0 2759.0,1318.0 2759.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-terminals</title></path>
+<path d="M1634.0,1200 L1634.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-text-generation</title></path>
+<path d="M1634.0,1200 C1634.0,1273.0 2634.0,1273.0 2634.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-threads-model</title></path>
+<path d="M1634.0,1200 C1634.0,1228.0 2384.0,1228.0 2384.0,1256" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads → tern-server-vcs</title></path>
+<path d="M2634.0,1380 C2634.0,1408.0 2509.0,1408.0 2509.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-threads-model → tern-server-projection-model</title></path>
+<path d="M3009.0,1470 C3009.0,1520.0 2062.5714285714284,1520.0 2062.5714285714284,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-usage → tern-server-provider</title></path>
+<path d="M2384.0,1290 C2384.0,1430.0 1205.4285714285713,1430.0 1205.4285714285713,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-files</title></path>
+<path d="M2384.0,1290 C2384.0,1430.0 1634.0,1430.0 1634.0,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-ids</title></path>
+<path d="M2384.0,1290 C2384.0,1318.0 634.0,1318.0 634.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-projection</title></path>
+<path d="M2384.0,1290 C2384.0,1363.0 2509.0,1363.0 2509.0,1436" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-projection-model</title></path>
+<path d="M2384.0,1290 C2384.0,1430.0 2491.142857142857,1430.0 2491.142857142857,1570" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-store</title></path>
+<path d="M2384.0,1290 C2384.0,1318.0 1634.0,1318.0 1634.0,1346" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-text-generation</title></path>
 <path d="M2459.0,180 C2459.0,150 2459.0,150 2459.0,180" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"><title>tern-shortcuts-view → tern-shortcuts-view</title></path>
 <path d="M1805.0,214 C1775.0,254 1775.0,320 1805.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-sidebar-view → tern-sidebar</title></path>
-<path d="M1109.0,394 C1109.0,444.0 609.0,444.0 609.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-terminal → tern-backend</title></path>
-<path d="M1109.0,214 C1109.0,354.0 609.0,354.0 609.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-terminal-view → tern-backend</title></path>
+<path d="M1109.0,394 C1109.0,444.0 634.0,444.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-terminal → tern-backend</title></path>
+<path d="M1109.0,214 C1109.0,354.0 634.0,354.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-terminal-view → tern-backend</title></path>
 <path d="M1109.0,214 L1109.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-terminal-view → tern-terminal</title></path>
 <path d="M2609.0,180 C2609.0,150 2609.0,150 2609.0,180" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"><title>tern-themes-view → tern-themes-view</title></path>
-<path d="M2759.0,214 C2759.0,354.0 609.0,354.0 609.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-usage-view → tern-backend</title></path>
-<path d="M2759.0,214 L2759.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-usage-view → tern-usage</title></path>
-<path d="M2909.0,214 L2909.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-work-board-view → tern-work-board</title></path>
-<rect x="1493.0" y="46" width="132" height="34" rx="6" fill="#ffffff" stroke="#7c5cc4" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1559.0" y="67.0">tern</tspan></text>
-<rect x="543.0" y="494" width="132" height="34" rx="6" fill="#ffffff" stroke="#3f8f5a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="609.0" y="515.0">tern-backend</tspan></text>
-<rect x="2443.0" y="494" width="132" height="34" rx="6" fill="#ffffff" stroke="#3f8f5a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2509.0" y="515.0">tern-command-output</tspan></text>
+<path d="M2759.0,214 L2759.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-thread-panel-view → tern-thread-panel</title></path>
+<path d="M2909.0,214 C2909.0,354.0 634.0,354.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-usage-view → tern-backend</title></path>
+<path d="M2909.0,214 L2909.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-usage-view → tern-usage</title></path>
+<path d="M3059.0,214 L3059.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-work-board-view → tern-work-board</title></path>
+<rect x="1568.0" y="46" width="132" height="34" rx="6" fill="#ffffff" stroke="#7c5cc4" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1634.0" y="67.0">tern</tspan></text>
+<rect x="568.0" y="494" width="132" height="34" rx="6" fill="#ffffff" stroke="#3f8f5a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="634.0" y="515.0">tern-backend</tspan></text>
+<rect x="2568.0" y="494" width="132" height="34" rx="6" fill="#ffffff" stroke="#3f8f5a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2634.0" y="515.0">tern-command-output</tspan></text>
 <rect x="443.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="509.0" y="381.0">tern-composer</tspan></text>
 <rect x="443.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
@@ -162,8 +165,8 @@
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="659.0" y="284.5">tern-conversation-</tspan><tspan x="659.0" y="297.5">interface</tspan></text>
 <rect x="593.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="659.0" y="194.5">tern-conversation-</tspan><tspan x="659.0" y="207.5">view</tspan></text>
-<rect x="1493.0" y="494" width="132" height="34" rx="6" fill="#ffffff" stroke="#3f8f5a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1559.0" y="515.0">tern-core</tspan></text>
+<rect x="1568.0" y="494" width="132" height="34" rx="6" fill="#ffffff" stroke="#3f8f5a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1634.0" y="515.0">tern-core</tspan></text>
 <rect x="1193.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1259.0" y="381.0">tern-devices</tspan></text>
 <rect x="1193.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
@@ -180,8 +183,8 @@
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="809.0" y="381.0">tern-git</tspan></text>
 <rect x="743.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="809.0" y="201.0">tern-git-view</tspan></text>
-<rect x="1493.0" y="628" width="132" height="34" rx="6" fill="#ffffff" stroke="#b07a2a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1559.0" y="649.0">tern-l10n</tspan></text>
+<rect x="1568.0" y="628" width="132" height="34" rx="6" fill="#ffffff" stroke="#b07a2a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1634.0" y="649.0">tern-l10n</tspan></text>
 <rect x="2243.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2309.0" y="381.0">tern-listings</tspan></text>
 <rect x="2243.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
@@ -194,8 +197,8 @@
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1409.0" y="381.0">tern-preview</tspan></text>
 <rect x="1343.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1409.0" y="201.0">tern-preview-view</tspan></text>
-<rect x="543.0" y="628" width="132" height="34" rx="6" fill="#ffffff" stroke="#b07a2a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="609.0" y="649.0">tern-protocol</tspan></text>
+<rect x="568.0" y="628" width="132" height="34" rx="6" fill="#ffffff" stroke="#b07a2a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="634.0" y="649.0">tern-protocol</tspan></text>
 <rect x="293.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="359.0" y="381.0">tern-providers</tspan></text>
 <rect x="293.0" y="270" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
@@ -210,64 +213,64 @@
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1709.0" y="381.0">tern-search</tspan></text>
 <rect x="1643.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1709.0" y="201.0">tern-search-view</tspan></text>
-<rect x="1493.0" y="762" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1559.0" y="783.0">tern-server</tspan></text>
-<rect x="186.75" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="252.75" y="1450.5">tern-server-acp-</tspan><tspan x="252.75" y="1463.5">adapter</tspan></text>
-<rect x="424.25" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="490.25" y="1450.5">tern-server-acp-</tspan><tspan x="490.25" y="1463.5">antigravity</tspan></text>
-<rect x="271.57142857142856" y="1570" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="337.57142857142856" y="1591.0">tern-server-acp-core</tspan></text>
-<rect x="1493.0" y="896" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1559.0" y="910.5">tern-server-agent-</tspan><tspan x="1559.0" y="923.5">tools</tspan></text>
-<rect x="661.75" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="727.75" y="1457.0">tern-server-assets</tspan></text>
-<rect x="899.25" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="965.25" y="1457.0">tern-server-auth</tspan></text>
-<rect x="678.7142857142857" y="1570" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="744.7142857142857" y="1591.0">tern-server-bridge</tspan></text>
-<rect x="1136.75" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1202.75" y="1457.0">tern-server-claude</tspan></text>
-<rect x="1374.25" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1440.25" y="1457.0">tern-server-codex</tspan></text>
-<rect x="1611.75" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1677.75" y="1450.5">tern-server-command-</tspan><tspan x="1677.75" y="1463.5">output</tspan></text>
-<rect x="1849.25" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1915.25" y="1457.0">tern-server-devices</tspan></text>
-<rect x="1085.857142857143" y="1570" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1151.857142857143" y="1591.0">tern-server-files</tspan></text>
-<rect x="1493.0000000000002" y="1570" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1559.0000000000002" y="1591.0">tern-server-ids</tspan></text>
-<rect x="2086.75" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2152.75" y="1457.0">tern-server-mcp</tspan></text>
-<rect x="543.0" y="1346" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="609.0" y="1360.5">tern-server-</tspan><tspan x="609.0" y="1373.5">projection</tspan></text>
-<rect x="2324.25" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2390.25" y="1450.5">tern-server-projection-</tspan><tspan x="2390.25" y="1463.5">model</tspan></text>
-<rect x="1493.0" y="1076" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1559.0" y="1097.0">tern-server-projects</tspan></text>
-<rect x="1900.1428571428573" y="1570" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1966.1428571428573" y="1591.0">tern-server-provider</tspan></text>
-<rect x="780.5" y="1256" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="846.5" y="1270.5">tern-server-</tspan><tspan x="846.5" y="1283.5">providers</tspan></text>
-<rect x="1493.0" y="986" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1559.0" y="1000.5">tern-server-</tspan><tspan x="1559.0" y="1013.5">scheduled</tspan></text>
-<rect x="2307.285714285714" y="1570" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2373.285714285714" y="1591.0">tern-server-store</tspan></text>
-<rect x="2561.75" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2627.75" y="1450.5">tern-server-</tspan><tspan x="2627.75" y="1463.5">terminals</tspan></text>
-<rect x="1493.0" y="1346" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1559.0" y="1360.5">tern-server-text-</tspan><tspan x="1559.0" y="1373.5">generation</tspan></text>
-<rect x="1493.0" y="1166" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1559.0" y="1187.0">tern-server-threads</tspan></text>
-<rect x="2443.0" y="1346" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2509.0" y="1360.5">tern-server-threads-</tspan><tspan x="2509.0" y="1373.5">model</tspan></text>
-<rect x="2799.25" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2865.25" y="1457.0">tern-server-usage</tspan></text>
-<rect x="2205.5" y="1256" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2271.5" y="1277.0">tern-server-vcs</tspan></text>
-<rect x="2714.4285714285716" y="1570" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2780.4285714285716" y="1591.0">tern-server-wire</tspan></text>
+<rect x="1568.0" y="762" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1634.0" y="783.0">tern-server</tspan></text>
+<rect x="193.0" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="259.0" y="1450.5">tern-server-acp-</tspan><tspan x="259.0" y="1463.5">adapter</tspan></text>
+<rect x="443.0" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="509.0" y="1450.5">tern-server-acp-</tspan><tspan x="509.0" y="1463.5">antigravity</tspan></text>
+<rect x="282.2857142857143" y="1570" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="348.2857142857143" y="1591.0">tern-server-acp-core</tspan></text>
+<rect x="1568.0" y="896" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1634.0" y="910.5">tern-server-agent-</tspan><tspan x="1634.0" y="923.5">tools</tspan></text>
+<rect x="693.0" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="759.0" y="1457.0">tern-server-assets</tspan></text>
+<rect x="943.0" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1009.0" y="1457.0">tern-server-auth</tspan></text>
+<rect x="710.8571428571429" y="1570" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="776.8571428571429" y="1591.0">tern-server-bridge</tspan></text>
+<rect x="1193.0" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1259.0" y="1457.0">tern-server-claude</tspan></text>
+<rect x="1443.0" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1509.0" y="1457.0">tern-server-codex</tspan></text>
+<rect x="1693.0" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1759.0" y="1450.5">tern-server-command-</tspan><tspan x="1759.0" y="1463.5">output</tspan></text>
+<rect x="1943.0" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2009.0" y="1457.0">tern-server-devices</tspan></text>
+<rect x="1139.4285714285713" y="1570" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1205.4285714285713" y="1591.0">tern-server-files</tspan></text>
+<rect x="1568.0" y="1570" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1634.0" y="1591.0">tern-server-ids</tspan></text>
+<rect x="2193.0" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2259.0" y="1457.0">tern-server-mcp</tspan></text>
+<rect x="568.0" y="1346" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="634.0" y="1360.5">tern-server-</tspan><tspan x="634.0" y="1373.5">projection</tspan></text>
+<rect x="2443.0" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2509.0" y="1450.5">tern-server-projection-</tspan><tspan x="2509.0" y="1463.5">model</tspan></text>
+<rect x="1568.0" y="1076" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1634.0" y="1097.0">tern-server-projects</tspan></text>
+<rect x="1996.5714285714284" y="1570" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2062.5714285714284" y="1591.0">tern-server-provider</tspan></text>
+<rect x="818.0" y="1256" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="884.0" y="1270.5">tern-server-</tspan><tspan x="884.0" y="1283.5">providers</tspan></text>
+<rect x="1568.0" y="986" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1634.0" y="1000.5">tern-server-</tspan><tspan x="1634.0" y="1013.5">scheduled</tspan></text>
+<rect x="2425.142857142857" y="1570" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2491.142857142857" y="1591.0">tern-server-store</tspan></text>
+<rect x="2693.0" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2759.0" y="1450.5">tern-server-</tspan><tspan x="2759.0" y="1463.5">terminals</tspan></text>
+<rect x="1568.0" y="1346" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1634.0" y="1360.5">tern-server-text-</tspan><tspan x="1634.0" y="1373.5">generation</tspan></text>
+<rect x="1568.0" y="1166" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1634.0" y="1187.0">tern-server-threads</tspan></text>
+<rect x="2568.0" y="1346" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2634.0" y="1360.5">tern-server-threads-</tspan><tspan x="2634.0" y="1373.5">model</tspan></text>
+<rect x="2943.0" y="1436" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="3009.0" y="1457.0">tern-server-usage</tspan></text>
+<rect x="2318.0" y="1256" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2384.0" y="1277.0">tern-server-vcs</tspan></text>
+<rect x="2853.714285714286" y="1570" width="132" height="34" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2919.714285714286" y="1591.0">tern-server-wire</tspan></text>
 <rect x="2393.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2459.0" y="201.0">tern-shortcuts-view</tspan></text>
 <rect x="1793.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
@@ -282,15 +285,19 @@
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1109.0" y="201.0">tern-terminal-view</tspan></text>
 <rect x="2543.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2609.0" y="201.0">tern-themes-view</tspan></text>
-<rect x="2443.0" y="628" width="132" height="34" rx="6" fill="#ffffff" stroke="#b07a2a" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2509.0" y="649.0">tern-ui</tspan></text>
 <rect x="2693.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2759.0" y="381.0">tern-usage</tspan></text>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2759.0" y="381.0">tern-thread-panel</tspan></text>
 <rect x="2693.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2759.0" y="201.0">tern-usage-view</tspan></text>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2759.0" y="194.5">tern-thread-panel-</tspan><tspan x="2759.0" y="207.5">view</tspan></text>
+<rect x="2568.0" y="628" width="132" height="34" rx="6" fill="#ffffff" stroke="#b07a2a" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2634.0" y="649.0">tern-ui</tspan></text>
 <rect x="2843.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2909.0" y="381.0">tern-work-board</tspan></text>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2909.0" y="381.0">tern-usage</tspan></text>
 <rect x="2843.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2909.0" y="201.0">tern-work-board-view</tspan></text>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2909.0" y="201.0">tern-usage-view</tspan></text>
+<rect x="2993.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="3059.0" y="381.0">tern-work-board</tspan></text>
+<rect x="2993.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="3059.0" y="201.0">tern-work-board-view</tspan></text>
 <text x="24" y="1668" font-size="12" fill="#1f2328">Arrows point from a crate to what it uses; a dashed arrow is a dev-dependency. Left out: every crate's edges to tern-protocol and tern-l10n, a feature crate's to tern-core, a view crate's to tern-ui, a server crate's to tern-server-wire, and the app's and tern-server's.</text>
 </svg>
