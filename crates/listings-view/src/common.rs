@@ -652,10 +652,17 @@ pub(crate) fn thread_link(thread: &tern_protocol::shell::ThreadShell, cx: &App) 
         .on_click(move |_, window, cx| crate::host::open_thread(id.clone(), window, cx))
 }
 
-/// Markdown as the detail shows a body or a comment.
+/// Markdown as the detail shows a body or a comment, its images read as
+/// the app reads them ([`crate::host::Host::image`]).
 pub(crate) fn markdown(id: impl Into<SharedString>, body: &str, cx: &App) -> AnyElement {
-    let _ = cx;
-    gpui_kit::component::text::TextView::markdown(id.into(), SharedString::from(body.to_owned()))
-        .selectable(true)
-        .into_any_element()
+    let view = gpui_kit::component::text::TextView::markdown(
+        id.into(),
+        SharedString::from(body.to_owned()),
+    )
+    .selectable(true);
+    match crate::host::host(cx) {
+        Some(host) => view.image_source(move |src| (host.image)(src)),
+        None => view,
+    }
+    .into_any_element()
 }

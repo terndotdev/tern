@@ -40,6 +40,8 @@ fn main() {
                     println!("start a thread in {project}:\n{prompt}")
                 },
                 back: |_, _| println!("back to the threads"),
+                // The made-up bodies show no images, and the example reads none.
+                image: |src| ImageSource::from(src.to_owned()),
                 // The pages read made-up rows in place of a server's.
                 fake: true,
             });
