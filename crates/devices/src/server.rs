@@ -150,27 +150,40 @@ pub fn screenshot(
     device: String,
     platform: DevicePlatform,
 ) -> impl Future<Output = Result<Vec<u8>, ScreenshotError>> + use<> {
+    let session = backend.session();
     let (reply, answer) = tokio::sync::oneshot::channel();
-    backend.with(move |watched: &mut Watched, endpoint, _| {
-        let Some(url) = crate::device::screenshot_url(
-            &endpoint.origin,
-            &watched.hub_base_path,
-            &device,
-            platform,
-        ) else {
-            let _ = reply.send(Err(ScreenshotError::Failed));
-            return;
-        };
-        let token = endpoint.bearer_token.clone();
-        // ureq blocks; the backend's thread must not wait on it. If the
-        // worker cannot start, dropping its closure closes the reply.
-        let _ = std::thread::Builder::new()
-            .name("tern-device-screenshot".into())
-            .spawn(move || {
-                let _ = reply.send(post_screenshot(&url, &token));
-            });
-    });
-    async move { answer.await.unwrap_or(Err(ScreenshotError::Failed)) }
+    if let Some(connection) = session.clone() {
+        backend.with(move |watched: &mut Watched, endpoint, _| {
+            // A queued request may reach the backend after a reconnect.
+            if reply.is_closed() || !connection.is_connected() {
+                return;
+            }
+            let Some(url) = crate::device::screenshot_url(
+                &endpoint.origin,
+                &watched.hub_base_path,
+                &device,
+                platform,
+            ) else {
+                let _ = reply.send(Err(ScreenshotError::Failed));
+                return;
+            };
+            let token = endpoint.bearer_token.clone();
+            // ureq blocks; the backend's thread must not wait on it. If the
+            // worker cannot start, dropping its closure closes the reply.
+            let _ = std::thread::Builder::new()
+                .name("tern-device-screenshot".into())
+                .spawn(move || {
+                    let _ = reply.send(post_screenshot(&url, &token));
+                });
+        });
+    }
+    async move {
+        let session = session.ok_or(ScreenshotError::Failed)?;
+        tokio::select! {
+            result = answer => result.unwrap_or(Err(ScreenshotError::Failed)),
+            () = session.disconnected() => Err(ScreenshotError::Failed),
+        }
+    }
 }
 
 fn post_screenshot(url: &str, token: &str) -> Result<Vec<u8>, ScreenshotError> {
@@ -581,6 +594,17 @@ mod screenshot_tests {
             headers
         });
         (endpoint, served)
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_completes_when_the_backend_is_offline() {
+        let result = screenshot(
+            &Backend::unconnected(),
+            "fixture".into(),
+            DevicePlatform::Ios,
+        )
+        .await;
+        assert_eq!(result, Err(ScreenshotError::Failed));
     }
 
     #[test]
