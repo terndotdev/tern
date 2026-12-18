@@ -237,12 +237,15 @@ fn connect_fields<H: Host>(this: &H, workspace: WeakEntity<H>, cx: &App) -> AnyE
         .into_any_element()
 }
 
-/// The connect form that fills the window while there is no server.
+/// The connect form that fills the window while there is no server. It is
+/// 420px wide where there is room and narrows with a narrower pane.
 pub fn render_connect<H: Host>(this: &H, cx: &mut Context<H>) -> impl IntoElement + use<H> {
     let t = t(cx);
     let pairing = this.connect_form().pairing;
     v_flex()
-        .w(px(420.))
+        .w_full()
+        .max_w(px(420.))
+        .min_w_0()
         .gap_3()
         .child(div().text_lg().child(t.connect_heading))
         .child(connect_fields(this, cx.weak_entity(), cx))

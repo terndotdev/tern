@@ -1567,9 +1567,13 @@ impl Workspace {
     fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let main = v_flex().flex_1().min_w_0().h_full();
         if self.servers.is_empty() {
+            // The form narrows with the pane and keeps a margin from the
+            // sidebar and the panel beside it, never drawing over them.
             return main
                 .items_center()
                 .justify_center()
+                .px_6()
+                .overflow_hidden()
                 .child(render_connect(self, cx));
         }
         if let Some(project) = self.draft.as_ref().and_then(|draft| {
