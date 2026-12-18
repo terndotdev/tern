@@ -3,8 +3,9 @@
 //! `decide`, what the queue commands decide in `control`, the queue branch of a dispatch in
 //! `queue`, what a message checks and records on its way to a run in `admit`, what a run started
 //! from a message writes in `begin`, how a run's turn starts in `start`, what stopping a thread's
-//! work decides in `stop`, what answering a runtime request decides in `respond`, and what a
-//! context handoff carries and which a run delivers in `handoff`.
+//! work decides in `stop`, what answering a runtime request decides in `respond`, what a
+//! context handoff carries and which a run delivers in `handoff`, and what recovery decides after
+//! a restart or shutdown, with the cut work it notes, in `recovery`.
 
 use serde_json::{Value, json};
 
@@ -18,6 +19,7 @@ mod decide;
 mod handoff;
 mod intake;
 mod queue;
+mod recovery;
 mod respond;
 mod start;
 mod stop;

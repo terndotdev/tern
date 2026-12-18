@@ -135,7 +135,7 @@ fn read(
              WHERE provider_thread_id = ?1",
         )?
         .query_row([&provider_thread_id], |row| row.get(0))?;
-    let restart_note = super::restart_note::for_turn(transaction, thread_id, &run)?;
+    let restart_note = restart_note_for_turn(transaction, thread_id, &run)?;
     // `manualResume`: a steering restart of the Resume runs the steer instead.
     let manual = run.contains_key("manualContinuationOfRunId")
         && text(&attempt, "reason") != "steering_restart";
@@ -1581,6 +1581,74 @@ fn measured_usage(
         .flatten();
     let earlier = earlier.and_then(|selection| serde_json::from_str(&selection).ok());
     Ok((measured, earlier))
+}
+
+/// The thread's rows of a projection table, for the restart note.
+fn thread_records(
+    transaction: &rusqlite::Transaction<'_>,
+    table: &str,
+    thread_id: &str,
+) -> rusqlite::Result<Vec<Map<String, Value>>> {
+    Ok(transaction
+        .prepare_cached(&format!(
+            "SELECT payload_json FROM orchestration_v2_projection_{table} WHERE thread_id = ?1"
+        ))?
+        .query_map([thread_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|text| serde_json::from_str(&text).ok())
+        .collect())
+}
+
+/// The note a run's turn carries ahead of its message: the cut work no turn told the agent of
+/// yet, or nothing (`turns::restart_note`, from the runs, turns and attempts read here).
+fn restart_note_for_turn(
+    transaction: &rusqlite::Transaction<'_>,
+    thread_id: &str,
+    run: &Map<String, Value>,
+) -> rusqlite::Result<String> {
+    let runs = crate::threads::control::runs(transaction, thread_id)?;
+    let provider_turns = thread_records(transaction, "provider_turns", thread_id)?;
+    let attempts = thread_records(transaction, "run_attempts", thread_id)?;
+    let mut failed = None;
+    let mut compactions = || {
+        let messages = transaction
+            .prepare_cached(
+                "SELECT message_id, json_extract(payload_json, '$.text') \
+                 FROM orchestration_v2_projection_messages WHERE thread_id = ?1",
+            )
+            .and_then(|mut statement| {
+                statement
+                    .query_map([thread_id], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            });
+        match messages {
+            Ok(messages) => messages
+                .into_iter()
+                .filter(|(_, text)| {
+                    text.as_deref()
+                        .is_some_and(super::commands::is_slash_command_message)
+                })
+                .map(|(id, _)| id)
+                .collect(),
+            Err(error) => {
+                failed = Some(error);
+                std::collections::HashSet::new()
+            }
+        }
+    };
+    let work =
+        super::restart_note::pending(&runs, &provider_turns, &attempts, run, &mut compactions);
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    Ok(if work.is_empty() {
+        String::new()
+    } else {
+        super::restart_note::note(&work)
+    })
 }
 
 #[cfg(test)]

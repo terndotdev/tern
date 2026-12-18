@@ -3,8 +3,9 @@
 //! (`selection`), steering policy (`steer`), `thread.create` and `message.dispatch` decisions
 //! (`intake`), what a message checks and records on its way to a run (`admit`), what a message
 //! that starts a run at once writes (`begin`), what starting a run's turn decides (`start`), what
-//! a context handoff carries and which a run delivers (`handoff`), and the shapes of commands and
-//! schemas (`commands`, `schemas`).
+//! a context handoff carries and which a run delivers (`handoff`), what recovery decides after a
+//! restart or shutdown (`recovery`), the background work a restart cut and the note it leaves
+//! (`restart_note`), and the shapes of commands and schemas (`commands`, `schemas`).
 
 pub mod admit;
 pub mod begin;
@@ -13,6 +14,8 @@ pub mod commands;
 pub mod domain;
 pub mod handoff;
 pub mod intake;
+pub mod recovery;
+pub mod restart_note;
 pub mod schemas;
 pub mod selection;
 pub mod start;
