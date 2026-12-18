@@ -101,7 +101,8 @@ pub fn render_local<H: Host>(this: &H, workspace: WeakEntity<H>, cx: &App) -> Op
                     .text_color(theme.muted_foreground),
             )
             .child(div().flex_1().min_w_0().text_sm().child(t.local_offer))
-            .child(add)
+            // In a narrow pane the line wraps, and the button keeps its width.
+            .child(div().flex_none().child(add))
             .into_any_element(),
     )
 }
