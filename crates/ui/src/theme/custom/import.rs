@@ -1,136 +1,137 @@
 use serde_json::Value;
 
-use super::{Color, CustomTheme, Error, Palette, ThemeMode, role};
+use super::{Color, CustomTheme, Error, Palette, ThemeMode, Version, role};
 
 pub const MAX_THEME_BYTES: usize = 256 * 1024;
 
-/// Web palette roles that have a corresponding native token. Empty targets
-/// are roles for parts of the web UI with no independent native equivalent.
+/// Web palette roles that have a corresponding native token, which a version
+/// 1 file may use. Empty targets are roles for parts of the web UI with no
+/// independent native equivalent.
 const WEB_ROLES: &[(&str, &str, &str)] = &[
-    ("canvas", "canvas", "background"),
-    ("chrome", "chrome", "title_bar.background"),
+    ("canvas", "canvas", "ui.background"),
+    ("chrome", "chrome", "ui.title_bar.background"),
     ("toolbar", "toolbar", ""),
     ("toolbarForeground", "toolbar-foreground", ""),
-    ("toolbarBorder", "toolbar-border", "title_bar.border"),
+    ("toolbarBorder", "toolbar-border", "ui.title_bar.border"),
     ("toolbarControl", "toolbar-control", ""),
     ("toolbarControlForeground", "toolbar-control-foreground", ""),
     ("toolbarControlHover", "toolbar-control-hover", ""),
-    ("surface", "surface", "list.background"),
-    ("surfaceRaised", "surface-raised", "group_box.background"),
-    ("surfaceOverlay", "surface-overlay", "popover.background"),
-    ("text", "text", "foreground"),
-    ("textMuted", "text-muted", "muted.foreground"),
-    ("border", "border", "border"),
-    ("input", "input", "input.border"),
-    ("focus", "focus", "ring"),
-    ("accent", "accent", "primary.background"),
+    ("surface", "surface", "ui.list.background"),
+    ("surfaceRaised", "surface-raised", "ui.group_box.background"),
+    ("surfaceOverlay", "surface-overlay", "ui.popover.background"),
+    ("text", "text", "ui.foreground"),
+    ("textMuted", "text-muted", "ui.muted.foreground"),
+    ("border", "border", "ui.border"),
+    ("input", "input", "ui.input.border"),
+    ("focus", "focus", "ui.ring"),
+    ("accent", "accent", "ui.primary.background"),
     (
         "accentForeground",
         "accent-foreground",
-        "primary.foreground",
+        "ui.primary.foreground",
     ),
-    ("secondary", "secondary", "secondary.background"),
+    ("secondary", "secondary", "ui.secondary.background"),
     (
         "secondaryForeground",
         "secondary-foreground",
-        "secondary.foreground",
+        "ui.secondary.foreground",
     ),
-    ("muted", "muted", "muted.background"),
-    ("mutedForeground", "muted-foreground", "muted.foreground"),
+    ("muted", "muted", "ui.muted.background"),
+    ("mutedForeground", "muted-foreground", "ui.muted.foreground"),
     ("placeholder", "placeholder", ""),
     ("secondaryLabel", "secondary-label", ""),
     ("iconMuted", "icon-muted", ""),
-    ("error", "error", "danger.background"),
-    ("errorForeground", "error-foreground", "danger.foreground"),
+    ("error", "error", "ui.danger.background"),
+    (
+        "errorForeground",
+        "error-foreground",
+        "ui.danger.foreground",
+    ),
     ("errorSurface", "error-surface", ""),
-    ("warning", "warning", "warning.background"),
+    ("warning", "warning", "ui.warning.background"),
     (
         "warningForeground",
         "warning-foreground",
-        "warning.foreground",
+        "ui.warning.foreground",
     ),
     ("warningSurface", "warning-surface", ""),
-    ("update", "update", "info.background"),
-    ("updateForeground", "update-foreground", "info.foreground"),
+    ("update", "update", "ui.info.background"),
+    (
+        "updateForeground",
+        "update-foreground",
+        "ui.info.foreground",
+    ),
     ("updateSurface", "update-surface", ""),
-    ("accentSurface", "accent-surface", "accent.background"),
+    ("accentSurface", "accent-surface", "ui.accent.background"),
     (
         "accentSurfaceForeground",
         "accent-surface-foreground",
-        "accent.foreground",
+        "ui.accent.foreground",
     ),
-    ("messageSurface", "message-surface", "surfaces.message"),
+    ("messageSurface", "message-surface", "surface.message"),
     ("messageForeground", "message-foreground", ""),
     ("messageAction", "message-action", ""),
     ("messageActionForeground", "message-action-foreground", ""),
     ("messageActionHover", "message-action-hover", ""),
-    (
-        "codeBackground",
-        "code-background",
-        "highlight.editor.background",
-    ),
-    (
-        "codeForeground",
-        "code-foreground",
-        "highlight.editor.foreground",
-    ),
+    ("codeBackground", "code-background", "editor.background"),
+    ("codeForeground", "code-foreground", "editor.foreground"),
     (
         "searchMatchBackground",
         "search-match-background",
-        "surfaces.find_match",
+        "surface.find_match",
     ),
     (
         "searchMatchForeground",
         "search-match-foreground",
-        "surfaces.find_match_text",
+        "surface.find_match_text",
     ),
     (
         "searchMatchActiveBackground",
         "search-match-active-background",
-        "surfaces.find_match_active",
+        "surface.find_match_active",
     ),
     (
         "searchMatchActiveForeground",
         "search-match-active-foreground",
-        "surfaces.find_match_active_text",
+        "surface.find_match_active_text",
     ),
-    ("sidebar", "sidebar", "sidebar.background"),
+    ("sidebar", "sidebar", "ui.sidebar.background"),
     (
         "sidebarForeground",
         "sidebar-foreground",
-        "sidebar.foreground",
+        "ui.sidebar.foreground",
     ),
     ("sidebarMutedForeground", "sidebar-muted-foreground", ""),
     ("sidebarControlSurface", "sidebar-control-surface", ""),
     (
         "sidebarRowHover",
         "sidebar-row-hover",
-        "sidebar.accent.background",
+        "ui.sidebar.accent.background",
     ),
     ("sidebarRowActive", "sidebar-row-active", ""),
     (
         "sidebarRowSelected",
         "sidebar-row-selected",
-        "list.active.background",
+        "ui.list.active.background",
     ),
-    ("sidebarBorder", "sidebar-border", "sidebar.border"),
+    ("sidebarBorder", "sidebar-border", "ui.sidebar.border"),
     ("terminalBackground", "terminal-background", ""),
     ("terminalForeground", "terminal-foreground", ""),
-    ("terminalCursor", "terminal-cursor", "caret"),
+    ("terminalCursor", "terminal-cursor", "ui.caret"),
     (
         "terminalSelection",
         "terminal-selection-background",
-        "selection.background",
+        "ui.selection.background",
     ),
     (
         "terminalScrollbar",
         "terminal-scrollbar",
-        "scrollbar.thumb.background",
+        "ui.scrollbar.thumb.background",
     ),
     (
         "terminalScrollbarHover",
         "terminal-scrollbar-hover",
-        "scrollbar.thumb.hover.background",
+        "ui.scrollbar.thumb.hover.background",
     ),
 ];
 
@@ -169,7 +170,7 @@ pub fn import_theme(text: &str) -> Result<CustomTheme, Error> {
     Ok(theme)
 }
 
-fn import_colors(value: &Value) -> Result<Palette, Error> {
+fn import_colors(value: &Value, version: Version) -> Result<Palette, Error> {
     let mut palette = Palette::default();
     let colors = value.as_object().ok_or(Error::Colors)?;
     let parse = |key: &str, value: &Value| {
@@ -179,21 +180,27 @@ fn import_colors(value: &Value) -> Result<Palette, Error> {
             .ok_or_else(|| Error::Color(key.chars().take(80).collect()))
     };
     // Use native keys last when a file mixes the two forms.
-    for (key, _, token) in WEB_ROLES {
-        if *key != *token
-            && let Some(value) = colors.get(*key)
-        {
-            let color = parse(key, value)?;
-            if let Some(role) = role(token) {
-                palette.set(role, color)?;
+    let web =
+        |key: &str| version == Version::One && WEB_ROLES.iter().any(|(name, _, _)| *name == key);
+    if version == Version::One {
+        for (key, _, token) in WEB_ROLES {
+            if let Some(value) = colors.get(*key) {
+                let color = parse(key, value)?;
+                if let Some(role) = role(token) {
+                    palette.set(role, color)?;
+                }
             }
         }
     }
     for (key, value) in colors {
-        if let Some(role) = role(key) {
-            palette.set(role, parse(key, value)?)?;
-        } else if !WEB_ROLES.iter().any(|(name, _, _)| name == key) {
-            return Err(Error::Role(key.chars().take(80).collect()));
+        match version.role(key) {
+            Some(Some(role)) => palette.set(role, parse(key, value)?)?,
+            // A retired role still has to be a color, so a typo in it shows.
+            Some(None) => {
+                parse(key, value)?;
+            }
+            None if web(key) => {}
+            None => return Err(Error::Role(key.chars().take(80).collect())),
         }
     }
     if palette.0.is_empty() {
@@ -259,28 +266,122 @@ fn byte(value: f64) -> u8 {
 }
 
 const VSCODE_ROLES: &[(&str, &str)] = &[
-    ("editor.foreground", "foreground"),
-    ("editorWidget.background", "popover.background"),
-    ("editorWidget.foreground", "popover.foreground"),
-    ("sideBar.background", "sidebar.background"),
-    ("sideBar.foreground", "sidebar.foreground"),
-    ("sideBar.border", "sidebar.border"),
-    ("titleBar.activeBackground", "title_bar.background"),
-    ("titleBar.border", "title_bar.border"),
-    ("activityBarBadge.background", "primary.background"),
-    ("activityBarBadge.foreground", "primary.foreground"),
-    ("focusBorder", "ring"),
-    ("input.border", "input.border"),
-    ("descriptionForeground", "muted.foreground"),
-    ("list.hoverBackground", "list.hover.background"),
-    ("list.activeSelectionBackground", "list.active.background"),
-    ("textLink.foreground", "link"),
-    ("errorForeground", "danger.background"),
-    ("editor.selectionBackground", "selection.background"),
-    ("editor.findMatchBackground", "surfaces.find_match_active"),
-    ("editor.findMatchHighlightBackground", "surfaces.find_match"),
-    ("terminalCursor.foreground", "caret"),
+    ("editor.foreground", "ui.foreground"),
+    ("editorWidget.background", "ui.popover.background"),
+    ("editorWidget.foreground", "ui.popover.foreground"),
+    ("sideBar.background", "ui.sidebar.background"),
+    ("sideBar.foreground", "ui.sidebar.foreground"),
+    ("sideBar.border", "ui.sidebar.border"),
+    ("titleBar.activeBackground", "ui.title_bar.background"),
+    ("titleBar.border", "ui.title_bar.border"),
+    ("activityBarBadge.background", "ui.primary.background"),
+    ("activityBarBadge.foreground", "ui.primary.foreground"),
+    ("focusBorder", "ui.ring"),
+    ("input.border", "ui.input.border"),
+    ("descriptionForeground", "ui.muted.foreground"),
+    ("list.hoverBackground", "ui.list.hover.background"),
+    (
+        "list.activeSelectionBackground",
+        "ui.list.active.background",
+    ),
+    ("textLink.foreground", "ui.link"),
+    ("errorForeground", "ui.danger.background"),
+    ("editor.selectionBackground", "ui.selection.background"),
+    ("editor.findMatchBackground", "surface.find_match_active"),
+    ("editor.findMatchHighlightBackground", "surface.find_match"),
+    ("terminalCursor.foreground", "ui.caret"),
+    ("editor.background", "editor.background"),
+    ("editor.foreground", "editor.foreground"),
+    (
+        "editor.lineHighlightBackground",
+        "editor.active_line.background",
+    ),
+    ("editorLineNumber.foreground", "editor.line_number"),
+    (
+        "editorLineNumber.activeForeground",
+        "editor.active_line_number",
+    ),
+    ("editorWhitespace.foreground", "editor.invisible"),
+    ("editorGutter.addedBackground", "editor.created"),
+    ("editorGutter.modifiedBackground", "editor.modified"),
+    ("editorGutter.deletedBackground", "editor.deleted"),
 ];
+
+/// The TextMate scope that stands for each syntax role. A VS Code theme's
+/// `tokenColors` color the role as VS Code would color a token of that scope.
+const TOKEN_SCOPES: &[(&str, &str)] = &[
+    ("syntax.attribute", "entity.other.attribute-name"),
+    ("syntax.boolean", "constant.language.boolean"),
+    ("syntax.comment", "comment"),
+    ("syntax.constant", "constant.other"),
+    ("syntax.constructor", "entity.name.type.class"),
+    ("syntax.enum", "entity.name.type.enum"),
+    ("syntax.function", "entity.name.function"),
+    ("syntax.keyword", "keyword.control"),
+    ("syntax.label", "entity.name.label"),
+    ("syntax.link_text", "string.other.link"),
+    ("syntax.link_uri", "markup.underline.link"),
+    ("syntax.number", "constant.numeric"),
+    ("syntax.operator", "keyword.operator"),
+    ("syntax.preproc", "meta.preprocessor"),
+    ("syntax.property", "variable.other.property"),
+    ("syntax.punctuation", "punctuation"),
+    ("syntax.punctuation.bracket", "punctuation.section"),
+    ("syntax.punctuation.delimiter", "punctuation.separator"),
+    (
+        "syntax.punctuation.list_marker",
+        "punctuation.definition.list",
+    ),
+    (
+        "syntax.punctuation.special",
+        "punctuation.definition.template-expression",
+    ),
+    ("syntax.string", "string"),
+    ("syntax.string.escape", "constant.character.escape"),
+    ("syntax.string.regex", "string.regexp"),
+    ("syntax.string.special.symbol", "constant.other.symbol"),
+    ("syntax.tag", "entity.name.tag"),
+    ("syntax.text.code.span", "markup.inline.raw"),
+    ("syntax.title", "markup.heading"),
+    ("syntax.type", "entity.name.type"),
+    ("syntax.variable", "variable"),
+    ("syntax.variable.special", "variable.language"),
+    ("syntax.variant", "variable.other.enummember"),
+];
+
+/// The foreground VS Code gives a token of `scope`: from the rule with the
+/// most specific selector that matches it, the later one of two as specific.
+/// Selectors that need a parent scope or exclude one are left out, since a
+/// role has no parent to match them against. Colors VS Code would ignore are
+/// ignored too.
+fn token_color(rules: &[Value], scope: &str) -> Option<Color> {
+    let mut best: Option<(usize, Color)> = None;
+    for rule in rules {
+        let Some(color) = rule["settings"]["foreground"].as_str().and_then(literal) else {
+            continue;
+        };
+        let selectors: Vec<&str> = match &rule["scope"] {
+            Value::String(scopes) => scopes.split(',').collect(),
+            Value::Array(scopes) => scopes
+                .iter()
+                .filter_map(Value::as_str)
+                .flat_map(|scopes| scopes.split(','))
+                .collect(),
+            _ => continue,
+        };
+        for selector in selectors.into_iter().map(str::trim) {
+            let matches = !selector.is_empty()
+                && !selector.contains(char::is_whitespace)
+                && scope
+                    .strip_prefix(selector)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+            if matches && best.is_none_or(|(length, _)| selector.len() >= length) {
+                best = Some((selector.len(), color));
+            }
+        }
+    }
+    best.map(|(_, color)| color)
+}
 
 fn from_vscode(value: &Value) -> Result<CustomTheme, Error> {
     let colors = &value["colors"];
@@ -319,11 +420,18 @@ fn from_vscode(value: &Value) -> Result<CustomTheme, Error> {
     let mut theme = CustomTheme::new(mode).named(&name)?;
     let mut palette = Palette::default();
     let native = |token: &str| role(token).ok_or_else(|| Error::Role(token.to_owned()));
-    palette.set(native("background")?, canvas)?;
+    palette.set(native("ui.background")?, canvas)?;
     for (source, target) in VSCODE_ROLES {
         if colors.get(*source).is_some() {
             let color = read(source).ok_or_else(|| Error::Color((*source).into()))?;
             palette.set(native(target)?, color)?;
+        }
+    }
+    if let Some(rules) = value["tokenColors"].as_array() {
+        for (target, scope) in TOKEN_SCOPES {
+            if let Some(color) = token_color(rules, scope) {
+                palette.set(native(target)?, color)?;
+            }
         }
     }
     for (index, name) in super::super::ANSI_NAMES.into_iter().enumerate() {

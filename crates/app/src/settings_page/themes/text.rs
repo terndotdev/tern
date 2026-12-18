@@ -31,6 +31,7 @@ pub(in crate::settings_page) struct Text {
     pub add_dark: &'static str,
     pub css_help: &'static str,
     pub css_example: &'static str,
+    pub code_sample: &'static str,
     pub reset: &'static str,
     pub import_help: &'static str,
     pub choose_file: &'static str,
@@ -72,8 +73,9 @@ const EN: Text = Text {
     name: "Theme name",
     add_light: "Add light palette",
     add_dark: "Add dark palette",
-    css_help: "Set color variables with hexadecimal or OKLCH values. Changes preview as you type.",
-    css_example: "--background: #f4f4f5;\n--sidebar-background: #fafafa;",
+    css_help: "Set color variables that start with ui-, surface-, editor-, syntax- or terminal- to hexadecimal or OKLCH values. Changes preview as you type.",
+    css_example: "--ui-background: #f4f4f5;\n--syntax-keyword: #b12251;",
+    code_sample: "Syntax color sample",
     reset: "Reset color",
     import_help: "Choose a theme file or paste JSON from tern or VS Code, then preview it before saving.",
     choose_file: "Choose JSON file",
@@ -105,8 +107,9 @@ const KO: Text = Text {
     name: "테마 이름",
     add_light: "라이트 팔레트 추가",
     add_dark: "다크 팔레트 추가",
-    css_help: "16진수나 OKLCH 값으로 색상 변수를 설정하세요. 입력하는 동안 미리 볼 수 있어요.",
-    css_example: "--background: #f4f4f5;\n--sidebar-background: #fafafa;",
+    css_help: "ui-, surface-, editor-, syntax-, terminal-로 시작하는 색상 변수를 16진수나 OKLCH 값으로 설정하세요. 입력하는 동안 미리 볼 수 있어요.",
+    css_example: "--ui-background: #f4f4f5;\n--syntax-keyword: #b12251;",
+    code_sample: "구문 강조 색상 예시",
     reset: "색상 초기화",
     import_help: "tern 또는 VS Code 테마 파일을 선택하거나 JSON을 붙여넣으세요. 저장하기 전에 확인할 수 있어요.",
     choose_file: "JSON 파일 선택",
@@ -121,22 +124,23 @@ pub(super) fn group(group: Group, cx: &App) -> &'static str {
         Group::Chat => ("Chat", "채팅"),
         Group::Terminal => ("Terminal", "터미널"),
         Group::Code => ("Editor", "편집기"),
+        Group::Syntax => ("Syntax", "구문 강조"),
     };
     pick(cx, en, ko)
 }
 
 pub(super) fn role(token: &str, cx: &App) -> String {
     let (en, ko) = match token {
-        "background" => ("Background", "배경"),
-        "foreground" => ("Text", "글자"),
-        "primary.background" => ("Primary button", "주 버튼"),
-        "primary.foreground" => ("Primary button text", "주 버튼 글자"),
-        "muted.foreground" => ("Muted text", "보조 글자"),
-        "sidebar.background" => ("Sidebar", "사이드바"),
-        "sidebar.foreground" => ("Sidebar text", "사이드바 글자"),
-        "border" => ("Border", "테두리"),
-        "link" => ("Link", "링크"),
-        "surfaces.message" => ("Your message", "내 메시지"),
+        "ui.background" => ("Background", "배경"),
+        "ui.foreground" => ("Text", "글자"),
+        "ui.primary.background" => ("Primary button", "주 버튼"),
+        "ui.primary.foreground" => ("Primary button text", "주 버튼 글자"),
+        "ui.muted.foreground" => ("Muted text", "보조 글자"),
+        "ui.sidebar.background" => ("Sidebar", "사이드바"),
+        "ui.sidebar.foreground" => ("Sidebar text", "사이드바 글자"),
+        "ui.border" => ("Border", "테두리"),
+        "ui.link" => ("Link", "링크"),
+        "surface.message" => ("Your message", "내 메시지"),
         key => return key.to_owned(),
     };
     pick(cx, en, ko).to_owned()
@@ -153,8 +157,8 @@ pub(super) fn palette_error(error: &PaletteError, cx: &App) -> String {
             "올바른 UTF-8 JSON 테마를 입력하세요.",
         ),
         PaletteError::Version => (
-            "This theme format version is unsupported. Use version 1.",
-            "지원하지 않는 테마 형식 버전이에요. 버전 1을 사용하세요.",
+            "This theme format version is unsupported. Use version 1 or 2.",
+            "지원하지 않는 테마 형식 버전이에요. 버전 1이나 2를 사용하세요.",
         ),
         PaletteError::Name => (
             "Enter a theme name of up to 48 characters.",

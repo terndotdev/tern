@@ -2,7 +2,7 @@ use gpui_kit::component::ThemeMode;
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
-use tern_ui::theme::custom::{Color, CustomTheme, Error, Palette, Role};
+use tern_ui::theme::custom::{Color, CustomTheme, Error, Namespace, Palette, Role};
 
 use super::{ThemesView, text};
 
@@ -14,39 +14,43 @@ pub(super) enum Group {
     Chat,
     Terminal,
     Code,
+    Syntax,
 }
 
 impl Group {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Essentials,
         Self::Interface,
         Self::Chat,
         Self::Terminal,
         Self::Code,
+        Self::Syntax,
     ];
 
     pub fn includes(self, role: Role) -> bool {
+        let namespace = role.namespace();
         match self {
             Self::Essentials => ESSENTIALS.contains(&role.token().as_str()),
-            Self::Interface => role.group() == "colors" && !Self::Essentials.includes(role),
-            Self::Chat => role.group() == "surfaces",
-            Self::Terminal => role.group() == "terminal",
-            Self::Code => role.group() == "highlight",
+            Self::Interface => namespace == Namespace::Ui && !Self::Essentials.includes(role),
+            Self::Chat => namespace == Namespace::Surface,
+            Self::Terminal => namespace == Namespace::Terminal,
+            Self::Code => namespace == Namespace::Editor,
+            Self::Syntax => namespace == Namespace::Syntax,
         }
     }
 }
 
 pub(super) const ESSENTIALS: &[&str] = &[
-    "background",
-    "foreground",
-    "primary.background",
-    "primary.foreground",
-    "muted.foreground",
-    "sidebar.background",
-    "sidebar.foreground",
-    "border",
-    "link",
-    "surfaces.message",
+    "ui.background",
+    "ui.foreground",
+    "ui.primary.background",
+    "ui.primary.foreground",
+    "ui.muted.foreground",
+    "ui.sidebar.background",
+    "ui.sidebar.foreground",
+    "ui.border",
+    "ui.link",
+    "surface.message",
 ];
 
 pub(super) struct ColorControl {

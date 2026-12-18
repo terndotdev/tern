@@ -7,7 +7,7 @@ pub mod custom;
 use gpui_kit::component::{ActiveTheme as _, Colorize as _, Theme, ThemeMode, ThemeRegistry};
 use std::rc::Rc;
 
-use custom::Palette;
+use custom::{Namespace, Palette};
 use gpui_kit::*;
 
 /// The themes, as gpui-component theme JSON.
@@ -87,11 +87,11 @@ pub fn apply_palettes(
 pub(crate) fn has_custom_overlay(cx: &App) -> bool {
     cx.try_global::<Extras>()
         .and_then(|extras| extras.0.as_ref())
-        .is_some_and(|palette| palette.has("overlay"))
+        .is_some_and(|palette| palette.extra(Namespace::Ui, "overlay").is_some())
 }
 
-fn extra(cx: &App, group: &str, key: &str) -> Option<custom::Color> {
-    cx.try_global::<Extras>()?.0.as_ref()?.extra(group, key)
+fn extra(cx: &App, namespace: Namespace, key: &str) -> Option<custom::Color> {
+    cx.try_global::<Extras>()?.0.as_ref()?.extra(namespace, key)
 }
 
 /// The mark of Claude, in Anthropic's orange, which no theme color stands
@@ -176,7 +176,7 @@ pub fn hover_card_shadow() -> Hsla {
 /// theme color for it, so each theme in `tern.json` keeps it under
 /// `surfaces`.
 pub fn message_surface(cx: &App) -> Hsla {
-    if let Some(color) = extra(cx, "surfaces", "message") {
+    if let Some(color) = extra(cx, Namespace::Surface, "message") {
         return color.to_hsla();
     }
     static SURFACES: std::sync::LazyLock<[Hsla; 2]> = std::sync::LazyLock::new(|| {
@@ -288,7 +288,7 @@ pub fn find_match(cx: &App) -> FindMatch {
         })
     });
     let base = MATCHES[usize::from(cx.theme().is_dark())];
-    let color = |key, base| extra(cx, "surfaces", key).map_or(base, custom::Color::to_hsla);
+    let color = |key, base| extra(cx, Namespace::Surface, key).map_or(base, custom::Color::to_hsla);
     FindMatch {
         fill: color("find_match", base.fill),
         text: color("find_match_text", base.text),
@@ -336,7 +336,7 @@ pub fn terminal_ansi(cx: &App) -> Ansi {
         std::sync::LazyLock::new(|| [read_ansi(LIGHT), read_ansi(DARK)]);
     let mut colors = PALETTES[usize::from(cx.theme().is_dark())];
     for (channel, name) in colors.iter_mut().zip(ANSI_NAMES) {
-        if let Some(color) = extra(cx, "terminal", name) {
+        if let Some(color) = extra(cx, Namespace::Terminal, name) {
             *channel = color.rgb();
         }
     }
