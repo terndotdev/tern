@@ -6,8 +6,8 @@
 //! watch and link commands decide and which queued wakes stay current (`watches`), what the pull
 //! request sync and watches decide of the links they read (`pull_request_sync`,
 //! `pull_request_watch`), what a delegated task's progress, result and delivery decide
-//! (`delegation`), what a thread launch decides of what it read
-//! (`launch`), and the palette visit a thread open records (`opens`).
+//! (`delegation`), what a thread launch and its workspace preparation decide of what they read
+//! (`launch`, `workspace`), and the palette visit a thread open records (`opens`).
 
 pub mod control;
 pub mod decide;
@@ -23,3 +23,4 @@ pub mod settlement;
 pub mod stop;
 pub mod watches;
 pub mod work;
+pub mod workspace;

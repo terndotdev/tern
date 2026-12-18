@@ -7,8 +7,8 @@
 //! `limit_recovery`, what the pull request watch and link commands decide and which queued wakes
 //! they leave current in `watches`, what the pull request sync and watches decide of the links
 //! they read in `pull_request_sync` and `pull_request_watch`, what a delegated task's
-//! progress, result and delivery decide in `delegation`, and what a thread launch decides
-//! of what it read in `launch`.
+//! progress, result and delivery decide in `delegation`, and what a thread launch and its
+//! workspace preparation decide of what they read in `launch` and `workspace`.
 
 use serde_json::Value;
 
@@ -27,6 +27,7 @@ mod respond;
 mod settlement;
 mod stop;
 mod watches;
+mod workspace;
 
 const CASES: usize = 1_000;
 
