@@ -1,5 +1,5 @@
-//! Fakes of a thread's changes, of a folder's stashes and of a server's
-//! source control settings, for tests and examples that run without a
+//! Fakes of a thread's changes, of a folder's stashes and branches and of a
+//! server's source control settings, for tests and examples that run without a
 //! server or a repository. Behind the `testing` feature.
 //!
 //! The patches were recorded with `git diff` in a scratch repository,
@@ -11,7 +11,9 @@ use serde_json::json;
 use tern_protocol::diff::TurnDiff;
 use tern_protocol::ids::RunId;
 use tern_protocol::server::{ServerProvider, ServerSettings};
+use tern_protocol::vcs::VcsRef;
 
+use crate::branches::{self, Refs};
 use crate::changes::TurnChanges;
 use crate::stash::Stash;
 
@@ -81,6 +83,42 @@ pub fn stashes(now: Timestamp) -> Vec<Stash> {
             created: days(290),
         },
     ]
+}
+
+/// A project's branches as the server lists them, in the picker's order:
+/// `main`, checked out and the default, a branch checked out in another
+/// worktree, one only on the remote, and the remote's copy of `main`.
+pub fn branches() -> Refs {
+    let branch = |name: &str, current: bool, worktree_path: Option<&str>| VcsRef {
+        name: name.to_owned(),
+        is_remote: false,
+        remote_name: None,
+        current,
+        is_default: name == "main",
+        worktree_path: worktree_path.map(str::to_owned),
+    };
+    let remote = |name: &str| VcsRef {
+        name: format!("origin/{name}"),
+        is_remote: true,
+        remote_name: Some("origin".into()),
+        current: false,
+        is_default: false,
+        worktree_path: None,
+    };
+    Refs {
+        is_repo: true,
+        refs: branches::sort(vec![
+            branch("main", true, Some("/Users/me/projects/greeter")),
+            branch(
+                "feature/spanish-greeting",
+                false,
+                Some("/Users/me/.tern/worktrees/greeter/spanish-greeting"),
+            ),
+            branch("fix/trailing-newline", false, None),
+            remote("main"),
+            remote("feature/settings"),
+        ]),
+    }
 }
 
 /// A server's settings as the Source Control section shows them: GitHub and

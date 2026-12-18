@@ -1,8 +1,10 @@
-//! The Git views: the Changes tab, with what a thread's runs changed or a
+//! The Git views: the line under the composer where a new thread picks
+//! its workspace and branch, the Changes tab, with what a thread's runs changed or a
 //! stash holds, the thread's pull request, the Source Control tab with the
 //! stashes, the dialogs of the Git actions and the stashes, checking a pull
 //! request out for a new thread, and the Source Control settings section.
 
+pub mod branch_toolbar;
 pub mod changes_panel;
 pub mod checkout;
 pub mod git_actions;

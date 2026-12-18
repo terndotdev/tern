@@ -1,11 +1,13 @@
-//! Where a new thread works and on which branch, and the line under the
-//! composer that shows it, as upstream's branch toolbar does.
+//! Where a new thread works and on which branch. The line under the
+//! composer that shows it, upstream's branch toolbar, is
+//! `tern_git_view::branch_toolbar`, which reaches the choice through its
+//! `Host`.
 
 use tern_core::RpcError;
-use tern_git::branches::{self, BranchLabel, Choice, Pick, Refs, Workspace as Place};
+use tern_git::branches::{self, Choice, Pick, Refs, Workspace as Place};
+use tern_git_view::branch_toolbar;
 use tern_protocol::server::ThreadEnvMode;
 use tern_protocol::vcs::VcsRef;
-use tern_ui::look::SkeletonShape::{Line, Pill};
 
 use super::*;
 use tern_git_view::text::t;
@@ -354,284 +356,55 @@ impl Workspace {
     pub(super) fn render_git_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.draft.as_ref()?;
         self.draft_offers_git()
-            .then(|| self.render_draft_git(cx).into_any_element())
+            .then(|| branch_toolbar::render(self, cx))
     }
+}
 
-    fn render_draft_git(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = t(cx);
-        let choice = &self.git.choice;
-        let project = self.draft.clone();
-        let current_worktree = match &choice.workspace {
-            Place::Worktree(path) => Some(path.clone()),
+impl branch_toolbar::Host for Workspace {
+    fn branch_toolbar(&self, _: &App) -> branch_toolbar::Toolbar<'_> {
+        let current_worktree = match &self.git.choice.workspace {
+            Place::Worktree(path) => Some(path.as_str()),
             _ => None,
         };
-        let previous = project.as_ref().and_then(|project| {
-            branches::previous_worktree(self.shell(), project, current_worktree.as_deref())
+        let previous = self.draft.as_ref().and_then(|project| {
+            branches::previous_worktree(self.shell(), project, current_worktree)
         });
-        let (icon, workspace_label) = match &choice.workspace {
-            Place::Local => ("icons/folder.svg", t.current_checkout.to_owned()),
-            Place::NewWorktree => ("icons/folder-git-2.svg", t.new_worktree.to_owned()),
-            Place::Worktree(path) => (
-                "icons/folder-git.svg",
-                (t.worktree_named)(branches::folder_name(path)),
-            ),
-        };
-        let workspace = cx.weak_entity();
-        let workspace_picker = {
-            let (opened, workspace, choice) =
-                (workspace.clone(), workspace.clone(), choice.clone());
-            Button::new("workspace-picker")
-                .ghost()
-                .xsmall()
-                .icon(Icon::empty().path(icon))
-                .label(format!("{workspace_label} ▾"))
-                .tooltip(t.choose_workspace)
-                .track_focus(&self.git.workspace_focus)
-                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| {
-                    let t = tern_git_view::text::t(cx);
-                    let item = |label: String, checked: bool, next: Choice| {
-                        let workspace = workspace.clone();
-                        PopupMenuItem::new(label)
-                            .checked(checked)
-                            .on_click(move |_, _, cx| {
-                                let next = next.clone();
-                                let _ = workspace
-                                    .update(cx, |this, cx| this.set_draft_workspace(next, cx));
-                            })
-                    };
-                    let local = Choice::default();
-                    let new_worktree = Choice {
-                        workspace: Place::NewWorktree,
-                        branch: None,
-                    };
-                    menu.label(t.workspace_heading)
-                        .item(item(
-                            t.current_checkout.to_owned(),
-                            choice.workspace == Place::Local,
-                            local,
-                        ))
-                        .item(item(
-                            t.new_worktree.to_owned(),
-                            choice.workspace == Place::NewWorktree,
-                            new_worktree,
-                        ))
-                        .when_some(
-                            match &choice.workspace {
-                                Place::Worktree(path) => Some(path.clone()),
-                                _ => None,
-                            },
-                            |menu, path| {
-                                let label = (t.worktree_named)(branches::folder_name(&path));
-                                menu.item(item(label, true, choice.clone()))
-                            },
-                        )
-                        .when_some(previous.clone(), |menu, previous| {
-                            let label = t.previous_worktree.to_owned();
-                            menu.item(item(label, false, previous.choice()))
-                        })
-                })
-                .on_open_change(super::settings::picker_opened(&opened, Picker::Workspace))
-        };
-        let branch_label = match branches::branch_label(choice, self.git.refs()) {
-            BranchLabel::Branch(branch) => branch,
-            BranchLabel::From(branch) => (t.branch_from)(&branch),
-            BranchLabel::None => t.select_branch.to_owned(),
-        };
-        let checking_out = self.git.checking_out.is_some();
-        let branch_picker = {
-            let (opened, content) = (workspace.clone(), workspace.clone());
-            Popover::new("branch-picker")
-                .anchor(Anchor::BottomLeft)
-                .open(self.git.branch_open)
-                .track_focus(&self.git.query.focus_handle(cx))
-                .on_open_change(move |open, window, cx| {
-                    let _ =
-                        opened.update(cx, |this, cx| this.branch_picker_opened(*open, window, cx));
-                })
-                .trigger(
-                    Button::new("branch-trigger")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::empty().path("icons/git-branch.svg"))
-                        .label(format!("{branch_label} ▾"))
-                        .tooltip(t.choose_branch)
-                        .loading(checking_out)
-                        .disabled(checking_out),
-                )
-                .content(move |_, _, cx| branch_list(&content, cx))
-        };
-        git_line().child(workspace_picker).child(branch_picker)
+        let read = self.git.refs.as_ref();
+        branch_toolbar::Toolbar {
+            choice: &self.git.choice,
+            previous,
+            refs: self.git.refs(),
+            first_read: read.is_some_and(BranchRead::shows_skeleton),
+            reading: self.git.refs_read.is_some(),
+            error: read.and_then(|read| read.error.as_deref()),
+            checking_out: self.git.checking_out.is_some(),
+            branch_open: self.git.branch_open,
+            query: &self.git.query,
+            workspace_focus: &self.git.workspace_focus,
+        }
     }
-}
 
-/// The line under the composer, lined up with it.
-fn git_line() -> Div {
-    h_flex().gap_2().px_4().pb_2().mt(px(-8.)).text_xs()
-}
+    fn choose_workspace(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        self.set_draft_workspace(choice, cx);
+    }
 
-/// What the branch picker shows: the search field, the branches it finds,
-/// and the branch it would create.
-fn branch_list(workspace: &WeakEntity<Workspace>, cx: &mut App) -> AnyElement {
-    let Some(this) = workspace.upgrade() else {
-        return div().into_any_element();
-    };
-    let this = this.read(cx);
-    let t = t(cx);
-    let theme = cx.theme();
-    let query = this.git.query.read(cx).value().to_string();
-    let refs = this.git.refs();
-    let found: Vec<VcsRef> = refs
-        .map(|refs| {
-            branches::filter(&refs.refs, &query)
-                .into_iter()
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    let create = refs.and_then(|refs| branches::new_branch(&query, &refs.refs, &this.git.choice));
-    let selected = match &this.git.choice.workspace {
-        Place::Worktree(_) => refs.and_then(Refs::current).map(str::to_owned),
-        Place::NewWorktree => this.git.choice.branch.clone().or_else(|| {
-            refs.and_then(|refs| branches::default_base(&refs.refs))
-                .map(str::to_owned)
-        }),
-        _ => this
-            .git
-            .choice
-            .branch
-            .clone()
-            .or_else(|| refs.and_then(Refs::current).map(str::to_owned)),
-    };
-    let read = this.git.refs.as_ref();
-    let first_read = read.is_some_and(BranchRead::shows_skeleton);
-    let refreshing = this.git.refs_read.is_some() && !first_read;
-    let error = read
-        .and_then(|read| read.error.as_deref())
-        .map(str::to_owned);
-    let empty = refs.is_some() && found.is_empty() && create.is_none();
-    let (hover, muted) = (theme.accent, theme.muted_foreground);
-    let row = |id: ElementId| {
-        h_flex()
-            .id(id)
-            .gap_2()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-    };
-    let rows = found.into_iter().enumerate().map(|(index, picked)| {
-        let checked = selected.as_deref() == Some(picked.name.as_str());
-        let elsewhere = picked.worktree_path.is_some() && !picked.current;
-        let workspace = workspace.clone();
-        row(ElementId::NamedInteger("branch".into(), index as u64))
-            .child(div().w_3().flex_none().when(checked, |this| {
-                this.child(Icon::new(IconName::Check).size_3())
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(picked.name.clone()),
-            )
-            .when(elsewhere, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .text_color(muted)
-                        .child(t.checked_out_in_worktree),
-                )
-            })
-            .on_click(move |_, window, cx| {
-                let picked = picked.clone();
-                let _ = workspace.update(cx, |this, cx| this.pick_branch(picked, window, cx));
-            })
-    });
-    let create_row = create.map(|name| {
-        let workspace = workspace.clone();
-        row("create-branch".into())
-            .child(Icon::empty().path("icons/git-branch-plus.svg").size_3())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child((t.create_branch)(&name)),
-            )
-            .on_click(move |_, window, cx| {
-                let name = name.clone();
-                let _ = workspace.update(cx, |this, cx| this.create_branch(name, window, cx));
-            })
-    });
-    v_flex()
-        .w(px(300.))
-        .gap_1()
-        .text_sm()
-        .child(
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&this.git.query).small()),
-                )
-                .when(refreshing, |this| {
-                    this.child(
-                        div()
-                            .id("branches-refreshing")
-                            .role(Role::ProgressIndicator)
-                            .aria_label(t.loading_branches)
-                            .child(Spinner::new().small()),
-                    )
-                }),
-        )
-        .children(error.map(|error| {
-            div()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(theme.danger)
-                .child(error)
-        }))
-        .child(
-            v_flex()
-                .id("branches")
-                .max_h(px(280.))
-                .overflow_y_scroll()
-                .when(first_read, |this| {
-                    this.child(branch_skeleton(t.loading_branches, cx))
-                })
-                .children(rows),
-        )
-        .children(create_row)
-        .when(empty, |this| {
-            this.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(t.no_matching_branches),
-            )
-        })
-        .into_any_element()
-}
+    fn workspace_picker_opened(
+        workspace: &WeakEntity<Self>,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        super::settings::picker_opened(workspace, Picker::Workspace)
+    }
 
-fn branch_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
-    v_flex()
-        .id("branches-loading")
-        .role(Role::ProgressIndicator)
-        .aria_label(label)
-        .children([0.31, 0.57, 0.46, 0.53, 0.36].map(|width| {
-            h_flex()
-                .h(px(28.))
-                .px_2()
-                .gap_2()
-                .child(look::skeleton(Pill, cx).size_2().mx_0p5().flex_none())
-                .child(look::skeleton(Line, cx).w(relative(width)).h_3())
-        }))
+    fn open_branch_picker(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.branch_picker_opened(open, window, cx);
+    }
+
+    fn choose_branch(&mut self, picked: VcsRef, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_branch(picked, window, cx);
+    }
+
+    fn create_branch_named(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_branch(name, window, cx);
+    }
 }
 
 #[cfg(test)]
