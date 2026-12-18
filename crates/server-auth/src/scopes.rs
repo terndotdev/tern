@@ -312,6 +312,32 @@ mod tests {
     }
 
     #[test]
+    fn conditional_provider_updates_keep_both_mutation_and_patch_scopes() {
+        let mut input = json!({"patch": {}, "providerInstanceMutation": {
+            "operation": "allowUsageAccessIfUnchanged", "instanceId": "codex",
+            "driver": "codex", "expected": null
+        }});
+        let check = |payload: &Value, scopes: &[&str]| {
+            missing("server.updateSettings", Some(payload), &held(scopes))
+        };
+        assert_eq!(
+            check(&input, &[SETTINGS_WRITE]),
+            Some(PROVIDERS_MANAGE.into())
+        );
+        assert_eq!(check(&input, &[PROVIDERS_MANAGE]), None);
+        input["patch"]["promptSuggestionsEnabled"] = json!(true);
+        assert_eq!(
+            check(&input, &[PROVIDERS_MANAGE]),
+            Some(SETTINGS_WRITE.into())
+        );
+        assert_eq!(
+            check(&input, &[SETTINGS_WRITE]),
+            Some(PROVIDERS_MANAGE.into())
+        );
+        assert_eq!(check(&input, &[SETTINGS_WRITE, PROVIDERS_MANAGE]), None);
+    }
+
+    #[test]
     fn payloads_ask_for_the_scopes_upstream_asks_for() {
         let operate = held(&[ORCHESTRATION_READ, ORCHESTRATION_OPERATE]);
         let check = |tag: &str, payload: Value| missing(tag, Some(&payload), &operate);
