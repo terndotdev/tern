@@ -4,6 +4,8 @@
 //! (`tern_server_vcs::pull_requests::watch`), and records it with the wake it owes as
 //! `thread.pull-request-watch.sync`, which queues the wake as the agent's message
 //! (`watches`). A pass holds its wakes back and sends each thread one for everything it found.
+//! What a pass reads and what its answers do are decided in
+//! `tern_server_threads_model::threads::pull_request_watch`.
 //!
 //! The GitHub reads run in `tern-server-vcs`. Left out: the host
 //! change feeds (`pullRequests.changes`, which only a GitHub app sign-in on github.com streams),
@@ -18,6 +20,13 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use jiff::Timestamp;
 use serde_json::{Value, json};
+use tern_server_threads_model::threads::pull_request_watch::{
+    AgentEnds, DetailFailure, Failure, Fingerprint, Landed, LastRead, ReadWatch, Tail, Tails,
+    by_thread, comment_count, detail_failure, ends_without_read, finish_reason, fresh_tails,
+    give_up, gives_up, group_fingerprint, group_key, keep_page_comment, life_key, merged_snapshot,
+    paginated, plan_read, remarks_unfinishable, reusable_tails, sort_remarks, tail_complete,
+    tails_reread_ms, unread_watches, visible_through, watch_key,
+};
 
 use super::Threads;
 use super::command::{Command, Kind};
@@ -34,13 +43,8 @@ use tern_server_vcs::source_control::{ReadFailure, SourceControl};
 
 /// Checks take minutes; faster sweeps waste the account's shared host quota.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(2 * 60);
-const READ_FAILURE_LIMIT: u32 = 8;
 /// Group reads in flight at once, inside the host's own request limit.
 const GROUP_READS: usize = 4;
-/// Without fingerprints, reread quiet pull requests on snapshot changes or this often.
-const QUIET_REREAD_MS: f64 = 10.0 * 60_000.0;
-/// Reread despite unchanged fingerprints; they miss review-thread comment edits.
-const FINGERPRINT_REREAD_MS: f64 = 30.0 * 60_000.0;
 
 #[derive(Clone)]
 struct Target {
@@ -53,7 +57,7 @@ struct Target {
 
 impl Target {
     fn watch_key(&self) -> String {
-        format!("{} {}", self.thread.id, self.watch.started_at)
+        watch_key(&self.thread.id, &self.watch.started_at)
     }
 
     fn life_key(&self) -> String {
@@ -75,10 +79,19 @@ impl Target {
             .get("checksPending")
             .and_then(Value::as_bool)
     }
-}
 
-fn life_key(thread_id: &str, key: &Key, started_at: &str) -> String {
-    format!("{thread_id} {} {started_at}", key.text())
+    /// The watch as the read plan sees it.
+    fn read_watch(&self) -> ReadWatch<'_> {
+        ReadWatch {
+            key: self.watch_key(),
+            checks_pending: self.watch.checks_pending,
+            checks_awaited_since: self
+                .watch
+                .checks_awaited_since
+                .as_ref()
+                .and_then(Option::as_deref),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -88,28 +101,10 @@ struct Group {
     fingerprint: String,
 }
 
-#[derive(Clone)]
-struct LastRead {
-    at: f64,
-    fingerprint: String,
-    in_flight: bool,
-    remarks_complete: bool,
-    watches: HashSet<String>,
-    status: Option<String>,
-    remarks: Option<String>,
-}
-
-/// `ProviderChangeRequestWatchFingerprint`.
-#[derive(Clone)]
-struct Fingerprint {
-    status: Option<String>,
-    remarks: Option<String>,
-    covers_detail: bool,
-}
-
-struct Plan {
-    detail: bool,
-    activity: bool,
+impl Group {
+    fn read_watches(&self) -> Vec<ReadWatch<'_>> {
+        self.targets.iter().map(Target::read_watch).collect()
+    }
 }
 
 /// A wake with whether it reports remarks.
@@ -138,27 +133,12 @@ struct Life {
     reads: u32,
 }
 
-#[derive(Clone)]
-struct Tail {
-    count: u64,
-    comments: Vec<Value>,
-}
-
-struct Tails {
-    fetched_at: f64,
-    visible_through: f64,
-    tails: HashMap<String, Tail>,
-}
-
 #[derive(Default)]
 struct State {
     lives: HashMap<String, Life>,
     read_failures: HashMap<String, u32>,
     last_reads: HashMap<String, LastRead>,
-    /// Each thread's merge and close commands, by item, with the pull requests each names
-    /// (`None`: any). One counts while it runs and, if it succeeded, until the read at its end.
-    agent_ends: HashMap<String, HashMap<String, Option<HashSet<u64>>>>,
-    finished_commands: HashSet<String>,
+    agent_ends: AgentEnds,
     thread_tails: HashMap<String, Tails>,
 }
 
@@ -202,81 +182,6 @@ fn now_ms() -> f64 {
     Timestamp::now().as_millisecond() as f64
 }
 
-fn snapshot_fingerprint(target: &Target) -> String {
-    let snapshot = &target.link["snapshot"];
-    if snapshot.is_null() {
-        return String::new();
-    }
-    [
-        "state",
-        "updatedAt",
-        "checksState",
-        "mergeability",
-        "rebaseRequired",
-        "reviewDecision",
-        "isDraft",
-    ]
-    .iter()
-    .map(|key| match snapshot.get(*key) {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => text.clone(),
-        Some(other) => other.to_string(),
-    })
-    .collect::<Vec<_>>()
-    .join(" ")
-}
-
-/// `planRead`.
-fn plan_read(
-    group: &Group,
-    last: Option<&LastRead>,
-    fingerprint: Option<&Fingerprint>,
-    now: f64,
-) -> Plan {
-    let Some(last) = last.filter(|last| {
-        group
-            .targets
-            .iter()
-            .all(|target| last.watches.contains(&target.watch_key()))
-    }) else {
-        return Plan {
-            detail: true,
-            activity: true,
-        };
-    };
-    // Nothing on the host changes when the no-checks deadline passes, or when a push to another
-    // branch clears a watch's answer, so either alone prompts a read.
-    let checks_due = group.targets.iter().any(|target| {
-        target.watch.checks_pending.is_none()
-            || target
-                .watch
-                .checks_awaited_since
-                .as_ref()
-                .and_then(Option::as_deref)
-                .is_some_and(|since| now - date_parse(since) >= NO_CHECKS_MS)
-    });
-    let Some(fingerprint) = fingerprint else {
-        let read = last.in_flight
-            || !last.remarks_complete
-            || last.fingerprint != group.fingerprint
-            || now - last.at >= QUIET_REREAD_MS;
-        return Plan {
-            detail: read || checks_due,
-            activity: read,
-        };
-    };
-    let activity = last.remarks != fingerprint.remarks
-        || !last.remarks_complete
-        || now - last.at >= FINGERPRINT_REREAD_MS;
-    Plan {
-        detail: activity
-            || checks_due
-            || last.status != fingerprint.status
-            || (last.in_flight && !fingerprint.covers_detail),
-        activity,
-    }
-}
-
 /// `watchesEqual`: an absent list is an empty one and an absent announcement is none.
 fn watches_equal(left: &Watch, right: &Watch) -> bool {
     let list = |items: &Option<Vec<String>>| items.clone().unwrap_or_default();
@@ -300,22 +205,14 @@ fn watches_equal(left: &Watch, right: &Watch) -> bool {
         && left.until == right.until
 }
 
-/// `endsWithoutRead`: a merged snapshot still gets one read, so the wake can name the merge.
-fn ends_without_read(target: &Target) -> Option<&'static str> {
-    if target.thread.settled {
-        Some("settled")
-    } else if target.thread.subagent {
-        Some("subagent")
-    } else {
-        None
+/// The failure as the decisions read it.
+fn failure(failure: &ReadFailure) -> Failure<'_> {
+    Failure {
+        tag: &failure.tag,
+        reason: failure.reason.as_deref(),
+        provider_reason: failure.provider_reason.as_deref(),
+        message: &failure.message,
     }
-}
-
-/// The reason of a failure's provider error, as `providerFailureReason` reads it.
-fn provider_reason(failure: &ReadFailure) -> Option<&str> {
-    (failure.tag == "PullRequestOperationError")
-        .then_some(failure.provider_reason.as_deref())
-        .flatten()
 }
 
 impl PullRequestWatches {
@@ -418,14 +315,7 @@ impl PullRequestWatches {
         Ok(self
             .state()?
             .agent_ends
-            .get(&target.thread.id)
-            .is_some_and(|commands| {
-                commands.values().any(|named| {
-                    named
-                        .as_ref()
-                        .is_none_or(|numbers| numbers.contains(&target.number()))
-                })
-            }))
+            .ended_by_agent(&target.thread.id, target.number()))
     }
 
     fn entry(
@@ -495,37 +385,10 @@ impl PullRequestWatches {
     }
 
     /// `giveUp`.
-    async fn give_up(&self, target: &Target, failure: &ReadFailure) -> Result<(), String> {
-        // The message is the host's own setup instruction, never a subprocess's output.
-        let unusable = (failure.tag == "PullRequestUnavailableError"
-            && failure.reason.as_deref() != Some("provider-unsupported"))
-        .then_some(failure.message.as_str());
-        let (number, url) = (target.number(), target.url());
-        let text = match unusable {
-            None => format!(
-                "{APP_NAME} stopped watching pull request #{number} ({url}) because it failed to read it from the host {READ_FAILURE_LIMIT} times in a row. Check it yourself, and call watch_pull_request only if it is still open."
-            ),
-            Some(unusable) => format!(
-                "{APP_NAME} stopped watching pull request #{number} ({url}) because the {APP_NAME} server cannot use the host: {unusable} Fix that on the server, then call watch_pull_request only if it is still open."
-            ),
-        };
-        let summary = format!(
-            "#{number}: stopped watching, {}",
-            if unusable.is_none() {
-                "could not read it"
-            } else {
-                "host not set up on the server"
-            }
-        );
+    async fn give_up(&self, target: &Target, failure: &Failure<'_>) -> Result<(), String> {
+        let (text, notification) = give_up(APP_NAME, target.number(), target.url(), failure);
         let wake = Owed {
-            wake: Wake {
-                text,
-                notification: json!({
-                    "source": { "kind": "monitor" },
-                    "outcome": "failed",
-                    "summary": summary,
-                }),
-            },
+            wake: Wake { text, notification },
             includes_remarks: false,
         };
         let result = match self.record(target, None, Some(wake), None).await {
@@ -569,50 +432,31 @@ impl PullRequestWatches {
         now: f64,
         reread_ms: f64,
     ) -> Option<Vec<Value>> {
-        // Comment cursors cannot account for missing threads. Only finish a truncated read
-        // when the host confirms that every thread was listed.
-        if activity["commentsTruncated"] == true && activity["reviewThreadsTruncated"] != false {
+        if remarks_unfinishable(activity) {
             return None;
         }
         let comments = activity["comments"].as_array().cloned().unwrap_or_default();
-        let visible_through = comments.iter().fold(0.0_f64, |latest, comment| {
-            let at = comment["editedAt"]
-                .as_str()
-                .or(comment["createdAt"].as_str())
-                .unwrap_or_default();
-            latest.max(date_parse(at))
-        });
+        let visible_through = visible_through(&comments);
         let threads = activity["reviewThreads"]
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let paginated: Vec<&Value> = threads
-            .iter()
-            .filter(|thread| !thread["nextCommentsCursor"].is_null())
-            .collect();
-        let count_of = |thread: &Value| thread["commentCount"].as_u64().unwrap_or(0);
-        // All tails share one watermark, so newer visible remarks or a changed thread must
-        // refresh the entire group before any remarks can advance it.
+        let paginated = paginated(&threads);
         let cached: Option<(f64, HashMap<String, Tail>)> = {
             let state = self.state().ok()?;
-            state.thread_tails.get(key).and_then(|cached| {
-                let reuse = now - cached.fetched_at < reread_ms
-                    && cached.visible_through == visible_through
-                    && cached.tails.len() == paginated.len()
-                    && paginated.iter().all(|thread| {
-                        cached
-                            .tails
-                            .get(thread["id"].as_str().unwrap_or_default())
-                            .is_some_and(|tail| tail.count == count_of(thread))
-                    });
-                reuse.then(|| (cached.fetched_at, cached.tails.clone()))
-            })
+            reusable_tails(
+                state.thread_tails.get(key),
+                now,
+                reread_ms,
+                visible_through,
+                &paginated,
+            )
         };
         let mut tails = HashMap::new();
         let mut remarks = comments;
         for thread in paginated {
             let id = thread["id"].as_str().unwrap_or_default().to_owned();
-            let count = count_of(thread);
+            let count = comment_count(thread);
             let tail = match cached.as_ref().and_then(|(_, tails)| tails.get(&id)) {
                 Some(tail) => tail.clone(),
                 None => {
@@ -635,21 +479,12 @@ impl PullRequestWatches {
                             }
                         };
                         for comment in page["comments"].as_array().into_iter().flatten() {
-                            let mut comment = comment.clone();
-                            comment["kind"] = json!("review-comment");
-                            comment["path"] = thread["path"].clone();
-                            comment["reviewState"] = Value::Null;
-                            let comment_id = comment["id"].as_str().unwrap_or_default().to_owned();
-                            match read.iter_mut().find(|(seen, _)| *seen == comment_id) {
-                                Some((_, kept)) => *kept = comment,
-                                None => read.push((comment_id, comment)),
-                            }
+                            keep_page_comment(&mut read, thread, comment);
                         }
                         hidden += page["hiddenCount"].as_u64().unwrap_or(0);
                         cursor = page["nextCursor"].as_str().map(str::to_owned);
                     }
-                    let shown = thread["comments"].as_array().map_or(0, Vec::len) as u64;
-                    if shown + read.len() as u64 + hidden < count {
+                    if !tail_complete(thread, read.len(), hidden) {
                         return None;
                     }
                     Tail {
@@ -669,12 +504,7 @@ impl PullRequestWatches {
                 tails,
             },
         );
-        remarks.sort_by(|left, right| {
-            left["createdAt"]
-                .as_str()
-                .unwrap_or_default()
-                .cmp(right["createdAt"].as_str().unwrap_or_default())
-        });
+        sort_remarks(&mut remarks);
         Some(remarks)
     }
 
@@ -686,11 +516,7 @@ impl PullRequestWatches {
         detail: &Value,
         held: &Mutex<Vec<Held>>,
     ) -> Result<(), String> {
-        let reason = if detail["state"] == "merged" {
-            "merged"
-        } else {
-            "closed"
-        };
+        let reason = finish_reason(detail);
         if self.ended_by_agent(target)? {
             self.record(target, None, None, None).await?;
             self.ended(target, reason);
@@ -729,7 +555,7 @@ impl PullRequestWatches {
             .targets
             .iter()
             .cloned()
-            .partition(|target| target.link["snapshot"]["state"] == "merged");
+            .partition(|target| merged_snapshot(&target.link));
         let merged_group = Group {
             targets: merged,
             ..group.clone()
@@ -757,19 +583,8 @@ impl PullRequestWatches {
             .read("watchFingerprint", Self::reference_of(group))
             .await
         {
-            Ok(Value::Object(fingerprint)) => Ok(Some(Fingerprint {
-                status: fingerprint
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                remarks: fingerprint
-                    .get("remarks")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                covers_detail: fingerprint.get("coversDetail") == Some(&Value::Bool(true)),
-            })),
-            Ok(_) => Ok(None),
-            Err(failure) if provider_reason(&failure) == Some("rate-limited") => Err(()),
+            Ok(answer) => Ok(Fingerprint::read(&answer)),
+            Err(read) if failure(&read).rate_limited() => Err(()),
             Err(failure) => {
                 tracing::debug!(pull_request = group.key, reason = %failure.message, "pull request watch fingerprint failed");
                 Ok(None)
@@ -786,22 +601,19 @@ impl PullRequestWatches {
     ) -> Result<(), String> {
         let now = now_ms();
         let last = self.state()?.last_reads.get(&group.key).cloned();
-        let plan = plan_read(group, last.as_ref(), fingerprint.as_ref(), now);
+        let watches = group.read_watches();
+        let plan = plan_read(
+            &watches,
+            last.as_ref(),
+            fingerprint.as_ref(),
+            &group.fingerprint,
+            now,
+            NO_CHECKS_MS,
+        );
         if !plan.detail {
             return Ok(());
         }
-        let new_watch = last.as_ref().is_none_or(|last| {
-            group
-                .targets
-                .iter()
-                .any(|target| !last.watches.contains(&target.watch_key()))
-        });
-        if new_watch
-            || fingerprint.as_ref().is_some_and(|fingerprint| {
-                last.as_ref()
-                    .is_some_and(|last| last.remarks != fingerprint.remarks)
-            })
-        {
+        if fresh_tails(&watches, last.as_ref(), fingerprint.as_ref()) {
             // A new watch or changed host remarks needs a fresh view of every tail.
             self.state()?.thread_tails.remove(&group.key);
         }
@@ -817,22 +629,21 @@ impl PullRequestWatches {
         });
         let detail = match detail_read {
             Ok(detail) => detail,
-            Err(failure) => {
+            Err(read) => {
                 self.state()?.last_reads.remove(&group.key);
                 let unended = self.end_merged_snapshots(group, held).await;
                 if unended.targets.is_empty() {
                     self.state()?.read_failures.remove(&group.key);
                     return Ok(());
                 }
-                let reason = provider_reason(&failure);
-                if reason == Some("rate-limited") {
-                    return Ok(());
-                }
-                // Transport and host failures can outlast the failure limit; keep the watch for
-                // recovery. A bridge that is not answering is one too.
-                if reason == Some("failed") || failure.tag.is_empty() {
-                    self.state()?.read_failures.remove(&group.key);
-                    return Err(failure.message);
+                let failure = failure(&read);
+                match detail_failure(&failure) {
+                    DetailFailure::Wait => return Ok(()),
+                    DetailFailure::Keep => {
+                        self.state()?.read_failures.remove(&group.key);
+                        return Err(read.message);
+                    }
+                    DetailFailure::Count => {}
                 }
                 let failures = {
                     let mut state = self.state()?;
@@ -840,7 +651,7 @@ impl PullRequestWatches {
                     *failures += 1;
                     *failures
                 };
-                if failures >= READ_FAILURE_LIMIT {
+                if gives_up(failures) {
                     let mut landed = true;
                     for target in &unended.targets {
                         let result = self.give_up(target, &failure).await;
@@ -850,7 +661,7 @@ impl PullRequestWatches {
                         self.state()?.read_failures.remove(&group.key);
                     }
                 }
-                return Err(failure.message);
+                return Err(read.message);
             }
         };
         {
@@ -875,10 +686,10 @@ impl PullRequestWatches {
         // checks, head and conflicts from the detail still reach the evaluator.
         let activity = match activity_read {
             Some(Ok(activity)) => Some(activity),
-            Some(Err(failure)) => {
+            Some(Err(read)) => {
                 self.state()?.thread_tails.remove(&group.key);
-                if provider_reason(&failure) != Some("rate-limited") {
-                    tracing::warn!(pull_request = group.key, reason = %failure.message, "pull request watch activity read failed");
+                if !failure(&read).rate_limited() {
+                    tracing::warn!(pull_request = group.key, reason = %read.message, "pull request watch activity read failed");
                 }
                 None
             }
@@ -887,11 +698,7 @@ impl PullRequestWatches {
         // Never advance the remark watermark past comments an incomplete read could have missed.
         let remarks = match &activity {
             Some(activity) => {
-                let reread = if fingerprint.is_none() {
-                    QUIET_REREAD_MS
-                } else {
-                    FINGERPRINT_REREAD_MS
-                };
+                let reread = tails_reread_ms(fingerprint.as_ref());
                 self.read_remarks(&group.key, &reference, activity, now, reread)
                     .await
             }
@@ -899,31 +706,24 @@ impl PullRequestWatches {
         };
         {
             let mut state = self.state()?;
-            let fetched_at = state
+            let tails_fetched_at = state
                 .thread_tails
                 .get(&group.key)
                 .map(|tails| tails.fetched_at);
-            let checks = detail["checks"].as_array().cloned().unwrap_or_default();
-            state.last_reads.insert(
-                group.key.clone(),
-                LastRead {
-                    at: match &last {
-                        Some(last) if !plan.activity => last.at,
-                        _ => fetched_at.unwrap_or(now),
-                    },
-                    fingerprint: group.fingerprint.clone(),
-                    in_flight: detail["mergeability"] == "unknown"
-                        || checks.iter().any(|check| check["status"] == "pending"),
-                    remarks_complete: if plan.activity {
-                        remarks.is_some()
-                    } else {
-                        last.as_ref().is_some_and(|last| last.remarks_complete)
-                    },
+            let read = LastRead::after(
+                last.as_ref(),
+                Landed {
+                    plan,
+                    now,
+                    tails_fetched_at,
+                    fingerprint: fingerprint.as_ref(),
+                    group_fingerprint: &group.fingerprint,
                     watches: group.targets.iter().map(Target::watch_key).collect(),
-                    status: fingerprint.as_ref().and_then(|f| f.status.clone()),
-                    remarks: fingerprint.as_ref().and_then(|f| f.remarks.clone()),
+                    detail: &detail,
+                    remarks_read: remarks.is_some(),
                 },
             );
+            state.last_reads.insert(group.key.clone(), read);
         }
         let Some(parsed) = Detail::read(&detail) else {
             return Err("a pull request detail that does not decode".to_owned());
@@ -1055,17 +855,7 @@ impl PullRequestWatches {
 
     /// `sendHeld`: one wake per thread for everything the pass found.
     async fn send_held(&self, held: Vec<Held>) {
-        let mut by_thread: Vec<(String, Vec<Held>)> = Vec::new();
-        for item in held {
-            match by_thread
-                .iter_mut()
-                .find(|(id, _)| *id == item.target.thread.id)
-            {
-                Some((_, items)) => items.push(item),
-                None => by_thread.push((item.target.thread.id.clone(), vec![item])),
-            }
-        }
-        for (_, items) in by_thread {
+        for items in by_thread(held, |item| &item.target.thread.id) {
             if items.len() == 1 {
                 self.send_one(&items[0]).await;
                 continue;
@@ -1151,13 +941,11 @@ impl PullRequestWatches {
         let mut groups: Vec<Group> = Vec::new();
         let mut ending: Vec<(Target, &'static str)> = Vec::new();
         for target in targets {
-            if let Some(reason) = ends_without_read(&target) {
+            if let Some(reason) = ends_without_read(&target.thread) {
                 ending.push((target, reason));
                 continue;
             }
-            // Grouped by project because checkout access differs; one failure must not end
-            // another project's watches.
-            let key = format!("{} {}", target.thread.project_id, target.key.text());
+            let key = group_key(&target.thread.project_id, &target.key.text());
             match groups.iter_mut().find(|group| group.key == key) {
                 Some(group) => group.targets.push(target),
                 None => groups.push(Group {
@@ -1168,10 +956,7 @@ impl PullRequestWatches {
             }
         }
         for group in &mut groups {
-            let mut prints: Vec<String> = group.targets.iter().map(snapshot_fingerprint).collect();
-            prints.sort();
-            prints.dedup();
-            group.fingerprint = prints.join("\n");
+            group.fingerprint = group_fingerprint(group.targets.iter().map(|target| &target.link));
         }
         if changed.is_none() {
             let present: HashSet<&String> = groups.iter().map(|group| &group.key).collect();
@@ -1250,7 +1035,7 @@ impl PullRequestWatches {
                 };
                 state
                     .last_reads
-                    .remove(&format!("{project_id} {pull_request}"));
+                    .remove(&group_key(&project_id, &pull_request));
             }
             self.pass(Some(pull_request)).await;
         }
@@ -1267,45 +1052,18 @@ impl PullRequestWatches {
                 let Ok(mut state) = self.state() else {
                     return;
                 };
-                let State {
-                    agent_ends,
-                    finished_commands,
-                    ..
-                } = &mut *state;
-                if let Some(commands) = agent_ends.get_mut(thread_id) {
-                    commands.retain(|id, _| finished_commands.contains(id));
-                    if commands.is_empty() {
-                        agent_ends.remove(thread_id);
-                    }
-                }
+                state.agent_ends.run_ended(thread_id);
             }
             "turn-item.updated" => self.command_updated(thread_id, payload),
             // A watch's first read is its baseline, so it reads now: checks that finish before
             // the next sweep would otherwise be taken as old news and never wake the thread.
             "thread.pull-request-synced" => {
-                let mut unread: Vec<String> = Vec::new();
-                {
+                let unread = {
                     let Ok(state) = self.state() else {
                         return;
                     };
-                    for link in payload["pullRequests"].as_array().into_iter().flatten() {
-                        if !visible(link) {
-                            continue;
-                        }
-                        let (Some(key), Some(started_at)) =
-                            (Key::of(link), link["watch"]["startedAt"].as_str())
-                        else {
-                            continue;
-                        };
-                        if !state
-                            .lives
-                            .contains_key(&life_key(thread_id, &key, started_at))
-                            && !unread.contains(&key.text())
-                        {
-                            unread.push(key.text());
-                        }
-                    }
-                }
+                    unread_watches(thread_id, payload, |life| state.lives.contains_key(life))
+                };
                 for pull_request in unread {
                     let this = self.clone();
                     tokio::spawn(async move { this.pass(Some(pull_request)).await });
@@ -1335,21 +1093,17 @@ impl PullRequestWatches {
                 return;
             };
             if item.get("type").and_then(Value::as_str) != Some("command_execution")
-                || state.finished_commands.contains(&id)
                 || !shell::is_close_command(input)
             {
                 return;
             }
             let named = shell::closed_by(input).map(|numbers| numbers.into_iter().collect());
-            state
+            if !state
                 .agent_ends
-                .entry(thread_id.to_owned())
-                .or_default()
-                .insert(id.clone(), named);
-            if work_active(status) {
+                .command(thread_id, &id, named, work_active(status))
+            {
                 return;
             }
-            state.finished_commands.insert(id.clone());
         }
         let done = {
             let this = self.clone();
@@ -1358,12 +1112,7 @@ impl PullRequestWatches {
                 let Ok(mut state) = this.state() else {
                     return;
                 };
-                if let Some(commands) = state.agent_ends.get_mut(&thread_id) {
-                    commands.remove(&id);
-                    if commands.is_empty() {
-                        state.agent_ends.remove(&thread_id);
-                    }
-                }
+                state.agent_ends.done(&thread_id, &id);
             }
         };
         // Some providers report a command that failed as completed.
@@ -1409,37 +1158,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_watch_reads_everything_and_a_quiet_one_waits() {
-        let target = target(watch());
-        let group = Group {
-            key: "g".into(),
-            targets: vec![target.clone()],
-            fingerprint: String::new(),
-        };
-        let now = date_parse("2026-12-06T12:05:00Z");
-        let plan = plan_read(&group, None, None, now);
-        assert!(plan.detail && plan.activity);
-        let last = LastRead {
-            at: now - 60_000.0,
-            fingerprint: String::new(),
-            in_flight: false,
-            remarks_complete: true,
-            watches: HashSet::from([target.watch_key()]),
-            status: None,
-            remarks: None,
-        };
-        let plan = plan_read(&group, Some(&last), None, now);
-        assert!(!plan.detail && !plan.activity);
-        let fingerprint = Fingerprint {
-            status: Some("changed".into()),
-            remarks: None,
-            covers_detail: true,
-        };
-        let plan = plan_read(&group, Some(&last), Some(&fingerprint), now);
-        assert!(plan.detail && !plan.activity);
-    }
-
-    #[test]
     fn interrupted_watch_pass_drops_reads_that_may_have_unsent_wakes() {
         let group = Group {
             key: "g".into(),
@@ -1462,7 +1180,16 @@ mod tests {
                 remarks: None,
             },
         );
-        let cached = |state: &State| plan_read(&group, state.last_reads.get(&group.key), None, now);
+        let cached = |state: &State| {
+            plan_read(
+                &group.read_watches(),
+                state.last_reads.get(&group.key),
+                None,
+                &group.fingerprint,
+                now,
+                NO_CHECKS_MS,
+            )
+        };
         assert!(!cached(&state).detail);
 
         // The first pass was dropped before sending its held wakes.

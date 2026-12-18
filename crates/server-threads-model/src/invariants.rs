@@ -12,10 +12,11 @@
 //! which threads settle on their own and when in `settlement`, what usage-limit recovery
 //! decides in `limit_recovery`, where a fresh context starts and what a provider switch hands
 //! over in `switch`, what the pull request watch and link commands decide and which queued
-//! wakes they leave current in `watches`, what a title generation reads and its completion
-//! writes in `titles`, how provider-native subagents end and what a single subagent's Stop
-//! requires in `subagents`, and what a delegated task's progress, result and delivery decide in
-//! `delegation`.
+//! wakes they leave current in `watches`, what the pull request sync and watches decide of the
+//! links they read in `pull_request_sync` and `pull_request_watch`, what a title generation
+//! reads and its completion writes in `titles`, how provider-native subagents end and what a
+//! single subagent's Stop requires in `subagents`, and what a delegated task's progress, result
+//! and delivery decide in `delegation`.
 
 use serde_json::{Value, json};
 
@@ -31,6 +32,8 @@ mod fork;
 mod handoff;
 mod intake;
 mod limit_recovery;
+mod pull_request_sync;
+mod pull_request_watch;
 mod queue;
 mod reconcile;
 mod recovery;
