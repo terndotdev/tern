@@ -1,9 +1,10 @@
 //! The marks the work board's rows share: a state's icon and color, a
-//! label's chip, and a pull request's number with its checks' state.
+//! label's chip, a pull request's number with its checks' state, and the
+//! checks' and review's words.
 
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_protocol::pull_request::{ChecksState, PullRequestState};
+use tern_protocol::pull_request::{ChecksState, PullRequestState, ReviewDecision};
 use tern_protocol::work_board::IssueLabel;
 use tern_ui::github_label::github_label;
 use tern_ui::look::Spinner;
@@ -99,19 +100,49 @@ pub(crate) fn checks(
             theme.muted_foreground,
             text.closed,
         ),
-        PullRequestState::Open | PullRequestState::Unknown => match mark.checks {
-            Some(ChecksState::Pending) | None => (
-                "icons/circle-dashed.svg",
-                theme.warning,
-                text.checks_pending,
-            ),
-            Some(ChecksState::Passing) => ("icons/check.svg", theme.success, text.checks_passing),
-            Some(ChecksState::Failing) => ("icons/x.svg", theme.danger, text.checks_failing),
-            Some(ChecksState::Unknown) => (
-                "icons/circle-dashed.svg",
-                theme.muted_foreground,
-                text.no_checks,
-            ),
-        },
+        PullRequestState::Open | PullRequestState::Unknown => {
+            // A thread's link the server has not read yet has its checks
+            // just started.
+            checks_state(mark.checks.unwrap_or(ChecksState::Pending), text, cx)
+        }
+    }
+}
+
+/// The icon, color and words of an open pull request's checks.
+pub(crate) fn checks_state(
+    state: ChecksState,
+    text: &'static Text,
+    cx: &App,
+) -> (&'static str, Hsla, &'static str) {
+    let theme = cx.theme();
+    match state {
+        ChecksState::Pending => (
+            "icons/circle-dashed.svg",
+            theme.warning,
+            text.checks_pending,
+        ),
+        ChecksState::Passing => ("icons/check.svg", theme.success, text.checks_passing),
+        ChecksState::Failing => ("icons/x.svg", theme.danger, text.checks_failing),
+        ChecksState::Unknown => (
+            "icons/circle-dashed.svg",
+            theme.muted_foreground,
+            text.no_checks,
+        ),
+    }
+}
+
+/// The words and color of a pull request's review, `None` for a review
+/// GitHub does not name.
+pub(crate) fn review(
+    decision: ReviewDecision,
+    text: &'static Text,
+    cx: &App,
+) -> Option<(&'static str, Hsla)> {
+    let theme = cx.theme();
+    match decision {
+        ReviewDecision::Approved => Some((text.approved, theme.success)),
+        ReviewDecision::ChangesRequested => Some((text.changes_requested, theme.danger)),
+        ReviewDecision::ReviewRequired => Some((text.review_required, theme.muted_foreground)),
+        ReviewDecision::Unknown => None,
     }
 }

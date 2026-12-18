@@ -400,10 +400,19 @@ pub struct Workspace {
     /// The open GitHub issues of the project on screen, which the work
     /// board lists, and when to read them again.
     work_issues: tern_work_board::read::Reads<work_board::IssuesKey>,
-    /// Looks every second whether the issues are due a read.
+    /// The open pull requests of the project on screen, which the work
+    /// board lists under the issues, read on the same clock.
+    work_pulls: tern_work_board::read::Reads<
+        work_board::IssuesKey,
+        tern_protocol::pull_request_list::PullRequestListResult,
+    >,
+    /// Looks every second whether the issues and pull requests are due a
+    /// read.
     _work_issues: Task<()>,
     /// The read of the issues under way.
     _work_issues_read: Option<Task<()>>,
+    /// The read of the pull requests under way.
+    _work_pulls_read: Option<Task<()>>,
     /// The issue the new thread on screen was started from on the work
     /// board, noted when its first message starts it.
     issue_draft: Option<tern_work_board::issues::Started>,
@@ -667,8 +676,10 @@ impl Workspace {
             _claude_sign_in: limits::watch_claude_sign_in(cx),
             _google_sign_in: limits::watch_google_sign_in(cx),
             work_issues: Default::default(),
+            work_pulls: Default::default(),
             _work_issues: work_board::watch_work_issues(cx),
             _work_issues_read: None,
+            _work_pulls_read: None,
             work_board: None,
             issue_draft: None,
             claude: Default::default(),

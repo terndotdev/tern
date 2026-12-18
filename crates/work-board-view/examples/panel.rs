@@ -1,7 +1,8 @@
-//! The wide work board on fake threads and issues, without a server, as a
-//! right panel tab shows it: `cargo run -p tern-work-board-view --example
-//! panel`. A click on a thread selects its row, and the filter switches
-//! between all issues and the viewer's. The rest prints what it would do.
+//! The wide work board on fake threads, issues and pull requests, without a
+//! server, as a right panel tab shows it: `cargo run -p tern-work-board-view
+//! --example panel`. A click on an issue or a pull request a thread works on
+//! selects its row, and the filter switches between all issues and the
+//! viewer's. The rest prints what it would do.
 
 use std::collections::BTreeMap;
 
@@ -9,25 +10,26 @@ use gpui_kit::component::Theme;
 use gpui_kit::*;
 use jiff::Timestamp;
 use tern_protocol::ids::ProjectId;
+use tern_protocol::pull_request_list::PullRequestListResult;
 use tern_protocol::shell::ThreadShell;
 use tern_ui::text;
 use tern_work_board::issues::{Filter, Section};
+use tern_work_board::pulls;
 use tern_work_board::read::Reads;
 use tern_work_board::spot::Spot;
 use tern_work_board::summary::Summary;
 use tern_work_board::testing;
-use tern_work_board::work;
 use tern_work_board_view::panel::{Event, Snapshot, WorkBoardPanel};
 
 struct Fake {
     threads: Vec<ThreadShell>,
     reads: Reads<()>,
+    pulls: Reads<(), PullRequestListResult>,
 }
 
 impl Fake {
     fn snapshot(&self, filter: Filter, selected: Option<tern_protocol::ids::ThreadId>) -> Snapshot {
         let project = ProjectId(testing::PROJECT.into());
-        let rows = work::rows(&self.threads, &project, <[_]>::first);
         let issues = Section::of(
             &self.reads,
             filter,
@@ -36,11 +38,12 @@ impl Fake {
             &BTreeMap::new(),
             <[_]>::first,
         );
+        let pulls = pulls::Section::of(&self.pulls, &self.threads, &project, <[_]>::first);
         let listing = self.reads.listing.as_ref();
         Snapshot {
-            summary: Summary::of(&rows, listing),
-            rows,
+            summary: Summary::of(listing, pulls.as_ref().map(|pulls| pulls.rows.as_slice())),
             issues,
+            pulls,
             selected,
             repository: listing.map(|listing| listing.repository.clone()),
         }
@@ -67,9 +70,12 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 let mut reads = Reads::default();
                 reads.listing = Some(testing::issues());
+                let mut pulls = Reads::default();
+                pulls.listing = Some(testing::pull_requests());
                 let fake = Fake {
                     threads: testing::threads(Timestamp::now()),
                     reads,
+                    pulls,
                 };
                 let panel =
                     cx.new(|_| WorkBoardPanel::new(fake.snapshot(Filter::All, None), Spot::Panel));

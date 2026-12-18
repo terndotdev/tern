@@ -1,10 +1,12 @@
-//! The wide work board: the project's threads and issues laid out as
-//! upstream's issues page lays out its list (`IssuesPage.tsx`, `IssueRow.tsx`), for a right
-//! panel tab, a card floating over the conversation, or a window of its
-//! own. Over the lists, counts read off the thread list and the last read
-//! of the issues say how the project stands at a glance: threads running,
-//! waiting on the user, on a pull request, or done; whose the open issues
-//! are; and how far each milestone is. Nothing here asks an agent.
+//! The wide work board: the project's open issues, then its open pull
+//! requests, laid out as upstream's issues page lays out its list
+//! (`IssuesPage.tsx`, `IssueRow.tsx`), for a right panel tab, a card
+//! floating over the conversation, or a window of its own. The sidebar lists
+//! the threads, so the board shows a thread only on the issue or the pull
+//! request it works on. Over the lists, counts read off the last reads say
+//! how the project stands at a glance: how many issues and pull requests are
+//! open, how many of those are drafts or failed their checks, whose the
+//! issues are, and how far each milestone is. Nothing here asks an agent.
 //!
 //! The board shows in one place at a time (`tern_work_board::spot`): its
 //! header moves it, and the app does the move when it hears [`Event::Move`].
@@ -16,16 +18,18 @@ use gpui_kit::*;
 use tern_protocol::ids::ThreadId;
 use tern_ui::look::{self, Lucide, Spinner};
 use tern_work_board::issues::{Filter, IssueRow, Section};
+use tern_work_board::pulls::{self, PullRow};
 use tern_work_board::read::Problem;
 use tern_work_board::spot::Spot;
 use tern_work_board::summary::{Assignees, Progress, Summary};
-use tern_work_board::work::{WorkRow, WorkState};
 
-use crate::marks::{checks, chip, pull_request, pull_request_number, state_color, state_glyph};
+use crate::marks::{
+    checks_state, chip, pull_request, pull_request_number, review, state_color, state_glyph,
+};
 use crate::text::{Text, t};
 
-/// The labels an issue's row shows, as upstream's row does; the rest count
-/// as `+N`.
+/// The labels an issue's or a pull request's row shows, as upstream's row
+/// does; the rest count as `+N`.
 const ROW_LABELS: usize = 3;
 /// The assignees an issue's row shows, as upstream's row does.
 const ROW_ASSIGNEES: usize = 3;
@@ -39,26 +43,26 @@ const TILE_MIN: f32 = 96.;
 pub enum Event {
     /// Open the thread.
     Open(ThreadId),
-    Settle(Vec<ThreadId>),
     OpenUrl(String),
     /// Start a new thread from the issue with this number.
     Start(u64),
-    /// Read the issues again now.
+    /// Read the issues and the pull requests again now.
     Refresh,
     Filter(Filter),
     /// Show the board there instead, or nowhere with `None`.
     Move(Option<Spot>),
 }
 
-/// What the board shows, which the app works out from the thread list and
-/// the issues.
+/// What the board shows, which the app works out from the issues, the pull
+/// requests and the thread list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
-    pub rows: Vec<WorkRow>,
     /// The Issues section, `None` when there is none.
     pub issues: Option<Section>,
+    /// The Pull Requests section, `None` when there is none.
+    pub pulls: Option<pulls::Section>,
     pub summary: Summary,
-    /// The thread on screen, whose row shows selected.
+    /// The thread on screen, whose issue or pull request shows selected.
     pub selected: Option<ThreadId>,
     /// `owner/name` of the repository the issues are read from.
     pub repository: Option<String>,
@@ -112,8 +116,22 @@ impl WorkBoardPanel {
             .repository
             .clone()
             .unwrap_or_else(|| text.title.to_owned());
-        let refresh = self.snapshot.issues.as_ref().map(|section| {
-            if section.loading && !section.first_read {
+        // Each section's read: whether it runs, and whether it is the
+        // first, which the section's skeleton shows instead.
+        let reads: Vec<(bool, bool)> = self
+            .snapshot
+            .issues
+            .iter()
+            .map(|section| (section.loading, section.first_read))
+            .chain(
+                self.snapshot
+                    .pulls
+                    .iter()
+                    .map(|section| (section.loading, section.first_read)),
+            )
+            .collect();
+        let refresh = (!reads.is_empty()).then(|| {
+            if reads.iter().any(|(loading, first)| *loading && !first) {
                 h_flex()
                     .flex_none()
                     .size_6()
@@ -122,7 +140,7 @@ impl WorkBoardPanel {
                     .into_any_element()
             } else {
                 look::icon_button("work-board-panel-refresh", IconName::RotateCw, text.refresh)
-                    .disabled(section.loading)
+                    .disabled(reads.iter().any(|(loading, _)| *loading))
                     .on_click(emit(Event::Refresh, cx))
                     .into_any_element()
             }
@@ -174,23 +192,22 @@ impl WorkBoardPanel {
             .children(moves)
     }
 
-    /// The counts of the project's threads, a tile each.
-    fn counts(&self, text: &'static Text, cx: &App) -> Div {
+    /// The counts of what the board lists, a tile each: the open issues,
+    /// then the open pull requests, their drafts and those whose checks
+    /// failed. A list the board has no counts for yet has no tiles.
+    fn counts(&self, text: &'static Text, cx: &App) -> Option<Div> {
         let theme = cx.theme();
-        let threads = self.snapshot.summary.threads;
-        h_flex()
-            .w_full()
-            .flex_wrap()
-            .gap_2()
-            .child(tile(text.running, threads.running, theme.info, cx))
-            .child(tile(text.needs_you, threads.needs_you, theme.warning, cx))
-            .child(tile(
-                text.open_pull_requests,
-                threads.pull_requests,
-                theme.success,
-                cx,
-            ))
-            .child(tile(text.done, threads.done, theme.muted_foreground, cx))
+        let summary = &self.snapshot.summary;
+        let mut tiles = Vec::new();
+        if let Some(issues) = &summary.issues {
+            tiles.push(tile(text.open_issues, issues.open, theme.info, cx));
+        }
+        if let Some(pulls) = summary.pulls {
+            tiles.push(tile(text.open_pull_requests, pulls.open, theme.success, cx));
+            tiles.push(tile(text.drafts, pulls.drafts, theme.muted_foreground, cx));
+            tiles.push(tile(text.checks_failing, pulls.failing, theme.danger, cx));
+        }
+        (!tiles.is_empty()).then(|| h_flex().w_full().flex_wrap().gap_2().children(tiles))
     }
 
     /// Whose the open issues are, and how far each milestone is.
@@ -227,97 +244,6 @@ impl WorkBoardPanel {
         sections
     }
 
-    /// The Threads section: its heading with Settle done, and a row per
-    /// thread.
-    fn threads(&self, text: &'static Text, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let rows = &self.snapshot.rows;
-        if rows.is_empty() {
-            return None;
-        }
-        let done: Vec<ThreadId> = rows
-            .iter()
-            .filter(|row| row.state == WorkState::Done)
-            .map(|row| row.id.clone())
-            .collect();
-        let settle_done = (!done.is_empty()).then(|| {
-            look::row_button(
-                "work-board-panel-settle-done",
-                IconName::Check,
-                text.settle_done,
-            )
-            .on_click(emit(Event::Settle(done), cx))
-            .into_any_element()
-        });
-        let rows: Vec<AnyElement> = rows
-            .iter()
-            .map(|row| self.thread_row(row, text, cx))
-            .collect();
-        Some(
-            v_flex()
-                .w_full()
-                .gap_1()
-                .child(heading(text.threads, Some(rows.len()), settle_done, cx))
-                .child(v_flex().w_full().children(rows))
-                .into_any_element(),
-        )
-    }
-
-    /// A thread's row in the shape of upstream's list rows: its state's
-    /// glyph, then its title with its pull request at the end, over its
-    /// state.
-    fn thread_row(&self, row: &WorkRow, text: &'static Text, cx: &mut Context<Self>) -> AnyElement {
-        let id = SharedString::from(format!("work-board-panel-thread-{}", row.id));
-        let mut buttons = Vec::new();
-        if let Some(mark) = &row.pull_request {
-            buttons.push(
-                row_button(
-                    &id,
-                    "pr",
-                    Icon::empty().path("icons/git-pull-request.svg"),
-                    text.open_pull_request,
-                )
-                .on_click(emit(Event::OpenUrl(mark.url.clone()), cx)),
-            );
-        }
-        if row.state == WorkState::Done {
-            buttons.push(
-                row_button(&id, "settle", IconName::Check, text.settle)
-                    .on_click(emit(Event::Settle(vec![row.id.clone()]), cx)),
-            );
-        }
-        let selected = self.snapshot.selected.as_ref() == Some(&row.id);
-        let theme = cx.theme();
-        row_frame(id.clone(), selected, cx)
-            .child(glyph(state_glyph(row.state, px(16.), cx)))
-            .child(lines(
-                None,
-                row.title.clone(),
-                row.pull_request
-                    .as_ref()
-                    .map(|mark| pull_request(mark, text, cx)),
-                h_flex()
-                    .min_w_0()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(state_color(row.state, cx))
-                            .child(text.state(row.state)),
-                    )
-                    .children(row.pull_request.as_ref().map(|mark| {
-                        div()
-                            .flex_none()
-                            .text_color(theme.muted_foreground)
-                            .child(checks(mark, text, cx).2)
-                    })),
-                cx,
-            ))
-            .children(row_actions(id, buttons, cx))
-            .on_click(emit(Event::Open(row.id.clone()), cx))
-            .into_any_element()
-    }
-
     /// The Issues section: its heading with the filter, why the last read
     /// failed, then the issues by milestone.
     fn issues(&self, section: &Section, text: &'static Text, cx: &mut Context<Self>) -> AnyElement {
@@ -330,7 +256,12 @@ impl WorkBoardPanel {
         ));
         if section.first_read {
             return body
-                .child(issue_skeleton(text.loading_issues, cx))
+                .child(skeleton(
+                    "work-board-issues-loading",
+                    true,
+                    text.loading_issues,
+                    cx,
+                ))
                 .into_any_element();
         }
         if let Some(problem) = section.problem {
@@ -519,24 +450,169 @@ impl WorkBoardPanel {
             .on_click(emit(click, cx))
             .into_any_element()
     }
+
+    /// The Pull Requests section: its heading, why the last read failed,
+    /// then the open pull requests.
+    fn pulls(
+        &self,
+        section: &pulls::Section,
+        text: &'static Text,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut body = v_flex().w_full().gap_1().child(heading(
+            text.pull_requests,
+            (!section.first_read).then_some(section.rows.len()),
+            [],
+            cx,
+        ));
+        if section.first_read {
+            return body
+                .child(skeleton(
+                    "work-board-pulls-loading",
+                    false,
+                    text.loading_pull_requests,
+                    cx,
+                ))
+                .into_any_element();
+        }
+        if let Some(problem) = section.problem {
+            let words = match problem {
+                Problem::SignedOut => text.pull_requests_signed_out,
+                Problem::RateLimited => text.rate_limited,
+                Problem::NotFound | Problem::Failed => text.pull_requests_read_failed,
+            };
+            body = body.child(note(true, words, cx));
+        } else if section.rows.is_empty() {
+            body = body.child(note(false, text.no_pull_requests, cx));
+        }
+        let rows: Vec<AnyElement> = section
+            .rows
+            .iter()
+            .map(|row| self.pull_row(row, text, cx))
+            .collect();
+        body = body.child(v_flex().w_full().gap_0p5().children(rows));
+        if section.truncated {
+            body = body.child(note(false, text.pull_requests_truncated, cx));
+        }
+        body.into_any_element()
+    }
+
+    /// A pull request's row in the shape of an issue's: GitHub's open or
+    /// draft glyph, its number and title with who opened it at the end,
+    /// over the state of the thread on it, Draft, its checks, its review and
+    /// its labels. A click opens the thread on it, or the pull request on
+    /// GitHub.
+    fn pull_row(&self, row: &PullRow, text: &'static Text, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = SharedString::from(format!("work-board-panel-pull-{}", row.number));
+        let buttons = vec![
+            row_button(
+                &id,
+                "github",
+                Icon::empty().path("icons/external-link.svg"),
+                text.open_on_github,
+            )
+            .on_click(emit(Event::OpenUrl(row.url.clone()), cx)),
+        ];
+        // GitHub's glyphs: an open pull request in green, a draft muted.
+        let (path, color) = if row.draft {
+            ("icons/git-pull-request-draft.svg", theme.muted_foreground)
+        } else {
+            ("icons/git-pull-request.svg", theme.success)
+        };
+        let icon = Icon::empty()
+            .path(path)
+            .size_4()
+            .text_color(color)
+            .into_any_element();
+        let more = row.labels.len().saturating_sub(ROW_LABELS);
+        let meta = h_flex()
+            .min_w_0()
+            .gap_1p5()
+            .children(row.thread.as_ref().map(|thread| {
+                div()
+                    .flex_none()
+                    .text_color(state_color(thread.state, cx))
+                    .child(text.state(thread.state))
+            }))
+            .when(row.draft, |this| {
+                this.child(div().flex_none().child(text.draft))
+            })
+            .children(row.checks.map(|checks| {
+                let (icon, color, words) = checks_state(checks, text, cx);
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .child(Icon::empty().path(icon).size_3().text_color(color))
+                    .child(words)
+            }))
+            .children(
+                row.review
+                    .and_then(|decision| review(decision, text, cx))
+                    .map(|(words, color)| div().flex_none().text_color(color).child(words)),
+            )
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap_1()
+                    .overflow_hidden()
+                    .children(
+                        row.labels
+                            .iter()
+                            .take(ROW_LABELS)
+                            .map(|label| chip(label, cx)),
+                    )
+                    .when(more > 0, |this| {
+                        this.child(div().flex_none().child(format!("+{more}")))
+                    }),
+            );
+        let status = row
+            .author
+            .as_ref()
+            .map(|login| avatars(std::slice::from_ref(login), cx));
+        let click = match &row.thread {
+            Some(thread) => Event::Open(thread.id.clone()),
+            None => Event::OpenUrl(row.url.clone()),
+        };
+        let selected = row
+            .thread
+            .as_ref()
+            .is_some_and(|thread| self.snapshot.selected.as_ref() == Some(&thread.id));
+        row_frame(id.clone(), selected, cx)
+            .child(glyph(icon))
+            .child(lines(
+                Some(format!("#{}", row.number)),
+                row.title.clone(),
+                status,
+                meta,
+                cx,
+            ))
+            .children(row_actions(id, buttons, cx))
+            .on_click(emit(click, cx))
+            .into_any_element()
+    }
 }
 
-fn issue_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
+/// Rows in the shape of a section's while its first read runs, under a
+/// group's heading for the issues (`grouped`).
+fn skeleton(id: &'static str, grouped: bool, label: &'static str, cx: &App) -> Stateful<Div> {
     use look::SkeletonShape::{Line, Pill};
 
     v_flex()
-        .id("work-board-issues-loading")
+        .id(id)
         .role(Role::ProgressIndicator)
         .aria_label(label)
         .w_full()
         .pt_2()
         .gap_0p5()
-        .child(
-            div()
-                .px_3()
-                .py_1()
-                .child(look::skeleton(Line, cx).w_24().h_2()),
-        )
+        .when(grouped, |this| {
+            this.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .child(look::skeleton(Line, cx).w_24().h_2()),
+            )
+        })
         .children([68., 54., 75.].map(|width| {
             h_flex()
                 .px_3()
@@ -559,12 +635,16 @@ impl Render for WorkBoardPanel {
         let text = t(cx);
         let header = self.header(text, cx);
         let theme = cx.theme().clone();
-        let empty = self.snapshot.rows.is_empty()
+        let empty = !self
+            .snapshot
+            .issues
+            .as_ref()
+            .is_some_and(Section::worth_showing)
             && !self
                 .snapshot
-                .issues
+                .pulls
                 .as_ref()
-                .is_some_and(Section::worth_showing);
+                .is_some_and(pulls::Section::worth_showing);
         let content = if empty {
             look::empty_state(
                 Lucide::ListTodo,
@@ -576,12 +656,16 @@ impl Render for WorkBoardPanel {
         } else {
             let counts = self.counts(text, cx);
             let issue_counts = self.issue_counts(text, cx);
-            let threads = self.threads(text, cx);
             let issues = self
                 .snapshot
                 .issues
                 .clone()
                 .map(|section| self.issues(&section, text, cx));
+            let pulls = self
+                .snapshot
+                .pulls
+                .clone()
+                .map(|section| self.pulls(&section, text, cx));
             div()
                 .id("work-board-panel-scroll")
                 .size_full()
@@ -594,10 +678,10 @@ impl Render for WorkBoardPanel {
                         .pt_3()
                         .pb_4()
                         .gap_5()
-                        .child(div().px_1().child(counts))
+                        .children(counts.map(|counts| div().px_1().child(counts)))
                         .children(issue_counts)
-                        .children(threads)
-                        .children(issues),
+                        .children(issues)
+                        .children(pulls),
                 )
                 .into_any_element()
         };

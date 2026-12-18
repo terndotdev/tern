@@ -1,46 +1,14 @@
-//! The counts over the wide work board: how many of the project's threads
-//! run, wait on the user, wait on a pull request, or are done, and of its
-//! open issues, how many are the viewer's, someone else's or nobody's, and
-//! how far each milestone is. They come from the thread list the server
-//! sends and the last read of the issues, so no agent is asked.
+//! The counts over the wide work board, of what it lists: of the open
+//! issues, how many are the viewer's, someone else's or nobody's, and how
+//! far each milestone is; of the open pull requests, how many are drafts and
+//! how many failed their checks. They come from the last reads of the issues
+//! and the pull requests, so no agent is asked.
 
+use tern_protocol::pull_request::ChecksState;
 use tern_protocol::work_board::WorkBoardIssues;
 
 use crate::issues::GroupKey;
-use crate::work::{WorkRow, WorkState};
-
-/// How the project's threads stand, by kind.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Threads {
-    /// A run is under way or about to start.
-    pub running: usize,
-    /// Waits on the user: an input, a failure, a usage limit.
-    pub needs_you: usize,
-    /// No run goes, and its pull request is open: on CI, in review, or to
-    /// merge.
-    pub pull_requests: usize,
-    pub done: usize,
-}
-
-impl Threads {
-    pub fn of(rows: &[WorkRow]) -> Self {
-        let mut threads = Self::default();
-        for row in rows {
-            let count = match row.state {
-                WorkState::Working => &mut threads.running,
-                WorkState::NeedsInput | WorkState::Failed | WorkState::UsageLimit => {
-                    &mut threads.needs_you
-                }
-                WorkState::WaitingForReview
-                | WorkState::WaitingOnCi
-                | WorkState::WaitingToMerge => &mut threads.pull_requests,
-                WorkState::Done => &mut threads.done,
-            };
-            *count += 1;
-        }
-        threads
-    }
-}
+use crate::pulls::PullRow;
 
 /// Who the open issues are assigned to. An issue assigned to the viewer
 /// and to others counts as the viewer's.
@@ -146,65 +114,83 @@ impl Issues {
     }
 }
 
+/// What the open pull requests the board lists count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pulls {
+    pub open: usize,
+    pub drafts: usize,
+    /// Those whose checks failed.
+    pub failing: usize,
+}
+
+impl Pulls {
+    pub fn of(rows: &[PullRow]) -> Self {
+        Self {
+            open: rows.len(),
+            drafts: rows.iter().filter(|row| row.draft).count(),
+            failing: rows
+                .iter()
+                .filter(|row| row.checks == Some(ChecksState::Failing))
+                .count(),
+        }
+    }
+}
+
 /// The counts the wide board shows over its lists.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Summary {
-    pub threads: Threads,
     /// `None` until a read of the issues landed, or for a project with no
     /// Issues section.
     pub issues: Option<Issues>,
+    /// `None` until a read of the pull requests landed, or for a project
+    /// with no Pull Requests section.
+    pub pulls: Option<Pulls>,
 }
 
 impl Summary {
-    pub fn of(rows: &[WorkRow], listing: Option<&WorkBoardIssues>) -> Self {
+    /// The counts of `issues`, the last read of the issues, and of `pulls`,
+    /// the pull requests the board lists.
+    pub fn of(issues: Option<&WorkBoardIssues>, pulls: Option<&[PullRow]>) -> Self {
         Self {
-            threads: Threads::of(rows),
-            issues: listing.map(Issues::of),
+            issues: issues.map(Issues::of),
+            pulls: pulls.map(Pulls::of),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use jiff::Timestamp;
     use serde_json::json;
-    use tern_protocol::ids::ProjectId;
 
     use super::*;
     use crate::testing;
-    use crate::work;
 
     #[test]
-    fn threads_count_by_what_they_wait_on() {
-        let threads = testing::threads(Timestamp::now());
-        let rows = work::rows(&threads, &ProjectId(testing::PROJECT.into()), <[_]>::first);
-        let counts = Threads::of(&rows);
-        let by = |states: &[WorkState]| {
-            rows.iter()
-                .filter(|row| states.contains(&row.state))
-                .count()
+    fn pull_requests_count_drafts_and_failed_checks() {
+        let row = |draft, checks| PullRow {
+            number: 1,
+            title: String::new(),
+            url: String::new(),
+            author: None,
+            draft,
+            checks,
+            review: None,
+            labels: Vec::new(),
+            thread: None,
         };
-        assert_eq!(counts.running, by(&[WorkState::Working]));
+        let rows = [
+            row(true, Some(ChecksState::Failing)),
+            row(false, Some(ChecksState::Failing)),
+            row(false, Some(ChecksState::Passing)),
+            row(true, None),
+        ];
         assert_eq!(
-            counts.needs_you,
-            by(&[
-                WorkState::NeedsInput,
-                WorkState::Failed,
-                WorkState::UsageLimit
-            ])
-        );
-        assert_eq!(
-            counts.pull_requests,
-            by(&[
-                WorkState::WaitingForReview,
-                WorkState::WaitingOnCi,
-                WorkState::WaitingToMerge
-            ])
-        );
-        assert_eq!(counts.done, by(&[WorkState::Done]));
-        assert_eq!(
-            counts.running + counts.needs_you + counts.pull_requests + counts.done,
-            rows.len()
+            Pulls::of(&rows),
+            Pulls {
+                open: 4,
+                drafts: 2,
+                failing: 2
+            }
         );
     }
 
@@ -302,7 +288,8 @@ mod tests {
     }
 
     #[test]
-    fn no_read_has_no_issue_counts() {
-        assert_eq!(Summary::of(&[], None).issues, None);
+    fn no_read_has_no_counts() {
+        assert_eq!(Summary::of(None, None), Summary::default());
+        assert_eq!(Summary::of(None, Some(&[])).pulls, Some(Pulls::default()));
     }
 }

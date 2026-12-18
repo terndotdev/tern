@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 
 use jiff::Timestamp;
 use tern_core::is_settled;
-use tern_protocol::ids::{ProjectId, ThreadId};
+use tern_protocol::ids::ProjectId;
 use tern_protocol::pull_request::{ChecksState, PullRequestState, ThreadPullRequestLink};
 use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
 
@@ -158,54 +158,6 @@ pub(crate) fn candidates<'a>(
             })
         })
         .collect()
-}
-
-/// A thread on the board.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkRow {
-    pub id: ThreadId,
-    pub title: String,
-    pub state: WorkState,
-    pub pull_request: Option<PullRequestMark>,
-}
-
-/// The threads of `project` the board lists, in its order: by state, then
-/// the one changed last first. A thread settled, archived, deleted, kept
-/// out of the sidebar (a subagent's, a side chat) or that never ran is left
-/// out. `pull_request` picks a thread's pull request from its links.
-pub fn rows(
-    threads: &[ThreadShell],
-    project: &ProjectId,
-    pull_request: impl Fn(&[ThreadPullRequestLink]) -> Option<&ThreadPullRequestLink>,
-) -> Vec<WorkRow> {
-    let mut rows: Vec<(WorkRow, Option<Timestamp>)> = threads
-        .iter()
-        .filter(|thread| {
-            &thread.project_id == project
-                && thread.lineage.is_listed()
-                && thread.archived_at.is_none()
-                && thread.deleted_at.is_none()
-                && !is_settled(thread)
-        })
-        .filter_map(|thread| {
-            let link = pull_request(&thread.pull_requests);
-            let state = WorkState::of(thread, link)?;
-            let row = WorkRow {
-                id: thread.id.clone(),
-                title: thread.title.clone(),
-                state,
-                pull_request: link.map(PullRequestMark::of),
-            };
-            Some((row, thread.updated_at.parse().ok()))
-        })
-        .collect();
-    rows.sort_by(|(a, a_at), (b, b_at)| {
-        a.state
-            .cmp(&b.state)
-            .then_with(|| b_at.cmp(a_at))
-            .then_with(|| a.id.0.cmp(&b.id.0))
-    });
-    rows.into_iter().map(|(row, _)| row).collect()
 }
 
 #[cfg(test)]
@@ -363,72 +315,5 @@ mod tests {
             .map(|candidate| candidate.thread.id.0.as_str())
             .collect();
         assert_eq!(kept, ["kept"]);
-    }
-
-    #[test]
-    fn the_board_lists_the_projects_open_threads_by_state_then_newest() {
-        let at = |minute: u32| format!("2026-12-01T00:{minute:02}:00.000Z");
-        let done = |id: &str, project: &str, minute: u32, extra: Value| {
-            let mut base = json!({
-                "status": "completed",
-                "latestRunCompletedAt": RAN,
-                "updatedAt": at(minute),
-            });
-            if let (Value::Object(base), Value::Object(extra)) = (&mut base, extra) {
-                base.extend(extra);
-            }
-            thread(id, project, id, base)
-        };
-        let threads = vec![
-            done("old-done", "tern", 1, json!({})),
-            done("new-done", "tern", 5, json!({})),
-            done("working", "tern", 2, json!({"status": "running"})),
-            done("asks", "tern", 0, json!({"status": "failed"})),
-            done("elsewhere", "prism", 9, json!({"status": "running"})),
-            done("settled", "tern", 9, json!({"settledOverride": "settled"})),
-            done("archived", "tern", 9, json!({"archivedAt": at(9)})),
-            done(
-                "subagent",
-                "tern",
-                9,
-                json!({"lineage": {"relationshipToParent": "subagent"}}),
-            ),
-            done(
-                "review",
-                "tern",
-                3,
-                json!({"pullRequests": [pull_request(201, "open", Some("passing"))]}),
-            ),
-            done(
-                "ci",
-                "tern",
-                4,
-                json!({"pullRequests": [pull_request(202, "open", Some("pending"))]}),
-            ),
-            done(
-                "merge",
-                "tern",
-                8,
-                json!({"pullRequests": [auto_merge_pull_request(203)]}),
-            ),
-        ];
-        let rows = rows(&threads, &ProjectId("tern".into()), first);
-        let ids: Vec<&str> = rows.iter().map(|row| row.id.0.as_str()).collect();
-        assert_eq!(
-            ids,
-            [
-                "asks", "review", "working", "ci", "merge", "new-done", "old-done"
-            ]
-        );
-        assert_eq!(
-            rows[1].pull_request,
-            Some(PullRequestMark {
-                number: 201,
-                url: "https://github.com/example/tern/pull/201".into(),
-                state: PullRequestState::Open,
-                checks: Some(ChecksState::Passing),
-            })
-        );
-        assert_eq!(rows[2].pull_request, None);
     }
 }
