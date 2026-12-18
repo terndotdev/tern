@@ -1,6 +1,9 @@
 //! Automatic arming and resumption of usage-limit-stopped threads, ported from
 //! `orchestration-v2/UsageLimitRecoveryWorker.ts`, `scheduling/DueHint.ts`, and
-//! `OrchestratorV2.autoArmLimitRecovery` in `orchestration-v2/Orchestrator.ts`.
+//! `OrchestratorV2.autoArmLimitRecovery` in `orchestration-v2/Orchestrator.ts`. What they decide
+//! of the settings, candidates and thread read here (the command a candidate gets, the events
+//! that change it, when an idle sweep skips the database and what an arm writes) is
+//! `tern-server-threads-model`'s `threads::limit_recovery`, re-exported here.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,44 +11,23 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::command::{Command, Kind, LimitRecoveryUpdate};
-use super::thread::{self, parse_millis};
+use super::thread;
 use super::{Answer, Outcome, Threads};
-use tern_server_projection::limit_recovery::{Candidate, LimitRecovery, candidates, wake_at};
-
-/// Maximum overdue age of a reset window for which background auto-arming still arms a thread.
-pub const MAX_OVERDUE_ARM_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// Maximum lifetime of a cached `DueHint` before re-checking projection state (`DueHint.ts`).
-const DUE_HINT_MAX_AGE_MS: i64 = 10 * 60 * 1000;
+use tern_server_projection::limit_recovery::{candidates, wake_at};
+pub use tern_server_threads_model::threads::limit_recovery::{
+    DUE_HINT_MAX_AGE_MS, DueHintState, MAX_OVERDUE_ARM_MS, RecoveryAction, Toggles,
+    affects_limit_recovery, already_armed, arm_update, limit_recovery_command,
+};
 
 /// How often the usage-limit recovery sweep runs (`Scheduler.ts`).
 const SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Command produced by [`limit_recovery_command`] for an eligible candidate.
-#[derive(Debug, Clone, PartialEq)]
-pub enum RecoveryAction {
-    AutoArm {
-        command_id: String,
-        thread_id: String,
-        limit_recovery: LimitRecoveryUpdate,
-    },
-    Resume {
-        command: Value,
-    },
-}
-
-#[derive(Default)]
-struct DueHintState {
-    version: u64,
-    /// `(due_at_ms, checked_at_ms)`. `due_at_ms == None` represents `Infinity` (no future wake).
-    hint: Option<(Option<i64>, i64)>,
-}
-
-/// Remembers when the worker next has work so idle scheduler ticks skip SQL (`DueHint.ts`).
+/// The sweep's [`DueHintState`] behind a lock. A poisoned lock turns the hint off, so every
+/// sweep checks the database rather than trusting a hint a failed writer left.
 #[derive(Default)]
 pub struct DueHint {
     state: Mutex<DueHintState>,
@@ -73,128 +55,25 @@ impl DueHint {
 
     pub fn invalidate(&self) {
         if let Some(mut state) = self.cached_state() {
-            state.version = state.version.wrapping_add(1);
-            state.hint = None;
+            state.invalidate();
         }
     }
 
     pub fn version(&self) -> u64 {
         // After poison, record ignores the version because the cache stays disabled.
-        self.cached_state().map_or(0, |state| state.version)
+        self.cached_state().map_or(0, |state| state.version())
     }
 
     pub fn is_idle(&self, now_ms: i64) -> bool {
-        let Some((due_at_ms, checked_at_ms)) = self.cached_state().and_then(|state| state.hint)
-        else {
-            return false;
-        };
-        let still_future = due_at_ms.is_none_or(|due| due > now_ms);
-        still_future && now_ms.saturating_sub(checked_at_ms) < DUE_HINT_MAX_AGE_MS
+        self.cached_state()
+            .is_some_and(|state| state.is_idle(now_ms))
     }
 
     pub fn record(&self, read_version: u64, due_at_ms: Option<i64>, now_ms: i64) {
-        if let Some(mut state) = self.cached_state()
-            && state.version == read_version
-        {
-            state.hint = Some((due_at_ms, now_ms));
+        if let Some(mut state) = self.cached_state() {
+            state.record(read_version, due_at_ms, now_ms);
         }
     }
-}
-
-/// Computes the next `thread.metadata.update` (arm) or `message.dispatch` (resume) command for a
-/// usage-limit candidate, or `None` when nothing should fire yet.
-pub fn limit_recovery_command(
-    candidate: &Candidate,
-    auto_resume: bool,
-    now_ms: i64,
-    snooze: bool,
-) -> Option<RecoveryAction> {
-    if candidate.last_error_class != "usage_limit"
-        || candidate.latest_run_id.is_empty()
-        || candidate.archived_at.is_some()
-        || candidate.settled_override.as_deref() == Some("settled")
-    {
-        return None;
-    }
-    let reset_at = candidate.usage_limit_reset_at.as_deref()?;
-    let reset_ms = parse_millis(reset_at)?;
-    let baseline_ms = candidate
-        .latest_run_completed_at
-        .as_deref()
-        .and_then(parse_millis)
-        .or_else(|| parse_millis(&candidate.updated_at))?;
-    // An already-expired window reported with a fresh failure cannot start a retry loop.
-    if reset_ms <= baseline_ms {
-        return None;
-    }
-
-    let identity = format!("{}:{}:{}", candidate.id, candidate.latest_run_id, reset_ms);
-    let matches_current = candidate.limit_recovery.as_ref().is_some_and(|recovery| {
-        recovery.run_id == candidate.latest_run_id && recovery.reset_at == reset_at
-    });
-    if !matches_current {
-        if now_ms - reset_ms > MAX_OVERDUE_ARM_MS {
-            return None;
-        }
-        if !auto_resume && (!snooze || reset_ms <= now_ms) {
-            return None;
-        }
-        return Some(RecoveryAction::AutoArm {
-            command_id: format!("limit-arm:{identity}"),
-            thread_id: candidate.id.clone(),
-            limit_recovery: LimitRecoveryUpdate {
-                run_id: candidate.latest_run_id.clone(),
-                reset_at: reset_at.to_owned(),
-                auto_resume: Some(auto_resume),
-                snooze: Some(snooze && reset_ms > now_ms),
-            },
-        });
-    }
-
-    let recovery = candidate.limit_recovery.as_ref()?;
-    if !recovery.auto_resume || reset_ms > now_ms {
-        return None;
-    }
-    if candidate
-        .snoozed_until
-        .as_deref()
-        .and_then(parse_millis)
-        .is_some_and(|until| until > now_ms)
-    {
-        return None;
-    }
-
-    let request_part = recovery.request_id.as_deref().unwrap_or("legacy");
-    let delivery_identity = format!("{identity}:{request_part}");
-    let command_id = format!("limit-resume:{delivery_identity}");
-    let mut command = json!({
-        "type": "message.dispatch",
-        "commandId": command_id,
-        "messageId": format!("limit-resume:{delivery_identity}"),
-        "threadId": candidate.id,
-        "usageLimitContinuationOfRunId": candidate.latest_run_id,
-        "text": "Continue where you left off.",
-        "attachments": [],
-        "dispatchMode": { "type": "start_immediately" },
-        "createdBy": "agent",
-        "creationSource": "server",
-    });
-    if let Some(request_id) = &recovery.request_id {
-        command["usageLimitRecoveryRequestId"] = json!(request_id);
-    }
-    Some(RecoveryAction::Resume { command })
-}
-
-/// Whether a domain event can make a thread a usage-limit candidate or change its command.
-pub fn affects_limit_recovery(event_type: &str, payload: &Value) -> bool {
-    event_type.starts_with("thread.")
-        || matches!(
-            event_type,
-            "run.created" | "run.updated" | "runtime-request.updated"
-        )
-        || event_type.starts_with("provider-session.")
-        || (event_type == "turn-item.updated"
-            && payload.get("type").and_then(Value::as_str) == Some("error"))
 }
 
 fn last_sequence(threads: &Threads) -> rusqlite::Result<i64> {
@@ -317,11 +196,10 @@ impl Threads {
             return;
         }
         let read_version = due.version();
-        let settings = self.turns.settings();
-        let auto_resume = settings["autoResumeLimitedThreads"]
-            .as_bool()
-            .unwrap_or(false);
-        let snooze = settings["snoozeLimitedThreads"].as_bool().unwrap_or(false);
+        let Toggles {
+            auto_resume,
+            snooze,
+        } = Toggles::of(&self.turns.settings());
 
         let db = self.db().clone();
         let candidates_read = tokio::task::spawn_blocking(move || {
@@ -413,10 +291,7 @@ impl Threads {
         let outcome = tokio::task::spawn_blocking(move || {
             threads.db.write(|transaction| {
                 if let Some(Ok(thread)) = thread::read(transaction, &thread_id_owned)?
-                    && let Some(existing) =
-                        thread.get("limitRecovery").and_then(LimitRecovery::parse)
-                    && existing.run_id == limit_recovery.run_id
-                    && existing.reset_at == limit_recovery.reset_at
+                    && already_armed(thread.get("limitRecovery"), &limit_recovery)
                 {
                     return Ok(None);
                 }
@@ -425,16 +300,7 @@ impl Threads {
                     &thread_id_owned,
                     &limit_recovery.run_id,
                 )?;
-                let effective = if stopped {
-                    LimitRecoveryUpdate {
-                        run_id: limit_recovery.run_id,
-                        reset_at: limit_recovery.reset_at,
-                        auto_resume: Some(false),
-                        snooze: Some(false),
-                    }
-                } else {
-                    limit_recovery
-                };
+                let effective = arm_update(limit_recovery, stopped);
                 let command = Command {
                     command_id: command_id_owned,
                     thread_id: thread_id_owned,
@@ -485,6 +351,10 @@ impl Threads {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+    use tern_server_projection::limit_recovery::{Candidate, LimitRecovery};
+
+    use super::thread::parse_millis;
     use super::*;
 
     const BASE_MS: i64 = 1_767_225_600_000; // 2026-01-01T00:00:00.000Z
@@ -502,133 +372,6 @@ mod tests {
             limit_recovery: None,
             snoozed_until: None,
         }
-    }
-
-    #[test]
-    fn arms_unarmed_candidate_within_24h_overdue_window() {
-        let mut c = candidate();
-        let reset_ms = BASE_MS + 60_000;
-        // Before reset: auto_resume=true, snooze=true -> arms with snooze=true
-        let action = limit_recovery_command(&c, true, BASE_MS + 10_000, true).unwrap();
-        assert_eq!(
-            action,
-            RecoveryAction::AutoArm {
-                command_id: format!("limit-arm:thread-1:run-1:{reset_ms}"),
-                thread_id: "thread-1".to_owned(),
-                limit_recovery: LimitRecoveryUpdate {
-                    run_id: "run-1".to_owned(),
-                    reset_at: thread::iso(reset_ms),
-                    auto_resume: Some(true),
-                    snooze: Some(true),
-                },
-            }
-        );
-
-        // Snooze only before reset -> arms with auto_resume=false, snooze=true
-        let action = limit_recovery_command(&c, false, BASE_MS + 10_000, true).unwrap();
-        assert_eq!(
-            action,
-            RecoveryAction::AutoArm {
-                command_id: format!("limit-arm:thread-1:run-1:{reset_ms}"),
-                thread_id: "thread-1".to_owned(),
-                limit_recovery: LimitRecoveryUpdate {
-                    run_id: "run-1".to_owned(),
-                    reset_at: thread::iso(reset_ms),
-                    auto_resume: Some(false),
-                    snooze: Some(true),
-                },
-            }
-        );
-
-        // Snooze only AFTER reset -> returns None (nothing to snooze)
-        assert_eq!(
-            limit_recovery_command(&c, false, reset_ms + 1_000, true),
-            None
-        );
-
-        // Past MAX_OVERDUE_ARM_MS -> returns None
-        assert_eq!(
-            limit_recovery_command(&c, true, reset_ms + MAX_OVERDUE_ARM_MS + 1, true),
-            None
-        );
-
-        // Settled/archived -> returns None
-        c.settled_override = Some("settled".to_owned());
-        assert_eq!(
-            limit_recovery_command(&c, true, BASE_MS + 10_000, true),
-            None
-        );
-    }
-
-    #[test]
-    fn dispatches_resume_only_when_armed_due_and_not_snoozed() {
-        let mut c = candidate();
-        let reset_ms = BASE_MS + 60_000;
-        c.limit_recovery = Some(LimitRecovery {
-            request_id: Some("req-abc".to_owned()),
-            run_id: "run-1".to_owned(),
-            reset_at: thread::iso(reset_ms),
-            auto_resume: true,
-            snooze: Some(true),
-        });
-
-        // Not due yet
-        assert_eq!(limit_recovery_command(&c, true, reset_ms - 1, false), None);
-
-        // Due, but still snoozed past reset
-        c.snoozed_until = Some(thread::iso(reset_ms + 30_000));
-        assert_eq!(
-            limit_recovery_command(&c, true, reset_ms + 5_000, false),
-            None
-        );
-
-        // Once snooze expires too
-        let action = limit_recovery_command(&c, true, reset_ms + 30_000, false).unwrap();
-        assert_eq!(
-            action,
-            RecoveryAction::Resume {
-                command: json!({
-                    "type": "message.dispatch",
-                    "commandId": format!("limit-resume:thread-1:run-1:{reset_ms}:req-abc"),
-                    "messageId": format!("limit-resume:thread-1:run-1:{reset_ms}:req-abc"),
-                    "threadId": "thread-1",
-                    "usageLimitContinuationOfRunId": "run-1",
-                    "usageLimitRecoveryRequestId": "req-abc",
-                    "text": "Continue where you left off.",
-                    "attachments": [],
-                    "dispatchMode": { "type": "start_immediately" },
-                    "createdBy": "agent",
-                    "creationSource": "server",
-                }),
-            }
-        );
-    }
-
-    #[test]
-    fn due_hint_skips_until_due_age_or_invalidation() {
-        let due = DueHint::new();
-        assert!(!due.is_idle(BASE_MS));
-
-        let v = due.version();
-        due.record(v, Some(BASE_MS + 30_000), BASE_MS);
-        assert!(due.is_idle(BASE_MS + 29_999));
-        assert!(!due.is_idle(BASE_MS + 30_000));
-
-        // 10-minute backstop even if wake is far in the future
-        due.record(v, Some(BASE_MS + 60 * 60_000), BASE_MS);
-        assert!(due.is_idle(BASE_MS + DUE_HINT_MAX_AGE_MS - 1));
-        assert!(!due.is_idle(BASE_MS + DUE_HINT_MAX_AGE_MS));
-
-        // Invalidation clears hint and blocks stale record
-        let old_v = due.version();
-        due.invalidate();
-        assert!(!due.is_idle(BASE_MS));
-        due.record(old_v, None, BASE_MS);
-        assert!(!due.is_idle(BASE_MS));
-
-        // Matching version records Infinity (None)
-        due.record(due.version(), None, BASE_MS);
-        assert!(due.is_idle(BASE_MS + 60_000));
     }
 
     #[test]
@@ -770,32 +513,5 @@ mod tests {
             })
             .unwrap();
         assert_eq!(messages, 1);
-    }
-
-    #[test]
-    fn affects_limit_recovery_filters_events() {
-        assert!(affects_limit_recovery(
-            "thread.metadata-updated",
-            &json!({})
-        ));
-        assert!(affects_limit_recovery("run.created", &json!({})));
-        assert!(affects_limit_recovery("run.updated", &json!({})));
-        assert!(affects_limit_recovery(
-            "runtime-request.updated",
-            &json!({})
-        ));
-        assert!(affects_limit_recovery(
-            "provider-session.updated",
-            &json!({})
-        ));
-        assert!(affects_limit_recovery(
-            "turn-item.updated",
-            &json!({ "type": "error" })
-        ));
-        assert!(!affects_limit_recovery(
-            "turn-item.updated",
-            &json!({ "type": "assistant_message" })
-        ));
-        assert!(!affects_limit_recovery("message.updated", &json!({})));
     }
 }
