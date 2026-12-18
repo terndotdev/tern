@@ -8,10 +8,9 @@
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-use crate::keybindings::{self, Command, Overrides};
 use gpui_kit::*;
+use tern_shortcuts_view::keybindings::{self, Command, Group, Overrides};
 
-use crate::l10n::Strings;
 use crate::prefs;
 use crate::*;
 use tern_l10n::Locale;
@@ -24,28 +23,6 @@ use tern_sidebar_view::archive::CloseArchive;
 use tern_terminal_view::{
     ClearTerminal, CloseTerminal, NewTerminal, NextTerminal, PreviousTerminal, ToggleTerminal,
 };
-
-/// Where a command shows in the list of shortcuts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Group {
-    General,
-    Threads,
-    Composer,
-    View,
-    Terminal,
-}
-
-impl Group {
-    pub fn title(self, t: &Strings, locale: Locale) -> &'static str {
-        match self {
-            Group::General => t.shortcut_group_general,
-            Group::Threads => t.shortcut_group_threads,
-            Group::Composer => tern_composer_view::text::text(locale).shortcut_group_composer,
-            Group::View => t.shortcut_group_view,
-            Group::Terminal => tern_terminal_view::text::text(locale).shortcut_group_terminal,
-        }
-    }
-}
 
 /// A command tern binds, with the action it runs and its name.
 pub struct Shortcut {
@@ -743,11 +720,6 @@ pub fn commands() -> &'static [Command] {
     &COMMANDS
 }
 
-/// The shortcut tern binds for the command `id`.
-pub fn find(id: &str) -> Option<&'static Shortcut> {
-    SHORTCUTS.iter().find(|shortcut| shortcut.command.id == id)
-}
-
 /// The shortcut the command `id` has now, as the desktop shows it, or `None`
 /// while it has none.
 pub fn symbols_for(id: &str, cx: &App) -> Option<String> {
@@ -851,9 +823,9 @@ pub fn set(overrides: Overrides, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use crate::FindInThread;
-    use crate::keybindings::{self, Overrides};
     use gpui_kit::{Keystroke, TestAppContext};
     use tern_l10n::Locale;
+    use tern_shortcuts_view::keybindings::{self, Overrides};
 
     // Not a glob: gpui's own `test` would stand in for the standard one.
     use super::{SHORTCUTS, apply, commands};
@@ -870,6 +842,11 @@ mod tests {
                     .any(|binding| binding.action().as_any().is::<FindInThread>())
             );
         });
+    }
+
+    #[test]
+    fn the_terminal_keeps_its_keys() {
+        assert_eq!(keybindings::KEEPS_ITS_KEYS, [tern_terminal_view::CONTEXT]);
     }
 
     #[test]
@@ -915,6 +892,44 @@ mod tests {
                 assert!(taken.is_empty(), "{} conflicts with {taken:?}", command.id);
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn new_linux_defaults_yield_to_saved_shortcuts() {
+        let commands = commands();
+        let defaults = keybindings::resolve(commands, &Overrides::default());
+        let shortcut = |bindings: &[keybindings::Binding], id: &str| {
+            bindings
+                .iter()
+                .find(|binding| binding.command.id == id)
+                .and_then(|binding| binding.keys.as_ref())
+                .map(keybindings::Keys::unparse)
+        };
+        assert_eq!(
+            shortcut(&defaults, "commandPalette.toggle"),
+            Some("ctrl-k".into())
+        );
+
+        let saved = serde_json::json!({
+            "sidebar.toggle": "ctrl-k",
+            "settings.open": "cmd-,",
+            "chat.new": null,
+        });
+        let mut overrides = Overrides::read(Some(&saved), commands);
+        assert_eq!(overrides.write(), saved);
+        let bindings = keybindings::resolve(commands, &overrides);
+        assert_eq!(shortcut(&bindings, "sidebar.toggle"), Some("ctrl-k".into()));
+        assert_eq!(shortcut(&bindings, "commandPalette.toggle"), None);
+        assert_eq!(shortcut(&bindings, "settings.open"), Some("cmd-,".into()));
+        assert_eq!(shortcut(&bindings, "chat.new"), None);
+
+        overrides.reset(commands, "sidebar.toggle", false).unwrap();
+        let bindings = keybindings::resolve(commands, &overrides);
+        assert_eq!(
+            shortcut(&bindings, "commandPalette.toggle"),
+            Some("ctrl-k".into())
+        );
     }
 
     #[test]

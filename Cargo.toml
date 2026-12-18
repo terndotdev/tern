@@ -96,6 +96,7 @@ tern-connections-view = { path = "crates/connections-view" }
 tern-sidebar = { path = "crates/sidebar" }
 tern-sidebar-interface = { path = "crates/sidebar-interface" }
 tern-sidebar-view = { path = "crates/sidebar-view" }
+tern-shortcuts-view = { path = "crates/shortcuts-view" }
 tern-terminal = { path = "crates/terminal" }
 tern-terminal-view = { path = "crates/terminal-view" }
 tern-themes-view = { path = "crates/themes-view" }

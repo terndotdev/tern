@@ -69,6 +69,7 @@ tern-connections-view.workspace = true
 tern-sidebar.workspace = true
 tern-sidebar-interface.workspace = true
 tern-sidebar-view.workspace = true
+tern-shortcuts-view.workspace = true
 tern-ui.workspace = true
 tern-terminal.workspace = true
 tern-terminal-view.workspace = true

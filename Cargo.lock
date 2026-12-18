@@ -8291,6 +8291,7 @@ dependencies = [
  "tern-scheduled-view",
  "tern-search",
  "tern-search-view",
+ "tern-shortcuts-view",
  "tern-sidebar",
  "tern-sidebar-interface",
  "tern-sidebar-view",
@@ -9431,6 +9432,17 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "tern-shortcuts-view"
+version = "0.0.0"
+dependencies = [
+ "gpui-kit",
+ "serde_json",
+ "tern-l10n",
+ "tern-shortcuts-view",
+ "tern-ui",
 ]
 
 [[package]]

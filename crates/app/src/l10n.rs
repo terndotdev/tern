@@ -196,25 +196,6 @@ pub struct Strings {
     pub setting_open_links: &'static str,
     pub setting_open_links_help: &'static str,
     pub setting_open_links_keywords: &'static str,
-    pub shortcuts_search: &'static str,
-    pub shortcuts_reset_all: &'static str,
-    pub no_shortcuts_found: fn(&str) -> String,
-    /// The tooltip of a changed shortcut's button back to tern's.
-    pub shortcut_reset: &'static str,
-    /// Beside a command whose shortcut the user changed.
-    pub shortcut_modified: &'static str,
-    /// In place of the keys of a command with no shortcut.
-    pub shortcut_none: &'static str,
-    /// In place of the keys while the new ones are recorded.
-    pub shortcut_press_keys: &'static str,
-    pub shortcut_recording_help: &'static str,
-    pub shortcut_needs_modifier: &'static str,
-    pub shortcut_unknown_key: &'static str,
-    /// The keys pressed, and the commands that have them already.
-    pub shortcut_taken: fn(&str, &str) -> String,
-    /// The other commands with the same keys, from a hand-edited file.
-    pub shortcut_also_used: fn(&str) -> String,
-    pub shortcut_replace: &'static str,
     pub open_settings: &'static str,
     pub shortcut_group_general: &'static str,
     pub shortcut_group_threads: &'static str,
@@ -484,23 +465,6 @@ pub static EN: Strings = Strings {
     setting_open_links: "Open links",
     setting_open_links_help: "Where web links in the conversation open. In tern, they open in a browser tab in the panel.",
     setting_open_links_keywords: "web url http https link browser default preview panel tab",
-    shortcuts_search: "Search commands or keys",
-    shortcuts_reset_all: "Reset All",
-    no_shortcuts_found: |query| format!("No shortcuts found for “{query}”"),
-    shortcut_reset: "Reset to Default",
-    shortcut_modified: "Modified",
-    shortcut_none: "None",
-    shortcut_press_keys: "Press keys…",
-    shortcut_recording_help: "Press the new shortcut. Esc cancels.",
-    shortcut_needs_modifier: if cfg!(target_os = "linux") {
-        "Hold Ctrl, Alt, or Super with the key."
-    } else {
-        "Hold ⌘, ⌃ or ⌥ with the key."
-    },
-    shortcut_unknown_key: "That key can't be a shortcut.",
-    shortcut_taken: |keys, commands| format!("{keys} is already used for {commands}."),
-    shortcut_also_used: |commands| format!("Also used for {commands}"),
-    shortcut_replace: "Replace",
     open_settings: "Open Settings",
     shortcut_group_general: "General",
     shortcut_group_threads: "Threads",
@@ -761,23 +725,6 @@ pub static KO: Strings = Strings {
     setting_open_links: "링크 열기",
     setting_open_links_help: "대화 속 웹 링크를 누르면 열 곳을 정해요. tern에서 열면 패널의 브라우저 탭에 열려요.",
     setting_open_links_keywords: "웹 URL 주소 링크 브라우저 기본 브라우저 미리 보기 패널 탭 web url link browser",
-    shortcuts_search: "명령이나 키로 검색",
-    shortcuts_reset_all: "모두 되돌리기",
-    no_shortcuts_found: |query| format!("“{query}”에 해당하는 단축키가 없어요"),
-    shortcut_reset: "기본값으로 되돌리기",
-    shortcut_modified: "변경됨",
-    shortcut_none: "없음",
-    shortcut_press_keys: "키를 누르세요…",
-    shortcut_recording_help: "새 단축키를 누르세요. Esc를 누르면 취소돼요.",
-    shortcut_needs_modifier: if cfg!(target_os = "linux") {
-        "Ctrl, Alt, Super 중 하나와 함께 누르세요."
-    } else {
-        "⌘, ⌃, ⌥ 중 하나와 함께 누르세요."
-    },
-    shortcut_unknown_key: "이 키는 단축키로 쓸 수 없어요.",
-    shortcut_taken: |keys, commands| format!("{keys} 키는 이미 “{commands}”에 지정돼 있어요."),
-    shortcut_also_used: |commands| format!("“{commands}”에도 지정돼 있어요"),
-    shortcut_replace: "바꾸기",
     open_settings: "설정 열기",
     shortcut_group_general: "일반",
     shortcut_group_threads: "스레드",
