@@ -35,16 +35,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = t(cx);
-        // The bar's left part is as wide as the column below it, and
-        // gpui-kit keeps the room for the traffic lights or the window
-        // controls inside it. In full screen on macOS its first item moves to
-        // where the sidebar's search icon is, from where gpui-kit starts it.
-        // Only that item moves, so the part's border stays over the column's.
-        let shift = if cfg!(target_os = "macos") && window.is_fullscreen() {
-            px(FULL_SCREEN_START - FULL_SCREEN_ROOM)
-        } else {
-            px(0.)
-        };
         // The column below draws its border inside its width, at the end of
         // the left part.
         let left_part = |sidebar_shown: bool, cx: &App| {
@@ -62,15 +52,23 @@ impl Workspace {
                 }
             });
         // The settings page has a column of its own below, and no thread.
+        // The left part stays empty, as wide as that column and with its
+        // border, so the bar still lines up with it.
         if self.settings.is_some() {
             return bar
-                .leading(
-                    px(SETTINGS_COLUMN),
-                    left_part(true, cx)
-                        .child(div().ml(shift).text_sm().font_semibold().child("tern")),
-                )
+                .leading(px(SETTINGS_COLUMN), left_part(true, cx))
                 .into_any_element();
         }
+        // The bar's left part is as wide as the column below it, and
+        // gpui-kit keeps the room for the traffic lights or the window
+        // controls inside it. In full screen on macOS its first item moves to
+        // where the sidebar's search icon is, from where gpui-kit starts it.
+        // Only that item moves, so the part's border stays over the column's.
+        let shift = if cfg!(target_os = "macos") && window.is_fullscreen() {
+            px(FULL_SCREEN_START - FULL_SCREEN_ROOM)
+        } else {
+            px(0.)
+        };
         let (title, context, settings) = match (self.draft.as_ref(), self.selected_thread()) {
             (Some(draft), _) => {
                 let project = self
