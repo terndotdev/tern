@@ -99,7 +99,7 @@ pub struct Text {
     pub thread_not_loaded: &'static str,
     pub no_messages_yet: &'static str,
     pub loading_earlier: &'static str,
-    pub load_earlier: &'static str,
+    pub earlier_retry: &'static str,
     pub earlier_failed: fn(&str) -> String,
 
     // Side chats, opened with `/side` or `/btw` beside the thread.
@@ -330,7 +330,7 @@ pub static EN: Text = Text {
     thread_not_loaded: "This thread could not be loaded.",
     no_messages_yet: "No messages yet.",
     loading_earlier: "Loading earlier messages…",
-    load_earlier: "Load earlier messages",
+    earlier_retry: "Retry",
     earlier_failed: |reason| format!("Earlier messages did not load. {reason}"),
 
     side_chat: "Side chat",
@@ -541,7 +541,7 @@ pub static KO: Text = Text {
     thread_not_loaded: "이 스레드를 불러오지 못했어요.",
     no_messages_yet: "아직 메시지가 없어요.",
     loading_earlier: "이전 메시지를 불러오는 중…",
-    load_earlier: "이전 메시지 불러오기",
+    earlier_retry: "재시도",
     earlier_failed: |reason| format!("이전 메시지를 불러오지 못했어요. {reason}"),
 
     side_chat: "사이드 채팅",

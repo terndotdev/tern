@@ -539,7 +539,7 @@ impl ThreadView {
                         .text_color(cx.theme().danger)
                         .child((t.earlier_failed)(error)),
                 )
-                .child(self.load_earlier_button(t.load_earlier, cx))
+                .child(self.load_earlier_button(t.earlier_retry, cx))
                 .into_any_element()
         };
         Some(
