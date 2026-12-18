@@ -80,6 +80,7 @@ enum Item {
     Language,
     ChatWidth,
     ContinueMarkdownLists,
+    ChatDiagrams,
     TextSize,
     WorkingShelf,
     Grouping,
@@ -219,7 +220,7 @@ impl Section {
                 Item::TextSize,
                 Item::CustomThemes,
             ],
-            Section::Chat => vec![Item::ContinueMarkdownLists],
+            Section::Chat => vec![Item::ContinueMarkdownLists, Item::ChatDiagrams],
             Section::Sidebar => [
                 Item::WorkingShelf,
                 Item::Grouping,
@@ -351,6 +352,11 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             t.setting_continue_markdown_lists,
             t.setting_continue_markdown_lists_help,
             t.setting_continue_markdown_lists_keywords,
+        ],
+        Item::ChatDiagrams => [
+            t.setting_chat_diagrams,
+            t.setting_chat_diagrams_help,
+            t.setting_chat_diagrams_keywords,
         ],
         Item::TextSize => [
             t.setting_text_size,
@@ -1370,6 +1376,10 @@ impl SettingsPage {
                 .checked(prefs.continue_markdown_lists)
                 .on_change(|on, _, cx| prefs::set_continue_markdown_lists(*on, cx))
                 .into_any_element(),
+            Item::ChatDiagrams => Switch::new("chat-mermaid-diagrams")
+                .checked(prefs.chat_diagrams)
+                .on_change(|on, _, cx| prefs::set_chat_diagrams(*on, cx))
+                .into_any_element(),
             Item::TextSize => picker(
                 "text-size",
                 TextSize::all()
@@ -2309,7 +2319,44 @@ mod tests {
                 for query in queries {
                     assert!(
                         search::find(query, &sections)
-                            .contains(&(Section::Chat, vec![Item::ContinueMarkdownLists]))
+                            .iter()
+                            .any(|(section, items)| {
+                                *section == Section::Chat
+                                    && items.contains(&Item::ContinueMarkdownLists)
+                            }),
+                        "{query}"
+                    );
+                }
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn diagram_settings_search_finds_chat_in_both_languages(cx: &mut TestAppContext) {
+        for (locale, queries) in [
+            (
+                tern_l10n::Locale::English,
+                ["mermaid", "flowchart", "diagram"],
+            ),
+            (
+                tern_l10n::Locale::Korean,
+                ["머메이드", "순서도", "다이어그램"],
+            ),
+        ] {
+            cx.update(|cx| {
+                cx.set_global(tern_ui::text::ChosenLocale(Some(locale)));
+                let sections = searchable(
+                    |section| [section.title(cx), section.help(cx)],
+                    |item| super::item_texts(item, cx).to_vec(),
+                );
+                for query in queries {
+                    assert!(
+                        search::find(query, &sections)
+                            .iter()
+                            .any(|(section, items)| {
+                                *section == Section::Chat && items.contains(&Item::ChatDiagrams)
+                            }),
+                        "{query}"
                     );
                 }
             });

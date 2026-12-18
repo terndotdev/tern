@@ -2026,7 +2026,8 @@ pub(super) fn render_step(
 pub(super) const MESSAGE_GROUP: &str = "message";
 
 /// Markdown as the conversation shows it, as upstream's `.chat-markdown`
-/// (`index.css`): selectable, code blocks drawn by [`code_block`], images
+/// (`index.css`): selectable, code blocks drawn by [`code_block`] and
+/// Mermaid fences by [`mermaid::render_in_chat`], images
 /// on lines of their own drawn by [`images::render_media`] and the others by
 /// [`images::InlineMedia`], in the style
 /// [`chat_style`](tern_conversation_view::markdown_style::chat_style) gives
@@ -2067,6 +2068,12 @@ pub(super) fn markdown(
     let style = tern_conversation_view::markdown_style::chat_style(foreground, cx);
     let message = id.clone();
     let code_find = marks.and_then(|marks| marks.code.clone());
+    let diagram_message = id.clone();
+    let diagram_find = code_find.clone();
+    let diagrams = mermaid::ChatDiagrams {
+        by_default: prefs::get(cx).chat_diagrams,
+        streaming,
+    };
     // A row with matches in its text is drawn from the state find marks,
     // any other from its parsed text, kept while the thread is open.
     match (marks.and_then(|marks| marks.text.as_ref()), kept) {
@@ -2078,7 +2085,20 @@ pub(super) fn markdown(
     .style(style)
     // List markers in the text's own color, as the browser draws them.
     .list_style(StyleRefinement::default().text_color(foreground))
+    // A Mermaid fence is a diagram, with a button to its code; the other
+    // fences are code.
+    .markdown_block_parser(mermaid::parse)
     .markdown_block_parser(code_block::parse)
+    .markdown_block_renderer(mermaid::NAME, move |node, window, cx| {
+        mermaid::render_in_chat(
+            &diagram_message,
+            node,
+            diagrams,
+            diagram_find.as_ref(),
+            window,
+            cx,
+        )
+    })
     .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
         code_block::render(&message, node, run.clone(), code_find.as_ref(), window, cx)
     })

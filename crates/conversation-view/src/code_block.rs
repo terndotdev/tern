@@ -89,18 +89,37 @@ pub fn render(
     cx: &mut App,
 ) -> AnyElement {
     let start = node.source_range().map_or(0, |range| range.start);
-    render_at(message, node, start, run, find, window, cx)
+    render_at(
+        message,
+        node,
+        start,
+        run,
+        find,
+        Extras::default(),
+        window,
+        cx,
+    )
+}
+
+/// What a block drawn in place of another, such as a diagram's code, adds
+/// to the header: a button before copy, and a short note after the badge.
+#[derive(Default)]
+pub(crate) struct Extras {
+    pub action: Option<AnyElement>,
+    pub note: Option<SharedString>,
 }
 
 /// The code block `node`, made by [`parse`], as [`render`] draws it, for a
 /// block that starts at `start` in the message: a node that stands in for
 /// another, such as a diagram's code, has no place of its own.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_at(
     message: &SharedString,
     node: &MarkdownNode,
     start: usize,
     run: Option<RunCommand>,
     find: Option<&CodeFind>,
+    extras: Extras,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -112,7 +131,6 @@ pub(crate) fn render_at(
         .try_global::<Unwrapped>()
         .is_some_and(|unwrapped| unwrapped.0.contains(&key));
     let strings = t(cx);
-    let code = fence.code.clone();
     let id = SharedString::from(format!("{message}-code-{start}"));
     let run = run.zip(fence.command.clone()).map(|(run, command)| {
         look::icon_button(
@@ -121,46 +139,37 @@ pub(crate) fn render_at(
             strings.run_in_terminal_tooltip,
         )
         .on_click(move |_, window, cx| run(command.clone(), window, cx))
+        .into_any_element()
     });
-
-    let header = h_flex()
-        .h(px(HEADER_HEIGHT))
-        .pt(px(6.))
-        .pr(px(6.))
-        .pl_3()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(badge(&fence.lang, cx))
-        .child(
-            h_flex()
-                .gap_0p5()
-                .child(
-                    look::icon_button(
-                        SharedString::from(format!("{id}-wrap")),
-                        Lucide::TextWrap,
-                        if wrap {
-                            strings.code_wrap_off_tooltip
-                        } else {
-                            strings.code_wrap_on_tooltip
-                        },
-                    )
-                    .selected(wrap)
-                    .on_click(move |_, window, cx| {
-                        let unwrapped = &mut cx.default_global::<Unwrapped>().0;
-                        if !unwrapped.remove(&key) {
-                            unwrapped.insert(key.clone());
-                        }
-                        window.refresh();
-                    }),
-                )
-                .children(run)
-                .child(CopyButton::new(
-                    SharedString::from(format!("{id}-copy")),
-                    strings.copy_code_tooltip,
-                    code,
-                )),
-        );
+    let wrap_button = look::icon_button(
+        SharedString::from(format!("{id}-wrap")),
+        Lucide::TextWrap,
+        if wrap {
+            strings.code_wrap_off_tooltip
+        } else {
+            strings.code_wrap_on_tooltip
+        },
+    )
+    .selected(wrap)
+    .on_click(move |_, window, cx| {
+        let unwrapped = &mut cx.default_global::<Unwrapped>().0;
+        if !unwrapped.remove(&key) {
+            unwrapped.insert(key.clone());
+        }
+        window.refresh();
+    })
+    .into_any_element();
+    let actions = [Some(wrap_button), run, extras.action]
+        .into_iter()
+        .flatten();
+    let header = header(
+        &id,
+        &fence.lang,
+        extras.note,
+        actions,
+        fence.code.clone(),
+        cx,
+    );
 
     let mut style = StyleRefinement::default()
         .bg(transparent_black())
@@ -207,20 +216,12 @@ pub(crate) fn render_at(
         }
         None => TextView::markdown(ElementId::Name(id.clone()), fenced(fence)),
     };
-    let theme = cx.theme();
     let body = body
         .code_block_actions(|_, _, _| div())
         .selectable(true)
         .style(gpui_kit::component::text::TextViewStyle::default().code_block(style));
 
-    v_flex()
-        .w_full()
-        .overflow_hidden()
-        .rounded(px(look::RADIUS_LG))
-        .border_1()
-        .border_color(look::code_border(cx))
-        .bg(look::code_surface(cx))
-        .text_color(theme.foreground)
+    frame(cx)
         .child(header)
         .child(
             div()
@@ -240,6 +241,66 @@ pub(crate) fn render_at(
                 }),
         )
         .into_any_element()
+}
+
+/// A code block's frame: the rounded surface its header and body sit on.
+pub(crate) fn frame(cx: &App) -> Div {
+    v_flex()
+        .w_full()
+        .overflow_hidden()
+        .rounded(px(look::RADIUS_LG))
+        .border_1()
+        .border_color(look::code_border(cx))
+        .bg(look::code_surface(cx))
+        .text_color(cx.theme().foreground)
+}
+
+/// The row over a code block: the language's badge and `note` on the left,
+/// `actions` and the button that copies `code` on the right. `id` names the
+/// block.
+pub(crate) fn header(
+    id: &SharedString,
+    lang: &str,
+    note: Option<SharedString>,
+    actions: impl IntoIterator<Item = AnyElement>,
+    code: SharedString,
+    cx: &App,
+) -> Div {
+    let note = note.map(|note| {
+        div()
+            .min_w_0()
+            .truncate()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(note)
+    });
+    h_flex()
+        .h(px(HEADER_HEIGHT))
+        .pt(px(6.))
+        .pr(px(6.))
+        .pl_3()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            h_flex()
+                .min_w_0()
+                .gap_2()
+                .items_center()
+                .child(badge(lang, cx))
+                .children(note),
+        )
+        .child(
+            h_flex()
+                .flex_none()
+                .gap_0p5()
+                .children(actions)
+                .child(CopyButton::new(
+                    SharedString::from(format!("{id}-copy")),
+                    t(cx).copy_code_tooltip,
+                    code,
+                )),
+        )
 }
 
 /// The language's badge, upstream's language icon chip: its short name in a
@@ -326,7 +387,7 @@ fn runnable_command(lang: &str, code: &str, source: &str) -> Option<String> {
 /// Whether the fence's source ends with a fence that closes it, as
 /// upstream's `isClosedCodeFence`: one of the same character, at least as
 /// long, on a line after the code's. A message still streaming has none.
-fn is_closed(source: &str, code: &str) -> bool {
+pub(crate) fn is_closed(source: &str, code: &str) -> bool {
     // A fence line's character, its length, and whether only blanks follow.
     let fence = |line: &str| {
         let line = line.trim_start_matches([' ', '\t', '>']);

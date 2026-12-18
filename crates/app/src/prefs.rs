@@ -63,6 +63,9 @@ pub struct Prefs {
     pub chat_width: ChatWidth,
     /// Whether a newline in the composer continues a Markdown list.
     pub continue_markdown_lists: bool,
+    /// Whether a ```mermaid code block in a message shows as its diagram
+    /// until the user switches that block to its code.
+    pub chat_diagrams: bool,
     /// The size of tern's text, which everything measured in rems follows.
     pub text_size: TextSize,
     /// How the tool panel and terminal drawer are laid out.
@@ -155,6 +158,7 @@ impl Default for Prefs {
             in_app_notifications: false,
             chat_width: ChatWidth::default(),
             continue_markdown_lists: true,
+            chat_diagrams: true,
             text_size: TextSize::default(),
             panels: PanelLayouts::default(),
             panel_tools: ToolLayout::default(),
@@ -388,6 +392,10 @@ fn parse(text: &str) -> Prefs {
             .get("continueMarkdownLists")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(true),
+        chat_diagrams: value
+            .get("chatMermaidDiagrams")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
         text_size: value
             .get("textSize")
             .and_then(serde_json::Value::as_u64)
@@ -550,6 +558,7 @@ fn written(prefs: &Prefs) -> String {
             "continueMarkdownLists",
             json!(prefs.continue_markdown_lists),
         ),
+        ("chatMermaidDiagrams", json!(prefs.chat_diagrams)),
         ("textSize", json!(prefs.text_size.get())),
         (
             "panelToolsHidden",
@@ -889,6 +898,12 @@ pub fn set_continue_markdown_lists(on: bool, cx: &mut App) {
     update(cx, |prefs| prefs.continue_markdown_lists = on);
 }
 
+/// Shows the chat's Mermaid code blocks as diagrams, or as their code, and
+/// keeps it for the next launch.
+pub fn set_chat_diagrams(on: bool, cx: &mut App) {
+    update(cx, |prefs| prefs.chat_diagrams = on);
+}
+
 /// Sets the size of tern's text, keeps it for the next launch, and redraws.
 pub fn set_text_size(choice: TextSize, cx: &mut App) {
     update(cx, |prefs| prefs.text_size = choice);
@@ -1210,6 +1225,17 @@ mod tests {
         assert!(prefs.continue_markdown_lists);
         prefs.continue_markdown_lists = false;
         assert_eq!(parse(&written(&prefs)), prefs);
+    }
+
+    #[test]
+    fn chat_diagrams_are_on_for_old_prefs_and_save_an_explicit_off() {
+        let mut prefs = parse(r#"{"appearance":"dark"}"#);
+        assert!(prefs.chat_diagrams);
+        prefs.chat_diagrams = false;
+        let saved = written(&prefs);
+        assert_eq!(parse(&saved), prefs);
+        assert!(!parse(r#"{"chatMermaidDiagrams": false}"#).chat_diagrams);
+        assert!(parse(r#"{"chatMermaidDiagrams": "no"}"#).chat_diagrams);
     }
 
     #[test]
