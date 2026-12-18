@@ -1,17 +1,21 @@
-//! When the board reads the issues, and what it makes of the answer.
+//! When the board reads the issues and the open pull requests, and what it
+//! makes of each answer. Both follow the same clock, so a refresh or a new
+//! project reads them together.
 
 use std::time::{Duration, Instant};
 
 use tern_core::RpcError;
+use tern_protocol::pull_request_list::PullRequestListResult;
 use tern_protocol::work_board::{IssuesFailureReason, WorkBoardIssues, WorkBoardIssuesFailure};
 
-/// How often the issues are read again while the board is open.
+/// How often the issues and pull requests are read again while the board is
+/// open.
 pub const EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// How often the app asks [`Reads::due`].
 pub const TICK: Duration = Duration::from_secs(1);
 
-/// Why the board shows no fresh issues.
+/// Why the board shows no fresh issues or pull requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Problem {
     SignedOut,
@@ -20,14 +24,60 @@ pub enum Problem {
     Failed,
 }
 
-/// What the board makes of an answer.
+/// What the board makes of an answer: `T` is what one read lists, the
+/// issues ([`WorkBoardIssues`]) or the pull requests
+/// ([`PullRequestListResult`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Answer {
-    Listing(WorkBoardIssues),
+pub enum Answer<T = WorkBoardIssues> {
+    Listing(T),
     /// The project has no GitHub repository, or the server cannot list
-    /// issues: the board has no Issues section.
+    /// them: the board has no section for them.
     Hide,
     Problem(Problem),
+}
+
+impl<T> Answer<T> {
+    /// What a call that failed before the server answered for the
+    /// repository says.
+    fn of_error(error: RpcError) -> Self {
+        match error {
+            // An upstream server, or a tern older than the method, answers
+            // an unknown method with a defect.
+            RpcError::Defect(_) => Self::Hide,
+            RpcError::Failed(_)
+            | RpcError::Interrupted
+            | RpcError::Closed(_)
+            | RpcError::Decode(_)
+            | RpcError::Encode(_) => Self::Problem(Problem::Failed),
+        }
+    }
+}
+
+impl Answer<PullRequestListResult> {
+    /// What `pullRequests.list` for one project says. It answers for each
+    /// host the project's repository is on: none for a project without a
+    /// GitHub repository, one not signed in to, or an error for the
+    /// project when GitHub could not be read.
+    pub fn of_pulls(result: Result<PullRequestListResult, RpcError>) -> Self {
+        let listing = match result {
+            Ok(listing) => listing,
+            Err(error) => return Self::of_error(error),
+        };
+        if listing
+            .providers
+            .iter()
+            .any(|provider| !provider.configured)
+        {
+            return Self::Problem(Problem::SignedOut);
+        }
+        if !listing.errors.is_empty() {
+            return Self::Problem(Problem::Failed);
+        }
+        if listing.providers.is_empty() && listing.entries.is_empty() {
+            return Self::Hide;
+        }
+        Self::Listing(listing)
+    }
 }
 
 impl Answer {
@@ -49,25 +99,20 @@ impl Answer {
                     Err(_) => Self::Problem(Problem::Failed),
                 }
             }
-            // An upstream server, or a tern older than the method, answers
-            // an unknown method with a defect.
-            RpcError::Defect(_) => Self::Hide,
-            RpcError::Interrupted
-            | RpcError::Closed(_)
-            | RpcError::Decode(_)
-            | RpcError::Encode(_) => Self::Problem(Problem::Failed),
+            error => Self::of_error(error),
         }
     }
 }
 
-/// The issues the board holds for one project, and when to read them again.
+/// What the board holds of one read for one project, the issues or the pull
+/// requests (`T`, as in [`Answer`]), and when to read them again.
 #[derive(Debug, Clone)]
-pub struct Reads<K> {
-    /// The project the issues are of.
+pub struct Reads<K, T = WorkBoardIssues> {
+    /// The project the listing is of.
     key: Option<K>,
-    pub listing: Option<WorkBoardIssues>,
+    pub listing: Option<T>,
     pub problem: Option<Problem>,
-    /// No Issues section, by the last answer.
+    /// No section, by the last answer.
     pub hidden: bool,
     /// A read is under way.
     pub loading: bool,
@@ -77,7 +122,7 @@ pub struct Reads<K> {
     asked: bool,
 }
 
-impl<K> Default for Reads<K> {
+impl<K, T> Default for Reads<K, T> {
     fn default() -> Self {
         Self {
             key: None,
@@ -91,12 +136,12 @@ impl<K> Default for Reads<K> {
     }
 }
 
-impl<K: PartialEq + Clone> Reads<K> {
+impl<K: PartialEq + Clone, T> Reads<K, T> {
     /// Whether to start a read now for `key`, the project on screen, with
     /// the board `open` somewhere or not. A new project forgets the last
-    /// one's issues, and reads at once while the board is open, or else as
-    /// soon as it opens: with no board showing, nothing lists the issues, so
-    /// nothing is read, a refresh asked for included.
+    /// one's listing, and reads at once while the board is open, or else as
+    /// soon as it opens: with no board showing, nothing shows the listing,
+    /// so nothing is read, a refresh asked for included.
     pub fn due(&mut self, key: Option<&K>, open: bool, now: Instant) -> bool {
         if self.key.as_ref() != key {
             *self = Self {
@@ -126,8 +171,8 @@ impl<K: PartialEq + Clone> Reads<K> {
     }
 
     /// Takes the answer to a read of `key`. An answer for a project no
-    /// longer on screen is dropped. A problem keeps the last issues.
-    pub fn finish(&mut self, key: &K, answer: Answer) -> bool {
+    /// longer on screen is dropped. A problem keeps the last listing.
+    pub fn finish(&mut self, key: &K, answer: Answer<T>) -> bool {
         if self.key.as_ref() != Some(key) {
             return false;
         }
@@ -149,6 +194,17 @@ impl<K: PartialEq + Clone> Reads<K> {
             }
         }
         true
+    }
+
+    /// The first read is under way and there is no answer to show yet.
+    pub fn first_read(&self) -> bool {
+        self.loading && self.listing.is_none() && self.problem.is_none()
+    }
+
+    /// Whether the board has a section for the listing: a read is under way
+    /// or answered, and the last answer did not hide it.
+    pub fn has_section(&self) -> bool {
+        !self.hidden && (self.first_read() || self.listing.is_some() || self.problem.is_some())
     }
 }
 
@@ -230,6 +286,43 @@ mod tests {
         );
         assert_eq!(
             Answer::of(Err(RpcError::Closed("gone".into()))),
+            Answer::Problem(Problem::Failed)
+        );
+    }
+
+    #[test]
+    fn a_pull_request_listing_hides_without_github_and_says_why_it_failed() {
+        let pulls = |value: serde_json::Value| {
+            Answer::of_pulls(Ok(serde_json::from_value(value).expect("a listing")))
+        };
+        let provider = |configured: bool| {
+            json!({"host": "github.com", "kind": "github", "projectCount": 1,
+                   "configured": configured})
+        };
+        assert_eq!(pulls(json!({"entries": []})), Answer::Hide);
+        assert!(matches!(
+            pulls(json!({"providers": [provider(true)], "entries": []})),
+            Answer::Listing(_)
+        ));
+        assert_eq!(
+            pulls(json!({"providers": [provider(false)], "entries": []})),
+            Answer::Problem(Problem::SignedOut)
+        );
+        assert_eq!(
+            pulls(json!({
+                "providers": [provider(true)], "entries": [],
+                "errors": [{"projectId": "tern", "projectTitle": "tern", "message": "m"}],
+            })),
+            Answer::Problem(Problem::Failed)
+        );
+        assert_eq!(
+            Answer::of_pulls(Err(RpcError::Defect(json!("unknown method")))),
+            Answer::Hide
+        );
+        assert_eq!(
+            Answer::of_pulls(Err(RpcError::Failed(
+                json!({"_tag": "PullRequestOperationError"})
+            ))),
             Answer::Problem(Problem::Failed)
         );
     }

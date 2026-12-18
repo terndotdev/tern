@@ -1,13 +1,17 @@
-//! Fake threads and issues for the board's example, and for a debug build
-//! run with `TERN_FAKE_WORK_BOARD` set, which shows them in place of the
-//! server's. Behind the `testing` feature, or in a debug build.
+//! Fake threads, issues and pull requests for the board's example, and for a
+//! debug build run with `TERN_FAKE_WORK_BOARD` set, which shows them in
+//! place of the server's. Behind the `testing` feature, or in a debug build.
 
 use jiff::{Timestamp, ToSpan as _};
 #[cfg(test)]
 use serde_json::{Value, json};
-use tern_protocol::ids::{RunId, RuntimeRequestId};
+use tern_protocol::ids::{ProjectId, RunId, RuntimeRequestId};
 use tern_protocol::pull_request::{
-    ChecksState, PullRequestSnapshot, PullRequestState, ThreadPullRequestLink,
+    ChecksState, PullRequestSnapshot, PullRequestState, ReviewDecision, ThreadPullRequestLink,
+};
+use tern_protocol::pull_request_list::{
+    Mergeability, PullRequestActor, PullRequestLabel, PullRequestListEntry, PullRequestListResult,
+    PullRequestProviderSummary,
 };
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::shell::{PendingRuntimeRequestSummary, ShellThreadStatus};
@@ -16,7 +20,8 @@ use tern_protocol::work_board::{Issue, IssueLabel, IssuePullRequest, Milestone, 
 /// The project the fake threads belong to.
 pub const PROJECT: &str = "tern";
 
-/// A thread of [`PROJECT`] in each state the board shows, around `now`.
+/// A thread of [`PROJECT`] in each state the board shows, around `now`,
+/// some of them on the fake [`issues`] and [`pull_requests`].
 pub fn threads(now: Timestamp) -> Vec<ThreadShell> {
     let iso = |minutes: i64| (now + minutes.minutes()).to_string();
     use ChecksState::{Failing, Passing, Pending};
@@ -189,6 +194,98 @@ pub fn issues() -> WorkBoardIssues {
             issue(170, "Web client spike", None),
         ],
         truncated: false,
+    }
+}
+
+/// The open pull requests of [`PROJECT`]'s repository, the one updated last
+/// first, as `pullRequests.list` sends them: some of [`threads`]', one that
+/// closes an issue of [`issues`] with no thread on it, and drafts.
+pub fn pull_requests() -> PullRequestListResult {
+    let entry = |number: u64, title: &str, minutes: i64| PullRequestListEntry {
+        provider: "github".to_owned(),
+        host: "github.com".to_owned(),
+        project_id: ProjectId(PROJECT.to_owned()),
+        project_title: PROJECT.to_owned(),
+        repository: "example/tern".to_owned(),
+        number,
+        title: title.to_owned(),
+        url: format!("https://github.com/example/tern/pull/{number}"),
+        author: Some(PullRequestActor {
+            login: "me".to_owned(),
+            name: None,
+            avatar_url: None,
+        }),
+        head_branch: "feat/a".to_owned(),
+        base_branch: "main".to_owned(),
+        state: PullRequestState::Open,
+        is_draft: false,
+        mergeability: Mergeability::Mergeable,
+        additions: 0,
+        deletions: 0,
+        created_at: "2026-12-01T00:00:00.000Z".to_owned(),
+        updated_at: format!("2026-12-01T00:{:02}:00.000Z", 59 - minutes),
+        viewer_review_requested: false,
+        labels: Vec::new(),
+        review_decision: Some(ReviewDecision::ReviewRequired),
+        checks_state: Some(ChecksState::Passing),
+    };
+    let label = |name: &str, color: &str| PullRequestLabel {
+        name: name.to_owned(),
+        color: Some(color.to_owned()),
+        description: None,
+    };
+    PullRequestListResult {
+        viewers: [("github.com".to_owned(), "me".to_owned())].into(),
+        providers: vec![PullRequestProviderSummary {
+            host: "github.com".to_owned(),
+            kind: "github".to_owned(),
+            project_count: 1,
+            project_ids: vec![ProjectId(PROJECT.to_owned())],
+            configured: true,
+            detail: None,
+        }],
+        entries: vec![
+            PullRequestListEntry {
+                checks_state: Some(ChecksState::Pending),
+                labels: vec![label("app", "1d76db"), label("feat", "0e8a16")],
+                ..entry(203, "feat(app): show the work board in the sidebar", 4)
+            },
+            PullRequestListEntry {
+                review_decision: Some(ReviewDecision::Approved),
+                ..entry(204, "feat(app): show pull requests waiting to merge", 7)
+            },
+            PullRequestListEntry {
+                labels: vec![label("server", "5319e7")],
+                ..entry(198, "feat(server): serve settings in own mode", 9)
+            },
+            PullRequestListEntry {
+                is_draft: true,
+                checks_state: None,
+                review_decision: None,
+                author: Some(PullRequestActor {
+                    login: "someone".to_owned(),
+                    name: None,
+                    avatar_url: None,
+                }),
+                labels: vec![label("server", "5319e7")],
+                ..entry(210, "feat(server): port orchestration's read path", 12)
+            },
+            PullRequestListEntry {
+                checks_state: Some(ChecksState::Failing),
+                review_decision: Some(ReviewDecision::ChangesRequested),
+                labels: vec![label("bug", "d73a4a")],
+                ..entry(196, "fix(app): keep the list's scroll in place", 21)
+            },
+            PullRequestListEntry {
+                is_draft: true,
+                checks_state: Some(ChecksState::Pending),
+                review_decision: None,
+                ..entry(211, "chore(ci): split the bundle job", 30)
+            },
+        ],
+        errors: Vec::new(),
+        truncated: false,
+        next_cursors: Default::default(),
     }
 }
 

@@ -7,14 +7,13 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use tern_core::is_settled;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::pull_request::{PullRequestState, ThreadPullRequestLink};
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::work_board::{Issue, IssueLabel, IssuePullRequest, WorkBoardIssues};
 
 use crate::read::{Problem, Reads};
-use crate::work::{PullRequestMark, WorkState};
+use crate::work::{Candidate, PullRequestMark, WorkState, candidates};
 
 /// Which issues the board lists.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -110,10 +109,10 @@ impl Section {
         started: &BTreeMap<ThreadId, Started>,
         pull_request: impl Fn(&[ThreadPullRequestLink]) -> Option<&ThreadPullRequestLink>,
     ) -> Option<Self> {
-        let first_read = reads.loading && reads.listing.is_none() && reads.problem.is_none();
-        if reads.hidden || (!first_read && reads.listing.is_none() && reads.problem.is_none()) {
+        if !reads.has_section() {
             return None;
         }
+        let first_read = reads.first_read();
         let listing = reads.listing.as_ref();
         Some(Self {
             groups: listing.map_or_else(Vec::new, |listing| {
@@ -142,11 +141,11 @@ impl Section {
 
 /// The issues the board lists, by group: milestones with a due date by that
 /// date, then the others by title, then the issues with no milestone. In a
-/// group, issues a thread works on come first, in the order the board lists
-/// threads, then the rest by number. `threads` are the server's threads,
-/// `started` the issues threads were started from on the board, and
-/// `pull_request` picks a thread's pull request as the board's thread rows
-/// do.
+/// group, issues a thread works on come first, by the thread's state
+/// ([`WorkState`]'s order), then the rest by number. `threads` are the
+/// server's threads, `started` the issues threads were started from on the
+/// board, and `pull_request` picks a thread's pull request as the Pull
+/// Request tab does.
 pub fn groups(
     listing: &WorkBoardIssues,
     filter: Filter,
@@ -155,25 +154,7 @@ pub fn groups(
     started: &BTreeMap<ThreadId, Started>,
     pull_request: impl Fn(&[ThreadPullRequestLink]) -> Option<&ThreadPullRequestLink>,
 ) -> Vec<Group> {
-    let candidates: Vec<Candidate<'_>> = threads
-        .iter()
-        .filter(|thread| {
-            &thread.project_id == project
-                && thread.lineage.is_listed()
-                && thread.archived_at.is_none()
-                && thread.deleted_at.is_none()
-                && !is_settled(thread)
-        })
-        .filter_map(|thread| {
-            let link = pull_request(&thread.pull_requests);
-            Some(Candidate {
-                thread,
-                state: WorkState::of(thread, link)?,
-                link,
-                updated: thread.updated_at.parse().ok(),
-            })
-        })
-        .collect();
+    let candidates = candidates(threads, project, pull_request);
     let viewer = listing.viewer.as_deref();
     let mut groups: Vec<(GroupKey, Group)> = Vec::new();
     for issue in &listing.issues {
@@ -221,13 +202,7 @@ fn row(
         .filter_map(|candidate| {
             matched(issue, repository, candidate.thread, started).map(|how| (candidate, how))
         })
-        .min_by(|(a, a_how), (b, b_how)| {
-            a_how
-                .cmp(b_how)
-                .then_with(|| a.state.cmp(&b.state))
-                .then_with(|| b.updated.cmp(&a.updated))
-                .then_with(|| a.thread.id.0.cmp(&b.thread.id.0))
-        });
+        .min_by(|(a, a_how), (b, b_how)| a_how.cmp(b_how).then_with(|| a.order(b)));
     let pull_request = best
         .and_then(|(candidate, _)| candidate.link.map(PullRequestMark::of))
         .or_else(|| open_pull_request(&issue.pull_requests));
@@ -331,13 +306,6 @@ fn order(a: &IssueRow, b: &IssueRow) -> Ordering {
         (None, None) => Ordering::Equal,
     }
     .then_with(|| a.number.cmp(&b.number))
-}
-
-struct Candidate<'a> {
-    thread: &'a ThreadShell,
-    state: WorkState,
-    link: Option<&'a ThreadPullRequestLink>,
-    updated: Option<Timestamp>,
 }
 
 /// Where a group goes: milestones due first by date, then the others by

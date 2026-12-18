@@ -1,6 +1,9 @@
 //! Where each thread of a project stands, from the shell the server sends:
 //! whether it runs, waits on the user, on CI, on a review or to merge,
-//! stopped, or is done.
+//! stopped, or is done. The board shows it on the issue or the pull request
+//! a thread works on; the sidebar lists the threads themselves.
+
+use std::cmp::Ordering;
 
 use jiff::Timestamp;
 use tern_core::is_settled;
@@ -8,8 +11,9 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::pull_request::{ChecksState, PullRequestState, ThreadPullRequestLink};
 use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
 
-/// Where a thread stands. The board lists threads in this order: those
-/// that need the user first, then those at work, then those done.
+/// Where a thread stands. The board orders the issues threads work on in
+/// this order: those that need the user first, then those at work, then
+/// those done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WorkState {
     /// An approval or a question waits on the user.
@@ -103,6 +107,57 @@ impl PullRequestMark {
                 .and_then(|snapshot| snapshot.checks_state),
         }
     }
+}
+
+/// A thread of the project that may work on an issue or a pull request on
+/// the board, with where it stands.
+pub(crate) struct Candidate<'a> {
+    pub(crate) thread: &'a ThreadShell,
+    pub(crate) state: WorkState,
+    /// The pull request it is about, as `pull_request` picked it.
+    pub(crate) link: Option<&'a ThreadPullRequestLink>,
+    pub(crate) updated: Option<Timestamp>,
+}
+
+impl Candidate<'_> {
+    /// Which of two threads on the same item the board names: the one whose
+    /// state comes first, then the one changed last.
+    pub(crate) fn order(&self, other: &Self) -> Ordering {
+        self.state
+            .cmp(&other.state)
+            .then_with(|| other.updated.cmp(&self.updated))
+            .then_with(|| self.thread.id.0.cmp(&other.thread.id.0))
+    }
+}
+
+/// The threads of `project` that may work on an issue or a pull request: a
+/// thread settled, archived, deleted, kept out of the sidebar (a subagent's,
+/// a side chat) or that never ran is left out. `pull_request` picks a
+/// thread's pull request from its links, as the Pull Request tab does.
+pub(crate) fn candidates<'a>(
+    threads: &'a [ThreadShell],
+    project: &ProjectId,
+    pull_request: impl Fn(&[ThreadPullRequestLink]) -> Option<&ThreadPullRequestLink>,
+) -> Vec<Candidate<'a>> {
+    threads
+        .iter()
+        .filter(|thread| {
+            &thread.project_id == project
+                && thread.lineage.is_listed()
+                && thread.archived_at.is_none()
+                && thread.deleted_at.is_none()
+                && !is_settled(thread)
+        })
+        .filter_map(|thread| {
+            let link = pull_request(&thread.pull_requests);
+            Some(Candidate {
+                thread,
+                state: WorkState::of(thread, link)?,
+                link,
+                updated: thread.updated_at.parse().ok(),
+            })
+        })
+        .collect()
 }
 
 /// A thread on the board.
@@ -279,6 +334,35 @@ mod tests {
         }
         // A thread that never ran has nothing to show.
         assert_eq!(state(json!({"status": "idle"})), None);
+    }
+
+    #[test]
+    fn only_the_projects_listed_threads_that_ran_and_are_not_put_away_can_work_on_an_item() {
+        let ran = |id: &str, project: &str, extra: Value| {
+            let mut base = json!({"status": "completed", "latestRunCompletedAt": RAN});
+            if let (Value::Object(base), Value::Object(extra)) = (&mut base, extra) {
+                base.extend(extra);
+            }
+            thread(id, project, id, base)
+        };
+        let threads = vec![
+            ran("kept", "tern", json!({})),
+            ran("elsewhere", "prism", json!({})),
+            ran("settled", "tern", json!({"settledOverride": "settled"})),
+            ran("archived", "tern", json!({"archivedAt": RAN})),
+            ran("deleted", "tern", json!({"deletedAt": RAN})),
+            ran(
+                "subagent",
+                "tern",
+                json!({"lineage": {"relationshipToParent": "subagent"}}),
+            ),
+            thread("never-ran", "tern", "never-ran", json!({"status": "idle"})),
+        ];
+        let kept: Vec<&str> = candidates(&threads, &ProjectId("tern".into()), first)
+            .iter()
+            .map(|candidate| candidate.thread.id.0.as_str())
+            .collect();
+        assert_eq!(kept, ["kept"]);
     }
 
     #[test]
