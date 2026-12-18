@@ -26,9 +26,13 @@
 //! - **Request** (`subagent_thread_title`, `source_point_order`): the child thread's title and
 //!   the order a transfer's source point is written in.
 //! - **Follow** (`sweeps`): whether an event may have ended a delegated thread's work.
+//! - **Commands** (`commands`, `followup`): what acknowledging, disposing and a wake policy decide,
+//!   the run a cancel marks, and which task a message to a child continues and what recording it
+//!   writes.
 //!
-//! `tern-server-threads` reads the records through `Reads`, `ResultReads` and `FinalizeReads`,
-//! allocates the wake's message id, cancels a queued wake run, and commits what comes back.
+//! `tern-server-threads` reads the records through `Reads`, `ResultReads`, `FinalizeReads`,
+//! `CommandReads` and `FollowUpReads`, allocates the wake's message id, cancels a queued wake
+//! run, and commits what comes back.
 
 use serde_json::{Map, Value, json};
 use tern_server_projection_model::thread::Thread;
@@ -38,6 +42,9 @@ use super::decide::{detach_effect, detached_event};
 use super::plan::{Event, Plan};
 use super::work::BoundSession;
 use crate::turns::schemas;
+
+pub mod commands;
+pub mod followup;
 
 pub type Record = Map<String, Value>;
 
