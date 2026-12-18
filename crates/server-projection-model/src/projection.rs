@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
+use crate::js;
 use crate::paging::{MAX_USER_TURNS, is_user_turn};
 use crate::visibility::{self, Visibility};
 
@@ -118,6 +119,31 @@ impl Window {
         let user_turns = rows.iter().filter(|row| is_user_turn(&*row.item)).count();
         user_turns as i64 >= self.user_turn_limit.max(MAX_USER_TURNS as i64)
     }
+}
+
+/// `nullableStringField`: a field as text, and nothing when it is missing or null.
+pub fn string_field(record: &Record, key: &str) -> Option<String> {
+    match record.get(key)? {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(value) => Some(value.to_string()),
+        Value::Number(number) => Some(number.to_string()),
+        other => Some(js::stringify(other)),
+    }
+}
+
+/// The ids `key` names across a window's `items`, in their order, as the JSON list the
+/// window's record queries bind.
+pub fn cohort(items: &[Arc<Record>], key: &str) -> String {
+    let ids: Vec<String> = items
+        .iter()
+        .filter_map(|item| string_field(item, key))
+        .collect();
+    #[expect(
+        clippy::expect_used,
+        reason = "Only a vector of strings is encoded into memory"
+    )]
+    serde_json::to_string(&ids).expect("strings encode")
 }
 
 /// `inheritedRunFork`: the thread and run whose history the thread shows. Side chats show

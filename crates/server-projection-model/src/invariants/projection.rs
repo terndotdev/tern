@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 
 use super::{CASES, Draw};
 use crate::projection::{
-    InheritedRuns, Projected, Projection, Record, Window, fork_marker, inherited_fork,
-    inherited_visibility, is_deleted, local_visible, run_ordinal, sort_messages_with, through_run,
-    visibility_item, with_inherited, with_pending_cards,
+    InheritedRuns, Projected, Projection, Record, Window, cohort, fork_marker, inherited_fork,
+    inherited_visibility, is_deleted, local_visible, run_ordinal, sort_messages_with, string_field,
+    through_run, visibility_item, with_inherited, with_pending_cards,
 };
 
 const RUNS: &[&str] = &["r0", "r1", "r2", "r3"];
@@ -682,5 +682,53 @@ fn invariant_a_window_is_filled_only_by_enough_rows_or_turns() {
             turns >= 10 && turns as i64 >= window.user_turn_limit,
             "{window:?} {items:?}"
         );
+    }
+}
+
+#[test]
+fn invariant_a_cohort_names_each_items_field_as_text_in_order() {
+    let mut draw = Draw::new(0x5EED_300D);
+    let values = [
+        json!(null),
+        json!("r1"),
+        json!(""),
+        json!(true),
+        json!(7),
+        json!(1.5),
+        json!(["a", 1]),
+        json!({ "b": 2 }),
+    ];
+    for _ in 0..CASES {
+        let items: Vec<Arc<Record>> = (0..draw.below(6))
+            .map(|_| {
+                let mut item = Record::new();
+                if draw.below(4) > 0 {
+                    item.insert("runId".into(), draw.pick(&values).clone());
+                }
+                Arc::new(item)
+            })
+            .collect();
+        // Text as it is, other values as their JSON, null as nothing.
+        let expected: Vec<String> = items
+            .iter()
+            .filter_map(|item| match item.get("runId")? {
+                Value::Null => None,
+                Value::String(text) => Some(text.clone()),
+                other => Some(other.to_string()),
+            })
+            .collect();
+        for (item, text) in items
+            .iter()
+            .filter(|item| item.get("runId").is_some_and(|value| !value.is_null()))
+            .zip(&expected)
+        {
+            assert_eq!(string_field(item, "runId").as_ref(), Some(text));
+        }
+        assert_eq!(
+            cohort(&items, "runId"),
+            json!(expected).to_string(),
+            "{items:?}"
+        );
+        assert_eq!(string_field(&Record::new(), "runId"), None);
     }
 }

@@ -12,9 +12,8 @@ use std::sync::Arc;
 
 use rusqlite::types::Value as Sql;
 use rusqlite::{OptionalExtension, Transaction};
-use serde_json::Value;
 use tern_server_projection_model::projection::{
-    Window, is_deleted, local_visible, sort_messages, through_run, with_inherited,
+    Window, cohort, is_deleted, local_visible, sort_messages, through_run, with_inherited,
     with_pending_cards,
 };
 
@@ -374,17 +373,6 @@ fn records(
         .iter()
         .map(|payload| js::parse_object(payload).ok_or(ReadError::Payload))
         .collect()
-}
-
-/// `nullableStringField`.
-fn string_field(record: &Record, key: &str) -> Option<String> {
-    match record.get(key)? {
-        Value::Null => None,
-        Value::String(text) => Some(text.clone()),
-        Value::Bool(value) => Some(value.to_string()),
-        Value::Number(number) => Some(number.to_string()),
-        other => Some(js::stringify(other)),
-    }
 }
 
 /// `getForkSourceRunIds`: the source runs a fork inherited, as JSON.
@@ -763,17 +751,7 @@ fn read_window_records(
     thread: Record,
     turn_items: Vec<Arc<Record>>,
 ) -> Result<Projection, ReadError> {
-    let cohort = |key: &str| {
-        let ids: Vec<String> = turn_items
-            .iter()
-            .filter_map(|item| string_field(item, key))
-            .collect();
-        #[expect(
-            clippy::expect_used,
-            reason = "Only a vector of strings is encoded into memory"
-        )]
-        serde_json::to_string(&ids).expect("strings encode")
-    };
+    let cohort = |key: &str| cohort(&turn_items, key);
     let run_ids = cohort("runId");
     let thread_value = Sql::Text(thread_id.to_owned());
     let node_ids = {
