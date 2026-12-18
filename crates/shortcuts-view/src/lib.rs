@@ -8,6 +8,8 @@
 //! takes them from that command.
 
 pub mod keybindings;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod text;
 
 use std::rc::Rc;

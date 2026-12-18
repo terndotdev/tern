@@ -9441,6 +9441,7 @@ dependencies = [
  "gpui-kit",
  "serde_json",
  "tern-l10n",
+ "tern-shortcuts-view",
  "tern-ui",
 ]
 

@@ -12,11 +12,20 @@ layer = "feature"
 feature = "shortcuts"
 part = "view"
 
+[features]
+# A handful of commands with the user's changes kept in memory, for tests and
+# the example.
+testing = []
+
 [dependencies]
 gpui-kit.workspace = true
 serde_json.workspace = true
 tern-l10n.workspace = true
 tern-ui.workspace = true
+
+[dev-dependencies]
+# The example shows the section on a handful of commands kept in memory.
+tern-shortcuts-view = { path = ".", features = ["testing"] }
 
 [lints]
 workspace = true
