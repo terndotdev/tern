@@ -34,10 +34,9 @@ use tern_providers::model_options::RememberedOptions;
 use tern_providers::usage_limits::ProviderChoices;
 use tern_shortcuts_view::keybindings::Overrides;
 use tern_sidebar::{SidebarSettings, width};
+use tern_thread_panel::sections::SectionChoices;
 use tern_ui::text;
 use tern_work_board::issues::{Filter, Started};
-
-use crate::thread_sections::SectionChoices;
 
 /// How many threads started from an issue tern keeps matched.
 pub const STARTED_KEPT: usize = 200;

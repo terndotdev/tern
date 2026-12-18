@@ -1,12 +1,14 @@
-//! Fakes of a server's MCP servers settings, for tests and examples that run
-//! without a server. Behind the `testing` feature.
+//! Fakes of a server's MCP servers settings and of a thread's context usage,
+//! for tests and examples that run without a server. Behind the `testing` feature.
 
 use std::collections::BTreeMap;
 
+use jiff::{Timestamp, ToSpan as _};
 use tern_protocol::ids::{ProviderThreadId, ThreadId};
 use tern_protocol::mcp::{McpServerConfig, McpSignInStartInput, McpTransport, McpVariable};
 use tern_protocol::thread::McpStartupFailure;
 
+use crate::context::{ContextUsage, Part};
 use crate::mcp::{Asked, MutedNotices};
 
 /// A server's MCP servers: a command with two environment variables and a
@@ -93,4 +95,23 @@ pub fn muted_notices() -> MutedNotices {
     muted.mute("linear", McpStartupFailure::SignIn);
     muted.mute("xcode", McpStartupFailure::MissingProgram);
     muted
+}
+
+/// A model's context window as of `now`, a little under half full: cached
+/// input, input, output and reasoning, the provider compacting it at 80%
+/// and its prompt cache running out in 4 minutes.
+pub fn context_usage(now: Timestamp) -> ContextUsage {
+    ContextUsage {
+        used: 91_500,
+        window: 200_000,
+        parts: vec![
+            (Part::CachedInput, 45_000),
+            (Part::Input, 35_000),
+            (Part::Output, 7_500),
+            (Part::Reasoning, 4_000),
+        ],
+        auto_compact_at: Some(160_000),
+        cache_expires_at: Some(now + 4.minutes()),
+        compacted: false,
+    }
 }

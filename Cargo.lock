@@ -8298,6 +8298,8 @@ dependencies = [
  "tern-terminal",
  "tern-terminal-view",
  "tern-themes-view",
+ "tern-thread-panel",
+ "tern-thread-panel-view",
  "tern-ui",
  "tern-usage",
  "tern-usage-view",
@@ -8425,6 +8427,7 @@ version = "0.0.0"
 dependencies = [
  "gpui-kit",
  "image",
+ "jiff",
  "tempfile",
  "tern-command-output",
  "tern-conversation",
@@ -9517,6 +9520,24 @@ dependencies = [
  "tempfile",
  "tern-l10n",
  "tern-themes-view",
+ "tern-ui",
+]
+
+[[package]]
+name = "tern-thread-panel"
+version = "0.0.0"
+dependencies = [
+ "tern-protocol",
+]
+
+[[package]]
+name = "tern-thread-panel-view"
+version = "0.0.0"
+dependencies = [
+ "gpui-kit",
+ "tern-l10n",
+ "tern-protocol",
+ "tern-thread-panel",
  "tern-ui",
 ]
 
