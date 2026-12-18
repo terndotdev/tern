@@ -33,6 +33,7 @@ pub mod records;
 pub mod search;
 pub mod shell;
 pub mod thread;
+pub mod thread_events;
 pub mod tool_output;
 pub mod turn_item;
 pub mod visibility;
