@@ -9,8 +9,9 @@
 use serde_json::{Value, json};
 use tern_server_projection_model::thread::{Thread, Unreadable};
 
+use super::follow::FollowReads;
 use super::{
-    Child, Reads, Record, at, delivery_state, event, live, plan_delivery, plan_events, run_event,
+    Child, Record, at, delivery_state, event, live, plan_delivery, plan_events, run_event,
     run_with_cohort, task_event, task_terminal, task_with, text, wake_detail,
 };
 use crate::threads::plan::{Event, Plan, Refusal};
@@ -41,7 +42,7 @@ pub struct Decided {
 }
 
 /// What the delegation commands read beyond a delivery's records.
-pub trait CommandReads: Reads {
+pub trait CommandReads: FollowReads {
     /// `getThread`: the stored thread, deleted ones included. `Err` when its payload cannot be
     /// written back exactly.
     fn stored_thread(
@@ -50,8 +51,6 @@ pub trait CommandReads: Reads {
     ) -> Result<Option<Result<Thread, Unreadable>>, Self::Error>;
     /// The child thread's records its task's progress reads, `None` when the thread is missing
     /// or unreadable.
-    /// The thread's runs by ordinal.
-    fn thread_runs(&mut self, thread_id: &str) -> Result<Vec<Record>, Self::Error>;
     fn child(&mut self, child_id: &str) -> Result<Option<Child>, Self::Error>;
 }
 

@@ -4,7 +4,7 @@
 //! still owed its result, and a message to a child continues only an open task and records
 //! exactly the task it starts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 
 use serde_json::{Value, json};
@@ -15,6 +15,7 @@ use super::{DELIVERIES, TASK_STATUSES, child, record, text, thread};
 use crate::threads::delegation::commands::{
     CommandReads, Resolution, cancel_marker, resolve, wake_policy,
 };
+use crate::threads::delegation::follow::FollowReads;
 use crate::threads::delegation::followup::{
     FollowUpReads, Gap, NewTask, Owner, Sent, allowed, owner, record as record_follow_up,
 };
@@ -23,13 +24,14 @@ use crate::threads::plan::{Event, Refusal};
 
 /// Every record the delegation commands and their follower read, with what was asked, in order.
 #[derive(Default)]
-struct Store {
-    threads: HashMap<String, Result<Thread, Unreadable>>,
-    runs: HashMap<String, Vec<Record>>,
-    messages: HashMap<String, Record>,
-    tasks: HashMap<String, Vec<Record>>,
-    children: HashMap<String, crate::threads::delegation::Child>,
-    asked: Vec<String>,
+pub(super) struct Store {
+    pub(super) threads: HashMap<String, Result<Thread, Unreadable>>,
+    pub(super) runs: HashMap<String, Vec<Record>>,
+    pub(super) messages: HashMap<String, Record>,
+    pub(super) tasks: HashMap<String, Vec<Record>>,
+    pub(super) background: HashSet<String>,
+    pub(super) children: HashMap<String, crate::threads::delegation::Child>,
+    pub(super) asked: Vec<String>,
 }
 
 impl Reads for Store {
@@ -80,6 +82,18 @@ impl Reads for Store {
     }
 }
 
+impl FollowReads for Store {
+    fn thread_runs(&mut self, thread_id: &str) -> Result<Vec<Record>, Infallible> {
+        self.asked.push(format!("runs:{thread_id}"));
+        Ok(self.runs.get(thread_id).cloned().unwrap_or_default())
+    }
+
+    fn background_pending(&mut self, thread_id: &str) -> Result<bool, Infallible> {
+        self.asked.push(format!("background:{thread_id}"));
+        Ok(self.background.contains(thread_id))
+    }
+}
+
 impl CommandReads for Store {
     fn stored_thread(
         &mut self,
@@ -87,11 +101,6 @@ impl CommandReads for Store {
     ) -> Result<Option<Result<Thread, Unreadable>>, Infallible> {
         self.asked.push(format!("thread:{thread_id}"));
         Ok(self.threads.get(thread_id).cloned())
-    }
-
-    fn thread_runs(&mut self, thread_id: &str) -> Result<Vec<Record>, Infallible> {
-        self.asked.push(format!("runs:{thread_id}"));
-        Ok(self.runs.get(thread_id).cloned().unwrap_or_default())
     }
 
     fn child(
