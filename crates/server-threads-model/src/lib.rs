@@ -6,8 +6,8 @@
 //! what the queue commands decide (`threads::control`), what starting a run's turn decides
 //! (`turns::start`), what a context handoff carries and which a run delivers (`turns::handoff`),
 //! what recovery decides of a thread's records after a restart or shutdown, with the cut work
-//! it notes (`turns::recovery`, `turns::restart_note`), and the palette visit a thread open
-//! records (`threads::opens`).
+//! it notes and the events its reconcile builds (`turns::recovery`, `turns::recovery::reconcile`,
+//! `turns::restart_note`), and the palette visit a thread open records (`threads::opens`).
 //!
 //! Nothing here runs a task, opens a database or touches a file: `tern-server-threads` reads the
 //! state, hands it in and carries out what comes back, so these rules are tested without a

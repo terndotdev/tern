@@ -24,23 +24,25 @@
 //!
 //! What recovery decides of the records it reads (the runs it rewinds, what it leaves, the held
 //! queue's order, how items end, the cut work it notes and the run that continues) is
-//! `tern-server-threads-model`'s `turns::recovery`; this module reads the records, builds the
-//! reconcile's events and commits them.
+//! `tern-server-threads-model`'s `turns::recovery`, and the reconcile's events built from them
+//! its `turns::recovery::reconcile`; this module reads the records in upstream's order, ends the
+//! native subagents and commits the events.
 
 use std::collections::HashSet;
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Map, Value, json};
+use tern_server_threads_model::turns::recovery::reconcile::{
+    self, Prompts, Reconcile, left_queued, under_way, unsent_resume_runs,
+};
 use tern_server_threads_model::turns::recovery::{
-    LostWork, Projection, REPLAY_SAFE, app_owned_delegation, cancelled_item, continuation_effect,
-    continuation_run, delivery_order, is_native_subagent, may_rewind, replaced_continuation,
-    rewind, stale_item_instance, unported,
+    LostWork, Projection, REPLAY_SAFE, continuation_effect, continuation_run, may_rewind,
+    replaced_continuation, rewind, unported,
 };
 
 use super::ids;
-use super::restart_note::never_started;
-use super::schemas::{self, RUN};
+use super::schemas;
 use super::subagents;
 use crate::db::Database;
 use crate::threads::decide::{Event, Plan};
@@ -336,14 +338,6 @@ fn status(record: &Record) -> &str {
     text(record, "status").unwrap_or_default()
 }
 
-fn nonterminal_item(status: &str) -> bool {
-    matches!(status, "pending" | "running" | "waiting")
-}
-
-fn background_capable(kind: &str) -> bool {
-    matches!(kind, "command_execution" | "dynamic_tool" | "subagent")
-}
-
 /// Whether a provider turn of the run's attempts proves the provider accepted its prompt.
 fn accepted(transaction: &Transaction<'_>, run: &Record) -> rusqlite::Result<bool> {
     transaction
@@ -368,12 +362,26 @@ fn message(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<R
     Ok(stored.and_then(|text| serde_json::from_str(&text).ok()))
 }
 
-fn with(record: &Record, changes: &[(&str, Value)]) -> Record {
-    let mut out = record.clone();
-    for (key, value) in changes {
-        out.insert((*key).to_owned(), value.clone());
-    }
-    out
+/// The user message items of the given runs, in their order.
+fn user_messages(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    run_ids: &Value,
+) -> rusqlite::Result<Vec<Record>> {
+    let items = transaction
+        .prepare_cached(
+            "SELECT payload_json FROM orchestration_v2_projection_turn_items
+             WHERE thread_id = ?1 AND type = 'user_message' AND run_id IN (SELECT value FROM json_each(?2))
+             ORDER BY ordinal ASC, turn_item_id ASC",
+        )?
+        .query_map(params![thread_id, run_ids.to_string()], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(items
+        .into_iter()
+        .filter_map(|text| serde_json::from_str::<Record>(&text).ok())
+        .collect())
 }
 
 /// `reconcileProjection` for one thread: the command it commits, or `None` when nothing changes.
@@ -395,12 +403,7 @@ fn reconcile(
         }
     }
     let mut runs: Vec<Record> = Vec::new();
-    for run in projection.runs.iter().filter(|run| {
-        matches!(
-            status(run),
-            "preparing" | "starting" | "running" | "waiting"
-        )
-    }) {
+    for run in projection.runs.iter().filter(|run| under_way(run)) {
         if status(run) == "waiting" {
             let replayable: bool = transaction
                 .prepare_cached(
@@ -422,586 +425,70 @@ fn reconcile(
         );
         return Ok(None);
     }
-    let pending: Vec<&Record> = projection
-        .requests
-        .iter()
-        .filter(|request| status(request) == "pending")
-        .collect();
-    let questions: Vec<&Record> = pending
-        .iter()
-        .copied()
-        .filter(|request| {
-            text(request, "kind") == Some("user_input")
-                && request["responseCapability"]["type"] == "live"
-                && projection.items.iter().any(|item| {
-                    text(item, "type") == Some("user_input_request")
-                        && item.get("requestId") == request.get("id")
-                        && item.get("nodeId") == request.get("nodeId")
-                        && item["questions"].as_array().is_some_and(|questions| {
-                            !questions.is_empty()
-                                && questions.iter().all(|question| {
-                                    !question["question"]
-                                        .as_str()
-                                        .unwrap_or_default()
-                                        .trim()
-                                        .is_empty()
-                                })
-                        })
-                })
-                && !is_native_subagent(&projection.thread)
-        })
-        .collect();
-    let question_ids: Vec<&Value> = questions.iter().map(|request| &request["id"]).collect();
-    let message_request_nodes: Vec<&Value> = pending
-        .iter()
-        .filter(|request| {
-            request["responseCapability"]["type"] == "message"
-                || question_ids.contains(&&request["id"])
-        })
-        .map(|request| &request["nodeId"])
-        .collect();
-    let requests: Vec<&Record> = pending
-        .iter()
-        .copied()
-        .filter(|request| {
-            request["responseCapability"]["type"] != "message"
-                && !question_ids.contains(&&request["id"])
-        })
-        .collect();
-    let detail = format!(
-        "Cancelled because the server {} before the provider work completed.",
-        trigger.past()
-    );
+    let requests = reconcile::requests(&projection);
+    let decide = Reconcile {
+        thread_id,
+        trigger,
+        now: now.clone(),
+        signal: ids::run_signal_item,
+    };
+    let detail = decide.detail();
     let detail = detail.as_str();
-    let command_id = format!(
-        "command:runtime-reconcile:{}:{thread_id}:{now}",
-        trigger.name()
-    );
+    let command_id = decide.command_id();
     let mut events: Vec<Event> = Vec::new();
     let mut lost = LostWork::default();
-    let instance = |record: &Record| text(record, "providerInstanceId").map(str::to_owned);
-    let event = |kind: &'static str,
-                 run: Option<&str>,
-                 node: Option<&str>,
-                 provider_instance_id: Option<String>,
-                 payload: Record| Event {
-        kind,
-        thread_id: thread_id.to_owned(),
-        run_id: run.map(str::to_owned),
-        node_id: node.map(str::to_owned),
-        provider_instance_id,
-        occurred_at: now.clone(),
-        payload,
-        ..Event::default()
-    };
-    let unstarted: Vec<Record> = runs
-        .iter()
-        .filter(|run| {
-            status(run) == "starting"
-                && never_started(run)
-                && !projection
-                    .provider_turns
-                    .iter()
-                    .any(|turn| turn.get("runAttemptId") == run.get("activeAttemptId"))
-                && !projection.requests.iter().any(|request| {
-                    status(request) == "pending"
-                        && projection.nodes.iter().any(|node| {
-                            node.get("id") == request.get("nodeId")
-                                && node.get("runId") == run.get("id")
-                        })
-                })
-        })
-        .cloned()
-        .collect();
-    let queued: Vec<Record> = projection
-        .runs
-        .iter()
-        .filter(|run| status(run) == "queued")
-        .cloned()
-        .collect();
+    let unstarted = reconcile::unstarted(&runs, &projection);
+    let queued = reconcile::queued(&projection);
     let mut queued_messages: Vec<Record> = Vec::new();
     for run in unstarted.iter().chain(&queued) {
         if let Some(found) = message(transaction, text(run, "userMessageId").unwrap_or_default())? {
             queued_messages.push(found);
         }
     }
-    let message_of = |run: &Record| {
-        queued_messages
-            .iter()
-            .find(|message| message.get("id") == run.get("userMessageId"))
-    };
-    let buffered = |run: &Record| {
-        message_of(run).is_some_and(|message| {
-            text(message, "createdBy") == Some("agent")
-                && text(message, "creationSource") == Some("provider")
-                && message.contains_key("notification")
-                && !message.contains_key("delegatedCompletion")
-        })
-    };
-    let retryable = |run: &Record| {
-        message_of(run).is_some_and(|message| {
-            text(message, "createdBy") == Some("user")
-                && !message.contains_key("scheduledTaskId")
-                && !message.contains_key("notification")
-                && !message.contains_key("delegatedCompletion")
-        })
-    };
-    if queued.iter().any(|run| {
-        message_of(run).is_some_and(|message| message.contains_key("delegatedCompletion"))
-    }) {
+    let prompts = Prompts::new(&queued_messages);
+    if let Some(what) = left_queued(
+        trigger,
+        continue_after_restart,
+        &queued,
+        &unstarted,
+        prompts,
+    ) {
         tracing::warn!(
             thread = thread_id,
-            "recovery leaves a thread with a queued delegated completion as it is"
+            "recovery leaves a thread with {what} as it is"
         );
         return Ok(None);
     }
-    let retryable_runs: Vec<Record> = unstarted
-        .iter()
-        .filter(|run| retryable(run))
-        .cloned()
-        .collect();
-    if trigger == Trigger::Startup
-        && continue_after_restart
-        && unstarted.iter().any(|run| {
-            !retryable(run)
-                && message_of(run).is_some_and(|message| {
-                    !message.contains_key("notification")
-                        && !message.contains_key("delegatedCompletion")
-                        && (message.contains_key("scheduledTaskId")
-                            || text(message, "creationSource") == Some("mcp"))
-                })
-        })
-    {
-        tracing::warn!(
-            thread = thread_id,
-            "recovery leaves a thread with an unsent scheduled or agent prompt as it is"
-        );
-        return Ok(None);
-    }
-    for run in &retryable_runs {
-        let run_id = text(run, "id");
-        for attempt in projection.attempts.iter().filter(|attempt| {
-            attempt.get("id") == run.get("activeAttemptId") && status(attempt) == "running"
-        }) {
-            events.push(event(
-                "run-attempt.updated",
-                run_id,
-                text(attempt, "rootNodeId"),
-                instance(run),
-                with(
-                    attempt,
-                    &[("status", json!("pending")), ("startedAt", Value::Null)],
-                ),
-            ));
-        }
-        for node in projection
-            .nodes
-            .iter()
-            .filter(|node| node.get("id") == run.get("rootNodeId") && status(node) == "running")
-        {
-            events.push(event(
-                "node.updated",
-                run_id,
-                text(node, "id"),
-                instance(run),
-                with(
-                    node,
-                    &[("status", json!("pending")), ("startedAt", Value::Null)],
-                ),
-            ));
-        }
-    }
+    let retryable_runs = reconcile::retryable_runs(&unstarted, prompts);
+    events.extend(decide.retried(&retryable_runs, &projection));
     if !retryable_runs.is_empty() {
         let ids: Vec<&str> = retryable_runs
             .iter()
             .filter_map(|run| text(run, "id"))
             .collect();
-        let items = transaction
-            .prepare_cached(
-                "SELECT payload_json FROM orchestration_v2_projection_turn_items
-                 WHERE thread_id = ?1 AND type = 'user_message' AND run_id IN (SELECT value FROM json_each(?2))
-                 ORDER BY ordinal ASC, turn_item_id ASC",
-            )?
-            .query_map(params![thread_id, json!(ids).to_string()], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for item in items
-            .into_iter()
-            .filter_map(|text| serde_json::from_str::<Record>(&text).ok())
-        {
-            let retried = retryable_runs
-                .iter()
-                .any(|run| run.get("userMessageId") == item.get("messageId") && retryable(run));
-            if !retried {
-                continue;
-            }
-            events.push(event(
-                "turn-item.updated",
-                text(&item, "runId"),
-                None,
-                None,
-                with(
-                    &item,
-                    &[
-                        ("inputIntent", json!("queued_turn")),
-                        ("status", json!("pending")),
-                        ("startedAt", Value::Null),
-                        ("completedAt", Value::Null),
-                        ("updatedAt", json!(now)),
-                    ],
-                ),
-            ));
-        }
+        let items = user_messages(transaction, thread_id, &json!(ids))?;
+        events.extend(decide.retried_prompts(&items, &retryable_runs, prompts));
     }
-    runs.retain(|run| {
-        !retryable_runs
-            .iter()
-            .any(|kept| kept.get("id") == run.get("id"))
-    });
-    let held: Vec<Record> = retryable_runs
-        .iter()
-        .cloned()
-        .chain(delivery_order(&queued))
-        .collect();
-    for (index, run) in held.iter().enumerate() {
-        if buffered(run) {
-            runs.push(run.clone());
-            continue;
-        }
-        if run.get("queueHeld") == Some(&json!(true)) && retryable_runs.is_empty() {
-            continue;
-        }
-        let mut changes = vec![("status", json!("queued")), ("queueHeld", json!(true))];
-        if !retryable_runs.is_empty() {
-            changes.push(("queuePosition", json!(index + 1)));
-        }
-        events.push(event(
-            "run.updated",
-            text(run, "id"),
-            None,
-            instance(run),
-            schemas::with(run, &changes, RUN),
-        ));
-    }
-    let unsent_resume_run_ids: Vec<String> = runs
-        .iter()
-        .filter(|run| {
-            run.get("startedAt").is_none_or(Value::is_null)
-                && run.contains_key("usageLimitContinuationOfRunId")
-        })
-        .filter_map(|run| text(run, "id").map(str::to_owned))
-        .collect();
-    if !unsent_resume_run_ids.is_empty()
-        && let Some(recovery) = projection
-            .thread
-            .get("limitRecovery")
-            .filter(|recovery| recovery.get("autoResume") == Some(&json!(true)))
-        && let Ok(updated_recovery) = crate::threads::decide::limit_recovery_with(
-            recovery,
-            &[("requestId", json!(command_id))],
-        )
-    {
-        let mut updated_thread = crate::threads::thread::Thread(projection.thread.clone());
-        updated_thread.set("limitRecovery", updated_recovery);
-        updated_thread.set("updatedAt", json!(now));
-        if let Ok(payload) = updated_thread.encode() {
-            events.push(Event {
-                kind: "thread.metadata-updated",
-                thread_id: thread_id.to_owned(),
-                provider_instance_id: None,
-                occurred_at: now.clone(),
-                thread: Some(payload.clone()),
-                payload,
-                ..Event::default()
-            });
-        }
-    }
-    let mut unsent_resume_prompt_ids: HashSet<String> = HashSet::new();
+    events.extend(decide.requeue(&mut runs, &retryable_runs, &queued, prompts));
+    let unsent_resume_run_ids = unsent_resume_runs(&runs);
+    events.extend(decide.limit_recovery(&projection.thread, &unsent_resume_run_ids, &command_id));
+    let mut unsent_resume_prompt_ids = HashSet::new();
     if !unsent_resume_run_ids.is_empty() {
-        let items = transaction
-            .prepare_cached(
-                "SELECT payload_json FROM orchestration_v2_projection_turn_items \
-                 WHERE thread_id = ?1 AND type = 'user_message' \
-                   AND run_id IN (SELECT value FROM json_each(?2)) \
-                 ORDER BY ordinal ASC, turn_item_id ASC",
-            )?
-            .query_map(
-                params![thread_id, json!(unsent_resume_run_ids).to_string()],
-                |row| row.get::<_, String>(0),
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for item in items
-            .into_iter()
-            .filter_map(|text| serde_json::from_str::<Record>(&text).ok())
-        {
-            if let Some(id) = text(&item, "id") {
-                unsent_resume_prompt_ids.insert(id.to_owned());
-            }
-            let active = nonterminal_item(status(&item));
-            let mut changes = vec![
-                ("inputIntent", json!("queued_turn")),
-                ("updatedAt", json!(now)),
-            ];
-            if active {
-                changes.push(("status", json!("cancelled")));
-                changes.push(("completedAt", json!(now)));
-            }
-            events.push(event(
-                "turn-item.updated",
-                text(&item, "runId"),
-                None,
-                None,
-                with(&item, &changes),
-            ));
-        }
+        let items = user_messages(transaction, thread_id, &json!(unsent_resume_run_ids))?;
+        let (resumed, ids) = decide.resume_prompts(&items);
+        events.extend(resumed);
+        unsent_resume_prompt_ids = ids;
     }
-    for question in &questions {
-        events.push(event(
-            "runtime-request.updated",
-            None,
-            text(question, "nodeId"),
-            None,
-            with(
-                question,
-                &[("responseCapability", json!({ "type": "message" }))],
-            ),
-        ));
-    }
-    for request in &requests {
-        events.push(event(
-            "runtime-request.updated",
-            None,
-            text(request, "nodeId"),
-            None,
-            with(
-                request,
-                &[
-                    (
-                        "status",
-                        json!(match trigger {
-                            Trigger::Startup => "expired",
-                            Trigger::Shutdown => "cancelled",
-                        }),
-                    ),
-                    (
-                        "responseCapability",
-                        json!({
-                            "type": "not_resumable",
-                            "reason": format!(
-                                "The server {} before this runtime request was resolved.",
-                                trigger.past()
-                            ),
-                        }),
-                    ),
-                    ("resolvedAt", json!(now)),
-                ],
-            ),
-        ));
-    }
-    for run in &runs {
-        let run_id = text(run, "id");
-        events.push(event(
-            "run.updated",
-            run_id,
-            None,
-            instance(run),
-            schemas::with(
-                run,
-                &[
-                    ("status", json!("cancelled")),
-                    ("queuePosition", Value::Null),
-                    ("completedAt", json!(now)),
-                ],
-                RUN,
-            ),
-        ));
-        let attempts: Vec<&Record> = projection
-            .attempts
-            .iter()
-            .filter(|attempt| attempt.get("runId") == run.get("id"))
-            .collect();
-        for attempt in attempts
-            .iter()
-            .filter(|attempt| matches!(status(attempt), "pending" | "running"))
-        {
-            events.push(event(
-                "run-attempt.updated",
-                run_id,
-                text(attempt, "rootNodeId"),
-                instance(run),
-                with(
-                    attempt,
-                    &[("status", json!("cancelled")), ("completedAt", json!(now))],
-                ),
-            ));
-        }
-        for node in projection.nodes.iter().filter(|node| {
-            node.get("runId") == run.get("id")
-                && !message_request_nodes.contains(&&node["id"])
-                && nonterminal_item(status(node))
-        }) {
-            events.push(event(
-                "node.updated",
-                run_id,
-                text(node, "id"),
-                instance(run),
-                with(
-                    node,
-                    &[("status", json!("cancelled")), ("completedAt", json!(now))],
-                ),
-            ));
-        }
-        for turn in projection.provider_turns.iter().filter(|turn| {
-            attempts
-                .iter()
-                .any(|attempt| attempt.get("id") == turn.get("runAttemptId"))
-                && matches!(status(turn), "pending" | "running")
-        }) {
-            events.push(event(
-                "provider-turn.updated",
-                run_id,
-                text(turn, "nodeId"),
-                instance(run),
-                with(
-                    turn,
-                    &[("status", json!("cancelled")), ("completedAt", json!(now))],
-                ),
-            ));
-        }
-        for streaming in projection
-            .messages
-            .iter()
-            .filter(|message| message.get("runId") == run.get("id"))
-        {
-            events.push(event(
-                "message.updated",
-                run_id,
-                text(streaming, "nodeId"),
-                instance(run),
-                with(
-                    streaming,
-                    &[("streaming", json!(false)), ("updatedAt", json!(now))],
-                ),
-            ));
-        }
-        for item in projection.items.iter().filter(|item| {
-            let kind = text(item, "type").unwrap_or_default();
-            item.get("runId") == run.get("id")
-                && !text(item, "id").is_some_and(|id| unsent_resume_prompt_ids.contains(id))
-                && text(item, "nodeId").is_none_or(|node| {
-                    !message_request_nodes
-                        .iter()
-                        .any(|id| id.as_str() == Some(node))
-                })
-                && kind != "link_request"
-                && kind != "feedback_request"
-                && !(kind == "user_message"
-                    && status(item) == "pending"
-                    && matches!(
-                        text(item, "inputIntent"),
-                        Some("steer" | "promoted_queued_to_steer")
-                    ))
-                && nonterminal_item(status(item))
-        }) {
-            // Cut native subagents do not resume; record them for the continuation to restart.
-            if text(item, "type") == Some("subagent")
-                && text(item, "origin") == Some("provider_native")
-            {
-                lost.record_item(item, &projection);
-            }
-            events.push(event(
-                "turn-item.updated",
-                run_id,
-                text(item, "nodeId"),
-                instance(run),
-                cancelled_item(item, &now),
-            ));
-        }
-        if status(run) == "queued"
-            || run_id.is_some_and(|id| unsent_resume_run_ids.iter().any(|unsent| unsent == id))
-        {
-            continue;
-        }
-        let run_id_text = run_id.unwrap_or_default();
-        events.push(event(
-            "turn-item.updated",
-            run_id,
-            text(run, "rootNodeId"),
-            instance(run),
-            schemas::ordered(&[
-                (
-                    "id",
-                    json!(ids::run_signal_item(run_id_text, "server-recovery")),
-                ),
-                ("threadId", json!(thread_id)),
-                ("runId", json!(run_id_text)),
-                ("nodeId", run["rootNodeId"].clone()),
-                ("providerThreadId", run["providerThreadId"].clone()),
-                ("providerTurnId", Value::Null),
-                ("nativeItemRef", Value::Null),
-                ("parentItemId", Value::Null),
-                ("ordinal", json!(0)),
-                ("status", json!("completed")),
-                (
-                    "title",
-                    json!(match trigger {
-                        Trigger::Startup => "Server restarted",
-                        Trigger::Shutdown => "Server shut down",
-                    }),
-                ),
-                ("startedAt", json!(now)),
-                ("completedAt", json!(now)),
-                ("updatedAt", json!(now)),
-                ("type", json!("system_notice")),
-                ("message", json!(detail)),
-            ]),
-        ));
-    }
-    let live_ids: Vec<&Value> = runs.iter().map(|run| &run["id"]).collect();
-    let mut stale_nodes: Vec<&str> = Vec::new();
-    for item in &projection.items {
-        if item
-            .get("runId")
-            .is_some_and(|id| !id.is_null() && live_ids.contains(&id))
-            || !background_capable(text(item, "type").unwrap_or_default())
-            || !nonterminal_item(status(item))
-            || app_owned_delegation(item)
-        {
-            continue;
-        }
-        let provider_instance_id = stale_item_instance(item, &projection);
-        lost.record_item(item, &projection);
-        let run_id = text(item, "runId");
-        events.push(event(
-            "turn-item.updated",
-            run_id,
-            text(item, "nodeId"),
-            provider_instance_id.clone(),
-            cancelled_item(item, &now),
-        ));
-        let Some(node) = text(item, "nodeId").and_then(|id| {
-            projection
-                .nodes
-                .iter()
-                .find(|node| text(node, "id") == Some(id) && nonterminal_item(status(node)))
-        }) else {
-            continue;
-        };
-        let node_id = text(node, "id").unwrap_or_default();
-        if stale_nodes.contains(&node_id) {
-            continue;
-        }
-        stale_nodes.push(node_id);
-        events.push(event(
-            "node.updated",
-            run_id,
-            Some(node_id),
-            provider_instance_id,
-            with(
-                node,
-                &[("status", json!("cancelled")), ("completedAt", json!(now))],
-            ),
-        ));
-    }
+    events.extend(decide.request_events(&requests));
+    events.extend(decide.ended_runs(
+        &runs,
+        &projection,
+        &requests.message_nodes,
+        &unsent_resume_run_ids,
+        &unsent_resume_prompt_ids,
+        &mut lost,
+    ));
+    events.extend(decide.stale_items(&runs, &projection, &mut lost));
     // No provider process survives the server: open native subagents never report, and a native
     // subagent's thread has no runs to end its runless root turns.
     for subagent in &projection.subagents {
@@ -1023,85 +510,9 @@ fn reconcile(
         &events,
     )?;
     events.extend(ended);
-    for provider_thread in &projection.provider_threads {
-        let idle = status(provider_thread) == "active";
-        let roster = provider_thread
-            .get("pendingBackgroundTasks")
-            .and_then(Value::as_array)
-            .is_some_and(|tasks| !tasks.is_empty());
-        if !idle && !roster {
-            continue;
-        }
-        lost.record_roster(provider_thread);
-        let mut payload = with(
-            provider_thread,
-            &[
-                (
-                    "status",
-                    if idle {
-                        json!("idle")
-                    } else {
-                        provider_thread["status"].clone()
-                    },
-                ),
-                ("pendingBackgroundTasks", json!([])),
-                ("updatedAt", json!(now)),
-            ],
-        );
-        payload = schemas::provider_thread(&payload).unwrap_or(payload);
-        events.push(Event {
-            driver: text(provider_thread, "driver").map(str::to_owned),
-            ..event(
-                "provider-thread.updated",
-                None,
-                None,
-                instance(provider_thread),
-                payload,
-            )
-        });
-    }
-    for session in &projection.sessions {
-        let errored = status(session) == "error";
-        let extensions = session["extensionStatuses"]
-            .as_array()
-            .is_some_and(|list| !list.is_empty());
-        if matches!(status(session), "stopped" | "error") && !(errored && extensions) {
-            continue;
-        }
-        let mut changes = vec![("status", json!(if errored { "error" } else { "stopped" }))];
-        if session.contains_key("extensionStatuses") {
-            changes.push(("extensionStatuses", json!([])));
-        }
-        changes.push(("updatedAt", json!(now)));
-        changes.push((
-            "lastError",
-            if errored {
-                session["lastError"].clone()
-            } else {
-                Value::Null
-            },
-        ));
-        events.push(Event {
-            driver: text(session, "driver").map(str::to_owned),
-            ..event(
-                "provider-session.updated",
-                None,
-                None,
-                instance(session),
-                with(session, &changes),
-            )
-        });
-    }
-    // A separate event, so a stale run snapshot never overwrites a later lifecycle change.
-    for (note_run, payload) in lost.notes(&projection.runs) {
-        events.push(event(
-            "run.background-work-cancelled",
-            text(note_run, "id"),
-            None,
-            instance(note_run),
-            payload,
-        ));
-    }
+    events.extend(decide.provider_threads(&projection, &mut lost));
+    events.extend(decide.sessions(&projection));
+    events.extend(decide.notes(&lost, &projection.runs));
     let mut effects = Vec::new();
     if trigger == Trigger::Startup
         && continue_after_restart
