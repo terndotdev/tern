@@ -6,6 +6,10 @@ use tern_providers_view::model_picker::{ModelPicker, ModelPickerHost, ModelPicke
 
 use super::*;
 
+mod account;
+#[cfg(test)]
+mod tests;
+
 struct WorkspaceModelPickerHost {
     workspace: WeakEntity<Workspace>,
 }
@@ -125,6 +129,16 @@ impl Workspace {
         let Some(target) = self.settings_target() else {
             return;
         };
+        if let Target::Thread(id) = &target
+            && choice.driver.as_deref() == Some("antigravity")
+            && self.confirm_account_switch(id, choice, cx)
+        {
+            return;
+        }
+        self.apply_model_choice(target, choice, cx);
+    }
+
+    fn apply_model_choice(&mut self, target: Target, choice: &ModelChoice, cx: &mut Context<Self>) {
         // The options last chosen for the model come back with it.
         let current = self.picked().map(|(_, selection, _)| selection);
         let selection = prefs::get(cx)
