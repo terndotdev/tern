@@ -14,7 +14,7 @@
 //! over in `switch`, what the pull request watch and link commands decide and which queued
 //! wakes they leave current in `watches`, what a title generation reads and its completion
 //! writes in `titles`, how provider-native subagents end and what a single subagent's Stop
-//! requires in `subagents`, and what a delegated task's progress and delivery decide in
+//! requires in `subagents`, and what a delegated task's progress, result and delivery decide in
 //! `delegation`.
 
 use serde_json::{Value, json};
