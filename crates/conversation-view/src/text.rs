@@ -76,6 +76,20 @@ pub struct Text {
     pub save_refused_write: &'static str,
     /// A copy of the file the user chose to save on this Mac.
     pub could_not_save_file: fn(&str, &str) -> String,
+    /// The shortcut that saves the file's edits, with auto save off or on.
+    pub menu_save_changes: &'static str,
+    /// The question before edits not saved would go, about one file by its
+    /// name or about this many.
+    pub unsaved_one_title: fn(&str) -> String,
+    pub unsaved_many_title: fn(usize) -> String,
+    pub unsaved_body: &'static str,
+    pub save: &'static str,
+    pub dont_save: &'static str,
+    /// A file with edits not saved that changed on disk since, by its name,
+    /// and the two ways out.
+    pub changed_on_disk: fn(&str) -> String,
+    pub overwrite_file: &'static str,
+    pub reload_file: &'static str,
     /// Opening the file in an editor on the server's machine, as upstream's
     /// `OpenInPicker`, with the editor's name.
     pub open_in_editor: fn(&str) -> String,
@@ -323,6 +337,19 @@ pub static EN: Text = Text {
     save_file: "Save file",
     could_not_save_changes: |name, reason| format!("Couldn't save changes to {name}. {reason}"),
     could_not_save_file: |name, reason| format!("Couldn't save {name}. {reason}"),
+    menu_save_changes: "Save Changes",
+    unsaved_one_title: |name| format!("Save changes to {name}?"),
+    unsaved_many_title: |count| format!("Save changes to {count} files?"),
+    unsaved_body: "If you don't save them, your changes are lost.",
+    save: "Save",
+    dont_save: "Don't Save",
+    changed_on_disk: |name| {
+        format!(
+            "{name} changed on disk after you edited it. Overwrite it with your edits, or reload it and discard them."
+        )
+    },
+    overwrite_file: "Overwrite",
+    reload_file: "Reload",
     open_in_editor: |editor| format!("Open in {editor}"),
     choose_editor: "Choose editor",
     file_explorer: "File Explorer",
@@ -555,6 +582,19 @@ pub static KO: Text = Text {
         format!("{name}의 변경 사항을 저장하지 못했어요. {reason}")
     },
     could_not_save_file: |name, reason| format!("{name} 파일을 저장하지 못했어요. {reason}"),
+    menu_save_changes: "변경 사항 저장",
+    unsaved_one_title: |name| format!("{name}의 변경 사항을 저장할까요?"),
+    unsaved_many_title: |count| format!("파일 {count}개의 변경 사항을 저장할까요?"),
+    unsaved_body: "저장하지 않으면 변경 사항이 사라져요.",
+    save: "저장",
+    dont_save: "저장 안 함",
+    changed_on_disk: |name| {
+        format!(
+            "편집한 뒤에 디스크의 {name} 파일이 바뀌었어요. 내 편집 내용으로 덮어쓰거나 다시 불러와서 편집 내용을 버리세요."
+        )
+    },
+    overwrite_file: "덮어쓰기",
+    reload_file: "다시 불러오기",
     open_in_editor: |editor| format!("{editor}에서 열기"),
     choose_editor: "편집기 선택",
     file_explorer: "파일 탐색기",

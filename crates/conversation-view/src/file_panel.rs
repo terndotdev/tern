@@ -43,6 +43,12 @@ gpui_kit::actions!(
         /// Opens the file in the preferred editor on the server that read
         /// it.
         OpenInEditor,
+        /// Saves the file's edits now, with auto save off or on.
+        SaveFile,
+        /// Writes the edits over a file that changed on disk since.
+        OverwriteFile,
+        /// Shows the file as it is on disk now, letting the edits go.
+        ReloadFile,
     ]
 );
 
@@ -116,6 +122,9 @@ pub struct FilePanel {
     save: Option<(SaveTarget, Saver)>,
     /// Why the last edit could not be saved, while it is not saved.
     save_failure: Option<String>,
+    /// Whether the file changed on disk after the edits not saved yet, so
+    /// the user chooses which to keep.
+    changed_on_disk: bool,
     /// Where the file was read, to open it in an editor there.
     source: Option<FileSource>,
     /// The markdown last shown rendered, as it was and as the text view
@@ -146,6 +155,7 @@ impl FilePanel {
             word_wrap: false,
             save: None,
             save_failure: None,
+            changed_on_disk: false,
             source: None,
             prepared: None,
             _changes: None,
@@ -197,6 +207,13 @@ impl FilePanel {
     /// Says why the last edit could not be saved, or that it was.
     pub fn set_save_failure(&mut self, failure: Option<String>) {
         self.save_failure = failure;
+    }
+
+    /// Says that the file changed on disk after the edits not saved yet,
+    /// with the choice to overwrite it or reload it, or that it no longer
+    /// has to.
+    pub fn set_changed_on_disk(&mut self, changed: bool) {
+        self.changed_on_disk = changed;
     }
 
     /// Shows markdown rendered, as the user last chose, unless a link
@@ -514,6 +531,7 @@ impl FilePanel {
                 .into_any_element()
         };
         let notice = match (&self.save_failure, unavailable) {
+            _ if self.changed_on_disk => Some(changed_on_disk_line(&self.name(), focus, cx)),
             (Some(why), _) => Some(notice_line(
                 (t.could_not_save_changes)(&self.name(), why),
                 cx.theme().danger,
@@ -580,6 +598,39 @@ impl FilePanel {
             body,
         }
     }
+}
+
+/// The line over a file that changed on disk after the edits not saved
+/// yet, with the buttons that keep one side.
+fn changed_on_disk_line(name: &str, focus: &FocusHandle, cx: &App) -> AnyElement {
+    let t = crate::text::t(cx);
+    let choice = |id: &'static str, label: &'static str| {
+        gpui_kit::component::button::Button::new(id)
+            .xsmall()
+            .outline()
+            .label(label)
+    };
+    h_flex()
+        .flex_none()
+        .gap_2()
+        .px_3()
+        .py_1p5()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .text_color(cx.theme().warning)
+                .child((t.changed_on_disk)(name)),
+        )
+        .child(choice("file-reload", t.reload_file).on_click(dispatch_from(focus, ReloadFile)))
+        .child(
+            choice("file-overwrite", t.overwrite_file)
+                .on_click(dispatch_from(focus, OverwriteFile)),
+        )
+        .into_any_element()
 }
 
 /// A button of the file's header that dispatches `action`, as upstream's
