@@ -25,6 +25,9 @@ use super::right_panel::NoDragImage;
 use super::*;
 use tern_devices_view::place::Place;
 
+#[cfg(test)]
+mod tests;
+
 /// What a drag on the player carries. Where it began is in [`Floating`].
 pub(super) struct PlayerDrag;
 
@@ -44,6 +47,10 @@ const WINDOW_MIN: (f32, f32) = (240., 160.);
 const BOARD_ASPECT: f32 = 0.75;
 /// How big the work board's window starts.
 const BOARD_WINDOW: (f32, f32) = (440., 640.);
+/// How long a separate window tern let go of stays before it is removed:
+/// past the display cycle after it was hidden, by which time macOS no
+/// longer watches it as the key window.
+const RELEASE_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The players of the threads and what draws them.
 #[derive(Default)]
@@ -74,6 +81,38 @@ pub(super) struct Floating {
 struct SeparateWindow {
     source: Source,
     window: AnyWindowHandle,
+    /// What the window draws.
+    view: Entity<ScreenView>,
+}
+
+impl SeparateWindow {
+    /// Lets go of the window: it draws nothing and hides at once, and is
+    /// removed a moment later.
+    ///
+    /// The work board's button that docks it back is in this window, so
+    /// the window is the key one, in the middle of its own click, when it
+    /// goes. Removed then, its view is torn down while macOS still watches
+    /// it for the Touch Bar, and tern aborts (#1062). Hidden first, it
+    /// stops being the key window, and macOS lets go of it before it is
+    /// removed. The removal holds this window alone, so a window opened
+    /// since stays.
+    fn release(self, cx: &mut App) {
+        self.view.update(cx, |view, cx| {
+            view.released = true;
+            cx.notify();
+        });
+        #[cfg(target_os = "macos")]
+        let _ = self
+            .window
+            .update(cx, |_, window, _| tern_devices_view::pop_out::hide(window));
+        let window = self.window;
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(RELEASE_DELAY).await;
+            // The user may have closed it meanwhile.
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        })
+        .detach();
+    }
 }
 
 /// A move or resize under way: on what, from where.
@@ -295,8 +334,9 @@ impl Workspace {
         let opened = gpui_kit::open_window(options, cx, |window, cx| {
             #[cfg(target_os = "macos")]
             tern_devices_view::pop_out::stay_shown(window);
-            window.on_window_should_close(cx, move |_, cx| {
-                let _ = workspace.update(cx, |this, cx| this.window_closed(cx));
+            window.on_window_should_close(cx, move |window, cx| {
+                let closed = window.window_handle();
+                let _ = workspace.update(cx, |this, cx| this.window_closed(closed, cx));
                 true
             });
             // Light or dark as tern is, following the setting.
@@ -316,29 +356,42 @@ impl Workspace {
                 view
             })
         });
-        let Ok((window, _)) = opened else {
+        let Ok((window, view)) = opened else {
             return;
         };
-        self.floating.window = Some(SeparateWindow { source, window });
+        self.floating.window = Some(SeparateWindow {
+            source,
+            window,
+            view,
+        });
         self.sync_window_label(cx);
         cx.notify();
     }
 
-    /// Forgets the separate window the user closed. The work board closed
-    /// so shows nowhere, and goes.
-    fn window_closed(&mut self, cx: &mut Context<Self>) {
+    /// Forgets the separate window the user closed, unless tern let go of
+    /// it already and shows the screen elsewhere, or in a window opened
+    /// since. The work board closed so shows nowhere, and goes.
+    fn window_closed(&mut self, closed: AnyWindowHandle, cx: &mut Context<Self>) {
+        if self
+            .floating
+            .window
+            .as_ref()
+            .is_none_or(|open| open.window != closed)
+        {
+            return;
+        }
         self.floating.window = None;
         self.sync_window_label(cx);
         self.sync_work_board(cx);
         cx.notify();
     }
 
-    /// Closes the separate window, if one is open.
+    /// Closes the separate window, if one is open. Tern forgets it at once,
+    /// so what shows where stays as the user asked, and the window goes a
+    /// moment later ([`SeparateWindow::release`]).
     pub(super) fn close_window(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = self.floating.window.take() {
-            let _ = open
-                .window
-                .update(cx, |_, window, _| window.remove_window());
+            open.release(cx);
             self.sync_window_label(cx);
         }
     }
@@ -988,6 +1041,9 @@ pub(super) struct ScreenView {
     _frames: Subscription,
     /// Keeps a separate window light or dark as the setting says.
     _appearance: Option<Subscription>,
+    /// Whether tern let go of the separate window, which then draws
+    /// nothing until it is removed: the screen shows elsewhere by then.
+    released: bool,
 }
 
 impl ScreenView {
@@ -1005,12 +1061,17 @@ impl ScreenView {
             fitted: None,
             _frames: frames,
             _appearance: None,
+            released: false,
         }
     }
 }
 
 impl Render for ScreenView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let background = div().size_full().bg(cx.theme().background);
+        if self.released {
+            return background;
+        }
         // A separate window takes the screen's shape as it turns.
         if !self.bare
             && let Some(aspect) = self.screen.aspect(false, cx)
@@ -1022,6 +1083,6 @@ impl Render for ScreenView {
             }
         }
         let screen = self.screen.render(&self.place, 0., self.bare, window, cx);
-        div().size_full().bg(cx.theme().background).children(screen)
+        background.children(screen)
     }
 }
