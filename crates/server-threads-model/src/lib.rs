@@ -9,7 +9,8 @@
 //! it notes and the events its reconcile builds (`turns::recovery`, `turns::recovery::reconcile`,
 //! `turns::restart_note`), what rewinding a thread to a checkpoint decides (`turns::rollback`),
 //! where a fresh context starts and what a provider switch hands over (`turns::boundary`,
-//! `turns::switch`), which threads settle on their own and when (`threads::settlement`), whether
+//! `turns::switch`), what `thread.fork` decides and what a fork's first run hands over
+//! (`turns::fork`), which threads settle on their own and when (`threads::settlement`), whether
 //! a usage-limited thread is armed or resumed (`threads::limit_recovery`), what the pull request
 //! watch and link commands decide and which queued wakes stay current (`threads::watches`), and
 //! the palette visit a thread open records (`threads::opens`).

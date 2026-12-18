@@ -355,7 +355,7 @@ The harness (`crates/server/tests/own_commands.rs`) sends ` /compact ` to an emp
 
 ### Forks in own mode
 
-PR 10l: `thread.fork` and the threads it makes (`crates/server-threads/src/turns/fork.rs`, with the reads in `reads/projection.rs` and `reads/history.rs`), ported from `dispatchThreadFork`, `ThreadForkService.plan`, `decideForkExecution`, `ensureContextHandoff` and the fork reads of `ProjectionStore`:
+PR 10l: `thread.fork` and the threads it makes (`crates/server-threads/src/turns/fork.rs`, with what it decides of the records it reads in `crates/server-threads-model/src/turns/fork.rs` and the reads in `reads/projection.rs` and `reads/history.rs`), ported from `dispatchThreadFork`, `ThreadForkService.plan`, `decideForkExecution`, `ensureContextHandoff` and the fork reads of `ProjectionStore`:
 
 - **The command.** A fork from a run, a checkpoint or the source's latest stable run creates the target thread with the source's project, workspace, model and modes (its pull requests without their watches, its delegation and workflow left behind), the token usage of a completed or waiting run, and a pending `fork` context transfer. The source's runs through the fork's run get their `fork_run_ids_json`, which the fork reads its history through. A missing or deleted source, an existing target, a run that is missing or not stable, and a point that cannot be forked fail with upstream's errors.
 - **Reads.** `subscribeThread` and the history route read a run fork's inherited turns from its source, through the fork's run, followed back through a fork of a fork, with upstream's fork marker after them and its positions; the bounded window keeps the fork's run in view.

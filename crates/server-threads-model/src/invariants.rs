@@ -3,8 +3,9 @@
 //! `decide`, what the queue commands decide in `control`, the queue branch of a dispatch in
 //! `queue`, what a message checks and records on its way to a run in `admit`, what a run started
 //! from a message writes in `begin`, how a run's turn starts in `start`, what stopping a thread's
-//! work decides in `stop`, what answering a runtime request decides in `respond`, what a
-//! context handoff carries and which a run delivers in `handoff`, what recovery decides after a
+//! work decides in `stop`, what answering a runtime request decides in `respond`, what
+//! `thread.fork` decides and what a fork's first run hands over in `fork`, what a context
+//! handoff carries and which a run delivers in `handoff`, what recovery decides after a
 //! restart or shutdown, with the cut work it notes, in `recovery`, the events its reconcile
 //! builds in `reconcile`, what rewinding a thread to a checkpoint decides in `rollback`,
 //! which threads settle on their own and when in `settlement`, what usage-limit recovery
@@ -21,6 +22,7 @@ mod admit;
 mod begin;
 mod control;
 mod decide;
+mod fork;
 mod handoff;
 mod intake;
 mod limit_recovery;

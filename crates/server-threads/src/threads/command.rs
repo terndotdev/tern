@@ -216,17 +216,7 @@ impl Command {
 }
 
 /// `thread.fork`: the thread it copies and where.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Fork {
-    pub source_thread_id: String,
-    /// `OrchestrationV2ThreadForkSourcePoint`.
-    pub source_point: Value,
-    pub title: Option<String>,
-    pub created_by: String,
-    pub creation_source: String,
-    /// `sideChat`: the new thread is a side chat beside its source.
-    pub side_chat: bool,
-}
+pub use tern_server_threads_model::turns::fork::Fork;
 
 /// The fields of `thread.fork` own mode applies.
 const FORK_FIELDS: &[&str] = &[
