@@ -8,7 +8,6 @@ mod l10n;
 mod perf;
 mod prefs;
 mod settings_page;
-mod thread_sections;
 mod thread_view;
 mod window_state;
 mod workspace;

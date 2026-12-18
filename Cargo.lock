@@ -8298,6 +8298,7 @@ dependencies = [
  "tern-terminal",
  "tern-terminal-view",
  "tern-themes-view",
+ "tern-thread-panel",
  "tern-ui",
  "tern-usage",
  "tern-usage-view",
@@ -9518,6 +9519,13 @@ dependencies = [
  "tern-l10n",
  "tern-themes-view",
  "tern-ui",
+]
+
+[[package]]
+name = "tern-thread-panel"
+version = "0.0.0"
+dependencies = [
+ "tern-protocol",
 ]
 
 [[package]]

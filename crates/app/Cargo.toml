@@ -73,6 +73,7 @@ tern-shortcuts-view.workspace = true
 tern-ui.workspace = true
 tern-terminal.workspace = true
 tern-terminal-view.workspace = true
+tern-thread-panel.workspace = true
 tern-themes-view.workspace = true
 tern-l10n.workspace = true
 tokio.workspace = true

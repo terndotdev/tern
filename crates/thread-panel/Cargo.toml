@@ -1,0 +1,23 @@
+[package]
+name = "tern-thread-panel"
+description = "The thread panel's rules: which sections show and which the user folded, and where its card shows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md.
+[package.metadata.tern]
+layer = "feature"
+feature = "thread-panel"
+part = "logic"
+
+[features]
+# A fake task list, for other crates' tests and examples.
+testing = []
+
+[dependencies]
+tern-protocol.workspace = true
+
+[lints]
+workspace = true

@@ -12,9 +12,10 @@ use gpui_kit::component::popover::Popover;
 use tern_git::branches;
 use tern_protocol::thread::PlanStepStatus;
 use tern_scheduled_view::host::ScheduledState;
+use tern_thread_panel::card::{self as placement, CARD_WIDTH, GAP, PanelFlags, heading_summary};
+use tern_thread_panel::sections::Section;
 
 use super::*;
-use crate::thread_sections::Section;
 
 mod agents;
 mod context;
@@ -22,69 +23,8 @@ mod context;
 mod tests;
 pub(super) use agents::PreviousAgents;
 
-/// The summary a section's heading shows: none for the usage limits, whose
-/// rows show every agent's windows, and the work space's only while folded,
-/// as its rows say the same.
-fn heading_summary(section: Section, summary: Option<String>, folded: bool) -> Option<String> {
-    summary.filter(|summary| {
-        !summary.is_empty()
-            && section != Section::Limits
-            && (folded || section != Section::Workspace)
-    })
-}
-
-/// How wide the card is, a little wider than upstream's 280px.
-pub(super) const CARD_WIDTH: f32 = 300.;
-/// The room around the pinned card, upstream's `THREAD_DETAILS_CARD_GAP`.
-const GAP: f32 = 12.;
-/// The narrowest the conversation gets beside the pinned card. Narrower,
-/// the card opens as a popover instead.
-const MIN_CHAT_WIDTH: f32 = 480.;
 /// Time to move between the title bar button and its card.
 const CLOSE_GRACE: Duration = Duration::from_millis(100);
-
-/// What decides where the card shows, apart from the workspace so its
-/// rules can be checked on their own.
-#[derive(Clone, Copy, Debug)]
-struct PanelFlags {
-    /// Whether the user opened the panel.
-    open: bool,
-    /// Whether the pin is on, as the prefs keep it.
-    pinned: bool,
-    /// Whether the screen shows a thread the panel can be about.
-    available: bool,
-    /// Whether the conversation has room for the pinned card beside it.
-    room: bool,
-}
-
-impl PanelFlags {
-    /// Whether the card shows pinned beside the conversation.
-    fn pinned_here(self) -> bool {
-        self.open && self.pinned && self.available && self.room
-    }
-
-    /// Whether the card shows as a popover under the top bar's button.
-    fn popover_open(self) -> bool {
-        self.open && self.available && !self.pinned_here()
-    }
-
-    /// Whether the card is a popover that closes as the pointer leaves it.
-    fn transient(self) -> bool {
-        self.open && self.available && !self.pinned
-    }
-
-    /// The flags once the pin turns `pinned`. Pinning keeps the card open,
-    /// beside the conversation where there is room. Unpinning closes it at
-    /// once: left open, it would show again as a popover under the button
-    /// that waits for the pointer to move before it closes.
-    fn pin(self, pinned: bool) -> Self {
-        Self {
-            open: pinned,
-            pinned,
-            ..self
-        }
-    }
-}
 
 pub(super) struct PanelHover {
     focus: FocusHandle,
@@ -141,8 +81,7 @@ impl Workspace {
     /// Whether the conversation has room for the pinned card beside it.
     /// Before the conversation is first laid out, it is taken to have room.
     fn room_for_pinned_card(&self) -> bool {
-        let width = f32::from(self.thread_panel_area.get().size.width);
-        width == 0. || width >= CARD_WIDTH + 2. * GAP + MIN_CHAT_WIDTH
+        placement::has_room(f32::from(self.thread_panel_area.get().size.width))
     }
 
     fn thread_panel_flags(&self, cx: &App) -> PanelFlags {
