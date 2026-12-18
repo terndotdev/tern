@@ -1,7 +1,7 @@
 //! What a delegated task decides from the records it reads, ported from
 //! `finalizeAppOwnedSubagentTask`, `planDelegatedCompletionDelivery`,
-//! `finalizeDelegatedCompletionDelivery`, `disposeDelegatedCompletionCohort` and
-//! `dispatchDelegatedTaskRequest` in `Orchestrator.ts`, and `delegatedTaskProgress`,
+//! `finalizeDelegatedCompletionDelivery`, `disposeDelegatedCompletionCohort`,
+//! `releaseFinishedDelegateSessions` and `dispatchDelegatedTaskRequest` in `Orchestrator.ts`, and `delegatedTaskProgress`,
 //! `subagentResultForRun` and `subagentThreadTitle` in `subagentProjection.ts`.
 //!
 //! - **Progress** (`Child`, `Progress`): which of a child thread's runs, messages and child work
@@ -18,18 +18,25 @@
 //! - **Wake end and disposal** (`finish_wake`, `dispose_queued_wake`, `dispose_cohorts`, through
 //!   `Reads`): what a wake run's end delivers and whom it wakes next, what cancelling a queued
 //!   wake disposes, and what Stop, an interrupt, archive and delete dispose of each cohort.
+//! - **Finalize** (`subagent_parent`, `finalize_task`, through `FinalizeReads`): which parent a
+//!   child's tasks belong to, and what a task whose work is done writes: its result and status,
+//!   its node, the parent's turn item, its delivery and the result's transfer.
+//! - **Release and notice** (`release_run`, `release_plans`, `wake_notification`): which finished
+//!   delegate's sessions are let go and how, and the notice a wake's turn item shows.
 //! - **Request** (`subagent_thread_title`, `source_point_order`): the child thread's title and
 //!   the order a transfer's source point is written in.
 //! - **Follow** (`sweeps`): whether an event may have ended a delegated thread's work.
 //!
-//! `tern-server-threads` reads the records through `Reads` and `ResultReads`, allocates the wake's
-//! message id, cancels a queued wake run, and commits what comes back.
+//! `tern-server-threads` reads the records through `Reads`, `ResultReads` and `FinalizeReads`,
+//! allocates the wake's message id, cancels a queued wake run, and commits what comes back.
 
 use serde_json::{Map, Value, json};
 use tern_server_projection_model::thread::Thread;
 use tern_server_wire::time::parse_millis;
 
-use super::plan::Event;
+use super::decide::{detach_effect, detached_event};
+use super::plan::{Event, Plan};
+use super::work::BoundSession;
 use crate::turns::schemas;
 
 pub type Record = Map<String, Value>;
@@ -1296,6 +1303,353 @@ pub fn dispose_cohorts<R: Reads>(
         }
     }
     Ok(())
+}
+
+/// The parent thread and the original task of a delegated child thread: a subagent forked from
+/// the parent's node. `None` for any other thread.
+pub fn subagent_parent(child: &Thread) -> Option<(&str, &str)> {
+    let lineage = at(&child.0, "lineage");
+    let fork = at(&child.0, "forkedFrom");
+    let (Some(parent_id), Some(original)) =
+        (lineage["parentThreadId"].as_str(), fork["nodeId"].as_str())
+    else {
+        return None;
+    };
+    if lineage["relationshipToParent"] != "subagent" || fork["type"] != "node" {
+        return None;
+    }
+    Some((parent_id, original))
+}
+
+/// What finalizing a task reads beyond `Reads` and `ResultReads`, asked only when the decision
+/// reaches it.
+pub trait FinalizeReads: Reads + ResultReads<Error = <Self as Reads>::Error> {
+    /// The child's `subagent_result` transfers to the parent.
+    fn result_transfers(
+        &mut self,
+        child_id: &str,
+        parent_id: &str,
+    ) -> Result<Vec<Record>, <Self as Reads>::Error>;
+    /// Whether the run's restart continuation is still pending.
+    fn continuation_pending(&mut self, run_id: &str) -> Result<bool, <Self as Reads>::Error>;
+    /// Whether the child's run asked its provider turn to stop (a `run_interrupt_request` item
+    /// with a provider turn).
+    fn interrupt_requested(
+        &mut self,
+        child_id: &str,
+        run_id: &str,
+    ) -> Result<bool, <Self as Reads>::Error>;
+    /// The parent's node.
+    fn node(
+        &mut self,
+        thread_id: &str,
+        node_id: &str,
+    ) -> Result<Option<Record>, <Self as Reads>::Error>;
+    /// The parent's `subagent` turn item for the task.
+    fn task_item(
+        &mut self,
+        thread_id: &str,
+        task_id: &str,
+    ) -> Result<Option<Record>, <Self as Reads>::Error>;
+    /// `contextSourcePointForRun`: the point the child's run is cited by.
+    fn source_point(
+        &mut self,
+        thread_id: &str,
+        run: &Record,
+    ) -> Result<Value, <Self as Reads>::Error>;
+}
+
+/// What finalizing a task writes, and the parent run whose wake to dispatch.
+#[derive(Debug, Clone)]
+pub struct Finalized {
+    pub events: Vec<Event>,
+    pub offer: Option<String>,
+}
+
+/// `finalizeAppOwnedSubagentTask`: `task`, owed a result by `child` (its records scoped to the
+/// task), takes the result of its latest run once its work is done. The task, its node and the
+/// parent's turn item end with the run's status, interrupted when a cancel covers a completed
+/// run or the parent's Stop interrupted it, and a consumed `subagent_result` transfer records
+/// where the result came from unless one already does. `None` while the work goes on, when the
+/// run has not ended or when the parent is missing. `original` is the task the child was forked
+/// for; `allocate` names a new wake message from the thread and the message's ordinal, and
+/// `transfer_id` names the transfer from its kind, source and target threads.
+#[allow(clippy::too_many_arguments)]
+pub fn finalize_task<R: FinalizeReads>(
+    reads: &mut R,
+    child: &Child,
+    task: Record,
+    parent_id: &str,
+    original: &str,
+    now: &str,
+    allocate: impl FnOnce(&str, i64) -> String,
+    transfer_id: impl FnOnce(&str, &str, &str) -> String,
+) -> Result<Option<Finalized>, <R as Reads>::Error> {
+    let child_id = child.thread.id();
+    let task_id = text(&task, "id").unwrap_or_default().to_owned();
+    let transfers = reads.result_transfers(child_id, parent_id)?;
+    let cancelled_run = text(&task, "cancelledRunId");
+    let progress = child.task_progress(cancelled_run.is_none(), |run_id| {
+        reads.continuation_pending(run_id)
+    })?;
+    let cancel_awaits_work = progress.working && !progress.only_awaits_user_run;
+    if if cancelled_run.is_some() {
+        cancel_awaits_work
+    } else {
+        !progress.result_available
+    } {
+        return Ok(None);
+    }
+    let Some(child_run) = progress.result_run.as_ref() else {
+        return Ok(None);
+    };
+    let mut outcome = run_outcome(child_run);
+    let Some(mut status) = terminal_status(&outcome) else {
+        return Ok(None);
+    };
+    let child_run_id = text(child_run, "id").unwrap_or_default();
+    // A cancelled task's completed run ends it interrupted, as does a run its parent's Stop
+    // interrupted to end background work.
+    let cancelled = cancel_covers(child, cancelled_run, child_run);
+    let stopped = delivery_state(&task) == Some("disposed")
+        && reads.interrupt_requested(child_id, child_run_id)?;
+    if (cancelled || stopped) && status == "completed" {
+        status = "interrupted";
+        outcome = "interrupted".to_owned();
+    }
+    let already = transfers.iter().any(|transfer| {
+        let source = &at(transfer, "sourcePoint")["runId"];
+        source.as_str() == Some(child_run_id) || (task_id == original && source.is_null())
+    });
+    let Some(parent) = reads.thread(parent_id)? else {
+        return Ok(None);
+    };
+    let mut reported = child_run.clone();
+    reported.insert("status".into(), json!(outcome));
+    let result = result_for_run(reads, child, &reported)?;
+    let parent_run = match text(&task, "runId") {
+        Some(run_id) => reads.run(run_id)?,
+        None => None,
+    };
+    let mut changes = vec![
+        (
+            "providerThreadId",
+            at(child_run, "providerThreadId").clone(),
+        ),
+        ("status", json!(status)),
+        ("result", json!(result.text)),
+        ("completedAt", json!(now)),
+        ("updatedAt", json!(now)),
+    ];
+    // The cancelling parent gets no wake.
+    if cancelled {
+        changes.push(("cancelledRunId", json!(child_run_id)));
+        changes.push(("completionDelivery", delivery_value("disposed")));
+    }
+    let updated = task_with(&task, &changes);
+    let plan = plan_delivery(
+        reads,
+        &parent,
+        parent_run.as_ref(),
+        &task,
+        updated,
+        now,
+        allocate,
+    )?;
+
+    let driver = text(&task, "driver");
+    let mut events = vec![event(
+        "subagent.updated",
+        parent_id,
+        text(&task, "runId"),
+        Some(&task_id),
+        driver,
+        None,
+        now,
+        plan.task.clone(),
+    )];
+    events.extend(plan_events(&parent, &plan, now));
+    if let Some(mut node) = reads.node(parent_id, &task_id)? {
+        node.insert("status".into(), json!(status));
+        node.insert(
+            "providerThreadId".into(),
+            at(child_run, "providerThreadId").clone(),
+        );
+        node.insert("completedAt".into(), json!(now));
+        events.push(event(
+            "node.updated",
+            parent_id,
+            text(&node, "runId"),
+            Some(&task_id),
+            driver,
+            None,
+            now,
+            node.clone(),
+        ));
+    }
+    if let Some(mut item) = reads.task_item(parent_id, &task_id)? {
+        item.insert("status".into(), json!(status));
+        item.insert("result".into(), json!(result.text));
+        item.insert("completedAt".into(), json!(now));
+        item.insert("updatedAt".into(), json!(now));
+        events.push(event(
+            "turn-item.updated",
+            parent_id,
+            text(&item, "runId"),
+            text(&item, "nodeId"),
+            driver,
+            None,
+            now,
+            item.clone(),
+        ));
+    }
+    // An imported projection may already have the transfer but lack the
+    // task result. Repair the task without sending the transfer again.
+    if !already {
+        let mut point = match reads.source_point(child_id, child_run)? {
+            Value::Object(point) => point,
+            _ => Map::new(),
+        };
+        if let Some(item) = &result.turn_item_id {
+            point.insert("turnItemId".into(), json!(item));
+        }
+        let transfer = schemas::ordered(&[
+            (
+                "id",
+                json!(transfer_id("subagent_result", child_id, parent_id)),
+            ),
+            ("type", json!("subagent_result")),
+            ("sourceThreadId", json!(child_id)),
+            ("targetThreadId", json!(parent_id)),
+            ("sourcePoint", Value::Object(source_point_order(point))),
+            ("basePoint", Value::Null),
+            (
+                "sourceProviderInstanceId",
+                at(child_run, "providerInstanceId").clone(),
+            ),
+            (
+                "targetProviderInstanceId",
+                parent_run
+                    .as_ref()
+                    .and_then(|run| run.get("providerInstanceId").cloned())
+                    .or_else(|| parent.provider_instance_id().map(|id| json!(id)))
+                    .unwrap_or_default(),
+            ),
+            (
+                "targetRunId",
+                parent_run
+                    .as_ref()
+                    .map_or(Value::Null, |run| at(run, "id").clone()),
+            ),
+            ("status", json!("consumed")),
+            ("resolution", Value::Null),
+            ("createdBy", json!("system")),
+            ("error", Value::Null),
+            ("createdAt", json!(now)),
+            ("updatedAt", json!(now)),
+            ("consumedAt", json!(now)),
+        ]);
+        events.push(event(
+            "context-transfer.created",
+            parent_id,
+            parent_run.as_ref().and_then(|run| text(run, "id")),
+            None,
+            None,
+            text(child_run, "providerInstanceId"),
+            now,
+            transfer,
+        ));
+    }
+    Ok(Some(Finalized {
+        events,
+        offer: plan
+            .offer
+            .then(|| {
+                plan.parent_run
+                    .as_ref()
+                    .and_then(|run| text(run, "id"))
+                    .map(str::to_owned)
+            })
+            .flatten(),
+    }))
+}
+
+/// `releaseFinishedDelegateSessions`: the run whose result lets a finished delegate's own provider
+/// sessions go, once the child's work is done and no background task of a provider thread is
+/// still pending. `None` otherwise.
+pub fn release_run(child: &Child) -> Option<String> {
+    let progress = child.progress(false);
+    let pending_background = child.provider_threads.iter().any(|thread| {
+        thread
+            .get("pendingBackgroundTasks")
+            .and_then(Value::as_array)
+            .is_some_and(|tasks| !tasks.is_empty())
+    });
+    progress
+        .result_run
+        .as_ref()
+        .and_then(|run| text(run, "id"))
+        .filter(|_| progress.result_available && !pending_background)
+        .map(str::to_owned)
+}
+
+/// The detach of each of the child's `sessions` that is still live and hosts only its thread,
+/// with the command that answers it, once `run_id` released the delegate.
+pub fn release_plans(
+    child_id: &str,
+    run_id: &str,
+    sessions: &[BoundSession],
+    now: &str,
+) -> Vec<(String, Plan)> {
+    let reason = "Delegated task finished.";
+    sessions
+        .iter()
+        .filter(|session| {
+            session.status != "stopped" && session.status != "error" && !session.hosts_many_threads
+        })
+        .map(|session| {
+            let command_id = format!(
+                "command:system:delegated-task-release:{run_id}:{}",
+                session.id
+            );
+            let plan = Plan {
+                events: vec![detached_event(child_id, session, now, reason)],
+                effects: vec![detach_effect(&command_id, session, reason, false)],
+                ..Default::default()
+            };
+            (command_id, plan)
+        })
+        .collect()
+}
+
+/// `notificationTasks` and `delegatedCompletionNotification`: the notice the wake's turn item
+/// shows in place of its text, from the tasks of the run that delegated them. `notify` builds the
+/// notice from the wake's task ids, the parent run's id and that run's tasks; the tasks are read
+/// only when the wake names its parent run.
+pub fn wake_notification<R: Reads>(
+    reads: &mut R,
+    thread_id: &str,
+    completion: &Value,
+    notify: impl FnOnce(&[String], &str, &[Record]) -> Value,
+) -> Result<Option<Map<String, Value>>, R::Error> {
+    let Some(parent_run_id) = completion["parentRunId"].as_str() else {
+        return Ok(None);
+    };
+    let task_ids: Vec<String> = completion["taskIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect();
+    let tasks: Vec<Record> = reads
+        .tasks(thread_id)?
+        .into_iter()
+        .filter(|task| text(task, "runId") == Some(parent_run_id))
+        .collect();
+    Ok(match notify(&task_ids, parent_run_id, &tasks) {
+        Value::Object(notice) => Some(notice),
+        _ => None,
+    })
 }
 
 /// `subagentThreadTitle`: the title, else the task's text, at most 72 UTF-16 units, else a

@@ -1,9 +1,11 @@
 //! Invariants for `threads::delegation`: a task owns only its runs and what they hold, its
 //! progress never reports a result while it works and a pending restart holds it, a delivery
 //! claims, waits or disposes and reads only as far as it reached, a settled delivery is never
-//! claimed again, the wake's text inlines results within its budget, a child's title fits its cut
-//! without splitting a character, and only an event that may have ended a delegated thread's work
-//! sweeps it.
+//! claimed again, the wake's text inlines results within its budget, a task takes its result only
+//! once its work is done, only a subagent names its parent, a delegate lets go only of its own
+//! live sessions, a wake's notice reads only its run's tasks, a child's title fits its cut without
+//! splitting a character, and only an event that may have ended a delegated thread's work sweeps
+//! it.
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
@@ -14,11 +16,14 @@ use tern_server_wire::time::iso;
 
 use super::{CASES, Draw};
 use crate::threads::delegation::{
-    Child, Disposal, RESULT_INLINE_BYTES, Reads, Record, ResultReads, RunResult, delivery_state,
-    dispose_cohorts, dispose_queued_wake, finish_wake, plan_delivery, ran_after, result_for_run,
-    result_of_run, subagent_thread_title, sweeps, wake_detail,
+    Child, Disposal, FinalizeReads, RESULT_INLINE_BYTES, Reads, Record, ResultReads, RunResult,
+    cancel_covers, delivery_state, dispose_cohorts, dispose_queued_wake, finalize_task,
+    finish_wake, plan_delivery, ran_after, release_plans, release_run, result_for_run,
+    result_of_run, run_outcome, subagent_parent, subagent_thread_title, sweeps, terminal_status,
+    wake_detail, wake_notification,
 };
 use crate::threads::plan::Event;
+use crate::threads::work::BoundSession;
 
 const TASKS: &[&str] = &["A", "B"];
 const RUN_STATUSES: &[&str] = &[
@@ -1603,5 +1608,642 @@ fn invariant_a_disposal_ends_only_the_cohorts_it_covers_and_disposes_only_unsett
                 .filter(|event| event.kind == "subagent.updated")
                 .all(|event| state_of(event) == Some("disposed"))
         );
+    }
+}
+
+/// What finalizing a task reads: the parent's records, the child's results and the task's own
+/// records, with every read in one log so their order shows.
+#[derive(Default)]
+struct Finalizing {
+    parent: Parent,
+    results: Results,
+    transfers: Vec<Record>,
+    /// Runs whose restart continuation is still pending.
+    pending: HashSet<String>,
+    /// Runs that asked their provider turn to stop.
+    interrupted: HashSet<String>,
+    node: Option<Record>,
+    item: Option<Record>,
+    log: Vec<String>,
+}
+
+impl Reads for Finalizing {
+    type Error = Infallible;
+
+    fn message(&mut self, thread_id: &str, message_id: &str) -> Result<Option<Record>, Infallible> {
+        self.log.push("message".into());
+        self.parent.message(thread_id, message_id)
+    }
+
+    fn run(&mut self, run_id: &str) -> Result<Option<Record>, Infallible> {
+        self.log.push(format!("run:{run_id}"));
+        self.parent.run(run_id)
+    }
+
+    fn tasks(&mut self, thread_id: &str) -> Result<Vec<Record>, Infallible> {
+        self.log.push("tasks".into());
+        self.parent.tasks(thread_id)
+    }
+
+    fn message_count(&mut self, thread_id: &str) -> Result<i64, Infallible> {
+        self.log.push("count".into());
+        self.parent.message_count(thread_id)
+    }
+
+    fn thread_run(&mut self, thread_id: &str, run_id: &str) -> Result<Option<Record>, Infallible> {
+        self.log.push("thread-run".into());
+        self.parent.thread_run(thread_id, run_id)
+    }
+
+    fn capturing(&mut self, run_id: &str) -> Result<bool, Infallible> {
+        self.log.push("capturing".into());
+        self.parent.capturing(run_id)
+    }
+
+    fn thread(&mut self, thread_id: &str) -> Result<Option<Thread>, Infallible> {
+        self.log.push("thread".into());
+        self.parent.thread(thread_id)
+    }
+}
+
+impl ResultReads for Finalizing {
+    type Error = Infallible;
+
+    fn result_items(&mut self, thread_id: &str, run_id: &str) -> Result<Vec<Record>, Infallible> {
+        self.log.push("result".into());
+        self.results.result_items(thread_id, run_id)
+    }
+
+    fn assistant_messages(
+        &mut self,
+        thread_id: &str,
+        run_id: &str,
+    ) -> Result<Vec<Record>, Infallible> {
+        self.log.push("result".into());
+        self.results.assistant_messages(thread_id, run_id)
+    }
+
+    fn stop_notice(&mut self, thread_id: &str, run_id: &str) -> Result<Option<Record>, Infallible> {
+        self.log.push("result".into());
+        self.results.stop_notice(thread_id, run_id)
+    }
+
+    fn executed_model(
+        &mut self,
+        thread_id: &str,
+        attempt_id: &str,
+    ) -> Result<Option<String>, Infallible> {
+        self.log.push("result".into());
+        self.results.executed_model(thread_id, attempt_id)
+    }
+}
+
+impl FinalizeReads for Finalizing {
+    fn result_transfers(
+        &mut self,
+        child_id: &str,
+        parent_id: &str,
+    ) -> Result<Vec<Record>, Infallible> {
+        assert_eq!((child_id, parent_id), ("child", "parent"));
+        self.log.push("transfers".into());
+        Ok(self.transfers.clone())
+    }
+
+    fn continuation_pending(&mut self, run_id: &str) -> Result<bool, Infallible> {
+        self.log.push(format!("pending:{run_id}"));
+        Ok(self.pending.contains(run_id))
+    }
+
+    fn interrupt_requested(&mut self, child_id: &str, run_id: &str) -> Result<bool, Infallible> {
+        assert_eq!(child_id, "child");
+        self.log.push(format!("interrupt:{run_id}"));
+        Ok(self.interrupted.contains(run_id))
+    }
+
+    fn node(&mut self, thread_id: &str, node_id: &str) -> Result<Option<Record>, Infallible> {
+        assert_eq!(thread_id, "parent");
+        self.log.push(format!("node:{node_id}"));
+        Ok(self.node.clone())
+    }
+
+    fn task_item(&mut self, thread_id: &str, task_id: &str) -> Result<Option<Record>, Infallible> {
+        assert_eq!(thread_id, "parent");
+        self.log.push(format!("item:{task_id}"));
+        Ok(self.item.clone())
+    }
+
+    fn source_point(&mut self, thread_id: &str, run: &Record) -> Result<Value, Infallible> {
+        assert_eq!(thread_id, "child");
+        self.log.push("point".into());
+        Ok(json!({ "threadId": "child", "runId": run["id"], "providerThreadRef": "native" }))
+    }
+}
+
+/// The reads before the parent's: the transfers, then whether each run's restart is pending.
+fn before_parent(log: &[String]) -> usize {
+    log.iter()
+        .position(|read| !(read == "transfers" || read.starts_with("pending:")))
+        .unwrap_or(log.len())
+}
+
+#[test]
+fn invariant_a_task_takes_its_result_only_once_its_work_is_done_and_reads_only_as_far_as_it_reached()
+ {
+    let mut draw = Draw::new(0x5EED_2601);
+    for case in 0..CASES {
+        let mut child = child(&mut draw);
+        // A quarter of the time the original task's untagged work ended and only a held run the
+        // user queued is left, which a cancel does not wait for.
+        if draw.below(4) == 0 {
+            for run in &mut child.runs {
+                run.remove("delegatedTaskId");
+            }
+            let ordinal = child.runs.len() + 1;
+            child.runs.push(record(json!({
+                "id": "held",
+                "ordinal": ordinal,
+                "status": "queued",
+                "queueHeld": true,
+            })));
+            child
+                .messages
+                .push(record(json!({ "runId": "held", "createdBy": "user" })));
+        }
+        let results = results(&mut child, &mut draw);
+        for run in &mut child.runs {
+            if draw.below(2) == 0 {
+                let id = text(run, "id").unwrap().to_owned();
+                run.insert("providerThreadId".into(), json!(format!("pt:{id}")));
+                run.insert("providerInstanceId".into(), json!("claude"));
+            }
+        }
+        let original = child.thread.0["forkedFrom"]["nodeId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let task_id = *draw.pick(TASKS);
+        let mut store = Finalizing {
+            results,
+            ..Finalizing::default()
+        };
+        store.parent.thread = (draw.below(6) != 0).then(|| thread("parent", &mut draw));
+        let ids: Vec<String> = child
+            .runs
+            .iter()
+            .filter_map(|run| text(run, "id").map(str::to_owned))
+            .collect();
+        for id in &ids {
+            if draw.below(5) == 0 {
+                store.pending.insert(id.clone());
+            }
+            if draw.below(2) == 0 {
+                store.interrupted.insert(id.clone());
+            }
+        }
+        store.transfers = (0..draw.below(3))
+            .map(|_| {
+                let source = if draw.below(3) == 0 {
+                    Value::Null
+                } else {
+                    json!(draw.pick(&ids))
+                };
+                record(json!({ "sourcePoint": { "runId": source } }))
+            })
+            .collect();
+        let mut task = record(json!({
+            "id": task_id,
+            "threadId": "parent",
+            "origin": "app_owned",
+            "status": "running",
+            "driver": "claudeAgent",
+            "completionWake": *draw.pick(&["always", "settled_only"]),
+            "completionDelivery": draw.pick(&[None, Some("pending"), Some("disposed")]).map(|state| json!({ "state": state })),
+        }));
+        if draw.below(4) != 0 {
+            task.insert("runId".into(), json!("P"));
+        }
+        if draw.below(3) == 0 {
+            task.insert("cancelledRunId".into(), json!(draw.pick(&ids)));
+        }
+        if draw.below(4) != 0 {
+            // The parent run's cohort may already reserve a wake, queued or under way.
+            let cohort = match draw.below(3) {
+                0 => Value::Null,
+                1 => json!({ "disposition": "open", "nextGeneration": 2, "delivery": null }),
+                _ => {
+                    let status = *draw.pick(&["queued", "running"]);
+                    store.parent.messages.insert(
+                        "wake".into(),
+                        record(json!({ "id": "wake", "runId": "W", "text": "" })),
+                    );
+                    store.parent.runs.insert(
+                        "W".into(),
+                        record(json!({ "id": "W", "status": status, "userMessageId": "wake" })),
+                    );
+                    json!({
+                        "disposition": "open",
+                        "nextGeneration": 2,
+                        "delivery": { "generation": 1, "messageId": "wake", "taskIds": ["node:delegated-task:Z"] },
+                    })
+                }
+            };
+            store.parent.runs.insert(
+                "P".into(),
+                record(json!({
+                    "id": "P",
+                    "status": *draw.pick(&["running", "completed"]),
+                    "providerInstanceId": "codex",
+                    "delegatedCompletion": cohort,
+                })),
+            );
+        }
+        store.parent.tasks = vec![task.clone()];
+        if draw.below(2) == 0 {
+            store.node = Some(record(
+                json!({ "id": task_id, "runId": "P", "status": "running" }),
+            ));
+        }
+        if draw.below(2) == 0 {
+            store.item = Some(record(
+                json!({ "id": "item", "runId": "P", "nodeId": "n", "status": "running" }),
+            ));
+        }
+        let scoped = child.clone().for_task(task_id);
+        let mut allocated = 0;
+        let finalized = finalize_task(
+            &mut store,
+            &scoped,
+            task.clone(),
+            "parent",
+            &original,
+            "now",
+            |thread_id, ordinal| {
+                allocated += 1;
+                format!("message:{thread_id}:{ordinal}")
+            },
+            |kind, source, target| format!("transfer:{kind}:{source}:{target}"),
+        )
+        .unwrap();
+
+        // The task waits while its work goes on; a cancel waits only for work beyond a held run
+        // the user queued.
+        let cancelled_run = text(&task, "cancelledRunId");
+        let pending = store.pending.clone();
+        let progress = scoped
+            .task_progress(cancelled_run.is_none(), |run_id| {
+                Ok::<_, Infallible>(pending.contains(run_id))
+            })
+            .unwrap();
+        let waits = if cancelled_run.is_some() {
+            progress.working && !progress.only_awaits_user_run
+        } else {
+            !progress.result_available
+        };
+        let log = store.log.clone();
+        assert_eq!(log[0], "transfers", "case {case}");
+        let first = before_parent(&log);
+        let ended = progress
+            .result_run
+            .as_ref()
+            .and_then(|run| terminal_status(&run_outcome(run)));
+        if waits || ended.is_none() {
+            assert!(finalized.is_none(), "case {case}");
+            assert_eq!(first, log.len(), "case {case}: {log:?}");
+            assert_eq!(allocated, 0);
+            continue;
+        }
+        let run = progress.result_run.as_ref().unwrap();
+        let run_id = text(run, "id").unwrap();
+        // Only a task the parent's Stop disposed asks whether its run was interrupted.
+        let disposed = delivery_state(&task) == Some("disposed");
+        let mut at = first;
+        if disposed {
+            assert_eq!(log[at], format!("interrupt:{run_id}"), "case {case}");
+            at += 1;
+        }
+        assert_eq!(log[at], "thread", "case {case}: {log:?}");
+        if store.parent.thread.is_none() {
+            assert!(finalized.is_none(), "case {case}");
+            assert_eq!(log.len(), at + 1, "case {case}: {log:?}");
+            continue;
+        }
+        let finalized = finalized.unwrap_or_else(|| panic!("case {case}: {log:?}"));
+        let cancelled = cancel_covers(&scoped, cancelled_run, run);
+        let stopped = disposed && store.interrupted.contains(run_id);
+        let ended = ended.unwrap();
+        let status = if (cancelled || stopped) && ended == "completed" {
+            "interrupted"
+        } else {
+            ended
+        };
+        let mut reported = run.clone();
+        reported.insert(
+            "status".into(),
+            json!(if status == "interrupted" && ended == "completed" {
+                "interrupted".to_owned()
+            } else {
+                run_outcome(run)
+            }),
+        );
+        let result = {
+            let mut fresh = Finalizing {
+                results: std::mem::take(&mut store.results),
+                ..Finalizing::default()
+            };
+            result_for_run(&mut fresh, &scoped, &reported).unwrap()
+        };
+        // The task, its node and the parent's turn item end with the run's status.
+        let updated = &finalized.events[0];
+        assert_eq!(updated.kind, "subagent.updated", "case {case}");
+        assert_eq!(updated.payload["status"], status, "case {case}");
+        assert_eq!(
+            updated.payload["result"],
+            result.text.as_str(),
+            "case {case}"
+        );
+        assert_eq!(updated.payload["completedAt"], "now");
+        assert_eq!(
+            updated.payload.get("providerThreadId"),
+            Some(run.get("providerThreadId").unwrap_or(&Value::Null))
+        );
+        let node = finalized
+            .events
+            .iter()
+            .find(|event| event.kind == "node.updated");
+        assert_eq!(node.is_some(), store.node.is_some(), "case {case}");
+        if let Some(node) = node {
+            assert_eq!(node.payload["status"], status);
+        }
+        let item = finalized
+            .events
+            .iter()
+            .find(|event| event.kind == "turn-item.updated");
+        assert_eq!(item.is_some(), store.item.is_some(), "case {case}");
+        if let Some(item) = item {
+            assert_eq!(item.payload["status"], status);
+            assert_eq!(item.payload["result"], result.text.as_str());
+        }
+        // A cancel the run covers disposes the delivery: the cancelling parent gets no wake.
+        if cancelled {
+            assert_eq!(updated.payload["cancelledRunId"], run_id, "case {case}");
+            assert_eq!(delivery_state(&updated.payload), Some("disposed"));
+            assert!(finalized.offer.is_none(), "case {case}");
+        } else {
+            assert_eq!(
+                updated.payload.get("cancelledRunId"),
+                task.get("cancelledRunId")
+            );
+        }
+        // A wake is offered only for the task's own parent run, with the task claimed for it,
+        // exactly when its cohort changed and no queued wake was rewritten to carry the task.
+        let cohort_changed = finalized
+            .events
+            .iter()
+            .any(|event| event.kind == "run.updated" && event.payload["id"] == "P");
+        let rewritten = finalized
+            .events
+            .iter()
+            .any(|event| event.kind == "message.updated");
+        assert_eq!(
+            finalized.offer.is_some(),
+            cohort_changed && !rewritten,
+            "case {case}"
+        );
+        if let Some(offer) = &finalized.offer {
+            assert_eq!(offer, "P", "case {case}");
+            assert_eq!(delivery_state(&updated.payload), Some("claimed"));
+        }
+        // The result's transfer is sent once: never when one already cites the run, or the
+        // original task's untagged run.
+        let already = store.transfers.iter().any(|transfer| {
+            let source = &transfer["sourcePoint"]["runId"];
+            source.as_str() == Some(run_id) || (task_id == original && source.is_null())
+        });
+        let transfers: Vec<&Event> = finalized
+            .events
+            .iter()
+            .filter(|event| event.kind == "context-transfer.created")
+            .collect();
+        assert_eq!(transfers.len(), usize::from(!already), "case {case}");
+        assert_eq!(
+            log.iter().filter(|read| *read == "point").count(),
+            usize::from(!already),
+            "case {case}"
+        );
+        if let Some(transfer) = transfers.first() {
+            let point = &transfer.payload["sourcePoint"];
+            assert_eq!(point["runId"], run_id, "case {case}");
+            assert_eq!(
+                point.get("turnItemId").and_then(Value::as_str),
+                result.turn_item_id.as_deref(),
+                "case {case}"
+            );
+            assert_eq!(transfer.payload["status"], "consumed");
+            assert_eq!(
+                transfer.payload["id"],
+                "transfer:subagent_result:child:parent"
+            );
+            assert_eq!(
+                transfer.payload.get("sourceProviderInstanceId"),
+                Some(run.get("providerInstanceId").unwrap_or(&Value::Null))
+            );
+            let parent_run = text(&task, "runId").and_then(|id| store.parent.runs.get(id));
+            assert_eq!(
+                transfer.payload["targetRunId"],
+                parent_run.map_or(Value::Null, |run| run["id"].clone()),
+                "case {case}"
+            );
+        }
+        // The parent's node and turn item are read after its delivery, the source point last.
+        let node_read = log
+            .iter()
+            .position(|read| *read == format!("node:{task_id}"))
+            .unwrap();
+        assert_eq!(log[node_read + 1], format!("item:{task_id}"), "case {case}");
+        assert_eq!(
+            log.len(),
+            node_read + 2 + usize::from(!already),
+            "case {case}"
+        );
+        let parent_run_read = log.iter().position(|read| read.starts_with("run:"));
+        assert_eq!(
+            parent_run_read.is_some(),
+            text(&task, "runId").is_some(),
+            "case {case}: {log:?}"
+        );
+        if let Some(read) = parent_run_read {
+            assert!(log[at + 1..read].iter().all(|read| read == "result"));
+        }
+    }
+}
+
+#[test]
+fn invariant_only_a_subagent_forked_from_a_node_names_its_parent() {
+    let mut draw = Draw::new(0x5EED_2602);
+    for case in 0..CASES {
+        let mut fields = Map::new();
+        fields.insert("id".into(), json!("child"));
+        if draw.below(5) != 0 {
+            let mut lineage = Map::new();
+            if draw.below(5) != 0 {
+                lineage.insert("parentThreadId".into(), json!("parent"));
+            }
+            lineage.insert(
+                "relationshipToParent".into(),
+                json!(*draw.pick(&["subagent", "subagent", "side_chat", "fork"])),
+            );
+            fields.insert("lineage".into(), Value::Object(lineage));
+        }
+        if draw.below(5) != 0 {
+            let mut fork = Map::new();
+            if draw.below(5) != 0 {
+                fork.insert("nodeId".into(), json!("node:delegated-task:A"));
+            }
+            fork.insert(
+                "type".into(),
+                json!(*draw.pick(&["node", "node", "thread"])),
+            );
+            fields.insert("forkedFrom".into(), Value::Object(fork));
+        }
+        let shape = Value::Object(fields.clone());
+        let thread = Thread(fields);
+        let expected = shape["lineage"]["relationshipToParent"] == "subagent"
+            && shape["lineage"]["parentThreadId"].is_string()
+            && shape["forkedFrom"]["type"] == "node"
+            && shape["forkedFrom"]["nodeId"].is_string();
+        let named = subagent_parent(&thread);
+        assert_eq!(named.is_some(), expected, "case {case}: {shape}");
+        if let Some(named) = named {
+            assert_eq!(named, ("parent", "node:delegated-task:A"));
+        }
+    }
+}
+
+#[test]
+fn invariant_a_delegate_lets_go_only_of_its_own_live_sessions_once_its_result_is_ready() {
+    let mut draw = Draw::new(0x5EED_2603);
+    for case in 0..CASES {
+        let child = child(&mut draw);
+        let released = release_run(&child);
+        let progress = child.progress(false);
+        let background = child.provider_threads.iter().any(|thread| {
+            thread["pendingBackgroundTasks"]
+                .as_array()
+                .is_some_and(|tasks| !tasks.is_empty())
+        });
+        // Released only once the result is ready and no provider thread still runs background
+        // work, at the run it takes its result from.
+        match &released {
+            Some(run_id) => {
+                assert!(
+                    progress.result_available && !progress.working,
+                    "case {case}"
+                );
+                assert!(!background, "case {case}");
+                assert_eq!(
+                    progress.result_run.as_ref().and_then(|run| text(run, "id")),
+                    Some(run_id.as_str())
+                );
+            }
+            None => assert!(
+                !progress.result_available || background || progress.result_run.is_none(),
+                "case {case}"
+            ),
+        }
+        let sessions: Vec<BoundSession> = (0..draw.below(5))
+            .map(|index| BoundSession {
+                id: format!("s{index}"),
+                driver: "claudeAgent".into(),
+                provider_instance_id: "claude".into(),
+                status: draw
+                    .pick(&["running", "ready", "stopped", "error"])
+                    .to_string(),
+                switches_runtime_mode: false,
+                hosts_many_threads: draw.below(3) == 0,
+            })
+            .collect();
+        let plans = release_plans("child", "r0", &sessions, "now");
+        let live: Vec<&BoundSession> = sessions
+            .iter()
+            .filter(|session| {
+                !matches!(session.status.as_str(), "stopped" | "error")
+                    && !session.hosts_many_threads
+            })
+            .collect();
+        assert_eq!(plans.len(), live.len(), "case {case}");
+        let mut commands = HashSet::new();
+        for ((command_id, plan), session) in plans.iter().zip(&live) {
+            assert!(commands.insert(command_id.clone()), "case {case}");
+            assert!(command_id.contains("r0") && command_id.ends_with(&session.id));
+            assert_eq!(plan.events.len(), 1);
+            assert_eq!(plan.events[0].kind, "provider-session.detached");
+            assert_eq!(plan.events[0].thread_id, "child");
+            assert_eq!(plan.events[0].payload["providerSessionId"], session.id);
+            assert_eq!(plan.effects.len(), 1);
+            assert_eq!(plan.effects[0].request["providerSessionId"], session.id);
+            assert!(plan.effects[0].request.get("revokeMcpCredential").is_none());
+        }
+    }
+}
+
+#[test]
+fn invariant_a_wake_notice_reads_only_the_tasks_of_the_run_it_names() {
+    let mut draw = Draw::new(0x5EED_2604);
+    for case in 0..CASES {
+        let mut store = Parent {
+            tasks: parent_tasks(&mut draw),
+            ..Parent::default()
+        };
+        let mut completion = Map::new();
+        if draw.below(4) != 0 {
+            completion.insert("parentRunId".into(), json!(*draw.pick(&["P", "Q"])));
+        }
+        if draw.below(4) != 0 {
+            let ids: Vec<Value> = (0..draw.below(4))
+                .map(|index| {
+                    if draw.below(5) == 0 {
+                        json!(index)
+                    } else {
+                        json!(format!("node:delegated-task:{index}"))
+                    }
+                })
+                .collect();
+            completion.insert("taskIds".into(), Value::Array(ids));
+        }
+        let completion = Value::Object(completion);
+        let object = draw.below(3) != 0;
+        let mut called = None;
+        let notice = wake_notification(&mut store, "parent", &completion, |ids, run, tasks| {
+            called = Some((ids.to_vec(), run.to_owned(), tasks.to_vec()));
+            if object {
+                json!({ "kind": "delegated" })
+            } else {
+                Value::Null
+            }
+        })
+        .unwrap();
+        let Some(parent_run) = completion["parentRunId"].as_str() else {
+            assert!(notice.is_none() && called.is_none(), "case {case}");
+            assert!(store.asked.is_empty(), "case {case}");
+            continue;
+        };
+        assert_eq!(store.asked, [Asked::Tasks], "case {case}");
+        let (ids, run, tasks) = called.unwrap();
+        assert_eq!(run, parent_run);
+        let named: Vec<String> = completion["taskIds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(ids, named, "case {case}");
+        let own: Vec<Record> = store
+            .tasks
+            .iter()
+            .filter(|task| text(task, "runId") == Some(parent_run))
+            .cloned()
+            .collect();
+        assert_eq!(tasks, own, "case {case}");
+        assert_eq!(notice.is_some(), object, "case {case}");
     }
 }
