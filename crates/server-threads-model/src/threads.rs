@@ -1,25 +1,11 @@
-//! Thread decisions: what a command decides (`plan`), what each thread command does to a thread
-//! from the state read for it (`decide`, with the records it reads in `work`), what the queue
-//! commands decide (`control`), what stopping and interrupting a thread's work decides (`stop`),
-//! what answering a runtime request decides (`respond`), what automatic settlement decides
-//! (`settlement`), what usage-limit recovery decides (`limit_recovery`), what the pull request
-//! watch and link commands decide and which queued wakes stay current (`watches`), what the pull
-//! request sync and watches decide of the links they read (`pull_request_sync`,
-//! `pull_request_watch`), what a title generation reads and its completion writes (`titles`),
-//! what a delegated task's progress, result and delivery decide (`delegation`), and the palette
-//! visit a thread open records (`opens`).
+//! Thread decisions: what a title generation reads and its completion writes (`titles`). The
+//! rest, from what a command decides (`plan`) to what a delegated task's progress, result and
+//! delivery decide (`delegation`), are `tern-server-thread-commands-model`'s, re-exported here
+//! where they were.
 
-pub mod control;
-pub mod decide;
-pub mod delegation;
-pub mod limit_recovery;
-pub mod opens;
-pub mod plan;
-pub mod pull_request_sync;
-pub mod pull_request_watch;
-pub mod respond;
-pub mod settlement;
-pub mod stop;
+pub use tern_server_thread_commands_model::threads::{
+    control, decide, delegation, limit_recovery, opens, plan, pull_request_sync,
+    pull_request_watch, respond, settlement, stop, watches, work,
+};
+
 pub mod titles;
-pub mod watches;
-pub mod work;
