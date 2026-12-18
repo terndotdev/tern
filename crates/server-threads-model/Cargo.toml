@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-threads-model"
-description = "tern-server's thread and turn decisions as pure functions: what a command decides, the domain events a run decides, the child work it owns, how a streaming message is delivered, what a context handoff carries and which a run delivers, what recovery decides after a restart or shutdown and the events its reconcile builds, what rewinding a thread to a checkpoint decides, which threads settle on their own and when, the commands' and schemas' shapes and the palette visit a thread open records, with no I/O"
+description = "tern-server's thread and turn decisions as pure functions: what a command decides, the domain events a run decides, the child work it owns, how a streaming message is delivered, what a context handoff carries and which a run delivers, what recovery decides after a restart or shutdown and the events its reconcile builds, what rewinding a thread to a checkpoint decides, which threads settle on their own and when, whether a usage-limited thread is armed or resumed, the commands' and schemas' shapes and the palette visit a thread open records, with no I/O"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

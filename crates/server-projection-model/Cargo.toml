@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-projection-model"
-description = "tern-server's read model as pure functions: shell rows into thread shells, the shell stream's items, thread search's grading and a message's composer context, with no I/O"
+description = "tern-server's read model as pure functions: shell rows into thread shells, the shell stream's items, thread search's grading, a message's composer context and the usage-limit recovery a thread arms, with no I/O"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
