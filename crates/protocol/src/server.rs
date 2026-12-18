@@ -96,8 +96,18 @@ pub struct EnvironmentDescriptor {
     /// What the machine calls itself, such as its host name.
     #[serde(default)]
     pub label: Option<String>,
+    /// The machine's system. `None` from a server that does not say.
+    #[serde(default)]
+    pub platform: Option<EnvironmentPlatform>,
     #[serde(default)]
     pub capabilities: EnvironmentCapabilities,
+}
+
+/// The system a server runs on (`ExecutionEnvironmentPlatform`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct EnvironmentPlatform {
+    /// `darwin`, `linux`, `windows` or `unknown`.
+    pub os: String,
 }
 
 /// What the server can do beyond the protocol's core. Only the ones tern
@@ -359,6 +369,11 @@ pub struct ServerProvider {
     /// The version of the provider's CLI or runtime, as it reports it.
     #[serde(default)]
     pub version: Option<String>,
+    /// The CLI the server runs for the provider: the path the user set, the
+    /// bare name when it is on the server's `PATH`, or the full path of the
+    /// one it found elsewhere. Only tern's server says it, for Claude Code.
+    #[serde(default)]
+    pub binary_path: Option<String>,
     pub status: ProviderStatus,
     #[serde(default)]
     pub auth: Option<ProviderAuth>,

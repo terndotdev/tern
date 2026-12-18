@@ -26,6 +26,7 @@ pub fn providers() -> Vec<ServerProvider> {
         enabled: false,
         installed: false,
         version: None,
+        binary_path: None,
         status: ProviderStatus::Disabled,
         auth: None,
         message: None,
@@ -56,6 +57,7 @@ pub fn providers() -> Vec<ServerProvider> {
             enabled: true,
             installed: true,
             version: Some("0.98.0".into()),
+            binary_path: None,
             status: ProviderStatus::Ready,
             auth: Some(ProviderAuth {
                 status: AuthStatus::Authenticated,
@@ -74,6 +76,7 @@ pub fn providers() -> Vec<ServerProvider> {
             enabled: true,
             installed: true,
             version: Some("2.4.1".into()),
+            binary_path: None,
             status: ProviderStatus::Ready,
             auth: Some(ProviderAuth {
                 status: AuthStatus::Authenticated,
@@ -232,6 +235,7 @@ pub fn new_thread_config() -> ServerConfig {
         environment: Some(EnvironmentDescriptor {
             environment_id: "studio".into(),
             label: Some("Studio Mac".into()),
+            platform: None,
             capabilities: EnvironmentCapabilities {
                 new_thread_defaults: true,
                 project_thread_defaults: true,
