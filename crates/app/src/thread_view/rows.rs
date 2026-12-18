@@ -2006,7 +2006,8 @@ pub(super) const MESSAGE_GROUP: &str = "message";
 
 /// Markdown as the conversation shows it, as upstream's `.chat-markdown`
 /// (`index.css`): selectable, code blocks drawn by [`code_block`], images
-/// on lines of their own drawn by [`images::render_media`], in the style
+/// on lines of their own drawn by [`images::render_media`] and the others by
+/// [`images::InlineMedia`], in the style
 /// [`chat_style`](tern_conversation_view::markdown_style::chat_style) gives
 /// it. The body text is `foreground`.
 pub(super) fn markdown(
@@ -2037,6 +2038,7 @@ pub(super) fn markdown(
         }) as code_block::RunCommand
     });
     let media = images::MediaContext {
+        message: id.clone(),
         text: text.clone(),
         folder,
         view: view.clone(),
@@ -2059,6 +2061,7 @@ pub(super) fn markdown(
     .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
         code_block::render(&message, node, run.clone(), code_find.as_ref(), window, cx)
     })
+    .plugin(images::InlineMedia::new(media.clone()))
     .markdown_block_parser(images::parse_media)
     .markdown_block_renderer(images::MEDIA, move |node, window, cx| {
         images::render_media(&media, node, window, cx)
