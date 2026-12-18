@@ -358,7 +358,7 @@ Upstream's thread details panel (`ThreadDetailsPanel.tsx`): the thread's session
 
 ### Settings
 
-- **Search:** under the Back row, 12px in with a `sidebar_border` line below, the same field as the thread sidebar's search (`look::search_input`). `/` focuses it.
+- **Search:** under the Back row, 8px in from the sides and the top as the thread sidebar's search row, with a `sidebar_border` line 8px below it, the same field as the thread sidebar's search (`look::search_input`). `/` focuses it.
 - **Section list:** a muted 11px heading over each group, then a row per section with its 16px icon, `px_3 py_1p5`, `RADIUS_LG`. The shown section is `sidebar_accent` with a faint `ring` border and `font_medium`; the rest are `sidebar_foreground` at 60% and fill on hover.
 - **Title row:** 48px, as tall as the Back row beside it, with Orca's breadcrumb on one line: the page in muted text, a slash, then the section.
 - **Column:** at most 784px, `px_8 pt_6`, headed by the section's title in `text_sm font_semibold` and its help in muted `text_xs`.
