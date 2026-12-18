@@ -13,7 +13,8 @@ feature = "explorer"
 part = "logic"
 
 [features]
-# A fake project's folders, listed and searched, for the views' example.
+# A fake project's folders and files, listed, searched and read, for the
+# views' example.
 testing = []
 
 [dependencies]

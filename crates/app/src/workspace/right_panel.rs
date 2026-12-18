@@ -7,6 +7,7 @@ use std::rc::Rc;
 use gpui_kit::ScrollHandle;
 use tern_core::panel::launcher::{self, Offer, Place, Surface};
 use tern_core::panel::{PanelTab, ToolTab};
+use tern_explorer_view::files_tab;
 
 use crate::prefs::panels::{Dock, PanelMode, Surface as DockSurface};
 
@@ -425,7 +426,7 @@ impl Workspace {
                 .clone()
                 .into_any_element(),
             PanelTab::Tool(ToolTab::SourceControl) => self.render_source_control(cx),
-            PanelTab::Files(id) => self.render_files_tab(*id, window, cx)?,
+            PanelTab::Files(id) => files_tab::render(self, *id, window, cx)?,
             // Files opens as [`PanelTab::Files`].
             PanelTab::Tool(ToolTab::Explorer) => return None,
             PanelTab::Terminal(id) => self.render_panel_terminal(id, cx)?,

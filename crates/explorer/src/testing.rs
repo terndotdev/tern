@@ -1,5 +1,6 @@
-//! A fake project's folders, listed and searched as a server would, for
-//! examples and tests that run without one. Behind the `testing` feature.
+//! A fake project's folders and files, listed, searched and read as a
+//! server would, for examples and tests that run without one. Behind the
+//! `testing` feature.
 
 use tern_protocol::project::{
     EntryKind, ListEntriesInput, ListEntriesResult, ProjectEntry, SearchEntriesInput,
@@ -90,4 +91,17 @@ pub fn search(input: &SearchEntriesInput) -> SearchEntriesResult {
         entries: entries.into_iter().take(input.limit as usize).collect(),
         truncated,
     }
+}
+
+/// The text of the fake project's file at `path`, from the folder, as
+/// `projects.readFile` reads it: a few lines of its own for some files, and
+/// a line naming it for the rest.
+pub fn text(path: &str) -> String {
+    let own = match path {
+        "src/main.rs" => "fn main() {\n    tern::run();\n}\n",
+        "README.md" => "# tern\n\nA desktop client for coding agents.\n",
+        "Cargo.toml" => "[package]\nname = \"tern\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        _ => return format!("The text of {path}\n"),
+    };
+    own.to_owned()
 }
