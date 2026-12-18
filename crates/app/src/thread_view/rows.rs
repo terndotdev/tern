@@ -398,7 +398,12 @@ impl ThreadView {
         let _span = crate::perf::span("older page");
         match result {
             Ok(page) => {
+                // What showed at the top still shows once older rows land
+                // before it, though they bring the prompt that folds its turn
+                // or steps that join its group.
+                let top = self.top_of_rows();
                 if self.thread.apply_older(cursor, page) {
+                    self.keep_showing(&top);
                     self.set_rows(cx);
                 }
                 // A page that left the rows as they were tells the list
@@ -412,6 +417,44 @@ impl ThreadView {
             }
         }
         cx.notify();
+    }
+
+    /// What shows at the top of the loaded rows.
+    fn top_of_rows(&self) -> work_log::Top {
+        work_log::top(&self.conversation(), self.work_context())
+    }
+
+    /// Opens what would fold away `top`, what showed at the top of the rows
+    /// before older ones landed.
+    fn keep_showing(&mut self, top: &work_log::Top) {
+        let reopen = work_log::keep_showing(top, &self.conversation(), self.work_context());
+        self.open_turns.extend(reopen.turns);
+        self.open_groups.extend(reopen.group);
+    }
+
+    /// The conversation the server holds, without the notices muted.
+    fn conversation(&self) -> Vec<tern_conversation::timeline::Entry<'_>> {
+        tern_conversation::timeline::without_muted(
+            self.thread
+                .timeline_with(&self.fetched, self.folder.as_deref(), self.locale),
+            &self.muted_notices,
+        )
+    }
+
+    /// What the rows depend on beyond the conversation itself.
+    fn work_context(&self) -> work_log::Context<'_> {
+        work_log::Context {
+            runs: self
+                .thread
+                .projection
+                .as_ref()
+                .map(|projection| projection.runs.as_slice())
+                .unwrap_or_default(),
+            working: self.working(),
+            open_turns: &self.open_turns,
+            open_groups: &self.open_groups,
+            locale: self.locale,
+        }
     }
 
     /// Adds a frame of a running command's output.
