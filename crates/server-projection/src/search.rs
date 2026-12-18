@@ -22,19 +22,18 @@
 
 pub mod threads;
 
-pub use tern_server_projection_model::search::{matcher, query, snippet, text};
+pub use tern_server_projection_model::search::{matcher, query, rank, snippet, text};
 
-use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use self::matcher::{Matcher, Unsure};
 use self::query::Search;
-use crate::shell::schemas::opens;
+use self::rank::{Row, Subject, best_per_thread, id, rank, source};
 use tern_server_files::wire::Fields;
 use tern_server_store::{ReadError, Source};
 use tern_server_wire::schema::{js_trim, utf16_len};
@@ -44,12 +43,6 @@ const QUERY_MAX_LENGTH: usize = 200;
 const DEFAULT_LIMIT: usize = 50;
 /// Without the index, how many of the newest messages a search scans.
 const MESSAGE_SCAN_LIMIT: i64 = 20_000;
-const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
-const SEARCH_RECENCY_HALF_LIFE_MS: f64 = 14.0 * DAY_MS;
-const PICK_WINDOW_MS: f64 = 21.0 * DAY_MS;
-const PICK_PREFIX_MIN_LENGTH: usize = 3;
-const USE_BOOST_LIMIT: f64 = 2.5;
-const MESSAGE_PREFIX: f64 = 0.8;
 
 /// The input, as `OrchestrationV2SearchThreadsInput` decodes it.
 #[derive(Debug, PartialEq)]
@@ -158,44 +151,8 @@ fn message_matches<S: Source>(
     ranked
         .into_iter()
         .take(input.limit.unwrap_or(DEFAULT_LIMIT))
-        .map(|hit| {
-            let snippet = snippet::snippet(&hit.text, hit.offset).ok_or(Refusal::Row)?;
-            let row = hit.row;
-            let mut entry = Map::new();
-            entry.insert("threadId".to_owned(), Value::String(row.thread_id));
-            entry.insert("projectId".to_owned(), Value::String(row.project_id));
-            entry.insert("source".to_owned(), Value::String(row.source));
-            entry.insert("snippet".to_owned(), Value::String(snippet));
-            entry.insert(
-                "messageCreatedAt".to_owned(),
-                row.created_at.map_or(Value::Null, Value::String),
-            );
-            entry.insert("quality".to_owned(), js_number(hit.quality));
-            entry.insert("hits".to_owned(), Value::from(hit.hits));
-            entry.insert("messageId".to_owned(), Value::String(row.message_id));
-            Ok(Value::Object(entry))
-        })
+        .map(|hit| hit.entry().map_err(Refusal::from))
         .collect()
-}
-
-/// A number as `JSON.stringify` writes it.
-fn js_number(value: f64) -> Value {
-    if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
-        Value::from(value as i64)
-    } else {
-        Value::from(value)
-    }
-}
-
-/// A hit, as `SearchRow` decodes it.
-#[derive(Debug)]
-struct Row {
-    message_id: String,
-    thread_id: String,
-    project_id: String,
-    source: String,
-    text: String,
-    created_at: Option<String>,
 }
 
 /// The text of a column, or `Unsure` for one upstream's decode would refuse.
@@ -207,25 +164,6 @@ fn column_text(value: ValueRef<'_>) -> Result<Option<String>, Unsure> {
             .map_err(|_| Unsure),
         _ => Err(Unsure),
     }
-}
-
-fn id(value: ValueRef<'_>) -> Result<String, Unsure> {
-    let text = column_text(value)?.ok_or(Unsure)?;
-    let trimmed = js_trim(&text);
-    if trimmed.is_empty() {
-        return Err(Unsure);
-    }
-    Ok(trimmed.to_owned())
-}
-
-/// `toISOString`'s form, the only one whose `Date.parse` and `localeCompare`
-/// Rust reproduces.
-fn iso_millis(text: &str) -> Result<f64, Unsure> {
-    let time: jiff::Timestamp = text.parse().map_err(|_| Unsure)?;
-    if time.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string() != text {
-        return Err(Unsure);
-    }
-    Ok(time.as_millisecond() as f64)
 }
 
 // SQLite's ltrim needs the characters `isAttachmentOnlyBootstrapPrompt`'s `\s` matches.
@@ -457,14 +395,11 @@ fn hits(
             if !matches!(cell(row, 0)?, ValueRef::Integer(_)) {
                 return Err(Unsure);
             }
-            let source = column_text(cell(row, 4)?)?.ok_or(Unsure)?;
-            if source != "user" && source != "assistant" {
-                return Err(Unsure);
-            }
+            let source = source(column_text(cell(row, 4)?)?)?;
             Ok(Row {
-                message_id: id(cell(row, 1)?)?,
-                thread_id: id(cell(row, 2)?)?,
-                project_id: id(cell(row, 3)?)?,
+                message_id: id(column_text(cell(row, 1)?)?)?,
+                thread_id: id(column_text(cell(row, 2)?)?)?,
+                project_id: id(column_text(cell(row, 3)?)?)?,
                 source,
                 text: column_text(cell(row, 5)?)?.ok_or(Unsure)?,
                 created_at: column_text(cell(row, 6)?)?,
@@ -481,106 +416,6 @@ fn hits(
 /// The value at `index` of `row`, or `Unsure` for one SQLite could not give.
 fn cell<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<ValueRef<'a>, Unsure> {
     row.get_ref(index).map_err(|_| Unsure)
-}
-
-/// A thread's best message.
-struct Hit {
-    /// Its `messageCreatedAt` is `toISOString`'s form, or null.
-    row: Row,
-    /// The message as it reads, in UTF-16 units.
-    text: Vec<u16>,
-    quality: f64,
-    offset: usize,
-    hits: u64,
-}
-
-/// `(right ?? "").localeCompare(left ?? "")` for `toISOString` times, which
-/// sort as their text does.
-fn newer(left: &Option<String>, right: &Option<String>) -> Ordering {
-    let text = |time: &Option<String>| time.clone().unwrap_or_default();
-    text(right).cmp(&text(left))
-}
-
-/// The sign of a JavaScript comparator term, `None` for 0 or NaN, which `||`
-/// passes over.
-fn sign(term: f64) -> Option<Ordering> {
-    if term < 0.0 {
-        Some(Ordering::Less)
-    } else if term > 0.0 {
-        Some(Ordering::Greater)
-    } else {
-        None
-    }
-}
-
-/// One message per thread: the best word match, then what the user wrote,
-/// then the newest. Threads keep the order their first hit came in.
-fn best_per_thread(rows: Vec<Row>, matcher: &Matcher) -> Result<Vec<Hit>, Refusal> {
-    let mut best: Vec<Hit> = Vec::new();
-    let mut slots: HashMap<String, usize> = HashMap::new();
-    let compare = |left: &Hit, right: &Hit| {
-        sign(right.quality - left.quality)
-            .or_else(|| {
-                let other = |hit: &Hit| i32::from(hit.row.source != "user");
-                match other(left) - other(right) {
-                    0 => None,
-                    term => Some(term.cmp(&0)),
-                }
-            })
-            .unwrap_or_else(|| newer(&left.row.created_at, &right.row.created_at))
-    };
-    for row in rows {
-        let readable = snippet::readable(&row.text);
-        let text = text::units(&readable);
-        let Some(found) = matcher.grade(&readable, &text)? else {
-            continue;
-        };
-        if let Some(created) = &row.created_at {
-            iso_millis(created)?;
-        }
-        let hit = Hit {
-            row,
-            text,
-            quality: found.quality,
-            offset: found.offset,
-            hits: 1,
-        };
-        match slots.get(&hit.row.thread_id) {
-            None => {
-                slots.insert(hit.row.thread_id.clone(), best.len());
-                best.push(hit);
-            }
-            Some(&slot) => {
-                let current = &best[slot];
-                let hits = if hit.quality > current.quality {
-                    1
-                } else if hit.quality == current.quality {
-                    current.hits + 1
-                } else {
-                    current.hits
-                };
-                if compare(&hit, current) == Ordering::Less {
-                    best[slot] = Hit { hits, ..hit };
-                } else {
-                    best[slot].hits = hits;
-                }
-            }
-        }
-    }
-    Ok(best)
-}
-
-/// What ranking reads of a thread (`ThreadSearchSubject`).
-struct Subject {
-    /// The user's last message, in epoch milliseconds.
-    activity_at: Option<f64>,
-    opens: Option<Opens>,
-}
-
-struct Opens {
-    opened_at: f64,
-    score: f64,
-    picks: Vec<(Vec<u16>, f64)>,
 }
 
 /// Each thread's open stats and last user message, as upstream's second read
@@ -616,15 +451,9 @@ fn subjects(
     let mut subjects = HashMap::new();
     while let Some(row) = rows.next()? {
         let read = || -> Result<(String, Subject), Unsure> {
-            let thread_id = id(cell(row, 0)?)?;
-            let opens = column_text(cell(row, 1)?)?
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                .map(|value| opens(&value))
-                .and_then(|value| read_opens(&value));
-            let activity_at = column_text(cell(row, 2)?)?
-                .map(|text| iso_millis(&text))
-                .transpose()?;
-            Ok((thread_id, Subject { activity_at, opens }))
+            let thread_id = id(column_text(cell(row, 0)?)?)?;
+            let subject = Subject::read(column_text(cell(row, 1)?)?, column_text(cell(row, 2)?)?)?;
+            Ok((thread_id, subject))
         };
         match read() {
             Ok((thread_id, subject)) => {
@@ -634,102 +463,4 @@ fn subjects(
         }
     }
     Ok(Ok(subjects))
-}
-
-fn read_opens(value: &Value) -> Option<Opens> {
-    let object = value.as_object()?;
-    Some(Opens {
-        opened_at: object.get("openedAt")?.as_f64()?,
-        score: object.get("score")?.as_f64()?,
-        picks: object
-            .get("picks")?
-            .as_array()?
-            .iter()
-            .map(|pick| {
-                Some((
-                    text::units(pick.get("query")?.as_str()?),
-                    pick.get("at")?.as_f64()?,
-                ))
-            })
-            .collect::<Option<_>>()?,
-    })
-}
-
-fn decay(age: f64) -> f64 {
-    2f64.powf(-age.max(0.0) / SEARCH_RECENCY_HALF_LIFE_MS)
-}
-
-/// `threadUsageBoost`.
-fn usage_boost(subject: &Subject, now: f64) -> f64 {
-    let recency = subject
-        .activity_at
-        .map_or(0.0, |activity_at| decay(now - activity_at));
-    let opens = subject
-        .opens
-        .as_ref()
-        .map_or(0.0, |opens| opens.score * decay(now - opens.opened_at));
-    USE_BOOST_LIMIT.min(1.0 + recency + 0.5 * (1.0 + opens).log2())
-}
-
-/// `activePick`: when the thread was last picked for this query, while that
-/// pick lasts.
-fn picked_at(subject: &Subject, picked: &[u16], now: f64) -> f64 {
-    let prefix = picked.len() >= PICK_PREFIX_MIN_LENGTH;
-    let mut exact: Option<f64> = None;
-    let mut latest: Option<f64> = None;
-    for (query, at) in subject.opens.iter().flat_map(|opens| &opens.picks) {
-        if now - at > PICK_WINDOW_MS {
-            continue;
-        }
-        let same = query.as_slice() == picked;
-        if same && exact.is_none_or(|exact| *at > exact) {
-            exact = Some(*at);
-        }
-        if (same || (prefix && query.starts_with(picked)))
-            && latest.is_none_or(|latest| *at > latest)
-        {
-            latest = Some(*at);
-        }
-    }
-    exact.or(latest).unwrap_or(0.0)
-}
-
-/// `rankMessageMatches` with picks: word matches first; among them a pick,
-/// then the closer match, then hits and use, then the newer message.
-fn rank(
-    best: Vec<Hit>,
-    subjects: &HashMap<String, Subject>,
-    query: &str,
-    now: f64,
-    use_picks: bool,
-) -> Vec<Hit> {
-    let picked = query::picked_query(&query::fold_search_query(query));
-    let mut ranked: Vec<(Hit, f64, f64)> = best
-        .into_iter()
-        .filter_map(|hit| {
-            let subject = subjects.get(&hit.row.thread_id)?;
-            let weight = 1.0 + (1.0 + hit.hits as f64).log2();
-            let score = weight * usage_boost(subject, now);
-            let picked_at = if use_picks {
-                picked_at(subject, &picked, now)
-            } else {
-                0.0
-            };
-            Some((hit, picked_at, score))
-        })
-        .collect();
-    ranked.sort_by(
-        |(left, left_pick, left_score), (right, right_pick, right_score)| {
-            let word = |hit: &Hit| i32::from(hit.quality >= MESSAGE_PREFIX);
-            match word(right) - word(left) {
-                0 => None,
-                term => Some(term.cmp(&0)),
-            }
-            .or_else(|| sign(right_pick - left_pick))
-            .or_else(|| sign(right.quality - left.quality))
-            .or_else(|| sign(right_score - left_score))
-            .unwrap_or_else(|| newer(&left.row.created_at, &right.row.created_at))
-        },
-    );
-    ranked.into_iter().map(|(hit, _, _)| hit).collect()
 }

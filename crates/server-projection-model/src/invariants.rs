@@ -2,6 +2,8 @@
 //! failure names the input and runs again the same way.
 
 mod identity;
+mod legacy;
+mod search;
 
 use std::collections::HashSet;
 
