@@ -1,13 +1,14 @@
 //! Thread decisions: what a command decides (`plan`), what each thread command does to a thread
 //! from the state read for it (`decide`, with the records it reads in `work`), what the queue
 //! commands decide (`control`), what stopping and interrupting a thread's work decides (`stop`),
-//! what answering a runtime request decides (`respond`), and the palette visit a thread open
-//! records (`opens`).
+//! what answering a runtime request decides (`respond`), what automatic settlement decides
+//! (`settlement`), and the palette visit a thread open records (`opens`).
 
 pub mod control;
 pub mod decide;
 pub mod opens;
 pub mod plan;
 pub mod respond;
+pub mod settlement;
 pub mod stop;
 pub mod work;

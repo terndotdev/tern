@@ -6,7 +6,8 @@
 //! work decides in `stop`, what answering a runtime request decides in `respond`, what a
 //! context handoff carries and which a run delivers in `handoff`, what recovery decides after a
 //! restart or shutdown, with the cut work it notes, in `recovery`, the events its reconcile
-//! builds in `reconcile`, and what rewinding a thread to a checkpoint decides in `rollback`.
+//! builds in `reconcile`, what rewinding a thread to a checkpoint decides in `rollback`, and
+//! which threads settle on their own and when in `settlement`.
 
 use serde_json::{Value, json};
 
@@ -24,6 +25,7 @@ mod reconcile;
 mod recovery;
 mod respond;
 mod rollback;
+mod settlement;
 mod start;
 mod stop;
 
