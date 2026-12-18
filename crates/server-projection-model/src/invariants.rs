@@ -1,8 +1,12 @@
 //! The read model's invariants, each checked on many inputs drawn from a fixed seed, so a
 //! failure names the input and runs again the same way.
 
+mod bounded;
+mod history;
 mod identity;
+mod js;
 mod legacy;
+mod paging;
 mod projection;
 mod records;
 mod search;

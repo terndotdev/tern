@@ -1,7 +1,11 @@
 //! How a thread's history splits into pages (`orchestration-v2/threadHistoryPaging.ts`): the
 //! recent window a bounded snapshot holds, the older pages a cursor reads, and the cursors.
+//!
+//! `tern-server-projection` reads the rows and hands them in.
 
 use serde_json::{Map, Value, json};
+
+use crate::projection::{Projected, Record};
 
 /// `THREAD_HISTORY_PAGE_POLICY`.
 pub const MAX_USER_TURNS: usize = 10;
@@ -69,6 +73,26 @@ pub trait HistoryRow {
     fn source_thread_id(&self) -> &str;
     fn source_item_id(&self) -> &str;
     fn item(&self) -> &Self::Item;
+}
+
+impl HistoryRow for Projected {
+    type Item = Record;
+
+    fn position(&self) -> usize {
+        self.position
+    }
+
+    fn source_thread_id(&self) -> &str {
+        &self.source_thread_id
+    }
+
+    fn source_item_id(&self) -> &str {
+        &self.source_item_id
+    }
+
+    fn item(&self) -> &Record {
+        &self.item
+    }
 }
 
 /// `isThreadHistoryTurnStart`.
@@ -267,7 +291,7 @@ pub fn decode_cursor(text: &str) -> Result<Cursor, InvalidCursor> {
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /// `Buffer.toString("base64url")`: no padding.
-fn base64url(bytes: &[u8]) -> String {
+pub(crate) fn base64url(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let value = chunk
@@ -287,7 +311,7 @@ fn base64url(bytes: &[u8]) -> String {
 
 /// `Buffer.from(text, "base64url")`, which takes both alphabets, stops at padding and skips
 /// other characters.
-fn from_base64url(text: &str) -> Vec<u8> {
+pub(crate) fn from_base64url(text: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let (mut value, mut bits) = (0_u32, 0);
     for byte in text.bytes() {

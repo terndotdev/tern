@@ -12,9 +12,8 @@ use std::sync::Arc;
 
 use rusqlite::types::Value as Sql;
 use rusqlite::{OptionalExtension, Transaction};
-use serde_json::Value;
 use tern_server_projection_model::projection::{
-    Window, is_deleted, local_visible, sort_messages, through_run, with_inherited,
+    Window, cohort, is_deleted, local_visible, sort_messages, through_run, with_inherited,
     with_pending_cards,
 };
 
@@ -40,26 +39,6 @@ pub enum ReadError {
 impl From<rusqlite::Error> for ReadError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Sqlite(error)
-    }
-}
-
-impl super::paging::HistoryRow for Projected {
-    type Item = Record;
-
-    fn position(&self) -> usize {
-        self.position
-    }
-
-    fn source_thread_id(&self) -> &str {
-        &self.source_thread_id
-    }
-
-    fn source_item_id(&self) -> &str {
-        &self.source_item_id
-    }
-
-    fn item(&self) -> &Record {
-        &self.item
     }
 }
 
@@ -396,17 +375,6 @@ fn records(
         .collect()
 }
 
-/// `nullableStringField`.
-fn string_field(record: &Record, key: &str) -> Option<String> {
-    match record.get(key)? {
-        Value::Null => None,
-        Value::String(text) => Some(text.clone()),
-        Value::Bool(value) => Some(value.to_string()),
-        Value::Number(number) => Some(number.to_string()),
-        other => Some(js::stringify(other)),
-    }
-}
-
 /// `getForkSourceRunIds`: the source runs a fork inherited, as JSON.
 pub fn fork_source_run_ids(
     transaction: &Transaction<'_>,
@@ -472,13 +440,7 @@ fn read_projection(
     };
     // Unanchored local pages that fill the window come first, before inherited turns count.
     if let Some(window) = &local_window
-        && window.filled_without_turns(
-            projection.turn_items.len(),
-            projection
-                .turn_items
-                .iter()
-                .any(|item| super::paging::is_user_turn(&**item)),
-        )
+        && window.filled_without_turns(&projection.turn_items)
     {
         projection.visible_turn_items = local;
         return Ok(projection);
@@ -494,13 +456,7 @@ fn read_projection(
     // Filled local pages need only the inherited count for cursor positions.
     if let (Some(window), Some(source_window)) = (window, &source_window)
         && seen.is_empty()
-        && window.turns_filled(
-            local
-                .iter()
-                .filter(|row| super::paging::is_user_turn(&*row.item))
-                .count(),
-            super::paging::MAX_USER_TURNS,
-        )
+        && window.turns_filled(&local)
     {
         let counted = source_window.counted();
         let mut values = window_values(transaction, &source_id, &counted)?;
@@ -795,17 +751,7 @@ fn read_window_records(
     thread: Record,
     turn_items: Vec<Arc<Record>>,
 ) -> Result<Projection, ReadError> {
-    let cohort = |key: &str| {
-        let ids: Vec<String> = turn_items
-            .iter()
-            .filter_map(|item| string_field(item, key))
-            .collect();
-        #[expect(
-            clippy::expect_used,
-            reason = "Only a vector of strings is encoded into memory"
-        )]
-        serde_json::to_string(&ids).expect("strings encode")
-    };
+    let cohort = |key: &str| cohort(&turn_items, key);
     let run_ids = cohort("runId");
     let thread_value = Sql::Text(thread_id.to_owned());
     let node_ids = {

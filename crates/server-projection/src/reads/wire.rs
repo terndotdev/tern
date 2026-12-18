@@ -123,39 +123,6 @@ const CHECKPOINT_FIELDS: &[&str] = &[
     "capturedAt",
 ];
 
-pub const CONTEXT_HANDOFF_FIELDS: &[&str] = &[
-    "id",
-    "transferId",
-    "threadId",
-    "targetRunId",
-    "fromProviderThreadIds",
-    "toProviderThreadId",
-    "coveredRunOrdinals",
-    "strategy",
-    "status",
-    "summaryMessageId",
-    "summaryText",
-    "history",
-    "delivery",
-    "detailInTurnItem",
-    "createdByProviderInstanceId",
-    "createdAt",
-    "updatedAt",
-];
-
-pub const PLAN_FIELDS: &[&str] = &[
-    "id",
-    "threadId",
-    "runId",
-    "nodeId",
-    "status",
-    "detailInTurnItem",
-    "kind",
-    "markdown",
-    "steps",
-    "explanation",
-];
-
 /// `truncateDetail` with the detail budget; `None` stays `None`.
 fn truncate_detail(value: Option<&Value>) -> Option<Value> {
     value

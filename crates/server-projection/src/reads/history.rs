@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rusqlite::Transaction;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::bounded::row_bytes;
 use super::js;
@@ -19,6 +19,7 @@ use super::paging::{self, CursorRow, HistoryItem, HistoryRow, InvalidCursor, OLD
 use super::projection::{self, Projected, ReadError, Record};
 use super::visibility;
 use super::wire;
+use tern_server_projection_model::history;
 use tern_server_projection_model::projection::{
     InheritedRuns, inherited_visibility, local_visibility, run_ordinal,
 };
@@ -314,11 +315,7 @@ pub fn page(
         .collect();
     let sequence = projection::snapshot_sequence(transaction, thread_id)?;
     let policy = OLDER_PAGE_POLICY;
-    // Folding can hide the cursor's row; the page then ends at the first row kept from it on.
-    let end = match indexed.get(paging::find_cursor_end(&indexed, &cursor)) {
-        Some(row) => row.position,
-        None => indexed.len(),
-    };
+    let end = history::page_end(&indexed, &cursor);
     let page = paging::select_older_page(&indexed, end, sequence, &policy, |_| 0);
     let materialized = materialize(
         transaction,
@@ -337,10 +334,7 @@ pub fn page(
         .iter()
         .map(|index| &materialized[*index])
         .collect();
-    let requests = if bounded_rows
-        .iter()
-        .any(|row| row.item.kind() == "run_interrupt_result")
-    {
+    let requests = if history::holds_interrupt_results(&bounded_rows) {
         let missing =
             paging::missing_interrupt_requests(&indexed, bounded_rows.iter().map(|row| &*row.item));
         materialize(
@@ -351,17 +345,8 @@ pub fn page(
     } else {
         Vec::new()
     };
-    let rows: Vec<Projected> = requests
-        .into_iter()
-        .chain(bounded_rows.into_iter().cloned())
-        .enumerate()
-        .map(|(position, row)| Projected { position, ..row })
-        .collect();
-    let subagent_ids: Vec<&str> = rows
-        .iter()
-        .filter(|row| row.item.kind() == "subagent" && row.source_thread_id == thread_id)
-        .filter_map(|row| text(&row.item, "subagentId"))
-        .collect();
+    let rows = history::page_rows(requests, bounded_rows);
+    let subagent_ids = history::subagent_ids(&rows, thread_id);
     let subagents: Vec<Value> = if subagent_ids.is_empty() {
         Vec::new()
     } else {
@@ -387,43 +372,9 @@ pub fn page(
         }
         out
     };
-    let mut answer = Map::new();
-    answer.insert("snapshotSequence".into(), sequence.into());
-    answer.insert(
-        "items".into(),
-        Value::Array(
-            rows.iter()
-                .map(|row| {
-                    json!({
-                        "position": row.position,
-                        "visibility": row.visibility,
-                        "sourceThreadId": row.source_thread_id,
-                        "sourceItemId": row.source_item_id,
-                        "item": Value::Object((*row.item).clone()),
-                    })
-                })
-                .collect(),
-        ),
-    );
-    let next_cursor = if bounded.has_more_history {
-        bounded.next_cursor
-    } else {
-        page.next_cursor
-    };
-    answer.insert(
-        "nextCursor".into(),
-        next_cursor.map_or(Value::Null, Value::String),
-    );
-    answer.insert(
-        "hasMoreHistory".into(),
-        (bounded.has_more_history || page.has_more_history).into(),
-    );
-    if !subagents.is_empty() {
-        answer.insert("subagents".into(), Value::Array(subagents));
-    }
-    let mut answer = Value::Object(answer);
-    js::to_wire(&mut answer);
-    Ok(answer)
+    Ok(history::page_value(
+        sequence, &rows, page, bounded, subagents,
+    ))
 }
 
 /// `materializeHistoryRows`: each row's stored item, projected for the wire, at its place in

@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 
 use super::{CASES, Draw};
 use crate::projection::{
-    InheritedRuns, Projected, Projection, Record, Window, fork_marker, inherited_fork,
-    inherited_visibility, is_deleted, local_visible, run_ordinal, sort_messages_with, through_run,
-    visibility_item, with_inherited, with_pending_cards,
+    InheritedRuns, Projected, Projection, Record, Window, cohort, fork_marker, inherited_fork,
+    inherited_visibility, is_deleted, local_visible, run_ordinal, sort_messages_with, string_field,
+    through_run, visibility_item, with_inherited, with_pending_cards,
 };
 
 const RUNS: &[&str] = &["r0", "r1", "r2", "r3"];
@@ -629,24 +629,106 @@ fn invariant_a_source_window_keeps_the_limits_and_reads_through_the_forked_run()
     }
 }
 
+/// An item that starts a user turn or nearly does: another author, intent or type.
+fn maybe_user_turn(draw: &mut Draw, index: usize) -> (Arc<Record>, bool) {
+    let kind = *draw.pick(&[
+        "user_message",
+        "user_message",
+        "user_message",
+        "notification",
+    ]);
+    let intent = *draw.pick(&["turn_start", "queued_turn", "turn_start", "steer"]);
+    let author = *draw.pick(&["user", "user", "user", "agent"]);
+    let turn = kind == "user_message" && intent != "steer" && author == "user";
+    let item = record(json!({
+        "id": format!("i{index}"),
+        "type": kind,
+        "inputIntent": intent,
+        "createdBy": author,
+    }));
+    (Arc::new(item), turn)
+}
+
 #[test]
 fn invariant_a_window_is_filled_only_by_enough_rows_or_turns() {
     let mut draw = Draw::new(0x5EED_300C);
     for _ in 0..CASES {
-        let window = window(&mut draw);
-        let rows = draw.below(8);
-        let any_turn = draw.below(2) == 0;
+        let mut window = window(&mut draw);
+        window.user_turn_limit = draw.below(16) as i64;
+        let drawn: Vec<(Arc<Record>, bool)> = (0..draw.below(30))
+            .map(|index| maybe_user_turn(&mut draw, index))
+            .collect();
+        let items: Vec<Arc<Record>> = drawn.iter().map(|(item, _)| item.clone()).collect();
+        let turns = drawn.iter().filter(|(_, turn)| *turn).count();
         assert_eq!(
-            window.filled_without_turns(rows, any_turn),
-            window.row_limit > 0 && rows as i64 >= window.row_limit && !any_turn,
-            "{window:?} {rows} {any_turn}"
+            window.filled_without_turns(&items),
+            window.row_limit > 0 && items.len() as i64 >= window.row_limit && turns == 0,
+            "{window:?} {items:?}"
         );
-        let turns = draw.below(8);
-        let least = draw.below(6);
+        let rows: Vec<Projected> = items
+            .iter()
+            .enumerate()
+            .map(|(position, item)| Projected {
+                position,
+                visibility: "local",
+                source_thread_id: "t".to_owned(),
+                source_item_id: format!("i{position}"),
+                item: item.clone(),
+            })
+            .collect();
+        // A page's user turns are the least a window counts.
         assert_eq!(
-            window.turns_filled(turns, least),
-            turns >= least && turns as i64 >= window.user_turn_limit,
-            "{window:?} {turns} {least}"
+            window.turns_filled(&rows),
+            turns >= 10 && turns as i64 >= window.user_turn_limit,
+            "{window:?} {items:?}"
         );
+    }
+}
+
+#[test]
+fn invariant_a_cohort_names_each_items_field_as_text_in_order() {
+    let mut draw = Draw::new(0x5EED_300D);
+    let values = [
+        json!(null),
+        json!("r1"),
+        json!(""),
+        json!(true),
+        json!(7),
+        json!(1.5),
+        json!(["a", 1]),
+        json!({ "b": 2 }),
+    ];
+    for _ in 0..CASES {
+        let items: Vec<Arc<Record>> = (0..draw.below(6))
+            .map(|_| {
+                let mut item = Record::new();
+                if draw.below(4) > 0 {
+                    item.insert("runId".into(), draw.pick(&values).clone());
+                }
+                Arc::new(item)
+            })
+            .collect();
+        // Text as it is, other values as their JSON, null as nothing.
+        let expected: Vec<String> = items
+            .iter()
+            .filter_map(|item| match item.get("runId")? {
+                Value::Null => None,
+                Value::String(text) => Some(text.clone()),
+                other => Some(other.to_string()),
+            })
+            .collect();
+        for (item, text) in items
+            .iter()
+            .filter(|item| item.get("runId").is_some_and(|value| !value.is_null()))
+            .zip(&expected)
+        {
+            assert_eq!(string_field(item, "runId").as_ref(), Some(text));
+        }
+        assert_eq!(
+            cohort(&items, "runId"),
+            json!(expected).to_string(),
+            "{items:?}"
+        );
+        assert_eq!(string_field(&Record::new(), "runId"), None);
     }
 }

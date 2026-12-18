@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
+use crate::js;
+use crate::paging::{MAX_USER_TURNS, is_user_turn};
 use crate::visibility::{self, Visibility};
 
 pub type Record = Map<String, Value>;
@@ -102,17 +104,46 @@ impl Window {
         counted
     }
 
-    /// Whether the thread's own `rows`, with no user turn among them, fill the window, so its
+    /// Whether the thread's own `items`, with no user turn among them, fill the window, so its
     /// page comes before any inherited turn counts.
-    pub fn filled_without_turns(&self, rows: usize, any_user_turn: bool) -> bool {
-        self.row_limit > 0 && rows as i64 >= self.row_limit && !any_user_turn
+    pub fn filled_without_turns(&self, items: &[Arc<Record>]) -> bool {
+        self.row_limit > 0
+            && items.len() as i64 >= self.row_limit
+            && !items.iter().any(|item| is_user_turn(&**item))
     }
 
-    /// Whether the thread's own `user_turns` fill the window's turns, never fewer than `least`,
-    /// so a fork needs only the inherited count for cursor positions.
-    pub fn turns_filled(&self, user_turns: usize, least: usize) -> bool {
-        user_turns as i64 >= self.user_turn_limit.max(least as i64)
+    /// Whether the user turns among the thread's own visible `rows` fill the window's turns,
+    /// never fewer than a page's, so a fork needs only the inherited count for cursor
+    /// positions.
+    pub fn turns_filled(&self, rows: &[Projected]) -> bool {
+        let user_turns = rows.iter().filter(|row| is_user_turn(&*row.item)).count();
+        user_turns as i64 >= self.user_turn_limit.max(MAX_USER_TURNS as i64)
     }
+}
+
+/// `nullableStringField`: a field as text, and nothing when it is missing or null.
+pub fn string_field(record: &Record, key: &str) -> Option<String> {
+    match record.get(key)? {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(value) => Some(value.to_string()),
+        Value::Number(number) => Some(number.to_string()),
+        other => Some(js::stringify(other)),
+    }
+}
+
+/// The ids `key` names across a window's `items`, in their order, as the JSON list the
+/// window's record queries bind.
+pub fn cohort(items: &[Arc<Record>], key: &str) -> String {
+    let ids: Vec<String> = items
+        .iter()
+        .filter_map(|item| string_field(item, key))
+        .collect();
+    #[expect(
+        clippy::expect_used,
+        reason = "Only a vector of strings is encoded into memory"
+    )]
+    serde_json::to_string(&ids).expect("strings encode")
 }
 
 /// `inheritedRunFork`: the thread and run whose history the thread shows. Side chats show

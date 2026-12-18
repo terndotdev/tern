@@ -10,15 +10,14 @@
 mod bounded;
 mod events;
 mod history;
-mod js;
 mod listing;
-mod paging;
 mod projection;
 mod records;
 mod tool_output;
 mod wire;
 
 pub use tern_server_projection_model::visibility;
+use tern_server_projection_model::{js, paging};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
