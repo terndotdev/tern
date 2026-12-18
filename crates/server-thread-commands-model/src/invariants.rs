@@ -6,8 +6,9 @@
 //! threads settle on their own and when in `settlement`, what usage-limit recovery decides in
 //! `limit_recovery`, what the pull request watch and link commands decide and which queued wakes
 //! they leave current in `watches`, what the pull request sync and watches decide of the links
-//! they read in `pull_request_sync` and `pull_request_watch`, and what a delegated task's
-//! progress, result and delivery decide in `delegation`.
+//! they read in `pull_request_sync` and `pull_request_watch`, what a delegated task's
+//! progress, result and delivery decide in `delegation`, and what a thread launch decides
+//! of what it read in `launch`.
 
 use serde_json::Value;
 
@@ -17,6 +18,7 @@ mod control;
 mod decide;
 mod delegation;
 mod intake;
+mod launch;
 mod limit_recovery;
 mod pull_request_sync;
 mod pull_request_watch;

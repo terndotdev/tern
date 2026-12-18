@@ -31,13 +31,16 @@ use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 
-use super::decide::{Event, Plan, Refusal};
+use super::decide::{Plan, Refusal};
 use super::thread::{self, iso};
 use super::{Answer, Threads, commit, insert_receipt, read_receipt, records};
 use crate::assets::claims;
 use crate::turns::intake::{self, Create, Message, WORKSPACE_PREPARATION_INPUT};
+use tern_server_threads_model::threads::launch::{self as decided, Launched, ReleaseReads};
 use tern_server_vcs::checkpoints::folders::TRACKED_FOLDERS_MAX;
 use tern_server_wire::schema::js_trim;
+
+pub use tern_server_threads_model::threads::launch::Failure;
 
 /// The schema's literals.
 const SOURCES: &[&str] = &["web", "mobile", "mcp", "provider", "server"];
@@ -478,39 +481,13 @@ fn decode_as(input: &Value, caller: Caller) -> Result<Launch, Undecoded> {
     })
 }
 
-/// A failed step, as `ThreadLaunchError` names it.
-#[derive(Debug)]
-pub(super) struct Failure {
-    pub(super) operation: &'static str,
-    pub(super) cause: Value,
-}
-
-impl Failure {
-    pub(super) fn new(operation: &'static str, cause: impl Into<Value>) -> Self {
-        Self {
-            operation,
-            cause: cause.into(),
-        }
-    }
-
-    fn not_applied(operation: &'static str, what: &str) -> Self {
-        Self::new(operation, format!("tern-server does not apply {what} yet."))
-    }
-}
-
-/// Logs a launch that failed during `operation`, with why, which the answer carries only in its
+/// Logs a launch that failed during a step, with why, which the answer carries only in its
 /// cause.
-fn log_failure(command_id: &str, operation: &str, cause: &Value) {
-    let reason = match cause {
-        Value::String(reason) => reason.clone(),
-        _ => match cause.get("message").and_then(Value::as_str) {
-            Some(message) => message.to_owned(),
-            None => cause.to_string(),
-        },
-    };
+fn log_failure(command_id: &str, failure: &Failure) {
+    let reason = failure.reason();
     tracing::warn!(
         command = command_id,
-        step = operation,
+        step = failure.operation,
         reason,
         "a thread launch failed"
     );
@@ -518,34 +495,8 @@ fn log_failure(command_id: &str, operation: &str, cause: &Value) {
 
 /// `OrchestrationV2ThreadLaunchError` for a failed step.
 fn launch_error(launch: &Launch, failure: Failure) -> Value {
-    log_failure(&launch.command_id, failure.operation, &failure.cause);
-    let mut cause = json!({
-        "name": "ThreadLaunchError",
-        "message": format!(
-            "Thread launch {} failed during {}.",
-            launch.command_id, failure.operation
-        ),
-    });
-    cause["cause"] = failure.cause;
-    json!({
-        "_tag": "OrchestrationV2ThreadLaunchError",
-        "commandId": launch.command_id,
-        "projectId": launch.project_id,
-        "message": "Failed to launch thread",
-        "cause": cause,
-    })
-}
-
-/// What the launch's commit left.
-struct Launched {
-    sequence: i64,
-    /// The receipt existed already.
-    replayed: bool,
-    /// The first message's run, when it still waits on its workspace.
-    preparing_run: Option<String>,
-    /// Whether the launch is prepared: its run is waiting, or it is a first launch without a
-    /// message, whose workspace is still recorded.
-    prepare: bool,
+    log_failure(&launch.command_id, &failure);
+    decided::launch_error(&launch.command_id, &launch.project_id, failure)
 }
 
 /// The project's folder, unless it is gone.
@@ -596,6 +547,16 @@ pub(super) fn command_run(
     Ok(Some((run, preparing)))
 }
 
+/// Whether the thread has a message or a run.
+fn used(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Result<bool> {
+    transaction
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages WHERE thread_id = ?1) \
+             OR EXISTS (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ?1)",
+        )?
+        .query_row([thread_id], |row| row.get(0))
+}
+
 /// `validateReusableThread`: only an empty active thread of the launch's project can change
 /// workspace during a launch.
 fn reusable(
@@ -603,29 +564,14 @@ fn reusable(
     thread_id: &str,
     project_id: &str,
 ) -> rusqlite::Result<Result<(), Failure>> {
-    let Some(Ok(thread)) = thread::read(transaction, thread_id)? else {
-        return Ok(Err(Failure::new(
-            "update-thread",
-            json!({
-                "name": "ProjectionStoreThreadNotFoundError",
-                "message": format!("Thread {thread_id} was not found."),
-            }),
-        )));
-    };
-    let used: bool = transaction
-        .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages WHERE thread_id = ?1) \
-             OR EXISTS (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ?1)",
-        )?
-        .query_row([thread_id], |row| row.get(0))?;
-    if thread.text("projectId") != Some(project_id) || thread.archived() || thread.deleted() || used
-    {
-        return Ok(Err(Failure::new(
-            "update-thread",
-            "Only an empty active thread in the target project can change workspace during launch.",
-        )));
-    }
-    Ok(Ok(()))
+    let thread = thread::read(transaction, thread_id)?.and_then(Result::ok);
+    let used = used(transaction, thread_id)?;
+    Ok(decided::reusable(
+        thread.as_ref(),
+        thread_id,
+        project_id,
+        used,
+    ))
 }
 
 /// `thread.metadata.update` with `expectedEmpty`: a launch claims a thread it reuses.
@@ -634,50 +580,9 @@ fn claim_empty(
     thread_id: &str,
     now: i64,
 ) -> rusqlite::Result<Result<Plan, Refusal>> {
-    let mut thread = match thread::read(transaction, thread_id)? {
-        None => return Ok(Err(Refusal::Missing)),
-        Some(Err(_)) => {
-            return Ok(Err(Refusal::NotApplied(
-                "a thread whose stored payload Rust cannot write back exactly".to_owned(),
-            )));
-        }
-        Some(Ok(thread)) => thread,
-    };
-    if thread.deleted() {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Thread {thread_id} is deleted."
-        ))));
-    }
-    let used: bool = transaction
-        .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages WHERE thread_id = ?1) \
-             OR EXISTS (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ?1)",
-        )?
-        .query_row([thread_id], |row| row.get(0))?;
-    if used {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Thread {thread_id} is no longer empty."
-        ))));
-    }
-    let now = iso(now);
-    thread.set("updatedAt", json!(now));
-    let Ok(payload) = thread.encode() else {
-        return Ok(Err(Refusal::NotApplied(
-            "a thread Rust cannot write exactly".to_owned(),
-        )));
-    };
-    Ok(Ok(Plan {
-        events: vec![Event {
-            kind: "thread.metadata-updated",
-            thread_id: thread_id.to_owned(),
-            provider_instance_id: thread.provider_instance_id().map(str::to_owned),
-            occurred_at: now,
-            thread: Some(payload.clone()),
-            payload,
-            ..Event::default()
-        }],
-        ..Plan::default()
-    }))
+    let thread = thread::read(transaction, thread_id)?;
+    let used = used(transaction, thread_id)?;
+    Ok(decided::claim_empty(thread, thread_id, used, now))
 }
 
 /// Commits an internal command (a launch's preparation, a title's completion) as upstream's
@@ -715,12 +620,10 @@ pub(crate) fn commit_internal(
             let committed = commit(transaction, command_id, thread_id, command_type, &plan)?;
             return Ok(Ok(committed.sequence));
         }
-        Err(Refusal::NotApplied(what)) => return Ok(Err(what)),
-        Err(Refusal::Missing) => {
-            format!("No orchestration projection exists for thread {thread_id}.")
-        }
-        Err(Refusal::Dispatch(cause)) => cause,
-        Err(Refusal::Failed { message, .. } | Refusal::Caused { message, .. }) => message,
+        Err(refusal) => match decided::rejection(thread_id, refusal) {
+            Ok(message) => message,
+            Err(what) => return Ok(Err(what)),
+        },
     };
     let sequence = records::latest_sequence(transaction, thread_id)?;
     insert_receipt(
@@ -751,12 +654,7 @@ pub(super) fn current_branch(root: &str) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    let text = String::from_utf8(output.stdout).ok()?;
-    let branch = text
-        .trim_matches(|c: char| c.is_ascii_whitespace())
-        .strip_prefix("refs/heads/")
-        .unwrap_or(text.trim_matches(|c: char| c.is_ascii_whitespace()));
-    (!branch.is_empty()).then(|| branch.to_owned())
+    decided::checked_out_branch(&String::from_utf8(output.stdout).ok()?)
 }
 
 pub(super) fn record(
@@ -772,44 +670,36 @@ pub(super) fn record(
 }
 
 /// `dispatchPreparedRunRelease`: the run's checkpoint scope, its preparation item completed, the
-/// run starting, and the effect that starts its turn.
+/// run starting, and the effect that starts its turn, decided of the run's records, its thread
+/// and where its turns run.
 pub(super) fn release(
     transaction: &Transaction<'_>,
     command_id: &str,
     thread_id: &str,
     run_id: &str,
 ) -> rusqlite::Result<Result<Plan, Refusal>> {
-    let not_waiting = || {
-        Ok(Err(Refusal::Dispatch(format!(
-            "Run {run_id} is not awaiting workspace preparation."
-        ))))
-    };
-    let Some(run) = record(
+    let run = record(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_runs WHERE run_id = ?1",
         run_id,
-    )?
-    else {
-        return not_waiting();
-    };
-    let text = |record: &Map<String, Value>, key: &str| {
-        record
-            .get(key)
-            .and_then(Value::as_str)
+    )?;
+    let id = |key: &str| {
+        run.as_ref()
+            .map(|run| decided::text(run, key))
             .unwrap_or_default()
-            .to_owned()
     };
     let node = record(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_nodes WHERE node_id = ?1",
-        &text(&run, "rootNodeId"),
+        &id("rootNodeId"),
     )?;
     let provider_thread = record(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_provider_threads \
          WHERE provider_thread_id = ?1",
-        &text(&run, "providerThreadId"),
-    )?;
+        &id("providerThreadId"),
+    )?
+    .is_some();
     let item: Option<Map<String, Value>> = transaction
         .prepare_cached(
             "SELECT payload_json FROM orchestration_v2_projection_turn_items \
@@ -826,80 +716,28 @@ pub(super) fn release(
         .prepare_cached(
             "SELECT 1 FROM orchestration_v2_projection_run_attempts WHERE attempt_id = ?1",
         )?
-        .exists([text(&run, "activeAttemptId")])?;
-    let (Some(mut node), Some(_), Some(mut item), true) = (node, provider_thread, item, attempt)
-    else {
-        return not_waiting();
+        .exists([id("activeAttemptId")])?;
+    let thread = thread::read(transaction, thread_id)?;
+    let cwd = match &thread {
+        Some(Ok(thread)) => intake::workspace(transaction, thread)?,
+        _ => None,
     };
-    if run.get("status").and_then(Value::as_str) != Some("preparing") {
-        return not_waiting();
-    }
-    let thread = match thread::read(transaction, thread_id)? {
-        Some(Ok(thread)) => thread,
-        None => return Ok(Err(Refusal::Missing)),
-        Some(Err(_)) => {
-            return Ok(Err(Refusal::NotApplied(
-                "a thread whose stored payload Rust cannot write back exactly".to_owned(),
-            )));
-        }
-    };
-    let Some(cwd) = intake::workspace(transaction, &thread)? else {
-        return Ok(Err(Refusal::Dispatch(
-            "The thread's project is gone.".to_owned(),
-        )));
-    };
-    let now = iso(Timestamp::now().as_millisecond());
-    let instance = run
-        .get("providerInstanceId")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let node_id = text(&node, "id");
-    let scoped = |kind: &'static str, payload: Map<String, Value>| Event {
-        kind,
-        thread_id: thread_id.to_owned(),
-        run_id: Some(run_id.to_owned()),
-        node_id: Some(node_id.clone()),
-        provider_instance_id: instance.clone(),
-        occurred_at: now.clone(),
-        payload,
-        ..Event::default()
-    };
-    let scope_id = crate::turns::ids::root_scope(thread_id);
-    let scope = crate::turns::schemas::ordered(&[
-        ("id", json!(scope_id)),
-        ("threadId", json!(thread_id)),
-        ("runId", json!(run_id)),
-        ("nodeId", json!(node_id)),
-        ("parentScopeId", Value::Null),
-        ("providerThreadId", json!(text(&run, "providerThreadId"))),
-        ("kind", json!("root_run")),
-        ("ordinalWithinParent", json!(0)),
-        ("advancesAppRunCount", json!(true)),
-        ("cwd", json!(cwd)),
-        ("createdAt", json!(now)),
-    ]);
-    node.insert("checkpointScopeId".into(), json!(scope_id));
-    item.insert("status".into(), json!("completed"));
-    item.insert("title".into(), json!("Workspace ready"));
-    item.insert("output".into(), json!("Workspace preparation completed."));
-    item.insert("exitCode".into(), json!(0));
-    item.insert("completedAt".into(), json!(now));
-    item.insert("updatedAt".into(), json!(now));
-    let mut started = run.clone();
-    started.insert("status".into(), json!("starting"));
-    Ok(Ok(Plan {
-        events: vec![
-            scoped("checkpoint-scope.created", scope),
-            scoped("node.updated", node),
-            scoped("turn-item.updated", item),
-            scoped("run.updated", started),
-        ],
-        effects: vec![super::decide::Effect {
-            id: format!("effect:{command_id}:provider-turn.start:{run_id}"),
-            request: json!({ "type": "provider-turn.start", "runId": run_id }),
-        }],
-        ..Plan::default()
-    }))
+    Ok(decided::release(
+        command_id,
+        thread_id,
+        run_id,
+        &crate::turns::ids::root_scope(thread_id),
+        ReleaseReads {
+            run,
+            node,
+            provider_thread,
+            item,
+            attempt,
+            thread,
+            cwd,
+        },
+        Timestamp::now().as_millisecond(),
+    ))
 }
 
 /// The launches whose preparation is scheduled (`reservePreparation`).
@@ -1010,13 +848,11 @@ impl Threads {
                 "name": "AttachmentClaimError",
                 "message": "Uploaded attachments need a thread id at launch.",
             });
-            return Answer::Exit(Err(json!({
-                "_tag": "OrchestrationV2ThreadLaunchError",
-                "commandId": launch.command_id,
-                "projectId": launch.project_id,
-                "message": error["message"],
-                "cause": error,
-            })));
+            return Answer::Exit(Err(decided::launch_refusal(
+                &launch.command_id,
+                &launch.project_id,
+                error,
+            )));
         }
         // The thread and message ids a launch names none of: those its receipt recorded, or new.
         let this = self.clone();
@@ -1083,14 +919,11 @@ impl Threads {
                     claimed_paths = claimed.paths;
                 }
                 Err(error) => {
-                    let error = error.to_json();
-                    return Answer::Exit(Err(json!({
-                        "_tag": "OrchestrationV2ThreadLaunchError",
-                        "commandId": launch.command_id,
-                        "projectId": launch.project_id,
-                        "message": error["message"],
-                        "cause": error,
-                    })));
+                    return Answer::Exit(Err(decided::launch_refusal(
+                        &launch.command_id,
+                        &launch.project_id,
+                        error.to_json(),
+                    )));
                 }
             }
         }
@@ -1210,14 +1043,9 @@ impl Threads {
         launch: &Launch,
     ) -> rusqlite::Result<Result<(String, Option<String>), Failure>> {
         self.db.read(|transaction| {
-            if project_root(transaction, &launch.project_id)?.is_none() {
-                return Ok(Err(Failure::new("resolve-project", "Project not found.")));
-            }
-            if launch.reuse && launch.thread_id.is_empty() {
-                return Ok(Err(Failure::new(
-                    "update-thread",
-                    "Reusing an existing thread requires a thread id.",
-                )));
+            let project_found = project_root(transaction, &launch.project_id)?.is_some();
+            if let Err(failure) = decided::target(project_found, launch.reuse, &launch.thread_id) {
+                return Ok(Err(failure));
             }
             let mut thread_id = launch.thread_id.clone();
             if thread_id.is_empty() {
@@ -1226,15 +1054,12 @@ impl Threads {
                 });
                 thread_id = match receipt {
                     Some(receipt) => {
-                        let Some(Ok(thread)) = thread::read(transaction, &receipt.thread_id)?
-                        else {
-                            return Ok(Err(Failure::new("create-thread", "Thread not found.")));
-                        };
-                        if thread.text("projectId") != Some(launch.project_id.as_str()) {
-                            return Ok(Err(Failure::new(
-                                "resolve-project",
-                                "Project identity changed.",
-                            )));
+                        let thread =
+                            thread::read(transaction, &receipt.thread_id)?.and_then(Result::ok);
+                        if let Err(failure) =
+                            decided::receipt_thread(thread.as_ref(), &launch.project_id)
+                        {
+                            return Ok(Err(failure));
                         }
                         receipt.thread_id
                     }
@@ -1261,16 +1086,14 @@ impl Threads {
             let receipt = read_receipt(transaction, &launch.command_id)?;
             let claim = match receipt {
                 Some(receipt) if receipt.status != "accepted" => {
-                    return Ok(Err(Failure::new(
-                        if launch.reuse { "update-thread" } else { "create-thread" },
-                        json!({
-                            "name": "OrchestratorCommandPreviouslyRejectedError",
-                            "message": format!(
-                                "Command {} was previously rejected: {}",
-                                launch.command_id,
-                                receipt.error.unwrap_or_else(|| "Previously rejected.".to_owned())
-                            ),
-                        }),
+                    return Ok(Err(decided::previously_rejected(
+                        if launch.reuse {
+                            "update-thread"
+                        } else {
+                            "create-thread"
+                        },
+                        &launch.command_id,
+                        receipt.error,
                     )));
                 }
                 Some(receipt) => Claim {
@@ -1280,13 +1103,11 @@ impl Threads {
                 None => {
                     // A new No project launch works in a folder of its own, which
                     // `scratch_folder` made; without one it would share the folder of them all.
-                    if is_scratch_root(&self.state_dir, &root)
-                        && matches!(launch.strategy, Strategy::Root { .. })
-                    {
-                        return Ok(Err(Failure::not_applied(
-                            "create-thread",
-                            "a launch into the No project's own folder",
-                        )));
+                    if let Some(failure) = decided::scratch_root_refusal(
+                        is_scratch_root(&self.state_dir, &root),
+                        matches!(launch.strategy, Strategy::Root { .. }),
+                    ) {
+                        return Ok(Err(failure));
                     }
                     if launch.reuse
                         && let Err(failure) =
@@ -1300,43 +1121,29 @@ impl Threads {
                     }
                 }
             };
-            let thread_matches = thread::read(transaction, &launch.thread_id)?
-                .and_then(Result::ok)
-                .is_some_and(|thread| thread.text("projectId") == Some(launch.project_id.as_str()));
-            if !thread_matches {
-                return Ok(Err(Failure::new("resolve-project", "Project identity changed.")));
+            let claimed = thread::read(transaction, &launch.thread_id)?.and_then(Result::ok);
+            if let Err(failure) = decided::claimed_thread(claimed.as_ref(), &launch.project_id) {
+                return Ok(Err(failure));
             }
             let Some(message) = &launch.message else {
-                return Ok(Ok(Launched {
-                    sequence: claim.sequence,
-                    replayed: claim.replayed,
-                    preparing_run: None,
-                    prepare: !claim.replayed,
-                }));
+                return Ok(Ok(Launched::without_message(
+                    claim.sequence,
+                    claim.replayed,
+                )));
             };
             // A new thread's claim carries its first message; a reused thread, or a replayed claim
             // that carried none, takes it in a command of its own.
-            if let Some((run, preparing)) = command_run(transaction, &launch.command_id)? {
-                return Ok(Ok(Launched {
-                    sequence: claim.sequence,
-                    replayed: claim.replayed,
-                    preparing_run: preparing.then_some(run),
-                    prepare: preparing,
-                }));
+            if let Some(run) = command_run(transaction, &launch.command_id)? {
+                return Ok(Ok(Launched::with_run(claim.sequence, claim.replayed, run)));
             }
             let message_command = format!("{}:initial-message", launch.command_id);
             let (sequence, replayed) = match read_receipt(transaction, &message_command)? {
                 Some(receipt) if receipt.status == "accepted" => (receipt.result_sequence, true),
                 Some(receipt) => {
-                    return Ok(Err(Failure::new(
+                    return Ok(Err(decided::previously_rejected(
                         "dispatch-message",
-                        json!({
-                            "name": "OrchestratorCommandPreviouslyRejectedError",
-                            "message": format!(
-                                "Command {message_command} was previously rejected: {}",
-                                receipt.error.unwrap_or_else(|| "Previously rejected.".to_owned())
-                            ),
-                        }),
+                        &message_command,
+                        receipt.error,
                     )));
                 }
                 None => {
@@ -1344,19 +1151,10 @@ impl Threads {
                     // modes; the message is refused under the thread's lock.
                     if let Some(limit) = &launch.limit
                         && let Some(Ok(thread)) = thread::read(transaction, &launch.thread_id)?
-                        && let Some(refusal) = limit.refusal(
-                            &launch.thread_id,
-                            thread.text("runtimeMode").unwrap_or_default(),
-                            thread.text("interactionMode").unwrap_or_default(),
-                        )
+                        && let Some(failure) =
+                            decided::mode_limit_failure(limit, &launch.thread_id, &thread)
                     {
-                        let Refusal::Caused { message, .. } = refusal else {
-                            unreachable!("a limit refuses with its error");
-                        };
-                        return Ok(Err(Failure::new(
-                            "dispatch-message",
-                            json!({ "name": "OrchestratorThreadAboveModeLimitError", "message": message }),
-                        )));
+                        return Ok(Err(failure));
                     }
                     let mut message = message.clone();
                     message.limit = launch.limit.clone();
@@ -1381,18 +1179,10 @@ impl Threads {
                     }
                 }
             };
-            let Some((run, preparing)) = command_run(transaction, &message_command)? else {
-                return Ok(Err(Failure::new(
-                    "dispatch-message",
-                    "Initial message was accepted without a durable run.",
-                )));
+            let Some(run) = command_run(transaction, &message_command)? else {
+                return Ok(Err(decided::runless_message()));
             };
-            Ok(Ok(Launched {
-                sequence,
-                replayed,
-                preparing_run: preparing.then_some(run),
-                prepare: preparing,
-            }))
+            Ok(Ok(Launched::with_run(sequence, replayed, run)))
         })
     }
 
@@ -1444,17 +1234,10 @@ impl Threads {
         };
         let plan = match plan {
             Ok(plan) => plan,
-            Err(Refusal::NotApplied(what)) => {
-                return Ok(Err(Failure::not_applied(operation, &what)));
-            }
             Err(refusal) => {
-                let message = match refusal {
-                    Refusal::Failed { message, .. } | Refusal::Caused { message, .. } => message,
-                    Refusal::Dispatch(cause) => cause,
-                    _ => format!(
-                        "No orchestration projection exists for thread {}.",
-                        launch.thread_id
-                    ),
+                let message = match decided::rejection(&launch.thread_id, refusal) {
+                    Ok(message) => message,
+                    Err(what) => return Ok(Err(Failure::not_applied(operation, &what))),
                 };
                 let sequence = records::latest_sequence(transaction, &launch.thread_id)?;
                 insert_receipt(
@@ -1503,19 +1286,13 @@ fn undecoded_answer(undecoded: Undecoded, method: &str) -> Answer {
             project_id,
             what,
         } => {
-            let cause = Failure::not_applied("create-thread", &what);
-            log_failure(&command_id, cause.operation, &cause.cause);
-            Answer::Exit(Err(json!({
-                "_tag": "OrchestrationV2ThreadLaunchError",
-                "commandId": command_id,
-                "projectId": project_id,
-                "message": "Failed to launch thread",
-                "cause": {
-                    "name": "ThreadLaunchError",
-                    "message": format!("Thread launch {command_id} failed during {}.", cause.operation),
-                    "cause": cause.cause,
-                },
-            })))
+            let failure = Failure::not_applied("create-thread", &what);
+            log_failure(&command_id, &failure);
+            Answer::Exit(Err(decided::launch_error(
+                &command_id,
+                &project_id,
+                failure,
+            )))
         }
     }
 }
