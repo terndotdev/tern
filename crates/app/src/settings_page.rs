@@ -1299,7 +1299,7 @@ impl SettingsPage {
                     .p_3()
                     .border_b_1()
                     .border_color(theme.sidebar_border)
-                    .child(Input::new(&self.search).small().cleanable(true)),
+                    .child(look::search_input(&self.search, cx)),
             )
             .child(
                 v_flex()
