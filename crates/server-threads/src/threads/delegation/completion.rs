@@ -21,6 +21,8 @@
 
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value};
+use tern_server_threads_model::threads::delegation::commands::CommandReads;
+use tern_server_threads_model::threads::delegation::followup::FollowUpReads;
 use tern_server_threads_model::threads::delegation::{
     self as decide, FinalizeReads, Reads, ResultReads,
 };
@@ -30,9 +32,8 @@ use crate::threads::thread::{self, Thread};
 use crate::turns::ids;
 
 pub(crate) use tern_server_threads_model::threads::delegation::{
-    Child, DeliveryPlan, Disposal, Progress, Record, at, completion_text, delivery_state,
-    delivery_value, event, live, plan_events, run_event, run_with_cohort, task_event,
-    task_terminal, task_with, text, wake_detail,
+    Child, Disposal, Progress, Record, at, completion_text, delivery_state, run_event, text,
+    wake_detail,
 };
 
 pub(crate) fn rows(
@@ -170,7 +171,7 @@ pub(crate) fn awaits_restart(
 }
 
 /// The records a delegated task's decisions read, in the caller's transaction.
-struct Store<'a, 'b>(&'a Transaction<'b>);
+pub(super) struct Store<'a, 'b>(pub(super) &'a Transaction<'b>);
 
 impl Reads for Store<'_, '_> {
     type Error = rusqlite::Error;
@@ -331,6 +332,38 @@ impl FinalizeReads for Store<'_, '_> {
     }
 }
 
+impl CommandReads for Store<'_, '_> {
+    fn stored_thread(
+        &mut self,
+        thread_id: &str,
+    ) -> rusqlite::Result<Option<Result<Thread, thread::Unreadable>>> {
+        thread::read(self.0, thread_id)
+    }
+
+    fn thread_runs(&mut self, thread_id: &str) -> rusqlite::Result<Vec<Record>> {
+        runs_of(self.0, thread_id)
+    }
+
+    fn child(&mut self, child_id: &str) -> rusqlite::Result<Option<Child>> {
+        read_child(self.0, child_id)
+    }
+}
+
+impl FollowUpReads for Store<'_, '_> {
+    fn provider_turn(&mut self, thread_id: &str, run: &Record) -> rusqlite::Result<Option<Record>> {
+        crate::turns::rollback::provider_turn_for_run(self.0, thread_id, run)
+    }
+
+    fn next_item_ordinal(&mut self, thread_id: &str) -> rusqlite::Result<i64> {
+        self.0
+            .prepare_cached(
+                "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM orchestration_v2_projection_turn_items \
+             WHERE thread_id = ?1",
+            )?
+            .query_row([thread_id], |row| row.get(0))
+    }
+}
+
 /// `decide::wake_notification`, reading the parent's tasks in the caller's transaction.
 pub(crate) fn wake_notification(
     transaction: &Transaction<'_>,
@@ -342,26 +375,6 @@ pub(crate) fn wake_notification(
         thread_id,
         completion,
         tern_server_provider::notification::delegated_completion_notification,
-    )
-}
-
-/// `planDelegatedCompletionDelivery`: how the parent learns of `updated`, the task as it ends.
-pub(crate) fn plan_delivery(
-    transaction: &Transaction<'_>,
-    parent: &Thread,
-    parent_run: Option<&Record>,
-    task: &Record,
-    updated: Record,
-    now: &str,
-) -> rusqlite::Result<DeliveryPlan> {
-    decide::plan_delivery(
-        &mut Store(transaction),
-        parent,
-        parent_run,
-        task,
-        updated,
-        now,
-        ids::allocate_message,
     )
 }
 
@@ -531,6 +544,7 @@ mod tests {
     use super::super::commands::{self, Resolution};
     use super::super::{Request, write};
     use serde_json::json;
+    use tern_server_threads_model::threads::delegation::{task_event, task_with};
 
     use super::*;
     use crate::db::Database;
