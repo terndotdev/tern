@@ -8,15 +8,20 @@
 //! as upstream's right panel terminal surface, and move between the two.
 //! Its view is the same wherever it shows, so its shell, its screen and its
 //! find bar go with it.
+//!
+//! The drawer's tabs and a panel terminal's header are
+//! `tern_terminal_view::surfaces`; this keeps the thread's terminals and
+//! their views, and what the controls on them do.
 
 use std::collections::HashMap;
 
 use tern_core::panel::PanelTab;
 use tern_protocol::terminal::{AttachEvent, MetadataEvent};
-use tern_terminal::{Label, Sessions, Toggled};
+use tern_terminal::{Sessions, Toggled};
 
 use super::*;
 use crate::prefs::panels::{Dock, PanelMode, Surface};
+use tern_terminal_view::surfaces::{self, Host, Side};
 use tern_terminal_view::{TerminalEvent, TerminalView};
 
 /// A server's terminals: which each thread has, and the views of those
@@ -588,98 +593,18 @@ impl Workspace {
         let sessions = &self.servers.active()?.terminals.sessions;
         let tabs: Vec<_> = sessions.drawer_tabs(&thread).into_iter().cloned().collect();
         let active = sessions.active(&thread).map(str::to_owned);
-        let t = tern_terminal_view::text::t(cx);
-        let selected = tabs
-            .iter()
-            .position(|tab| Some(&tab.id) == active.as_ref())
-            .unwrap_or_default();
-        let strip_tabs: Vec<AnyElement> = tabs
-            .iter()
-            .enumerate()
-            .map(|(index, tab)| {
-                let label: SharedString = match &tab.label {
-                    Label::Numbered(number) => (t.terminal_n)(*number).into(),
-                    Label::Named(name) => name.clone().into(),
-                };
-                let (closing, shown) = (tab.id.clone(), tab.id.clone());
-                let close = Button::new(("close-terminal", index))
-                    .ghost()
-                    .icon(Icon::new(IconName::Close).size_3())
-                    .tooltip(t.close_terminal)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        if let (Some(key), Some(thread)) =
-                            (this.servers.active_key().cloned(), this.selected.clone())
-                        {
-                            this.close_terminal(&key, &thread, &closing, cx);
-                            this.show_terminal(window, cx);
-                        }
-                    }));
-                look::pill_tab(
-                    ("terminal-tab", index),
-                    Icon::new(Lucide::SquareTerminal),
-                    label,
-                    index == selected,
-                    close,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_terminal(&shown, window, cx);
-                }))
-                .into_any_element()
-            })
-            .collect();
-        let moving = active.clone();
-        let destination = match prefs::get(cx).panels.tools.dock {
-            Dock::Right => Lucide::PanelRight,
-            Dock::Bottom => Lucide::PanelBottom,
-        };
-        let buttons = h_flex()
-            .flex_none()
-            .gap_1()
-            .child(self.render_dock_buttons(Surface::Terminal, cx))
-            .child(
-                Button::new("move-terminal-to-panel")
-                    .ghost()
-                    .small()
-                    .icon(destination)
-                    .tooltip(crate::l10n::t(cx).terminal_to_tools)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(id) = &moving {
-                            this.move_terminal_to_panel(id, window, cx);
-                        }
-                    })),
-            )
-            .child(
-                Button::new("new-terminal")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Plus)
-                    .tooltip_with_action(t.new_terminal, &NewTerminal, None)
-                    .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
-            )
-            .child(
-                Button::new("hide-terminal")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ChevronDown)
-                    .tooltip_with_action(t.hide_terminal, &ToggleTerminal, None)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
-            )
-            .into_any_element();
-        let strip = look::tab_strip("terminal-tabs", strip_tabs, Some(buttons), cx);
-        Some(
-            v_flex()
-                .size_full()
-                .bg(cx.theme().background)
-                .child(strip)
-                .child(div().flex_1().min_h_0().child(view))
-                .into_any_element(),
-        )
+        let tools = side(prefs::get(cx).panels.tools.dock);
+        let dock_buttons = self.render_dock_buttons(Surface::Terminal, cx);
+        Some(surfaces::render_drawer(
+            view,
+            &tabs,
+            active,
+            tools,
+            dock_buttons,
+            cx,
+        ))
     }
-}
 
-impl Workspace {
     /// The name of the selected thread's terminal `id` on its tab.
     pub(super) fn terminal_label(&self, id: &str, cx: &App) -> SharedString {
         let label = self
@@ -687,13 +612,8 @@ impl Workspace {
             .as_ref()
             .zip(self.servers.active())
             .and_then(|(thread, server)| server.terminals.sessions.tab(thread, id))
-            .map(|tab| tab.label.clone());
-        let t = tern_terminal_view::text::t(cx);
-        match label {
-            Some(Label::Numbered(number)) => (t.terminal_n)(number).into(),
-            Some(Label::Named(name)) => name.into(),
-            None => t.terminal.into(),
-        }
+            .map(|tab| &tab.label);
+        surfaces::label(label, cx)
     }
 
     /// The panel tab of the selected thread's terminal `id`: a header with
@@ -705,52 +625,53 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let view = self.terminal_view(id, cx)?;
         let folder = self.thread_folder().unwrap_or_default();
-        let t = tern_terminal_view::text::t(cx);
-        let moving = id.to_owned();
-        let destination = match prefs::get(cx).panels.terminal.dock {
-            Dock::Right => Lucide::PanelRight,
-            Dock::Bottom => Lucide::PanelBottom,
-        };
-        let theme = cx.theme();
-        let header = look::panel_header(cx)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_color(theme.muted_foreground)
-                    .child(folder),
-            )
-            .child(
-                Button::new("new-panel-terminal")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Plus)
-                    .tooltip(t.new_terminal)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_terminal_in_panel(window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("move-terminal-to-drawer")
-                    .ghost()
-                    .small()
-                    .icon(destination)
-                    .tooltip(crate::l10n::t(cx).terminal_to_drawer)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.move_terminal_to_drawer(&moving, window, cx)
-                    })),
-            );
-        Some(
-            v_flex()
-                .size_full()
-                .bg(cx.theme().background)
-                .child(header)
-                .child(div().flex_1().min_h_0().child(view))
-                .into_any_element(),
-        )
+        let drawer = side(prefs::get(cx).panels.terminal.dock);
+        Some(surfaces::render_panel(id, view, folder, drawer, cx))
+    }
+}
+
+/// Where `dock` puts a surface, as the terminal's controls draw it.
+fn side(dock: Dock) -> Side {
+    match dock {
+        Dock::Right => Side::Right,
+        Dock::Bottom => Side::Bottom,
+    }
+}
+
+/// What the drawer's and a panel terminal's controls ask of the workspace.
+/// Each calls the workspace's own method of the same name.
+impl Host for Workspace {
+    fn select_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        Workspace::select_terminal(self, id, window, cx);
+    }
+
+    fn close_drawer_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(key), Some(thread)) =
+            (self.servers.active_key().cloned(), self.selected.clone())
+        {
+            self.close_terminal(&key, &thread, id, cx);
+            self.show_terminal(window, cx);
+        }
+    }
+
+    fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Workspace::new_terminal(self, window, cx);
+    }
+
+    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Workspace::toggle_terminal(self, window, cx);
+    }
+
+    fn move_terminal_to_panel(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        Workspace::move_terminal_to_panel(self, id, window, cx);
+    }
+
+    fn open_terminal_in_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Workspace::open_terminal_in_panel(self, window, cx);
+    }
+
+    fn move_terminal_to_drawer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        Workspace::move_terminal_to_drawer(self, id, window, cx);
     }
 }
 

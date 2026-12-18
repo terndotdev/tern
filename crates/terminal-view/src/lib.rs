@@ -1,8 +1,10 @@
-//! The terminal views: one terminal's screen, and the drawer under the
-//! conversation that the thread's terminals sit in. The workspace keeps
-//! which terminals each server's threads have and lays the drawer out.
+//! The terminal views: one terminal's screen, the drawer under the
+//! conversation that the thread's terminals sit in with their tabs, and a
+//! terminal's tab in the panel. The workspace keeps which terminals each
+//! server's threads have and lays the drawer out.
 
 pub mod drawer;
+pub mod surfaces;
 pub mod terminal_view;
 pub mod text;
 

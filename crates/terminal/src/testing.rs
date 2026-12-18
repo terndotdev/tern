@@ -2,7 +2,31 @@
 //! without a server. Behind the `testing` feature.
 
 use tern_protocol::ids::ThreadId;
-use tern_protocol::terminal::{SessionSnapshot, SessionStatus};
+use tern_protocol::terminal::{MetadataEvent, SessionSnapshot, SessionStatus, TerminalSummary};
+
+use crate::Sessions;
+
+/// The terminals of `thread` with its drawer open on the first: two
+/// numbered terminals, a third that runs a dev server under its own name,
+/// and a fourth shown as a panel tab.
+pub fn sessions(thread: &ThreadId) -> Sessions {
+    let mut sessions = Sessions::default();
+    let first = sessions.open_new(thread);
+    sessions.open_new(thread);
+    let named = sessions.open_new(thread);
+    sessions.apply(&MetadataEvent::Upsert {
+        terminal: TerminalSummary {
+            thread_id: thread.clone(),
+            terminal_id: named,
+            status: SessionStatus::Running,
+            has_running_subprocess: true,
+            label: "npm run dev".to_owned(),
+        },
+    });
+    sessions.open_new_in_panel(thread);
+    sessions.select(thread, &first);
+    sessions
+}
 
 /// A running shell's first snapshot, with a prompt, a colored listing and
 /// a command's output in its history.

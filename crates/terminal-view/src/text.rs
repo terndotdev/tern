@@ -29,6 +29,8 @@ pub struct Text {
     pub find_in_terminal: &'static str,
     pub move_to_panel: &'static str,
     pub move_to_drawer: &'static str,
+    pub terminal_to_tools: &'static str,
+    pub terminal_to_drawer: &'static str,
     pub shortcut_group_terminal: &'static str,
 }
 
@@ -46,6 +48,8 @@ static EN: Text = Text {
     find_in_terminal: "Find in terminal",
     move_to_panel: "Move to Right Panel",
     move_to_drawer: "Move to Bottom",
+    terminal_to_tools: "Move to Tool Panel",
+    terminal_to_drawer: "Move to Terminal Drawer",
     shortcut_group_terminal: "Terminal",
 };
 
@@ -63,5 +67,7 @@ static KO: Text = Text {
     find_in_terminal: "터미널에서 찾기",
     move_to_panel: "오른쪽 패널로 옮기기",
     move_to_drawer: "아래로 옮기기",
+    terminal_to_tools: "도구 패널로 옮기기",
+    terminal_to_drawer: "터미널 창으로 옮기기",
     shortcut_group_terminal: "터미널",
 };
