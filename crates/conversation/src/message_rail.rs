@@ -32,12 +32,15 @@ pub fn shows(turns: usize) -> bool {
     turns >= MIN_TURNS
 }
 
-/// The room on each side of the column: the rail and the gap before it
-/// when there is a rail, the list's gutter otherwise. Both sides keep the
-/// same room, so the column stays centered.
-pub fn side_room(rail: bool) -> f32 {
-    if rail { GAP + WIDTH } else { GUTTER }
-}
+/// The room on each side of the column: the rail and the gap before it.
+/// Every thread keeps it, with a rail or without one, so the column and the
+/// composer keep their width and place from thread to thread and as a
+/// thread gets its second prompt. Both sides keep the same room, so the
+/// column stays centered.
+pub const SIDE_ROOM: f32 = GAP + WIDTH;
+/// How much further in than the list's gutter the column and the composer
+/// sit on each side, to leave the rail its room.
+pub const LANE_INSET: f32 = SIDE_ROOM - GUTTER;
 
 /// The rail as drawn.
 #[derive(Debug, Clone, PartialEq)]

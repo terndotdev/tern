@@ -70,17 +70,6 @@ pub(super) fn probe(
 }
 
 impl ThreadView {
-    /// Whether the conversation has a rail, which the column narrows for.
-    pub(super) fn has_rail(&self) -> bool {
-        !self.rows.is_empty() && message_rail::shows(self.turns)
-    }
-
-    /// How much further in than the list's gutter the column and the
-    /// composer sit on each side, to leave the rail its room.
-    pub fn lane_inset(&self) -> Pixels {
-        px(message_rail::side_room(self.has_rail()) - message_rail::GUTTER)
-    }
-
     /// The row the reader is at: where the list laid the rows out, read now
     /// so a scroll moves the lit tick in the same frame, or the row read when
     /// it last laid them out while it has not laid out the rows that changed.
@@ -251,7 +240,6 @@ impl ThreadView {
                                 .children(popover.map(deferred))
                                 .child(ticks),
                             column_width(cx),
-                            self.lane_inset(),
                         )),
                 )
                 .into_any_element(),
@@ -311,7 +299,10 @@ mod tests {
     use tern_conversation::outbox::Intent;
     use tern_protocol::ids::{MessageId, ThreadId};
 
+    use tern_conversation::message_rail;
+
     use super::{Place, RAIL_SELECTOR, ThreadView};
+    use crate::prefs::{ChatWidth, Prefs};
 
     /// A thread of `turns` prompts sent from this window, more than the
     /// rail has room for, so it is as long as it gets.
@@ -320,13 +311,31 @@ mod tests {
         turns: usize,
     ) -> (Entity<ThreadView>, &mut VisualTestContext) {
         cx.update(gpui_kit::component::init);
+        thread_in(cx, turns, px(1200.))
+    }
+
+    /// A thread of `turns` prompts sent from a new window `width` wide.
+    fn thread_in(
+        cx: &mut TestAppContext,
+        turns: usize,
+        width: Pixels,
+    ) -> (Entity<ThreadView>, &mut VisualTestContext) {
         let (view, cx) = cx.add_window_view(ThreadView::new);
-        cx.simulate_resize(size(px(1200.), px(900.)));
-        view.update(cx, |view, cx| {
+        cx.simulate_resize(size(width, px(900.)));
+        view.update(cx, |view, _| {
             let thread = ThreadId("thread".into());
             view.open = Some(thread.clone());
-            view.place = Some(Place::Thread(thread.clone()));
-            for turn in 0..turns {
+            view.place = Some(Place::Thread(thread));
+        });
+        send(&view, cx, 0..turns);
+        (view, cx)
+    }
+
+    /// Sends the prompts numbered `turns` in the open thread.
+    fn send(view: &Entity<ThreadView>, cx: &mut VisualTestContext, turns: std::ops::Range<usize>) {
+        view.update(cx, |view, cx| {
+            let thread = view.open.clone().expect("a thread is open");
+            for turn in turns {
                 let text = format!("Prompt {turn}");
                 view.show_sent(
                     thread.clone(),
@@ -341,7 +350,6 @@ mod tests {
             }
         });
         cx.run_until_parked();
-        (view, cx)
     }
 
     /// Where the rail and the composer were laid out.
@@ -370,6 +378,51 @@ mod tests {
             (above - below).abs() <= px(1.),
             "the rail is not centered on the conversation: {above:?} above it, {below:?} below"
         );
+    }
+
+    /// The column and the composer keep their width and place when a thread
+    /// gets its second prompt and with it a rail, so switching between a
+    /// thread with a rail and one without moves neither, and the rail sits
+    /// beside them inside the window, in a narrow window as in a wide one
+    /// and at every chat width.
+    #[gpui_kit::test]
+    fn the_column_keeps_its_width_when_the_rail_appears(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        for chat_width in ChatWidth::ALL {
+            cx.update(|cx| {
+                cx.set_global(Prefs {
+                    chat_width,
+                    ..Prefs::default()
+                })
+            });
+            for width in [px(560.), px(1200.), px(2400.)] {
+                let (view, cx) = thread_in(cx, 1, width);
+                assert!(
+                    cx.debug_bounds(RAIL_SELECTOR).is_none(),
+                    "a thread of one prompt has no rail"
+                );
+                let without = view.read_with(cx, |view, _| view.composer_bounds());
+
+                send(&view, cx, 1..2);
+                let (rail, with) = laid_out(&view, cx);
+                let case = format!("{chat_width:?} in a window {width:?} wide");
+                assert_eq!(
+                    (with.left(), with.right()),
+                    (without.left(), without.right()),
+                    "the composer moved when the rail appeared, {case}"
+                );
+                assert_eq!(
+                    (rail.left(), rail.right()),
+                    (with.left(), with.right()),
+                    "the rows' column and the composer's differ, {case}"
+                );
+                let ticks_end = rail.right() + px(message_rail::GAP + message_rail::WIDTH);
+                assert!(
+                    ticks_end <= width,
+                    "the rail runs out of the window, to {ticks_end:?}, {case}"
+                );
+            }
+        }
     }
 
     #[gpui_kit::test]

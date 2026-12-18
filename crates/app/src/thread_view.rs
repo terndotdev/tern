@@ -387,10 +387,6 @@ pub struct ThreadView {
     texts: Texts,
     /// The rail's tick under the pointer, whose prompt shows beside it.
     rail_hover: Option<usize>,
-    /// The user's prompts in the rows loaded, which the rail has a tick for
-    /// each of. Those in pages not loaded yet have none, so the rail spans
-    /// what the list can scroll through and grows as older pages load.
-    turns: usize,
     /// Turn items fetched whole, and those asked for.
     fetched: HashMap<TurnItemId, TurnItem>,
     requested: HashSet<TurnItemId>,
@@ -512,16 +508,21 @@ pub(crate) fn column_width(cx: &App) -> Option<Pixels> {
 }
 
 /// `content` centered in a column at most `width` wide, as upstream's chat
-/// lane, so lines stay short enough to read on a wide window, and `inset`
-/// in from each side, so the message rail has its room beside it.
-pub(crate) fn in_lane(content: impl IntoElement, width: Option<Pixels>, inset: Pixels) -> Div {
-    h_flex().w_full().px(inset).justify_center().child(
-        div()
-            .w_full()
-            .min_w_0()
-            .when_some(width, |this, width| this.max_w(width))
-            .child(content),
-    )
+/// lane, so lines stay short enough to read on a wide window, and in from
+/// each side by the message rail's room, which every thread keeps, so the
+/// column is as wide in a thread with a rail as in one without.
+pub(crate) fn in_lane(content: impl IntoElement, width: Option<Pixels>) -> Div {
+    h_flex()
+        .w_full()
+        .px(px(tern_conversation::message_rail::LANE_INSET))
+        .justify_center()
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .when_some(width, |this, width| this.max_w(width))
+                .child(content),
+        )
 }
 
 /// Draws the composer's controls that the workspace keeps.
@@ -753,7 +754,6 @@ impl ThreadView {
             message_heights: Rc::default(),
             texts: Rc::default(),
             rail_hover: None,
-            turns: 0,
             fetched: HashMap::new(),
             requested: HashSet::new(),
             live_output: HashMap::new(),
@@ -1080,7 +1080,6 @@ impl Render for ThreadView {
         let rail = conversation.then(|| self.render_rail(cx)).flatten();
         self.tick_while_working(cx);
         let width = column_width(cx);
-        let inset = self.lane_inset();
         v_flex()
             .id("thread-view")
             .group(attach::drop_group())
@@ -1126,17 +1125,17 @@ impl Render for ThreadView {
                         .text_color(cx.theme().danger)
                         .child(reason),
                     width,
-                    inset,
                 ))
             })
-            // The conversation's rows sit in the list's 12px gutters, and
-            // further in beside a rail, so the composer keeps the same room
-            // and its edges line up with theirs.
-            .child(div().flex_none().px_3().child(in_lane(
-                self.render_composer(window, cx),
-                width,
-                inset,
-            )))
+            // The conversation's rows sit in the list's 12px gutters and
+            // further in by the rail's room, so the composer keeps the same
+            // room and its edges line up with theirs.
+            .child(
+                div()
+                    .flex_none()
+                    .px_3()
+                    .child(in_lane(self.render_composer(window, cx), width)),
+            )
             .children(
                 self.viewer
                     .as_ref()
