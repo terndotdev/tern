@@ -11,15 +11,17 @@
 //! which turn items a timeline shows (`visibility`), a thread's projection as built from its
 //! rows with the history a fork inherits and the windows it is read with (`projection`), how
 //! its history splits into pages and the cursors that name them (`paging`), the recent window
-//! a bounded snapshot keeps and the projection as the wire encodes it (`bounded`), what the agent
-//! tools' record reads refuse, look up and page (`records`), and the JavaScript semantics the
-//! reads lean on (`js`).
+//! a bounded snapshot keeps and the projection as the wire encodes it (`bounded`), the page the
+//! history route answers before a cursor (`history`), what the agent tools' record reads
+//! refuse, look up and page (`records`), and the JavaScript semantics the reads lean on
+//! (`js`).
 //!
 //! Nothing here runs a task, opens a database or touches a file: `tern-server-projection` reads
 //! the rows and events and hands them in, so these rules are tested without a server.
 
 pub mod bounded;
 pub mod composer_context;
+pub mod history;
 pub mod identity;
 pub mod js;
 pub mod legacy;
