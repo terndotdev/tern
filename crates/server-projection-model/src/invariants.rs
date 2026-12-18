@@ -3,6 +3,7 @@
 
 mod identity;
 mod legacy;
+mod paging;
 mod projection;
 mod records;
 mod search;

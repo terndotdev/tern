@@ -43,26 +43,6 @@ impl From<rusqlite::Error> for ReadError {
     }
 }
 
-impl super::paging::HistoryRow for Projected {
-    type Item = Record;
-
-    fn position(&self) -> usize {
-        self.position
-    }
-
-    fn source_thread_id(&self) -> &str {
-        &self.source_thread_id
-    }
-
-    fn source_item_id(&self) -> &str {
-        &self.source_item_id
-    }
-
-    fn item(&self) -> &Record {
-        &self.item
-    }
-}
-
 /// A thread snapshot: the projection and the sequence it was read at.
 #[derive(Debug)]
 pub struct Snapshot {
@@ -472,13 +452,7 @@ fn read_projection(
     };
     // Unanchored local pages that fill the window come first, before inherited turns count.
     if let Some(window) = &local_window
-        && window.filled_without_turns(
-            projection.turn_items.len(),
-            projection
-                .turn_items
-                .iter()
-                .any(|item| super::paging::is_user_turn(&**item)),
-        )
+        && window.filled_without_turns(&projection.turn_items)
     {
         projection.visible_turn_items = local;
         return Ok(projection);
@@ -494,13 +468,7 @@ fn read_projection(
     // Filled local pages need only the inherited count for cursor positions.
     if let (Some(window), Some(source_window)) = (window, &source_window)
         && seen.is_empty()
-        && window.turns_filled(
-            local
-                .iter()
-                .filter(|row| super::paging::is_user_turn(&*row.item))
-                .count(),
-            super::paging::MAX_USER_TURNS,
-        )
+        && window.turns_filled(&local)
     {
         let counted = source_window.counted();
         let mut values = window_values(transaction, &source_id, &counted)?;

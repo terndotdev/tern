@@ -629,24 +629,58 @@ fn invariant_a_source_window_keeps_the_limits_and_reads_through_the_forked_run()
     }
 }
 
+/// An item that starts a user turn or nearly does: another author, intent or type.
+fn maybe_user_turn(draw: &mut Draw, index: usize) -> (Arc<Record>, bool) {
+    let kind = *draw.pick(&[
+        "user_message",
+        "user_message",
+        "user_message",
+        "notification",
+    ]);
+    let intent = *draw.pick(&["turn_start", "queued_turn", "turn_start", "steer"]);
+    let author = *draw.pick(&["user", "user", "user", "agent"]);
+    let turn = kind == "user_message" && intent != "steer" && author == "user";
+    let item = record(json!({
+        "id": format!("i{index}"),
+        "type": kind,
+        "inputIntent": intent,
+        "createdBy": author,
+    }));
+    (Arc::new(item), turn)
+}
+
 #[test]
 fn invariant_a_window_is_filled_only_by_enough_rows_or_turns() {
     let mut draw = Draw::new(0x5EED_300C);
     for _ in 0..CASES {
-        let window = window(&mut draw);
-        let rows = draw.below(8);
-        let any_turn = draw.below(2) == 0;
+        let mut window = window(&mut draw);
+        window.user_turn_limit = draw.below(16) as i64;
+        let drawn: Vec<(Arc<Record>, bool)> = (0..draw.below(30))
+            .map(|index| maybe_user_turn(&mut draw, index))
+            .collect();
+        let items: Vec<Arc<Record>> = drawn.iter().map(|(item, _)| item.clone()).collect();
+        let turns = drawn.iter().filter(|(_, turn)| *turn).count();
         assert_eq!(
-            window.filled_without_turns(rows, any_turn),
-            window.row_limit > 0 && rows as i64 >= window.row_limit && !any_turn,
-            "{window:?} {rows} {any_turn}"
+            window.filled_without_turns(&items),
+            window.row_limit > 0 && items.len() as i64 >= window.row_limit && turns == 0,
+            "{window:?} {items:?}"
         );
-        let turns = draw.below(8);
-        let least = draw.below(6);
+        let rows: Vec<Projected> = items
+            .iter()
+            .enumerate()
+            .map(|(position, item)| Projected {
+                position,
+                visibility: "local",
+                source_thread_id: "t".to_owned(),
+                source_item_id: format!("i{position}"),
+                item: item.clone(),
+            })
+            .collect();
+        // A page's user turns are the least a window counts.
         assert_eq!(
-            window.turns_filled(turns, least),
-            turns >= least && turns as i64 >= window.user_turn_limit,
-            "{window:?} {turns} {least}"
+            window.turns_filled(&rows),
+            turns >= 10 && turns as i64 >= window.user_turn_limit,
+            "{window:?} {items:?}"
         );
     }
 }

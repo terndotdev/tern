@@ -9,8 +9,9 @@
 //! bounded (`turn_item`), a project's repository identity as git's and ssh's output name it
 //! (`identity`), the events a V1 message becomes when its transcript is imported (`legacy`),
 //! which turn items a timeline shows (`visibility`), a thread's projection as built from its
-//! rows with the history a fork inherits and the windows it is read with (`projection`), and
-//! what the agent tools' record reads refuse, look up and page (`records`).
+//! rows with the history a fork inherits and the windows it is read with (`projection`), how
+//! its history splits into pages and the cursors that name them (`paging`), and what the agent
+//! tools' record reads refuse, look up and page (`records`).
 //!
 //! Nothing here runs a task, opens a database or touches a file: `tern-server-projection` reads
 //! the rows and events and hands them in, so these rules are tested without a server.
@@ -19,6 +20,7 @@ pub mod composer_context;
 pub mod identity;
 pub mod legacy;
 pub mod limit_recovery;
+pub mod paging;
 pub mod projection;
 pub mod pull_requests;
 pub mod records;
