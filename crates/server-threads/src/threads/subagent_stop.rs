@@ -133,11 +133,9 @@ impl Threads {
                     .await
                     .map_err(|error| error.to_string())?
                     .map_err(|error| error.to_string())?;
-                    let Some(current) = current.filter(|row| {
-                        row["startedAt"] == target.task["startedAt"]
-                            && row["runId"] == target.task["runId"]
-                            && row["nativeTaskRef"] == target.task["nativeTaskRef"]
-                    }) else {
+                    let Some(current) =
+                        current.filter(|row| subagents::same_task(row, &target.task))
+                    else {
                         return Err(
                             "The native subagent changed while Stop was in progress.".to_owned()
                         );
@@ -179,16 +177,9 @@ fn target(
 ) -> rusqlite::Result<Result<Option<Target>, &'static str>> {
     let invalid = "The requested native subagent cannot be stopped on this run.";
     let no_session = "The requested native subagent has no owning provider session.";
-    let Some(task) = subagents::read(transaction, subagent_id)?.filter(|task| {
-        task["threadId"] == thread_id
-            && task["runId"] == run_id
-            && task["origin"] == "provider_native"
-            && task["driver"] == "claudeAgent"
-            && task["nativeTaskRef"]["strength"] == "strong"
-            && task["nativeTaskRef"]["nativeId"]
-                .as_str()
-                .is_some_and(|id| !id.is_empty())
-    }) else {
+    let Some(task) = subagents::read(transaction, subagent_id)?
+        .filter(|task| subagents::stoppable(task, thread_id, run_id))
+    else {
         return Ok(Err(invalid));
     };
     if !subagents::active(&task) {
@@ -200,21 +191,17 @@ fn target(
     let Some(provider_thread_id) = provider_thread_id else {
         return Ok(Err(no_session));
     };
-    let Some(provider_thread) =
-        control::provider_thread(transaction, &provider_thread_id)?.filter(|provider| {
-            provider["appThreadId"] == thread_id
-                && provider["driver"] == "claudeAgent"
-                && provider["providerInstanceId"] == task["providerInstanceId"]
-        })
-    else {
+    let Some(provider_thread) = control::provider_thread(transaction, &provider_thread_id)? else {
         return Ok(Err(no_session));
     };
-    let Some(session_id) = provider_thread["providerSessionId"].as_str() else {
+    let Some(session_id) =
+        subagents::owning_session(&provider_thread, thread_id, &task).map(str::to_owned)
+    else {
         return Ok(Err(no_session));
     };
     Ok(Ok(Some(Target {
         task,
-        session_id: session_id.to_owned(),
+        session_id,
         provider_thread,
     })))
 }

@@ -6,7 +6,8 @@
 //! a context handoff carries and which a run delivers (`handoff`), what `thread.fork` decides and
 //! what a fork's first run hands over (`fork`), what a side chat's first message hands over
 //! (`side_chat`), what recovery decides after a restart or shutdown
-//! and the events its reconcile builds (`recovery`), the background work a restart cut and the
+//! and the events its reconcile builds (`recovery`), how provider-native subagents end when
+//! nothing will report on them and what a single subagent's Stop requires (`subagents`), the background work a restart cut and the
 //! note it leaves (`restart_note`), what rewinding a thread to a checkpoint decides (`rollback`),
 //! where a fresh context starts and which provider thread a message goes back to (`boundary`),
 //! what a provider switch hands over (`switch`), and the shapes of commands and schemas
@@ -30,4 +31,5 @@ pub mod side_chat;
 pub mod start;
 pub mod steer;
 pub mod stream;
+pub mod subagents;
 pub mod switch;

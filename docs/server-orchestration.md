@@ -418,7 +418,7 @@ The harness (`crates/server/tests/own_rollback.rs`) runs two Replay turns on eac
 
 ### Native subagents in own mode
 
-A provider's own subagents (Claude's `Agent` tool, Codex's spawned agents and the like) run in own mode as upstream runs them (`crates/server-threads-model/src/turns/children.rs`, `subagents.rs`, `ingest.rs`):
+A provider's own subagents (Claude's `Agent` tool, Codex's spawned agents and the like) run in own mode as upstream runs them (`crates/server-threads/src/turns/ingest.rs`, `subagents.rs` and `threads/subagent_stop.rs`, with the child work a run owns, how native subagents end and what a single task's Stop requires, decided from the rows read, in `crates/server-threads-model/src/turns/children.rs` and `subagents.rs`):
 
 - **One feed per session, read by every run that needs it.** A session's events go to each run reading them (`makeEventSubscription`), and each run takes what is its own (`routeProviderEvent`): its thread, the child threads its subagents opened and their provider threads and turns. A run whose turn ended while its subagents still work keeps reading beside the next run until they end (`agentTurnsSettled`), and the next run names the finished subagents' threads to the provider (`routableSubagents`). The session's status and what belongs to no turn are written by the feed itself, as upstream's session pump writes them.
 - **Ingest.** A subagent's child thread (`app_thread.created`, with its branch read again from its worktree), its record (`subagent.updated`, keeping a stored completion delivery an update leaves out), its thread's model (`thread_model_selection.updated` and `syncSubagentThreadModel`), and its prompt stored once (`promptSequence` anchors, as `appendAgentEvents` keeps them in memory).
