@@ -48,8 +48,8 @@ fn draft_redraws_both_windows_and_clear_restores_saved_appearance(cx: &mut TestA
             .set(role(key).unwrap(), Color::parse(hex).unwrap())
             .unwrap()
     };
-    set("background", "#173152");
-    set("surfaces.message", "#425365");
+    set("ui.background", "#173152");
+    set("surface.message", "#425365");
     set("terminal.green", "#19a051");
     cx.update(|cx| super::preview(first.entity_id(), ThemeMode::Dark, draft, cx));
     cx.run_until_parked();

@@ -1,6 +1,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
     ThemeMode, h_flex, v_flex,
@@ -333,11 +334,18 @@ impl ThemesView {
                         .filter(|role| draft.group.includes(*role))
                         .collect()
                 };
-                v_flex().children(
-                    roles
-                        .into_iter()
-                        .map(|role| self.color_row(draft, role, cx)),
-                )
+                v_flex()
+                    .gap_3()
+                    .when(draft.group == Group::Syntax, |list| {
+                        list.child(code_sample(t.code_sample))
+                    })
+                    .child(
+                        v_flex().children(
+                            roles
+                                .into_iter()
+                                .map(|role| self.color_row(draft, role, cx)),
+                        ),
+                    )
             })
     }
 
@@ -468,15 +476,40 @@ fn action(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
 fn swatches(palette: &Palette, mode: ThemeMode, cx: &App) -> Div {
     h_flex().gap_1().flex_none().children(
         [
-            "background",
-            "primary.background",
-            "sidebar.background",
-            "foreground",
+            "ui.background",
+            "ui.primary.background",
+            "ui.sidebar.background",
+            "ui.foreground",
         ]
         .into_iter()
         .filter_map(role)
         .map(|role| swatch(palette.color(role, mode).to_hsla(), cx)),
     )
+}
+
+/// Code in the colors being edited, which the live preview recolors as they
+/// change.
+fn code_sample(label: &'static str) -> Stateful<Div> {
+    const SAMPLE: &str = "```rust
+/// A harbor and how deep it is.
+#[derive(Debug)]
+struct Harbor<'a> {
+    name: &'a str,
+    depth: u32,
+}
+
+const LIMIT: u32 = 12;
+
+fn describe(harbor: &Harbor) -> String {
+    let deep = harbor.depth > LIMIT || false;
+    format!(\"{}: {deep}\\n\", harbor.name)
+}
+```";
+    div()
+        .id("theme-code-sample")
+        .role(gpui_kit::Role::Group)
+        .aria_label(label)
+        .child(TextView::markdown("theme-code-sample-text", SAMPLE).selectable(true))
 }
 
 fn swatch(color: Hsla, cx: &App) -> Div {
