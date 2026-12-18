@@ -8,6 +8,9 @@ mod options;
 mod page;
 pub(crate) use page::PendingPage;
 mod signals;
+mod storage;
+
+use super::Storage;
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -67,13 +70,15 @@ pub(super) struct LinuxWebView {
 }
 
 impl LinuxWebView {
-    pub(super) fn open(cx: &mut App, events: HostEvents) -> Option<(Self, PendingPage)> {
+    pub(super) fn open(
+        cx: &mut App,
+        events: HostEvents,
+        storage: Storage,
+    ) -> Option<(Self, PendingPage)> {
         let pump = gtk_pump(cx)?;
         let display = display::Display::open()?;
-        // WebKitGTK 6 always sandboxes the web process. Storage is scoped
-        // separately by the ephemeral network session.
         let context = webkit6::WebContext::new();
-        let network = webkit6::NetworkSession::new_ephemeral();
+        let network = storage::session(storage)?;
         let files = files::Files::register(&context)?;
         let view = webkit6::WebView::builder()
             .web_context(&context)
@@ -96,7 +101,7 @@ impl LinuxWebView {
                 &[],
             ));
         }
-        let state = signals::State::connect(&view, &network, files, events);
+        let state = signals::State::connect(&view, files, events);
         let (damage, invalidated) = tokio::sync::mpsc::channel(1);
         let surface = Rc::new(page::Surface::new(view, display, damage));
         let page = PendingPage::new(Rc::downgrade(&surface), invalidated);

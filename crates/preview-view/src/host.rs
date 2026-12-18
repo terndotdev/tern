@@ -64,7 +64,7 @@ pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, storage: Stor
         };
     }
     #[cfg(target_os = "linux")]
-    if let Some((web_view, raster)) = linux::LinuxWebView::open(cx, events.clone()) {
+    if let Some((web_view, raster)) = linux::LinuxWebView::open(cx, events.clone(), storage) {
         return Host {
             web_view: Box::new(web_view),
             page: None,
@@ -72,7 +72,6 @@ pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, storage: Stor
         };
     }
     #[cfg(not(target_os = "macos"))]
-    // Nothing a page stores on Linux outlives its web view.
     let _ = (window, cx, storage);
     Host {
         web_view: Box::new(Unavailable::new(events)),
