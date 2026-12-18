@@ -1,7 +1,10 @@
 //! Invariants for `turns::start`: a run that cannot start is settled with its attempt and root
 //! node in one write, the running transition keeps the stored provider thread's identity, the
 //! context usage only carries over on the same native thread, and the prompt carries what was
-//! handed over ahead of the request while a native resume sends no message.
+//! handed over ahead of the request while a native resume sends no message. An account command
+//! targets the latest native conversation, reading the runs no further than it needs; a side
+//! chat's context is carried by a run that continues and retired only by an unscheduled fresh
+//! one; and only a plain failure of a resume replaces the native session.
 
 use serde_json::{Map, Value, json};
 use tern_server_wire::schema::js_trim;
@@ -902,6 +905,185 @@ fn invariant_a_session_opened_again_loads_its_native_thread_unless_it_broke() {
         assert_eq!(
             input.get("initialProviderItemIdentityVersion"),
             (!version.is_null()).then_some(&version)
+        );
+    }
+}
+
+#[test]
+fn invariant_an_account_command_targets_the_latest_native_conversation_and_reads_no_further() {
+    let mut draw = Draw::new(0x5A7E_0101);
+    let ids = ["pt0", "pt1", "pt2", "pt3"];
+    for _ in 0..CASES {
+        let native: Vec<(String, String)> = ids
+            .iter()
+            .filter(|_| draw.below(2) == 0)
+            .map(|id| ((*id).to_owned(), format!("{id}-instance")))
+            .collect();
+        let previous: Vec<String> = (0..draw.below(5))
+            .map(|_| (*draw.pick(&ids)).to_owned())
+            .collect();
+        let active = *draw.pick(&[None, Some("pt1"), Some("pt3")]);
+        let run = *draw.pick(&ids);
+        let mut read = 0;
+        let (thread, instance) = crate::turns::start::command_target(
+            native.clone(),
+            previous.iter().inspect(|_| read += 1).cloned(),
+            active,
+            run,
+        );
+        let is_native = |id: &str| native.iter().any(|(native_id, _)| native_id == id);
+        let latest = previous.iter().position(|id| is_native(id));
+        // The runs are read newest first, only as far as the first native conversation.
+        assert_eq!(read, latest.map_or(previous.len(), |at| at + 1));
+        let wanted = latest
+            .map(|at| previous[at].as_str())
+            .or(active)
+            .unwrap_or(run);
+        let expected = native.iter().find(|(id, _)| id == wanted).cloned();
+        assert_eq!(thread, expected.as_ref().map(|(id, _)| id.clone()));
+        assert_eq!(instance, expected.map(|(_, instance)| instance));
+    }
+}
+
+#[test]
+fn invariant_a_side_chats_context_is_carried_by_a_continuing_run_and_retired_by_a_fresh_one() {
+    use crate::turns::start::{SideChat, side_chat};
+    let mut draw = Draw::new(0x5A7E_0102);
+    for _ in 0..CASES {
+        let fresh = *draw.pick(&[None, Some(false), Some(true)]);
+        let mut run = map(json!({ "id": "run1" }));
+        if let Some(fresh) = fresh {
+            run.insert("freshContext".into(), json!(fresh));
+        }
+        let carried: Vec<Map<String, Value>> = (0..draw.below(3))
+            .map(|index| map(json!({ "id": format!("h{index}") })))
+            .collect();
+        let scheduled = draw.below(2) == 0;
+        let mut asked = 0;
+        let decided = side_chat::<()>(&run, carried.clone(), || {
+            asked += 1;
+            Ok(scheduled)
+        })
+        .unwrap();
+        let fresh = fresh == Some(true);
+        // Whether a schedule started the run is asked only of a fresh run with a context.
+        assert_eq!(asked, usize::from(fresh && !carried.is_empty()));
+        let expected = match (fresh, carried.is_empty() || scheduled) {
+            (false, _) => SideChat::Carry(carried.first().cloned()),
+            (true, true) => SideChat::Carry(None),
+            (true, false) => SideChat::Retire(carried.clone()),
+        };
+        assert_eq!(decided, expected);
+    }
+}
+
+#[test]
+fn invariant_a_side_chats_context_is_recorded_delivered_only_once_carried_to_a_native_thread() {
+    use crate::turns::start::side_chat_delivered;
+    let mut draw = Draw::new(0x5A7E_0103);
+    for _ in 0..CASES {
+        let context = *draw.pick(&["", "the parent's context"]);
+        let handoff = (draw.below(3) != 0)
+            .then(|| map(json!({ "id": "h1", "status": "pending", "extra": 1 })));
+        let native = *draw.pick(&[None, Some("native-1")]);
+        let running = map(
+            json!({ "id": "pt2", "nativeThreadRef": native.map(|id| json!({ "nativeId": id })) }),
+        );
+        let delivered = side_chat_delivered(context, handoff.as_ref(), &running);
+        let records = !context.is_empty() && handoff.is_some() && native.is_some();
+        assert_eq!(delivered.is_some(), records);
+        if let Some(delivered) = delivered {
+            assert_eq!(delivered["id"], "h1");
+            assert_eq!(delivered["extra"], 1);
+            assert_eq!(delivered["toProviderThreadId"], "pt2");
+            assert_eq!(
+                delivered["delivery"],
+                json!({ "nativeThreadId": "native-1", "status": "inline", "itemIds": [] })
+            );
+        }
+    }
+}
+
+#[test]
+fn invariant_only_a_plain_resume_failure_replaces_the_native_session() {
+    use crate::turns::start::{ResumeFailure, recovers_resume_failure};
+    let mut draw = Draw::new(0x5A7E_0104);
+    for _ in 0..CASES {
+        let described = (draw.below(2) == 0)
+            .then(|| json!({ "class": *draw.pick(&["usage_limit", "provider_error"]) }));
+        let data = match draw.below(4) {
+            0 => None,
+            1 => Some(json!({ "outcomeUnknown": true })),
+            2 => Some(json!({ "cause": { "_tag": "CodexAppServerUnresponsiveError" } })),
+            _ => Some(json!({ "_tag": "SomethingElse" })),
+        };
+        let failure = ResumeFailure {
+            failed: draw.below(4) != 0,
+            thread_in_use: draw.below(4) == 0,
+            described: described.as_ref(),
+            data: data.as_ref(),
+        };
+        let unknown = data.as_ref().is_some_and(outcome_unknown);
+        let limited = described
+            .as_ref()
+            .is_some_and(|d| d["class"] == "usage_limit");
+        assert_eq!(
+            recovers_resume_failure(&failure),
+            failure.failed && !failure.thread_in_use && !limited && !unknown,
+            "{failure:?}"
+        );
+    }
+}
+
+#[test]
+fn invariant_only_a_broken_native_thread_opened_anew_starts_a_fresh_session() {
+    use crate::turns::start::opens_fresh_session;
+    let mut draw = Draw::new(0x5A7E_0105);
+    for _ in 0..CASES {
+        let status = *draw.pick(&["idle", "error", "running"]);
+        let native = (draw.below(2) == 0).then(|| json!({ "nativeId": "n1" }));
+        let thread = map(json!({ "id": "pt1", "status": status, "nativeThreadRef": native }));
+        let opened = draw.below(2) == 0;
+        assert_eq!(
+            opens_fresh_session(&thread, opened),
+            status == "error" && native.is_some() && opened
+        );
+    }
+}
+
+#[test]
+fn invariant_the_server_answers_only_a_persons_plain_slash_message_and_resumes_only_a_resume() {
+    use crate::turns::start::{manual_resume, may_answer_itself, sent_by_person};
+    let mut draw = Draw::new(0x5A7E_0106);
+    for _ in 0..CASES {
+        let text = format!(
+            "{}{}",
+            draw.pick(&["", " ", "\u{feff}", "\n\t"]),
+            draw.pick(&["/logout", "hello /logout", "/", "text"])
+        );
+        let attachments: Vec<Value> = (0..draw.below(2)).map(|_| json!({ "id": "a" })).collect();
+        assert_eq!(
+            may_answer_itself(&text, &attachments),
+            attachments.is_empty() && js_trim(&text).starts_with('/'),
+            "{text:?}"
+        );
+        let mut message = map(json!({ "createdBy": *draw.pick(&["user", "agent"]) }));
+        if draw.below(3) == 0 {
+            message.insert("scheduledTaskId".into(), json!("task"));
+        }
+        assert_eq!(
+            sent_by_person(&message),
+            message["createdBy"] == "user" && !message.contains_key("scheduledTaskId")
+        );
+        let mut run = map(json!({ "id": "run1" }));
+        if draw.below(2) == 0 {
+            run.insert("manualContinuationOfRunId".into(), json!("run0"));
+        }
+        let attempt = map(json!({ "reason": *draw.pick(&["steering_restart", "user_message"]) }));
+        assert_eq!(
+            manual_resume(&run, &attempt),
+            run.contains_key("manualContinuationOfRunId")
+                && attempt["reason"] != "steering_restart"
         );
     }
 }

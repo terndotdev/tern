@@ -4,8 +4,11 @@
 //! and its events, the context usage the running provider thread carries
 //! (`contextUsageForHandoff`), the prompt with the context handed over ahead of it, the turn's
 //! input and operation, and the note that tells the model who sent a message
-//! (`withMessageSenderNote`). `tern-server-threads`' `turns::start` reads the run's records,
-//! opens the session, calls the adapter and writes what comes back.
+//! (`withMessageSenderNote`); with a Resume the provider takes as its own, the message the server
+//! looks at before the turn, the native thread an account command targets, the side chat's
+//! context a run carries or retires, and which failed resume moves to a fresh session.
+//! `tern-server-threads`' `turns::start` reads the run's records, opens the session, calls the
+//! adapter and writes what comes back.
 
 use std::sync::LazyLock;
 
@@ -1067,4 +1070,141 @@ pub fn with_sender_note(message: &Map<String, Value>, text: &str) -> String {
     } else {
         format!("{note}\n\n{text}")
     }
+}
+
+/// `manualResume`: a Resume (`manualContinuationOfRunId`) the provider takes as its own native
+/// resume, unless the attempt is a steering restart of it, which runs the steer instead. The run
+/// resumes only when no unsent message of the run it goes back to is sent in its place.
+pub fn manual_resume(run: &Map<String, Value>, attempt: &Map<String, Value>) -> bool {
+    run.contains_key("manualContinuationOfRunId") && text(attempt, "reason") != "steering_restart"
+}
+
+/// Whether the server looks at a turn's message itself before the turn starts: a message with no
+/// attachments whose text opens with `/` after JavaScript's whitespace.
+pub fn may_answer_itself(user_text: &str, attachments: &[Value]) -> bool {
+    attachments.is_empty()
+        && user_text
+            .trim_start_matches(tern_server_wire::schema::is_js_whitespace)
+            .starts_with('/')
+}
+
+/// The native thread an account command targets, with its instance: of the thread's own
+/// provider threads with a native conversation (`native`, with their instances), the one the
+/// latest earlier run used (`previous`, newest first, read only as far as needed), else the
+/// thread's active one, else the run's. `(None, None)` when the one wanted has no native
+/// conversation.
+pub fn command_target(
+    native: Vec<(String, String)>,
+    previous: impl IntoIterator<Item = String>,
+    active: Option<&str>,
+    run_provider_thread: &str,
+) -> (Option<String>, Option<String>) {
+    let previous = previous
+        .into_iter()
+        .find(|id| native.iter().any(|(native_id, _)| native_id == id));
+    let wanted = previous
+        .or_else(|| active.map(str::to_owned))
+        .unwrap_or_else(|| run_provider_thread.to_owned());
+    native
+        .into_iter()
+        .find(|(id, _)| *id == wanted)
+        .map_or((None, None), |(id, instance)| (Some(id), Some(instance)))
+}
+
+/// Whether a person sent the message, not an agent or a scheduled task: a provider's prompt
+/// command (`tryHandlePromptCommand`) is told who sent it.
+pub fn sent_by_person(message: &Map<String, Value>) -> bool {
+    message["createdBy"] == "user" && message.get("scheduledTaskId").is_none()
+}
+
+/// What a starting run does with the side chat's context it carries (`sideChatHandoff`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SideChat {
+    /// The run carries this context, or none.
+    Carry(Option<Map<String, Value>>),
+    /// A fresh run that no schedule started retires the context: these handoffs are superseded
+    /// (`retired_side_chat`), and the run carries none.
+    Retire(Vec<Map<String, Value>>),
+}
+
+/// The side chat's context the run carries, from the pending handoffs read for it (`carried`).
+/// A run that is not fresh carries the first. A fresh session starts without it, and a fresh run
+/// that no schedule started retires it; a schedule's fresh run is a side conversation, so the
+/// thread's next turn still gets it. Whether a schedule started the run (`scheduled`) is asked
+/// only of a fresh run with a context to retire.
+pub fn side_chat<E>(
+    run: &Map<String, Value>,
+    carried: Vec<Map<String, Value>>,
+    scheduled: impl FnOnce() -> Result<bool, E>,
+) -> Result<SideChat, E> {
+    if run.get("freshContext") != Some(&Value::Bool(true)) {
+        return Ok(SideChat::Carry(carried.into_iter().next()));
+    }
+    if carried.is_empty() || scheduled()? {
+        return Ok(SideChat::Carry(None));
+    }
+    Ok(SideChat::Retire(carried))
+}
+
+/// The side chat's context a turn the provider accepted delivered inline, as its handoff records
+/// it: only when the turn carried the context and the running provider thread has a native one.
+pub fn side_chat_delivered(
+    side_chat_context: &str,
+    handoff: Option<&Map<String, Value>>,
+    running_thread: &Map<String, Value>,
+) -> Option<Value> {
+    if side_chat_context.is_empty() {
+        return None;
+    }
+    let handoff = handoff?;
+    let native_id = running_thread["nativeThreadRef"]["nativeId"].as_str()?;
+    let delivery = json!({ "nativeThreadId": native_id, "status": "inline", "itemIds": [] });
+    Some(Value::Object(schemas::with(
+        handoff,
+        &[
+            ("toProviderThreadId", running_thread["id"].clone()),
+            ("delivery", delivery),
+        ],
+        super::handoff::CONTEXT_HANDOFF_FIELDS,
+    )))
+}
+
+/// Whether a session opened for a provider thread whose native thread broke starts fresh: it
+/// was opened without the broken native id, rather than reused while live.
+pub fn opens_fresh_session(provider_thread: &Map<String, Value>, opened_fresh: bool) -> bool {
+    provider_thread["status"] == "error"
+        && !provider_thread["nativeThreadRef"].is_null()
+        && opened_fresh
+}
+
+/// What a failed `ResumeThread` reports.
+#[derive(Debug, Clone, Copy)]
+pub struct ResumeFailure<'a> {
+    /// The adapter ran the request and it failed with the bridge's `FAILED` code: not a cancelled
+    /// call, an unsupported operation or a lost adapter.
+    pub failed: bool,
+    /// Another process owns the native thread (`ProviderAdapterThreadInUseError`).
+    pub thread_in_use: bool,
+    /// The failure the adapter described (`providerFailure`).
+    pub described: Option<&'a Value>,
+    /// The error's data.
+    pub data: Option<&'a Value>,
+}
+
+/// Whether a failed `ResumeThread` recovers in a fresh native session instead of failing the
+/// turn. A reached usage limit, another process owning the native thread, an unresponsive
+/// provider whose outcome is unknown (`outcomeUnknown`), a cancelled call, or a lost adapter must
+/// not replace the session or mark the native thread broken.
+pub fn recovers_resume_failure(failure: &ResumeFailure<'_>) -> bool {
+    if !failure.failed || failure.thread_in_use {
+        return false;
+    }
+    // A fresh session would meet the same limit, and leave the conversation's own behind.
+    if failure
+        .described
+        .is_some_and(|described| described["class"] == "usage_limit")
+    {
+        return false;
+    }
+    !failure.data.is_some_and(outcome_unknown)
 }
