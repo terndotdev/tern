@@ -3,6 +3,7 @@
 
 mod identity;
 mod legacy;
+mod projection;
 mod search;
 
 use std::collections::HashSet;

@@ -124,12 +124,6 @@ fn write_object(out: &mut impl Write, object: &Map<String, Value>) -> std::io::R
     out.write_all(b"}")
 }
 
-/// `DateTime.toEpochMillis` of a stored time.
-pub fn epoch_millis(value: &Value) -> Option<i64> {
-    let time: jiff::Timestamp = value.as_str()?.parse().ok()?;
-    Some(time.as_millisecond())
-}
-
 /// Parses a stored payload. `None` for text that is not a JSON object.
 pub fn parse_object(text: &str) -> Option<Map<String, Value>> {
     match serde_json::from_str(text).ok()? {

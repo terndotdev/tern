@@ -16,6 +16,7 @@ pub mod composer_context;
 pub mod identity;
 pub mod legacy;
 pub mod limit_recovery;
+pub mod projection;
 pub mod pull_requests;
 pub mod search;
 pub mod shell;

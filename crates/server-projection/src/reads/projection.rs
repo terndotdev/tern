@@ -7,18 +7,23 @@
 //! so a row Rust reads is a row upstream reads. Payloads stay as upstream stored them: its
 //! encoder wrote them in the schema's field order, so they decode and encode to the same text.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use rusqlite::types::Value as Sql;
 use rusqlite::{OptionalExtension, Transaction};
-use serde_json::{Map, Value};
+use serde_json::Value;
+use tern_server_projection_model::projection::{
+    Window, is_deleted, local_visible, sort_messages, through_run, with_inherited,
+    with_pending_cards,
+};
 
 use super::js;
-use super::visibility::{self, Visibility};
 use crate::shell::rows::presented_shell_run_id;
 
-pub type Record = Map<String, Value>;
+pub use tern_server_projection_model::projection::{
+    Projected, Projection, Record, fork_marker, inherited_fork, sort_messages_with,
+};
 
 /// Why a projection cannot be read.
 #[derive(Debug)]
@@ -36,16 +41,6 @@ impl From<rusqlite::Error> for ReadError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Sqlite(error)
     }
-}
-
-/// A row of `visibleTurnItems`.
-#[derive(Debug, Clone)]
-pub struct Projected {
-    pub position: usize,
-    pub visibility: &'static str,
-    pub source_thread_id: String,
-    pub source_item_id: String,
-    pub item: Arc<Record>,
 }
 
 impl super::paging::HistoryRow for Projected {
@@ -68,53 +63,11 @@ impl super::paging::HistoryRow for Projected {
     }
 }
 
-/// `OrchestrationV2ThreadProjection`, `updatedAt` being the thread's.
-#[derive(Debug, Clone, Default)]
-pub struct Projection {
-    pub thread: Record,
-    pub runs: Vec<Record>,
-    pub attempts: Vec<Record>,
-    pub nodes: Vec<Record>,
-    pub subagents: Vec<Record>,
-    pub provider_sessions: Vec<Record>,
-    pub provider_threads: Vec<Record>,
-    pub provider_turns: Vec<Record>,
-    pub runtime_requests: Vec<Record>,
-    pub messages: Vec<Record>,
-    pub plans: Vec<Record>,
-    pub turn_items: Vec<Arc<Record>>,
-    pub checkpoint_scopes: Vec<Record>,
-    pub checkpoints: Vec<Record>,
-    pub context_handoffs: Vec<Record>,
-    pub context_transfers: Vec<Record>,
-    pub visible_turn_items: Vec<Projected>,
-}
-
 /// A thread snapshot: the projection and the sequence it was read at.
 #[derive(Debug)]
 pub struct Snapshot {
     pub sequence: i64,
     pub projection: Projection,
-}
-
-fn text<'a>(record: &'a Record, key: &str) -> Option<&'a str> {
-    record.get(key).and_then(Value::as_str)
-}
-
-/// A window of a thread's rows (`ProjectionWindow`) without deferred work: the bounded
-/// snapshot's, or a fork source's through the run it was forked from.
-#[derive(Debug, Clone)]
-struct Window {
-    row_limit: i64,
-    user_turn_limit: i64,
-    /// The newest row the window may show.
-    anchor: Option<String>,
-    /// A fork source's run, through which the window reads the runs the fork inherited.
-    required_run: Option<String>,
-    /// Those runs, as JSON.
-    fork_runs: String,
-    /// The window reads no rows of its own thread.
-    suppress_local: bool,
 }
 
 /// The window `getThreadSnapshotWindow` reads for `subscribeThread`.
@@ -454,24 +407,6 @@ fn string_field(record: &Record, key: &str) -> Option<String> {
     }
 }
 
-/// `inheritedRunFork`: the thread and run whose history the thread shows. Side chats show
-/// only their own rows.
-pub(super) fn inherited_fork(thread: &Record) -> Option<(String, String)> {
-    let forked = thread.get("forkedFrom")?;
-    if forked.get("type").and_then(Value::as_str) != Some("run")
-        || thread
-            .get("lineage")
-            .and_then(|lineage| lineage.get("sideChat"))
-            == Some(&Value::Bool(true))
-    {
-        return None;
-    }
-    Some((
-        forked.get("threadId")?.as_str()?.to_owned(),
-        forked.get("runId")?.as_str()?.to_owned(),
-    ))
-}
-
 /// `getForkSourceRunIds`: the source runs a fork inherited, as JSON.
 pub fn fork_source_run_ids(
     transaction: &Transaction<'_>,
@@ -519,14 +454,7 @@ fn read_projection(
     };
     let thread = js::parse_object(&thread_payload).ok_or(ReadError::Payload)?;
     let base = vec![(":thread", Sql::Text(thread_id.to_owned()))];
-    let local_window = window.map(|window| {
-        let mut local = window.clone();
-        if window.suppress_local {
-            local.row_limit = 0;
-            local.anchor = None;
-        }
-        local
-    });
+    let local_window = window.map(Window::local);
     let mut projection = match &local_window {
         Some(window) => read_window(transaction, thread_id, window, thread)?,
         None => read_whole(transaction, &base, thread)?,
@@ -544,12 +472,13 @@ fn read_projection(
     };
     // Unanchored local pages that fill the window come first, before inherited turns count.
     if let Some(window) = &local_window
-        && window.row_limit > 0
-        && projection.turn_items.len() as i64 >= window.row_limit
-        && !projection
-            .turn_items
-            .iter()
-            .any(|item| super::paging::is_user_turn(&**item))
+        && window.filled_without_turns(
+            projection.turn_items.len(),
+            projection
+                .turn_items
+                .iter()
+                .any(|item| super::paging::is_user_turn(&**item)),
+        )
     {
         projection.visible_turn_items = local;
         return Ok(projection);
@@ -559,31 +488,21 @@ fn read_projection(
         None => None,
         Some(window) => {
             let anchor = fork_anchor(transaction, &source_id, &source_run)?;
-            Some(Window {
-                row_limit: window.row_limit,
-                user_turn_limit: window.user_turn_limit,
-                suppress_local: anchor.is_none(),
-                anchor,
-                required_run: Some(source_run.clone()),
-                fork_runs: inherited_runs.clone(),
-            })
+            Some(window.source(anchor, &source_run, &inherited_runs))
         }
     };
     // Filled local pages need only the inherited count for cursor positions.
     if let (Some(window), Some(source_window)) = (window, &source_window)
         && seen.is_empty()
-        && local
-            .iter()
-            .filter(|row| super::paging::is_user_turn(&*row.item))
-            .count() as i64
-            >= window
-                .user_turn_limit
-                .max(super::paging::MAX_USER_TURNS as i64)
+        && window.turns_filled(
+            local
+                .iter()
+                .filter(|row| super::paging::is_user_turn(&*row.item))
+                .count(),
+            super::paging::MAX_USER_TURNS,
+        )
     {
-        let mut counted = source_window.clone();
-        if counted.suppress_local {
-            counted.row_limit = 0;
-        }
+        let counted = source_window.counted();
         let mut values = window_values(transaction, &source_id, &counted)?;
         values.push((":source_run", Sql::Text(source_run.clone())));
         let mut statement = transaction.prepare_cached(&format!(
@@ -690,159 +609,6 @@ fn fork_anchor(
             |row| row.get(0),
         )
         .optional()
-}
-
-/// `visibleTurnItemsThroughRun`: the source's rows a fork shows, its own inherited rows first.
-pub(super) fn through_run(
-    source: &Projection,
-    source_run: &str,
-    inherited_runs: &str,
-) -> Vec<Projected> {
-    let Some(run) = source
-        .runs
-        .iter()
-        .find(|run| text(run, "id") == Some(source_run))
-    else {
-        return Vec::new();
-    };
-    let source_ordinal = run.get("ordinal").and_then(Value::as_i64).unwrap_or(0);
-    let members: HashSet<String> = serde_json::from_str(inherited_runs).unwrap_or_default();
-    let ordinals: HashMap<&str, i64> = source
-        .runs
-        .iter()
-        .filter_map(|run| {
-            let id = text(run, "id")?;
-            members
-                .contains(id)
-                .then(|| (id, run.get("ordinal").and_then(Value::as_i64).unwrap_or(0)))
-        })
-        .collect();
-    let source_thread = text(&source.thread, "id").unwrap_or_default();
-    let imported = text(&source.thread, "historyOrigin") == Some("v1_import");
-    let visibility = inherited_visibility(source);
-    let mut rows: Vec<Projected> = source
-        .visible_turn_items
-        .iter()
-        .filter(|row| {
-            text(&row.item, "threadId") != Some(source_thread)
-                || text(&row.item, "type") == Some("fork")
-        })
-        .map(|row| Projected {
-            visibility: "inherited",
-            ..row.clone()
-        })
-        .collect();
-    rows.extend(
-        source
-            .turn_items
-            .iter()
-            .filter(|item| {
-                visibility.is_visible(visibility_item(item))
-                    && match text(item, "runId") {
-                        None => imported,
-                        Some(run) => ordinals
-                            .get(run)
-                            .is_some_and(|ordinal| *ordinal <= source_ordinal),
-                    }
-            })
-            .map(|item| Projected {
-                position: 0,
-                visibility: "inherited",
-                source_thread_id: text(item, "threadId").unwrap_or_default().to_owned(),
-                source_item_id: text(item, "id").unwrap_or_default().to_owned(),
-                item: item.clone(),
-            }),
-    );
-    rows
-}
-
-/// `createInheritedTurnItemVisibility`: rewinds after the fork do not hide inherited rows,
-/// while a rewound run's cancelled input stays hidden.
-fn inherited_visibility(source: &Projection) -> Visibility {
-    let cancelled: HashSet<&str> = source
-        .attempts
-        .iter()
-        .filter(|attempt| text(attempt, "status") == Some("cancelled"))
-        .filter_map(|attempt| text(attempt, "runId"))
-        .collect();
-    Visibility::new(
-        source.runs.iter().filter_map(|run| {
-            let id = text(run, "id").unwrap_or_default();
-            let status = text(run, "status").unwrap_or_default();
-            let status = match status {
-                "rolled_back" if cancelled.contains(id) => "cancelled",
-                "rolled_back" => return None,
-                other => other,
-            };
-            Some(visibility::Run {
-                id,
-                status,
-                started: run.get("startedAt").is_some_and(|value| !value.is_null()),
-            })
-        }),
-        source.attempts.iter().map(|attempt| visibility::Attempt {
-            run_id: text(attempt, "runId").unwrap_or_default(),
-            root_node_id: text(attempt, "rootNodeId").unwrap_or_default(),
-            status: text(attempt, "status").unwrap_or_default(),
-        }),
-        source.turn_items.iter().map(|item| visibility_item(item)),
-    )
-}
-
-/// `makeForkMarkerTurnItem`: the row between a fork's inherited history and its own.
-pub(super) fn fork_marker(thread: &Record, source_id: &str, source_run: &str) -> Record {
-    let id = text(thread, "id").unwrap_or_default();
-    let created = thread.get("createdAt").cloned().unwrap_or(Value::Null);
-    let mut marker = Record::new();
-    for (key, value) in [
-        ("id", Value::from(format!("turn-item:fork:{id}"))),
-        ("threadId", Value::from(id)),
-        ("runId", Value::Null),
-        ("nodeId", Value::Null),
-        ("providerTurnId", Value::Null),
-        ("nativeItemRef", Value::Null),
-        ("parentItemId", Value::Null),
-        ("ordinal", Value::from(0)),
-        ("status", Value::from("completed")),
-        ("title", Value::from("Forked from conversation")),
-        ("startedAt", Value::Null),
-        ("completedAt", created.clone()),
-        ("updatedAt", created),
-        ("type", Value::from("fork")),
-        (
-            "source",
-            serde_json::json!({ "type": "run", "threadId": source_id, "runId": source_run }),
-        ),
-        ("targetThreadId", Value::from(id)),
-    ] {
-        marker.insert(key.to_owned(), value);
-    }
-    marker
-}
-
-/// `buildVisibleTurnItems` for a fork: the inherited rows, the marker, then its own rows,
-/// numbered from `offset`.
-fn with_inherited(
-    projection: &Projection,
-    source_id: &str,
-    source_run: &str,
-    inherited: Vec<Projected>,
-    offset: usize,
-) -> Vec<Projected> {
-    let marker = fork_marker(&projection.thread, source_id, source_run);
-    let mut rows = inherited;
-    rows.push(Projected {
-        position: 0,
-        visibility: "synthetic",
-        source_thread_id: source_id.to_owned(),
-        source_item_id: text(&marker, "id").unwrap_or_default().to_owned(),
-        item: Arc::new(marker),
-    });
-    rows.extend(local_visible(projection));
-    for (position, row) in rows.iter_mut().enumerate() {
-        row.position = position + offset;
-    }
-    rows
 }
 
 fn read_whole(
@@ -1362,115 +1128,6 @@ fn read_window_records(
     })
 }
 
-/// `sortMessagesByTurnItemOrder` with the loaded items' ordinals.
-fn sort_messages(messages: Vec<Record>, turn_items: &[Arc<Record>]) -> Vec<Record> {
-    sort_messages_with(messages, turn_items, HashMap::new())
-}
-
-/// `sortMessagesByTurnItemOrder` with the first ordinals a read already looked up
-/// (`messageOrdinals`), which the items' own lower them.
-pub(super) fn sort_messages_with(
-    mut messages: Vec<Record>,
-    turn_items: &[Arc<Record>],
-    first: HashMap<String, i64>,
-) -> Vec<Record> {
-    let mut ordinals: HashMap<&str, i64> = first
-        .iter()
-        .map(|(message, ordinal)| (message.as_str(), *ordinal))
-        .collect();
-    for item in turn_items {
-        if !matches!(
-            text(item, "type"),
-            Some("user_message" | "assistant_message")
-        ) {
-            continue;
-        }
-        let (Some(message), Some(ordinal)) = (
-            text(item, "messageId"),
-            item.get("ordinal").and_then(Value::as_i64),
-        ) else {
-            continue;
-        };
-        ordinals
-            .entry(message)
-            .and_modify(|existing| *existing = (*existing).min(ordinal))
-            .or_insert(ordinal);
-    }
-    let key = |message: &Record| {
-        (
-            text(message, "id")
-                .and_then(|id| ordinals.get(id))
-                .copied()
-                .unwrap_or(9_007_199_254_740_991),
-            message
-                .get("createdAt")
-                .and_then(js::epoch_millis)
-                .unwrap_or_default(),
-        )
-    };
-    // A stable sort, as `toSorted`; ids break ties by code unit, which `localeCompare` matches
-    // for the ASCII ids upstream makes.
-    messages.sort_by(|left, right| {
-        key(left)
-            .cmp(&key(right))
-            .then_with(|| text(left, "id").cmp(&text(right, "id")))
-    });
-    messages
-}
-
-/// What visibility reads of an item.
-fn visibility_item(item: &Record) -> visibility::Item<'_> {
-    visibility::Item {
-        kind: text(item, "type").unwrap_or_default(),
-        run_id: text(item, "runId"),
-        node_id: text(item, "nodeId"),
-        input_intent: text(item, "inputIntent"),
-    }
-}
-
-/// `activeLocalTurnItems`: the visible items, numbered from 0.
-fn local_visible(projection: &Projection) -> Vec<Projected> {
-    let visibility = Visibility::new(
-        projection.runs.iter().map(|run| visibility::Run {
-            id: text(run, "id").unwrap_or_default(),
-            status: text(run, "status").unwrap_or_default(),
-            started: run.get("startedAt").is_some_and(|value| !value.is_null()),
-        }),
-        projection
-            .attempts
-            .iter()
-            .map(|attempt| visibility::Attempt {
-                run_id: text(attempt, "runId").unwrap_or_default(),
-                root_node_id: text(attempt, "rootNodeId").unwrap_or_default(),
-                status: text(attempt, "status").unwrap_or_default(),
-            }),
-        projection
-            .turn_items
-            .iter()
-            .map(|item| visibility_item(item)),
-    );
-    projection
-        .turn_items
-        .iter()
-        .filter(|item| visibility.is_visible(visibility_item(item)))
-        .enumerate()
-        .map(|(position, item)| Projected {
-            position,
-            visibility: "local",
-            source_thread_id: text(item, "threadId").unwrap_or_default().to_owned(),
-            source_item_id: text(item, "id").unwrap_or_default().to_owned(),
-            item: item.clone(),
-        })
-        .collect()
-}
-
-fn is_deleted(projection: &Projection) -> bool {
-    projection
-        .thread
-        .get("deletedAt")
-        .is_some_and(|deleted| !deleted.is_null())
-}
-
 /// `MAX(sequence)` of the thread's application events.
 pub fn snapshot_sequence(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Result<i64> {
     transaction
@@ -1500,12 +1157,7 @@ pub fn snapshot_window(
         return Err(ReadError::NotFound);
     }
     // Pending requests outlive their turn's window; clients read their prompt from the card.
-    let retained: HashSet<String> = projection
-        .turn_items
-        .iter()
-        .filter_map(|item| text(item, "id").map(str::to_owned))
-        .collect();
-    let cards: Vec<Arc<Record>> = records(
+    let cards = records(
         transaction,
         "SELECT item.payload_json
                 FROM orchestration_v2_projection_runtime_requests AS request
@@ -1516,20 +1168,8 @@ pub fn snapshot_window(
                 WHERE request.thread_id = :thread AND request.status = 'pending'
                   AND item.thread_id = :thread",
         &[(":thread", Sql::Text(thread_id.to_owned()))],
-    )?
-    .into_iter()
-    .filter(|item| text(item, "id").is_none_or(|id| !retained.contains(id)))
-    .map(Arc::new)
-    .collect();
-    if !cards.is_empty() {
-        projection.turn_items.extend(cards);
-        let ordinal = |item: &Record| item.get("ordinal").and_then(Value::as_i64).unwrap_or(0);
-        projection.turn_items.sort_by(|left, right| {
-            ordinal(left)
-                .cmp(&ordinal(right))
-                .then_with(|| text(left, "id").cmp(&text(right, "id")))
-        });
-    }
+    )?;
+    with_pending_cards(&mut projection.turn_items, cards);
     Ok(Snapshot {
         sequence: snapshot_sequence(transaction, thread_id)?,
         projection,
