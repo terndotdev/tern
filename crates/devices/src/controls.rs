@@ -29,6 +29,8 @@ pub struct RailInput {
     pub settings: Option<DeviceSettings>,
     /// Whether a change of the device's settings is on its way.
     pub pending: bool,
+    /// Whether a still capture can be requested through the hub.
+    pub screenshot_available: bool,
     pub screenshot_pending: bool,
     /// Whether the screen is drawn in the device's frame.
     pub framed: bool,
@@ -127,7 +129,7 @@ impl RailInput {
             }),
             tools: host_commands.then_some(Control { enabled: true }),
             screenshot: (!simlock).then_some(Control {
-                enabled: self.streaming && !self.screenshot_pending,
+                enabled: self.screenshot_available && !self.screenshot_pending,
             }),
             framed_view: Control {
                 enabled: self.streaming,
@@ -220,6 +222,7 @@ mod tests {
             host_kind: Some(HostKind::Local),
             input_connected: true,
             streaming: true,
+            screenshot_available: true,
             settings: Some(DeviceSettings {
                 appearance: Some(DeviceAppearance::Light),
                 text_size: Some(DeviceTextSize::Default),
@@ -321,6 +324,7 @@ mod tests {
         let rail = RailInput {
             input_connected: false,
             streaming: false,
+            screenshot_available: false,
             ..ios_local()
         }
         .rail();
@@ -340,6 +344,20 @@ mod tests {
             capturing.rail().screenshot,
             Some(Control { enabled: false })
         );
+    }
+
+    #[test]
+    fn a_connected_hub_can_capture_without_live_video() {
+        let rail = RailInput {
+            input_connected: false,
+            streaming: false,
+            screenshot_available: true,
+            ..ios_local()
+        }
+        .rail();
+        assert_eq!(rail.screenshot, Some(Control { enabled: true }));
+        assert!(!rail.home.enabled);
+        assert!(!rail.framed_view.enabled);
     }
 
     #[test]

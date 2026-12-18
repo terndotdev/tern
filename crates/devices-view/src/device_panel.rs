@@ -710,6 +710,21 @@ impl DevicePanel {
                     .object_fit(ObjectFit::Fill),
             )
         });
+        let picture = picture.when(!device_server::LIVE_VIEW_AVAILABLE, |picture| {
+            picture
+                .bg(cx.theme().muted)
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_4()
+                .child(
+                    div()
+                        .text_center()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(crate::text::t(cx).rail.live_view_unavailable),
+                )
+        });
         let ax_frames = (ax && self.ax_overlay && !self.ax_elements.is_empty()).then(|| {
             div()
                 .absolute()
@@ -810,6 +825,11 @@ impl DevicePanel {
             streaming,
             settings: self.detail.as_ref().map(|detail| detail.settings.clone()),
             pending: self.pending,
+            screenshot_available: if device_server::LIVE_VIEW_AVAILABLE {
+                streaming
+            } else {
+                self.backend.is_some()
+            },
             screenshot_pending: self.screenshot_pending,
             framed: prefs::get(cx).device_frame,
         }
