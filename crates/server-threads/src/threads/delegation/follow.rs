@@ -18,12 +18,15 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::commands::{self, Resolution};
-use super::completion::{self, at, text};
+use super::completion::{self, Store, at, text};
 use crate::threads::command::{Command, Kind};
-use crate::threads::thread::{self, iso};
+use crate::threads::thread::iso;
 use crate::threads::{Answer, Threads, commit, control, launch};
 use crate::turns::ids;
 use crate::turns::intake::{Limit, Message};
+use tern_server_threads_model::threads::delegation::follow::{
+    self, Due, Recovery, observed_run, offer_due, recover_wake, syncs_child, wake_ended,
+};
 use tern_server_threads_model::threads::delegation::sweeps;
 
 /// A committed event the reactions follow: its sequence, thread, type, payload id and status.
@@ -207,11 +210,7 @@ impl Threads {
         status: Option<&str>,
         holds: bool,
     ) {
-        let ended = kind == "run.updated"
-            && matches!(
-                status,
-                Some("completed" | "failed" | "cancelled" | "interrupted" | "rolled_back")
-            );
+        let ended = wake_ended(kind, status);
         if ended
             && let Some(run_id) = id
             && let Err(error) = self.finish_delegated_wake(thread_id, run_id).await
@@ -221,10 +220,7 @@ impl Threads {
         // A child's task ends with its last run, or with the work that run left: background
         // tasks its provider thread reports, and tasks it delegated in turn.
         let child = ids::is_delegated_task_thread(thread_id);
-        if child
-            && (ended
-                || status == Some("waiting")
-                || matches!(kind, "provider-thread.updated" | "subagent.updated"))
+        if syncs_child(kind, child, ended, status)
             && let Err(error) = self.sync_delegated_child(thread_id).await
         {
             tracing::warn!(%error, child = thread_id, "a delegated task could not be finalized");
@@ -304,41 +300,17 @@ impl Threads {
         parent_run_id: &str,
     ) -> Result<(), String> {
         let (this, thread, run) = (self.clone(), thread_id.to_owned(), parent_run_id.to_owned());
-        let wake_run = tokio::task::spawn_blocking(move || {
-            this.db.read(|transaction| {
-                let runs = control::runs(transaction, &thread)?;
-                let Some(message_id) = runs
-                    .iter()
-                    .find(|candidate| text(candidate, "id") == Some(run.as_str()))
-                    .and_then(|parent| {
-                        at(parent, "delegatedCompletion")["delivery"]["messageId"].as_str()
-                    })
-                else {
-                    return Ok::<_, rusqlite::Error>(None);
-                };
-                Ok(control::message(transaction, &thread, message_id)?
-                    .and_then(|message| text(&message, "runId").map(str::to_owned))
-                    .and_then(|run_id| {
-                        runs.into_iter()
-                            .find(|candidate| text(candidate, "id") == Some(run_id.as_str()))
-                    }))
-            })
+        let recovery = tokio::task::spawn_blocking(move || {
+            this.db
+                .read(|transaction| recover_wake(&mut Store(transaction), &thread, &run))
         })
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
-        match wake_run {
-            Some(wake_run) => {
-                let ended = matches!(
-                    text(&wake_run, "status"),
-                    Some("completed" | "failed" | "cancelled" | "interrupted" | "rolled_back")
-                );
-                if ended && let Some(run_id) = text(&wake_run, "id") {
-                    self.finish_delegated_wake(thread_id, run_id).await?;
-                }
-                Ok(())
-            }
-            None => self.offer_delivery(thread_id, parent_run_id).await,
+        match recovery {
+            Recovery::Finish(run_id) => self.finish_delegated_wake(thread_id, &run_id).await,
+            Recovery::Wait => Ok(()),
+            Recovery::Offer => self.offer_delivery(thread_id, parent_run_id).await,
         }
     }
 
@@ -409,45 +381,18 @@ impl Threads {
         let (this, thread_key, run) =
             (self.clone(), thread_id.to_owned(), parent_run_id.to_owned());
         let due = tokio::task::spawn_blocking(move || {
-            this.db.read(|transaction| {
-                let Some(Ok(parent)) = thread::read(transaction, &thread_key)? else {
-                    return Ok::<_, rusqlite::Error>(None);
-                };
-                let Some(parent_run) = control::runs(transaction, &thread_key)?
-                    .into_iter()
-                    .find(|candidate| text(candidate, "id") == Some(run.as_str()))
-                else {
-                    return Ok(None);
-                };
-                let cohort = &at(&parent_run, "delegatedCompletion");
-                let delivery = &cohort["delivery"];
-                let task_ids: Vec<String> = delivery["taskIds"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|id| id.as_str().map(str::to_owned))
-                    .collect();
-                let message_id = delivery["messageId"].as_str().unwrap_or_default();
-                if parent.archived()
-                    || parent.deleted()
-                    || cohort["disposition"] != "open"
-                    || task_ids.is_empty()
-                    || at(&parent_run, "providerThreadId").is_null()
-                    || control::message(transaction, &thread_key, message_id)?.is_some()
-                {
-                    return Ok(None);
-                }
-                Ok(Some((
-                    message_id.to_owned(),
-                    delivery["generation"].clone(),
-                    task_ids,
-                )))
-            })
+            this.db
+                .read(|transaction| offer_due(&mut Store(transaction), &thread_key, &run))
         })
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
-        let Some((message_id, generation, task_ids)) = due else {
+        let Some(Due {
+            message_id,
+            generation,
+            task_ids,
+        }) = due
+        else {
             return Ok(());
         };
         let command = Command {
@@ -536,16 +481,10 @@ impl Threads {
         let (this, parent, instance) = (self.clone(), parent_id.to_owned(), instance_id.to_owned());
         let observed = tokio::task::spawn_blocking(move || {
             this.db.read(|transaction| {
-                Ok::<_, rusqlite::Error>(
-                    control::runs(transaction, &parent)?
-                        .into_iter()
-                        .filter(|run| {
-                            control::is_active(run)
-                                && text(run, "providerInstanceId") == Some(instance.as_str())
-                        })
-                        .max_by_key(|run| run.get("ordinal").and_then(Value::as_i64).unwrap_or(0))
-                        .and_then(|run| text(&run, "id").map(str::to_owned)),
-                )
+                Ok::<_, rusqlite::Error>(observed_run(
+                    &control::runs(transaction, &parent)?,
+                    &instance,
+                ))
             })
         })
         .await
@@ -659,47 +598,11 @@ impl Threads {
     }
 }
 
-/// The children of a thread's delegated tasks, once each: whether it still works
-/// (`childNeedsStop`) and whether it delegated tasks of its own.
-pub(super) fn stopped_children(
+/// `follow::stopped_children`, reading the thread's tasks and their children in the caller's
+/// transaction.
+fn stopped_children(
     transaction: &rusqlite::Transaction<'_>,
     thread_id: &str,
 ) -> rusqlite::Result<Vec<(String, bool, bool)>> {
-    let mut children: Vec<(String, bool, bool)> = Vec::new();
-    for task in completion::tasks_of(transaction, thread_id)? {
-        let (Some("app_owned"), Some(child)) =
-            (text(&task, "origin"), text(&task, "childThreadId"))
-        else {
-            continue;
-        };
-        let active = matches!(
-            text(&task, "status"),
-            Some("pending" | "running" | "waiting")
-        );
-        if let Some(known) = children.iter_mut().find(|(known, _, _)| known == child) {
-            known.1 |= active;
-            continue;
-        }
-        let Some(Ok(thread)) = thread::read(transaction, child)? else {
-            continue;
-        };
-        let runs = completion::runs_of(transaction, child)?;
-        let works = !thread.deleted()
-            && (runs.iter().any(|run| {
-                matches!(
-                    text(run, "status"),
-                    Some("preparing" | "starting" | "running" | "queued")
-                ) || at(run, "delegatedCompletion")["delivery"].is_object()
-            }) || transaction
-                .prepare_cached(
-                    "SELECT 1 FROM orchestration_v2_projection_provider_threads \
-                     WHERE thread_id = ?1 AND json_array_length(payload_json, '$.pendingBackgroundTasks') > 0",
-                )?
-                .exists([child])?);
-        let delegates = completion::tasks_of(transaction, child)?
-            .iter()
-            .any(|task| text(task, "origin") == Some("app_owned"));
-        children.push((child.to_owned(), active || works, delegates));
-    }
-    Ok(children)
+    follow::stopped_children(&mut Store(transaction), thread_id)
 }

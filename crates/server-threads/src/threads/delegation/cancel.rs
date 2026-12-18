@@ -10,14 +10,16 @@ use tern_server_mcp::ThreadCaller;
 use tern_server_wire::uri::encode_uri_component;
 
 use super::commands::{self, Resolution};
-use super::completion::{self, text};
-use super::follow::stopped_children;
+use super::completion::{self, Store, text};
 use crate::threads::command::{Command, Kind};
 use crate::threads::metadata::mode_code;
 use crate::threads::thread::{self, iso};
 use crate::threads::{Outcome, Threads, control, launch, read_receipt, records};
 use crate::turns::Session;
 use crate::turns::intake::Limit;
+use tern_server_threads_model::threads::delegation::cancel::{
+    Unstoppable, cancel_stops, queued_cancels,
+};
 
 /// The same command id for each retry of an MCP operation within a credential.
 pub fn stable_command_id(namespace: &str, operation: &str, key: &str) -> String {
@@ -248,45 +250,30 @@ impl Cancellation {
         owner: &thread::Thread,
     ) -> Result<Vec<String>, DelegationFailure> {
         let current = DelegationFailure::limit(owner)?;
-        let mut seen = HashSet::from([self.caller.thread_id.clone()]);
-        let mut pending = vec![(self.child_id.clone(), true)];
-        let mut stops = Vec::new();
-        while let Some((id, stop)) = pending.pop() {
-            if !seen.insert(id.clone()) {
-                return Err(DelegationFailure::refused("The delegation tree changed."));
+        cancel_stops(
+            &mut Store(tx),
+            &self.caller.thread_id,
+            &self.child_id,
+            [&self.limit, &current],
+        )?
+        .map_err(|unstoppable| match unstoppable {
+            Unstoppable::Changed => DelegationFailure::refused("The delegation tree changed."),
+            Unstoppable::Unavailable => {
+                DelegationFailure::refused("A delegated thread is unavailable.")
             }
-            let Some(Ok(target)) = thread::read(tx, &id)? else {
-                return Err(DelegationFailure::refused(
-                    "A delegated thread is unavailable.",
-                ));
-            };
-            if !target.deleted() {
-                let runtime = target
-                    .text("runtimeMode")
-                    .ok_or_else(DelegationFailure::denied)?;
-                let interaction = target
-                    .text("interactionMode")
-                    .ok_or_else(DelegationFailure::denied)?;
-                for ceiling in [&self.limit, &current] {
-                    if let Some(mode) = ceiling.exceeded(runtime, interaction) {
-                        return Err(DelegationFailure {
-                            code: mode_code(mode),
-                            message: format!(
-                                "Thread {id} now runs in {runtime}/{interaction} mode, above what this caller may change."
-                            ),
-                        });
-                    }
-                }
-            }
-            for (child, active, _) in stopped_children(tx, &id)? {
-                pending.push((child, active));
-            }
-            if stop {
-                stops.push(id);
-            }
-        }
-        stops.reverse();
-        Ok(stops)
+            Unstoppable::Denied => DelegationFailure::denied(),
+            Unstoppable::Escalated {
+                thread_id: id,
+                mode,
+                runtime,
+                interaction,
+            } => DelegationFailure {
+                code: mode_code(mode),
+                message: format!(
+                    "Thread {id} now runs in {runtime}/{interaction} mode, above what this caller may change."
+                ),
+            },
+        })
     }
 
     fn write(
@@ -349,34 +336,15 @@ impl Cancellation {
             })?;
         }
         // Stop holds queued turns for Resume. Cancel removes just this task's queued turns.
-        // Upstream 9677111b also cancels every queued parent message. Scope
-        // that fallback to the task so another follow-up cannot lose its input.
         let child = completion::read_child(tx, &self.child_id)?
             .ok_or_else(|| DelegationFailure::refused("The delegated thread is unavailable."))?
             .for_task(&self.task_id);
-        for run in child.runs {
-            if text(&run, "status") != Some("queued") {
-                continue;
-            }
-            let Some(run_id) = text(&run, "id") else {
-                continue;
-            };
-            let from_parent = text(&run, "userMessageId").is_some_and(|id| {
-                child.messages.iter().any(|message| {
-                    text(message, "id") == Some(id)
-                        && text(message, "senderThreadId") == Some(parent)
-                })
-            });
-            if text(&run, "delegatedTaskId").is_some() || run_id == self.child_run_id || from_parent
-            {
-                apply(Command {
-                    command_id: self.id(&format!("cancel-task-queued-run:{run_id}")),
-                    thread_id: self.child_id.clone(),
-                    kind: Kind::QueuedRunCancel {
-                        run_id: run_id.to_owned(),
-                    },
-                })?;
-            }
+        for run_id in queued_cancels(&child, parent, &self.child_run_id) {
+            apply(Command {
+                command_id: self.id(&format!("cancel-task-queued-run:{run_id}")),
+                thread_id: self.child_id.clone(),
+                kind: Kind::QueuedRunCancel { run_id },
+            })?;
         }
         let mut offer = false;
         if completion::delivery_state(&task) != Some("disposed") {
