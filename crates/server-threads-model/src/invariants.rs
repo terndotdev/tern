@@ -8,8 +8,9 @@
 //! restart or shutdown, with the cut work it notes, in `recovery`, the events its reconcile
 //! builds in `reconcile`, what rewinding a thread to a checkpoint decides in `rollback`,
 //! which threads settle on their own and when in `settlement`, what usage-limit recovery
-//! decides in `limit_recovery`, and where a fresh context starts and what a provider switch
-//! hands over in `switch`.
+//! decides in `limit_recovery`, where a fresh context starts and what a provider switch hands
+//! over in `switch`, and what the pull request watch and link commands decide and which queued
+//! wakes they leave current in `watches`.
 
 use serde_json::{Value, json};
 
@@ -32,6 +33,7 @@ mod settlement;
 mod start;
 mod stop;
 mod switch;
+mod watches;
 
 const CASES: usize = 1_000;
 /// The least time between two deliveries of one message (`stream`'s `THROTTLE_MS`).

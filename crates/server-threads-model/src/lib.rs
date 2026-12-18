@@ -10,8 +10,9 @@
 //! `turns::restart_note`), what rewinding a thread to a checkpoint decides (`turns::rollback`),
 //! where a fresh context starts and what a provider switch hands over (`turns::boundary`,
 //! `turns::switch`), which threads settle on their own and when (`threads::settlement`), whether
-//! a usage-limited thread is armed or resumed (`threads::limit_recovery`), and the palette visit
-//! a thread open records (`threads::opens`).
+//! a usage-limited thread is armed or resumed (`threads::limit_recovery`), what the pull request
+//! watch and link commands decide and which queued wakes stay current (`threads::watches`), and
+//! the palette visit a thread open records (`threads::opens`).
 //!
 //! Nothing here runs a task, opens a database or touches a file: `tern-server-threads` reads the
 //! state, hands it in and carries out what comes back, so these rules are tested without a

@@ -2,8 +2,9 @@
 //! from the state read for it (`decide`, with the records it reads in `work`), what the queue
 //! commands decide (`control`), what stopping and interrupting a thread's work decides (`stop`),
 //! what answering a runtime request decides (`respond`), what automatic settlement decides
-//! (`settlement`), what usage-limit recovery decides (`limit_recovery`), and the palette visit a
-//! thread open records (`opens`).
+//! (`settlement`), what usage-limit recovery decides (`limit_recovery`), what the pull request
+//! watch and link commands decide and which queued wakes stay current (`watches`), and the
+//! palette visit a thread open records (`opens`).
 
 pub mod control;
 pub mod decide;
@@ -13,4 +14,5 @@ pub mod plan;
 pub mod respond;
 pub mod settlement;
 pub mod stop;
+pub mod watches;
 pub mod work;

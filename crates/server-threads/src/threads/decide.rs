@@ -25,7 +25,7 @@ pub use tern_server_threads_model::threads::decide::{
     detach_effect, detached_event, thread_event, unreadable,
 };
 pub use tern_server_threads_model::threads::plan::{
-    Cascade, Effect, Event, Plan, Refusal, not_applied, not_applied_yet,
+    Cascade, Effect, Event, Plan, Refusal, not_applied,
 };
 
 pub(super) type Decided = Result<Plan, Refusal>;
