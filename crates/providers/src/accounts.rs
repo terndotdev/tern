@@ -124,12 +124,14 @@ pub fn new_account(service: Service, name: &str, saved: &Map<String, Value>) -> 
         Service::Google => {
             let display_name = format!("{GOOGLE_PREFIX}{name}");
             let id = available_id(ANTIGRAVITY, name, saved).unwrap_or_else(|| fresh(ANTIGRAVITY));
+            // Without an explicit mode the desktop server uses the user's own agy.
             Some(NewAccount {
                 id,
                 settings: json!({
                     "driver": ANTIGRAVITY,
                     "displayName": display_name,
                     "enabled": true,
+                    "config": { "setupMode": "managed" },
                 }),
                 display_name,
             })
@@ -326,8 +328,9 @@ mod tests {
     }
 
     #[test]
-    fn a_google_account_is_named_after_its_name() {
+    fn an_added_google_account_has_its_own_managed_profile() {
         let taken = saved(json!({
+            "antigravity": { "driver": "antigravity", "config": { "setupMode": "existing" } },
             "antigravity_work": { "driver": "antigravity" },
             "antigravity_work_2": { "driver": "antigravity" },
         }));
@@ -336,12 +339,14 @@ mod tests {
         assert_eq!(account.display_name, "Google - Work");
         assert_eq!(account.settings["driver"], "antigravity");
         assert_eq!(account.settings["enabled"], true);
+        assert_eq!(account.settings["config"]["setupMode"], "managed");
         let spaced = new_account(Service::Google, "My  Team!", &Map::new()).unwrap();
         assert_eq!(spaced.id, "antigravity_my_team");
         // Korean has no slug, so the id is fresh.
         let korean = new_account(Service::Google, "회사", &Map::new()).unwrap();
         assert!(korean.id.starts_with("antigravity_"));
         assert_eq!(korean.display_name, "Google - 회사");
+        assert_eq!(korean.settings["config"]["setupMode"], "managed");
     }
 
     #[test]
