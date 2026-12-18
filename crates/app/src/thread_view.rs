@@ -52,7 +52,7 @@ pub use rows::debug_mcp::{
 };
 pub use tern_composer_view::catalog::{CatalogSource, CommandCatalog};
 use tern_conversation_view::images;
-use tern_conversation_view::{code_block, viewer};
+use tern_conversation_view::{code_block, mermaid, viewer};
 
 /// The key context of the composer's text, which takes the alternate send
 /// shortcut before the text field does.
