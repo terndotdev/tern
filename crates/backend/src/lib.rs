@@ -644,19 +644,6 @@ impl Backend {
         let _ = self.requests.send(Request::UpdateSettings(input));
     }
 
-    /// Lets the server read a provider's sign-in to show its usage limits.
-    /// The settings arrive as [`Event::Settings`], and a failure as
-    /// [`Event::CommandFailed`].
-    pub fn allow_usage_access(
-        &self,
-        instance: &str,
-        driver: &str,
-        saved: Option<&serde_json::Value>,
-    ) {
-        let input = UpdateSettingsInput::allow_usage_access(instance, driver, saved);
-        let _ = self.requests.send(Request::UpdateSettings(input));
-    }
-
     /// Saves one provider instance's settings, whole. The settings arrive
     /// as [`Event::Settings`], and a failure as [`Event::CommandFailed`].
     pub fn save_provider_instance(&self, instance: &str, settings: serde_json::Value) {

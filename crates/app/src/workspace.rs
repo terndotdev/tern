@@ -167,6 +167,8 @@ struct Server {
     config: Option<ServerConfig>,
     /// The open usage confirmation, invalidated when its instance changes.
     usage_prompt: Option<std::rc::Weak<limits::AccessAsk>>,
+    /// Advances on every settings snapshot, including identical replacements.
+    settings_revision: std::rc::Rc<std::cell::Cell<u64>>,
     /// Provider readings before the thread summary clears expired windows.
     usage_reports: tern_providers::usage_comparison::Reports,
     /// The server's devices and which thread has which open.
@@ -1017,6 +1019,7 @@ impl Workspace {
                 limited_runs: Default::default(),
                 config: None,
                 usage_prompt: None,
+                settings_revision: Default::default(),
                 usage_reports: Default::default(),
                 device_state: DeviceServiceState::default(),
                 device_state_loaded: false,

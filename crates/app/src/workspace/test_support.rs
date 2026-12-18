@@ -98,6 +98,7 @@ pub(super) fn fake_server(backend: Backend, shell: Shell, cx: &mut Context<Works
         limited_runs: Default::default(),
         config: None,
         usage_prompt: None,
+        settings_revision: Default::default(),
         usage_reports: Default::default(),
         device_state: Default::default(),
         device_state_loaded: false,

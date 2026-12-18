@@ -117,6 +117,13 @@ enum Mutation {
         instance_id: String,
         instance: Value,
     },
+    AllowUsageAccessIfUnchanged {
+        #[serde(rename = "instanceId")]
+        instance_id: String,
+        driver: String,
+        // Required even for an absent entry (explicit null).
+        expected: Value,
+    },
     Remove {
         #[serde(rename = "instanceId")]
         instance_id: String,
@@ -461,6 +468,34 @@ impl Settings {
                     instance,
                 } => {
                     stored.insert(instance_id, instance);
+                }
+                Mutation::AllowUsageAccessIfUnchanged {
+                    instance_id,
+                    driver,
+                    expected,
+                } => {
+                    // Compare what the client saw, but edit the server's own
+                    // entry so no redacted or caller-supplied fields replace it.
+                    let shown = self.for_client(&current);
+                    let matches = match shown["providerInstances"].get(&instance_id) {
+                        Some(entry) => {
+                            expected.is_object()
+                                && entry == &expected
+                                && entry["driver"] == driver
+                                && entry["usageAccess"].is_null()
+                        }
+                        None => expected.is_null() && instance_id == driver,
+                    };
+                    if !matches
+                        || driver.is_empty()
+                        || !project_provider_instance_enabled(&current, None, &instance_id)
+                    {
+                        return Err(json!({"_tag": "ProviderInstanceConflict"}));
+                    }
+                    let entry = stored
+                        .entry(instance_id)
+                        .or_insert_with(|| json!({"driver": driver}));
+                    entry["usageAccess"] = json!("allowed");
                 }
                 Mutation::Remove { instance_id } => {
                     stored.remove(&instance_id);
@@ -1421,6 +1456,183 @@ mod tests {
             .unwrap();
         assert_eq!(after["favorites"], json!([]));
         assert_eq!(file(&settings), json!({ "favorites": [] }));
+    }
+
+    fn confirmation(id: &str, driver: &str, saved: Option<&Value>) -> Value {
+        serde_json::to_value(
+            tern_protocol::server::UpdateSettingsInput::allow_usage_access_if_unchanged(
+                id, driver, saved,
+            ),
+        )
+        .unwrap()
+    }
+
+    async fn conflict(settings: &Settings, input: &Value) {
+        let before = std::fs::read(settings.path()).ok();
+        let mut changes = settings.subscribe();
+        let error = settings.update_rpc(&input.to_string()).await.unwrap_err();
+        assert_eq!(error, json!({"_tag": "ProviderInstanceConflict"}));
+        assert_eq!(std::fs::read(settings.path()).ok(), before);
+        assert!(matches!(
+            changes.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn only_an_explicit_absence_can_create_an_enabled_default() {
+        let (_dir, settings) = settings();
+        let request = confirmation("codex", "codex", None);
+        let mut omitted = request.clone();
+        omitted["providerInstanceMutation"]
+            .as_object_mut()
+            .unwrap()
+            .remove("expected");
+        assert!(settings.update_rpc(&omitted.to_string()).await.is_err());
+        for invalid in [json!(false), json!([]), json!("codex"), json!({})] {
+            conflict(&settings, &confirmation("codex", "codex", Some(&invalid))).await;
+        }
+        for (id, driver) in [
+            ("work", "codex"),
+            ("codex", "claudeAgent"),
+            ("work", "work"),
+            ("antigravity", "antigravity"),
+        ] {
+            conflict(&settings, &confirmation(id, driver, None)).await;
+        }
+        assert!(!settings.path().exists());
+        let default = json!({"driver": "codex"});
+        settings
+            .update(&json!({"providerInstanceMutation": {
+                "operation":"upsert","instanceId":"codex","instance":default
+            }}))
+            .await
+            .unwrap();
+        conflict(&settings, &request).await;
+        let reviewed = confirmation("codex", "codex", Some(&default));
+        settings
+            .update(&json!({"providerInstanceMutation": {
+                "operation":"remove","instanceId":"codex"
+            }}))
+            .await
+            .unwrap();
+        conflict(&settings, &reviewed).await;
+        assert_eq!(
+            Settings::open(settings.path()).current()["providerInstances"],
+            json!({})
+        );
+    }
+
+    #[tokio::test]
+    async fn confirmation_compares_the_visible_entry_and_keeps_private_fields() {
+        let (_dir, settings) = settings();
+        let save = |id: &str, instance: Value| {
+            json!({"providerInstanceMutation":{
+                "operation":"upsert", "instanceId": id, "instance":instance
+            }})
+        };
+        let entry = json!({"driver":"antigravity","enabled":true,"config":{"apiKey":"fake-key"},"extra":42});
+        let first = settings.update(&save("work", entry.clone())).await.unwrap();
+        let shown = settings.for_client(&first);
+        let saved = &shown["providerInstances"]["work"];
+        assert_ne!(saved, &entry);
+        conflict(&settings, &confirmation("work", "codex", Some(saved))).await;
+        let ask = confirmation("work", "antigravity", Some(saved));
+        settings
+            .update(&save("other", json!({"driver":"codex"})))
+            .await
+            .unwrap();
+        settings.update_rpc(&ask.to_string()).await.unwrap();
+        let reopened = Settings::open(settings.path());
+        let mut allowed = entry;
+        allowed["usageAccess"] = json!("allowed");
+        assert_eq!(
+            reopened.for_bridge(&reopened.current())["providerInstances"],
+            json!({"work":allowed,"other":{"driver":"codex"}})
+        );
+        assert!(!file(&settings).to_string().contains("fake-key"));
+        conflict(&settings, &ask).await;
+    }
+
+    #[tokio::test]
+    async fn an_external_edit_refuses_the_whole_request_before_writing_secrets() {
+        let (_dir, settings) = settings();
+        let original = json!({"driver": "codex"});
+        settings
+            .update(&json!({"providerInstanceMutation": {
+                "operation": "upsert", "instanceId": "work", "instance": original
+            }}))
+            .await
+            .unwrap();
+        let mut stale = confirmation("work", "codex", Some(&original));
+        stale["patch"] = json!({
+            "promptSuggestionsEnabled": true,
+            "sourceControlHosts": {"github": {"tokens": {"github.com": "fake-public"}}}
+        });
+        // The cached settings still match. Only rereading under the guard
+        // sees the other writer's change.
+        let edited = json!({"driver": "codex", "displayName": "Edited"});
+        std::fs::write(
+            settings.path(),
+            json!({"providerInstances": {"work": edited}}).to_string(),
+        )
+        .unwrap();
+        conflict(&settings, &stale).await;
+        assert!(!settings.secrets_dir.exists());
+        assert_eq!(
+            Settings::open(settings.path()).current()["providerInstances"]["work"],
+            edited
+        );
+    }
+
+    #[tokio::test]
+    async fn a_matching_entry_must_still_be_enabled_and_undecided() {
+        let (_dir, settings) = settings();
+        for entry in [
+            json!({"driver": "codex", "config": {"enabled": false}}),
+            json!({"driver": "codex", "usageAccess": "denied"}),
+            json!({"driver": "codex", "usageAccess": "allowed"}),
+        ] {
+            settings
+                .update(&json!({"providerInstanceMutation": {
+                    "operation": "upsert", "instanceId": "work", "instance": entry
+                }}))
+                .await
+                .unwrap();
+            let shown = settings.for_client(&settings.current());
+            let saved = &shown["providerInstances"]["work"];
+            conflict(&settings, &confirmation("work", "codex", Some(saved))).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn competing_confirmations_commit_and_notify_once() {
+        let (_dir, settings) = settings();
+        let mut changes = settings.subscribe();
+        let start = Arc::new(tokio::sync::Barrier::new(2));
+        let client = || {
+            let settings = settings.clone();
+            let start = start.clone();
+            tokio::spawn(async move {
+                let input = confirmation("codex", "codex", None).to_string();
+                start.wait().await;
+                settings.update_rpc(&input).await
+            })
+        };
+        let (a, b) = tokio::join!(client(), client());
+        let results = [a.unwrap(), b.unwrap()];
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert!(results.contains(&Err(json!({"_tag":"ProviderInstanceConflict"}))));
+        let reopened = Settings::open(settings.path()).current();
+        assert_eq!(
+            reopened["providerInstances"],
+            json!({"codex":{"driver":"codex","usageAccess":"allowed"}})
+        );
+        assert_eq!(changes.try_recv().unwrap(), reopened);
+        assert!(matches!(
+            changes.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
     }
 
     #[tokio::test]

@@ -1182,6 +1182,9 @@ pub struct LimitsStrings {
     pub not_checked: &'static str,
     pub refresh: &'static str,
     pub allow_access: &'static str,
+    pub access_changed: &'static str,
+    pub access_old_server: &'static str,
+    pub access_unconfirmed: &'static str,
     pub allow_access_title: &'static str,
     pub allow_access_body: fn(&str) -> String,
     pub allow: &'static str,
@@ -1204,6 +1207,9 @@ static EN_LIMITS: LimitsStrings = LimitsStrings {
     not_checked: "Not checked",
     refresh: "Refresh Usage Limits",
     allow_access: "Allow Usage Access",
+    access_changed: "Provider settings changed. If you still need usage access, review the settings again.",
+    access_old_server: "Update the server before allowing usage access.",
+    access_unconfirmed: "Couldn’t confirm usage access was saved. Check the provider settings.",
     allow_access_title: "Allow usage access?",
     allow_access_body: |name| {
         format!(
@@ -1236,6 +1242,9 @@ static KO_LIMITS: LimitsStrings = LimitsStrings {
     not_checked: "확인 안 됨",
     refresh: "사용량 한도 새로고침",
     allow_access: "사용량 접근 허용",
+    access_changed: "AI 서비스 설정이 바뀌었어요. 사용량 접근이 여전히 필요하면 설정을 다시 확인하세요.",
+    access_old_server: "사용량 접근을 허용하려면 서버를 업데이트하세요.",
+    access_unconfirmed: "사용량 접근 허용이 저장됐는지 확인하지 못했어요. AI 서비스 설정을 확인하세요.",
     allow_access_title: "사용량 접근을 허용할까요?",
     allow_access_body: |name| {
         format!(

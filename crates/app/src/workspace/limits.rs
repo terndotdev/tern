@@ -685,6 +685,24 @@ pub(super) enum AccessSource {
     Page(ServerKey),
 }
 
+impl AccessSource {
+    fn key(&self) -> &ServerKey {
+        match self {
+            Self::Thread(key) | Self::Page(key) => key,
+        }
+    }
+
+    fn can_ask(&self, config: &ServerConfig, instance: &str, driver: &str) -> bool {
+        (!matches!(self, Self::Thread(_))
+            || still_needs_limits(&config.providers, instance, driver))
+            && can_request(
+                instance,
+                driver,
+                config.settings.provider_instances.get(instance),
+            )
+    }
+}
+
 // The page requests transcript access independently of live limit reports.
 fn still_needs_limits(providers: &[ServerProvider], instance: &str, driver: &str) -> bool {
     usage_limits::providers(providers).iter().any(|item| {
@@ -744,6 +762,8 @@ impl Server {
 
     /// A removal followed by a recreation must not revive an old prompt.
     pub(super) fn check_usage_prompt(&mut self, settings: &ServerSettings) {
+        self.settings_revision
+            .set(self.settings_revision.get().wrapping_add(1));
         if let Some(ask) = self.usage_prompt.as_ref().and_then(std::rc::Weak::upgrade)
             && !same_saved(settings, &ask.instance, ask.saved.as_ref())
         {
@@ -762,10 +782,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (key, from_thread) = match source {
-            AccessSource::Thread(key) => (key, true),
-            AccessSource::Page(key) => (key, false),
-        };
+        let key = source.key().clone();
         let Some(server) = self.servers.get_mut(&key) else {
             return;
         };
@@ -773,15 +790,12 @@ impl Workspace {
         else {
             return;
         };
-        if from_thread && !still_needs_limits(&config.providers, &instance, &driver) {
+        if !source.can_ask(config, &instance, &driver) {
             return;
         }
         let saved = config.settings.provider_instances.get(&instance).cloned();
-        if !can_request(&instance, &driver, saved.as_ref()) {
-            return;
-        }
         let ask = Rc::new(AccessAsk {
-            from_thread,
+            from_thread: matches!(source, AccessSource::Thread(_)),
             session,
             instance,
             driver,
@@ -801,51 +815,32 @@ impl Workspace {
 
     fn confirm_usage(&mut self, key: &ServerKey, ask: &Rc<AccessAsk>, cx: &mut Context<Self>) {
         use tern_protocol::server::{GET_SETTINGS, UPDATE_SETTINGS, UpdateSettingsInput};
-        if !self
-            .servers
-            .get(key)
-            .is_some_and(|server| server.pending_access(ask))
-        {
+        let Some(server) = self.servers.get_mut(key) else {
+            return;
+        };
+        if !server.pending_access(ask) {
             return;
         }
-        let ask = ask.clone();
-        let key = key.clone();
+        server.usage_prompt = None;
+        let Some(config) = &server.config else { return };
+        if !same_saved(&config.settings, &ask.instance, ask.saved.as_ref()) {
+            return;
+        }
+        let input = UpdateSettingsInput::allow_usage_access_if_unchanged(
+            &ask.instance,
+            &ask.driver,
+            ask.saved.as_ref(),
+        );
+        let revision = server.settings_revision.clone();
         let session = ask.session.clone();
+        let key = key.clone();
         cx.spawn(async move |this, cx| {
-            // A live socket does not guarantee a live settings subscription.
-            let Ok(settings) = session
-                .call::<_, ServerSettings>(GET_SETTINGS, serde_json::json!({}))
-                .await
-            else {
-                return;
-            };
-            if !same_saved(&settings, &ask.instance, ask.saved.as_ref()) {
-                return;
-            }
-            // A provider or the prompt itself may have changed during the read.
-            let valid = this.update(cx, |this, _| {
-                let Some(server) = this.servers.get_mut(&key) else {
-                    return false;
-                };
-                if !server.pending_access(&ask) {
-                    return false;
-                }
-                server.usage_prompt = None;
-                server.config.as_ref().is_some_and(|config| {
-                    same_saved(&config.settings, &ask.instance, ask.saved.as_ref())
-                })
-            });
-            if !matches!(valid, Ok(true)) {
-                return;
-            }
-            let input = UpdateSettingsInput::allow_usage_access(
-                &ask.instance,
-                &ask.driver,
-                ask.saved.as_ref(),
-            );
-            let result = session
-                .call::<_, ServerSettings>(UPDATE_SETTINGS, input)
-                .await;
+            let result = grant_access(
+                &revision,
+                session.call(UPDATE_SETTINGS, input),
+                session.call(GET_SETTINGS, serde_json::json!({})),
+            )
+            .await;
             let _ = this.update(cx, |this, cx| {
                 let Some(current) = this
                     .servers
@@ -857,21 +852,158 @@ impl Workspace {
                 if !current.same_connection(&session) {
                     return;
                 }
-                let event = match result {
-                    Ok(settings) => Event::Settings(settings),
-                    Err(error) => Event::CommandFailed(Attempt::Change, error.to_string()),
-                };
-                this.receive(&key, event, cx);
+                let (settings, notice) = result;
+                if let Some(settings) = settings {
+                    this.receive(&key, Event::Settings(settings), cx);
+                }
+                if let Some(notice) = notice {
+                    let _ = this
+                        .window
+                        .update(cx, |_, window, cx| notice.show(window, cx));
+                }
             });
         })
         .detach();
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum GrantNotice {
+    Changed,
+    OldServer,
+    Unconfirmed,
+}
+
+impl GrantNotice {
+    fn show(self, window: &mut Window, cx: &mut App) {
+        use gpui_kit::component::notification::{Notification, NotificationDelivery};
+        let text = tern_providers_view::text::t(cx).limits;
+        let note = match self {
+            Self::Changed => Notification::warning(text.access_changed),
+            Self::OldServer => Notification::error(text.access_old_server),
+            Self::Unconfirmed => Notification::error(text.access_unconfirmed),
+        };
+        window.push_notification(note.delivery(NotificationDelivery::InApp), cx);
+    }
+}
+
+/// Both calls are lazy and tied to the same session. A conflict consumes the
+/// decision. Only a read may follow it, never an unconditional write.
+async fn grant_access(
+    revision: &std::cell::Cell<u64>,
+    write: impl Future<Output = Result<ServerSettings, tern_core::RpcError>>,
+    refresh: impl Future<Output = Result<ServerSettings, tern_core::RpcError>>,
+) -> (Option<ServerSettings>, Option<GrantNotice>) {
+    use tern_core::RpcError;
+    let mut before = revision.get();
+    let (settings, notice) = match write.await {
+        Ok(settings) => (Some(settings), None),
+        Err(RpcError::Failed(error)) if error["_tag"] == "ProviderInstanceConflict" => {
+            before = revision.get();
+            (refresh.await.ok(), Some(GrantNotice::Changed))
+        }
+        Err(RpcError::Failed(error))
+            if error["_tag"] == "ServerSettingsError"
+                && error["operation"] == "normalize"
+                && error["cause"].as_str().is_some_and(|cause| {
+                    cause.contains("unknown variant `allowUsageAccessIfUnchanged`")
+                }) =>
+        {
+            return (None, Some(GrantNotice::OldServer));
+        }
+        Err(_) => return (None, Some(GrantNotice::Unconfirmed)),
+    };
+    // A subscription may have delivered a newer full snapshot during either RPC.
+    (settings.filter(|_| before == revision.get()), notice)
+}
+
 #[cfg(test)]
 mod access_tests {
-    use super::{ServerProvider, ServerSettings, same_saved, still_needs_limits};
+    use super::{
+        AccessSource, GrantNotice, ServerConfig, ServerKey, ServerProvider, ServerSettings,
+        grant_access, same_saved, still_needs_limits,
+    };
     use serde_json::json;
+    use std::cell::Cell;
+    use tern_core::RpcError;
+
+    #[test]
+    fn page_and_thread_review_only_the_selected_servers_eligible_entry() {
+        let mut config: ServerConfig = serde_json::from_value(json!({
+            "providers": [{"instanceId":"work", "driver":"codex", "enabled":true,
+                "installed":true, "status":"ready", "models":[],
+                "usageLimits":{"checkedAt":"2026-12-17T00:00:00Z","needsUsageAccess":true}}],
+            "settings":{"providerInstances":{"work":{"driver":"codex","label":"selected"}}}
+        }))
+        .unwrap();
+        let key = ServerKey("selected".into());
+        let page = AccessSource::Page(key.clone());
+        let thread = AccessSource::Thread(key.clone());
+        for source in [&page, &thread] {
+            assert_eq!(source.key(), &key);
+            assert!(source.can_ask(&config, "work", "codex"));
+            assert!(!source.can_ask(&config, "work", "claudeAgent"));
+        }
+        config.providers.clear();
+        assert!(page.can_ask(&config, "work", "codex"));
+        assert!(!thread.can_ask(&config, "work", "codex"));
+        config.settings.provider_instances.clear();
+        assert!(!page.can_ask(&config, "work", "codex"));
+    }
+
+    async fn conflict() -> Result<ServerSettings, RpcError> {
+        Err(RpcError::Failed(json!({"_tag":"ProviderInstanceConflict"})))
+    }
+
+    #[tokio::test]
+    async fn conflict_reads_once_and_discards_a_refresh_overtaken_by_a_notification() {
+        let revision = Cell::new(0);
+        let refreshed: ServerSettings = serde_json::from_value(json!({
+            "providerInstances":{"work":{"driver":"codex","label":"changed"}}
+        }))
+        .unwrap();
+        let result = grant_access(&revision, conflict(), async { Ok(refreshed.clone()) }).await;
+        assert_eq!(
+            result,
+            (Some(refreshed.clone()), Some(GrantNotice::Changed))
+        );
+        let late = grant_access(&revision, conflict(), async {
+            revision.set(1);
+            Ok(refreshed)
+        })
+        .await;
+        assert_eq!(late, (None, Some(GrantNotice::Changed)));
+        let interrupted =
+            grant_access(&revision, conflict(), async { Err(RpcError::Interrupted) }).await;
+        assert_eq!(interrupted, (None, Some(GrantNotice::Changed)));
+    }
+
+    #[tokio::test]
+    async fn success_and_legacy_rejection_issue_no_follow_up_request() {
+        let revision = Cell::new(0);
+        let refresh = || async { panic!("unexpected refresh") };
+        let success = grant_access(
+            &revision,
+            async { Ok(ServerSettings::default()) },
+            refresh(),
+        )
+        .await;
+        assert_eq!(success, (Some(ServerSettings::default()), None));
+        let legacy = RpcError::Failed(json!({
+            "_tag":"ServerSettingsError","operation":"normalize",
+            "settingsPath":"/fake/private/path",
+            "cause":"unknown variant `allowUsageAccessIfUnchanged`, expected one of `create`, `upsert`, `remove`"
+        }));
+        let result = grant_access(&revision, async { Err(legacy) }, refresh()).await;
+        assert_eq!(result, (None, Some(GrantNotice::OldServer)));
+        let lost = grant_access(
+            &revision,
+            async { Err(RpcError::Closed("fake private detail".into())) },
+            refresh(),
+        )
+        .await;
+        assert_eq!(lost, (None, Some(GrantNotice::Unconfirmed)));
+    }
 
     #[test]
     fn limits_prompt_requires_the_same_eligible_provider() {
