@@ -1,18 +1,30 @@
 //! The Files tab on a fake project, without a server:
 //! `cargo run -p tern-explorer-view --example files`. The tree lists the fake
 //! project's folders as a server would, and its search finds the fake
-//! project's paths. A file opened shows its crumbs over a stand-in for its
-//! text, with the tree beside it, as the app lays the tab out.
+//! project's paths. A file opened shows its crumbs over the fake project's
+//! text of it, with the tree beside it, laid out by `files_tab` as in the
+//! app, and the tree's edge resizes it.
 
-use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{ActiveTheme as _, Theme, v_flex};
 use gpui_kit::*;
 use tern_explorer::testing;
+use tern_explorer_view::files_tab::{self, FilesPaneResize, ShownFile};
 use tern_explorer_view::panel::{FilesEvent, FilesPanel};
 use tern_ui::text;
 
+/// The number of the example's one Files tab.
+const TAB: u64 = 1;
+
 struct Example {
     files: Entity<FilesPanel>,
+    /// The file the tab shows beside its tree, by its path from the folder.
+    shown: Option<String>,
+    /// The focus the shown file's place tracks.
+    file_focus: FocusHandle,
+    /// How wide the window is, which the tab lays the tree out in.
+    room: Option<Pixels>,
+    /// Whether the tree's edge is being dragged.
+    dragged: bool,
     /// What the tab last asked for beyond listing and searching.
     asked: Option<String>,
     _events: Subscription,
@@ -30,6 +42,10 @@ impl Example {
         });
         Self {
             files,
+            shown: None,
+            file_focus: cx.focus_handle(),
+            room: None,
+            dragged: false,
             asked: None,
             _events: events,
         }
@@ -63,12 +79,16 @@ impl Example {
                 });
             }
             FilesEvent::Open(path) => {
+                self.shown = Some(path.clone());
                 let path = path.clone();
                 // Shown after the change that asked, as the app reads it.
                 cx.defer(move |cx| files.update(cx, |panel, cx| panel.show_file(&path, cx)));
                 self.asked = None;
             }
-            FilesEvent::Folder => self.asked = None,
+            FilesEvent::Folder => {
+                self.shown = None;
+                self.asked = None;
+            }
             // The app keeps it for the next launch; the example keeps nothing.
             FilesEvent::Kept => {}
             FilesEvent::CopyMention(path) => self.asked = Some(format!("Copy a mention of {path}")),
@@ -81,50 +101,47 @@ impl Example {
     }
 }
 
+impl files_tab::Host for Example {
+    fn files_tree(&self, id: u64) -> Option<(Entity<FilesPanel>, bool)> {
+        (id == TAB).then(|| (self.files.clone(), self.shown.is_some()))
+    }
+
+    fn shown_file(&mut self, id: u64, _: &mut Window, cx: &mut Context<Self>) -> Option<ShownFile> {
+        let path = self.shown.as_ref().filter(|_| id == TAB)?;
+        let body = div()
+            .size_full()
+            .p_3()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(testing::text(path));
+        Some(ShownFile {
+            actions: Vec::new(),
+            notice: None,
+            body: body.into_any_element(),
+            key_context: "ExampleFile",
+            focus: self.file_focus.clone(),
+        })
+    }
+
+    fn files_tab_room(&self) -> Option<Pixels> {
+        self.room
+    }
+
+    fn files_pane_dragged(&self) -> bool {
+        self.dragged
+    }
+}
+
 impl Render for Example {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let subheader = self
-            .files
-            .update(cx, |panel, cx| panel.render_subheader(Vec::new(), cx));
-        let panel = self.files.read(cx);
-        let file = panel
-            .previewing()
-            .then(|| panel.location().map(|location| location.path().to_owned()))
-            .flatten();
-        let (explorer, width) = (panel.explorer_open(), panel.pane_width());
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.room = Some(window.bounds().size.width);
+        let tab = files_tab::render(self, TAB, window, cx);
         let theme = cx.theme();
-        let body = match file {
-            Some(file) => h_flex()
-                .size_full()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .p_3()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("The text of {file}")),
-                )
-                .when(explorer, |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .w(width)
-                            .h_full()
-                            .border_l_1()
-                            .border_color(theme.border)
-                            .child(self.files.clone()),
-                    )
-                })
-                .into_any_element(),
-            None => self.files.clone().into_any_element(),
-        };
         v_flex()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .children(subheader)
-            .child(div().flex_1().min_h_0().child(body))
+            .child(div().flex_1().min_h_0().children(tab))
             .child(
                 div()
                     .flex_none()
@@ -136,6 +153,21 @@ impl Render for Example {
                     .text_color(theme.muted_foreground)
                     .child(self.asked.clone().unwrap_or_default()),
             )
+            // The tree spans from the pointer to the window's right edge.
+            .on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<FilesPaneResize>, window, cx| {
+                    this.dragged = true;
+                    let right = window.bounds().size.width;
+                    this.files.update(cx, |panel, cx| {
+                        panel.set_pane_width(right - event.event.position.x, right, cx)
+                    });
+                    cx.notify();
+                },
+            ))
+            .on_drop(cx.listener(|this, _: &FilesPaneResize, _, cx| {
+                this.dragged = false;
+                cx.notify();
+            }))
     }
 }
 
