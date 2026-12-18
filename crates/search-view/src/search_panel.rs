@@ -545,11 +545,12 @@ fn file_row(
         .id(("search-file", at))
         .w_full()
         .h(px(ROW_HEIGHT))
-        .px_2()
+        // 8px in, the border's 1px included.
+        .px(px(7.))
         .gap_1p5()
         .text_xs()
         .cursor_pointer()
-        .hover(|style| style.bg(look::hover_fill(cx)))
+        .map(|this| look::picked(this, false, cx))
         .child(
             Icon::new(if collapsed {
                 IconName::ChevronRight
@@ -621,13 +622,13 @@ fn line_row(
         .id(("search-line", at))
         .w_full()
         .h(px(ROW_HEIGHT))
-        .pl(px(30.))
-        .pr_2()
+        // 30px and 8px in, the border's 1px included.
+        .pl(px(29.))
+        .pr(px(7.))
         .gap_2()
         .text_xs()
         .cursor_pointer()
-        .when(selected, |this| this.bg(look::hover_fill(cx)))
-        .hover(|style| style.bg(look::hover_fill(cx)))
+        .map(|this| look::picked(this, selected, cx))
         .child(
             div()
                 .flex_none()

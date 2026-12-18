@@ -282,28 +282,14 @@ pub fn card(card: Card<'_>, cx: &App) -> Stateful<Div> {
         .h(card_height(lines))
         .justify_center()
         .gap(px(LINE_GAP))
-        // Upstream's row: its content 10px in, 6px corners, and the
-        // selected row ringed in light (`light:ring-sidebar-border/70`).
-        // The border always keeps its room, so selecting does not move
-        // the text.
+        // Upstream's row, which `look::picked` draws: its content 10px
+        // in, 6px corners, and the selected row ringed in light.
         // In a group, the lines start under the project's name, as
         // upstream's `ps-9`; the ring's 1px border is part of the inset.
         .pl(px(if grouped { GROUPED_INSET } else { ROW_INSET } - 1.))
         .pr(px(ROW_INSET - 1.))
-        .rounded(px(look::RADIUS_MD))
-        .border_1()
-        .border_color(transparent_black())
         .cursor_pointer()
-        .when(selected, |this| {
-            this.bg(theme.sidebar_accent)
-                .text_color(theme.sidebar_accent_foreground)
-                .when(!theme.is_dark(), |this| {
-                    this.border_color(theme.sidebar_border.opacity(0.7))
-                })
-        })
-        .when(!selected, |this| {
-            this.hover(|this| this.bg(theme.sidebar_accent.opacity(0.5)))
-        })
+        .map(|this| look::picked(this, selected, cx))
         .children(line_elements)
 }
 

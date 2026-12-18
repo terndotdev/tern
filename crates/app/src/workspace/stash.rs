@@ -493,7 +493,7 @@ impl Workspace {
     ) -> AnyElement {
         let t = t(cx);
         let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, look::hover_fill(cx));
+        let muted = theme.muted_foreground;
         let group = SharedString::from(format!("stash-row-{index}"));
         let title = git_stash::title(entry, cx);
         let mut meta = vec![entry.name()];
@@ -536,12 +536,11 @@ impl Workspace {
             .group(group)
             .w_full()
             .gap_2()
-            .px_2()
-            .py_1p5()
-            .rounded(cx.theme().radius)
+            // 8px and 6px in, the border's 1px included.
+            .px(px(7.))
+            .py(px(5.))
             .cursor_pointer()
-            .when(selected, |this| this.bg(hover))
-            .hover(move |style| style.bg(hover))
+            .map(|this| look::picked(this, selected, cx))
             .child(
                 v_flex()
                     .flex_1()

@@ -806,12 +806,12 @@ fn file_row(
     h_flex()
         .id(("changed-file", index))
         .h(px(FILE_ROW_HEIGHT))
-        .px_2()
+        // 8px in, the border's 1px included.
+        .px(px(7.))
         .gap_2()
         .text_xs()
         .cursor_pointer()
-        .when(selected, |this| this.bg(theme.accent))
-        .hover(|style| style.bg(theme.accent))
+        .map(|this| look::picked(this, selected, cx))
         .child(div().flex_none().w(px(10.)).text_color(color).child(letter))
         .child(
             h_flex()

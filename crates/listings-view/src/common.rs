@@ -511,26 +511,20 @@ pub(crate) fn ago(at: &str, text: &'static Text) -> Option<String> {
     })
 }
 
-/// A row's frame: a full-width click target with the list's hover and
-/// selection, as upstream's `PULL_REQUEST_ROW_CLASS`.
+/// A row's frame: a full-width click target, as upstream's
+/// `PULL_REQUEST_ROW_CLASS`, picked as the thread sidebar's row
+/// (`look::picked`).
 pub(crate) fn row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    h_flex()
+    let row = h_flex()
         .id(id)
         .w_full()
         .items_start()
         .gap_2()
-        .px_2()
-        .py_1p5()
-        .rounded(theme.radius)
-        .cursor_pointer()
-        .map(|this| {
-            if selected {
-                this.bg(theme.accent)
-            } else {
-                this.hover(|this| this.bg(look::hover_fill(cx)))
-            }
-        })
+        // 8px and 6px in, the border's 1px included.
+        .px(px(7.))
+        .py(px(5.))
+        .cursor_pointer();
+    look::picked(row, selected, cx)
 }
 
 /// A row's number, in the mono font, muted.

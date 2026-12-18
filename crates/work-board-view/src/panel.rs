@@ -797,26 +797,21 @@ fn milestone(progress: &Progress, text: &'static Text, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// A row's frame, as upstream's list rows: rounded, filled with `accent`
-/// while selected and faintly under the pointer. It is the group its
-/// buttons show for.
+/// A row's frame, drawn as the thread sidebar's row (`look::picked`). It is
+/// the group its buttons show for.
 fn row_frame(id: SharedString, selected: bool, cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    h_flex()
+    let row = h_flex()
         .id(id.clone())
         .group(id)
         .relative()
         .w_full()
         .items_center()
         .gap_2()
-        .px_3()
-        .py(px(10.))
-        .rounded(px(look::RADIUS_MD))
-        .cursor_pointer()
-        .when(selected, |this| this.bg(theme.accent))
-        .when(!selected, |this| {
-            this.hover(|this| this.bg(theme.accent.opacity(0.6)))
-        })
+        // 12px and 10px in, the border's 1px included.
+        .px(px(11.))
+        .py(px(9.))
+        .cursor_pointer();
+    look::picked(row, selected, cx)
 }
 
 /// The slot of a row's glyph, 16px wide.

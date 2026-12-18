@@ -1239,30 +1239,24 @@ impl SettingsPage {
                             .gap_2()
                             .px_3()
                             .py_1p5()
-                            // The thread sidebar's row: its corners and
-                            // fills, and the shown one ringed in light. The
-                            // border always keeps its room, so selecting does
-                            // not move the text.
-                            .rounded(px(look::RADIUS_MD))
-                            .border_1()
-                            .border_color(transparent_black())
                             .text_sm()
                             .cursor_pointer()
                             .map(|this| {
                                 if current {
-                                    this.bg(theme.sidebar_accent)
-                                        .font_medium()
-                                        .text_color(theme.sidebar_accent_foreground)
-                                        .when(!theme.is_dark(), |this| {
-                                            this.border_color(theme.sidebar_border.opacity(0.7))
-                                        })
+                                    this.font_medium()
                                 } else {
                                     this.text_color(theme.sidebar_foreground.opacity(0.6))
-                                        .hover(|this| {
-                                            this.bg(theme.sidebar_accent.opacity(0.5))
-                                                .text_color(theme.sidebar_foreground)
-                                        })
                                 }
+                            })
+                            // The thread sidebar's row.
+                            .map(|this| {
+                                let hover = theme.sidebar_foreground;
+                                look::picked_with_hover(
+                                    this,
+                                    current,
+                                    move |style| style.text_color(hover),
+                                    cx,
+                                )
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if section != Section::Appearance {
