@@ -3,6 +3,7 @@
 //! `tern_search_view::palette`.
 
 use tern_backend::Backend;
+use tern_preview::links::OpenLinksWith;
 use tern_search_view::palette::{self as pickers, Host, PaletteCommand, PickerTarget};
 use tern_search_view::text::t as search_text;
 
@@ -11,8 +12,8 @@ use crate::prefs::{Appearance, Language};
 use crate::{
     AppearanceDark, AppearanceLight, AppearanceSystem, LanguageEnglish, LanguageKorean,
     LanguageSystem, NewScheduledTask, OpenFilesInBrowser, OpenFilesInFinder, OpenFilesInTern,
-    OpenFilesWithDefaultApp, OpenIssues, OpenPullRequests, OpenScheduledTasks, OpenSettings,
-    OpenUsage, Quit, ToggleNotifications, ToggleThreadPanel,
+    OpenFilesWithDefaultApp, OpenIssues, OpenLinksInBrowser, OpenLinksInTern, OpenPullRequests,
+    OpenScheduledTasks, OpenSettings, OpenUsage, Quit, ToggleNotifications, ToggleThreadPanel,
 };
 
 /// The commands that do something for what is on screen, in the menu bar's
@@ -211,6 +212,25 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
             open_with == OpenWith::Browser,
         ),
     ]);
+    // Only a platform with a browser tab has a choice to make.
+    if tern_preview_view::host::SUPPORTED {
+        let open = t.menu_open_links;
+        let open_with = prefs.open_links_with;
+        commands.extend([
+            choice(
+                open,
+                t.open_in_tern,
+                Box::new(OpenLinksInTern),
+                open_with == OpenLinksWith::Tern,
+            ),
+            choice(
+                open,
+                t.open_in_default_browser,
+                Box::new(OpenLinksInBrowser),
+                open_with == OpenLinksWith::Browser,
+            ),
+        ]);
+    }
     commands.push(PaletteCommand {
         checked: prefs.notification_mode.has_notifications(),
         ..command(

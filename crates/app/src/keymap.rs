@@ -128,7 +128,7 @@ pub fn primary_modifier(modifiers: Modifiers) -> bool {
 
 /// Every command tern binds, in the order the settings list them, with the
 /// shortcut tern gives it. The ids are upstream's where it has the command.
-pub static SHORTCUTS: [Shortcut; 75] = [
+pub static SHORTCUTS: [Shortcut; 77] = [
     shortcut!(
         General,
         "app.quit",
@@ -672,6 +672,22 @@ pub static SHORTCUTS: [Shortcut; 75] = [
         None,
         OpenFilesInBrowser,
         |t| format!("{}: {}", t.menu_open_files, t.open_in_browser)
+    ),
+    shortcut!(
+        View,
+        "openLinks.tern",
+        None,
+        None,
+        OpenLinksInTern,
+        |t| format!("{}: {}", t.menu_open_links, t.open_in_tern)
+    ),
+    shortcut!(
+        View,
+        "openLinks.defaultBrowser",
+        None,
+        None,
+        OpenLinksInBrowser,
+        |t| format!("{}: {}", t.menu_open_links, t.open_in_default_browser)
     ),
     // Bound where a terminal has focus, which is the terminal's own
     // context; the rest of the app keeps these keys.

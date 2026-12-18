@@ -26,6 +26,7 @@ use tern_connections::servers::ServerProject;
 use tern_conversation::file_links::OpenWith;
 use tern_docker::{self as docker, Version};
 use tern_notifications::mode::NotificationMode;
+use tern_preview::links::OpenLinksWith;
 use tern_protocol::server::SettingsPatch;
 use tern_sidebar::row_layout::{Item as RowItem, Line};
 use tern_sidebar::settings::{Grouping, ProjectSort, ThreadSort};
@@ -91,6 +92,8 @@ enum Item {
     /// Puts the thread card's items back as they were.
     RowReset,
     OpenFiles,
+    /// Where web links open, where the panel has a browser tab.
+    OpenLinks,
     Notifications,
     InAppNotifications,
     DeviceFrame,
@@ -231,7 +234,14 @@ impl Section {
             .chain(RowItem::PLACEABLE.map(Item::Row))
             .chain([Item::RowReset])
             .collect(),
-            Section::Files => vec![Item::OpenFiles],
+            Section::Files => {
+                let mut items = vec![Item::OpenFiles];
+                // Only a platform with a browser tab has a choice to make.
+                if tern_preview_view::host::SUPPORTED {
+                    items.push(Item::OpenLinks);
+                }
+                items
+            }
             Section::Notifications => vec![Item::Notifications, Item::InAppNotifications],
             Section::Devices => {
                 let mut items = vec![Item::DeviceFrame, Item::AutoFloat];
@@ -397,6 +407,11 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             t.setting_open_files,
             t.setting_open_files_help,
             t.setting_open_files_keywords,
+        ],
+        Item::OpenLinks => [
+            t.setting_open_links,
+            t.setting_open_links_help,
+            t.setting_open_links_keywords,
         ],
         Item::Notifications => [
             notifications_text(cx).setting_notifications,
@@ -1465,6 +1480,18 @@ impl SettingsPage {
                 prefs.open_files_with,
                 |choice, cx| {
                     prefs::set_open_files_with(choice, cx);
+                    crate::set_menus(cx);
+                },
+            ),
+            Item::OpenLinks => picker(
+                "open-links",
+                vec![
+                    (OpenLinksWith::Tern, t.open_in_tern.into()),
+                    (OpenLinksWith::Browser, t.open_in_default_browser.into()),
+                ],
+                prefs.open_links_with,
+                |choice, cx| {
+                    prefs::set_open_links_with(choice, cx);
                     crate::set_menus(cx);
                 },
             ),
