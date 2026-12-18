@@ -45,8 +45,8 @@ pub fn may_move_boundary(run: &Record) -> bool {
 /// `contextBoundaryOrdinal`: the ordinal of the latest started fresh run, 0 for none, from the
 /// thread's fresh runs in ordinal order. `scheduled` says whether a scheduled task sent a run's
 /// first prompt; it is asked only of a run that would otherwise move the boundary further.
-pub fn boundary_ordinal<E>(
-    fresh: &[Record],
+pub fn boundary_ordinal<'a, E>(
+    fresh: impl IntoIterator<Item = &'a Record>,
     mut scheduled: impl FnMut(&Record) -> Result<bool, E>,
 ) -> Result<i64, E> {
     let mut boundary = 0;
