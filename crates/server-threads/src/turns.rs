@@ -29,7 +29,6 @@ pub mod intake;
 pub mod manual;
 pub mod queue;
 pub mod recovery;
-pub mod restart_note;
 pub mod rollback;
 mod run;
 pub mod selection;
@@ -43,7 +42,7 @@ pub mod switch;
 pub mod write;
 
 use tern_server_threads_model::turns::children;
-pub use tern_server_threads_model::turns::{commands, schemas, stream};
+pub use tern_server_threads_model::turns::{commands, restart_note, schemas, stream};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};

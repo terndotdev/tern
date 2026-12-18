@@ -1,6 +1,7 @@
 //! Background work a restart cut (`RestartBackgroundNote.ts`): what the reconcile records on the
 //! run that started it (`run.background-work-cancelled`), the note the continuation and the next
-//! turn carry, and when a run is a continuation's source because of it.
+//! turn carry, and when a run is a continuation's source because of it. `tern-server-threads`'
+//! `turns::start` reads the runs, turns and attempts a run's turn decides its note from.
 //!
 //! The note says the server restarted where upstream's says "the T3 server restarted", as tern
 //! names no other product. Notes on delegated tasks a Stop ended are not ported, with the
@@ -11,6 +12,7 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 use tern_server_wire::schema::is_js_whitespace;
+use tern_server_wire::time::parse_millis;
 
 type Record = Map<String, Value>;
 
@@ -256,8 +258,8 @@ pub fn ran_after(run: &Record, other: &Record) -> bool {
     let end = |candidate: &Record| {
         text(candidate, "completedAt")
             .filter(|at| !at.is_empty())
-            .and_then(|at| at.parse::<jiff::Timestamp>().ok())
-            .map_or(i64::MAX, |at| at.as_millisecond())
+            .and_then(parse_millis)
+            .unwrap_or(i64::MAX)
     };
     let ordinal = |candidate: &Record| field(candidate, "ordinal").as_i64().unwrap_or_default();
     if end(run) == end(other) {
@@ -469,72 +471,6 @@ pub fn pending(
         .into_iter()
         .filter(|source| latest_prompted.is_none_or(|latest| !ran_after(latest, source)))
         .fold(Vec::new(), |work, source| merge(&work, &work_of(source)))
-}
-
-fn records(
-    transaction: &rusqlite::Transaction<'_>,
-    table: &str,
-    thread_id: &str,
-) -> rusqlite::Result<Vec<Record>> {
-    Ok(transaction
-        .prepare_cached(&format!(
-            "SELECT payload_json FROM orchestration_v2_projection_{table} WHERE thread_id = ?1"
-        ))?
-        .query_map([thread_id], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .into_iter()
-        .filter_map(|text| serde_json::from_str(&text).ok())
-        .collect())
-}
-
-/// The note a run's turn carries ahead of its message: the cut work no turn told the agent of
-/// yet, or nothing.
-pub fn for_turn(
-    transaction: &rusqlite::Transaction<'_>,
-    thread_id: &str,
-    run: &Record,
-) -> rusqlite::Result<String> {
-    let runs = crate::threads::control::runs(transaction, thread_id)?;
-    let provider_turns = records(transaction, "provider_turns", thread_id)?;
-    let attempts = records(transaction, "run_attempts", thread_id)?;
-    let mut failed = None;
-    let mut compactions = || {
-        let messages = transaction
-            .prepare_cached(
-                "SELECT message_id, json_extract(payload_json, '$.text') \
-                 FROM orchestration_v2_projection_messages WHERE thread_id = ?1",
-            )
-            .and_then(|mut statement| {
-                statement
-                    .query_map([thread_id], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            });
-        match messages {
-            Ok(messages) => messages
-                .into_iter()
-                .filter(|(_, text)| {
-                    text.as_deref()
-                        .is_some_and(super::commands::is_slash_command_message)
-                })
-                .map(|(id, _)| id)
-                .collect(),
-            Err(error) => {
-                failed = Some(error);
-                HashSet::new()
-            }
-        }
-    };
-    let work = pending(&runs, &provider_turns, &attempts, run, &mut compactions);
-    if let Some(error) = failed {
-        return Err(error);
-    }
-    Ok(if work.is_empty() {
-        String::new()
-    } else {
-        note(&work)
-    })
 }
 
 #[cfg(test)]
