@@ -34,7 +34,7 @@ T3 Code shows some screens as overlays and others beside the sidebar, with no ru
 
 ## Floating windows
 
-A screen from the panel, such as a device, can float as a card over the conversation, as T3 Code's preview mini player does (`upstream/apps/web/src/components/preview/ThreadPreviewMiniPlayer.tsx`).
+A screen from the panel, such as a device, can float as a card over the conversation, as T3 Code's preview mini player does (`upstream/apps/web/src/components/preview/ThreadPreviewMiniPlayer.tsx`). The card and the separate window are `tern-devices-view`'s `mini_player`.
 
 - **Card:** the screen alone, without the device's frame, with its own rounded corners (at least 12px), a `border` and a soft shadow. It opens in the bottom right, 12px from the edges, above the composer and never over it.
 - **Size:** it keeps the screen's shape. It starts in a 320px box, is never smaller than 240 by 150, and never larger than the conversation area. When the window or a panel narrows, it shrinks to fit without forgetting its size.
