@@ -26,7 +26,11 @@ use super::{
 };
 use super::{history, prompt};
 
+mod handoff;
+pub(super) use handoff::with_handoff;
+
 struct State {
+    running: Option<crate::provider::managed::Running>,
     native_thread: Option<String>,
     turn: Option<Turn>,
     compacting: Option<(TurnContext, oneshot::Sender<()>)>,
@@ -44,6 +48,7 @@ struct RuntimeState {
     state: Mutex<State>,
 }
 
+#[derive(Clone)]
 pub(super) struct Inputs {
     pub thread_config: ThreadConfig,
     pub resolve_attachment: ResolveAttachment,
@@ -65,6 +70,24 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
+    fn supports_operation(operation: Operation) -> bool {
+        matches!(
+            operation,
+            Operation::EnsureThread
+                | Operation::ResumeThread
+                | Operation::ReadThreadSnapshot
+                | Operation::RollbackThread
+                | Operation::ForkThread
+                | Operation::CompactThread
+                | Operation::SteerTurn
+                | Operation::InterruptTurn
+                | Operation::RespondToRuntimeRequest
+                | Operation::StartTurn
+                | Operation::UnloadThread
+                | Operation::McpSignIn
+        )
+    }
+
     pub(super) fn new(
         id: String,
         instance: String,
@@ -82,6 +105,7 @@ impl Runtime {
             process,
             inputs,
             state: Mutex::new(State {
+                running: None,
                 native_thread: None,
                 turn: None,
                 compacting: None,
@@ -160,6 +184,7 @@ impl Runtime {
             if let Some(runtime) = state.upgrade() {
                 runtime.process.release(&runtime.id);
                 let mut state = runtime.state.lock().await;
+                state.running = None;
                 state.compacting = None;
                 state.requests.cancel(&runtime.process.session).await;
                 let retried = state.turn.as_mut().and_then(|turn| {
@@ -204,21 +229,7 @@ impl SessionRuntime for Runtime {
     }
 
     fn supports(&self, operation: Operation) -> bool {
-        matches!(
-            operation,
-            Operation::EnsureThread
-                | Operation::ResumeThread
-                | Operation::ReadThreadSnapshot
-                | Operation::RollbackThread
-                | Operation::ForkThread
-                | Operation::CompactThread
-                | Operation::SteerTurn
-                | Operation::InterruptTurn
-                | Operation::RespondToRuntimeRequest
-                | Operation::StartTurn
-                | Operation::UnloadThread
-                | Operation::McpSignIn
-        )
+        Self::supports_operation(operation)
     }
 
     fn run(&self, op: Operation, input: Value) -> Answer {
@@ -283,6 +294,7 @@ impl SessionRuntime for Runtime {
                         if state.compacting.as_ref().is_some_and(|(context, _)| {
                             input["attemptId"] == context.run_attempt_id
                         }) {
+                            state.running = None;
                             state.compacting = None;
                         }
                         return Err(failure("Codex did not start compaction."));
@@ -390,6 +402,7 @@ impl RuntimeState {
     async fn project(&self, event: &Event) -> Vec<ProviderEvent> {
         let mut state = self.state.lock().await;
         let State {
+            running,
             native_thread,
             turn,
             compacting,
@@ -435,6 +448,9 @@ impl RuntimeState {
                 );
                 if turn.owns_request(None) {
                     events.extend(mcp_notices.emit(turn, now));
+                }
+                if compacting.is_none() && !turn.owns_request(None) {
+                    *running = None;
                 }
                 if was_active && !turn.owns_request(None) {
                     requests.cancel(&self.process.session).await;
@@ -630,9 +646,14 @@ impl RuntimeState {
                 .await
                 .map_err(native_error)?;
         }
+        state.running = None;
         state.turn = None;
         state.compacting = None;
-        state.native_thread = None;
+        // Keep the identity for a retry if the selected process cannot
+        // resume this closed managed runtime's thread on the first attempt.
+        if !state.closed || !self.process.managed {
+            state.native_thread = None;
+        }
         state.mcp_notices = Notices::default();
         self.process.release(&self.id);
         Ok(())
@@ -658,6 +679,7 @@ impl RuntimeState {
             return Err(failure("The Codex thread is already running."));
         }
         let context = turn_context(native, input)?;
+        let running = self.pin()?;
         let started = self
             .process
             .session
@@ -670,8 +692,17 @@ impl RuntimeState {
             return Err(self.refused(error).await);
         }
         let (started, confirmation) = oneshot::channel();
+        state.running = running;
         state.compacting = Some((context, started));
         Ok(confirmation)
+    }
+
+    fn pin(&self) -> Result<Option<crate::provider::managed::Running>, AdapterError> {
+        self.process
+            .binding
+            .as_ref()
+            .map(|binding| binding.start().ok_or(AdapterError::Closed))
+            .transpose()
     }
 
     async fn start(&self, state: &mut State, input: &Value) -> Result<Value, AdapterError> {
@@ -720,6 +751,7 @@ impl RuntimeState {
         let model = required(selection, "model")?.to_owned();
         let context = turn_context(&native, input)?;
         state.requests.cancel(&self.process.session).await;
+        let running = self.pin()?;
         let started = self
             .process
             .session
@@ -746,6 +778,7 @@ impl RuntimeState {
             Ok(started) => started,
             Err(error) => return Err(self.refused(error).await),
         };
+        state.running = running;
         state.turn = Some(Turn::new(context, &started.turn));
         Ok(Value::Null)
     }

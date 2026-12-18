@@ -100,7 +100,7 @@ impl Shared {
                 .map(PathBuf::from)
                 .unwrap_or_default();
             let shared = self.me.clone();
-            let access: Access = Arc::new(move |instance, profile| {
+            let access: Access = Arc::new(move |instance, grant| {
                 let shared = shared.clone();
                 Box::pin(async move {
                     let managed = shared
@@ -108,7 +108,7 @@ impl Shared {
                         .and_then(|shared| shared.managed_instance(&instance))
                         .ok_or(managed_token::Error)?;
                     let token = managed
-                        .token(&profile)
+                        .token(grant)
                         .await
                         .map_err(|_| managed_token::Error)?;
                     managed_token::Token::new(token)
@@ -224,6 +224,16 @@ pub struct TextLaunch {
 impl CodexInstance {
     pub fn is_managed(&self) -> bool {
         matches!(self.kind, Kind::Managed(_))
+    }
+
+    /// Select a saved registration without signing out other accounts.
+    /// This is separate from starting an interactive OAuth flow, which
+    /// intentionally stops sessions and invalidates all of their grants.
+    pub async fn select_account(&self, client: &str) -> Result<(), Failure> {
+        let Kind::Managed(managed) = &self.kind else {
+            return Err(Failure::new("select", "Choose a managed Codex instance."));
+        };
+        managed.select(client, self.snapshot.clone()).await
     }
 
     /// `codex.prepareExistingLaunch`: an existing instance's app-server command.
@@ -437,7 +447,10 @@ impl Instance for CodexInstance {
                 let existing = existing.clone();
                 tokio::spawn(async move { existing.helper.invalidate_all().await });
             }
-            Kind::Managed(managed) => managed.flow.close(),
+            Kind::Managed(managed) => {
+                managed.flow.close();
+                managed.revoke();
+            }
         }
     }
 
@@ -516,6 +529,7 @@ impl Driver for CodexDriver {
                     flow: flow.clone(),
                     shared: shared.clone(),
                     initialized: initialized.clone(),
+                    selection: Default::default(),
                     leases: Default::default(),
                 });
                 shared

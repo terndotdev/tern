@@ -162,6 +162,10 @@ impl Store {
         lock_of(&self.name).lock_owned().await
     }
 
+    pub(super) fn try_lock(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        lock_of(&self.name).try_lock_owned().ok()
+    }
+
     /// Every saved connection.
     pub async fn saved(&self) -> Result<Saved, Failure> {
         let (dir, name) = (self.secrets_dir.clone(), self.name.clone());

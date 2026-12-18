@@ -16,6 +16,13 @@ pub struct Candidate {
     record: Record,
 }
 
+impl Candidate {
+    /// Verified registration metadata for the provider snapshot.
+    pub fn identity(&self) -> (&str, Option<String>) {
+        (&self.record.client_id, self.record.email())
+    }
+}
+
 fn changed() -> Failure {
     Failure::new(
         "select",
@@ -65,6 +72,38 @@ impl ChatGptAuth {
         Ok(record)
     }
 
+    /// Only a live broker grant for an already admitted turn may ask
+    /// for its original profile. A removed session can never be recreated.
+    pub async fn grant_token(
+        self: &Arc<Self>,
+        grant: crate::provider::managed::TokenGrant,
+    ) -> Result<String, Failure> {
+        let this = self.clone();
+
+        tokio::spawn(async move {
+            let _locked = this.store.lock().await;
+            let saved = this.store.saved().await?;
+            let retired = grant.binding.access().ok_or_else(changed)?;
+            let record = if retired {
+                saved
+                    .sessions
+                    .iter()
+                    .find(|s| s.profile_key() == grant.profile)
+            } else {
+                saved.active().filter(|s| s.profile_key() == grant.profile)
+            }
+            .ok_or_else(changed)?
+            .clone();
+            Ok(this
+                .store
+                .fresh(record, &this.renewal())
+                .await?
+                .access_token)
+        })
+        .await
+        .map_err(|_| changed())?
+    }
+
     /// Check the exact registration and its own grant before making it
     /// active. Only renewal needs the store lock, never catalog discovery.
     pub async fn candidate(
@@ -102,7 +141,7 @@ impl ChatGptAuth {
     /// Recheck after the network round trip. Keep even an intervening
     /// renewal of another account, changing only the active pointer.
     pub async fn activate(&self, candidate: Candidate) -> Result<bool, Failure> {
-        let _locked = self.store.lock().await;
+        let _locked = self.store.try_lock().ok_or_else(changed)?;
         let client = &candidate.record.client_id;
         let record = self.registered(client).await?;
         let mut saved = self.store.saved().await?;

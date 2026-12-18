@@ -772,3 +772,42 @@ async fn selection_checks_the_workspace_binding_before_using_the_catalog() {
     assert_eq!(auth.methods().await.unwrap()[2..], list[2..]);
     assert_eq!(auth.store.read().await.unwrap().unwrap().subject, "b");
 }
+
+#[tokio::test]
+async fn a_failed_renewal_fills_in_email_without_moving_the_registration() {
+    let scratch = tempfile::tempdir().unwrap();
+    let issuer = FakeIssuer::start();
+    let auth = auth(&scratch, &issuer);
+    let a = due_record(Some("fixture-a"));
+    let b = Record {
+        client_id: "oaiapp_two".into(),
+        subject: "user-2".into(),
+        refresh_token: Some("fixture-b".into()),
+        ..a.clone()
+    };
+    for record in [&b, &a] {
+        auth.registrations
+            .save(Registration {
+                client_id: record.client_id.clone(),
+                subject: Some(record.subject.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+    auth.store
+        .write(&Saved {
+            active_client_id: Some(a.client_id.clone()),
+            sessions: vec![a.clone(), b.clone()],
+        })
+        .await
+        .unwrap();
+    let mut expected = auth.registrations.read().await.unwrap();
+    expected.profiles[1].email = Some(b.email.clone());
+    issuer.token(400, json!({"error":"invalid_grant"}));
+    assert!(auth.renew(b).await.is_err());
+    assert!(auth.store.saved().await.unwrap().active() == Some(&a));
+    let after = auth.registrations.read().await.unwrap();
+    assert_eq!(after.last_client_id, expected.last_client_id);
+    assert_eq!(after.profiles, expected.profiles);
+}

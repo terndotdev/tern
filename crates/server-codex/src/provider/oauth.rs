@@ -402,19 +402,7 @@ impl ChatGptAuth {
             .into_iter()
             .find(|s| s.client_id == client)
         {
-            let saved = self.registrations.read().await?;
-            if let Some(profile) = saved
-                .find(&credentials.client_id)
-                .filter(|profile| profile.subject.is_none() || profile.email.is_none())
-            {
-                self.registrations
-                    .save(Registration {
-                        subject: Some(credentials.subject.clone()),
-                        email: Some(credentials.email.clone()),
-                        ..profile.clone()
-                    })
-                    .await?;
-            }
+            self.registrations.remember(&credentials).await?;
         }
         self.store.clear(client).await
     }

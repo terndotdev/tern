@@ -15,6 +15,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, broadcast};
 
 use crate::methods::{Capabilities, ClientInfo, Initialize};
+use crate::provider::managed::Binding;
 use crate::{Error, Event, Session};
 
 mod capabilities;
@@ -61,6 +62,8 @@ pub struct ExistingSpawn {
 
 #[derive(Debug, Deserialize)]
 pub struct ManagedSpawn {
+    #[serde(skip)]
+    pub binding: Binding,
     pub command: String,
     pub args: Vec<String>,
     pub home: String,
@@ -106,6 +109,7 @@ struct Process {
     events: broadcast::Receiver<Arc<Event>>,
     live: Arc<std::sync::atomic::AtomicBool>,
     managed: bool,
+    binding: Option<Binding>,
     instance: String,
     publish_account: PublishAccount,
     /// The zone Codex prints times in.
@@ -240,7 +244,7 @@ impl ProviderAdapter for CodexAdapter {
 
 impl Adapter {
     async fn open(
-        &self,
+        self: &Arc<Self>,
         instance: String,
         mut input: Value,
         capabilities: Value,
@@ -266,7 +270,7 @@ impl Adapter {
             can_resume_after_restart: true,
             background_tasks_end_with_process: true,
         };
-        Ok(runtime::Runtime::new(
+        let runtime = runtime::Runtime::new(
             id,
             instance,
             cwd.to_owned(),
@@ -277,7 +281,8 @@ impl Adapter {
                 thread_config,
                 resolve_attachment: self.host.resolve_attachment.clone(),
             },
-        ))
+        );
+        Ok(runtime::with_handoff(runtime, self))
     }
 
     async fn process(&self, id: &str, cwd: &str) -> Result<Arc<Process>, AdapterError> {
@@ -285,6 +290,7 @@ impl Adapter {
         let mut processes = self.processes.lock().await;
         if let Some(process) = processes.get(id).and_then(Weak::upgrade)
             && process.live.load(Ordering::Acquire)
+            && process.binding.as_ref().is_none_or(Binding::accepts_turns)
         {
             return Ok(process);
         }
@@ -293,10 +299,11 @@ impl Adapter {
         let config = &instance["config"];
         let managed = config["setupMode"] == "managed";
         let lease = managed.then(|| ManagedLease::new(self.host.release_managed.clone()));
+        let mut binding = None;
         let (binary, args, home, environment) = if let Some(lease) = &lease {
-            let (binary, args, home) = (self.host.prepare_managed)(id, &lease.id)
-                .await?
-                .into_command()?;
+            let launch = (self.host.prepare_managed)(id, &lease.id).await?;
+            binding = Some(launch.binding.clone());
+            let (binary, args, home) = launch.into_command()?;
             (binary, args, home, (self.host.environment)())
         } else {
             let launch = (self.host.prepare_existing)(id).await?;
@@ -341,6 +348,9 @@ impl Adapter {
             return Err(failure(&detail));
         }
         let session = Arc::new(session);
+        if binding.as_ref().is_some_and(|b| !b.attach(&session)) {
+            return Err(AdapterError::Closed);
+        }
         let (send, events) = broadcast::channel(512);
         let live = Arc::new(AtomicBool::new(true));
         let process = Arc::new(Process {
@@ -348,6 +358,7 @@ impl Adapter {
             events,
             live: live.clone(),
             managed,
+            binding,
             instance: id.to_owned(),
             publish_account: self.host.publish_account.clone(),
             zone,
@@ -635,6 +646,7 @@ mod tests {
             command: "/scratch/bin/codex".into(),
             args: vec!["app-server".into(), "-c".into(), "fixture=true".into()],
             home: "/scratch/managed".into(),
+            binding: Default::default(),
         };
         let (binary, args, home) = prepared.into_command().unwrap();
         let env = [
@@ -679,6 +691,7 @@ mod tests {
                 command: "relative/codex".into(),
                 args: vec!["app-server".into()],
                 home: "/scratch/managed".into(),
+                binding: Default::default(),
             }
             .into_command()
             .is_err()
