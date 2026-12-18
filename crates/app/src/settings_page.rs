@@ -1237,12 +1237,15 @@ impl SettingsPage {
                             .id(section.title(cx))
                             .w_full()
                             .gap_2()
+                            .px_3()
+                            .py_1p5()
                             // The thread sidebar's row: its corners and
-                            // fills, with no border. The padding keeps each
-                            // row 34px tall and its icon 13px in.
-                            .px(px(13.))
-                            .py(px(7.))
+                            // fills, and the shown one ringed in light. The
+                            // border always keeps its room, so selecting does
+                            // not move the text.
                             .rounded(px(look::RADIUS_MD))
+                            .border_1()
+                            .border_color(transparent_black())
                             .text_sm()
                             .cursor_pointer()
                             .map(|this| {
@@ -1250,6 +1253,9 @@ impl SettingsPage {
                                     this.bg(theme.sidebar_accent)
                                         .font_medium()
                                         .text_color(theme.sidebar_accent_foreground)
+                                        .when(!theme.is_dark(), |this| {
+                                            this.border_color(theme.sidebar_border.opacity(0.7))
+                                        })
                                 } else {
                                     this.text_color(theme.sidebar_foreground.opacity(0.6))
                                         .hover(|this| {

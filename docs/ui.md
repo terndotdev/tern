@@ -359,7 +359,7 @@ Upstream's thread details panel (`ThreadDetailsPanel.tsx`): the thread's session
 ### Settings
 
 - **Search:** under the Back row, 8px in from the sides and the top as the thread sidebar's search row, with a `sidebar_border` line 8px below it, the same field as the thread sidebar's search (`look::search_input`). `/` focuses it.
-- **Section list:** a muted 11px heading over each group, then a row per section with its 16px icon, 13px in and 7px above and below, with no border and the thread sidebar's 6px corners (`RADIUS_MD`). The shown section is `sidebar_accent` with `sidebar_accent_foreground` text in `font_medium`; the rest are `sidebar_foreground` at 60% and fill with `sidebar_accent` at 50% on hover, as a thread's row does.
+- **Section list:** a muted 11px heading over each group, then a row per section with its 16px icon, `px_3 py_1p5`, drawn as a thread's row: 6px corners (`RADIUS_MD`) and a 1px border that keeps its room, transparent but on the shown section in light. The shown section is `sidebar_accent` with `sidebar_accent_foreground` text in `font_medium`, ringed with `sidebar_border` at 70% in light and with no ring in dark; the rest are `sidebar_foreground` at 60% and fill with `sidebar_accent` at 50% on hover, as a thread's row does.
 - **Title row:** 48px, as tall as the Back row beside it, with Orca's breadcrumb on one line: the page in muted text, a slash, then the section.
 - **Column:** at most 784px, `px_8 pt_6`, headed by the section's title in `text_sm font_semibold` and its help in muted `text_xs`.
 - **Rows:** the label in `text_sm font_medium` and the help in muted `text_xs` on the left, the control against the right edge, a `border` under each. A row with help is at least 64px, one without 44px, whatever its control.
