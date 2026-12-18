@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, IconNamed as _, Sizable, Size,
@@ -94,6 +95,21 @@ pub fn icon_button(
     tooltip: impl Into<SharedString>,
 ) -> Button {
     Button::new(id).ghost().small().icon(icon).tooltip(tooltip)
+}
+
+/// A sidebar's search field over `state`: borderless, led by a muted search
+/// icon and cleared by its × button. The thread sidebar and the Settings
+/// sidebar both use it, so the two read and behave alike.
+pub fn search_input(state: &Entity<InputState>, cx: &App) -> Input {
+    Input::new(state)
+        .appearance(false)
+        .prefix(
+            Icon::new(IconName::Search)
+                .small()
+                .text_color(cx.theme().muted_foreground)
+                .mr_1(),
+        )
+        .cleanable(true)
 }
 
 /// The side of a [`viewer_button`], upstream's `size="icon"`.
