@@ -17,8 +17,11 @@ use super::bounded::row_bytes;
 use super::js;
 use super::paging::{self, CursorRow, HistoryItem, HistoryRow, InvalidCursor, OLDER_PAGE_POLICY};
 use super::projection::{self, Projected, ReadError, Record};
-use super::visibility::{self, Visibility};
+use super::visibility;
 use super::wire;
+use tern_server_projection_model::projection::{
+    InheritedRuns, inherited_visibility, local_visibility, run_ordinal,
+};
 
 /// `TimelineIndexItem`: what the index reads of an item.
 #[derive(Debug, Clone)]
@@ -193,19 +196,7 @@ fn read_index(
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let visibility = Visibility::new(
-        runs.iter().map(|run| visibility::Run {
-            id: text(run, "id").unwrap_or_default(),
-            status: text(run, "status").unwrap_or_default(),
-            started: run.get("startedAt").is_some_and(|value| !value.is_null()),
-        }),
-        attempts.iter().map(|attempt| visibility::Attempt {
-            run_id: text(attempt, "runId").unwrap_or_default(),
-            root_node_id: text(attempt, "rootNodeId").unwrap_or_default(),
-            status: text(attempt, "status").unwrap_or_default(),
-        }),
-        items.iter().map(as_item),
-    );
+    let visibility = local_visibility(&runs, &attempts, items.iter().map(as_item));
     let thread_key: Arc<str> = Arc::from(thread_id);
     let local: Vec<IndexRow> = items
         .into_iter()
@@ -236,53 +227,13 @@ fn read_index(
     seen.insert(thread_id.to_owned());
     let source = read_index(transaction, &source_id, &seen)?;
     let mut visible = Vec::new();
-    if let Some(run) = source
-        .runs
-        .iter()
-        .find(|run| text(run, "id") == Some(&source_run))
-    {
-        let source_ordinal = run.get("ordinal").and_then(Value::as_i64).unwrap_or(0);
-        // `forkMemberRunOrdinals`.
-        let members: HashSet<String> =
-            serde_json::from_str(&projection::fork_source_run_ids(transaction, thread_id)?)
-                .unwrap_or_default();
-        let ordinals: HashMap<&str, i64> = source
-            .runs
-            .iter()
-            .filter_map(|run| {
-                let id = text(run, "id")?;
-                members
-                    .contains(id)
-                    .then(|| (id, run.get("ordinal").and_then(Value::as_i64).unwrap_or(0)))
-            })
-            .collect();
+    if let Some(source_ordinal) = run_ordinal(&source.runs, &source_run) {
+        let members = projection::fork_source_run_ids(transaction, thread_id)?;
+        let inherited = InheritedRuns::new(&source.runs, source_ordinal, &members);
         let imported = text(&source.thread, "historyOrigin") == Some("v1_import");
-        // `createInheritedTurnItemVisibility`.
-        let cancelled: HashSet<&str> = source
-            .attempts
-            .iter()
-            .filter(|attempt| text(attempt, "status") == Some("cancelled"))
-            .filter_map(|attempt| text(attempt, "runId"))
-            .collect();
-        let inherited_visibility = Visibility::new(
-            source.runs.iter().filter_map(|run| {
-                let id = text(run, "id").unwrap_or_default();
-                let status = match text(run, "status").unwrap_or_default() {
-                    "rolled_back" if cancelled.contains(id) => "cancelled",
-                    "rolled_back" => return None,
-                    other => other,
-                };
-                Some(visibility::Run {
-                    id,
-                    status,
-                    started: run.get("startedAt").is_some_and(|value| !value.is_null()),
-                })
-            }),
-            source.attempts.iter().map(|attempt| visibility::Attempt {
-                run_id: text(attempt, "runId").unwrap_or_default(),
-                root_node_id: text(attempt, "rootNodeId").unwrap_or_default(),
-                status: text(attempt, "status").unwrap_or_default(),
-            }),
+        let inherited_visibility = inherited_visibility(
+            &source.runs,
+            &source.attempts,
             source.local.iter().map(|row| as_item(&row.item)),
         );
         visible.extend(
@@ -298,12 +249,7 @@ fn read_index(
                 .iter()
                 .filter(|row| {
                     inherited_visibility.is_visible(as_item(&row.item))
-                        && match &row.item.run_id {
-                            None => imported,
-                            Some(run) => ordinals
-                                .get(run.as_str())
-                                .is_some_and(|ordinal| *ordinal <= source_ordinal),
-                        }
+                        && inherited.includes(row.item.run_id.as_deref(), imported)
                 })
                 .cloned(),
         );
