@@ -263,7 +263,7 @@ What it refuses, with an answer that names it: a change on the thread's instance
 
 ### Provider switches in own mode
 
-PR 10g (`crates/server-threads/src/turns/switch.rs`), ported from the provider switch halves of `dispatchThreadMutation` and `dispatchMessage`, `ProviderSwitchService.plan` and `isPendingForRun`:
+PR 10g (`crates/server-threads/src/turns/switch.rs`, with what it decides of the runs and provider threads it reads in `crates/server-threads-model/src/turns/switch.rs`), ported from the provider switch halves of `dispatchThreadMutation` and `dispatchMessage`, `ProviderSwitchService.plan` and `isPendingForRun`:
 
 - **`thread.model-selection.set` to another instance** commits `thread.provider-switched`. Each instance continues only its own native conversations (`continuationKey`), so the plan is `create_with_handoff`: the live sessions of other instances are detached, as a model change that restarts a session detaches it. A thread with a run under way is refused with upstream's `OrchestratorProviderSelectionBusyError`, and an instance with no adapter with its `OrchestratorProviderAdapterError`.
 - **The next message** goes to the instance's latest root provider thread, or a new one, made `active`. It carries a handoff of the runs that thread has not seen (`providerSwitchHandoff`): a `full_thread_summary` for a thread with no native conversation, else `delta_since_target_last_seen` from the last run the thread took. The message records the handoff, its consumed `provider_handoff` transfer and a "Provider handoff" row ahead of the user's message, and detaches the other instances' live sessions left.
@@ -277,7 +277,7 @@ The harness (`crates/server/tests/own_switch.rs`) adds a second Replay instance 
 
 ### Fresh contexts in own mode
 
-PR 10h (`crates/server-threads/src/turns/boundary.rs`), ported from the fresh context and wake halves of `dispatchMessage` and `startNextQueuedRun`, `contextBoundary.ts`, `conversationProviderThread` and `sessionsReleasedByFreshContext`:
+PR 10h (`crates/server-threads/src/turns/boundary.rs`, with what it decides of the runs and provider threads it reads in `crates/server-threads-model/src/turns/boundary.rs`), ported from the fresh context and wake halves of `dispatchMessage` and `startNextQueuedRun`, `contextBoundary.ts`, `conversationProviderThread` and `sessionsReleasedByFreshContext`:
 
 - **A fresh send** (`freshContext`) starts a new provider thread, so a new native conversation. It never joins a running turn: it queues behind one. Its run and its message's item record `freshContext`, and it detaches the session it leaves, when that session hosts one native thread, with the reason "Started a fresh session.". A fresh send that would end a session's background work is refused with upstream's words. A queued fresh run starts on the provider thread its queue reserved.
 - **The boundary.** The latest started fresh run is the thread's context boundary (`contextBoundaryOrdinal`). Runs and provider threads before it never reach a provider again: a provider switch hands over only what follows it, and a recovery handoff summarizes only that.

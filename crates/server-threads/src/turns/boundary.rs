@@ -2,9 +2,16 @@
 //! run with `freshContext` starts a new native conversation, and the runs before it never reach a
 //! provider again. A scheduled task's fresh run is a side conversation instead: it moves no
 //! boundary, and the thread's next message goes back to the conversation it left.
+//!
+//! What that decides of the runs and provider threads read is `tern-server-threads-model`'s
+//! `turns::boundary`; this reads them, with the first prompt of each fresh run it asks about.
 
 use rusqlite::Transaction;
 use serde_json::{Map, Value};
+pub use tern_server_threads_model::turns::boundary::predates;
+use tern_server_threads_model::turns::boundary::{
+    boundary_ordinal, is_fresh, latest_conversation, may_continue, scheduled_prompt,
+};
 
 use super::rollback::{record, records};
 
@@ -24,7 +31,7 @@ pub fn is_scheduled_fresh_run(
     thread_id: &str,
     run: &Record,
 ) -> rusqlite::Result<bool> {
-    if run.get("freshContext") != Some(&Value::Bool(true)) {
+    if !is_fresh(run) {
         return Ok(false);
     }
     // A steering restart replaces `userMessageId`; the run's first prompt still records its
@@ -46,7 +53,7 @@ pub fn is_scheduled_fresh_run(
             [thread_id, text(run, "userMessageId").unwrap_or_default()],
         )?,
     };
-    Ok(prompt.is_some_and(|prompt| prompt.contains_key("scheduledTaskId")))
+    Ok(scheduled_prompt(prompt.as_ref()))
 }
 
 /// `contextBoundaryOrdinal`: the ordinal of the latest started fresh run, 0 for none.
@@ -57,28 +64,9 @@ pub fn ordinal_of(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::R
            AND json_extract(payload_json, '$.freshContext') IS 1 ORDER BY ordinal ASC",
         [thread_id],
     )?;
-    let mut boundary = 0;
-    for run in &fresh {
-        let status = text(run, "status");
-        // `cancelledBeforeStart`.
-        let cancelled_before_start = status == Some("cancelled")
-            && run.get("startedAt").is_none_or(Value::is_null)
-            && !run.contains_key("restartContinuationOfRunId");
-        let at = ordinal(run, "ordinal").unwrap_or(0);
-        if status != Some("queued")
-            && !cancelled_before_start
-            && at > boundary
-            && !is_scheduled_fresh_run(transaction, thread_id, run)?
-        {
-            boundary = at;
-        }
-    }
-    Ok(boundary)
-}
-
-/// `providerThreadPredatesBoundary`.
-pub fn predates(provider_thread: &Record, boundary: i64) -> bool {
-    boundary > 0 && ordinal(provider_thread, "firstRunOrdinal").is_none_or(|first| first < boundary)
+    boundary_ordinal(&fresh, |run| {
+        is_scheduled_fresh_run(transaction, thread_id, run)
+    })
 }
 
 /// Whether a scheduled fresh run started the provider thread.
@@ -135,15 +123,11 @@ pub fn conversation_provider_thread(
          WHERE thread_id = ?1 AND owner_node_id IS NULL ORDER BY rowid ASC",
         [thread_id],
     )? {
-        if text(&candidate, "appThreadId") == Some(thread_id)
-            && ordinal(&candidate, "lastRunOrdinal").is_some()
-            && !predates(&candidate, boundary)
+        if may_continue(&candidate, thread_id, boundary)
             && !started_by_scheduled_fresh_run(transaction, thread_id, &candidate)?
         {
             candidates.push(candidate);
         }
     }
-    // A stable sort, newest conversation first.
-    candidates.sort_by_key(|candidate| -ordinal(candidate, "lastRunOrdinal").unwrap_or(0));
-    Ok(Some(candidates.into_iter().next().unwrap_or(active)))
+    Ok(Some(latest_conversation(candidates, active)))
 }
