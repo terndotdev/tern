@@ -18,9 +18,6 @@ use rusqlite::OptionalExtension;
 
 use tern_server_store::Snapshot;
 
-pub(crate) use tern_server_projection_model::turn_item::{
-    FORMER_MCP_APP_OUTPUT_KEY, MCP_APP_OUTPUT_KEY, mcp_app_entry, mcp_app_reference,
-};
 pub use tern_server_projection_model::turn_item::{Input, Row, answer, detail, truncate};
 
 /// Reads the row in one snapshot, after the same import check upstream

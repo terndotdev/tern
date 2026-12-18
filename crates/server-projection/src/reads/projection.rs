@@ -21,7 +21,7 @@ use super::js;
 use crate::shell::rows::presented_shell_run_id;
 
 pub use tern_server_projection_model::projection::{
-    Projected, Projection, Record, fork_marker, inherited_fork, sort_messages_with,
+    Projected, Projection, Record, Snapshot, fork_marker, inherited_fork, sort_messages_with,
 };
 
 /// Why a projection cannot be read.
@@ -40,13 +40,6 @@ impl From<rusqlite::Error> for ReadError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Sqlite(error)
     }
-}
-
-/// A thread snapshot: the projection and the sequence it was read at.
-#[derive(Debug)]
-pub struct Snapshot {
-    pub sequence: i64,
-    pub projection: Projection,
 }
 
 /// The window `getThreadSnapshotWindow` reads for `subscribeThread`.

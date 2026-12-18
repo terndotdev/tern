@@ -7,13 +7,13 @@
 
 use serde_json::{Map, Value};
 
-use super::js;
-use super::tool_output::{command_indicates_failure, compact_dynamic_tool_output};
+use crate::js;
+use crate::tool_output::{command_indicates_failure, compact_dynamic_tool_output};
 use crate::turn_item::truncate;
 use tern_server_wire::schema::js_trim;
 
-const MAX_WIRE_CHECKPOINT_FILES: usize = 200;
-const MAX_DETAIL_STRING_BYTES: usize = 32_768;
+pub(crate) const MAX_WIRE_CHECKPOINT_FILES: usize = 200;
+pub(crate) const MAX_DETAIL_STRING_BYTES: usize = 32_768;
 const MAX_DYNAMIC_VALUE_BYTES: usize = 16_384;
 
 /// `OrchestrationV2TurnItemBaseFields` and `type`.

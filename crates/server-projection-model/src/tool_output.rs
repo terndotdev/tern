@@ -7,16 +7,16 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Map, Value};
 
-use super::js;
+use crate::js;
 use crate::turn_item::{
     FORMER_MCP_APP_OUTPUT_KEY, MCP_APP_OUTPUT_KEY, mcp_app_entry, mcp_app_reference,
 };
 use tern_server_wire::schema::{js_trim, utf16_len};
 
 const MAX_PARSED_BYTES: usize = 16_384;
-const MAX_METADATA_BYTES: usize = 8_192;
-const MAX_ID_LENGTH: usize = 256;
-const MAX_THREADS: usize = 100;
+pub(crate) const MAX_METADATA_BYTES: usize = 8_192;
+pub(crate) const MAX_ID_LENGTH: usize = 256;
+pub(crate) const MAX_THREADS: usize = 100;
 const MAX_PULL_REQUEST_ITEMS: usize = 100;
 const MAX_CONTENT_BLOCKS: usize = 32;
 const MAX_ENVELOPE_DEPTH: usize = 4;
