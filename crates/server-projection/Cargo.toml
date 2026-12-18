@@ -29,7 +29,6 @@ tern-server-store.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
-url.workspace = true
 
 [dev-dependencies]
 serde.workspace = true

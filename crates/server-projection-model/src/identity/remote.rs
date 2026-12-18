@@ -3,15 +3,15 @@
 //! the repository key and the path the forge shows.
 //!
 //! Each function names the upstream function it ports. Callers pass ASCII
-//! remotes only (`super::resolve` says Unsure otherwise), so JavaScript's
-//! `toLowerCase` and case-insensitive matching are ASCII's. JavaScript's `\s`
-//! and `.` still differ from Rust's on ASCII line terminators, so patterns
-//! spell them out with `{ws}` and `{dot}`. Rust's `regex` reports the same
-//! match a backtracking engine would (leftmost-first), so greedy and lazy
-//! groups capture what they capture in JavaScript. It has no lookahead:
-//! where upstream uses `(?!:)`, the code checks the next character instead.
-//! URLs are parsed by the `url` crate, which implements the WHATWG URL
-//! standard `new URL` follows.
+//! remotes only (`tern-server-projection`'s `identity::resolve` says Unsure
+//! otherwise), so JavaScript's `toLowerCase` and case-insensitive matching
+//! are ASCII's. JavaScript's `\s` and `.` still differ from Rust's on ASCII
+//! line terminators, so patterns spell them out with `{ws}` and `{dot}`.
+//! Rust's `regex` reports the same match a backtracking engine would
+//! (leftmost-first), so greedy and lazy groups capture what they capture in
+//! JavaScript. It has no lookahead: where upstream uses `(?!:)`, the code
+//! checks the next character instead. URLs are parsed by the `url` crate,
+//! which implements the WHATWG URL standard `new URL` follows.
 
 use regex::Regex;
 use url::Url;

@@ -9142,7 +9142,6 @@ dependencies = [
  "tern-server-wire",
  "tokio",
  "tracing",
- "url",
 ]
 
 [[package]]
@@ -9157,6 +9156,7 @@ dependencies = [
  "tracing",
  "unicode-normalization",
  "unicode-properties",
+ "url",
 ]
 
 [[package]]
