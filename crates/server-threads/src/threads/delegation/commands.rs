@@ -360,13 +360,10 @@ pub(crate) fn cancel_marker(
     else {
         return Ok(None);
     };
-    let Some(mut child) = Child::read(transaction, child_id)? else {
+    let Some(child) = Child::read(transaction, child_id)? else {
         return Ok(None);
     };
-    let original = child
-        .thread
-        .get("forkedFrom")
-        .is_some_and(|forked| forked["type"] == "node" && forked["nodeId"] == task_id);
+    let mut child = child.for_task(task_id);
     let active = child
         .runs
         .iter()
@@ -374,7 +371,7 @@ pub(crate) fn cancel_marker(
         .max_by_key(|run| run.get("ordinal").and_then(Value::as_i64).unwrap_or(0))
         .cloned();
     let progress = progress_after_turn(&mut child);
-    let unsettled = original && !progress.result_available;
+    let unsettled = !progress.result_available;
     let Some(cancelled) = active.or(progress.result_run).filter(|_| unsettled) else {
         return Ok(None);
     };

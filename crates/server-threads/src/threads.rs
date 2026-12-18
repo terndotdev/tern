@@ -1539,7 +1539,7 @@ impl Threads {
 
     /// Runs the thread's pending effects now, one at a time in the order they were queued.
     pub fn run_effects(self: &Arc<Self>, thread_id: &str) -> rusqlite::Result<()> {
-        effects::run(
+        let continued = effects::run(
             &self.db,
             &self.state_dir,
             thread_id,
@@ -1552,7 +1552,15 @@ impl Threads {
                 tokio::runtime::Handle::current()
                     .block_on(self.stop_delegated_tasks(thread_id, command_id, reason, None))
             },
-        )
+        )?;
+        if continued
+            && crate::turns::ids::is_delegated_task_thread(thread_id)
+            && let Err(error) =
+                tokio::runtime::Handle::current().block_on(self.sync_delegated_child(thread_id))
+        {
+            tracing::warn!(%error, thread_id, "could not finalize a delegated task after restart");
+        }
+        Ok(())
     }
 
     pub fn worktrees(&self) -> &tern_server_vcs::worktrees::Worktrees {

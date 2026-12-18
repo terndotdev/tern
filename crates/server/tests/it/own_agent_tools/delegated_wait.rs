@@ -527,3 +527,76 @@ async fn cancellation_needs_the_current_bound_credential_even_while_idle() -> Te
     assert_eq!(snapshot(), before);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_running_child_can_queue_more_work_for_its_task() -> TestResult {
+    let base = tempfile::tempdir()?;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
+    let mut turns = fake_provider::controlled(&own);
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-main", "Self queue").await?;
+    dispatch(&mut socket, thread("parent", "p-main", "Parent")).await?;
+    dispatch(&mut socket, replay::message("parent", 1)).await?;
+    let parent = turn(&mut turns, "parent").await?;
+    let original = wait_run(&own, "parent", 1, "running").await?;
+    let child = delegate(&own, &original, "self").await?;
+    let first = turn(&mut turns, &child).await?;
+    wait_run(&own, &child, 1, "running").await?;
+    let task = tern_server_provider::ids::delegated_task_node("self");
+    let client = |id: &str| -> TestResult<McpClient> {
+        let session = own.turns.mcp.session(id).ok_or("missing test session")?;
+        let token = session
+            .authorization_header
+            .strip_prefix("Bearer ")
+            .ok_or("no fake bearer")?;
+        Ok(McpClient::new(port(&address)?, token))
+    };
+    let mut caller = client("parent")?;
+    caller.open().await?;
+    let mut worker = client(&child)?;
+    worker.open().await?;
+    let input = json!({"threadId":child,"message":"Check the next file","mode":"queue","clientRequestId":"self"});
+    let refused = caller
+        .invoke("tern_thread_send", input.clone(), &[])
+        .await?;
+    assert_eq!(refused["result"]["isError"], true);
+    let queued = worker
+        .invoke("tern_thread_send", input.clone(), &[])
+        .await?;
+    let queued_id = success(&queued)["runId"].clone();
+    assert_eq!(success(&queued)["delivery"], "queued");
+    assert_eq!(wait_run(&own, &child, 2, "queued").await?["id"], queued_id);
+    let replay = worker.invoke("tern_thread_send", input, &[]).await?;
+    assert_eq!(success(&replay)["runId"], queued_id);
+    first.finish("completed").await?;
+    let second = turn(&mut turns, &child).await?;
+    wait_run(&own, &child, 2, "running").await?;
+    let records = own
+        .threads
+        .delegated_task_status("parent", &task)?
+        .ok_or("missing task")?;
+    assert_eq!(records["workState"], "working");
+    assert!(records["task"]["result"].is_null());
+    assert_eq!(records["runs"].as_array().unwrap().len(), 2);
+    parent.finish("completed").await?;
+    wait_run(&own, "parent", 1, "completed").await?;
+    second.finish("completed").await?;
+    let wake = turn(&mut turns, "parent").await?;
+    let records = own
+        .threads
+        .delegated_task_status("parent", &task)?
+        .ok_or("missing result")?;
+    assert_eq!(records["task"]["status"], "completed");
+    assert!(
+        records["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|transfer| transfer["type"] == "subagent_result"
+                && transfer["sourcePoint"]["runId"] == queued_id)
+    );
+    wake.finish("completed").await?;
+    wait_run(&own, "parent", 2, "completed").await?;
+    replay::effects_done(own.db.path(), "parent").await;
+    Ok(())
+}

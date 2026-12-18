@@ -586,6 +586,10 @@ impl Reconcile<'_> {
             }
             for node in projection.nodes.iter().filter(|node| {
                 node.get("runId") == run.get("id")
+                    && !projection
+                        .subagents
+                        .iter()
+                        .any(|task| app_owned_delegation(task) && task.get("id") == node.get("id"))
                     && !message_nodes.contains(&&node["id"])
                     && nonterminal_item(status(node))
             }) {
@@ -640,6 +644,7 @@ impl Reconcile<'_> {
                     && text(item, "nodeId").is_none_or(|node| {
                         !message_nodes.iter().any(|id| id.as_str() == Some(node))
                     })
+                    && !(kind == "subagent" && app_owned_delegation(item))
                     && kind != "link_request"
                     && kind != "feedback_request"
                     && !(kind == "user_message"

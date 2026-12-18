@@ -304,10 +304,13 @@ pub fn run(
     dispatch: &dyn Fn(&Command),
     title: &dyn Fn(super::titles::Job),
     stop_delegated: &StopDelegated<'_>,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
+    // A continuation can finish without starting a run. There is then no run event
+    // to trigger a second attempt at storing the delegated result.
+    let mut continued = false;
     loop {
         let Some(claimed) = db.write(|transaction| claim(transaction, thread_id))? else {
-            return Ok(());
+            return Ok(continued);
         };
         if !RUNS.contains(&claimed.kind.as_str()) {
             tracing::warn!(
@@ -322,7 +325,7 @@ pub fn run(
                     [&claimed.id],
                 )
             })?;
-            return Ok(());
+            return Ok(continued);
         }
         if claimed.kind == "thread-title.generate" {
             title(super::titles::Job {
@@ -412,6 +415,7 @@ pub fn run(
                 }
             }
             "provider-runtime.continue" => {
+                continued = true;
                 let source = field("sourceRunId");
                 let loss = claimed.request["processLossCount"].as_i64();
                 let continues = |project: &str| turns.continues_after_restart(project);

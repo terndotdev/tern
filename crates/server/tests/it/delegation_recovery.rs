@@ -311,3 +311,94 @@ async fn own_startup_recovers_a_child_and_an_owed_wake_once() -> TestResult {
     assert_eq!(state(&Database::open(&data)?)?, restarted);
     Ok(())
 }
+
+#[tokio::test]
+async fn restart_stores_each_tasks_own_result_once_even_when_delivery_was_disposed() -> TestResult {
+    let base = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let data = base.path().join("userdata");
+    std::fs::create_dir(&data)?;
+    std::fs::write(
+        data.join("settings.json"),
+        r#"{"enableProviderUpdateChecks":false}"#,
+    )?;
+    stop(boot(base.path(), home.path()).await?).await?;
+    let db = Database::open(&data)?;
+    seed(&db, base.path())?;
+    let child = ids::delegated_task_thread("missed");
+    let original = ids::delegated_task_node("missed");
+    let tagged = ids::delegated_task_node("second");
+    db.write(|tx| {
+        let stored:String=tx.query_row("SELECT payload_json FROM orchestration_v2_projection_subagents WHERE subagent_id=?1",[&original],|r|r.get(0))?;
+        let mut task:Value=serde_json::from_str(&stored)?;
+        task["completionDelivery"]=json!({"state":"disposed"});
+        apply(tx,"subagent.updated","parent",task.clone())?;
+        task["id"]=json!(tagged);
+        apply(tx,"subagent.updated","parent",task)?;
+        let mut second=completed_run("second-run",&child,2,"more",None);
+        second["delegatedTaskId"]=json!(tagged);
+        apply(tx,"run.created",&child,second)?;
+        let mut next=completed_run("continued",&child,3,"resume",None);
+        next["delegatedTaskId"]=json!(tagged);
+        next["restartContinuationOfRunId"]=json!("second-run");
+        apply(tx,"run.created",&child,next)?;
+        apply(tx,"message.updated",&child,json!({
+            "id":"second-answer","threadId":child,"runId":"continued","role":"assistant",
+            "text":"Second result","attachments":[],"streaming":false,"createdAt":AT,"updatedAt":AT
+        }))
+    })?;
+    drop(db);
+    for _ in 0..2 {
+        stop(boot(base.path(), home.path()).await?).await?;
+        let db = Database::open(&data)?;
+        let saved = state(&db)?;
+        assert_eq!(saved.transfers, 2);
+        assert!(saved.wakes.iter().all(|(id, _)| id != "parent"));
+        for (task, expected) in [
+            (&original, "Found three files."),
+            (&tagged, "Second result"),
+        ] {
+            let result:String=db.read(|tx|tx.query_row(
+                "SELECT json_extract(payload_json,'$.result') FROM orchestration_v2_projection_subagents
+                 WHERE subagent_id=?1 AND completion_delivery_state='disposed'",[task],|row|row.get(0)))?;
+            assert_eq!(result, expected);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_reconciles_a_delegated_run_left_waiting_without_a_checkpoint() -> TestResult {
+    let base = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let data = base.path().join("userdata");
+    std::fs::create_dir(&data)?;
+    std::fs::write(
+        data.join("settings.json"),
+        r#"{"enableProviderUpdateChecks":false}"#,
+    )?;
+    stop(boot(base.path(), home.path()).await?).await?;
+    let db = Database::open(&data)?;
+    seed(&db, base.path())?;
+    db.write(|tx| {
+        tx.execute(
+            "UPDATE orchestration_v2_projection_runs SET status='waiting',
+         payload_json=json_set(payload_json,'$.status','waiting','$.completedAt',NULL)
+         WHERE run_id='child-run'",
+            [],
+        )
+    })?;
+    drop(db);
+    stop(boot(base.path(), home.path()).await?).await?;
+    let db = Database::open(&data)?;
+    let status: String = db.read(|tx| {
+        tx.query_row(
+            "SELECT status FROM orchestration_v2_projection_runs WHERE run_id='child-run'",
+            [],
+            |row| row.get(0),
+        )
+    })?;
+    assert_eq!(status, "cancelled");
+    assert_eq!(state(&db)?.transfers, 1);
+    Ok(())
+}
