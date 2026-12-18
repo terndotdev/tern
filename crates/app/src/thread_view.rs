@@ -695,8 +695,9 @@ impl ThreadView {
                 },
             );
         let scroller = cx.new(|cx| ScrollerState::new(0, cx));
-        // The scroller tells its observers of every scroll, which is the
-        // moment to see whether the top is near.
+        // The scroller tells its observers of every scroll and of rows that
+        // no longer fill it, which is the moment to see whether the top is
+        // near or older rows are wanted to fill the view.
         let scrolling = cx.observe(&scroller, |this, _, cx| {
             this.load_older_near_top(cx);
             // The message rail lights the turns that scrolled into view.
