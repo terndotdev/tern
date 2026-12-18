@@ -39,7 +39,7 @@ use tern_devices_view::text::t as devices_text;
 use tern_devices_view::xcode::XcodeCheck;
 use tern_docker_view::text::t as docker_text;
 use tern_git_view::text::t as git_text;
-use tern_notifications_view::notify::{self, NotificationPermission, Permission};
+use tern_notifications_view::notify::{self, DesktopDelivery, NotificationPermission, Permission};
 use tern_notifications_view::text::t as notifications_text;
 use tern_providers_view::host::{AccountsShown, ProvidersShown};
 use tern_providers_view::provider_settings::{AccountPageChanged, ProvidersView};
@@ -597,7 +597,7 @@ pub struct SettingsPage {
     /// Looks again now and then while the GitHub star card waits for this
     /// Mac's server.
     star_watch: Option<Task<()>>,
-    _changes: [Subscription; 14],
+    _changes: [Subscription; 15],
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -656,6 +656,7 @@ impl SettingsPage {
         // Whether macOS lets tern notify, which the user may have changed.
         tern_notifications_view::notify::refresh_permission(cx);
         let asking = cx.observe_global::<NotificationPermission>(|_, cx| cx.notify());
+        let delivery = cx.observe_global::<DesktopDelivery>(|_, cx| cx.notify());
         let xcode = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(devices_text(cx).xcode_automatic)
@@ -761,6 +762,7 @@ impl SettingsPage {
                 shortcut_typing,
                 git_typing,
                 asking,
+                delivery,
                 usage_providers,
                 account_page,
                 accounts,
@@ -1464,7 +1466,15 @@ impl SettingsPage {
             Item::Notifications => {
                 let n = notifications_text(cx);
                 let denied = notify::permission(cx) == Some(Permission::Denied);
-                let help = if denied { n.notifications_denied } else { help };
+                let help = if denied {
+                    n.notifications_denied
+                } else if prefs.notification_mode.has_notifications()
+                    && notify::desktop_delivery(cx) == Some(DesktopDelivery::Unavailable)
+                {
+                    n.desktop_delivery_unavailable
+                } else {
+                    help
+                };
                 let control = picker(
                     "notifications",
                     NotificationMode::ALL
@@ -1477,7 +1487,17 @@ impl SettingsPage {
                                     n.mode_notifications_and_sound
                                 }
                             };
-                            (mode, label.into())
+                            let label = if !notify::SOUND_AVAILABLE
+                                && matches!(
+                                    mode,
+                                    NotificationMode::Sound
+                                        | NotificationMode::NotificationsAndSound
+                                ) {
+                                (n.sound_unavailable)(label).into()
+                            } else {
+                                label.into()
+                            };
+                            (mode, label)
                         })
                         .to_vec(),
                     prefs.notification_mode,

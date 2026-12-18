@@ -46,6 +46,29 @@ pub struct NotificationPermission(pub Option<Permission>);
 
 impl Global for NotificationPermission {}
 
+/// The result of the last attempted desktop notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopDelivery {
+    Unavailable,
+    Accepted,
+}
+
+impl Global for DesktopDelivery {}
+
+pub fn desktop_delivery(cx: &App) -> Option<DesktopDelivery> {
+    cx.try_global::<DesktopDelivery>().copied()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn record_delivery(delivery: DesktopDelivery, cx: &mut App) {
+    if desktop_delivery(cx) != Some(delivery) {
+        cx.set_global(delivery);
+    }
+}
+
+/// Whether tern can play its own notification sounds.
+pub const SOUND_AVAILABLE: bool = cfg!(target_os = "macos");
+
 /// The threads counted on the Dock icon.
 #[cfg(target_os = "macos")]
 #[derive(Default)]
@@ -270,5 +293,23 @@ pub fn start(cx: &mut App) -> Option<tokio::sync::mpsc::UnboundedReceiver<Click>
     {
         let _ = cx;
         None
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn delivery_recovers_after_the_desktop_accepts_an_alert(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            assert_eq!(desktop_delivery(cx), None);
+            record_delivery(DesktopDelivery::Unavailable, cx);
+            assert_eq!(desktop_delivery(cx), Some(DesktopDelivery::Unavailable));
+            record_delivery(DesktopDelivery::Accepted, cx);
+            assert_eq!(desktop_delivery(cx), Some(DesktopDelivery::Accepted));
+        });
     }
 }

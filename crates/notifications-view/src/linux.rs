@@ -16,7 +16,7 @@ use zbus::proxy::SignalStream;
 use zbus::zvariant::Value;
 use zbus::{Connection, Message, Proxy};
 
-use crate::notify::Click;
+use crate::notify::{Click, DesktopDelivery, record_delivery};
 
 mod launcher;
 
@@ -56,17 +56,30 @@ impl Activation {
 pub(super) fn start(cx: &mut App) -> Option<UnboundedReceiver<Click>> {
     let (commands, rx) = mpsc::unbounded_channel();
     let (clicks, click_rx) = mpsc::unbounded_channel();
-    std::thread::Builder::new()
+    let (delivery, mut updates) = mpsc::unbounded_channel();
+    let worker = std::thread::Builder::new()
         .name("tern-notifications".into())
         .spawn(move || {
-            if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
             {
-                runtime.block_on(run(rx, clicks));
+                Ok(runtime) => runtime.block_on(run(rx, clicks, delivery)),
+                Err(_) => {
+                    let _ = delivery.send(DesktopDelivery::Unavailable);
+                }
             }
-        })
-        .ok()?;
+        });
+    if worker.is_err() {
+        record_delivery(DesktopDelivery::Unavailable, cx);
+        return None;
+    }
+    cx.spawn(async move |cx| {
+        while let Some(delivery) = updates.recv().await {
+            cx.update(|cx| record_delivery(delivery, cx));
+        }
+    })
+    .detach();
     cx.set_global(Desktop {
         commands,
         live: HashMap::new(),
@@ -82,6 +95,7 @@ pub(super) fn show(
     cx: &mut App,
 ) {
     if cx.try_global::<Desktop>().is_none() {
+        record_delivery(DesktopDelivery::Unavailable, cx);
         return;
     }
     let desktop = cx.global_mut::<Desktop>();
@@ -92,13 +106,16 @@ pub(super) fn show(
         *live = Arc::downgrade(&current);
         current
     });
-    let _ = desktop.commands.send(Command::Show {
+    let sent = desktop.commands.send(Command::Show {
         thread,
         live,
         title,
         action_label,
         body: body.to_owned(),
     });
+    if sent.is_err() {
+        record_delivery(DesktopDelivery::Unavailable, cx);
+    }
 }
 
 pub(super) fn forget(gone: impl Fn(&str) -> bool, cx: &mut App) {
@@ -132,7 +149,11 @@ struct Service {
     banners: HashMap<u32, Banner>,
 }
 
-async fn run(mut commands: UnboundedReceiver<Command>, clicks: UnboundedSender<Click>) {
+async fn run(
+    mut commands: UnboundedReceiver<Command>,
+    clicks: UnboundedSender<Click>,
+    delivery: UnboundedSender<DesktopDelivery>,
+) {
     let mut service = None;
     let mut launcher = None;
     loop {
@@ -143,11 +164,16 @@ async fn run(mut commands: UnboundedReceiver<Command>, clicks: UnboundedSender<C
                         TIMEOUT, show_banner(&mut service, &thread, &live, title, action_label, &body)
                     ).await;
                     match result {
-                        Ok(Ok(Some(bus))) => launcher
-                            .get_or_insert_with(|| launcher::Launcher::start(bus))
-                            .delivered(thread, live),
+                        Ok(Ok(Some(bus))) => {
+                            let _ = delivery.send(DesktopDelivery::Accepted);
+                            launcher.get_or_insert_with(|| launcher::Launcher::start(bus))
+                                .delivered(thread, live);
+                        }
                         Ok(Ok(None)) => {}
-                        Ok(Err(_)) | Err(_) => tracing::debug!("Desktop notification unavailable"),
+                        Ok(Err(_)) | Err(_) => {
+                            let _ = delivery.send(DesktopDelivery::Unavailable);
+                            tracing::debug!("Desktop notification unavailable");
+                        }
                     }
                 }
                 Some(Command::Prune) => {
