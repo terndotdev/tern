@@ -34,6 +34,7 @@ tempfile = "3"
 tern-server-files.workspace = true
 tern-server-ids.workspace = true
 tern-server-projection.workspace = true
+tern-server-projection-model.workspace = true
 tern-server-store.workspace = true
 tern-server-text-generation.workspace = true
 tern-server-wire.workspace = true

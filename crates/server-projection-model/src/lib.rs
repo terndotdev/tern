@@ -3,13 +3,14 @@
 //! follows (`shell`), how thread search folds, tokenizes, grades and cuts a message (`search`),
 //! a message's composer context as it is stored and as the provider reads it
 //! (`composer_context`), the usage-limit recovery a thread arms and the candidate its query reads
-//! (`limit_recovery`), and a thread's payload as a command changes it (`thread`).
+//! (`limit_recovery`), a pull request link's key (`pull_requests`), and a thread's payload as a command changes it (`thread`).
 //!
 //! Nothing here runs a task, opens a database or touches a file: `tern-server-projection` reads
 //! the rows and events and hands them in, so these rules are tested without a server.
 
 pub mod composer_context;
 pub mod limit_recovery;
+pub mod pull_requests;
 pub mod search;
 pub mod shell;
 pub mod thread;
