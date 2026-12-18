@@ -13,6 +13,9 @@
 //! wake that delivers it to the parent (`completion`, `follow`), and the commands the tools send
 //! about a task (`commands`: acknowledging or disposing a delivery, the wake policy, the marker
 //! a cancel commits). Intake records follow-up tasks with the message (`followup`).
+//!
+//! The child's title, a task's progress and result, and its delivery are decided in
+//! `tern-server-threads-model`'s `threads::delegation` from the records read here.
 
 use std::sync::Arc;
 
@@ -31,6 +34,9 @@ pub(crate) mod commands;
 pub(crate) mod completion;
 mod follow;
 pub(crate) mod followup;
+
+use tern_server_threads_model::threads::delegation::source_point_order;
+pub use tern_server_threads_model::threads::delegation::subagent_thread_title;
 
 type Record = Map<String, Value>;
 
@@ -122,33 +128,6 @@ pub fn instance_enabled(settings: &Value, project_id: &str, instance_id: &str) -
     )
 }
 
-/// `subagentThreadTitle`: the title, else the task's text, at most 72 UTF-16 units, else a
-/// placeholder numbered among the parent's subagents.
-pub fn subagent_thread_title(
-    parent_title: &str,
-    title: Option<&str>,
-    prompt: &str,
-    ordinal: i64,
-) -> String {
-    let detail = title
-        .map(str::trim)
-        .filter(|title| !title.is_empty())
-        .or_else(|| Some(prompt.trim()).filter(|prompt| !prompt.is_empty()));
-    let Some(detail) = detail else {
-        return format!("{parent_title} subagent {ordinal}");
-    };
-    let units: Vec<u16> = detail.encode_utf16().collect();
-    if units.len() <= 72 {
-        return detail.to_owned();
-    }
-    let mut end = 69;
-    // Never split a surrogate pair.
-    if (0xd800..=0xdbff).contains(&units[end - 1]) && (0xdc00..=0xdfff).contains(&units[end]) {
-        end -= 1;
-    }
-    format!("{}...", String::from_utf16_lossy(&units[..end]))
-}
-
 fn text<'a>(record: &'a Record, key: &str) -> Option<&'a str> {
     record.get(key).and_then(Value::as_str)
 }
@@ -219,21 +198,6 @@ fn parent_run(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Resul
         }
         _ => Ok(None),
     }
-}
-
-/// `OrchestrationV2ContextSourcePoint` encodes its fields in the schema's order.
-fn source_point_order(point: Map<String, Value>) -> Map<String, Value> {
-    [
-        "threadId",
-        "runId",
-        "checkpointId",
-        "turnItemId",
-        "providerThreadRef",
-        "providerTurnRef",
-    ]
-    .into_iter()
-    .filter_map(|key| Some((key.to_owned(), point.get(key)?.clone())))
-    .collect()
 }
 
 /// What the decision writes: the plan under the parent's receipt, and the child's effects,
@@ -883,11 +847,11 @@ impl Threads {
                 });
                 if let Some(thread) = thread {
                     let runs = completion::runs_of(transaction, &child)?;
-                    let child = completion::Child::with_runs(transaction, thread, runs)?
+                    let child = completion::child_with_runs(transaction, thread, runs)?
                         .for_task(task_id);
                     if include_progress && completion::at(&task, "result").is_null() {
                         let unsettled = completion::at(&task, "cancelledRunId").is_null();
-                        let progress = child.task_progress(transaction, unsettled)?;
+                        let progress = completion::task_progress(transaction, &child, unsettled)?;
                         records["workState"] = json!(if progress.working {
                             "working"
                         } else if progress.result_available {
@@ -1141,28 +1105,5 @@ mod tests {
             .write(|transaction| write(transaction, &request("c3"), &off, &Claude))
             .unwrap();
         assert!(matches!(disabled, Err(DelegationError::Disabled(_))));
-    }
-
-    #[test]
-    fn a_child_title_is_the_title_or_the_task_cut_at_72_units() {
-        assert_eq!(
-            subagent_thread_title("Parent", Some("  Fix it "), "task", 1),
-            "Fix it"
-        );
-        assert_eq!(
-            subagent_thread_title("Parent", None, "  ", 3),
-            "Parent subagent 3"
-        );
-        let long = "a".repeat(80);
-        assert_eq!(
-            subagent_thread_title("Parent", None, &long, 1),
-            format!("{}...", "a".repeat(69))
-        );
-        // A surrogate pair straddling the cut stays whole.
-        let emoji = format!("{}😀{}", "a".repeat(68), "b".repeat(10));
-        assert_eq!(
-            subagent_thread_title("Parent", None, &emoji, 1),
-            format!("{}...", "a".repeat(68))
-        );
     }
 }

@@ -351,7 +351,7 @@ impl Cancellation {
         // Stop holds queued turns for Resume. Cancel removes just this task's queued turns.
         // Upstream 9677111b also cancels every queued parent message. Scope
         // that fallback to the task so another follow-up cannot lose its input.
-        let child = completion::Child::read(tx, &self.child_id)?
+        let child = completion::read_child(tx, &self.child_id)?
             .ok_or_else(|| DelegationFailure::refused("The delegated thread is unavailable."))?
             .for_task(&self.task_id);
         for run in child.runs {

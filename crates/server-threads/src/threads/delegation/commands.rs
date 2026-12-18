@@ -8,8 +8,8 @@ use rusqlite::Transaction;
 use serde_json::{Value, json};
 
 use super::completion::{
-    self, Child, Record, at, delivery_state, live, plan_delivery, plan_events, run_event,
-    task_event, task_terminal, task_with, text,
+    self, Record, at, delivery_state, live, plan_delivery, plan_events, run_event, task_event,
+    task_terminal, task_with, text,
 };
 use crate::threads::control;
 use crate::threads::decide::{Event, Plan, Refusal};
@@ -325,17 +325,6 @@ pub(crate) fn wake_policy(
     }))
 }
 
-/// `progressAfterTurn`: a waiting run has ended its turn, so its task waits only on the work it
-/// left.
-fn progress_after_turn(child: &mut Child) -> completion::Progress {
-    for run in &mut child.runs {
-        if text(run, "status") == Some("waiting") {
-            run.insert("status".into(), json!("completed"));
-        }
-    }
-    child.progress(false)
-}
-
 /// The marker `cancelDelegatedTask` commits with the child's Stop: the run the cancel stopped, so
 /// the task ends with it (interrupted when it completed) and its parent gets no wake. `None`
 /// when the task already has its result.
@@ -360,7 +349,7 @@ pub(crate) fn cancel_marker(
     else {
         return Ok(None);
     };
-    let Some(child) = Child::read(transaction, child_id)? else {
+    let Some(child) = completion::read_child(transaction, child_id)? else {
         return Ok(None);
     };
     let mut child = child.for_task(task_id);
@@ -370,7 +359,7 @@ pub(crate) fn cancel_marker(
         .filter(|run| live(run))
         .max_by_key(|run| run.get("ordinal").and_then(Value::as_i64).unwrap_or(0))
         .cloned();
-    let progress = progress_after_turn(&mut child);
+    let progress = child.progress_after_turn();
     let unsettled = !progress.result_available;
     let Some(cancelled) = active.or(progress.result_run).filter(|_| unsettled) else {
         return Ok(None);

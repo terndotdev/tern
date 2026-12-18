@@ -24,6 +24,7 @@ use crate::threads::thread::{self, iso};
 use crate::threads::{Answer, Threads, commit, control, launch};
 use crate::turns::ids;
 use crate::turns::intake::{Limit, Message};
+use tern_server_threads_model::threads::delegation::sweeps;
 
 /// A committed event the reactions follow: its sequence, thread, type, payload id and status.
 /// A followed event: its sequence, thread, type, payload id and status, and, for a provider
@@ -87,30 +88,6 @@ fn refusal(answer: Answer) -> Option<String> {
                 .map_or_else(|| error.to_string(), str::to_owned),
         ),
         Answer::Defect(defect) => Some(defect),
-    }
-}
-
-/// `ThreadSettlementService.processEvent` for the threads of delegated tasks: whether the event
-/// may have ended its thread's work, so the thread is swept at once. Upstream sweeps the event's
-/// own thread only: a finished task sweeps its parent, and a child is swept on its own run,
-/// session and provider thread, so it settles once the events of its last run are in, the
-/// checkpoint's among them. Other threads keep the minute's sweep, which a thread that settles,
-/// is archived or is deleted runs at once.
-fn sweeps(kind: &str, child: bool, id: Option<&str>, status: Option<&str>, holds: bool) -> bool {
-    let active = matches!(status, Some("pending" | "running" | "waiting"));
-    match kind {
-        "subagent.updated" => {
-            !active && id.is_some_and(|id| id.starts_with("node:delegated-task:"))
-        }
-        _ if !child => false,
-        "run.updated" => matches!(
-            status,
-            Some("completed" | "interrupted" | "failed" | "cancelled" | "rolled_back")
-        ),
-        "provider-session.updated" => !matches!(status, Some("starting" | "running")),
-        "provider-thread.updated" => !holds,
-        "provider-session.detached" | "run.background-work-cancelled" => true,
-        _ => false,
     }
 }
 

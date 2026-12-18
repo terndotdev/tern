@@ -17,7 +17,7 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 use tern_server_provider::failure::terminal_failure;
 
-use super::delegation::completion::{Child, Record};
+use super::delegation::completion::{Record, awaits_restart, child_with_runs};
 use super::{Answer, Threads, control, read_receipt, thread};
 use crate::turns::{BackgroundWaitError, intake::Limit};
 use tern_server_wire::schema::js_trim;
@@ -193,7 +193,7 @@ fn delegated_work_result(
     thread: thread::Thread,
     runs: Vec<Record>,
 ) -> rusqlite::Result<Option<Record>> {
-    let child = Child::with_runs(transaction, thread, runs)?;
+    let child = child_with_runs(transaction, thread, runs)?;
     let progress = child.progress(false);
     let Some(result) = progress.result_run else {
         // Rolling back every run leaves no answer and nothing that can produce one.
@@ -209,7 +209,7 @@ fn delegated_work_result(
     if !progress.result_available {
         return Ok(None);
     }
-    if child.awaits_restart(transaction, &result)?
+    if awaits_restart(transaction, &child, &result)?
         || super::delegation::completion::owes_result(transaction, child.thread.id())?
     {
         return Ok(None);
