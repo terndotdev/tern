@@ -1,440 +1,57 @@
-//! The keyboard shortcuts section, as Orca's: a search over the commands,
-//! a row per command with its shortcut, and a way back to the defaults.
-//!
-//! Clicking a shortcut records the next keys pressed in its place, before
-//! any shortcut runs. Keys another command uses ask first, and replacing
-//! takes them from that command.
+//! The keyboard shortcuts settings section, which `tern-shortcuts-view`
+//! draws, over the commands the key map binds and the prefs.
 
-use crate::keybindings::{self, Binding, Keys};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
-use gpui_kit::component::*;
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use std::rc::Rc;
 
-use super::{ROW_HEIGHT, SHORT_ROW_HEIGHT, SettingsPage};
-use crate::keymap::{Group, SHORTCUTS, commands};
-use crate::l10n::{Strings, t};
-use crate::prefs;
+use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Subscription, Window};
 use tern_l10n::Locale;
-use tern_ui::look::{self, Lucide};
+use tern_shortcuts_view::keybindings::{Command, Group, Overrides};
+use tern_shortcuts_view::{Host, ShortcutsView};
 
-/// A command as the section lists it: its name and its shortcut now.
-pub struct Row {
-    pub label: String,
-    pub binding: Binding,
-    /// The shortcut as written and as shown, for the settings search.
-    pub written: String,
-    pub shown: String,
+use crate::keymap::{self, SHORTCUTS};
+use crate::prefs::{self, Prefs};
+
+/// The section over the key map, recording keys with the page's `focus`.
+pub(super) fn view(focus: FocusHandle, window: &mut Window, cx: &mut App) -> Entity<ShortcutsView> {
+    cx.new(|cx| ShortcutsView::new(Rc::new(KeymapHost), focus, window, cx))
 }
 
-/// Every command tern binds, in the list's order, with its shortcut now.
-pub fn rows(cx: &App) -> Vec<Row> {
-    let locale = tern_ui::text::locale(cx);
-    let overrides = prefs::get(cx).keybindings;
-    SHORTCUTS
-        .iter()
-        .zip(keybindings::resolve(commands(), &overrides))
-        .map(|(shortcut, binding)| Row {
-            label: shortcut.label(locale),
-            written: binding.keys.as_ref().map(Keys::unparse).unwrap_or_default(),
-            shown: binding.keys.as_ref().map(Keys::symbols).unwrap_or_default(),
-            binding,
-        })
-        .collect()
-}
+/// The section's way to the key map and the prefs.
+struct KeymapHost;
 
-/// The command whose shortcut the user is changing, and how far they got.
-pub struct Recording {
-    id: &'static str,
-    state: RecordState,
-}
-
-enum RecordState {
-    /// Waiting for keys.
-    Listening,
-    /// Waiting for keys again, after keys that cannot be a shortcut.
-    Refused(Refusal),
-    /// Keys other commands use, waiting for the user to replace them or not.
-    Taken(Keys, Vec<&'static str>),
-}
-
-#[derive(Clone, Copy)]
-enum Refusal {
-    /// A key with no ⌘, ⌃ or ⌥, which would take it from typing.
-    NeedsModifier,
-    /// A key tern cannot bind.
-    Unknown,
-}
-
-/// The names of the commands with these ids, joined for a sentence.
-fn names(ids: &[&'static str], locale: Locale) -> String {
-    ids.iter()
-        .filter_map(|id| crate::keymap::find(id))
-        .map(|shortcut| shortcut.label(locale))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-impl SettingsPage {
-    /// Records the next keys pressed as the shortcut of the command `id`.
-    fn start_recording(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        // Typing goes to no field while keys are recorded.
-        self.focus_handle.focus(window, cx);
-        self.recording = Some(Recording {
-            id,
-            state: RecordState::Listening,
-        });
-        let page = cx.entity().downgrade();
-        // Heard before any shortcut runs, so ⌘K is recorded, not obeyed.
-        self._recorder = Some(cx.intercept_keystrokes(move |event, _, cx| {
-            cx.stop_propagation();
-            let keystroke = event.keystroke.clone();
-            let _ = page.update(cx, |page, cx| page.recorded(&keystroke, cx));
-        }));
-        cx.notify();
+impl Host for KeymapHost {
+    fn commands(&self) -> &'static [Command] {
+        keymap::commands()
     }
 
-    /// Stops recording, leaving the shortcut as it was.
-    pub(super) fn cancel_recording(&mut self, cx: &mut Context<Self>) {
-        if self.recording.take().is_some() {
-            self._recorder = None;
-            cx.notify();
+    fn group(&self, index: usize) -> Group {
+        SHORTCUTS[index].group
+    }
+
+    fn group_title(&self, group: Group, locale: Locale) -> &'static str {
+        let t = crate::l10n::strings(locale);
+        match group {
+            Group::General => t.shortcut_group_general,
+            Group::Threads => t.shortcut_group_threads,
+            Group::Composer => tern_composer_view::text::text(locale).shortcut_group_composer,
+            Group::View => t.shortcut_group_view,
+            Group::Terminal => tern_terminal_view::text::text(locale).shortcut_group_terminal,
         }
     }
 
-    pub(super) fn is_recording(&self) -> bool {
-        self.recording.is_some()
+    fn label(&self, index: usize, locale: Locale) -> String {
+        SHORTCUTS[index].label(locale)
     }
 
-    fn recorded(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
-        let Some(recording) = &mut self.recording else {
-            return;
-        };
-        // A modifier on its own waits for its key.
-        if keystroke.is_modifier_key() {
-            return;
-        }
-        if keystroke.key == "escape" && keystroke.modifiers == Modifiers::none() {
-            self.cancel_recording(cx);
-            return;
-        }
-        let keys = Keys::parse(&keystroke.unparse(OperatingSystem::Mac));
-        let keys = match keys {
-            Some(keys) if keys.is_assignable() => keys,
-            Some(_) => {
-                recording.state = RecordState::Refused(Refusal::NeedsModifier);
-                cx.notify();
-                return;
-            }
-            None => {
-                recording.state = RecordState::Refused(Refusal::Unknown);
-                cx.notify();
-                return;
-            }
-        };
-        let id = recording.id;
-        let mut overrides = prefs::get(cx).keybindings;
-        match overrides.assign(commands(), id, Some(keys.clone()), false) {
-            Ok(()) => {
-                self.cancel_recording(cx);
-                crate::keymap::set(overrides, cx);
-            }
-            Err(taken) => {
-                recording.state = RecordState::Taken(keys, taken);
-                self._recorder = None;
-                cx.notify();
-            }
-        }
+    fn overrides(&self, cx: &App) -> Overrides {
+        prefs::get(cx).keybindings
     }
 
-    /// Gives the command `id` its default back, asking first when another
-    /// command has it now.
-    fn reset(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        self.cancel_recording(cx);
-        let mut overrides = prefs::get(cx).keybindings;
-        match overrides.reset(commands(), id, false) {
-            Ok(()) => crate::keymap::set(overrides, cx),
-            Err(taken) => {
-                let default =
-                    crate::keymap::find(id).and_then(|shortcut| shortcut.command.default_keys());
-                if let Some(keys) = default {
-                    self.recording = Some(Recording {
-                        id,
-                        state: RecordState::Taken(keys, taken),
-                    });
-                }
-                cx.notify();
-            }
-        }
+    fn set(&self, overrides: Overrides, cx: &mut App) {
+        keymap::set(overrides, cx);
     }
 
-    /// Gives the keys the user chose to their command, taking them from the
-    /// commands that had them.
-    fn replace(&mut self, cx: &mut Context<Self>) {
-        let Some(Recording {
-            id,
-            state: RecordState::Taken(keys, _),
-        }) = self.recording.take()
-        else {
-            return;
-        };
-        self._recorder = None;
-        let mut overrides = prefs::get(cx).keybindings;
-        if overrides.assign(commands(), id, Some(keys), true).is_ok() {
-            crate::keymap::set(overrides, cx);
-        }
-        cx.notify();
+    fn observe(&self, cx: &mut Context<ShortcutsView>) -> Subscription {
+        cx.observe_global::<Prefs>(|_, cx| cx.notify())
     }
-
-    fn reset_all(&mut self, cx: &mut Context<Self>) {
-        self.cancel_recording(cx);
-        let mut overrides = prefs::get(cx).keybindings;
-        overrides.reset_all();
-        crate::keymap::set(overrides, cx);
-    }
-
-    /// The section's search, its rows under their groups, and Reset All.
-    /// `found` are the rows the settings search found.
-    pub(super) fn render_shortcuts(
-        &self,
-        found: &[usize],
-        rows: &[Row],
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = t(cx);
-        let theme = cx.theme();
-        let query = self.shortcut_search.read(cx).value().to_string();
-        let changed = !prefs::get(cx).keybindings.is_empty();
-        let shown: Vec<usize> = found
-            .iter()
-            .copied()
-            .filter(|index| {
-                rows.get(*index)
-                    .is_some_and(|row| keybindings::matches(&query, &row.label, &row.binding))
-            })
-            .collect();
-        let bindings: Vec<Binding> = rows.iter().map(|row| row.binding.clone()).collect();
-        let mut list = Vec::new();
-        let mut group = None;
-        for index in shown {
-            let this_group = SHORTCUTS[index].group;
-            if group != Some(this_group) {
-                group = Some(this_group);
-                list.push(group_heading(this_group, t, cx));
-            }
-            list.push(self.render_shortcut(index, &rows[index], &bindings, cx));
-        }
-        let empty = list.is_empty();
-        v_flex()
-            .w_full()
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .py_3()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.shortcut_search)
-                                .small()
-                                .cleanable(true)
-                                .prefix(Icon::new(IconName::Search).size_3p5()),
-                        ),
-                    )
-                    .child(
-                        Button::new("reset-all-shortcuts")
-                            .outline()
-                            .small()
-                            .label(t.shortcuts_reset_all)
-                            .disabled(!changed)
-                            .on_click(cx.listener(|this, _, _, cx| this.reset_all(cx))),
-                    ),
-            )
-            .children(list)
-            .when(empty, |this| {
-                this.child(
-                    div()
-                        .pt_4()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child((t.no_shortcuts_found)(query.trim())),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn render_shortcut(
-        &self,
-        index: usize,
-        row: &Row,
-        bindings: &[Binding],
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let t = t(cx);
-        let theme = cx.theme();
-        let id = row.binding.command.id;
-        let recording = self
-            .recording
-            .as_ref()
-            .filter(|recording| recording.id == id)
-            .map(|recording| &recording.state);
-        let listening = matches!(
-            recording,
-            Some(RecordState::Listening | RecordState::Refused(_))
-        );
-        // What the row says under its name, and in what color.
-        let note: Option<(String, Hsla)> = match recording {
-            Some(RecordState::Listening) => {
-                Some((t.shortcut_recording_help.to_owned(), theme.muted_foreground))
-            }
-            Some(RecordState::Refused(Refusal::NeedsModifier)) => {
-                Some((t.shortcut_needs_modifier.to_owned(), theme.warning))
-            }
-            Some(RecordState::Refused(Refusal::Unknown)) => {
-                Some((t.shortcut_unknown_key.to_owned(), theme.warning))
-            }
-            Some(RecordState::Taken(keys, taken)) => Some((
-                (t.shortcut_taken)(&keys.symbols(), &names(taken, tern_ui::text::locale(cx))),
-                theme.warning,
-            )),
-            // Only a settings file changed by hand can leave two commands
-            // with the same keys.
-            None => row
-                .binding
-                .keys
-                .as_ref()
-                .map(|keys| keybindings::conflicts(bindings, id, keys))
-                .filter(|taken| !taken.is_empty())
-                .map(|taken| {
-                    (
-                        (t.shortcut_also_used)(&names(&taken, tern_ui::text::locale(cx))),
-                        theme.warning,
-                    )
-                }),
-        };
-        let taken = matches!(recording, Some(RecordState::Taken(..)));
-        let (keys_text, keys_color): (SharedString, Hsla) = match recording {
-            Some(RecordState::Taken(keys, _)) => (keys.symbols().into(), theme.warning),
-            Some(_) => (t.shortcut_press_keys.into(), theme.muted_foreground),
-            None if row.shown.is_empty() => (t.shortcut_none.into(), theme.muted_foreground),
-            None => (row.shown.clone().into(), theme.foreground),
-        };
-        let pill = h_flex()
-            .id(("shortcut-keys", index))
-            .h(px(24.))
-            .min_w(px(56.))
-            .px_2()
-            .justify_center()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(if listening {
-                theme.ring
-            } else if taken {
-                theme.warning
-            } else {
-                theme.border
-            })
-            .text_xs()
-            .text_color(keys_color)
-            .cursor_pointer()
-            .hover(|this| this.bg(look::hover_fill(cx)))
-            .child(keys_text)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if this
-                    .recording
-                    .as_ref()
-                    .is_some_and(|recording| recording.id == id)
-                {
-                    this.cancel_recording(cx);
-                } else {
-                    this.start_recording(id, window, cx);
-                }
-            }))
-            .when(listening, |this| {
-                this.on_mouse_down_out(cx.listener(|this, _, _, cx| this.cancel_recording(cx)))
-            });
-        let controls = if taken {
-            h_flex()
-                .gap_1()
-                .child(
-                    Button::new(("shortcut-cancel", index))
-                        .ghost()
-                        .small()
-                        .label(t.cancel)
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_recording(cx))),
-                )
-                .child(
-                    Button::new(("shortcut-replace", index))
-                        .outline()
-                        .small()
-                        .label(t.shortcut_replace)
-                        .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
-                )
-                .into_any_element()
-        } else if row.binding.changed {
-            look::icon_button(
-                ("shortcut-reset", index),
-                Lucide::RotateCcw,
-                t.shortcut_reset,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.reset(id, cx)))
-            .into_any_element()
-        } else {
-            div().into_any_element()
-        };
-        h_flex()
-            .w_full()
-            .min_h(px(if note.is_some() {
-                ROW_HEIGHT
-            } else {
-                SHORT_ROW_HEIGHT
-            }))
-            .gap_6()
-            .py_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().text_sm().font_medium().child(row.label.clone()))
-                            .when(row.binding.changed, |this| {
-                                this.child(
-                                    div()
-                                        .flex_none()
-                                        .px_1p5()
-                                        .rounded_full()
-                                        .bg(theme.muted)
-                                        .text_size(px(11.))
-                                        .text_color(theme.muted_foreground)
-                                        .child(t.shortcut_modified),
-                                )
-                            }),
-                    )
-                    .children(
-                        note.map(|(text, color)| div().text_xs().text_color(color).child(text)),
-                    ),
-            )
-            .child(h_flex().flex_none().gap_2().child(controls).child(pill))
-            .into_any_element()
-    }
-}
-
-/// The muted heading over a group of shortcuts, as the section list heads
-/// its groups.
-fn group_heading(group: Group, t: &Strings, cx: &App) -> AnyElement {
-    div()
-        .pt_5()
-        .pb_1()
-        .text_size(px(11.))
-        .font_medium()
-        .text_color(cx.theme().muted_foreground)
-        .child(group.title(t, tern_ui::text::locale(cx)))
-        .into_any_element()
 }

@@ -170,12 +170,12 @@ fn a_long_server_message_can_expand_and_collapse_again(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn reassigning_alternate_send_frees_the_secondary_enter(cx: &mut TestAppContext) {
-    use crate::keybindings::Overrides;
     use crate::prefs::Prefs;
     use crate::{ToggleModePicker, keymap};
     use std::{cell::RefCell, rc::Rc};
     use tern_composer::dispatch::FollowUp;
     use tern_protocol::command::{Command, DispatchMode};
+    use tern_shortcuts_view::keybindings::Overrides;
 
     // Cmd+Enter on macOS and Ctrl+Enter on Linux, where the input component
     // also submits.

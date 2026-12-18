@@ -218,6 +218,16 @@ impl Keys {
     }
 }
 
+/// Where a command shows in the list of shortcuts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    General,
+    Threads,
+    Composer,
+    View,
+    Terminal,
+}
+
 /// A command tern binds a shortcut to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Command {
@@ -238,8 +248,9 @@ impl Command {
 
 /// Key contexts that keep the keys they bind over a command that works
 /// anywhere, as a text field keeps its own. GPUI gives the key to the
-/// binding in the deeper context.
-const KEEPS_ITS_KEYS: [&str; 1] = [tern_terminal_view::CONTEXT];
+/// binding in the deeper context. The terminal's is `tern_terminal_view`'s
+/// `CONTEXT`, which the app checks it is.
+pub const KEEPS_ITS_KEYS: [&str; 1] = ["Terminal"];
 
 /// Whether two commands that work in these key contexts can be reached by
 /// the same keystroke: both in the same place, or one anywhere and the other
@@ -478,7 +489,7 @@ mod tests {
         Command {
             id: "terminal.clear",
             default: Some("cmd-k"),
-            context: Some(tern_terminal_view::CONTEXT),
+            context: Some(KEEPS_ITS_KEYS[0]),
         },
     ];
 
@@ -809,44 +820,6 @@ mod tests {
             assert!(Overrides::read(Some(&value), &COMMANDS).is_empty());
         }
         assert!(Overrides::read(None, &COMMANDS).is_empty());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn new_linux_defaults_yield_to_saved_shortcuts() {
-        let commands = crate::keymap::commands();
-        let defaults = resolve(commands, &Overrides::default());
-        let shortcut = |bindings: &[Binding], id: &str| {
-            bindings
-                .iter()
-                .find(|binding| binding.command.id == id)
-                .and_then(|binding| binding.keys.as_ref())
-                .map(Keys::unparse)
-        };
-        assert_eq!(
-            shortcut(&defaults, "commandPalette.toggle"),
-            Some("ctrl-k".into())
-        );
-
-        let saved = json!({
-            "sidebar.toggle": "ctrl-k",
-            "settings.open": "cmd-,",
-            "chat.new": null,
-        });
-        let mut overrides = Overrides::read(Some(&saved), commands);
-        assert_eq!(overrides.write(), saved);
-        let bindings = resolve(commands, &overrides);
-        assert_eq!(shortcut(&bindings, "sidebar.toggle"), Some("ctrl-k".into()));
-        assert_eq!(shortcut(&bindings, "commandPalette.toggle"), None);
-        assert_eq!(shortcut(&bindings, "settings.open"), Some("cmd-,".into()));
-        assert_eq!(shortcut(&bindings, "chat.new"), None);
-
-        overrides.reset(commands, "sidebar.toggle", false).unwrap();
-        let bindings = resolve(commands, &overrides);
-        assert_eq!(
-            shortcut(&bindings, "commandPalette.toggle"),
-            Some("ctrl-k".into())
-        );
     }
 
     #[test]

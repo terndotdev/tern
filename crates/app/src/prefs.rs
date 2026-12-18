@@ -14,7 +14,6 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::keybindings::Overrides;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::{App, Global, Window, px};
 use serde_json::json;
@@ -33,6 +32,7 @@ use tern_providers::accounts::order::DisplayOrders;
 use tern_providers::claude_switch::Mode;
 use tern_providers::model_options::RememberedOptions;
 use tern_providers::usage_limits::ProviderChoices;
+use tern_shortcuts_view::keybindings::Overrides;
 use tern_sidebar::{SidebarSettings, width};
 use tern_ui::text;
 use tern_work_board::issues::{Filter, Started};

@@ -673,9 +673,9 @@ impl ThreadView {
                         // key first.
                         if !secondary
                             || crate::keymap::keys_for("composer.sendAlternate", cx)
-                                == crate::keybindings::Keys::parse(crate::keymap::primary_key!(
-                                    "enter"
-                                ))
+                                == tern_shortcuts_view::keybindings::Keys::parse(
+                                    crate::keymap::primary_key!("enter"),
+                                )
                         {
                             this.send(window, cx);
                         }

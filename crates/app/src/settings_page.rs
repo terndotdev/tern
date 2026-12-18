@@ -599,12 +599,8 @@ pub struct SettingsPage {
     node_checked: Option<Option<String>>,
     node_check: NodeCheck,
     _node_check_task: Option<Task<()>>,
-    /// The search over the keyboard shortcuts.
-    shortcut_search: Entity<InputState>,
-    /// The shortcut the user is changing.
-    recording: Option<shortcuts::Recording>,
-    /// Hears the keys pressed while a shortcut is recorded.
-    _recorder: Option<Subscription>,
+    /// The keyboard shortcuts section.
+    shortcuts: Entity<tern_shortcuts_view::ShortcutsView>,
     /// The `git` CLI path, as typed.
     git_path: Entity<InputState>,
     /// The setting the `git` CLI was last checked for.
@@ -626,7 +622,7 @@ pub struct SettingsPage {
     /// Looks again now and then while the GitHub star card waits for this
     /// Mac's server.
     star_watch: Option<Task<()>>,
-    _changes: [Subscription; 15],
+    _changes: [Subscription; 14],
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -668,9 +664,8 @@ impl SettingsPage {
                 input.set_placeholder(t.docker_cli_automatic, window, cx)
             });
             this.check_node(window, cx);
-            this.shortcut_search.update(cx, |search, cx| {
-                search.set_placeholder(t.shortcuts_search, window, cx)
-            });
+            this.shortcuts
+                .update(cx, |view, cx| view.relabel(window, cx));
             this.git_path.update(cx, |input, cx| {
                 input.set_placeholder(t.docker_cli_automatic, window, cx)
             });
@@ -726,13 +721,8 @@ impl SettingsPage {
                 prefs::set_node_path(Some(value), cx);
             }
         });
-        let shortcut_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t(cx).shortcuts_search));
-        let shortcut_typing = cx.subscribe(&shortcut_search, |_, _, event: &InputEvent, cx| {
-            if let InputEvent::Change = event {
-                cx.notify();
-            }
-        });
+        let focus_handle = cx.focus_handle();
+        let shortcuts = shortcuts::view(focus_handle.clone(), window, cx);
         let git_path = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t(cx).docker_cli_automatic)
@@ -752,7 +742,7 @@ impl SettingsPage {
             cx.notify();
         });
         let mut page = Self {
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             search,
             xcode,
             chosen: Section::Appearance,
@@ -764,9 +754,7 @@ impl SettingsPage {
             node_checked: None,
             node_check: NodeCheck::Checking,
             _node_check_task: None,
-            shortcut_search,
-            recording: None,
-            _recorder: None,
+            shortcuts,
             git_path,
             git_checked: None,
             git_check: GitCheck::Checking,
@@ -788,7 +776,6 @@ impl SettingsPage {
                 checked,
                 docker_typing,
                 node_typing,
-                shortcut_typing,
                 git_typing,
                 asking,
                 delivery,
@@ -1130,6 +1117,16 @@ impl SettingsPage {
         }
     }
 
+    /// Stops recording a shortcut, leaving it as it was.
+    fn cancel_recording(&self, cx: &mut App) {
+        self.shortcuts
+            .update(cx, |view, cx| view.cancel_recording(cx));
+    }
+
+    fn is_recording(&self, cx: &App) -> bool {
+        self.shortcuts.read(cx).is_recording()
+    }
+
     /// Takes focus, so Esc reaches the page.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus_handle.focus(window, cx);
@@ -1139,8 +1136,9 @@ impl SettingsPage {
     /// Cmd-F does on the page. The shortcuts' own search keeps it while it
     /// has it.
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let search = if self.shortcut_search.focus_handle(cx).is_focused(window) {
-            &self.shortcut_search
+        let shortcut_search = self.shortcuts.read(cx).search().clone();
+        let search = if shortcut_search.focus_handle(cx).is_focused(window) {
+            &shortcut_search
         } else {
             &self.search
         };
@@ -1158,7 +1156,7 @@ impl SettingsPage {
         cx: &mut Context<Self>,
     ) {
         if !is_search_slash(event)
-            || self.is_recording()
+            || self.is_recording(cx)
             || window.has_active_dialog(cx)
             || window.has_active_sheet(cx)
             || window.has_active_prompt()
@@ -1180,11 +1178,12 @@ impl SettingsPage {
 
     /// Esc leaves the focused editor or detail page before closing Settings.
     fn escape(&mut self, _: &crate::CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_recording() {
+        if self.is_recording(cx) {
             self.cancel_recording(cx);
             return;
         }
-        let searching = [&self.search, &self.shortcut_search]
+        let shortcut_search = self.shortcuts.read(cx).search().clone();
+        let searching = [&self.search, &shortcut_search]
             .iter()
             .any(|search| search.focus_handle(cx).is_focused(window));
         if searching {
@@ -1755,7 +1754,7 @@ impl Render for SettingsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = t(cx);
         let query = self.search.read(cx).value().to_string();
-        let shortcuts = shortcuts::rows(cx);
+        let shortcuts = self.shortcuts.read(cx).rows(cx);
         let searchable = searchable(
             |section| [section.title(cx), section.help(cx)],
             |item| match item {
@@ -1810,7 +1809,8 @@ impl Render for SettingsPage {
                             _ => None,
                         })
                         .collect();
-                    vec![self.render_shortcuts(&found, &shortcuts, cx)]
+                    self.shortcuts.update(cx, |view, _| view.set_found(found));
+                    vec![self.shortcuts.clone().into_any_element()]
                 } else {
                     items
                         .into_iter()
@@ -2066,9 +2066,6 @@ const HEADER_HEIGHT: f32 = 48.;
 /// The least height of a setting with what it does under its label, so
 /// rows keep one height whichever control they hold.
 const ROW_HEIGHT: f32 = tern_ui::look::SETTING_ROW_HEIGHT;
-
-/// The least height of a setting with a label alone, as a shortcut.
-const SHORT_ROW_HEIGHT: f32 = tern_ui::look::SETTING_SHORT_ROW_HEIGHT;
 
 /// One setting: its label and what it does, with its control on the right.
 fn row(
@@ -2392,10 +2389,10 @@ mod tests {
 
     #[gpui_kit::test]
     fn follow_up_help_shows_the_effective_shortcut(cx: &mut TestAppContext) {
-        use crate::keybindings::Overrides;
         use crate::prefs::Prefs;
         use serde_json::json;
         use tern_l10n::Locale;
+        use tern_shortcuts_view::keybindings::Overrides;
         use tern_ui::text::ChosenLocale;
 
         // The default chord, and a saved Command+Backtick, as each platform
