@@ -15,5 +15,7 @@ pub mod mermaid;
 pub mod message_chips;
 pub mod notice;
 pub mod steps;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod text;
 pub mod viewer;

@@ -12,6 +12,11 @@ layer = "feature"
 feature = "conversation"
 part = "view"
 
+[features]
+# Steps as an agent takes them, with no thread behind them, for tests and the
+# example.
+testing = []
+
 [dependencies]
 gpui-kit.workspace = true
 image.workspace = true
