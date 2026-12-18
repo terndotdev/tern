@@ -56,8 +56,6 @@ pub struct Prefs {
     pub themes: Arc<themes::Library>,
     /// The language tern's own text is in.
     pub language: Language,
-    /// Whether the user dismissed the GitHub star invitation in Settings.
-    pub github_star_prompt_dismissed: bool,
     /// How tern says a thread finished or needs the user: a macOS
     /// notification, a sound, both or neither.
     pub notification_mode: NotificationMode,
@@ -156,7 +154,6 @@ impl Default for Prefs {
             appearance: Appearance::default(),
             themes: Arc::default(),
             language: Language::default(),
-            github_star_prompt_dismissed: false,
             // macOS still asks the user before the first one shows.
             notification_mode: NotificationMode::default(),
             in_app_notifications: false,
@@ -375,10 +372,6 @@ fn parse(text: &str) -> Prefs {
         language: key("language")
             .and_then(Language::from_key)
             .unwrap_or_default(),
-        github_star_prompt_dismissed: value
-            .get("githubStarPromptDismissed")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or_default(),
         // Before modes, a switch turned notifications on or off.
         notification_mode: key("notificationMode")
             .and_then(NotificationMode::from_key)
@@ -552,10 +545,6 @@ fn written(prefs: &Prefs) -> String {
         ("appearance", json!(prefs.appearance.key())),
         ("themes", prefs.themes.to_json()),
         ("language", json!(prefs.language.key())),
-        (
-            "githubStarPromptDismissed",
-            json!(prefs.github_star_prompt_dismissed),
-        ),
         ("notificationMode", json!(prefs.notification_mode.key())),
         (
             "inAppNotificationsEnabled",
@@ -721,10 +710,6 @@ pub fn set_open_links_with(choice: OpenLinksWith, cx: &mut App) {
 /// Sets the language, and keeps it for the next launch.
 pub fn set_language(choice: Language, cx: &mut App) {
     update(cx, |prefs| prefs.language = choice);
-}
-
-pub fn dismiss_github_star_prompt(cx: &mut App) {
-    update(cx, |prefs| prefs.github_star_prompt_dismissed = true);
 }
 
 /// Sets how tern tells the user, and keeps it for the next launch. A new
@@ -1119,13 +1104,11 @@ mod tests {
     }
 
     #[test]
-    fn github_star_dismissal_survives_reloading_an_older_preferences_file() {
-        let mut prefs = parse(r#"{"language":"ko"}"#);
-        assert!(!prefs.github_star_prompt_dismissed);
-        assert!(!parse(r#"{"githubStarPromptDismissed":"true"}"#).github_star_prompt_dismissed);
-
-        prefs.github_star_prompt_dismissed = true;
-        assert_eq!(parse(&written(&prefs)), prefs);
+    fn github_star_dismissal_from_an_older_preferences_file_is_dropped() {
+        let without_dismissal = parse(r#"{"language":"ko"}"#);
+        let with_dismissal = parse(r#"{"language":"ko","githubStarPromptDismissed":true}"#);
+        assert_eq!(with_dismissal, without_dismissal);
+        assert!(!written(&with_dismissal).contains("githubStarPromptDismissed"));
     }
 
     #[test]

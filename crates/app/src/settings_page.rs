@@ -1817,9 +1817,7 @@ impl Render for SettingsPage {
                         .map(|item| self.render_item(item, cx))
                         .collect()
                 };
-                let show_star_prompt = section == Section::Appearance
-                    && query.trim().is_empty()
-                    && !prefs::get(cx).github_star_prompt_dismissed;
+                let show_star_prompt = section == Section::Appearance && query.trim().is_empty();
                 self.watch_for_local_server(
                     show_star_prompt && workspace::local_backend(cx).is_none(),
                     cx,

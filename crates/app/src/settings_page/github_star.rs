@@ -9,7 +9,7 @@ mod state;
 
 use std::time::Instant;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -20,7 +20,6 @@ use tokio::sync::oneshot;
 
 use super::SettingsPage;
 use crate::l10n::t;
-use crate::prefs;
 use crate::workspace;
 use state::{Answer, Card, Problem, StarState};
 
@@ -205,13 +204,6 @@ pub(super) fn card(cx: &mut Context<SettingsPage>) -> AnyElement {
             h_flex()
                 .flex_wrap()
                 .gap_1()
-                .child(
-                    Button::new("dismiss-github-star-prompt")
-                        .ghost()
-                        .small()
-                        .label(t.dismiss)
-                        .on_click(|_, _, cx| prefs::dismiss_github_star_prompt(cx)),
-                )
                 .when(offers_source_control, |buttons| {
                     buttons.child(
                         Button::new("github-star-source-control")
