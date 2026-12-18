@@ -14,11 +14,20 @@ fn git(dir: &Path, args: &[&str]) -> std::io::Result<String> {
     let output = command
         .arg("-C")
         .arg(dir)
+        // Without the last two, `git commit` starts `git maintenance run --auto --detach`,
+        // which holds `.git/objects/maintenance.lock` past the commit's return and removes it a
+        // moment later. In a repository under the legacy folder that is a change no `copy`
+        // made, seen by `snapshot` as a vanished entry or a new folder time. The server's own
+        // Git calls turn it off the same way.
         .args([
             "-c",
             "protocol.file.allow=always",
             "-c",
             "commit.gpgsign=false",
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
         ])
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -27,7 +36,8 @@ fn git(dir: &Path, args: &[&str]) -> std::io::Result<String> {
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
         .env("GIT_COMMITTER_NAME", "Test")
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
-        .output()?;
+        .output()
+        .map_err(|error| std::io::Error::new(error.kind(), format!("git {args:?}: {error}")))?;
     assert!(
         output.status.success(),
         "git {args:?} failed: {}",
@@ -44,18 +54,21 @@ fn snapshot(root: &Path) -> std::io::Result<BTreeMap<PathBuf, String>> {
     let mut entries = BTreeMap::new();
     let mut stack = vec![root.to_owned()];
     while let Some(path) = stack.pop() {
-        let metadata = std::fs::symlink_metadata(&path)?;
+        let at = |error: std::io::Error| {
+            std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+        };
+        let metadata = std::fs::symlink_metadata(&path).map_err(at)?;
         let what = if metadata.is_symlink() {
-            format!("link {:?}", std::fs::read_link(&path)?)
+            format!("link {:?}", std::fs::read_link(&path).map_err(at)?)
         } else if metadata.is_dir() {
-            for entry in std::fs::read_dir(&path)? {
-                stack.push(entry?.path());
+            for entry in std::fs::read_dir(&path).map_err(at)? {
+                stack.push(entry.map_err(at)?.path());
             }
             "folder".to_owned()
         } else {
-            format!("file {:?}", std::fs::read(&path)?)
+            format!("file {:?}", std::fs::read(&path).map_err(at)?)
         };
-        let changed = metadata.modified()?;
+        let changed = metadata.modified().map_err(at)?;
         let mode = metadata.permissions().mode();
         entries.insert(path, format!("{what} {mode:o} {changed:?}"));
     }
