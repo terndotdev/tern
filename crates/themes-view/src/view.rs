@@ -12,7 +12,7 @@ use tern_ui::look::Lucide;
 use tern_ui::theme::custom::{CustomTheme, MODES, Palette, Role, import_theme, role, roles};
 
 use super::editor::{Draft, ESSENTIALS, Group};
-use super::{Error, Panel, ThemesView, prefs, text, themes};
+use super::{Error, Panel, ThemesView, library, text};
 
 impl Render for ThemesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -38,7 +38,7 @@ impl Render for ThemesView {
 impl ThemesView {
     fn library(&self, cx: &mut Context<Self>) -> Div {
         let t = text(cx);
-        let library = prefs::get(cx).themes;
+        let library = self.app.library(cx);
         let active = cx.theme().mode;
         v_flex()
             .gap_4()
@@ -87,7 +87,7 @@ impl ThemesView {
         &self,
         idx: usize,
         custom: Option<&CustomTheme>,
-        library: &themes::Library,
+        library: &library::Library,
         cx: &mut Context<Self>,
     ) -> Div {
         let t = text(cx);
@@ -108,7 +108,7 @@ impl ThemesView {
             [_] => t.use_light,
             _ => t.use_both,
         };
-        let name = custom.map_or(SharedString::from(themes::BUILT_IN_NAME), |theme| {
+        let name = custom.map_or(SharedString::from(library::BUILT_IN_NAME), |theme| {
             theme.name.clone().into()
         });
         let custom_name = custom.map(|theme| theme.name.clone());
@@ -146,15 +146,17 @@ impl ThemesView {
                             .on_click(cx.listener({
                                 let custom_name = custom_name.clone();
                                 move |this, _, _, cx| {
-                                    let result = themes::use_theme(custom_name.as_deref(), cx)
-                                        .map_err(Error::from);
+                                    let result = this.change(
+                                        |library| library.use_theme(custom_name.as_deref()),
+                                        cx,
+                                    );
                                     this.finish(result, cx);
                                 }
                             })),
                     )
                     .when_some(custom.cloned(), |row, custom| {
                         let deleting = custom.clone();
-                        let mode = themes::editor_mode(&custom, active);
+                        let mode = library::editor_mode(&custom, active);
                         row.child(action(id("edit"), t.edit).ghost().on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.open_editor(
@@ -242,7 +244,8 @@ impl ThemesView {
                 if chosen {
                     return;
                 }
-                let result = themes::select(mode, custom_name.as_deref(), cx).map_err(Error::from);
+                let result =
+                    this.change(|library| library.select(mode, custom_name.as_deref()), cx);
                 this.finish(result, cx);
             }))
     }
@@ -453,7 +456,7 @@ impl ThemesView {
                     action("confirm-delete-theme", t.delete)
                         .danger()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let result = themes::delete(&deleting, cx).map_err(Error::from);
+                            let result = this.change(|library| library.delete(&deleting), cx);
                             this.finish(result, cx);
                         })),
                 ),

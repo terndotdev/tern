@@ -8296,6 +8296,7 @@ dependencies = [
  "tern-sidebar-view",
  "tern-terminal",
  "tern-terminal-view",
+ "tern-themes-view",
  "tern-ui",
  "tern-usage",
  "tern-usage-view",
@@ -9489,6 +9490,17 @@ dependencies = [
  "tern-l10n",
  "tern-protocol",
  "tern-terminal",
+ "tern-ui",
+]
+
+[[package]]
+name = "tern-themes-view"
+version = "0.0.0"
+dependencies = [
+ "gpui-kit",
+ "serde_json",
+ "tempfile",
+ "tern-l10n",
  "tern-ui",
 ]
 
