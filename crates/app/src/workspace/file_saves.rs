@@ -43,22 +43,32 @@ pub(super) struct FileSave {
 enum Newer {
     /// Its text now, which a reload shows.
     Text(String),
-    /// It grew past what the server reads whole, so tern cannot tell what
-    /// changed: a reload reads it again, and it opens read-only.
-    TooLarge,
+    /// The server could not read it whole as text, so tern cannot tell
+    /// what changed: it grew past what the server reads whole, turned
+    /// binary, or was deleted or locked. A reload reads it again, and it
+    /// opens read-only or says why it cannot.
+    Unknown,
 }
 
 /// What a save with auto save off finds on disk, `read` before the write,
 /// when tern last saw the file as `seen`: whether it changed since. A file
-/// cut short cannot be compared and counts as changed, so the larger file
-/// is not replaced without asking. One that cannot be read, such as one
-/// deleted, is written as it would be with auto save on.
-fn changed_since(seen: u64, read: Option<ReadFileResult>) -> Option<Newer> {
-    let read = read?;
+/// cut short, or one the server answers it cannot read, cannot be compared
+/// and counts as changed, so it is not replaced without asking. A read
+/// with no answer from the server fails the save, which keeps its edits
+/// and says why.
+fn changed_since(
+    seen: u64,
+    read: Result<ReadFileResult, RpcError>,
+) -> Result<Option<Newer>, RpcError> {
+    let read = match read {
+        Ok(read) => read,
+        Err(RpcError::Failed(_)) => return Ok(Some(Newer::Unknown)),
+        Err(error) => return Err(error),
+    };
     if read.truncated {
-        return Some(Newer::TooLarge);
+        return Ok(Some(Newer::Unknown));
     }
-    (fingerprint(&read.contents) != seen).then_some(Newer::Text(read.contents))
+    Ok((fingerprint(&read.contents) != seen).then_some(Newer::Text(read.contents)))
 }
 
 /// The server's answer to one write.
@@ -452,7 +462,7 @@ impl Workspace {
             }
             // Nothing to compare with: this one write goes as the user
             // chose, and any later one is checked again.
-            Newer::TooLarge => save.overwrite = true,
+            Newer::Unknown => save.overwrite = true,
         }
         self.mark_files(&target);
         self.save_file(&target, cx);
@@ -477,9 +487,10 @@ impl Workspace {
             .unwrap_or_default();
         let Newer::Text(newer) = newer else {
             // Read again, it opens cut short and read-only in place of the
-            // edits. What tern last saw stays, so a save from another tab
-            // of the file, which still has its editor, is checked again
-            // and asks rather than writing over the larger file.
+            // edits, or says why it cannot be read. What tern last saw
+            // stays, so a save from another tab of the file, which still
+            // has its editor, is checked again and asks rather than
+            // writing over a file it could not compare.
             self.mark_files(&target);
             self.pump_save(target.clone(), cx);
             self.read_for_panel(target.cwd, path, None);
@@ -661,12 +672,21 @@ impl Workspace {
                     },
                 );
                 cx.spawn(async move |this, cx| {
-                    let now = read.await.ok().and_then(Result::ok);
-                    if let Some(newer) = changed_since(seen, now) {
-                        let _ = this.update(cx, |this, cx| {
-                            this.file_changed_on_disk(target, revision, newer, cx)
-                        });
-                        return;
+                    let now = read.await.unwrap_or(Err(RpcError::Interrupted));
+                    match changed_since(seen, now) {
+                        Ok(None) => {}
+                        Ok(Some(newer)) => {
+                            let _ = this.update(cx, |this, cx| {
+                                this.file_changed_on_disk(target, revision, newer, cx)
+                            });
+                            return;
+                        }
+                        Err(error) => {
+                            let _ = this.update(cx, |this, cx| {
+                                this.file_written(target, revision, Err(error.to_string()), cx)
+                            });
+                            return;
+                        }
                     }
                     let answer = backend.call(WRITE_FILE, write_input(&target, contents));
                     report_write(this, target, revision, written, answer, cx).await
@@ -756,10 +776,10 @@ impl Workspace {
 
 #[cfg(test)]
 mod changed_tests {
-    use super::{Newer, ReadFileResult, changed_since, fingerprint};
+    use super::{Newer, ReadFileResult, RpcError, changed_since, fingerprint};
 
-    fn read(contents: &str, truncated: bool) -> Option<ReadFileResult> {
-        Some(ReadFileResult {
+    fn read(contents: &str, truncated: bool) -> Result<ReadFileResult, RpcError> {
+        Ok(ReadFileResult {
             relative_path: "a.rs".into(),
             contents: contents.into(),
             truncated,
@@ -770,32 +790,36 @@ mod changed_tests {
     #[test]
     fn a_save_asks_unless_the_file_on_disk_is_as_tern_left_it() {
         let seen = fingerprint("as left");
-        assert_eq!(changed_since(seen, read("as left", false)), None);
+        let on_disk = |read| changed_since(seen, read).map_err(|error| error.to_string());
+        assert_eq!(on_disk(read("as left", false)), Ok(None));
         assert_eq!(
-            changed_since(seen, read("changed", false)),
-            Some(Newer::Text("changed".into()))
+            on_disk(read("changed", false)),
+            Ok(Some(Newer::Text("changed".into())))
         );
-        // Grown past what the server reads whole: it cannot be compared,
-        // so it is not replaced without asking.
+        // Grown past what the server reads whole, or turned binary, gone
+        // or locked: it cannot be compared, so it is not replaced without
+        // asking.
+        assert_eq!(on_disk(read("as left", true)), Ok(Some(Newer::Unknown)));
+        let refused = RpcError::Failed(serde_json::json!({ "failure": "binary_file" }));
+        assert_eq!(on_disk(Err(refused)), Ok(Some(Newer::Unknown)));
+        // No answer: the save fails and says why, rather than writing.
         assert_eq!(
-            changed_since(seen, read("as left", true)),
-            Some(Newer::TooLarge)
+            on_disk(Err(RpcError::Interrupted)),
+            Err(RpcError::Interrupted.to_string())
         );
-        // Gone or unreadable: written as auto save would.
-        assert_eq!(changed_since(seen, None), None);
     }
 
     #[test]
-    fn a_file_too_large_to_compare_stays_checked_after_reload_or_overwrite() {
+    fn a_file_tern_cannot_compare_stays_checked_after_reload_or_overwrite() {
         crate::workspace::test_support::run_in_scratch(concat!(
             module_path!(),
-            "::too_large_in_scratch"
+            "::uncompared_in_scratch"
         ));
     }
 
     #[gpui_kit::test]
     #[ignore = "runs in the subprocess with a scratch home"]
-    fn too_large_in_scratch(cx: &mut gpui_kit::TestAppContext) {
+    fn uncompared_in_scratch(cx: &mut gpui_kit::TestAppContext) {
         use crate::workspace::test_support::{FOLDER, SERVER, open_window};
         use tern_backend::Event;
         use tern_connections::servers::ServerKey;
@@ -833,7 +857,7 @@ mod changed_tests {
         workspace.update(cx, |this, cx| {
             // Reload lets the edits go but keeps what tern last saw, so a
             // save from another tab of the file asks again.
-            this.file_saves.get_mut(&target).unwrap().newer = Some(Newer::TooLarge);
+            this.file_saves.get_mut(&target).unwrap().newer = Some(Newer::Unknown);
             this.reload_file(cx);
             assert!(!this.file_pending(Some(&target)));
             assert_eq!(this.file_disk.get(&target).copied(), seen);
@@ -844,7 +868,7 @@ mod changed_tests {
         });
         workspace.update(cx, |this, cx| {
             // Overwrite skips the check for its one write only.
-            this.file_saves.get_mut(&target).unwrap().newer = Some(Newer::TooLarge);
+            this.file_saves.get_mut(&target).unwrap().newer = Some(Newer::Unknown);
             this.overwrite_file(cx);
             let save = &this.file_saves[&target];
             assert!(save.newer.is_none() && !save.overwrite);
