@@ -14,8 +14,10 @@
 //! mention (`restart_note`). A run that completed continues when such work was what it waited on
 //! (`has_open_awaited_work`).
 //!
-//! `tern-server-threads`' `recovery` reads the records, builds the reconcile's events from these
-//! decisions and commits them.
+//! The events the reconcile builds from these decisions are `reconcile`'s; `tern-server-threads`'
+//! `recovery` reads the records, ends the native subagents and commits the events.
+
+pub mod reconcile;
 
 use serde_json::{Map, Value, json};
 
