@@ -3,9 +3,10 @@ use tern_ui::text::pick;
 use tern_ui::theme::custom::Error as PaletteError;
 
 use super::{Error, editor::Group};
-use crate::prefs::themes;
+use crate::library;
 
-pub(in crate::settings_page) struct Text {
+/// The Color themes section's text, in English and Korean.
+pub struct Text {
     pub title: &'static str,
     pub help: &'static str,
     pub keywords: &'static str,
@@ -39,13 +40,14 @@ pub(in crate::settings_page) struct Text {
     pub import_preview: &'static str,
 }
 
-pub(in crate::settings_page) fn text(cx: &App) -> &'static Text {
+/// The section's text in the language the window shows.
+pub fn text(cx: &App) -> &'static Text {
     pick(cx, &EN, &KO)
 }
 
 /// The texts in English and in Korean, for the settings page's tests.
-#[cfg(test)]
-pub(in crate::settings_page) fn every_language() -> [&'static Text; 2] {
+#[cfg(any(test, feature = "testing"))]
+pub fn every_language() -> [&'static Text; 2] {
     [&EN, &KO]
 }
 
@@ -208,19 +210,19 @@ pub(super) fn palette_error(error: &PaletteError, cx: &App) -> String {
 pub(super) fn error(error: &Error, cx: &App) -> String {
     let (en, ko) = match error {
         Error::Palette(error) => return palette_error(error, cx),
-        Error::Library(themes::Error::Duplicate) => (
+        Error::Library(library::Error::Duplicate) => (
             "That theme name is already in use. Pick another name.",
             "이미 사용하는 테마 이름이에요. 다른 이름을 입력하세요.",
         ),
-        Error::Library(themes::Error::Reserved) => (
+        Error::Library(library::Error::Reserved) => (
             "That is the built-in theme’s name. Pick another name.",
             "기본 테마의 이름이에요. 다른 이름을 입력하세요.",
         ),
-        Error::Library(themes::Error::Changed) => (
+        Error::Library(library::Error::Changed) => (
             "This theme changed in another window. Reopen the editor and try again.",
             "다른 창에서 테마가 변경됐어요. 편집기를 다시 열어 주세요.",
         ),
-        Error::Library(themes::Error::Write(error)) => {
+        Error::Library(library::Error::Write(error)) => {
             let kind = error.kind();
             let label = pick(
                 cx,

@@ -98,6 +98,7 @@ tern-sidebar-interface = { path = "crates/sidebar-interface" }
 tern-sidebar-view = { path = "crates/sidebar-view" }
 tern-terminal = { path = "crates/terminal" }
 tern-terminal-view = { path = "crates/terminal-view" }
+tern-themes-view = { path = "crates/themes-view" }
 tern-l10n = { path = "crates/l10n" }
 tern-ui = { path = "crates/ui" }
 tern-usage = { path = "crates/usage" }

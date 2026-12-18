@@ -72,6 +72,7 @@ tern-sidebar-view.workspace = true
 tern-ui.workspace = true
 tern-terminal.workspace = true
 tern-terminal-view.workspace = true
+tern-themes-view.workspace = true
 tern-l10n.workspace = true
 tokio.workspace = true
 url.workspace = true
@@ -84,6 +85,7 @@ embed-resource = "3"
 gpui-kit = { workspace = true, features = ["test-support"] }
 tern-backend = { workspace = true, features = ["testing"] }
 tern-terminal = { workspace = true, features = ["testing"] }
+tern-themes-view = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

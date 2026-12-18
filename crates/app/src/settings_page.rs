@@ -618,7 +618,7 @@ pub struct SettingsPage {
     mcp_servers: Entity<tern_conversation_view::mcp_servers::McpServersView>,
     source_control: Entity<tern_git_view::source_control::SourceControlView>,
     new_threads: Entity<tern_providers_view::new_thread_defaults::NewThreadsView>,
-    themes: Entity<themes::ThemesView>,
+    themes: Entity<tern_themes_view::ThemesView>,
     /// Scrolls the shown section.
     scroll: ScrollHandle,
     /// Scrolls the account page independently of the provider list.
@@ -776,7 +776,7 @@ impl SettingsPage {
             mcp_servers: mcp_servers::view(cx),
             source_control: source_control::view(window, cx),
             new_threads: new_thread_defaults::view(cx),
-            themes: cx.new(themes::ThemesView::new),
+            themes: themes::view(cx),
             scroll,
             provider_detail_scroll: ScrollHandle::new(),
             star_watch: None,
