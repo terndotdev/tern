@@ -1,8 +1,9 @@
 //! A message sent while the turn runs (`steerTurn`). An agent that reads a prompt sent mid-turn
 //! as a steer (`steersWithPrompt`) gets it as one (`steerWithPrompt`): the new prompt carries the
 //! turn on in place of the one before, also past one that already ended, and the turn completes
-//! when it does. A failure a clean stop hid, which the flavor says the session can carry on
-//! from, is resent the same way once (`resumeWith`).
+//! when it does. The reply and reasoning streaming when it goes out end there, so what the agent
+//! writes next is a new item after the steer's message. A failure a clean stop hid, which the
+//! flavor says the session can carry on from, is resent the same way once (`resumeWith`).
 
 use std::sync::Arc;
 
@@ -81,6 +82,9 @@ impl Session {
             let Some(runtime) = runtime else {
                 return Err(not_active());
             };
+            // The text so far answered the prompt before: it ends here, so the reply to the
+            // steer starts a new item, after the steer's message, instead of growing the old one.
+            self.close_text_streams(&mut state);
             let compaction_marker = state.compaction_markers.get(&session_id).copied();
             let delivered = state.delivered_app_context.get(&session_id).cloned();
             let Some(turn) = state.active_turn.as_mut() else {
