@@ -2,7 +2,6 @@
 //! (`serverSettings.mcpServers`): listed, added, edited, switched and deleted,
 //! each with where its sign-in is when an agent asked for one.
 
-mod draft;
 mod form;
 mod text;
 

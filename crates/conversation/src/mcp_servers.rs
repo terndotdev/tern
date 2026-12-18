@@ -1,4 +1,5 @@
-//! An MCP server as the form edits it, and the settings patch that saves it.
+//! An MCP server as the settings' form edits it, and the settings patch that
+//! saves it.
 //!
 //! The rules are upstream's `McpServerName` and `McpServerConfig`
 //! (`upstream/packages/contracts/src/agentTools.ts`), checked here so the form
@@ -15,14 +16,14 @@ const RESERVED: &[&str] = &["tern", "tern-direct", "t3-code", "t3-code-direct"];
 
 /// How a session reaches the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+pub enum Kind {
     Stdio,
     Http,
 }
 
 /// One environment variable or header in the form.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Variable {
+pub struct Variable {
     pub name: String,
     /// What the user typed. A saved secret shows empty until it is replaced.
     pub value: String,
@@ -50,7 +51,7 @@ impl Variable {
 /// The server as the form edits it. Each kind keeps its own list, since a
 /// secret saved as an environment variable cannot become a header.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Draft {
+pub struct Draft {
     pub name: String,
     pub kind: Kind,
     pub command: String,
@@ -79,7 +80,7 @@ impl Default for Draft {
 
 /// Why the form cannot save yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Problem {
+pub enum Problem {
     NameEmpty,
     NameInvalid,
     NameReserved,

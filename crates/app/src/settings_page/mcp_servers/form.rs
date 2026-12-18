@@ -9,10 +9,10 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_conversation::mcp_servers::{Draft, Kind, Problem, Variable};
 use tern_protocol::mcp::McpServerConfig;
 use tern_ui::look::{self, Lucide};
 
-use super::draft::{Draft, Kind, Problem, Variable};
 use super::text::{Text, text};
 
 /// One variable's row: its fields, and whether its value is a secret.
