@@ -86,6 +86,7 @@ tern-server-scheduled = { path = "crates/server-scheduled" }
 tern-server-store = { path = "crates/server-store" }
 tern-server-terminals = { path = "crates/server-terminals" }
 tern-server-text-generation = { path = "crates/server-text-generation" }
+tern-server-thread-commands-model = { path = "crates/server-thread-commands-model" }
 tern-server-threads = { path = "crates/server-threads" }
 tern-server-threads-model = { path = "crates/server-threads-model" }
 tern-server-usage = { path = "crates/server-usage" }

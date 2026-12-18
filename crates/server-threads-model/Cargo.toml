@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-threads-model"
-description = "tern-server's thread and turn decisions as pure functions: what a command decides, the domain events a run decides, the child work it owns, how provider-native subagents end and what a single subagent's Stop requires, how a streaming message is delivered, what a context handoff carries and which a run delivers, what recovery decides after a restart or shutdown and the events its reconcile builds, what rewinding a thread to a checkpoint decides, which threads settle on their own and when, whether a usage-limited thread is armed or resumed, where a fresh context starts and what a provider switch hands over, what the pull request watch and link commands decide, what the pull request sync and watches decide of the links they read, what thread.fork decides and what a fork's first run hands over, what a side chat's first message hands over, what a title generation reads and its completion writes, what a delegated task's progress, result and delivery decide, the commands' and schemas' shapes and the palette visit a thread open records, with no I/O"
+description = "tern-server's turn decisions as pure functions, over tern-server-thread-commands-model, whose modules it re-exports where they were: the child work a run owns, how provider-native subagents end and what a single subagent's Stop requires, how a streaming message is delivered, what a message checks and records on its way to a run and what one that starts a run at once writes, what starting a run's turn decides, what a context handoff carries and which a run delivers, what recovery decides after a restart or shutdown and the events its reconcile builds, what rewinding a thread to a checkpoint decides, where a fresh context starts and what a provider switch hands over, what thread.fork decides and what a fork's first run hands over, what a side chat's first message hands over and what a title generation reads and its completion writes, with no I/O"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,15 +14,12 @@ tier = "feature"
 pure = true
 
 [dependencies]
-# NFC and NFKD for the palette queries a thread visit records, as upstream's
-# `String.prototype.normalize`; already in the lock through `url`.
-icu_normalizer.workspace = true
 # `withMessageSenderNote`'s leading command, as the server crates match it.
 regex = "1"
 serde_json.workspace = true
 tern-server-projection-model.workspace = true
+tern-server-thread-commands-model.workspace = true
 tern-server-wire.workspace = true
-unicode-properties.workspace = true
 
 [lints]
 workspace = true
