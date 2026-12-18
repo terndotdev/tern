@@ -4,8 +4,9 @@
 //! what answering a runtime request decides (`respond`), what automatic settlement decides
 //! (`settlement`), what usage-limit recovery decides (`limit_recovery`), what the pull request
 //! watch and link commands decide and which queued wakes stay current (`watches`), what a title
-//! generation reads and its completion writes (`titles`), what a delegated task's progress and
-//! delivery decide (`delegation`), and the palette visit a thread open records (`opens`).
+//! generation reads and its completion writes (`titles`), what a delegated task's progress,
+//! result and delivery decide (`delegation`), and the palette visit a thread open records
+//! (`opens`).
 
 pub mod control;
 pub mod decide;

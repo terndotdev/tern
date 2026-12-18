@@ -13,15 +13,15 @@
 //! ends, its tasks are delivered, and siblings that ended meanwhile get the next wake.
 //! `task_status` acknowledges a result it reads; Stop, archive and delete dispose what is left.
 //!
-//! What the task's progress and its delivery decide from the records they read is
-//! `tern-server-threads-model`'s `threads::delegation`; this module reads the records through
-//! `Store`, allocates the wake's message id and commits what comes back.
+//! What the task's progress, its delivery, a run's result, a wake's end and a disposal decide
+//! from the records they read is `tern-server-threads-model`'s `threads::delegation`; this module
+//! reads the records through `Store`, allocates the wake's message id, cancels a queued wake run
+//! and commits what comes back.
 
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 use tern_server_threads_model::threads::delegation::{
-    self as decide, Reads, cancel_covers, cohort, delivery, delivery_settled, millis, ordinal,
-    run_outcome, task_ids_of, terminal_status,
+    self as decide, Reads, ResultReads, cancel_covers, run_outcome, terminal_status,
 };
 
 use crate::threads::decide::Event;
@@ -29,9 +29,9 @@ use crate::threads::thread::{self, Thread};
 use crate::turns::{ids, schemas};
 
 pub(crate) use tern_server_threads_model::threads::delegation::{
-    Child, DeliveryPlan, Progress, Record, at, completion_text, delivery_state, delivery_value,
-    event, live, plan_events, run_event, run_with_cohort, task_event, task_terminal, task_with,
-    text, wake_detail,
+    Child, DeliveryPlan, Disposal, Progress, Record, at, completion_text, delivery_state,
+    delivery_value, event, live, plan_events, run_event, run_with_cohort, task_event,
+    task_terminal, task_with, text, wake_detail,
 };
 
 pub(crate) fn rows(
@@ -193,181 +193,89 @@ impl Reads for Store<'_, '_> {
     fn message_count(&mut self, thread_id: &str) -> rusqlite::Result<i64> {
         message_count(self.0, thread_id)
     }
-}
 
-/// A run's result: its text, and the message and turn item it came from.
-struct RunResult {
-    text: String,
-    message_id: Option<String>,
-    turn_item_id: Option<String>,
-}
-
-/// `subagentStopNotice`: the item that carries the provider's stop reason for a run.
-fn stop_notice(
-    transaction: &Transaction<'_>,
-    thread_id: &str,
-    run_id: &str,
-) -> rusqlite::Result<Option<Record>> {
-    for signal in ["provider-stop-reason", "interrupt-result"] {
-        let notice = row(
-            transaction,
-            "SELECT payload_json FROM orchestration_v2_projection_turn_items \
-             WHERE thread_id = ?1 AND turn_item_id = ?2 \
-               AND type IN ('system_notice', 'run_interrupt_result')",
-            [thread_id, ids::run_signal_item(run_id, signal).as_str()],
-        )?;
-        if notice.is_some() {
-            return Ok(notice);
-        }
-    }
-    Ok(None)
-}
-
-/// `resultOfRun`.
-fn result_of_run(
-    transaction: &Transaction<'_>,
-    thread_id: &str,
-    run: &Record,
-) -> rusqlite::Result<RunResult> {
-    let run_id = text(run, "id").unwrap_or_default();
-    let status = text(run, "status").unwrap_or_default();
-    let items = rows(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_turn_items \
-         WHERE thread_id = ?1 AND run_id = ?2 \
-           AND type IN ('assistant_message', 'error', 'system_notice', 'run_interrupt_result') \
-         ORDER BY ordinal ASC",
-        [thread_id, run_id],
-    )?;
-    let item = items.iter().rfind(|item| {
-        text(item, "type") == Some("assistant_message")
-            && text(item, "text").is_some_and(|text| !text.trim().is_empty())
-    });
-    let mut messages = rows(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_messages \
-         WHERE thread_id = ?1 AND run_id = ?2 AND role = 'assistant'",
-        [thread_id, run_id],
-    )?;
-    messages.retain(|message| text(message, "text").is_some_and(|text| !text.trim().is_empty()));
-    messages.sort_by_key(|message| {
-        std::cmp::Reverse((
-            millis(message, "updatedAt").unwrap_or(0),
-            millis(message, "createdAt").unwrap_or(0),
-        ))
-    });
-    let message = item
-        .and_then(|item| {
-            messages
-                .iter()
-                .find(|message| message.get("id") == item.get("messageId"))
-        })
-        .or(messages.first());
-    let failure = (status == "failed")
-        .then(|| {
-            items
-                .iter()
-                .rfind(|item| text(item, "type") == Some("error"))
-        })
-        .flatten();
-    let report = message
-        .and_then(|message| text(message, "text"))
-        .or_else(|| item.and_then(|item| text(item, "text")));
-    let before_failure = match (failure, item) {
-        (Some(failure), Some(item)) if ordinal(item) < ordinal(failure) => report,
-        _ => None,
-    };
-    let body = match failure {
-        Some(failure) => {
-            let message = at(failure, "failure")["message"]
-                .as_str()
-                .unwrap_or_default();
-            match before_failure {
-                None => message.to_owned(),
-                Some(report) => format!(
-                    "{message}\n\nLast assistant message before the run failed:\n\n{report}"
-                ),
-            }
-        }
-        None => {
-            let body = report.map(str::to_owned).unwrap_or_else(|| {
-                if status == "completed" {
-                    "Child task completed without an assistant result.".to_owned()
-                } else {
-                    format!("Child task ended with status {status}.")
-                }
-            });
-            // `subagentStopNotice`: the provider's stop reason ends the result.
-            match stop_notice(transaction, thread_id, run_id)? {
-                Some(notice) => {
-                    format!("{body}\n\n{}", text(&notice, "message").unwrap_or_default())
-                }
-                None => body,
-            }
-        }
-    };
-    let executed: Option<String> = transaction
-        .prepare_cached(
-            "SELECT json_extract(payload_json, '$.model') FROM orchestration_v2_projection_provider_turns \
-             WHERE thread_id = ?1 AND run_attempt_id = ?2 ORDER BY ordinal DESC LIMIT 1",
-        )?
-        .query_row(
-            [thread_id, text(run, "activeAttemptId").unwrap_or_default()],
-            |row| row.get(0),
+    fn thread_run(&mut self, thread_id: &str, run_id: &str) -> rusqlite::Result<Option<Record>> {
+        row(
+            self.0,
+            "SELECT payload_json FROM orchestration_v2_projection_runs WHERE thread_id = ?1 AND run_id = ?2",
+            [thread_id, run_id],
         )
-        .optional()?
-        .flatten();
-    let requested = at(run, "modelSelection")["model"]
-        .as_str()
-        .unwrap_or_default();
-    let body = match executed {
-        Some(executed) if executed != requested => format!(
-            "Requested model {requested}; the provider reported running {executed}.\n\n{body}"
-        ),
-        _ => body,
-    };
-    Ok(RunResult {
-        text: body,
-        message_id: if failure.is_none() {
-            message
-                .and_then(|message| text(message, "id"))
-                .or_else(|| item.and_then(|item| text(item, "messageId")))
-                .map(str::to_owned)
-        } else {
-            None
-        },
-        turn_item_id: failure
-            .or(item)
-            .and_then(|item| text(item, "id"))
-            .map(str::to_owned),
-    })
+    }
+
+    fn capturing(&mut self, run_id: &str) -> rusqlite::Result<bool> {
+        self.0
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox \
+                 WHERE effect_id = ?1 AND status IN ('pending', 'running'))",
+            )?
+            .query_row([format!("effect:checkpoint.capture:{run_id}")], |row| {
+                row.get(0)
+            })
+    }
+
+    fn thread(&mut self, thread_id: &str) -> rusqlite::Result<Option<Thread>> {
+        Ok(thread::read(self.0, thread_id)?.and_then(Result::ok))
+    }
 }
 
-/// `subagentResultForRun`: a completed run that said nothing reports what an earlier run of the
-/// same task said.
-fn result_for_run(
-    transaction: &Transaction<'_>,
-    child: &Child,
-    run: &Record,
-) -> rusqlite::Result<RunResult> {
-    let thread_id = child.thread.id();
-    let result = result_of_run(transaction, thread_id, run)?;
-    let run_id = text(run, "id").unwrap_or_default();
-    let noticed = stop_notice(transaction, thread_id, run_id)?.is_some();
-    if text(run, "status") != Some("completed")
-        || result.message_id.is_some()
-        || result.turn_item_id.is_some()
-        || noticed
-    {
-        return Ok(result);
+impl ResultReads for Store<'_, '_> {
+    type Error = rusqlite::Error;
+
+    fn result_items(&mut self, thread_id: &str, run_id: &str) -> rusqlite::Result<Vec<Record>> {
+        rows(
+            self.0,
+            "SELECT payload_json FROM orchestration_v2_projection_turn_items \
+             WHERE thread_id = ?1 AND run_id = ?2 \
+               AND type IN ('assistant_message', 'error', 'system_notice', 'run_interrupt_result') \
+             ORDER BY ordinal ASC",
+            [thread_id, run_id],
+        )
     }
-    for earlier in child.report_runs(run) {
-        let report = result_of_run(transaction, thread_id, &earlier)?;
-        if report.message_id.is_some() || report.turn_item_id.is_some() {
-            return Ok(report);
+
+    fn assistant_messages(
+        &mut self,
+        thread_id: &str,
+        run_id: &str,
+    ) -> rusqlite::Result<Vec<Record>> {
+        rows(
+            self.0,
+            "SELECT payload_json FROM orchestration_v2_projection_messages \
+             WHERE thread_id = ?1 AND run_id = ?2 AND role = 'assistant'",
+            [thread_id, run_id],
+        )
+    }
+
+    fn stop_notice(&mut self, thread_id: &str, run_id: &str) -> rusqlite::Result<Option<Record>> {
+        for signal in ["provider-stop-reason", "interrupt-result"] {
+            let notice = row(
+                self.0,
+                "SELECT payload_json FROM orchestration_v2_projection_turn_items \
+                 WHERE thread_id = ?1 AND turn_item_id = ?2 \
+                   AND type IN ('system_notice', 'run_interrupt_result')",
+                [thread_id, ids::run_signal_item(run_id, signal).as_str()],
+            )?;
+            if notice.is_some() {
+                return Ok(notice);
+            }
         }
+        Ok(None)
     }
-    Ok(result)
+
+    fn executed_model(
+        &mut self,
+        thread_id: &str,
+        attempt_id: &str,
+    ) -> rusqlite::Result<Option<String>> {
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT json_extract(payload_json, '$.model') FROM orchestration_v2_projection_provider_turns \
+                 WHERE thread_id = ?1 AND run_attempt_id = ?2 ORDER BY ordinal DESC LIMIT 1",
+            )?
+            .query_row([thread_id, attempt_id], |row| row.get(0))
+            .optional()?
+            .flatten())
+    }
 }
 
 /// `notificationTasks` and `delegatedCompletionNotification`: the notice the wake's turn item
@@ -540,7 +448,7 @@ fn finalize_task(
     };
     let mut reported = child_run.clone();
     reported.insert("status".into(), json!(outcome));
-    let result = result_for_run(transaction, &child, &reported)?;
+    let result = decide::result_for_run(&mut Store(transaction), &child, &reported)?;
     let parent_run = match text(&task, "runId") {
         Some(run_id) => row(
             transaction,
@@ -771,25 +679,6 @@ pub(crate) fn release_plans(
     )
 }
 
-/// `awaitsCheckpointCapture`: a completed run whose checkpoint is still being captured.
-fn awaits_capture(transaction: &Transaction<'_>, run: &Record) -> rusqlite::Result<bool> {
-    if text(run, "status") != Some("completed") || !at(run, "checkpointId").is_null() {
-        return Ok(false);
-    }
-    transaction
-        .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox \
-             WHERE effect_id = ?1 AND status IN ('pending', 'running'))",
-        )?
-        .query_row(
-            [format!(
-                "effect:checkpoint.capture:{}",
-                text(run, "id").unwrap_or_default()
-            )],
-            |row| row.get(0),
-        )
-}
-
 /// `finalizeDelegatedCompletionDelivery`: the wake run `run_id` ended, so its tasks were
 /// delivered (or go back to pending when it was cancelled), and tasks that ended meanwhile get
 /// the next wake. Answers the parent run whose wake to dispatch.
@@ -799,144 +688,24 @@ pub(crate) fn finish_wake(
     run_id: &str,
     now: &str,
 ) -> rusqlite::Result<Option<Option<String>>> {
-    let Some(wake_run) = row(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_runs WHERE thread_id = ?1 AND run_id = ?2",
-        [thread_id, run_id],
-    )?
-    else {
-        return Ok(None);
-    };
-    // A completed run is done once its checkpoint is recorded; its next update finishes it.
-    if awaits_capture(transaction, &wake_run)? {
-        return Ok(None);
-    }
-    let Some(wake) = message(
-        transaction,
+    let Some(end) = decide::finish_wake(
+        &mut Store(transaction),
         thread_id,
-        text(&wake_run, "userMessageId").unwrap_or_default(),
-    )?
-    else {
-        return Ok(None);
-    };
-    let Some(ownership) = wake
-        .get("delegatedCompletion")
-        .filter(|value| value.is_object())
-    else {
-        return Ok(None);
-    };
-    let parent_run_id = ownership["parentRunId"].as_str().unwrap_or_default();
-    let Some(parent_run) = row(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_runs WHERE thread_id = ?1 AND run_id = ?2",
-        [thread_id, parent_run_id],
-    )?
-    else {
-        return Ok(None);
-    };
-    let Some(cohort_now) = parent_run
-        .get("delegatedCompletion")
-        .filter(|c| c.is_object())
-    else {
-        return Ok(None);
-    };
-    let current = &cohort_now["delivery"];
-    if !current.is_object()
-        || current["messageId"] != *at(&wake, "id")
-        || current["generation"] != ownership["generation"]
-    {
-        return Ok(None);
-    }
-    let Some(Ok(thread)) = thread::read(transaction, thread_id)? else {
-        return Ok(None);
-    };
-    let delivered = task_ids_of(current);
-    let tasks: Vec<Record> = tasks_of(transaction, thread_id)?
-        .into_iter()
-        .filter(|task| {
-            text(task, "origin") == Some("app_owned") && text(task, "runId") == Some(parent_run_id)
-        })
-        .collect();
-    let mut next_states: Vec<(String, &str)> = Vec::new();
-    for task in &tasks {
-        let id = text(task, "id").unwrap_or_default();
-        if delivered.iter().any(|delivered| delivered == id)
-            && delivery_state(task) == Some("claimed")
-        {
-            let state = if text(&wake_run, "status") == Some("cancelled") {
-                "pending"
-            } else {
-                "delivered"
-            };
-            next_states.push((id.to_owned(), state));
-        }
-    }
-    let pending: Vec<String> = tasks
-        .iter()
-        .filter(|task| {
-            let id = text(task, "id").unwrap_or_default();
-            task_terminal(task)
-                && (delivery_state(task) == Some("pending")
-                    || next_states
-                        .iter()
-                        .any(|(next, state)| next == id && *state == "pending"))
-        })
-        .filter_map(|task| text(task, "id").map(str::to_owned))
-        .collect();
-    let next_generation = cohort_now["nextGeneration"].as_i64().unwrap_or(1);
-    let reserve = cohort_now["disposition"] == "open"
-        && !thread.archived()
-        && !thread.deleted()
-        && !pending.is_empty();
-    let next_delivery = if reserve {
-        let message_id =
-            ids::allocate_message(thread_id, message_count(transaction, thread_id)? + 1);
-        for id in &pending {
-            next_states.retain(|(next, _)| next != id);
-            next_states.push((id.clone(), "claimed"));
-        }
-        delivery(next_generation, &message_id, &pending)
-    } else {
-        Value::Null
-    };
-    let mut next_cohort = cohort_now.clone();
-    next_cohort["nextGeneration"] = json!(if reserve {
-        next_generation + 1
-    } else {
-        next_generation
-    });
-    next_cohort["delivery"] = next_delivery;
-    let mut events: Vec<Event> = tasks
-        .iter()
-        .filter_map(|task| {
-            let id = text(task, "id")?;
-            let (_, state) = next_states.iter().find(|(next, _)| next == id)?;
-            Some(task_event(
-                thread_id,
-                task_with(
-                    task,
-                    &[
-                        ("completionDelivery", delivery_value(state)),
-                        ("updatedAt", json!(now)),
-                    ],
-                ),
-                now,
-            ))
-        })
-        .collect();
-    events.push(run_event(
-        thread_id,
-        run_with_cohort(&parent_run, next_cohort),
+        run_id,
         now,
-    ));
-    let written: Vec<(&Event, Option<&str>)> = events.iter().map(|event| (event, None)).collect();
+        ids::allocate_message,
+    )?
+    else {
+        return Ok(None);
+    };
+    let written: Vec<(&Event, Option<&str>)> =
+        end.events.iter().map(|event| (event, None)).collect();
     crate::threads::append_events(transaction, None, &written)?;
-    Ok(Some(reserve.then(|| parent_run_id.to_owned())))
+    Ok(Some(end.offer))
 }
 
-/// Dismiss just the results carried by this queued wake. Clear the reservation in the
-/// cancellation transaction so the follower cannot re-offer it as a cancelled turn.
-/// A sibling finishing later still uses the open cohort's next generation.
+/// `decide::dispose_queued_wake`, reading the parent's run and tasks in the cancellation's
+/// transaction.
 pub(crate) fn dispose_queued_wake(
     transaction: &Transaction<'_>,
     thread_id: &str,
@@ -944,66 +713,7 @@ pub(crate) fn dispose_queued_wake(
     wake: &Record,
     now: &str,
 ) -> rusqlite::Result<Option<Vec<Event>>> {
-    let ownership = at(wake, "delegatedCompletion");
-    let Some(parent_id) = ownership["parentRunId"].as_str() else {
-        return Ok(None);
-    };
-    let Some(parent) = row(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_runs WHERE thread_id = ?1 AND run_id = ?2",
-        [thread_id, parent_id],
-    )?
-    else {
-        return Ok(None);
-    };
-    let mut cohort = at(&parent, "delegatedCompletion").clone();
-    let current = &cohort["delivery"];
-    if text(run, "threadId") != Some(thread_id)
-        || text(wake, "threadId") != Some(thread_id)
-        || text(wake, "runId") != text(run, "id")
-        || text(wake, "id") != text(run, "userMessageId")
-        || text(&parent, "threadId") != Some(thread_id)
-        || text(&parent, "id") != Some(parent_id)
-        || text(run, "id") == Some(parent_id)
-        || cohort["disposition"] != "open"
-        || current["messageId"] != *at(wake, "id")
-        || !matches!(current["generation"].as_u64(), Some(1..))
-        || current["generation"] != ownership["generation"]
-        || current["taskIds"] != ownership["taskIds"]
-    {
-        return Ok(None);
-    }
-    let Some(ids) = current["taskIds"].as_array().filter(|ids| !ids.is_empty()) else {
-        return Ok(None);
-    };
-    let mut events = Vec::new();
-    for task in tasks_of(transaction, thread_id)? {
-        if text(&task, "origin") == Some("app_owned")
-            && text(&task, "threadId") == Some(thread_id)
-            && text(&task, "runId") == Some(parent_id)
-            && task_terminal(&task)
-            && delivery_state(&task) == Some("claimed")
-            && text(&task, "id").is_some_and(|id| ids.iter().any(|candidate| candidate == id))
-        {
-            events.push(task_event(
-                thread_id,
-                task_with(
-                    &task,
-                    &[
-                        ("completionDelivery", delivery_value("disposed")),
-                        ("updatedAt", json!(now)),
-                    ],
-                ),
-                now,
-            ));
-        }
-    }
-    if events.len() != ids.len() {
-        return Ok(None);
-    }
-    cohort["delivery"] = Value::Null;
-    events.push(run_event(thread_id, run_with_cohort(&parent, cohort), now));
-    Ok(Some(events))
+    decide::dispose_queued_wake(&mut Store(transaction), thread_id, run, wake, now)
 }
 
 /// The thread's runs as `events` leave them, so a later event does not revive an earlier one's.
@@ -1027,25 +737,8 @@ pub(crate) fn runs_after(
     Ok(runs)
 }
 
-/// Which cohorts a command disposes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Disposal<'a> {
-    /// Stop (`holdStoppedThread`): the deliveries still owed, `stopped`.
-    Stop,
-    /// A run interrupt disposes only its own cohort and the one that woke it.
-    Interrupt {
-        run_id: &'a str,
-        parent_run_id: Option<&'a str>,
-    },
-    /// Archive (`disposeAllDelegatedCompletionCohorts`): every cohort, and the runs of tasks not
-    /// settled yet, `disposed`.
-    Archive,
-    /// Delete (`planThreadDeletion`): every cohort and every task's run, `disposed`.
-    Delete,
-}
-
-/// `disposeDelegatedCompletionCohort` for the cohorts `disposal` ends. `runs` are the thread's
-/// runs as the command leaves them.
+/// `decide::dispose_cohorts`, taking the queued wake a Stop or an interrupt disposes off the
+/// queue with `control::cancellation`.
 pub(crate) fn dispose_cohorts(
     transaction: &Transaction<'_>,
     thread_id: &str,
@@ -1054,110 +747,15 @@ pub(crate) fn dispose_cohorts(
     now: &str,
     events: &mut Vec<Event>,
 ) -> rusqlite::Result<()> {
-    let tasks: Vec<Record> = tasks_of(transaction, thread_id)?
-        .into_iter()
-        .filter(|task| text(task, "origin") == Some("app_owned"))
-        .collect();
-    let stopping = matches!(disposal, Disposal::Stop | Disposal::Interrupt { .. });
-    let run_active = |run_id: &str| {
-        runs.iter().any(|run| {
-            text(run, "id") == Some(run_id)
-                && matches!(
-                    text(run, "status"),
-                    Some("preparing" | "queued" | "starting" | "running" | "waiting")
-                )
-        })
-    };
-    let mut cohort_runs: Vec<String> = runs
-        .iter()
-        .filter(|run| {
-            run.get("delegatedCompletion").is_some_and(|cohort| {
-                cohort.is_object() && (!stopping || cohort["delivery"].is_object())
-            })
-        })
-        .filter_map(|run| text(run, "id").map(str::to_owned))
-        .collect();
-    for task in &tasks {
-        let counts = match disposal {
-            Disposal::Stop | Disposal::Interrupt { .. } => !delivery_settled(task),
-            // `settledSubagent`: ended, delivered, and its run done.
-            Disposal::Archive => {
-                !(task_terminal(task)
-                    && delivery_settled(task)
-                    && !text(task, "runId").is_some_and(run_active))
-            }
-            Disposal::Delete => true,
-        };
-        if let Some(run_id) = text(task, "runId")
-            && counts
-            && !cohort_runs.iter().any(|known| known == run_id)
-        {
-            cohort_runs.push(run_id.to_owned());
-        }
-    }
-    if let Disposal::Interrupt {
-        run_id,
-        parent_run_id,
-    } = disposal
-    {
-        cohort_runs.retain(|id| id == run_id || Some(id.as_str()) == parent_run_id);
-    }
-    let disposition = if stopping { "stopped" } else { "disposed" };
-    for run_id in cohort_runs {
-        let Some(run) = runs.iter().find(|run| text(run, "id") == Some(&run_id)) else {
-            continue;
-        };
-        let previous = run.get("delegatedCompletion").filter(|c| c.is_object());
-        let disposition = if previous.is_some_and(|cohort| cohort["disposition"] == "disposed") {
-            "disposed"
-        } else {
-            disposition
-        };
-        let next = cohort(
-            disposition,
-            None,
-            previous
-                .and_then(|cohort| cohort["nextGeneration"].as_i64())
-                .unwrap_or(1),
-            Value::Null,
-        );
-        events.push(run_event(thread_id, run_with_cohort(run, next), now));
-        // Stop takes the queued wake off the queue too; archive and delete cancel it with the
-        // rest of the queue.
-        if stopping
-            && let Some(message_id) =
-                previous.and_then(|cohort| cohort["delivery"]["messageId"].as_str())
-            && let Some(wake) = message(transaction, thread_id, message_id)?
-            && let Some(wake_run) = runs
-                .iter()
-                .find(|run| run.get("id").is_some() && run.get("id") == wake.get("runId"))
-            && text(wake_run, "status") == Some("queued")
-        {
-            events.extend(crate::threads::control::cancellation(
-                transaction,
-                thread_id,
-                wake_run,
-                now,
-            )?);
-        }
-        for task in tasks
-            .iter()
-            .filter(|task| text(task, "runId") == Some(&run_id) && !delivery_settled(task))
-        {
-            events.push(task_event(
-                thread_id,
-                task_with(
-                    task,
-                    &[
-                        ("completionDelivery", delivery_value("disposed")),
-                        ("updatedAt", json!(now)),
-                    ],
-                ),
-                now,
-            ));
-        }
-    }
-    Ok(())
+    decide::dispose_cohorts(
+        &mut Store(transaction),
+        thread_id,
+        runs,
+        disposal,
+        now,
+        events,
+        |wake_run| crate::threads::control::cancellation(transaction, thread_id, wake_run, now),
+    )
 }
 
 #[cfg(test)]

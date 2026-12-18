@@ -15,7 +15,7 @@
 //! threads settle on their own and when (`threads::settlement`), whether a usage-limited thread
 //! is armed or resumed (`threads::limit_recovery`), what the pull request watch and link commands
 //! decide and which queued wakes stay current (`threads::watches`), what a title generation reads
-//! and its completion writes (`threads::titles`), what a delegated task's progress and
+//! and its completion writes (`threads::titles`), what a delegated task's progress, result and
 //! delivery decide (`threads::delegation`), and the palette visit a thread open records
 //! (`threads::opens`).
 //!
