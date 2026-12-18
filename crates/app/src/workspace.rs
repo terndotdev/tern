@@ -88,6 +88,7 @@ use tern_ui::text;
 
 mod accounts;
 mod archive_page;
+mod claude_install;
 mod claude_sdk;
 mod connect;
 mod devices;
@@ -395,6 +396,8 @@ pub struct Workspace {
     _google_sign_in: Task<()>,
     /// The Claude accounts tern keeps.
     claude: accounts::ClaudeAccounts,
+    /// Claude Code being installed from its card.
+    claude_install: Option<claude_install::Installing>,
     /// Messages to Claude Code waiting for its server's Claude Agent SDK.
     claude_sdk_waits: Vec<claude_sdk::Wait>,
     /// The dialog asking to install the SDK, while it is open.
@@ -653,6 +656,7 @@ impl Workspace {
             _claude_sign_in: limits::watch_claude_sign_in(cx),
             _google_sign_in: limits::watch_google_sign_in(cx),
             claude: Default::default(),
+            claude_install: None,
             _clock: cx.spawn(async move |this, cx| {
                 let mut ticks = 0u32;
                 loop {

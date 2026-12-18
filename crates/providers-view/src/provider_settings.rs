@@ -12,6 +12,7 @@
 mod account_dialog_tests;
 pub mod accounts;
 mod add_account;
+mod claude_install;
 mod navigation;
 mod order;
 mod registrations;
@@ -145,6 +146,7 @@ impl ProvidersView {
             }),
         );
         subscriptions.push(cx.observe_global::<host::AccountsShown>(|_, cx| cx.notify()));
+        subscriptions.push(cx.observe_global::<host::ClaudeInstallShown>(|_, cx| cx.notify()));
         // Placeholders in the language the user picks.
         subscriptions.push(cx.observe_global_in::<Prefs>(window, |this, window, cx| {
             let automatic = t(cx).automatic;
@@ -1422,6 +1424,16 @@ impl ProvidersView {
         let busy = busy || (service == Service::Claude && host::claude_add_shown(cx).is_some());
         let state = shown(cx);
         let saved_binary = state.as_ref().and_then(|state| saved_path(state, service));
+        if let Some(state) = state.as_ref().filter(|_| {
+            service == Service::Claude
+                && tern_providers::claude_install::offered(
+                    provider,
+                    enabled,
+                    saved_binary.as_deref(),
+                )
+        }) {
+            return claude_install::account_row(state, cx);
+        }
         let registrations = state.as_ref().and_then(|state| {
             let auth = setup.auth.as_ref()?;
             let accounts = auth.accounts.as_deref()?;
@@ -1489,10 +1501,8 @@ impl ProvidersView {
                     settings::login_command(service, saved_binary.as_deref()).unwrap_or_default();
                 help_text(&(pt.sign_in_with_cli)(&command), cx)
             }
-            AccountLine::NeedsClaudeCode if saved_binary.is_some() => {
-                help_text(pt.claude_cli_fix_path, cx)
-            }
-            AccountLine::NeedsClaudeCode => help_text(pt.claude_cli_install, cx),
+            // Without a path the user set, the install's row shows instead.
+            AccountLine::NeedsClaudeCode => help_text(pt.claude_cli_fix_path, cx),
             AccountLine::Unknown => help_text(pt.sign_in_unknown, cx),
             AccountLine::ExternalSetup => help_text(pt.external_setup, cx),
         };

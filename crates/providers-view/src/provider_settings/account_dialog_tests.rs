@@ -59,6 +59,9 @@ fn init(cx: &mut TestAppContext) {
             open_claude_accounts: |_, _| {},
             check_claude_accounts: |_| {},
             sign_in_claude_again: |_, _| {},
+            install_claude_code: |_| {},
+            check_claude_install: |_| {},
+            cancel_claude_install: |_| {},
         });
     });
 }

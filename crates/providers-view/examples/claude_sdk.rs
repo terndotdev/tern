@@ -131,6 +131,9 @@ fn main() {
                 remove_claude_account: |_, _| {},
                 open_claude_accounts: |_, _| {},
                 sign_in_claude_again: |_, _| {},
+                install_claude_code: |_| {},
+                check_claude_install: |_| {},
+                cancel_claude_install: |_| {},
             });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

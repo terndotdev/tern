@@ -19,6 +19,8 @@ impl Workspace {
         // Whether the active server is on this Mac decides what the
         // accounts offer too.
         self.show_accounts(cx);
+        self.settle_claude_install(cx);
+        self.show_claude_install(cx);
         let connected = self.status() == Some(&ConnectionStatus::Connected);
         let (Some(key), Some(server)) = (self.servers.active_key(), self.servers.active()) else {
             cx.set_global(ProvidersShown(None));
@@ -49,6 +51,11 @@ impl Workspace {
             saved,
             setup: server.provider_setup.clone(),
             refreshing: server.card_refreshing.clone(),
+            // Anthropic's command, whatever a debug build runs in its place.
+            claude_install_command: tern_providers::claude_install::command(
+                config.and_then(|config| config.environment.as_ref()),
+            )
+            .to_owned(),
         };
         if let Some(server) = self.servers.active_mut() {
             server.setup_watched = watched;
@@ -180,6 +187,9 @@ pub fn install_providers(cx: &mut App) {
         remove_claude_account: super::accounts::remove_claude_account,
         open_claude_accounts: super::accounts::open_claude_accounts,
         sign_in_claude_again: super::accounts::sign_in_claude_again,
+        install_claude_code: super::claude_install::install_claude_code,
+        check_claude_install: super::claude_install::check_claude_install,
+        cancel_claude_install: super::claude_install::cancel_claude_install,
     });
 }
 

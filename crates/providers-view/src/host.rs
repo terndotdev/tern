@@ -1,7 +1,8 @@
 //! What the providers views read from the app and ask of it: the active
 //! server's providers and their setup, the Claude accounts and adding one.
-//! The app sets [`ProvidersShown`], [`ClaudeAddShown`] and [`AccountsShown`]
-//! as they change and puts its functions in [`Host`].
+//! The app sets [`ProvidersShown`], [`ClaudeAddShown`],
+//! [`ClaudeInstallShown`] and [`AccountsShown`] as they change and puts its
+//! functions in [`Host`].
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -54,6 +55,8 @@ pub struct ProvidersState {
     /// The instances a card's refresh is checking now, until the server
     /// answers.
     pub refreshing: std::collections::HashSet<String>,
+    /// The command that installs Claude Code on the server's system.
+    pub claude_install_command: String,
 }
 
 /// The active server's providers, where the settings page reads them. `None`
@@ -246,6 +249,19 @@ pub struct AddShown {
     pub can_switch: bool,
 }
 
+/// Installing Claude Code, where its card reads it.
+#[derive(Clone, Default)]
+pub struct ClaudeInstallShown(pub Option<InstallShown>);
+
+impl Global for ClaudeInstallShown {}
+
+#[derive(Clone)]
+pub struct InstallShown {
+    pub phase: tern_providers::claude_install::Phase,
+    /// The terminal the installer runs in.
+    pub terminal: Option<AnyView>,
+}
+
 /// The accounts, where the settings, the thread panel and the thread read
 /// them.
 #[derive(Debug, Clone, Default)]
@@ -344,6 +360,13 @@ pub struct Host {
     pub open_claude_accounts: fn(&mut Window, &mut App),
     /// Signs in again to an account kept as signed out, in a new folder.
     pub sign_in_claude_again: fn(String, &mut App),
+    /// Runs Anthropic's installer for Claude Code in a terminal on the
+    /// active server, or again after it found nothing.
+    pub install_claude_code: fn(&mut App),
+    /// Asks the server to look for the installed Claude Code again.
+    pub check_claude_install: fn(&mut App),
+    /// Stops installing Claude Code and closes its terminal.
+    pub cancel_claude_install: fn(&mut App),
 }
 
 impl Global for Host {}
@@ -455,4 +478,31 @@ pub fn accounts_shown(cx: &App) -> AccountsShown {
     cx.try_global::<AccountsShown>()
         .cloned()
         .unwrap_or_default()
+}
+
+/// Installs Claude Code on the active server.
+pub fn install_claude_code(cx: &mut App) {
+    if let Some(host) = host(cx) {
+        (host.install_claude_code)(cx);
+    }
+}
+
+/// Looks for the installed Claude Code again.
+pub fn check_claude_install(cx: &mut App) {
+    if let Some(host) = host(cx) {
+        (host.check_claude_install)(cx);
+    }
+}
+
+/// Stops installing Claude Code.
+pub fn cancel_claude_install(cx: &mut App) {
+    if let Some(host) = host(cx) {
+        (host.cancel_claude_install)(cx);
+    }
+}
+
+/// Installing Claude Code, as the workspace last showed it.
+pub fn claude_install_shown(cx: &App) -> Option<InstallShown> {
+    cx.try_global::<ClaudeInstallShown>()
+        .and_then(|shown| shown.0.clone())
 }
