@@ -22,6 +22,7 @@
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value};
 use tern_server_threads_model::threads::delegation::commands::CommandReads;
+use tern_server_threads_model::threads::delegation::follow::FollowReads;
 use tern_server_threads_model::threads::delegation::followup::FollowUpReads;
 use tern_server_threads_model::threads::delegation::{
     self as decide, FinalizeReads, Reads, ResultReads,
@@ -332,16 +333,27 @@ impl FinalizeReads for Store<'_, '_> {
     }
 }
 
+impl FollowReads for Store<'_, '_> {
+    fn thread_runs(&mut self, thread_id: &str) -> rusqlite::Result<Vec<Record>> {
+        runs_of(self.0, thread_id)
+    }
+
+    fn background_pending(&mut self, thread_id: &str) -> rusqlite::Result<bool> {
+        self.0
+            .prepare_cached(
+                "SELECT 1 FROM orchestration_v2_projection_provider_threads \
+                 WHERE thread_id = ?1 AND json_array_length(payload_json, '$.pendingBackgroundTasks') > 0",
+            )?
+            .exists([thread_id])
+    }
+}
+
 impl CommandReads for Store<'_, '_> {
     fn stored_thread(
         &mut self,
         thread_id: &str,
     ) -> rusqlite::Result<Option<Result<Thread, thread::Unreadable>>> {
         thread::read(self.0, thread_id)
-    }
-
-    fn thread_runs(&mut self, thread_id: &str) -> rusqlite::Result<Vec<Record>> {
-        runs_of(self.0, thread_id)
     }
 
     fn child(&mut self, child_id: &str) -> rusqlite::Result<Option<Child>> {

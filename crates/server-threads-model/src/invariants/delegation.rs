@@ -25,7 +25,9 @@ use crate::threads::delegation::{
 use crate::threads::plan::Event;
 use crate::threads::work::BoundSession;
 
+mod cancel;
 mod commands;
+mod follow;
 
 const TASKS: &[&str] = &["A", "B"];
 const RUN_STATUSES: &[&str] = &[
