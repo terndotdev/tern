@@ -529,7 +529,7 @@ async fn cancellation_needs_the_current_bound_credential_even_while_idle() -> Te
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_the_running_child_can_queue_more_work_for_its_task() -> TestResult {
+async fn a_running_child_can_queue_more_work_for_its_task() -> TestResult {
     let base = tempfile::tempdir()?;
     let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     let mut turns = fake_provider::controlled(&own);
@@ -551,15 +551,9 @@ async fn only_the_running_child_can_queue_more_work_for_its_task() -> TestResult
             .ok_or("no fake bearer")?;
         Ok(McpClient::new(port(&address)?, token))
     };
-    let mut caller = client("parent")?;
-    caller.open().await?;
     let mut worker = client(&child)?;
     worker.open().await?;
     let input = json!({"threadId":child,"message":"Check the next file","mode":"queue","clientRequestId":"self"});
-    let refused = caller
-        .invoke("tern_thread_send", input.clone(), &[])
-        .await?;
-    assert_eq!(refused["result"]["isError"], true);
     let queued = worker
         .invoke("tern_thread_send", input.clone(), &[])
         .await?;

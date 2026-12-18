@@ -12,8 +12,7 @@
 //! What follows the request lives beside it: the task's result once its child is done and the
 //! wake that delivers it to the parent (`completion`, `follow`), and the commands the tools send
 //! about a task (`commands`: acknowledging or disposing a delivery, the wake policy, the marker
-//! a cancel commits). Follow-up messages to a delegated child are not ported yet: intake
-//! refuses them (`turns::intake`).
+//! a cancel commits). Intake records follow-up tasks with the message (`followup`).
 
 use std::sync::Arc;
 
@@ -31,6 +30,7 @@ pub use cancel::{Cancellation, DelegationFailure, stable_command_id};
 pub(crate) mod commands;
 pub(crate) mod completion;
 mod follow;
+pub(crate) mod followup;
 
 type Record = Map<String, Value>;
 
@@ -1085,7 +1085,7 @@ mod tests {
     }
 
     #[test]
-    fn a_delegated_child_takes_the_wake_of_its_own_tasks_but_no_follow_up() {
+    fn a_delegated_child_accepts_user_input_and_checks_completion_wakes() {
         let parent = coordinator(steers(), "running", "running");
         parent
             .db
@@ -1116,7 +1116,10 @@ mod tests {
             queue: false,
             ..wake
         };
-        assert!(dispatch(follow_up).is_err(), "a follow-up stays refused");
+        assert!(
+            dispatch(follow_up).is_ok(),
+            "the owner may continue the task"
+        );
     }
 
     #[test]

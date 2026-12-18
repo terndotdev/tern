@@ -733,43 +733,14 @@ pub fn message(
     } else {
         None
     };
-    let continued = source
-        .and_then(|run| run.get("delegatedTaskId"))
-        .and_then(Value::as_str);
-    let mut follow_up =
+    let needs_owner =
         lineage.delegated_child && !runs.is_empty() && message.delegated_completion.is_none();
-    if follow_up
-        && source.is_some()
-        && let Some(parent) = thread
-            .get("lineage")
-            .and_then(|l| l["parentThreadId"].as_str())
-        && let Some(task) = continued.or_else(|| {
-            thread
-                .get("forkedFrom")
-                .filter(|fork| fork["type"] == "node")
-                .and_then(|fork| fork["nodeId"].as_str())
-        })
-    {
-        follow_up = !transaction
-            .prepare_cached(
-                "SELECT 1 FROM orchestration_v2_projection_subagents
-            WHERE thread_id=?1 AND child_thread_id=?2 AND subagent_id=?3 AND origin='app_owned'
-            AND json_extract(payload_json,'$.result') IS NULL
-            AND json_extract(payload_json,'$.cancelledRunId') IS NULL",
-            )?
-            .exists([parent, thread_id, task])?;
-    }
-    let tag_run = |events: &mut [Event]| {
-        if let Some(task) = continued
-            && let Some(event) = events.iter_mut().find(|e| e.kind == "run.created")
-        {
-            event.payload = super::schemas::with(
-                &event.payload,
-                &[("delegatedTaskId", json!(task))],
-                super::schemas::RUN,
-            );
-        }
+    let ownership = if needs_owner {
+        crate::threads::delegation::followup::owner(transaction, &thread, message, &runs, source)?
+    } else {
+        None
     };
+    let follow_up = needs_owner && ownership.is_none();
     if let Err(refusal) = lineage.admits(follow_up) {
         return Ok(Err(refusal));
     }
@@ -1090,8 +1061,10 @@ pub fn message(
             },
         };
         let mut plan = queue(transaction, &queued, active, events, effects)?;
-        if let Ok(plan) = &mut plan {
-            tag_run(&mut plan.events);
+        if let Ok(plan) = &mut plan
+            && let Some(owner) = &ownership
+        {
+            owner.record(transaction, command_id, message, &driver, &mut plan.events)?;
         }
         return Ok(plan);
     }
@@ -1370,7 +1343,9 @@ pub fn message(
         }
         effects.push(admit::start_effect(command_id, &run_id));
     }
-    tag_run(&mut events);
+    if let Some(owner) = &ownership {
+        owner.record(transaction, command_id, message, &driver, &mut events)?;
+    }
     Ok(Ok(Plan {
         events,
         effects,

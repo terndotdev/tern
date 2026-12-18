@@ -127,10 +127,10 @@ fn invariant_a_thread_takes_a_message_only_while_it_stands_for_one() {
             relationship.is_some() || thread.has("forkedFrom"),
             "{lineage}"
         );
-        // A follow-up is refused before anything else, and a thread takes a message when it is
+        // An unauthorized follow-up is refused before anything else, and a thread takes a message when it is
         // a root, a fork of a run, a side chat or a delegated task's thread.
         assert!(
-            matches!(standing.admits(true), Err(Refusal::NotApplied(what)) if what.contains("follow-up"))
+            matches!(standing.admits(true), Err(Refusal::Dispatch(what)) if what.contains("follow-up"))
         );
         assert_eq!(
             standing.admits(false).is_ok(),

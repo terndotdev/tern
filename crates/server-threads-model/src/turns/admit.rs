@@ -48,15 +48,12 @@ pub struct Lineage {
 }
 
 impl Lineage {
-    /// Whether the thread takes the message: `follow_up` when the message continues a delegated
-    /// task that already ran (read only for a delegated child that no wake reports to), which
-    /// the delegation tools record and own mode does not yet; and no other child thread does,
-    /// besides a fork of a run and a delegated task.
-    pub fn admits(&self, follow_up: bool) -> Result<(), Refusal> {
-        if follow_up {
-            return Err(not_applied_yet(
-                "a follow-up message to a delegated task's thread (follow-ups of the delegation \
-                 tools are not ported)",
+    /// A delegated child takes a follow-up only after intake checks the sender
+    /// and the local task link under the writer.
+    pub fn admits(&self, unauthorized_follow_up: bool) -> Result<(), Refusal> {
+        if unauthorized_follow_up {
+            return Err(Refusal::Dispatch(
+                "This message cannot start a follow-up on the delegated thread.".into(),
             ));
         }
         if !self.run_fork && !self.delegated_child && self.parented {
