@@ -1,0 +1,167 @@
+//! The Markdown of the agent's answers and plans, as the conversation shows
+//! it, how an answer fades in as it streams, and the card a plan shows in.
+//! The thread view keeps each row's parsed text and the thread's folder,
+//! and runs a code block's command; it gives them through [`Host`].
+
+use gpui_kit::base;
+use gpui_kit::component::text::TextViewState;
+use gpui_kit::component::*;
+use gpui_kit::*;
+use tern_ui::look::{self, Lucide};
+
+use crate::find_marks::RowMarks;
+use crate::images::{self, ImageHost};
+use crate::text::t;
+use crate::{code_block, mermaid};
+
+/// The view the answers show in: it keeps each row's parsed text and the
+/// thread's folder, and runs a code block's shell command. An answer's
+/// images open in its viewer, as [`ImageHost`] says.
+pub trait Host: ImageHost {
+    /// The thread's folder, which a code block's command runs in and the
+    /// relative paths of an answer's images are under.
+    fn folder(&self) -> Option<SharedString>;
+
+    /// The parsed text of the row `id` names, kept while the thread is open.
+    fn kept_text(&self, id: &SharedString) -> Option<Entity<TextViewState>>;
+
+    /// Runs `command` in a terminal of the thread.
+    fn run_in_terminal(&mut self, command: String, cx: &mut Context<Self>);
+
+    /// Whether a Mermaid fence shows as a diagram before its code, as the
+    /// user chose.
+    fn chat_diagrams(cx: &App) -> bool;
+}
+
+/// Markdown as the conversation shows it, as upstream's `.chat-markdown`
+/// (`index.css`): selectable, code blocks drawn by [`code_block`] and
+/// Mermaid fences by [`mermaid::render_in_chat`], images
+/// on lines of their own drawn by [`images::render_media`] and the others by
+/// [`images::InlineMedia`], in the style
+/// [`chat_style`](crate::markdown_style::chat_style) gives
+/// it. The body text is `foreground`.
+pub fn markdown<V: Host>(
+    id: SharedString,
+    text: SharedString,
+    foreground: Hsla,
+    streaming: bool,
+    view: &WeakEntity<V>,
+    marks: Option<&RowMarks>,
+    cx: &App,
+) -> base::text::TextView {
+    let thread_view = view.upgrade();
+    let folder = thread_view.as_ref().and_then(|view| view.read(cx).folder());
+    let kept = thread_view
+        .as_ref()
+        .and_then(|view| view.read(cx).kept_text(&id));
+    // A shell command runs in a terminal of the thread, as upstream's run
+    // button: once the message has stopped streaming, and only when the
+    // thread has a folder to run it in.
+    let run: Option<code_block::RunCommand> = (!streaming && folder.is_some()).then(|| {
+        let view = view.clone();
+        std::sync::Arc::new(move |command: String, _: &mut Window, cx: &mut App| {
+            // The view outlives its list, so the update only fails while it closes.
+            let _ = view.update(cx, |view, cx| view.run_in_terminal(command, cx));
+        }) as code_block::RunCommand
+    });
+    let media = images::MediaContext {
+        message: id.clone(),
+        text: text.clone(),
+        folder,
+        view: view.clone(),
+    };
+    let style = crate::markdown_style::chat_style(foreground, cx);
+    let message = id.clone();
+    let code_find = marks.and_then(|marks| marks.code.clone());
+    let diagram_message = id.clone();
+    let diagram_find = code_find.clone();
+    let diagrams = mermaid::ChatDiagrams {
+        by_default: V::chat_diagrams(cx),
+        streaming,
+    };
+    // A row with matches in its text is drawn from the state find marks,
+    // any other from its parsed text, kept while the thread is open.
+    match (marks.and_then(|marks| marks.text.as_ref()), kept) {
+        (Some(state), _) => base::text::TextView::new(state),
+        (None, Some(state)) => base::text::TextView::new(&state),
+        (None, None) => base::text::TextView::markdown(id, text),
+    }
+    .selectable(true)
+    .style(style)
+    // List markers in the text's own color, as the browser draws them.
+    .list_style(StyleRefinement::default().text_color(foreground))
+    // A Mermaid fence is a diagram, with a button to its code; the other
+    // fences are code.
+    .markdown_block_parser(mermaid::parse)
+    .markdown_block_parser(code_block::parse)
+    .markdown_block_renderer(mermaid::NAME, move |node, window, cx| {
+        mermaid::render_in_chat(
+            &diagram_message,
+            node,
+            diagrams,
+            diagram_find.as_ref(),
+            window,
+            cx,
+        )
+    })
+    .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
+        code_block::render(&message, node, run.clone(), code_find.as_ref(), window, cx)
+    })
+    .plugin(images::InlineMedia::new(media.clone()))
+    .markdown_block_parser(images::parse_media)
+    .markdown_block_renderer(images::MEDIA, move |node, window, cx| {
+        images::render_media(&media, node, window, cx)
+    })
+}
+
+/// How the answer's text fades in as it streams, as Component's
+/// `stream_fade`.
+pub fn stream_fade(streaming: bool) -> base::text::TextViewMotion {
+    let motion = base::text::TextViewMotion::default();
+    if !streaming {
+        return motion;
+    }
+    motion
+        .with_stream_fade(std::time::Duration::from_millis(280))
+        .with_stream_fade_stagger(std::time::Duration::from_millis(10))
+        .with_stream_fade_easing(base::Easing::EaseOut)
+}
+
+/// A plan the agent proposed, its Markdown `text` on a card under its
+/// heading.
+pub fn plan<V: Host>(
+    id: &SharedString,
+    text: &SharedString,
+    view: &WeakEntity<V>,
+    marks: Option<&RowMarks>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    v_flex()
+        .gap_2()
+        .px_3p5()
+        .py_3()
+        .rounded(px(look::RADIUS_XL))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .child(
+            h_flex()
+                .gap_1p5()
+                .text_xs()
+                .font_medium()
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(Lucide::ListTodo).size_3p5())
+                .child(t(cx).plan),
+        )
+        .child(markdown(
+            id.clone(),
+            text.clone(),
+            theme.foreground,
+            false,
+            view,
+            marks,
+            cx,
+        ))
+        .into_any_element()
+}
