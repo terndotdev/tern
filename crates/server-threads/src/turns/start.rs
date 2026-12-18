@@ -24,13 +24,15 @@ use tern_server_provider::failure::{
 };
 use tern_server_provider::{AdapterError, Operation};
 use tern_server_threads_model::turns::start::{
-    Command, CommandTarget, FailureOf, PendingContext, PromptFacts, RESUME_UNSUPPORTED, Running,
-    RunningEvents, RunningFacts, Settle, SettleFacts, TurnFacts, TurnOperation, Usage, attached,
-    budget_text, carry_missed, command_settle, compacts_empty_thread, compacts_without_history,
-    empty_compaction, failed_start_terminal, handoff_usage, latest_measured, load_key, open_input,
-    outcome_unknown, prompt, resume_unsupported, resume_unsupported_settle, retired_side_chat,
-    running, running_events, session_driver, settle_events, side_chat_context, start_failure,
-    turn_input, turn_operation, windowed_usage,
+    Command, CommandTarget, FailureOf, PendingContext, PromptFacts, RESUME_UNSUPPORTED,
+    ResumeFailure, Running, RunningEvents, RunningFacts, Settle, SettleFacts, SideChat, TurnFacts,
+    TurnOperation, Usage, attached, budget_text, carry_missed, command_settle,
+    compacts_empty_thread, compacts_without_history, empty_compaction, failed_start_terminal,
+    handoff_usage, latest_measured, load_key, manual_resume, may_answer_itself, open_input,
+    opens_fresh_session, prompt, recovers_resume_failure, resume_unsupported,
+    resume_unsupported_settle, retired_side_chat, running, running_events, sent_by_person,
+    session_driver, settle_events, side_chat, side_chat_context, side_chat_delivered,
+    start_failure, turn_input, turn_operation, windowed_usage,
 };
 
 pub(super) use tern_server_threads_model::turns::start::with_sender_note;
@@ -136,9 +138,7 @@ fn read(
         )?
         .query_row([&provider_thread_id], |row| row.get(0))?;
     let restart_note = restart_note_for_turn(transaction, thread_id, &run)?;
-    // `manualResume`: a steering restart of the Resume runs the steer instead.
-    let manual = run.contains_key("manualContinuationOfRunId")
-        && text(&attempt, "reason") != "steering_restart";
+    let manual = manual_resume(&run, &attempt);
     let provider_message = match manual {
         true => match super::manual::unsent_source(transaction, thread_id, &run)? {
             Some(source) => payload(
@@ -356,10 +356,7 @@ impl Turns {
             .cloned()
             .unwrap_or_default();
         // A command the server answers itself settles the run before anything starts.
-        if attachments.is_empty()
-            && user_text
-                .trim_start_matches(tern_server_wire::schema::is_js_whitespace)
-                .starts_with('/')
+        if may_answer_itself(&user_text, &attachments)
             && let Some(settle) = self.command_before_start(&context, &user_text).await?
         {
             let failed = settle.status == "failed";
@@ -417,10 +414,7 @@ impl Turns {
             .await
             .map_err(Failure::from)?;
         let broken_native_thread = context.provider_thread["status"] == "error";
-        // Opened without the broken native id, a session that was not live starts fresh.
-        let opens_fresh_session = broken_native_thread
-            && !context.provider_thread["nativeThreadRef"].is_null()
-            && opened_fresh;
+        let opens_fresh_session = opens_fresh_session(&context.provider_thread, opened_fresh);
         let (pending_handoffs, _) = self
             .db
             .read(|transaction| {
@@ -904,29 +898,17 @@ impl Turns {
         }
         // After the provider accepted the turn, the handed over conversation is delivered, and
         // so is the side chat's context it carried.
-        if !side_chat_context.is_empty()
-            && let Some(handoff) = &side_chat_handoff
-            && let Some(native_id) = running_thread["nativeThreadRef"]["nativeId"].as_str()
-        {
-            let delivery =
-                json!({ "nativeThreadId": native_id, "status": "inline", "itemIds": [] });
-            delivered.push(Value::Object(schemas::with(
-                handoff,
-                &[
-                    ("toProviderThreadId", running_thread["id"].clone()),
-                    ("delivery", delivery),
-                ],
-                super::handoff::CONTEXT_HANDOFF_FIELDS,
-            )));
-        }
+        delivered.extend(side_chat_delivered(
+            side_chat_context,
+            side_chat_handoff.as_ref(),
+            &running_thread,
+        ));
         self.persist_handoffs(&thread_id, &context.run, &delivered);
         Ok(true)
     }
 
-    /// The side chat's context the run carries (`sideChatHandoff`). A fresh session starts
-    /// without it, and a fresh run that no schedule started retires it; a schedule's fresh run is
-    /// a side conversation, so the thread's next turn still gets it. `None` when the run stopped
-    /// starting before the context was retired.
+    /// The side chat's context the run carries (`turns::start::side_chat`). `None` when the run
+    /// stopped starting before the context was retired.
     async fn side_chat_handoff(
         &self,
         thread_id: &str,
@@ -938,19 +920,17 @@ impl Turns {
                 super::handoff::side_chat_pending(transaction, thread_id, &context.run)
             })
             .map_err(|error| Failure::from(error.to_string()))?;
-        if context.run.get("freshContext") != Some(&Value::Bool(true)) {
-            return Ok(Some(carried.into_iter().next()));
-        }
-        if carried.is_empty()
-            || self
-                .db
+        let scheduled = || {
+            self.db
                 .read(|transaction| {
                     super::boundary::is_scheduled_fresh_run(transaction, thread_id, &context.run)
                 })
-                .map_err(|error| Failure::from(error.to_string()))?
-        {
-            return Ok(Some(None));
-        }
+                .map_err(|error| Failure::from(error.to_string()))
+        };
+        let carried = match side_chat(&context.run, carried, scheduled)? {
+            SideChat::Carry(carried) => return Ok(Some(carried)),
+            SideChat::Retire(carried) => carried,
+        };
         let updated_at = iso(Timestamp::now().as_millisecond());
         let mut events = retired_side_chat(carried, thread_id, &context.run, &updated_at);
         let retired = self
@@ -1270,24 +1250,18 @@ fn described(error: &AdapterError) -> Option<Value> {
 }
 
 /// Whether a failed `ResumeThread` should recover in a fresh native session instead of failing the
-/// turn. A reached usage limit (`providerFailure`), another process owning the native thread (`ProviderAdapterThreadInUseError`), an
-/// unresponsive provider whose outcome is unknown (`outcomeUnknown`), a cancelled call, or a lost
-/// adapter must not replace the session or mark the native thread broken.
+/// turn (`turns::start::recovers_resume_failure`, from what the adapter's error reports).
 fn should_recover_resume_failure(error: &AdapterError) -> bool {
-    let AdapterError::Failed(failure) = error else {
-        return false;
-    };
-    if failure.code != tern_server_bridge::RpcError::FAILED {
-        return false;
-    }
-    if error.tag() == Some(tern_server_provider::error::THREAD_IN_USE) {
-        return false;
-    }
-    // A fresh session would meet the same limit, and leave the conversation's own behind.
-    if described(error).is_some_and(|failure| failure["class"] == "usage_limit") {
-        return false;
-    }
-    !error.data().is_some_and(outcome_unknown)
+    let described = described(error);
+    recovers_resume_failure(&ResumeFailure {
+        failed: matches!(
+            error,
+            AdapterError::Failed(failure) if failure.code == tern_server_bridge::RpcError::FAILED
+        ),
+        thread_in_use: error.tag() == Some(tern_server_provider::error::THREAD_IN_USE),
+        described: described.as_ref(),
+        data: error.data(),
+    })
 }
 
 /// Whether the thread has a user message other than `/compact`.
@@ -1310,8 +1284,8 @@ fn has_conversation(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite:
     Ok(false)
 }
 
-/// The native thread an account command targets: the provider thread of the latest earlier run
-/// with a native conversation, else the thread's active one, else the run's; and its instance.
+/// The native thread an account command targets, and its instance (`turns::start::command_target`,
+/// from the thread's provider threads and its earlier runs read here).
 fn command_target(
     transaction: &Transaction<'_>,
     context: &Context,
@@ -1327,29 +1301,23 @@ fn command_target(
         .query_map([thread_id], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let ordinal = context.run["ordinal"].as_i64().unwrap_or(0);
-    let previous: Option<String> = transaction
-        .prepare_cached(
-            "SELECT json_extract(payload_json, '$.providerThreadId') \
-             FROM orchestration_v2_projection_runs WHERE thread_id = ?1 AND ordinal < ?2 \
-             ORDER BY ordinal DESC",
-        )?
+    let mut statement = transaction.prepare_cached(
+        "SELECT json_extract(payload_json, '$.providerThreadId') \
+         FROM orchestration_v2_projection_runs WHERE thread_id = ?1 AND ordinal < ?2 \
+         ORDER BY ordinal DESC",
+    )?;
+    let previous = statement
         .query_map(rusqlite::params![thread_id, ordinal], |row| {
             row.get::<_, Option<String>>(0)
         })?
         .filter_map(Result::ok)
-        .flatten()
-        .find(|id| native.iter().any(|(native_id, _)| native_id == id));
-    let wanted = previous
-        .or_else(|| {
-            context.thread["activeProviderThreadId"]
-                .as_str()
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| text(&context.provider_thread, "id").to_owned());
-    Ok(native
-        .into_iter()
-        .find(|(id, _)| *id == wanted)
-        .map_or((None, None), |(id, instance)| (Some(id), Some(instance))))
+        .flatten();
+    Ok(tern_server_threads_model::turns::start::command_target(
+        native,
+        previous,
+        context.thread["activeProviderThreadId"].as_str(),
+        text(&context.provider_thread, "id"),
+    ))
 }
 
 impl Turns {
@@ -1434,8 +1402,7 @@ impl Turns {
                         instance_id: instance.clone(),
                         text: crate::composer_context::message_for_provider(message),
                         has_attachments: false,
-                        sent_by_person: message["createdBy"] == "user"
-                            && message.get("scheduledTaskId").is_none(),
+                        sent_by_person: sent_by_person(message),
                     })
                     .await
             }

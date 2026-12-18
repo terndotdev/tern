@@ -28,8 +28,8 @@ use tern_server_threads_model::turns::handoff::recover::{
 pub use tern_server_threads_model::turns::handoff::recover::{Missed, RecoveryReason};
 use tern_server_threads_model::turns::handoff::{self as decide, EXCEEDED, UNCERTAIN};
 pub use tern_server_threads_model::turns::handoff::{
-    CONTEXT_HANDOFF_FIELDS, PrepareInput, PreparedHandoff, handoff_budget, handoff_byte_cap,
-    historical_message, render_history, select_history,
+    PrepareInput, PreparedHandoff, handoff_budget, handoff_byte_cap, historical_message,
+    render_history, select_history,
 };
 
 use super::batch::Batch;

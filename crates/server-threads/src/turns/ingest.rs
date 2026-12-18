@@ -15,64 +15,28 @@
 //!
 //! What own mode does not ingest yet: rewinds (`retainedNativeTurnIds`) and the image bytes
 //! upstream strips from dynamic tool output. Each is logged and dropped.
+//!
+//! What it decides from the rows it reads is `tern_server_threads_model`'s `turns::ingest`.
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 use tern_server_provider::failure::terminal_failure;
+use tern_server_threads_model::turns::ingest::{
+    self as decide, bound_file_change, domain, ends_turn, offered_child, steered,
+    with_step_durations,
+};
 
 use super::batch::Batch;
 use super::ids;
 use super::schemas;
-use super::selection::selections_equal;
 use super::write::Domain;
 use crate::threads::thread::{self, iso};
 
-/// The run an adapter event is ingested for (`ProviderEventIngestInput`).
-pub struct Input<'a> {
-    pub thread_id: &'a str,
-    /// The run and its root node; `None` for what a session reports outside any turn.
-    pub run_id: Option<&'a str>,
-    pub node_id: Option<&'a str>,
-    pub provider_instance_id: &'a str,
-}
+pub use tern_server_threads_model::turns::ingest::Input;
 
 fn object(value: &Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
-}
-
-/// `a ?? b` for an id: a missing or `null` value falls back.
-fn or(value: &Value, fallback: &str) -> String {
-    value.as_str().unwrap_or(fallback).to_owned()
-}
-
-/// `a ?? b` for an id the event may leave out.
-fn or_none(value: &Value, fallback: Option<&str>) -> Option<String> {
-    value.as_str().or(fallback).map(str::to_owned)
-}
-
-/// The ids a domain event takes from its entity: its thread, run and node.
-type Names<'a> = (&'a Value, &'a Value, &'a Value);
-
-/// `makeDomainEvent`.
-fn domain(
-    input: &Input<'_>,
-    event: &Value,
-    kind: &'static str,
-    payload: Map<String, Value>,
-    (thread_id, run_id, node_id): Names<'_>,
-    occurred_at: &str,
-) -> Domain {
-    Domain {
-        kind,
-        thread_id: or(thread_id, input.thread_id),
-        run_id: or_none(run_id, input.run_id),
-        node_id: or_none(node_id, input.node_id),
-        driver: event["driver"].as_str().map(str::to_owned),
-        provider_instance_id: Some(input.provider_instance_id.to_owned()),
-        occurred_at: occurred_at.to_owned(),
-        payload,
-    }
 }
 
 /// `isNodeStored`: whether the node's stored payload is this one, read once per transaction.
@@ -110,97 +74,30 @@ pub fn normalize(
     let events = match kind {
         // A provider's own child thread (a native subagent's), or a change to its title or model.
         "app_thread.created" => {
-            let mut offered = object(&event["appThread"]);
-            // `makeSubagentChildThread` sets `historyOrigin: undefined`, which the bridge's JSON
-            // codec sends as `null` and upstream's own store leaves out.
-            if offered.get("historyOrigin") == Some(&Value::Null) {
-                offered.remove("historyOrigin");
-            }
+            let offered = offered_child(event);
             let id = offered
                 .get("id")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
             let existing = thread::read(transaction, &id)?;
-            let (kind, payload) = match existing {
-                None => (
-                    "thread.created",
-                    thread::Thread(offered.clone())
-                        .encode()
-                        .unwrap_or_else(|_| offered.clone()),
-                ),
-                Some(Ok(mut existing)) => {
-                    if event["createOnly"] == true
-                        || (existing.get("title") == offered.get("title")
-                            && selections_equal(
-                                existing.get("modelSelection").unwrap_or(&null),
-                                offered.get("modelSelection").unwrap_or(&null),
-                            ))
-                    {
-                        return Ok(Vec::new());
-                    }
-                    for key in ["title", "modelSelection"] {
-                        existing.set(key, offered.get(key).cloned().unwrap_or(Value::Null));
-                    }
-                    existing.set("updatedAt", json!(now));
-                    let Ok(encoded) = existing.encode() else {
-                        return Ok(Vec::new());
-                    };
-                    ("thread.metadata-updated", encoded)
-                }
-                Some(Err(_)) => {
+            match decide::child_thread(input, event, offered, existing, &now) {
+                Ok(written) => written.into_iter().collect(),
+                Err(_) => {
                     tracing::warn!(thread = %id, "a child thread whose row Rust cannot rewrite");
                     return Ok(Vec::new());
                 }
-            };
-            vec![domain(
-                input,
-                event,
-                kind,
-                payload,
-                (&json!(id), &null, &null),
-                &now,
-            )]
+            }
         }
         // A provider changed an option of the thread's model, such as its reasoning effort.
         "thread_model_selection.updated" => {
             let thread_id = event["threadId"].as_str().unwrap_or_default();
-            let Some(Ok(mut thread)) = thread::read(transaction, thread_id)? else {
+            let Some(Ok(thread)) = thread::read(transaction, thread_id)? else {
                 return Ok(Vec::new());
             };
-            let mut current = thread.get("modelSelection").cloned().unwrap_or(Value::Null);
-            if current["instanceId"] != event["instanceId"] {
-                return Ok(Vec::new());
-            }
-            let Some(options) = current.get_mut("options").and_then(Value::as_array_mut) else {
-                return Ok(Vec::new());
-            };
-            let changes = event["changes"].as_array().cloned().unwrap_or_default();
-            let mut changed = false;
-            for option in options.iter_mut() {
-                if let Some(change) = changes.iter().find(|change| {
-                    change["id"] == option["id"] && change["from"] == option["value"]
-                }) {
-                    changed = true;
-                    option["value"] = change["to"].clone();
-                }
-            }
-            if !changed {
-                return Ok(Vec::new());
-            }
-            thread.set("modelSelection", current);
-            thread.set("updatedAt", json!(now));
-            let Ok(payload) = thread.encode() else {
-                return Ok(Vec::new());
-            };
-            vec![domain(
-                input,
-                event,
-                "thread.model-selection-updated",
-                payload,
-                (&json!(thread_id), &null, &null),
-                &now,
-            )]
+            decide::model_options(input, event, thread, &now)
+                .into_iter()
+                .collect()
         }
         "subagent.updated" => {
             let subagent = &event["subagent"];
@@ -238,10 +135,7 @@ pub fn normalize(
         }
         "provider_turn.updated" => {
             let turn = &event["providerTurn"];
-            let mut events = if matches!(
-                turn["status"].as_str(),
-                Some("completed" | "interrupted" | "failed" | "cancelled")
-            ) {
+            let mut events = if ends_turn(&turn["status"]) {
                 dismiss(
                     transaction,
                     input,
@@ -384,27 +278,12 @@ pub fn normalize(
                 )?
                 .query_row([thread_id, item_id.as_str()], |row| row.get(0))
                 .optional()?;
-            let Some(mut item) =
-                stored.and_then(|stored| serde_json::from_str::<Map<String, Value>>(&stored).ok())
+            let Some(item) = stored
+                .and_then(|stored| serde_json::from_str::<Map<String, Value>>(&stored).ok())
+                .and_then(|item| steered(item, &event["status"], &now))
             else {
                 return Ok(Vec::new());
             };
-            let status = &event["status"];
-            let current = item.get("status").cloned().unwrap_or(Value::Null);
-            if item.get("type") != Some(&json!("user_message"))
-                || &current == status
-                || (current != "pending" && current != "completed")
-            {
-                return Ok(Vec::new());
-            }
-            let completed_at = if status == "pending" {
-                Value::Null
-            } else {
-                json!(now)
-            };
-            item.insert("status".into(), status.clone());
-            item.insert("completedAt".into(), completed_at);
-            item.insert("updatedAt".into(), json!(now));
             let names = (
                 item["threadId"].clone(),
                 item["runId"].clone(),
@@ -478,40 +357,15 @@ pub fn follow_up(
             )])
         }
         Some("subagent.updated") => {
-            let subagent = &event["subagent"];
-            let model = &subagent["model"];
-            let reported = subagent.get("modelSelection");
-            let Some(child_id) = subagent["childThreadId"].as_str() else {
+            let Some(child_id) = decide::subagent_model_child(event) else {
                 return Ok(Vec::new());
             };
-            if subagent["origin"] != "provider_native" || (model.is_null() && reported.is_none()) {
-                return Ok(Vec::new());
-            }
-            let Some(Ok(mut thread)) = thread::read(transaction, child_id)? else {
+            let Some(Ok(thread)) = thread::read(transaction, child_id)? else {
                 return Ok(Vec::new());
             };
-            let current = thread.get("modelSelection").cloned().unwrap_or(Value::Null);
-            let selection = match reported {
-                Some(reported) => reported.clone(),
-                None if model.is_null() || *model == current["model"] => current.clone(),
-                None => json!({ "instanceId": current["instanceId"], "model": model }),
-            };
-            if selections_equal(&current, &selection) {
-                return Ok(Vec::new());
-            }
-            thread.set("modelSelection", selection);
-            thread.set("updatedAt", json!(now));
-            let Ok(payload) = thread.encode() else {
-                return Ok(Vec::new());
-            };
-            Ok(vec![domain(
-                input,
-                event,
-                "thread.model-selection-updated",
-                payload,
-                (&json!(child_id), &null, &null),
-                &now,
-            )])
+            Ok(decide::subagent_model(input, event, child_id, thread, &now)
+                .into_iter()
+                .collect())
         }
         _ => Ok(Vec::new()),
     }
@@ -553,31 +407,22 @@ fn dismiss(
     now: &str,
 ) -> rusqlite::Result<Vec<Domain>> {
     let decode = |stored: String| serde_json::from_str::<Map<String, Value>>(&stored).ok();
-    let requests: Vec<Map<String, Value>> = transaction
-        .prepare_cached(
-            "SELECT payload_json FROM orchestration_v2_projection_runtime_requests \
-             WHERE thread_id = ?1 AND provider_turn_id = ?2 AND kind = 'user_input' \
-               AND status = 'pending'",
-        )?
-        .query_map([thread_id, provider_turn_id], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .into_iter()
-        .filter_map(decode)
-        .filter(|request| request["responseCapability"]["type"] != "message")
-        .collect();
+    let requests = decide::unanswered(
+        transaction
+            .prepare_cached(
+                "SELECT payload_json FROM orchestration_v2_projection_runtime_requests \
+                 WHERE thread_id = ?1 AND provider_turn_id = ?2 AND kind = 'user_input' \
+                   AND status = 'pending'",
+            )?
+            .query_map([thread_id, provider_turn_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(decode)
+            .collect(),
+    );
     if requests.is_empty() {
         return Ok(Vec::new());
     }
-    let kept: Vec<&str> = event["retainedRuntimeRequestIds"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let request_ids: Vec<&str> = requests
-        .iter()
-        .filter_map(|request| request["id"].as_str())
-        .collect();
     let node_ids = Value::from(
         requests
             .iter()
@@ -606,205 +451,14 @@ fn dismiss(
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter()
         .filter_map(decode)
-        .filter(|item| {
-            item["requestId"]
-                .as_str()
-                .is_some_and(|id| request_ids.contains(&id))
-        })
         .collect();
-    let thread = json!(thread_id);
-    let null = Value::Null;
-    let mut events = Vec::new();
-    for request in requests {
-        if request["id"].as_str().is_some_and(|id| kept.contains(&id)) {
-            continue;
-        }
-        let mut cancelled = request.clone();
-        cancelled.insert("status".into(), json!("cancelled"));
-        cancelled.insert("resolvedAt".into(), json!(now));
-        events.push(domain(
-            input,
-            event,
-            "runtime-request.updated",
-            cancelled,
-            (&thread, &null, &request["nodeId"]),
-            now,
-        ));
-    }
-    for node in nodes {
-        if node["runtimeRequestId"]
-            .as_str()
-            .is_some_and(|id| kept.contains(&id))
-        {
-            continue;
-        }
-        let mut cancelled = node.clone();
-        cancelled.insert("status".into(), json!("cancelled"));
-        cancelled.insert("completedAt".into(), json!(now));
-        events.push(domain(
-            input,
-            event,
-            "node.updated",
-            cancelled,
-            (&thread, &node["runId"], &node["id"]),
-            now,
-        ));
-    }
-    for item in items {
-        if item["requestId"]
-            .as_str()
-            .is_some_and(|id| kept.contains(&id))
-        {
-            continue;
-        }
-        let mut cancelled = item.clone();
-        cancelled.insert("status".into(), json!("cancelled"));
-        cancelled.insert("completedAt".into(), json!(now));
-        cancelled.insert("updatedAt".into(), json!(now));
-        events.push(domain(
-            input,
-            event,
-            "turn-item.updated",
-            cancelled,
-            (&thread, &item["runId"], &item["nodeId"]),
-            now,
-        ));
-    }
-    Ok(events)
+    Ok(decide::dismissed(
+        input, event, thread_id, requests, nodes, items, now,
+    ))
 }
 
-const MAX_DETAIL_STRING_BYTES: usize = 32_768;
-const TRUNCATION_MARKER: &str = "\n… output truncated for transport";
-
-/// `truncateDetail`: text over 32 KiB, cut to fit with the marker. The prefix is the first
-/// `budget` UTF-16 units, then the first `budget` bytes of that, losing a character cut in two.
-fn truncate_detail(value: &str) -> Option<String> {
-    if value.len() <= MAX_DETAIL_STRING_BYTES {
-        return None;
-    }
-    let budget = MAX_DETAIL_STRING_BYTES - TRUNCATION_MARKER.len();
-    let mut units = 0;
-    let mut end = 0;
-    for (index, character) in value.char_indices() {
-        units += character.len_utf16();
-        if units > budget || index + character.len_utf8() > budget {
-            break;
-        }
-        end = index + character.len_utf8();
-    }
-    let prefix = value[..end]
-        .strip_suffix('\u{FFFD}')
-        .unwrap_or(&value[..end]);
-    Some(format!("{prefix}{TRUNCATION_MARKER}"))
-}
-
-/// `boundFileChangeForStorage`.
-fn bound_file_change(mut item: Map<String, Value>) -> Map<String, Value> {
-    if item.get("type").and_then(Value::as_str) != Some("file_change") {
-        return item;
-    }
-    for key in ["diffStr", "oldStr", "newStr"] {
-        if let Some(bounded) = item
-            .get(key)
-            .and_then(Value::as_str)
-            .and_then(truncate_detail)
-        {
-            item.insert(key.into(), json!(bounded));
-        }
-    }
-    item
-}
-
-fn millis(at: &str) -> Option<i64> {
-    at.parse::<Timestamp>().ok().map(Timestamp::as_millisecond)
-}
-
-/// `withPlanStepDurations`: how long each step of a to-do list took. A step keeps its timing
-/// only while its id and text are unchanged.
-fn with_step_durations(
-    mut plan: Map<String, Value>,
-    previous: Option<&Value>,
-    occurred_at: &str,
-) -> Map<String, Value> {
-    let occurred_ms = millis(occurred_at).unwrap_or_default();
-    let previous_steps: Vec<&Value> = previous
-        .and_then(|previous| previous["steps"].as_array())
-        .map(|steps| steps.iter().collect())
-        .unwrap_or_default();
-    let prior_of = |step: &Value| -> Option<&Value> {
-        previous_steps
-            .iter()
-            .find(|prior| prior["id"] == step["id"])
-            .copied()
-            .filter(|prior| prior["text"] == step["text"])
-    };
-    let steps: Vec<Value> = plan
-        .get("steps")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let has_new_completion = steps.iter().any(|step| {
-        step["status"] == "completed"
-            && prior_of(step).is_none_or(|prior| prior["status"] != "completed")
-    });
-    let mut fallback_consumed = false;
-    let mut out = Vec::with_capacity(steps.len());
-    for step in &steps {
-        let prior = prior_of(step);
-        let mut next = schemas::ordered(&[
-            ("id", step["id"].clone()),
-            ("text", step["text"].clone()),
-            ("status", step["status"].clone()),
-        ]);
-        let prior_status = prior.map(|prior| &prior["status"]);
-        let prior_anchor = prior.and_then(|prior| prior["durationAnchorAt"].as_str());
-        if step["status"] == "completed" {
-            if prior_status.is_some_and(|status| status == "completed") {
-                if let Some(duration) = prior.and_then(|prior| prior.get("durationMs")) {
-                    next.insert("durationMs".into(), duration.clone());
-                }
-            } else {
-                let anchor = if prior_status.is_some_and(|status| status == "running")
-                    || !fallback_consumed
-                {
-                    prior_anchor
-                } else {
-                    Some(occurred_at)
-                };
-                fallback_consumed = true;
-                let duration = match anchor {
-                    None => 0,
-                    Some(anchor) => {
-                        millis(anchor).map_or(0, |anchor| (occurred_ms - anchor).max(0))
-                    }
-                };
-                if duration > 0 {
-                    next.insert("durationMs".into(), json!(duration));
-                }
-            }
-        } else if step["status"] == "running" {
-            let anchor = if prior_status.is_some_and(|status| status == "running") {
-                prior_anchor.unwrap_or(occurred_at)
-            } else {
-                occurred_at
-            };
-            next.insert("durationAnchorAt".into(), json!(anchor));
-        } else {
-            let anchor =
-                if has_new_completion || prior_status.is_none_or(|status| status != "pending") {
-                    occurred_at
-                } else {
-                    prior_anchor.unwrap_or(occurred_at)
-                };
-            next.insert("durationAnchorAt".into(), json!(anchor));
-        }
-        out.push(Value::Object(next));
-    }
-    plan.insert("steps".into(), Value::Array(out));
-    plan
-}
-
-/// `makeProviderFailureTurnItem`: the error item a failed turn's terminal leaves.
+/// `makeProviderFailureTurnItem`: the error item a failed turn's terminal leaves
+/// (`turns::ingest::failure_item`).
 pub(super) fn failure_item(
     thread_id: &str,
     run_id: &str,
@@ -812,85 +466,11 @@ pub(super) fn failure_item(
     event: &Value,
     now: &str,
 ) -> Map<String, Value> {
-    let failure = terminal_failure(&event["failure"]).into_owned();
-    let driver = event["driver"].as_str().unwrap_or_default();
-    let provider_turn = event["providerTurnId"].as_str().unwrap_or_default();
-    let id = event["failureItemId"].as_str().map_or_else(
-        || ids::provider_item(driver, &format!("terminal-failure:{provider_turn}")),
-        str::to_owned,
-    );
-    let title = if failure["class"] == "usage_limit" {
-        "Usage limit reached"
-    } else {
-        "Provider error"
-    };
-    let started = event["retryStartedAt"].as_str().unwrap_or(now);
-    let mut item = schemas::ordered(&[
-        ("id", json!(id)),
-        ("threadId", json!(thread_id)),
-        ("runId", json!(run_id)),
-        ("nodeId", json!(node_id)),
-        ("providerThreadId", event["providerThreadId"].clone()),
-        ("providerTurnId", json!(provider_turn)),
-        ("nativeItemRef", Value::Null),
-        ("parentItemId", Value::Null),
-        ("ordinal", event["failureItemOrdinal"].clone()),
-        ("status", json!("failed")),
-        ("title", json!(title)),
-        ("startedAt", json!(started)),
-        ("completedAt", json!(now)),
-        ("updatedAt", json!(now)),
-        ("type", json!("error")),
-        ("failure", failure),
-    ]);
-    if let Some(retry) = event.get("retry") {
-        item.insert("retry".into(), retry.clone());
-    }
-    item
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn step(id: &str, status: &str) -> Value {
-        json!({ "id": id, "text": id, "status": status })
-    }
-
-    #[test]
-    fn a_completed_step_takes_the_time_since_it_started_running() {
-        let plan =
-            json!({ "kind": "todo_list", "steps": [step("a", "running"), step("b", "pending")] });
-        let first = with_step_durations(
-            plan.as_object().unwrap().clone(),
-            None,
-            "2026-12-02T00:00:00.000Z",
-        );
-        assert_eq!(
-            first["steps"][0]["durationAnchorAt"],
-            "2026-12-02T00:00:00.000Z"
-        );
-        let done =
-            json!({ "kind": "todo_list", "steps": [step("a", "completed"), step("b", "running")] });
-        let second = with_step_durations(
-            done.as_object().unwrap().clone(),
-            Some(&Value::Object(first)),
-            "2026-12-02T00:00:02.500Z",
-        );
-        assert_eq!(second["steps"][0]["durationMs"], 2500);
-        // `b` starts running now.
-        assert_eq!(
-            second["steps"][1]["durationAnchorAt"],
-            "2026-12-02T00:00:02.500Z"
-        );
-    }
-
-    #[test]
-    fn a_long_diff_is_cut_to_the_wire_limit() {
-        let text = "가".repeat(20_000);
-        let cut = truncate_detail(&text).unwrap();
-        assert!(cut.len() <= MAX_DETAIL_STRING_BYTES);
-        assert!(cut.ends_with(TRUNCATION_MARKER));
-        assert!(truncate_detail("short").is_none());
-    }
+    decide::failure_item(
+        (thread_id, run_id, node_id),
+        event,
+        terminal_failure(&event["failure"]).into_owned(),
+        ids::provider_item,
+        now,
+    )
 }
