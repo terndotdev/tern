@@ -960,15 +960,12 @@ impl Threads {
                 }
             }
         }
-        // A message after a provider switch carries a handoff the bridge prepares.
+        // A manual Google account change must start fresh before any handoff is prepared.
         let thread_id = command.thread_id.clone();
+        let mut google_switch = None;
         if let Some(message) = command.message_mut() {
-            match self
-                .turns
-                .prepare_switch(&thread_id, message.fresh_context)
-                .await
-            {
-                Ok(prepared) => message.switch = prepared,
+            match self.turns.prepare_message_switch(&thread_id, message).await {
+                Ok(change) => google_switch = change,
                 Err(error) => {
                     let cause = Cause::dispatch(&command, Some(error));
                     return Answer::Exit(Err(dispatch_error(
@@ -1081,14 +1078,15 @@ impl Threads {
         };
         let this = self.clone();
         let blocking = command.clone();
-        let outcome =
-            tokio::task::spawn_blocking(move || this.run(&blocking, &live, limit.as_ref()))
-                .await
-                .unwrap_or_else(|error| {
-                    Err(rusqlite::Error::InvalidParameterName(format!(
-                        "the command's task ended: {error}"
-                    )))
-                });
+        let outcome = tokio::task::spawn_blocking(move || {
+            this.run_checked(&blocking, &live, limit.as_ref(), google_switch.as_ref())
+        })
+        .await
+        .unwrap_or_else(|error| {
+            Err(rusqlite::Error::InvalidParameterName(format!(
+                "the command's task ended: {error}"
+            )))
+        });
         let (id, kind) = (&command.command_id, command.kind_name());
         if !claimed_paths.is_empty() {
             match &outcome {
@@ -1183,11 +1181,31 @@ impl Threads {
         live: &HashSet<String>,
         limit: Option<&intake::Limit>,
     ) -> rusqlite::Result<Outcome> {
+        self.run_checked(command, live, limit, None)
+    }
+
+    fn run_checked(
+        &self,
+        command: &Command,
+        live: &HashSet<String>,
+        limit: Option<&intake::Limit>,
+        google_switch: Option<&super::turns::switch::GoogleSwitch>,
+    ) -> rusqlite::Result<Outcome> {
         if let Err(outcome) = self.ensure_command_transcripts(command) {
             return Ok(outcome);
         }
-        self.db
-            .write(|transaction| self.run_in_transaction(transaction, command, live, limit))
+        self.db.write(|transaction| {
+            if let Some(change) = google_switch
+                && !change.still_selected(transaction, &command.thread_id, self.turns.as_ref())?
+                && read_receipt(transaction, &command.command_id)?.is_none()
+            {
+                return Ok(Outcome::Failed(Cause::dispatch(
+                    command,
+                    Some(super::turns::switch::ACCOUNT_CHANGED.into()),
+                )));
+            }
+            self.run_in_transaction(transaction, command, live, limit)
+        })
     }
 
     fn ensure_command_transcripts(&self, command: &Command) -> Result<(), Outcome> {

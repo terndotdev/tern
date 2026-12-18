@@ -79,12 +79,27 @@ fn attach_with(
         .attach(Arc::new(Registry::new().route("codex", adapter)), received);
 }
 
+/// Route the test's two Google profiles through the same in-process adapter.
+pub fn attach_google(own: &Own) {
+    let (events, received) = mpsc::channel(64);
+    let mut adapter = FakeProvider::new(events.clone(), false, false, None);
+    adapter.driver = "antigravity";
+    let registry = Registry::new()
+        .route("antigravity", Arc::new(adapter))
+        .route(
+            "codex",
+            Arc::new(FakeProvider::new(events, false, false, None)),
+        );
+    own.turns.attach(Arc::new(registry), received);
+}
+
 /// A model selection on the fake provider.
 pub fn selection() -> Value {
     json!({ "instanceId": INSTANCE, "model": "gpt-5.4" })
 }
 
 pub(crate) struct FakeProvider {
+    driver: &'static str,
     events: mpsc::Sender<SessionEvent>,
     paused: bool,
     control: Option<mpsc::UnboundedSender<Turn>>,
@@ -99,6 +114,7 @@ impl FakeProvider {
         control: Option<mpsc::UnboundedSender<Turn>>,
     ) -> Self {
         Self {
+            driver: "codex",
             events,
             paused,
             control,
@@ -145,7 +161,9 @@ impl ProviderAdapter for FakeProvider {
         Box::pin(async { Ok(json!({})) })
     }
 
-    fn open_session(&self, _: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
+    fn open_session(&self, instance: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
+        let instance = instance.to_owned();
+        let driver = self.driver;
         let events = self.events.clone();
         let paused = self.paused;
         let control = self.control.clone();
@@ -157,8 +175,8 @@ impl ProviderAdapter for FakeProvider {
                 .to_owned();
             let provider_session = [
                 ("id", json!(id)),
-                ("driver", json!("codex")),
-                ("providerInstanceId", json!(INSTANCE)),
+                ("driver", json!(driver)),
+                ("providerInstanceId", json!(instance)),
                 ("threadId", input["threadId"].clone()),
                 ("status", json!("ready")),
                 ("capabilities", json!({})),
@@ -171,6 +189,7 @@ impl ProviderAdapter for FakeProvider {
             .map(|(key, value)| (key.into(), value))
             .collect();
             let session: Arc<dyn SessionRuntime> = Arc::new(FakeSession {
+                driver,
                 id,
                 opened: Opened {
                     provider_session,
@@ -188,6 +207,7 @@ impl ProviderAdapter for FakeProvider {
 }
 
 struct FakeSession {
+    driver: &'static str,
     id: String,
     opened: Opened,
     events: mpsc::Sender<SessionEvent>,
@@ -217,6 +237,7 @@ impl SessionRuntime for FakeSession {
 
     fn run(&self, operation: Operation, input: Value) -> Answer {
         let session_id = self.id.clone();
+        let driver = self.driver;
         let events = self.events.clone();
         let paused = self.paused;
         let control = self.control.clone();
@@ -228,8 +249,8 @@ impl SessionRuntime for FakeSession {
                     let mut thread = input["existingProviderThread"].clone();
                     thread["providerSessionId"] = json!(session_id);
                     thread["nativeThreadRef"] = json!({
-                        "driver": "codex",
-                        "nativeId": format!("fake-thread-{}", input["threadId"].as_str().unwrap_or_default()),
+                        "driver": driver,
+                        "nativeId": format!("fake-thread-{}", thread["id"].as_str().unwrap_or_default()),
                         "strength": "strong",
                     });
                     thread["status"] = json!("idle");
@@ -256,18 +277,18 @@ impl SessionRuntime for FakeSession {
                     };
                     let turn = json!({
                             "type": "provider_turn.updated",
-                            "driver": "codex",
+                            "driver": driver,
                             "threadId": input["threadId"],
                             "providerTurn": {
                                 "id": turn_id, "providerThreadId": provider_thread_id,
                                 "runAttemptId": input["attemptId"], "nodeId": input["rootNodeId"],
-                                "nativeTurnRef": {"driver": "codex", "nativeId": turn_id, "strength": "strong"},
+                                "nativeTurnRef": {"driver": driver, "nativeId": turn_id, "strength": "strong"},
                                 "ordinal": input["providerTurnOrdinal"], "status": status,
                                 "startedAt": AT, "completedAt": completed_at,
                             },
                     });
                     let terminal = json!({
-                            "type": "turn.terminal", "driver": "codex",
+                            "type": "turn.terminal", "driver": driver,
                             "status": if paused { "interrupted" } else { "completed" },
                             "providerTurnId": turn_id, "providerThreadId": provider_thread_id,
                             "runOrdinal": input["runOrdinal"], "threadDisposition": "reusable",
@@ -356,7 +377,7 @@ impl SessionRuntime for FakeSession {
                         .send(SessionEvent::Event {
                             session_id,
                             event: json!({
-                                "type": "provider_thread.updated", "driver": "codex",
+                                "type": "provider_thread.updated", "driver": driver,
                                 "sessionScoped": true, "providerThread": thread,
                             }),
                         })
