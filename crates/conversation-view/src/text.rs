@@ -56,6 +56,12 @@ pub struct Text {
     pub picture_too_large: &'static str,
     pub picture_broken: &'static str,
     pub drawing_diagram: &'static str,
+    /// The tooltip of a chat diagram's button while its code shows.
+    pub show_diagram: &'static str,
+    /// The tooltip of a chat diagram's button while the diagram shows.
+    pub show_diagram_code: &'static str,
+    /// Beside a chat diagram's code, when the diagram cannot be drawn.
+    pub diagram_not_drawn: &'static str,
     pub show_markdown_source: &'static str,
     pub show_rendered_markdown: &'static str,
     pub enable_word_wrap: &'static str,
@@ -306,6 +312,9 @@ pub static EN: Text = Text {
     picture_too_large: "This SVG is too large to preview. Its code shows instead.",
     picture_broken: "This SVG can't be drawn. Its code shows instead.",
     drawing_diagram: "Drawing diagram…",
+    show_diagram: "Show diagram",
+    show_diagram_code: "Show code",
+    diagram_not_drawn: "Couldn't draw this diagram",
     show_markdown_source: "Show markdown source",
     show_rendered_markdown: "Show rendered markdown",
     enable_word_wrap: "Enable word wrap",
@@ -533,6 +542,9 @@ pub static KO: Text = Text {
     picture_too_large: "SVG가 너무 커서 코드로 보여요.",
     picture_broken: "그릴 수 없는 SVG라 코드로 보여요.",
     drawing_diagram: "다이어그램 그리는 중…",
+    show_diagram: "다이어그램 보기",
+    show_diagram_code: "코드 보기",
+    diagram_not_drawn: "다이어그램을 그릴 수 없어요",
     show_markdown_source: "마크다운 코드 보기",
     show_rendered_markdown: "마크다운 미리 보기",
     enable_word_wrap: "자동 줄바꿈 켜기",
