@@ -1,7 +1,7 @@
 //! A screen's separate window stays above other apps' windows, on every
 //! Space and over an app in full screen, as upstream's preview window does,
 //! and keeps showing while tern is in the background. Its title bar is light
-//! or dark as tern is.
+//! or dark as tern is, and it hides at once when tern lets go of it.
 // Sending AppKit messages through GPUI's raw view handle needs `unsafe`.
 // We borrow the window on the main thread and use the signatures
 // AppKit declares for the selectors below.
@@ -32,6 +32,19 @@ pub fn stay_shown(window: &Window) {
                 ns_window,
                 setCollectionBehavior: ALL_SPACES | FULL_SCREEN_AUXILIARY
             ];
+        }
+    });
+}
+
+/// Takes `window` off the screen at once, as AppKit's `orderOut:` does, so
+/// it stops being the key window and macOS moves what watches the key
+/// window elsewhere before GPUI tears the window down.
+pub fn hide(window: &Window) {
+    with_ns_window(window, |ns_window| {
+        // SAFETY: `orderOut:` is an NSWindow method taking the sender, an
+        // object or nil.
+        unsafe {
+            let _: () = msg_send![ns_window, orderOut: std::ptr::null::<AnyObject>()];
         }
     });
 }
