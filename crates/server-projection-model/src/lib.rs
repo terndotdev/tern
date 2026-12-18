@@ -18,6 +18,7 @@ pub mod legacy;
 pub mod limit_recovery;
 pub mod projection;
 pub mod pull_requests;
+pub mod records;
 pub mod search;
 pub mod shell;
 pub mod thread;
