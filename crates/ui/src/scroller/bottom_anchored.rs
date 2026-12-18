@@ -30,9 +30,23 @@ pub(super) fn bottom_anchored_list(
                     }
                 }
                 if height >= bounds.size.height {
-                    state.update(cx, |state, _| state.overflowing_size = Some(bounds.size));
-                } else if count > 0 {
-                    inset = bounds.size.height - height;
+                    state.update(cx, |state, _| {
+                        state.overflowing_size = Some(bounds.size);
+                        state.falls_short = false;
+                    });
+                } else {
+                    if count > 0 {
+                        inset = bounds.size.height - height;
+                    }
+                    // Observers hear of rows that leave room once, after the
+                    // frame, as they hear of a scroll.
+                    let turned = state.update(cx, |state, _| {
+                        !std::mem::replace(&mut state.falls_short, true)
+                    });
+                    if turned {
+                        let state = state.clone();
+                        cx.defer(move |cx| state.update(cx, |_, cx| cx.notify()));
+                    }
                 }
             }
             let mut list = list(list_state, move |index, window, cx| {

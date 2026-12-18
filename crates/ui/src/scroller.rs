@@ -34,6 +34,9 @@ pub struct ScrollerState {
     /// The last viewport size where the rows filled the slot. Row changes
     /// invalidate it so a conversation that shrinks can anchor again.
     overflowing_size: Option<Size<Pixels>>,
+    /// Whether the rows left room above them at the last layout. Row changes
+    /// clear it until the rows are laid out again.
+    falls_short: bool,
     /// A row to bring `margin` below the top once the row before it is
     /// measured, and the frames left to wait for that.
     pending: Option<(usize, Pixels, u8)>,
@@ -56,6 +59,7 @@ impl ScrollerState {
         Self {
             list_state,
             overflowing_size: None,
+            falls_short: false,
             pending: None,
         }
     }
@@ -73,6 +77,18 @@ impl ScrollerState {
 
     pub fn is_following_tail(&self) -> bool {
         self.list_state.is_following_tail()
+    }
+
+    /// Whether the rows, as last laid out, did not fill the viewport, so
+    /// there is nothing to scroll. Observers hear when it turns true.
+    pub fn falls_short(&self) -> bool {
+        self.falls_short
+    }
+
+    /// Forgets the rows' extent, which the next layout measures again.
+    fn rows_changed(&mut self) {
+        self.overflowing_size = None;
+        self.falls_short = false;
     }
 
     /// Keeps the current scroll anchor when a disclosure is about to grow a row.
@@ -106,7 +122,7 @@ impl ScrollerState {
                 self.pending = None;
             }
         }
-        self.overflowing_size = None;
+        self.rows_changed();
         self.list_state.splice(old_range, count);
         // Every row but the last keeps room below it, and the first room
         // above it, so the rows next to the change measure again.
@@ -129,7 +145,7 @@ impl ScrollerState {
 
     /// Measures every row again.
     pub fn remeasure(&mut self, cx: &mut Context<Self>) {
-        self.overflowing_size = None;
+        self.rows_changed();
         self.list_state.remeasure();
         cx.notify();
     }
@@ -140,7 +156,7 @@ impl ScrollerState {
         if !self.valid_range(&range) {
             return false;
         }
-        self.overflowing_size = None;
+        self.rows_changed();
         self.list_state.remeasure_items(range);
         cx.notify();
         true
@@ -568,6 +584,48 @@ mod tests {
             scroller.read_with(cx, |state, _| state.viewport().top()),
             px(184.)
         );
+    }
+
+    #[gpui_kit::test]
+    fn rows_that_fall_short_fill_one_row_at_a_time_at_the_newest(cx: &mut TestAppContext) {
+        let (rows, cx) = list(1, cx);
+        let scroller = state(&rows, cx);
+        assert!(scroller.read_with(cx, |state, _| state.falls_short()));
+        // An observer adds an older row above the rest each time the rows
+        // fall short, as the thread view asks for an older page.
+        let asked = Rc::new(RefCell::new(0));
+        let _filling = cx.update({
+            let asked = asked.clone();
+            |_, cx| {
+                cx.observe(&scroller, move |scroller, cx| {
+                    if scroller.read(cx).falls_short() {
+                        *asked.borrow_mut() += 1;
+                        scroller.update(cx, |state, cx| {
+                            state.splice(0..0, 1, cx);
+                        });
+                    }
+                })
+            }
+        });
+        scroller.update(cx, |state, cx| state.remeasure(cx));
+        cx.run_until_parked();
+        // Rows 100 high with 8px above and below fill 400 at four, and each
+        // row is laid out before the next is asked for.
+        assert_eq!(*asked.borrow(), 3);
+        assert_eq!(scroller.read_with(cx, |state, _| state.item_count()), 4);
+        assert!(!scroller.read_with(cx, |state, _| state.falls_short()));
+        // The newest row stays at the bottom while the rows arrive.
+        assert_eq!(reading(&rows, cx), Some(3));
+        assert!(scroller.read_with(cx, |state, _| state.is_following_tail()));
+        assert_eq!(
+            scroller.read_with(cx, |state, _| state.item_bounds(3).unwrap().bottom()),
+            px(400.)
+        );
+        // A taller window leaves room again and asks for one more.
+        cx.simulate_resize(size(px(600.), px(500.)));
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), 4);
+        assert_eq!(scroller.read_with(cx, |state, _| state.item_count()), 5);
     }
 
     #[gpui_kit::test]

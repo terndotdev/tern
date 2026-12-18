@@ -11,6 +11,9 @@ use tern_core::label_text::composed;
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 impl ThreadView {
     /// Refreshes context usage, rebuilds the rows from the thread and tells the
     /// list which rows changed.
@@ -352,11 +355,16 @@ impl ThreadView {
     }
 
     /// Asks for the page before the loaded rows once the user has scrolled
-    /// within a few rows of the top.
+    /// within a few rows of the top, or while the rows do not fill the view
+    /// and so cannot be scrolled. Each page that lands is laid out before
+    /// the next is asked for, so pages come one at a time until the view is
+    /// full or there is nothing older.
     pub(super) fn load_older_near_top(&mut self, cx: &mut Context<Self>) {
         const NEAR_TOP: usize = 3;
         let scroller = self.scroller.read(cx);
-        if scroller.is_following_tail() || scroller.logical_scroll_top().item_ix >= NEAR_TOP {
+        let near_top =
+            !scroller.is_following_tail() && scroller.logical_scroll_top().item_ix < NEAR_TOP;
+        if !near_top && !scroller.falls_short() {
             return;
         }
         // After a failure the user asks again, so a scroll does not retry forever.
@@ -393,6 +401,10 @@ impl ThreadView {
                 if self.thread.apply_older(cursor, page) {
                     self.set_rows(cx);
                 }
+                // A page that left the rows as they were tells the list
+                // nothing, so the next is asked for here while they still
+                // fall short. Rows that changed wait for their layout.
+                self.load_older_near_top(cx);
             }
             Err(error) => {
                 self.thread.older_failed(cursor, error);
@@ -507,18 +519,19 @@ impl ThreadView {
             .into_any_element()
     }
 
-    /// Over the top of the list: that older rows are on their way, why they
-    /// did not come, or, when the top row shows, a way to ask for them.
+    /// Over the top of the list: that older rows are on their way, or why
+    /// they did not come with a way to ask again. Older rows otherwise come
+    /// without being asked for, as the list nears its top or falls short.
     fn render_older_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = t(cx);
-        let at_top = self.scroller.read(cx).logical_scroll_top().item_ix == 0;
         let content = if self.thread.loading_older() {
             h_flex()
                 .gap_2()
                 .child(Spinner::new())
                 .child(t.loading_earlier)
                 .into_any_element()
-        } else if let Some(error) = self.thread.older_error() {
+        } else {
+            let error = self.thread.older_error()?;
             h_flex()
                 .gap_2()
                 .child(
@@ -526,12 +539,8 @@ impl ThreadView {
                         .text_color(cx.theme().danger)
                         .child((t.earlier_failed)(error)),
                 )
-                .child(self.load_earlier_button(t.load_earlier, cx))
+                .child(self.load_earlier_button(t.earlier_retry, cx))
                 .into_any_element()
-        } else if self.thread.has_older() && at_top {
-            self.load_earlier_button(t.load_earlier, cx)
-        } else {
-            return None;
         };
         Some(
             h_flex()
@@ -556,11 +565,11 @@ impl ThreadView {
         )
     }
 
+    /// The retry after a page failed, drawn as the conversation's other
+    /// retries are, with an edge and an icon, so it reads apart from the
+    /// reason beside it.
     fn load_earlier_button(&self, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        Button::new("load-earlier")
-            .xsmall()
-            .ghost()
-            .label(label)
+        look::row_button("load-earlier", Lucide::RotateCcw, label)
             .on_click(cx.listener(|this, _, _, cx| this.load_older(cx)))
             .into_any_element()
     }
