@@ -1,5 +1,5 @@
 //! An answer's Markdown as the text it reads as, for copying without the
-//! markup, and the images it shows on lines of their own.
+//! markup, and the images it shows.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -238,7 +238,7 @@ fn push_lines(text: &str, indent: &str, out: &mut String) {
     }
 }
 
-/// An image an answer shows on a line of its own.
+/// An image an answer shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkdownImage {
     pub src: String,
@@ -258,11 +258,30 @@ pub fn only_images(children: &[Node]) -> bool {
         })
 }
 
-/// The images of `source` on lines of their own, in order, which the
-/// viewer steps through together, as upstream's gallery of a message.
-pub fn standalone_images(source: &str) -> Vec<MarkdownImage> {
+/// Whether the conversation draws an image at `src` in a line of text or a
+/// table's cell itself, as it draws one on a line of its own. A `data:` URL
+/// is left to the text view, which draws its bytes, and a context link to
+/// the chip it shows as.
+pub fn drawn_inline(src: &str) -> bool {
+    let src = src.trim_start();
+    let starts = |prefix: &str| {
+        src.get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+    };
+    !(starts("data:") || starts("tern-context:") || starts("t3-context:"))
+}
+
+/// The images of `source` the conversation shows, on lines of their own, in
+/// lines of text and in a table's cells, in order, which the viewer steps
+/// through together, as upstream's gallery of a message. An image in a link
+/// opens the link, so it is left out.
+pub fn answer_images(source: &str) -> Vec<MarkdownImage> {
+    let mut options = ParseOptions::gfm();
+    // As the text view parses it, so an image in math is not taken for one.
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
     let mut images = Vec::new();
-    if let Ok(root) = to_mdast(source, &ParseOptions::gfm()) {
+    if let Ok(root) = to_mdast(source, &options) {
         collect_images(&root, &mut images);
     }
     images
@@ -270,18 +289,12 @@ pub fn standalone_images(source: &str) -> Vec<MarkdownImage> {
 
 fn collect_images(node: &Node, images: &mut Vec<MarkdownImage>) {
     match node {
-        Node::Paragraph(paragraph) => {
-            if only_images(&paragraph.children) {
-                images.extend(paragraph.children.iter().filter_map(|node| match node {
-                    Node::Image(image) => Some(MarkdownImage {
-                        src: image.url.clone(),
-                        alt: image.alt.clone(),
-                        offset: image.position.as_ref().map_or(0, |at| at.start.offset),
-                    }),
-                    _ => None,
-                }));
-            }
-        }
+        Node::Image(image) => images.push(MarkdownImage {
+            src: image.url.clone(),
+            alt: image.alt.clone(),
+            offset: image.position.as_ref().map_or(0, |at| at.start.offset),
+        }),
+        Node::Link(_) | Node::LinkReference(_) => {}
         node => {
             for child in node.children().map_or(&[][..], Vec::as_slice) {
                 collect_images(child, images);
@@ -327,13 +340,47 @@ mod tests {
     }
 
     #[test]
-    fn only_images_on_lines_of_their_own_are_media() {
-        let source = "Before ![inline](a.png) after.\n\n![one](b.png)\n![two](https://x.dev/c.png)\n\n- ![listed](d.png)";
-        let images = standalone_images(source);
+    fn the_viewer_steps_through_every_image_shown_in_order() {
+        let source = "Before ![inline](a.png) after.\n\n![one](b.png)\n![two](https://x.dev/c.png)\n\n- ![listed](d.png)\n\n| | Light | Dark |\n| --- | --- | --- |\n| First | ![](</w/light (1).png>) | ![dark](e.png) |\n\n[![badge](f.svg)](https://x.dev) `![code](g.png)` $![math](h.png)$ ![last](i.png)";
+        let images = answer_images(source);
         let srcs: Vec<&str> = images.iter().map(|image| image.src.as_str()).collect();
-        assert_eq!(srcs, ["b.png", "https://x.dev/c.png", "d.png"]);
-        assert_eq!(images[0].alt, "one");
-        assert_eq!(&source[images[0].offset..images[0].offset + 2], "![");
+        assert_eq!(
+            srcs,
+            [
+                "a.png",
+                "b.png",
+                "https://x.dev/c.png",
+                "d.png",
+                "/w/light (1).png",
+                "e.png",
+                "i.png"
+            ]
+        );
+        assert_eq!(images[1].alt, "one");
+        assert_eq!(images[4].alt, "");
+        for image in &images {
+            assert_eq!(&source[image.offset..image.offset + 2], "![");
+        }
+    }
+
+    #[test]
+    fn data_urls_and_context_links_are_not_drawn_inline() {
+        for src in [
+            "a.png",
+            "/w/a b.png",
+            "https://x.dev/a.png",
+            "file:///w/a.png",
+        ] {
+            assert!(drawn_inline(src), "{src}");
+        }
+        for src in [
+            "data:image/png;base64,AAAA",
+            " DATA:image/png;base64,AAAA",
+            "tern-context://v1/image/i_1",
+            "t3-context://v1/image/i_1",
+        ] {
+            assert!(!drawn_inline(src), "{src}");
+        }
     }
 
     #[test]

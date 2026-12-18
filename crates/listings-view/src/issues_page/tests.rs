@@ -46,6 +46,7 @@ fn the_issue_list_ends_in_the_same_load_more_footer(cx: &mut TestAppContext) {
             open_thread: |_, _, _| {},
             start_thread: |_, _, _, _| {},
             back: |_, _| {},
+            image: |src| gpui_kit::ImageSource::from(src.to_owned()),
             fake: false,
         });
     });

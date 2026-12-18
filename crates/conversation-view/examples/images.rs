@@ -1,14 +1,16 @@
 //! The conversation's images, a code block and the file panel, with no
 //! server: `cargo run -p tern-conversation-view --example images`. A click
 //! on an image opens the viewer among the others, and a right click opens
-//! the image's menu, as in a thread. The second file is an SVG, drawn with
-//! its code a toggle away.
+//! the image's menu, as in a thread. The answer shows images on a line of
+//! their own, in a table's cells and inside a sentence, read from files the
+//! example writes to a folder of its own under the temporary folder, and one
+//! whose file is missing. The second file is an SVG, drawn with its code a
+//! toggle away.
 
 use std::io::Cursor;
 use std::sync::Arc;
 
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use tern_conversation::image_viewer::{self as logic, ImageFacts};
@@ -17,9 +19,40 @@ use tern_conversation_view::images::{self, ImageHost, Items, SentImages, Source,
 use tern_conversation_view::{code_block, viewer};
 use tern_ui::text;
 
-/// An answer with a code block, as an agent writes one.
+/// An answer with a code block and images, as an agent writes one. The
+/// images are read from [`answer_folder`].
 const ANSWER: &str = "The loop reads each line and prints it:\n\n\
-```rust\nfor line in input.lines() {\n    println!(\"{line}\");\n}\n```\n";
+```rust\nfor line in input.lines() {\n    println!(\"{line}\");\n}\n```\n\n\
+| | Light | Dark |\n| --- | --- | --- |\n\
+| First thread | ![](<light (1).png>) | ![Dark](dark.png) |\n\
+| Missing | ![gone.png](gone.png) | ![](gone.png) |\n\n\
+See ![](<light (1).png>) here, inside a sentence.\n\n![Dark](dark.png)\n";
+
+/// The folder the answer's images are written to and read from.
+fn answer_folder() -> std::path::PathBuf {
+    std::env::temp_dir().join("tern-images-example")
+}
+
+/// Writes the answer's images, a wide light one and a tall dark one. The
+/// answer says what cannot be read, so a failure only leaves them missing.
+fn write_answer_images() {
+    let folder = answer_folder();
+    let _ = std::fs::create_dir_all(&folder);
+    for (name, width, height, light) in [
+        ("light (1).png", 640, 400, true),
+        ("dark.png", 300, 400, false),
+    ] {
+        let image = image::RgbImage::from_fn(width, height, |x, y| {
+            let (x, y) = ((x * 255 / width) as u8, (y * 255 / height) as u8);
+            if light {
+                image::Rgb([235, 200 + x / 8, 160 + y / 4])
+            } else {
+                image::Rgb([30 + x / 6, 40, 70 + y / 3])
+            }
+        });
+        let _ = image.save(folder.join(name));
+    }
+}
 
 /// The file the panel shows, as the server reads one.
 const FILE: &str = "fn main() {\n    let input = std::io::read_to_string(std::io::stdin()).unwrap();\n    for line in input.lines() {\n        println!(\"{line}\");\n    }\n}\n";
@@ -170,11 +203,27 @@ impl Render for Example {
             Some(images::viewable(tile, &self.items, index, &host))
         });
         let message: SharedString = "answer".into();
-        let answer = TextView::markdown("answer", ANSWER)
+        // The answer's images, drawn as a thread draws them.
+        let media = images::MediaContext {
+            message: message.clone(),
+            text: ANSWER.into(),
+            folder: Some(answer_folder().to_string_lossy().into_owned().into()),
+            view: host.clone(),
+        };
+        let answer = base::text::TextView::markdown("answer", ANSWER)
             .selectable(true)
+            .style(tern_conversation_view::markdown_style::chat_style(
+                cx.theme().foreground,
+                cx,
+            ))
             .markdown_block_parser(code_block::parse)
             .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
                 code_block::render(&message, node, None, None, window, cx)
+            })
+            .plugin(images::InlineMedia::new(media.clone()))
+            .markdown_block_parser(images::parse_media)
+            .markdown_block_renderer(images::MEDIA, move |node, window, cx| {
+                images::render_media(&media, node, window, cx)
             });
         let file = self
             .file
@@ -192,10 +241,12 @@ impl Render for Example {
             .text_color(cx.theme().foreground)
             .child(
                 v_flex()
-                    .w(px(420.))
+                    .id("answer-column")
+                    .w(px(480.))
                     .h_full()
                     .p_4()
                     .gap_4()
+                    .overflow_y_scroll()
                     .child(h_flex().gap_2().children(tiles))
                     .child(answer),
             )
@@ -238,6 +289,7 @@ fn main() {
     gpui_kit::application()
         .with_assets(tern_ui::assets::AppAssets)
         .run(|cx| {
+            write_answer_images();
             gpui_kit::init(cx);
             viewer::init(cx);
             cx.set_global(text::SystemLocale(text::system_locale()));
@@ -245,7 +297,7 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(1200.), px(520.)),
+                    size(px(1260.), px(760.)),
                     cx,
                 ))),
                 ..Default::default()

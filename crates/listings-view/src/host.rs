@@ -2,7 +2,7 @@
 //! projects and threads, and leaving a page for a thread. The app puts its
 //! functions in [`Host`].
 
-use gpui_kit::{App, Global, Window};
+use gpui_kit::{App, Global, ImageSource, Window};
 use tern_backend::Backend;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ThreadShell;
@@ -30,6 +30,9 @@ pub struct Host {
     pub start_thread: fn(ProjectId, String, &mut Window, &mut App),
     /// Leaves the page for the threads.
     pub back: fn(&mut Window, &mut App),
+    /// What a body's or a comment's image at an address is drawn from. The
+    /// text view has no network of its own, so tern reads web images for it.
+    pub image: fn(&str) -> ImageSource,
     /// Shows made-up pull requests, issues and threads in place of the
     /// server's, as the example does. A debug build also does with
     /// `TERN_FAKE_LISTINGS` set.

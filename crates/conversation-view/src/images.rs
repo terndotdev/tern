@@ -13,7 +13,10 @@ use std::sync::Arc;
 
 use crate::text::t;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::text::{MarkdownNode, MarkdownParseContext, markdown_ast};
+use gpui_kit::component::text::{
+    InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
+    markdown_ast,
+};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -179,6 +182,28 @@ pub struct Loaded {
     pub natural: Extent,
     /// Whether it is a vector, which draws sharp at any size.
     pub vector: bool,
+    /// Its pixels, decoded off the UI thread with its bytes for a file or a
+    /// web image, so it draws on the frame it is ready. GPUI decodes `image`
+    /// itself on the frame that first draws it and asks the view it was
+    /// drawn in for another frame, which an image inside a text view can
+    /// wait on until something else draws the window.
+    pub pixels: Option<Arc<RenderImage>>,
+}
+
+impl Loaded {
+    /// With its pixels decoded, a vector's by `svg`.
+    fn decoded(mut self, svg: SvgRenderer) -> Self {
+        self.pixels = self.image.to_image_data(svg).ok();
+        self
+    }
+
+    /// What it is drawn from: its pixels once decoded.
+    pub(crate) fn source(&self) -> ImageSource {
+        match &self.pixels {
+            Some(pixels) => ImageSource::Render(pixels.clone()),
+            None => ImageSource::Image(self.image.clone()),
+        }
+    }
 }
 
 /// `bytes` as an image GPUI draws, or `None` when they hold none.
@@ -199,6 +224,7 @@ fn loaded(image: Arc<Image>) -> Option<Loaded> {
             image,
             natural: Extent::new(1., 1.),
             vector: true,
+            pixels: None,
         });
     }
     let (width, height) = image::ImageReader::new(Cursor::new(&image.bytes))
@@ -210,6 +236,7 @@ fn loaded(image: Arc<Image>) -> Option<Loaded> {
         image,
         natural: Extent::new(width as f32, height as f32),
         vector: false,
+        pixels: None,
     })
 }
 
@@ -247,12 +274,12 @@ pub fn load(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Task<Optio
             Some(SentImage::Loading) | None => return None,
         },
         Source::File(path) => {
-            let path = path.clone();
-            executor.spawn(async move { read_file(&path).and_then(decode) })
+            let (path, svg) = (path.clone(), cx.svg_renderer());
+            executor.spawn(async move { Some(read_file(&path).and_then(decode)?.decoded(svg)) })
         }
         Source::Web(url) => {
-            let url = url.to_string();
-            executor.spawn(async move { fetch(&url).and_then(decode) })
+            let (url, svg) = (url.to_string(), cx.svg_renderer());
+            executor.spawn(async move { Some(fetch(&url).and_then(decode)?.decoded(svg)) })
         }
     })
 }
@@ -546,7 +573,8 @@ fn open_externally(item: &ViewerItem, loaded: Loaded, window: AnyWindowHandle, c
 pub type FrameBounds = Rc<Cell<Bounds<Pixels>>>;
 
 /// The name images on lines of their own parse under, which the
-/// conversation draws as media rather than as text.
+/// conversation draws as media rather than as text. Images among text and
+/// in a table's cells are [`InlineMedia`]'s.
 pub const MEDIA: &str = "tern-media";
 
 /// An image of an answer, as written.
@@ -591,8 +619,10 @@ pub fn parse_media(
     )
 }
 
-/// What [`render_media`] needs of the conversation.
+/// What [`render_media`] and [`InlineMedia`] need of the conversation.
 pub struct MediaContext<V> {
+    /// The message, which names its images' elements.
+    pub message: SharedString,
     /// The answer's whole text, whose images a click steps through.
     pub text: SharedString,
     pub folder: Option<SharedString>,
@@ -602,6 +632,7 @@ pub struct MediaContext<V> {
 impl<V> Clone for MediaContext<V> {
     fn clone(&self) -> Self {
         Self {
+            message: self.message.clone(),
             text: self.text.clone(),
             folder: self.folder.clone(),
             view: self.view.clone(),
@@ -636,7 +667,10 @@ pub fn render_media<V: ImageHost>(
                 return unavailable(id, &image.alt, muted).into_any_element();
             }
             match thumbnail(id.clone(), &item, Extent::new(most, most), cx) {
-                Some(cell) => media_viewable(cell, context, start, at).into_any_element(),
+                Some(cell) => {
+                    let place = Place::Paragraph { start, at };
+                    media_viewable(cell, item, context, place).into_any_element()
+                }
                 None => unavailable(id, &image.alt, muted).into_any_element(),
             }
         })
@@ -646,6 +680,27 @@ pub fn render_media<V: ImageHost>(
         .gap_2()
         .children(cells)
         .into_any_element()
+}
+
+/// The size `state` shows at, at most `most`: an image in its own shape, a
+/// vector as a square, and the spinner's box while it is read.
+fn shown_size(state: Option<&MediaState>, most: Extent) -> Extent {
+    match state {
+        Some(MediaState::Ready(loaded)) if loaded.vector => {
+            let side = (most.height / 2.).min(most.width);
+            Extent::new(side, side)
+        }
+        Some(MediaState::Ready(loaded)) => {
+            let scale = 1_f32
+                .min(most.width / loaded.natural.width.max(1.))
+                .min(most.height / loaded.natural.height.max(1.));
+            Extent::new(loaded.natural.width * scale, loaded.natural.height * scale)
+        }
+        _ => {
+            let width = (most.height / 2.).min(most.width);
+            Extent::new(width, width * 2. / 3.)
+        }
+    }
 }
 
 /// `item` as a thumbnail at most `most` big in its own shape, with
@@ -660,36 +715,22 @@ pub fn thumbnail(
 ) -> Option<Stateful<Div>> {
     let theme = cx.theme();
     let (border, muted, radius) = (theme.border, theme.muted_foreground, px(look::RADIUS_LG));
-    let (picture, size) = match cached(item, cx) {
-        Some(MediaState::Ready(loaded)) => {
-            let scale = 1_f32
-                .min(most.width / loaded.natural.width.max(1.))
-                .min(most.height / loaded.natural.height.max(1.));
-            let size = if loaded.vector {
-                Extent::new(most.height / 2., most.height / 2.)
-            } else {
-                Extent::new(loaded.natural.width * scale, loaded.natural.height * scale)
-            };
-            (
-                img(loaded.image)
-                    .size_full()
-                    .rounded(radius)
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element(),
-                size,
-            )
-        }
+    let state = cached(item, cx);
+    let size = shown_size(state.as_ref(), most);
+    let picture = match state {
+        Some(MediaState::Ready(loaded)) => img(loaded.source())
+            .size_full()
+            .rounded(radius)
+            .object_fit(ObjectFit::Contain)
+            .into_any_element(),
         Some(MediaState::Failed) => return None,
-        _ => (
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Spinner::new().small().color(muted))
-                .into_any_element(),
-            Extent::new(most.height / 2., most.height / 3.),
-        ),
+        _ => div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Spinner::new().small().color(muted))
+            .into_any_element(),
     };
     // Upstream's media tooltip: where the image is, or its name.
     let tooltip: SharedString = match &item.location {
@@ -725,22 +766,182 @@ fn unavailable(id: SharedString, alt: &SharedString, muted: Hsla) -> Stateful<Di
         .when(!alt.is_empty(), |this| this.child(alt.clone()))
 }
 
-/// `cell`, the image `at` of the paragraph at `start` of an answer: a click
-/// opens the viewer among the answer's images, as upstream's gallery of a
-/// message, and a right click the image's menu.
+/// The name images among text or in a table's cell parse under, which the
+/// conversation draws as it draws media.
+pub const INLINE_MEDIA: &str = "tern-inline-media";
+
+/// Draws an answer's images that stand among text or in a table's cell as
+/// [`render_media`] draws those on lines of their own, as upstream draws
+/// every Markdown image with one `MarkdownImage`: read by tern, a spinner
+/// while it is read, the image-off mark when it cannot be shown, and a click
+/// that opens the viewer. Each is at most 30rem a side and narrows to the
+/// room its line or its table's column leaves it.
+pub struct InlineMedia<V> {
+    context: MediaContext<V>,
+}
+
+impl<V> InlineMedia<V> {
+    pub fn new(context: MediaContext<V>) -> Self {
+        Self { context }
+    }
+}
+
+impl<V: ImageHost> MarkdownPlugin for InlineMedia<V> {
+    fn name(&self) -> &str {
+        INLINE_MEDIA
+    }
+
+    fn parse(
+        &self,
+        node: &markdown_ast::Node,
+        _: &MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        let markdown_ast::Node::Image(image) = node else {
+            return None;
+        };
+        if !tern_conversation::markdown::drawn_inline(&image.url) {
+            return None;
+        }
+        // A copy of the text takes the image's words, or its file's name.
+        let text = if image.alt.trim().is_empty() {
+            logic::file_name(&image.url, "image")
+        } else {
+            image.alt.clone()
+        };
+        let image = MarkdownImage {
+            src: image.url.clone().into(),
+            alt: image.alt.clone().into(),
+        };
+        Some(MarkdownNode::new(INLINE_MEDIA, image).text(text))
+    }
+
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        inline: &InlineRenderContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<InlineElement> {
+        let image = node.data::<MarkdownImage>()?;
+        let offset = node.source_range()?.start;
+        let element = inline_media(&self.context, image, offset, inline.rem_size(), window, cx);
+        Some(InlineElement::new(element))
+    }
+}
+
+/// How wide each image among text or in a table's cell can draw, by window,
+/// message and where the image starts, as the frame before laid it out.
+#[derive(Default)]
+struct InlineRooms(HashMap<(WindowId, SharedString, usize), f32>);
+
+impl Global for InlineRooms {}
+
+/// The image at `offset` of an answer, as [`InlineMedia`] draws it.
+///
+/// A text view lays an element in its lines out at the size the element
+/// gives, which cannot follow the width of its line or column. So the image
+/// takes the width it would have with room enough, which the table's
+/// columns are shared out by, and draws narrower in it when the room it was
+/// last given, the edge its cell or the text view cuts it at, is less. A
+/// change in that room draws the window again. Its width never comes from
+/// the room, so a column that grows gives a narrowed image room to grow.
+fn inline_media<V: ImageHost>(
+    context: &MediaContext<V>,
+    image: &MarkdownImage,
+    offset: usize,
+    rem: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id = SharedString::from(format!("inline-media-{}-{offset}", context.message));
+    let muted = cx.theme().muted_foreground;
+    let Some(item) = ViewerItem::at(&image.src, &image.alt, context.folder.as_deref()) else {
+        return unavailable(id, &image.alt, muted).into_any_element();
+    };
+    if media_state(&item, cx).is_none() {
+        return unavailable(id, &image.alt, muted).into_any_element();
+    }
+    let most = f32::from(rems(30.).to_pixels(rem));
+    let key = (
+        window.window_handle().window_id(),
+        context.message.clone(),
+        offset,
+    );
+    let room = cx
+        .try_global::<InlineRooms>()
+        .and_then(|rooms| rooms.0.get(&key).copied());
+    let width = shown_size(cached(&item, cx).as_ref(), Extent::new(most, most)).width;
+    let fit = Extent::new(room.map_or(most, |room| room.min(most)), most);
+    let Some(cell) = thumbnail(id.clone(), &item, fit, cx) else {
+        return unavailable(id, &image.alt, muted).into_any_element();
+    };
+    // A table's cell is `px_3` in from its edge; the image keeps clear of it.
+    let gap = rems(0.75).to_pixels(rem);
+    let measure = canvas(
+        move |bounds, window, cx| {
+            let edge = window.content_mask().bounds.right();
+            if edge <= bounds.left() {
+                return;
+            }
+            let room = f32::from(edge - bounds.left() - gap).max(f32::from(gap));
+            let rooms = &mut cx.default_global::<InlineRooms>().0;
+            if rooms
+                .get(&key)
+                .is_none_or(|last| (last - room).abs() >= 0.5)
+            {
+                rooms.insert(key.clone(), room);
+                // A window asked to draw again while it draws does not, so
+                // the ask waits for the frame to end.
+                cx.spawn(async |cx| cx.update(|cx| cx.refresh_windows()))
+                    .detach();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    div()
+        .relative()
+        .flex_none()
+        .w(px(width))
+        .child(media_viewable(
+            cell,
+            item,
+            context,
+            Place::Inline { offset },
+        ))
+        .child(measure)
+        .into_any_element()
+}
+
+/// Where an image is in an answer's text.
+#[derive(Clone, Copy)]
+enum Place {
+    /// The image `at` of the paragraph of images at `start`.
+    Paragraph { start: usize, at: usize },
+    /// The image that starts at `offset`, among text or in a table's cell.
+    Inline { offset: usize },
+}
+
+/// `cell`, `item` at `place` in an answer: a click opens the viewer among
+/// the answer's images, as upstream's gallery of a message, and a right
+/// click the image's menu. A click on an image in a link is left to the
+/// link, as upstream leaves it.
 fn media_viewable<V: ImageHost>(
     cell: Stateful<Div>,
+    item: ViewerItem,
     context: &MediaContext<V>,
-    start: usize,
-    at: usize,
+    place: Place,
 ) -> Stateful<Div> {
     let (open, menu) = (context.clone(), context.clone());
     cell.cursor_pointer()
         .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            let Some((items, index)) = media_gallery(&open, start, at) else {
+            let Some((items, index)) = media_gallery(&open, place) else {
                 return;
             };
+            cx.stop_propagation();
             // The view outlives its rows, so the update only fails while it closes.
             let _ = open
                 .view
@@ -749,9 +950,9 @@ fn media_viewable<V: ImageHost>(
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             cx.stop_propagation();
             cx.set_global(ImageMenuOpened(true));
-            let Some((items, index)) = media_gallery(&menu, start, at) else {
-                return;
-            };
+            // An image the viewer does not step to has a menu of its own.
+            let (items, index) =
+                media_gallery(&menu, place).unwrap_or_else(|| (Rc::from([item.clone()]), 0));
             let position = event.position;
             let _ = menu.view.update(cx, |view, cx| {
                 view.open_image_menu(items, index, false, position, window, cx)
@@ -760,13 +961,18 @@ fn media_viewable<V: ImageHost>(
 }
 
 /// The answer's images that can be shown, and where among them is the
-/// image `at` of the paragraph at `start`.
-fn media_gallery<V>(context: &MediaContext<V>, start: usize, at: usize) -> Option<(Items, usize)> {
+/// image at `place`. `None` for an image the viewer does not step to, as
+/// one in a link.
+fn media_gallery<V>(context: &MediaContext<V>, place: Place) -> Option<(Items, usize)> {
     let folder = context.folder.as_deref();
-    let images = tern_conversation::markdown::standalone_images(&context.text);
-    // A paragraph of images starts where its first image does.
-    let first = images.iter().position(|image| image.offset >= start)?;
-    let target = first + at;
+    let images = tern_conversation::markdown::answer_images(&context.text);
+    let target = match place {
+        // A paragraph of images starts where its first image does.
+        Place::Paragraph { start, at } => {
+            images.iter().position(|image| image.offset >= start)? + at
+        }
+        Place::Inline { offset } => images.iter().position(|image| image.offset == offset)?,
+    };
     let mut index = None;
     let mut items = Vec::new();
     for (position, image) in images.iter().enumerate() {
@@ -867,7 +1073,10 @@ fn render_state(
 ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
     match state {
         MediaState::Loading => None,
-        MediaState::Ready(loaded) => loaded.image.use_render_image(window, cx).map(Ok),
+        MediaState::Ready(loaded) => match loaded.pixels {
+            Some(pixels) => Some(Ok(pixels)),
+            None => loaded.image.use_render_image(window, cx).map(Ok),
+        },
         MediaState::Failed => Some(Err(unreadable())),
     }
 }

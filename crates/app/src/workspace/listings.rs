@@ -209,6 +209,9 @@ pub fn install_listings(cx: &mut App) {
                 workspace.update(cx, |workspace, cx| workspace.close_listing(window, cx));
             }
         },
+        // Web images, read by tern as a Markdown file's preview reads them.
+        // A body's relative address names no file here.
+        image: |src| tern_conversation_view::images::markdown_image(src, None, false),
         fake: false,
     });
 }

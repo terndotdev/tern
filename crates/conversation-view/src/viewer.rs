@@ -270,7 +270,7 @@ impl<V: ImageHost> ImageViewer<V> {
         let (border, background, radius) = (theme.border, theme.background, theme.radius);
         match self.loads.get(&index) {
             Some(Load::Ready(loaded)) => {
-                let image = loaded.image.clone();
+                let image = loaded.source();
                 let Some(view) = self.view_for(room).copied() else {
                     return div().into_any_element();
                 };
