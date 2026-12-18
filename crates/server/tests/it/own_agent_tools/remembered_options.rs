@@ -25,6 +25,7 @@ async fn choose(fixture: &Fixture, options: Value) -> TestResult {
 async fn threads_started_without_options_take_the_ones_the_user_chose() -> TestResult {
     let mut fixture = Fixture::open().await?;
     fixture.start().await?;
+    fixture.bind_caller()?;
     fixture.providers[0]["models"][1]["capabilities"] = json!({"optionDescriptors": [
         {"id": "effort", "type": "select", "options": [{"id": "low"}, {"id": "medium"}]},
     ]});

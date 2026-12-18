@@ -367,7 +367,10 @@ impl Threads {
 
     /// `finalizeAppOwnedSubagent`: the child's task takes its result once its work is done, the
     /// finished delegate's session is let go, and the parent's wake goes out when it is due.
-    async fn sync_delegated_child(self: &Arc<Self>, child_id: &str) -> Result<(), String> {
+    pub(super) async fn sync_delegated_child(
+        self: &Arc<Self>,
+        child_id: &str,
+    ) -> Result<(), String> {
         let (this, child) = (self.clone(), child_id.to_owned());
         let synced = tokio::task::spawn_blocking(move || {
             this.db.write(|transaction| {
@@ -482,7 +485,7 @@ impl Threads {
     }
 
     /// `offerDelegatedCompletionDeliveries`: every wake the thread's cohorts reserved.
-    async fn offer_deliveries(self: &Arc<Self>, thread_id: &str) {
+    pub(super) async fn offer_deliveries(self: &Arc<Self>, thread_id: &str) {
         let (this, thread) = (self.clone(), thread_id.to_owned());
         let runs = tokio::task::spawn_blocking(move || {
             this.db
@@ -576,17 +579,6 @@ impl Threads {
             .await
     }
 
-    /// `delegated_task.completion-delivery.dispose`: no wake reports the task.
-    pub async fn dispose_delegated_task(
-        self: &Arc<Self>,
-        command_id: &str,
-        parent_id: &str,
-        task_id: &str,
-    ) -> Result<(), String> {
-        self.resolve_delivery(command_id, parent_id, task_id, Resolution::Dispose)
-            .await
-    }
-
     async fn resolve_delivery(
         self: &Arc<Self>,
         command_id: &str,
@@ -635,53 +627,6 @@ impl Threads {
             self.offer_deliveries(parent_id).await;
         }
         Ok(())
-    }
-
-    /// `cancelDelegatedTask`: the tasks the child delegated stop first, then the child, with the
-    /// marker of the run the cancel stopped; the task then takes its result as it ends.
-    pub async fn cancel_delegated_task(
-        self: &Arc<Self>,
-        command_id: &str,
-        parent_id: &str,
-        task_id: &str,
-        child_id: &str,
-        reason: &str,
-    ) -> Result<(), String> {
-        self.stop_delegated_tasks(child_id, command_id, Some(reason), None)
-            .await?;
-        let command = Command {
-            command_id: command_id.to_owned(),
-            thread_id: child_id.to_owned(),
-            kind: Kind::Stop {
-                reason: Some(reason.to_owned()),
-                stop_delegated: false,
-                cancels: Some((parent_id.to_owned(), task_id.to_owned())),
-            },
-        };
-        if let Some(error) = refusal(self.dispatch_command(command, None).await) {
-            return Err(error);
-        }
-        if let Err(error) = self.sync_delegated_child(child_id).await {
-            tracing::warn!(%error, child = child_id, "a delegated task could not be finalized");
-        }
-        Ok(())
-    }
-
-    /// Cancels a queued run of a delegated child (`queued-run.cancel`).
-    pub async fn cancel_delegated_queued_run(
-        self: &Arc<Self>,
-        command_id: &str,
-        child_id: &str,
-        run_id: &str,
-    ) -> Result<(), String> {
-        let command = Command {
-            command_id: command_id.to_owned(),
-            thread_id: child_id.to_owned(),
-            kind: Kind::QueuedRunCancel {
-                run_id: run_id.to_owned(),
-            },
-        };
-        refusal(self.dispatch_command(command, None).await).map_or(Ok(()), Err)
     }
 
     /// `stopDelegatedTasks`: each child of the thread's delegated tasks that still works stops,
@@ -737,7 +682,7 @@ impl Threads {
 
 /// The children of a thread's delegated tasks, once each: whether it still works
 /// (`childNeedsStop`) and whether it delegated tasks of its own.
-fn stopped_children(
+pub(super) fn stopped_children(
     transaction: &rusqlite::Transaction<'_>,
     thread_id: &str,
 ) -> rusqlite::Result<Vec<(String, bool, bool)>> {

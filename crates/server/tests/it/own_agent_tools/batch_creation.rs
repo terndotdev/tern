@@ -69,6 +69,27 @@ impl Fixture {
 
     // Own mode's listener has no live provider catalog in this fixture. Give the MCP dispatcher
     // a synthetic catalog and use the same authenticated caller and native command path.
+    pub(super) fn bind_caller(&mut self) -> TestResult {
+        let prepared = self
+            .own
+            .turns
+            .mcp
+            .session(PARENT)
+            .ok_or("missing fake session")?;
+        let token = prepared
+            .authorization_header
+            .strip_prefix("Bearer ")
+            .ok_or("missing fake bearer")?;
+        self.caller = self
+            .own
+            .turns
+            .mcp
+            .resolve(token)
+            .ok_or("unbound fake caller")?
+            .0;
+        Ok(())
+    }
+
     /// Saves `defaults` as the calling thread's project's own new-thread defaults.
     pub(super) async fn project_defaults(&mut self, defaults: Value) -> TestResult {
         let reply = call(
@@ -388,5 +409,19 @@ async fn batch_creation_requires_the_live_thread_caller_and_validates_limits() -
         .invoke("tool_search", json!({"query": TOOL}), &options)
         .await?;
     assert_eq!(success(&search)["tools"][0]["name"], TOOL);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delegation_needs_the_bound_session_even_for_the_same_provider() -> TestResult {
+    let mut fixture = Fixture::open().await?;
+    fixture.start().await?;
+    let input = json!({"task":"Synthetic task","clientRequestId":"dispatch-owner"});
+    let denied = fixture.invoke("delegate_task", input.clone()).await;
+    assert_eq!(refusal(&denied)?["code"], "capability_denied");
+    assert!(fixture.own.threads.open_delegated_tasks(PARENT)?.is_empty());
+    fixture.bind_caller()?;
+    let accepted = fixture.invoke("delegate_task", input).await;
+    assert!(success(&accepted)["taskId"].is_string());
     Ok(())
 }

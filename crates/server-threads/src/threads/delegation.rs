@@ -26,6 +26,8 @@ use super::thread::{self, Thread, iso};
 use super::{Threads, Undefined, commit, control, effects, insert_receipt, read_receipt, records};
 use crate::turns::{ids, intake};
 
+mod cancel;
+pub use cancel::{Cancellation, DelegationFailure, stable_command_id};
 pub(crate) mod commands;
 pub(crate) mod completion;
 mod follow;
@@ -105,6 +107,8 @@ pub struct Delegated {
 pub enum DelegationError {
     /// `ThreadManagementProviderInstanceDisabledError`: the instance is off for the project.
     Disabled(String),
+    /// The caller lost ownership or no longer has the requested modes.
+    Denied(&'static str, String),
     /// The command was refused, with why.
     Refused(String),
 }
@@ -724,6 +728,23 @@ impl Threads {
     /// `delegated_task.request`: the task and its child thread, written or replayed from the
     /// receipt. A child run that waits on a worktree is prepared in the background.
     pub async fn delegate(self: &Arc<Self>, input: &Value) -> Result<Delegated, DelegationError> {
+        self.dispatch_delegation(input, None).await
+    }
+
+    /// Native MCP dispatch carries the authenticated caller outside the command payload.
+    pub async fn delegate_from(
+        self: &Arc<Self>,
+        caller: &tern_server_mcp::ThreadCaller,
+        input: &Value,
+    ) -> Result<Delegated, DelegationError> {
+        self.dispatch_delegation(input, Some(caller.clone())).await
+    }
+
+    async fn dispatch_delegation(
+        self: &Arc<Self>,
+        input: &Value,
+        caller: Option<tern_server_mcp::ThreadCaller>,
+    ) -> Result<Delegated, DelegationError> {
         let Some(request) = Request::decode(input) else {
             return Err(DelegationError::Refused(
                 "The delegated task request does not match its schema.".to_owned(),
@@ -732,13 +753,11 @@ impl Threads {
         let settings = self.turns.settings();
         let this = self.clone();
         let blocking = request.clone();
-        let committed =
-            tokio::task::spawn_blocking(move || this.commit_delegation(&blocking, &settings))
-                .await
-                .map_err(|error| {
-                    DelegationError::Refused(format!("The delegation ended: {error}"))
-                })?
-                .map_err(|error: rusqlite::Error| DelegationError::Refused(error.to_string()))??;
+        let committed = tokio::task::spawn_blocking(move || {
+            this.commit_delegation(&blocking, &settings, caller.as_ref())
+        })
+        .await
+        .map_err(|error| DelegationError::Refused(format!("The delegation ended: {error}")))??;
         if let Some((run_id, project_id)) = &committed.preparing
             && let Some(strategy) = request
                 .workspace_strategy
@@ -768,16 +787,35 @@ impl Threads {
         &self,
         request: &Request,
         settings: &Value,
-    ) -> rusqlite::Result<Result<Committed, DelegationError>> {
-        self.db.write(|transaction| {
-            let written = write(transaction, request, settings, self.turns.as_ref())?;
-            Ok(written.map(|(committed, undefined)| {
-                for (sequence, keys) in undefined {
-                    self.db.note_undefined(sequence, keys);
+        caller: Option<&tern_server_mcp::ThreadCaller>,
+    ) -> Result<Committed, DelegationError> {
+        let dispatch = |tx: &Transaction<'_>| write(tx, request, settings, self.turns.as_ref());
+        let written = if let Some(caller) = caller {
+            self.as_delegator(caller, |tx, owner, _| {
+                if request.parent_thread_id != caller.thread_id {
+                    return Err(DelegationFailure::denied());
                 }
-                committed
-            }))
-        })
+                let limit = DelegationFailure::limit(owner)?;
+                if let Some(mode) = limit.exceeded(&request.runtime_mode, &request.interaction_mode)
+                {
+                    return Err(DelegationFailure {
+                        code: super::metadata::mode_code(mode),
+                        message: "Child modes exceed the calling thread's current modes.".into(),
+                    });
+                }
+                Ok(dispatch(tx)?)
+            })
+            .map_err(|error| DelegationError::Denied(error.code, error.message))?
+        } else {
+            self.db
+                .write(dispatch)
+                .map_err(|error| DelegationError::Refused(error.to_string()))?
+        };
+        let (committed, undefined) = written?;
+        for (sequence, keys) in undefined {
+            self.db.note_undefined(sequence, keys);
+        }
+        Ok(committed)
     }
 
     /// A task and the progress used by completion, from the same snapshot. An unfinished
