@@ -262,6 +262,25 @@ impl UpdateSettingsInput {
         Self::upsert_instance(instance, config.into())
     }
 
+    /// Grant access only for the entry the client reviewed. An implicit
+    /// default has no saved entry. Older servers reject the new operation,
+    /// so callers must surface that failure and never retry as an upsert.
+    pub fn allow_usage_access_if_unchanged(
+        instance_id: &str,
+        driver: &str,
+        expected: Option<&serde_json::Value>,
+    ) -> Self {
+        Self {
+            patch: SettingsPatch::default(),
+            provider_instance_mutation: Some(serde_json::json!({
+                "operation": "allowUsageAccessIfUnchanged",
+                "instanceId": instance_id,
+                "driver": driver,
+                "expected": expected,
+            })),
+        }
+    }
+
     /// Saves `instance` as one provider instance's settings, whole.
     pub fn upsert_instance(instance_id: &str, instance: serde_json::Value) -> Self {
         Self {
@@ -576,6 +595,42 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn usage_confirmation_requires_a_distinct_operation_even_for_defaults() {
+        // Older servers decode the operation before applying the request.
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "operation", rename_all = "camelCase")]
+        enum LegacyMutation {
+            Create,
+            Upsert,
+            Remove,
+        }
+        let saved = json!({"driver":"codex"});
+        for expected in [None, Some(&saved)] {
+            let input =
+                UpdateSettingsInput::allow_usage_access_if_unchanged("codex", "codex", expected);
+            let wire = serde_json::to_value(input).unwrap();
+            assert_eq!(
+                wire,
+                json!({"patch": {}, "providerInstanceMutation": {
+                    "operation": "allowUsageAccessIfUnchanged", "instanceId": "codex",
+                    "driver": "codex", "expected": expected
+                }})
+            );
+            assert!(
+                serde_json::from_value::<LegacyMutation>(wire["providerInstanceMutation"].clone())
+                    .is_err()
+            );
+        }
+        for input in [
+            UpdateSettingsInput::upsert_instance("codex", saved),
+            UpdateSettingsInput::remove_instance("codex"),
+        ] {
+            serde_json::from_value::<LegacyMutation>(input.provider_instance_mutation.unwrap())
+                .unwrap();
+        }
+    }
 
     #[test]
     fn missing_settings_and_automatic_are_distinct() {
