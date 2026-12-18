@@ -2,6 +2,7 @@
 //! failure names the input and runs again the same way.
 
 mod identity;
+mod js;
 mod legacy;
 mod paging;
 mod projection;
