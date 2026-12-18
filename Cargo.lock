@@ -8563,6 +8563,7 @@ name = "tern-git-view"
 version = "0.0.0"
 dependencies = [
  "gpui-kit",
+ "jiff",
  "serde_json",
  "tern-backend",
  "tern-core",
