@@ -64,7 +64,7 @@ fn own(tag: &str) -> Option<&'static str> {
         "previewAutomation.subscribeRequests"
         | "previewAutomation.report"
         | "previewAutomation.respond" => Some(PREVIEW_OPERATE),
-        "server.checkClaudeAccount" => Some(PROVIDERS_MANAGE),
+        "server.checkClaudeAccount" | "provider.auth.selectAccount" => Some(PROVIDERS_MANAGE),
         _ => None,
     }
 }
@@ -290,6 +290,16 @@ mod tests {
 
     fn held(scopes: &[&str]) -> Vec<String> {
         scopes.iter().map(|&scope| scope.to_owned()).collect()
+    }
+
+    #[test]
+    fn account_selection_requires_provider_management() {
+        let tag = "provider.auth.selectAccount";
+        assert_eq!(
+            missing(tag, None, &held(&[SETTINGS_WRITE])),
+            Some(PROVIDERS_MANAGE.into())
+        );
+        assert_eq!(missing(tag, None, &held(&[PROVIDERS_MANAGE])), None);
     }
 
     #[test]
