@@ -29,6 +29,7 @@ usvg.workspace = true
 [dev-dependencies]
 # The example's code block and file are colored as the app colors them.
 gpui-kit = { workspace = true, features = ["tree-sitter-rust"] }
+tern-conversation = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

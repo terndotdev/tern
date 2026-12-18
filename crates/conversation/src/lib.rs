@@ -31,6 +31,8 @@ pub mod own_tools;
 pub mod questions;
 pub mod rewind;
 pub mod side_chat;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod thread;
 pub mod timeline;
 pub mod tool_output;

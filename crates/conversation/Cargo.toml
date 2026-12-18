@@ -12,6 +12,10 @@ layer = "feature"
 feature = "conversation"
 part = "logic"
 
+[features]
+# Fakes for tests and examples elsewhere.
+testing = []
+
 [dependencies]
 base64.workspace = true
 jiff.workspace = true
