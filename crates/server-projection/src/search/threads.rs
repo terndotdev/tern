@@ -1,22 +1,12 @@
 //! The agent's active thread search, with metadata hits ahead of message hits.
 
-use std::collections::HashMap;
+pub use tern_server_projection_model::search::threads::{Candidate, combine, metadata};
 
 use rusqlite::Connection;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tern_server_store::Source;
 
-use super::{DEFAULT_LIMIT, Input, Matcher, Refusal, message_matches, query, text};
-
-struct Candidate {
-    id: String,
-    project_id: String,
-    title: String,
-    branch: Option<String>,
-    project_title: String,
-    pull_requests: Vec<Value>,
-    updated_at: String,
-}
+use super::{DEFAULT_LIMIT, Input, Matcher, Refusal, message_matches, query};
 
 fn candidates(connection: &Connection, project: Option<&str>) -> rusqlite::Result<Vec<Candidate>> {
     let mut statement = connection.prepare_cached(
@@ -55,51 +45,6 @@ fn candidates(connection: &Connection, project: Option<&str>) -> rusqlite::Resul
         .collect()
 }
 
-impl Candidate {
-    fn score(&self, query: &str, matcher: &Matcher) -> Option<f64> {
-        let quality = |field: &str| {
-            if field.is_empty() {
-                return None;
-            }
-            if query::fold_search_query(field) == query {
-                return Some(2.0);
-            }
-            matcher
-                .grade(field, &text::units(field))
-                .ok()
-                .flatten()
-                .map(|matched| matched.quality)
-        };
-        let branch = self.branch.as_deref().unwrap_or_default();
-        let pr_score = self
-            .pull_requests
-            .iter()
-            .filter(|pr| pr["source"] != "stack-dismissed")
-            .filter_map(|pr| {
-                let number = pr["number"].as_u64()?;
-                let repository = pr["repository"].as_str().unwrap_or_default();
-                let title = pr["snapshot"]["title"].as_str().unwrap_or_default();
-                let url = pr["url"].as_str().unwrap_or_default();
-                if url.eq_ignore_ascii_case(query)
-                    || format!("{repository}#{number}").eq_ignore_ascii_case(query)
-                {
-                    return Some(2.0);
-                }
-                quality(&format!("#{number} {title}"))
-            })
-            .max_by(f64::total_cmp);
-        [
-            quality(&self.title),
-            quality(branch).map(|score| score * 0.65),
-            pr_score.map(|score| score * 0.65),
-            quality(&self.project_title).map(|score| score * 0.35),
-        ]
-        .into_iter()
-        .flatten()
-        .max_by(f64::total_cmp)
-    }
-}
-
 /// Find active top-level threads, with one result per thread and space for matching messages.
 pub fn search<S: Source>(
     store: &S,
@@ -115,20 +60,7 @@ pub fn search<S: Source>(
     }
     let matcher = Matcher::new(query)?;
     let candidates = store.view(|snapshot| candidates(snapshot, project))?;
-    let by_id: HashMap<_, _> = candidates
-        .iter()
-        .map(|row| (row.id.as_str(), row))
-        .collect();
-    let mut metadata: Vec<_> = candidates
-        .iter()
-        .filter_map(|row| row.score(&folded, &matcher).map(|score| (row, score)))
-        .collect();
-    metadata.sort_by(|(left, left_score), (right, right_score)| {
-        right_score
-            .total_cmp(left_score)
-            .then_with(|| right.updated_at.cmp(&left.updated_at))
-            .then_with(|| left.id.cmp(&right.id))
-    });
+    let metadata = metadata(&candidates, &folded, &matcher);
     let excluded: Vec<_> = metadata.iter().map(|(row, _)| row.id.as_str()).collect();
     let input = Input {
         query: query.to_owned(),
@@ -136,25 +68,6 @@ pub fn search<S: Source>(
         project_ids: project.map(|id| vec![id.to_owned()]),
         titles_only: false,
     };
-    let messages: Vec<_> = message_matches(store, &input, now, &excluded, false)?
-        .into_iter()
-        .filter_map(|hit| {
-            let row = by_id.get(hit["threadId"].as_str()?)?;
-            Some(json!({
-                "threadId": row.id, "projectId": row.project_id, "title": row.title,
-                "source": hit["source"], "snippet": hit["snippet"],
-                "messageCreatedAt": hit["messageCreatedAt"],
-            }))
-        })
-        .collect();
-    let reserved = messages.len().min(limit / 5);
-    Ok(metadata
-        .into_iter()
-        .take(limit - reserved)
-        .map(|(row, _)| json!({
-            "threadId": row.id, "projectId": row.project_id, "title": row.title, "source": "title",
-        }))
-        .chain(messages)
-        .take(limit)
-        .collect())
+    let hits = message_matches(store, &input, now, &excluded, false)?;
+    Ok(combine(&candidates, metadata, hits, limit))
 }
