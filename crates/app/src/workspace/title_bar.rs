@@ -20,6 +20,10 @@ const FULL_SCREEN_ROOM: f32 = 12.;
 /// How wide the settings page's own column is, below the bar's left part.
 const SETTINGS_COLUMN: f32 = 280.;
 
+/// The size of the bar's text, the app's name and the breadcrumb: upstream's
+/// `text-sm`.
+const BAR_TEXT: Rems = Rems(0.875);
+
 impl Workspace {
     /// The window's top bar, in place of the system title bar: the app and
     /// its sidebar controls beside the traffic lights, then what the main
@@ -35,16 +39,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = t(cx);
-        // The bar's left part is as wide as the column below it, and
-        // gpui-kit keeps the room for the traffic lights or the window
-        // controls inside it. In full screen on macOS its first item moves to
-        // where the sidebar's search icon is, from where gpui-kit starts it.
-        // Only that item moves, so the part's border stays over the column's.
-        let shift = if cfg!(target_os = "macos") && window.is_fullscreen() {
-            px(FULL_SCREEN_START - FULL_SCREEN_ROOM)
-        } else {
-            px(0.)
-        };
         // The column below draws its border inside its width, at the end of
         // the left part.
         let left_part = |sidebar_shown: bool, cx: &App| {
@@ -62,15 +56,26 @@ impl Workspace {
                 }
             });
         // The settings page has a column of its own below, and no thread.
+        // The left part stays empty, as wide as that column and with its
+        // border, so the bar still lines up with it.
         if self.settings.is_some() {
             return bar
-                .leading(
-                    px(SETTINGS_COLUMN),
-                    left_part(true, cx)
-                        .child(div().ml(shift).text_sm().font_semibold().child("tern")),
-                )
+                .leading(px(SETTINGS_COLUMN), left_part(true, cx))
                 .into_any_element();
         }
+        // The bar's left part is as wide as the column below it, and
+        // gpui-kit keeps the room for the traffic lights or the window
+        // controls inside it. In full screen on macOS its first item moves to
+        // where the sidebar's search icon is, from where gpui-kit starts it.
+        // Only that item moves, so the part's border stays over the column's.
+        let shift = if cfg!(target_os = "macos") && window.is_fullscreen() {
+            px(FULL_SCREEN_START - FULL_SCREEN_ROOM)
+        } else {
+            px(0.)
+        };
+        // The name and the breadcrumb rise together, so they share a
+        // baseline.
+        let rise = letter_rise(window, cx);
         let (title, context, settings) = match (self.draft.as_ref(), self.selected_thread()) {
             (Some(draft), _) => {
                 let project = self
@@ -147,11 +152,19 @@ impl Workspace {
                     cx.notify();
                 })),
             )
-            .child(div().text_sm().font_semibold().child("tern"))
+            .child(
+                div()
+                    .relative()
+                    .top(-rise)
+                    .text_size(BAR_TEXT)
+                    .font_semibold()
+                    .child("tern"),
+            )
             .child(div().flex_1());
         // Upstream's breadcrumb: the project's badge and name in muted text,
         // a slash, then the thread's title, all 14px; then 28px ghost icon
-        // buttons for what acts on it and for the panels.
+        // buttons for what acts on it and for the panels. Only its text rises
+        // to the name's baseline; the badge stays centered as an icon.
         bar.leading(sidebar_width, left)
             .child(
                 h_flex().size_full().child(
@@ -167,7 +180,7 @@ impl Workspace {
                             h_flex()
                                 .min_w_0()
                                 .gap_3()
-                                .text_sm()
+                                .text_size(BAR_TEXT)
                                 .font_medium()
                                 .children(context.map(|project| {
                                     h_flex()
@@ -179,11 +192,20 @@ impl Workspace {
                                             tern_sidebar_view::card::project_badge(&project, cx)
                                                 .size(px(14.)),
                                         )
-                                        .child(div().min_w_0().truncate().child(project))
+                                        .child(
+                                            div()
+                                                .relative()
+                                                .top(-rise)
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(project),
+                                        )
                                 }))
                                 .when(crumbs, |this| {
                                     this.child(
                                         div()
+                                            .relative()
+                                            .top(-rise)
                                             .flex_none()
                                             .font_weight(FontWeight::NORMAL)
                                             .text_color(theme.muted_foreground)
@@ -192,6 +214,8 @@ impl Workspace {
                                 })
                                 .child(
                                     div()
+                                        .relative()
+                                        .top(-rise)
                                         .min_w_0()
                                         .max_w(px(TITLE_WIDTH))
                                         .truncate()
@@ -274,10 +298,43 @@ impl Workspace {
     }
 }
 
+/// How far the bar's text rises from the middle of its line, so that its
+/// lowercase letters, not its line box, look centered with the window buttons
+/// and the sidebar toggle beside it.
+///
+/// A line places its text by the font's ascent and descent, which leaves the
+/// middle of the x-height `(ascent - descent - x-height) / 2` below the
+/// middle of the line: about 1.6px for the 14px system font on macOS, and a
+/// different amount for each platform's UI font, so it is read from the font
+/// rather than written down. A font that gives no x-height keeps its line
+/// centered.
+fn letter_rise(window: &Window, cx: &App) -> Pixels {
+    let text = window.text_system();
+    let size = BAR_TEXT.to_pixels(window.rem_size());
+    let name = text.resolve_font(&Font {
+        weight: FontWeight::SEMIBOLD,
+        ..font(cx.theme().font_family.clone())
+    });
+    let x_height = text.x_height(name, size);
+    if x_height <= px(0.) {
+        return px(0.);
+    }
+    // Platforms give the descent as a distance below the baseline, negative.
+    let descent = text.descent(name, size).abs();
+    // gpui-kit centers the bar's content above the bar's bottom border, so
+    // half a border higher than the traffic lights, which sit in the middle
+    // of the whole bar. Rising half a border less puts the letters between
+    // the two, within a device pixel of both on a 2x screen.
+    (text.ascent(name, size) - descent - x_height - px(BAR_BORDER)) / 2.
+}
+
 /// Where macOS draws the traffic lights in the window, as upstream's
 /// desktop app places them: 16px in, centered in the top bar (the buttons
 /// are 14px across).
 pub const TRAFFIC_LIGHT_POSITION: (f32, f32) = (16., TOP_BAR_HEIGHT / 2. - 7.);
+
+/// The bottom border gpui-kit's title bar draws inside its height.
+const BAR_BORDER: f32 = 1.;
 
 /// The top bar's icon buttons, upstream's `size-7`.
 pub(super) const BAR_BUTTON: f32 = 28.;
