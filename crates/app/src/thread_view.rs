@@ -857,6 +857,7 @@ impl ThreadView {
     }
 
     /// Where the composer was last drawn, in window coordinates.
+    #[cfg(test)]
     pub fn composer_bounds(&self) -> Bounds<Pixels> {
         self.composer_bounds.get()
     }

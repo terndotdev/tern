@@ -69,6 +69,7 @@ use crate::{
 use tern_backend::{Backend, ConnectionStatus, Event};
 use tern_conversation_view::file_panel::{self, FilePanel};
 use tern_devices_view::device_panel::{DeviceInput, DevicePanel};
+use tern_devices_view::mini_player::Host as _;
 use tern_git_view::changes_panel::{ChangesEvent, ChangesPanel};
 use tern_git_view::text::t as git_text;
 use tern_search_view::palette::{FilePicker, Host as _};

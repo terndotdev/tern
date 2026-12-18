@@ -1,8 +1,8 @@
 use gpui_kit::{AnyWindowHandle, TestAppContext, VisualTestContext};
+use tern_devices_view::mini_player::{Host as _, RELEASE_DELAY};
 use tern_protocol::ids::ThreadId;
 use tern_work_board::spot::Spot;
 
-use super::RELEASE_DELAY;
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, open_window};
 
@@ -12,7 +12,7 @@ fn run(test: &str) {
 
 /// The separate window the workspace holds now.
 fn separate(this: &Workspace) -> Option<AnyWindowHandle> {
-    this.floating.window.as_ref().map(|open| open.window)
+    this.floating.window()
 }
 
 /// Whether `window` is still open.

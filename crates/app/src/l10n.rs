@@ -235,10 +235,6 @@ pub struct Strings {
     pub surface_needs_git: &'static str,
     pub surface_needs_pull_request: &'static str,
     pub surface_needs_this_mac: &'static str,
-    /// The floating player's actions.
-    pub back_to_panel: &'static str,
-    pub close_floating: &'static str,
-    pub preview_window: fn(&str) -> String,
     pub choose_ellipsis: &'static str,
     pub reset_to_automatic: &'static str,
 
@@ -522,9 +518,6 @@ pub static EN: Strings = Strings {
     surface_needs_git: "Available for Git repositories.",
     surface_needs_pull_request: "No pull request on this branch yet.",
     surface_needs_this_mac: "Available for a server on this Mac.",
-    back_to_panel: "Open in Right Panel",
-    close_floating: "Close Floating Preview",
-    preview_window: |name| format!("Preview — {name}"),
     choose_ellipsis: "Choose…",
     reset_to_automatic: "Reset to Automatic",
 
@@ -802,9 +795,6 @@ pub static KO: Strings = Strings {
     surface_needs_git: "Git 저장소에서 쓸 수 있어요.",
     surface_needs_pull_request: "이 브랜치에는 아직 풀 리퀘스트가 없어요.",
     surface_needs_this_mac: "이 Mac에서 실행 중인 서버에서 쓸 수 있어요.",
-    back_to_panel: "오른쪽 패널에서 열기",
-    close_floating: "띄운 화면 닫기",
-    preview_window: |name| format!("미리 보기 — {name}"),
     choose_ellipsis: "선택…",
     reset_to_automatic: "자동으로 되돌리기",
 
