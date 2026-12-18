@@ -1,6 +1,8 @@
 //! The read model's invariants, each checked on many inputs drawn from a fixed seed, so a
 //! failure names the input and runs again the same way.
 
+mod identity;
+
 use std::collections::HashSet;
 
 use serde_json::{Value, json};

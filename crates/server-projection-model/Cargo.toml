@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-projection-model"
-description = "tern-server's read model as pure functions: shell rows into thread shells, the shell stream's items, thread search's grading, a message's composer context, the usage-limit recovery a thread arms, a pull request link's key and one turn item as getTurnItem sends it, with no I/O"
+description = "tern-server's read model as pure functions: shell rows into thread shells, the shell stream's items, thread search's grading, a message's composer context, the usage-limit recovery a thread arms, a pull request link's key, one turn item as getTurnItem sends it and a project's repository identity from its git output, with no I/O"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -24,6 +24,7 @@ tracing.workspace = true
 # `String.prototype.normalize`, which thread search folds queries and text with.
 unicode-normalization = "0.1"
 unicode-properties.workspace = true
+url.workspace = true
 
 [lints]
 workspace = true
