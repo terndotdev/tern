@@ -64,9 +64,16 @@ pub(crate) fn owner(
         return Ok(None);
     };
     let open = |task: &Record| at(task, "result").is_null() && at(task, "cancelledRunId").is_null();
+    // A notification stays with the original until its result is stored.
+    // An explicit continuation always follows its own source.
+    if source.is_none() && at(original, "result").is_null() {
+        return Ok(open(original).then_some(Owner::Original));
+    }
     if source.is_some() || message.notification.is_some() {
         let tag = match source {
             Some(run) => text(run, "delegatedTaskId"),
+            // This matches upstream on purpose (9677111b). Check only the
+            // latest tag, even if an older task is open. Revisit on a pin bump.
             None => runs
                 .iter()
                 .rev()
@@ -87,7 +94,7 @@ pub(crate) fn owner(
     if open(original) {
         return Ok(Some(Owner::Original));
     }
-    if source.is_some() || at(original, "result").is_null() {
+    if source.is_some() {
         return Ok(None);
     }
     let parent_runs = runs_of(tx, parent)?;

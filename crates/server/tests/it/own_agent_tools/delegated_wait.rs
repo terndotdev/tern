@@ -790,6 +790,14 @@ async fn the_parent_can_queue_and_cancel_a_follow_up_after_the_child_finishes() 
     assert_eq!(success(&retry)["runId"], queued["id"]);
     let task = queued["delegatedTaskId"].as_str().ok_or("untagged queue")?;
     assert_ne!(busy["delegatedTaskId"], task);
+    let sibling_input = json!({"threadId":child,"message":"Keep this turn","mode":"queue","clientRequestId":"keep"});
+    let sent = agent.invoke("tern_thread_send", sibling_input, &[]).await?;
+    let sibling = wait_run(&own, &child, 4, "queued").await?;
+    assert_eq!(success(&sent)["runId"], sibling["id"]);
+    let keep = sibling["delegatedTaskId"]
+        .as_str()
+        .ok_or("untagged sibling")?;
+    assert_ne!(task, keep);
     let cancel = json!({"taskId":task,"clientRequestId":"cancel-queued"});
     let stopped = agent.invoke("task_cancel", cancel.clone(), &[]).await?;
     assert_eq!(success(&stopped)["taskId"], task);
@@ -799,6 +807,17 @@ async fn the_parent_can_queue_and_cancel_a_follow_up_after_the_child_finishes() 
     let again = agent.invoke("task_cancel", cancel, &[]).await?;
     assert_eq!(success(&again)["taskId"], task);
     assert_eq!(saved_task(&own, task).await?, cancelled);
+    // Stop holds the other turn for Resume. Only the selected task loses
+    // its queued turns, even though the parent sent both messages.
+    let kept = own
+        .threads
+        .delegated_task("parent", keep)?
+        .ok_or("missing sibling")?;
+    assert_eq!(kept["runs"][0]["id"], sibling["id"]);
+    assert_eq!(kept["runs"][0]["status"], "queued");
+    assert_eq!(kept["runs"][0]["queueHeld"], true);
+    assert!(kept["task"]["result"].is_null());
+    assert_eq!(kept["task"]["completionDelivery"]["state"], "pending");
     let busy_id = busy["delegatedTaskId"].as_str().ok_or("active task")?;
     let ended = saved_task(&own, busy_id).await?;
     assert_eq!(ended["status"], "interrupted");

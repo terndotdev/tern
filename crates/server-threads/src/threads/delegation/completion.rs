@@ -1894,6 +1894,57 @@ mod tests {
     }
 
     #[test]
+    fn notification_ownership_checks_only_the_latest_tag_after_the_original_result() {
+        use super::super::followup::{Owner, owner};
+        let parent = coordinator(steers(), "running", "running");
+        let (_, child) = delegate(&parent.db, "initial", "always");
+        let mut notice =
+            super::super::follow::wake_message("notice".into(), "previous", &json!(1), &[]);
+        notice.delegated_completion = None;
+        notice.notification = Some(json!({"source":{"kind":"command"},"outcome":"completed"}));
+        parent
+            .db
+            .write(|tx| {
+                let thread = Child::read(tx, &child)?.unwrap().thread;
+                let original = tasks_of(tx, COORDINATOR)?.pop().unwrap();
+                let save = |task| {
+                    let update = task_event(COORDINATOR, task, NOW);
+                    crate::threads::append_events(tx, None, &[(&update, None)]).map(|_| ())
+                };
+                let older = task_with(&original, &[("id", json!("older"))]);
+                let latest = task_with(&original, &[("id", json!("latest"))]);
+                save(older)?;
+                save(latest.clone())?;
+                let runs = ["older", "latest"]
+                    .map(|id| schemas::ordered(&[("delegatedTaskId", json!(id))]));
+                let choose = |source: Option<&Record>| owner(tx, &thread, &notice, &runs, source);
+                assert!(matches!(choose(None)?, Some(Owner::Original)));
+                save(task_with(
+                    &original,
+                    &[("status", json!("completed")), ("result", json!("Done"))],
+                ))?;
+                assert!(matches!(choose(None)?,Some(Owner::Continue(id)) if id=="latest"));
+                for changes in [
+                    vec![("cancelledRunId", json!("cancelled"))],
+                    vec![
+                        ("status", json!("completed")),
+                        ("result", json!("Finished")),
+                    ],
+                ] {
+                    save(task_with(&latest, &changes))?;
+                    // A closed latest tag starts a new task even with an older task open.
+                    assert!(matches!(choose(None)?, Some(Owner::New(_))));
+                    assert!(choose(Some(&runs[1]))?.is_none());
+                    assert!(
+                        matches!(choose(Some(&runs[0]))?,Some(Owner::Continue(id)) if id=="older")
+                    );
+                }
+                Ok::<_, rusqlite::Error>(())
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn nested_wakes_and_pending_work_belong_to_the_requesting_task() {
         let parent = coordinator(steers(), "running", "running");
         let (original, child) = delegate(&parent.db, "nested", "always");
