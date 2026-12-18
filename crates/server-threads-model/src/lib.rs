@@ -7,11 +7,12 @@
 //! with the cut work it notes and the events its reconcile builds (`turns::recovery`,
 //! `turns::recovery::reconcile`, `turns::restart_note`), how provider-native subagents end when
 //! nothing will report on them (`turns::subagents`), what an adapter event becomes from the rows
-//! read for it (`turns::ingest`), what rewinding a thread to a checkpoint decides
-//! (`turns::rollback`), where a fresh context starts and what a provider switch hands over
-//! (`turns::boundary`, `turns::switch`), what `thread.fork` decides and what a fork's first run
-//! hands over (`turns::fork`), what a side chat's first message hands over (`turns::side_chat`),
-//! and what a title generation reads and its completion writes (`threads::titles`).
+//! read for it (`turns::ingest`), what a run decides while its events are ingested and when it
+//! settles (`turns::run`), what rewinding a thread to a checkpoint decides (`turns::rollback`), where a fresh context
+//! starts and what a provider switch hands over (`turns::boundary`, `turns::switch`), what
+//! `thread.fork` decides and what a fork's first run hands over (`turns::fork`), what a side
+//! chat's first message hands over (`turns::side_chat`), and what a title generation reads and
+//! its completion writes (`threads::titles`).
 //!
 //! They build on the thread commands' decisions, from what a command decides (`threads::plan`)
 //! to what a delegated task's progress, result and delivery decide (`threads::delegation`), which
