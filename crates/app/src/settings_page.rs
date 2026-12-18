@@ -1294,12 +1294,15 @@ impl SettingsPage {
                     ),
             )
             .child(
+                // 8px in and 8px down, as the thread sidebar's search row,
+                // so the two search icons sit in the same place.
                 div()
                     .flex_none()
-                    .p_3()
+                    .px_2()
+                    .py_2()
                     .border_b_1()
                     .border_color(theme.sidebar_border)
-                    .child(Input::new(&self.search).small().cleanable(true)),
+                    .child(look::search_input(&self.search, cx)),
             )
             .child(
                 v_flex()

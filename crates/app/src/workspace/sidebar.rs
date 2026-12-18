@@ -438,17 +438,10 @@ impl Workspace {
                 h_flex()
                     .gap_1()
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.search)
-                                .appearance(false)
-                                .prefix(
-                                    Icon::new(IconName::Search)
-                                        .small()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .mr_1(),
-                                )
-                                .cleanable(true),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(look::search_input(&self.search, cx)),
                     )
                     .child(
                         Button::new("sidebar-add-project")
