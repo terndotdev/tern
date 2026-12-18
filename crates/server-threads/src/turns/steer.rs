@@ -524,6 +524,9 @@ fn steering_records(
     if let Some(task) = &message.scheduled_task_id {
         stored.shift_insert(2, "scheduledTaskId".into(), json!(task));
     }
+    if let Some(completion) = &message.delegated_completion {
+        stored.insert("delegatedCompletion".into(), completion.clone());
+    }
     if let Some(notification) = &message.notification {
         stored.shift_insert(0, "notification".into(), notification.clone());
     }

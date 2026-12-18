@@ -62,6 +62,9 @@ impl Turns {
         {
             return Err(invalid());
         }
+        if turn.get("status").and_then(Value::as_str) == Some("completed") {
+            return Err(SteerFailed::TurnCompleted);
+        }
         let Some(session) = self.live_session(&session_id).await else {
             return Ok(());
         };

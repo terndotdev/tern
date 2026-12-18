@@ -56,58 +56,7 @@ use super::thread::iso;
 use crate::db::Database;
 use crate::turns::Turns;
 
-/// The message a steer that did not reach its turn is dispatched as again, with its id, so a
-/// retry cannot send it twice (`EffectWorker`): to start at once when the turn had completed,
-/// or queued when the provider declined it or it is an automatic message. Upstream also keeps
-/// a declined steer's place among the runs queued before it (`steerFollowUpAfterRunOrdinal`)
-/// and leaves a held queue held for it (`steerFollowUpOfRunId`); own mode queues it last.
-fn steer_follow_up(
-    message: &serde_json::Map<String, serde_json::Value>,
-    declined: bool,
-) -> crate::turns::intake::Message {
-    let text = |key: &str| {
-        message
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-    };
-    let notification = message
-        .get("notification")
-        .filter(|value| !value.is_null())
-        .cloned();
-    crate::turns::intake::Message {
-        message_id: text("id").unwrap_or_default(),
-        text: text("text").unwrap_or_default(),
-        attachments: message
-            .get("attachments")
-            .and_then(serde_json::Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
-        created_by: text("createdBy").unwrap_or_default(),
-        creation_source: text("creationSource").unwrap_or_default(),
-        prepare: None,
-        title_seed: None,
-        queue: declined || notification.is_some(),
-        delivery_intent: None,
-        notification,
-        delegated_completion: None,
-        restart_continuation_of: None,
-        manual_continuation_of: None,
-        usage_limit_continuation_of: None,
-        usage_limit_recovery_request_id: None,
-        switch: None,
-        fork: None,
-        import: None,
-        fresh_context: false,
-        scheduled_task_id: text("scheduledTaskId"),
-        explicit_queue: false,
-        steer: None,
-        sender_thread_id: text("senderThreadId"),
-        explicit_steer: None,
-        context: message.get("context").cloned(),
-        limit: None,
-    }
-}
+mod steer;
 
 /// The worker id own mode leases effects under.
 const WORKER: &str = "tern-server";
@@ -392,27 +341,14 @@ pub fn run(
                     })
             }
             "provider-turn.steer" => {
-                let steered = tokio::runtime::Handle::current()
-                    .block_on(turns.steer(thread_id, &claimed.request));
-                match steered {
-                    Ok(()) => Ok(()),
-                    Err(crate::turns::SteerFailed::Other(error)) => Err(error),
-                    Err(failed) => {
-                        let declined = failed == crate::turns::SteerFailed::Declined;
-                        let message_id = field("messageId");
-                        let message = db.read(|transaction| {
-                            super::control::message(transaction, thread_id, &message_id)
-                        })?;
-                        if let Some(message) = message {
-                            dispatch(&Command {
-                                command_id: format!("command:steer-follow-up:{}", claimed.id),
-                                thread_id: thread_id.to_owned(),
-                                kind: Kind::Message(Box::new(steer_follow_up(&message, declined))),
-                            });
-                        }
-                        Ok(())
-                    }
+                let queued = steer::deliver_steer(db, thread_id, &claimed, turns.as_ref(), || {
+                    tokio::runtime::Handle::current()
+                        .block_on(turns.steer(thread_id, &claimed.request))
+                })?;
+                if queued {
+                    turns.start_queued(thread_id, &Default::default());
                 }
+                continue;
             }
             "provider-runtime.continue" => {
                 continued = true;
@@ -531,34 +467,5 @@ pub fn run(
         if plan_queued {
             turns.start_queued(thread_id, &crate::turns::queue::Options::default());
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::steer_follow_up;
-
-    #[test]
-    fn a_steer_that_missed_its_turn_starts_one_and_a_declined_one_queues() {
-        let message = json!({
-            "id": "m-1",
-            "text": "also check the tests",
-            "attachments": [],
-            "createdBy": "user",
-            "creationSource": "web",
-            "scheduledTaskId": "task-1",
-        });
-        let message = message.as_object().unwrap();
-        let missed = steer_follow_up(message, false);
-        assert_eq!(missed.message_id, "m-1");
-        assert_eq!(missed.scheduled_task_id.as_deref(), Some("task-1"));
-        assert!(!missed.queue);
-        assert!(steer_follow_up(message, true).queue);
-        // An automatic message always queues.
-        let mut automatic = message.clone();
-        automatic.insert("notification".into(), json!({ "kind": "task" }));
-        assert!(steer_follow_up(&automatic, false).queue);
     }
 }
