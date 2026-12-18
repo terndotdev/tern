@@ -14,6 +14,7 @@ pub mod accounts;
 mod add_account;
 mod navigation;
 mod order;
+mod registrations;
 
 pub use navigation::AccountPageChanged;
 
@@ -256,7 +257,16 @@ impl ProvidersView {
             Some(server) => server.send(AccountRequest::Setup(call), cx),
             None => host::provider_setup(call, cx),
         };
-        let server = server.cloned();
+        self.follow_step(server.cloned(), instance, answer, cx);
+    }
+
+    fn follow_step(
+        &mut self,
+        server: Option<AccountServer>,
+        instance: String,
+        answer: Option<host::SetupAnswer>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(answer) = answer else {
             return;
         };
@@ -1410,11 +1420,35 @@ impl ProvidersView {
         let account = settings::account(service, provider, setup.auth.as_ref(), enabled, cli_login);
         // Claude's sign-in waits while an account is being added, which runs it.
         let busy = busy || (service == Service::Claude && host::claude_add_shown(cx).is_some());
-        let saved_binary = shown(cx).and_then(|state| saved_path(&state, service));
+        let state = shown(cx);
+        let saved_binary = state.as_ref().and_then(|state| saved_path(state, service));
+        let registrations = state.as_ref().and_then(|state| {
+            let auth = setup.auth.as_ref()?;
+            let accounts = auth.accounts.as_deref()?;
+            (service == Service::Codex
+                && auth.instance_id == instance
+                && settings::codex_mode(state.saved.get(instance)) == CodexMode::Managed
+                && !accounts.is_empty())
+            .then_some((state, auth, accounts))
+        });
         let line: AnyElement = match &account.line {
-            // Whole: this is where the user looks to see who is signed in.
-            AccountLine::SignedIn(Some(email)) => help_text(&(pt.signed_in_as)(email), cx),
-            AccountLine::SignedIn(None) => help_text(pt.signed_in, cx),
+            // Keep the current connection visible even when its row is scrolled away.
+            AccountLine::SignedIn(email) => {
+                let active =
+                    registrations.and_then(|(_, _, accounts)| accounts.iter().find(|a| a.active));
+                match active.map(|a| a.display_name.as_str()).or(email.as_deref()) {
+                    Some(name) if registrations.is_some() => div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(crate::email::text_with(
+                            &(pt.signed_in_as)(name),
+                            registrations::email(name),
+                        ))
+                        .into_any_element(),
+                    Some(name) => help_text(&(pt.signed_in_as)(name), cx),
+                    None => help_text(pt.signed_in, cx),
+                }
+            }
             AccountLine::Starting => help_text(pt.starting, cx),
             AccountLine::Verifying => help_text(pt.verifying, cx),
             AccountLine::FinishInBrowser => help_text(pt.finish_in_browser, cx),
@@ -1511,6 +1545,13 @@ impl ProvidersView {
                     AccountAction::RetrySignIn => {
                         Button::new(id).outline().small().label(pt.retry_sign_in)
                     }
+                    // With saved accounts below, distinguish interactive sign-in
+                    // from using an existing grant for the next turn.
+                    AccountAction::ChangeAccount | AccountAction::ChooseAccount
+                        if signed_in && registrations.is_some() =>
+                    {
+                        Button::new(id).outline().small().label(pt.retry_sign_in)
+                    }
                     AccountAction::ChangeAccount => {
                         Button::new(id).outline().small().label(pt.change_account)
                     }
@@ -1531,6 +1572,16 @@ impl ProvidersView {
                     .into_any_element()
             }));
         let mut extra: Vec<AnyElement> = Vec::new();
+        if let Some((state, auth, accounts)) = registrations {
+            let server = AccountServer::new(state, Some(instance));
+            extra.push(self.registrations(
+                server,
+                instance,
+                accounts,
+                busy || !enabled || auth.phase.is_active(),
+                cx,
+            ));
+        }
         if let Some(AuthInteraction::Credentials { id, fields }) = &account.step {
             extra.push(self.credentials_form(service, instance, id, fields, busy, window, cx));
         }
@@ -2051,6 +2102,9 @@ fn action_key(action: &AccountAction) -> &'static str {
 pub fn server_text(message: &str, cx: &App) -> String {
     let pt = pt(cx);
     match settings::known_message(message) {
+        Some(KnownMessage::CodexChanged) => pt.codex_changed.to_owned(),
+        Some(KnownMessage::CodexIdentity) => pt.codex_identity_unverified.to_owned(),
+        Some(KnownMessage::CodexWorkspace) => pt.codex_workspace_unavailable.to_owned(),
         Some(KnownMessage::AcpRuntimeMissing) => pt.acp_runtime_missing.to_owned(),
         Some(KnownMessage::AcpAuthFailed) => pt.acp_auth_failed.to_owned(),
         Some(KnownMessage::GoogleUnchecked) => pt.google_unchecked.to_owned(),

@@ -1176,6 +1176,9 @@ pub fn probe(path: &Path) -> PathKind {
 /// language: those of Google's ACP runtime and sign-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KnownMessage {
+    CodexChanged,
+    CodexIdentity,
+    CodexWorkspace,
     /// The server cannot find Claude Code's CLI, `claude`.
     ClaudeCliMissing,
     /// The Claude Agent SDK is not installed (`SDK_MISSING_MESSAGE` in
@@ -1203,7 +1206,15 @@ pub enum KnownMessage {
 /// Which [`KnownMessage`] the server's `message` is, if any.
 pub fn known_message(message: &str) -> Option<KnownMessage> {
     let message = message.trim();
-    if message.starts_with(CLAUDE_CLI_MISSING) {
+    if message
+        == "Could not access this ChatGPT workspace. Check its sharing permission and try again."
+    {
+        Some(KnownMessage::CodexWorkspace)
+    } else if message == "Could not verify this ChatGPT account and workspace. Sign in again." {
+        Some(KnownMessage::CodexIdentity)
+    } else if message == "The ChatGPT connection changed. Choose the account again." {
+        Some(KnownMessage::CodexChanged)
+    } else if message.starts_with(CLAUDE_CLI_MISSING) {
         Some(KnownMessage::ClaudeCliMissing)
     } else if message.starts_with(CLAUDE_SDK_MISSING) {
         Some(KnownMessage::ClaudeSdkMissing)
