@@ -598,3 +598,6 @@ fn installer_publishes_coupled_services_only_after_initialization() {
     assert!(Arc::ptr_eq(&first, &driver.installs().unwrap()));
     assert_eq!(reads.load(Ordering::Relaxed), initialized_reads);
 }
+
+#[cfg(unix)]
+mod selection;

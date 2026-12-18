@@ -90,6 +90,8 @@ pub struct ManagedSnapshot {
     host: Arc<Host>,
     instance_id: String,
     state: Mutex<State>,
+    /// A committed account change supersedes checks started before it.
+    account_revision: Mutex<u64>,
     /// One check at a time.
     refresh: tokio::sync::Mutex<()>,
     /// One usage read at a time.
@@ -136,6 +138,7 @@ impl ManagedSnapshot {
                 checked: false,
                 last_usage_report: None,
             }),
+            account_revision: Default::default(),
             refresh: tokio::sync::Mutex::new(()),
             usage: tokio::sync::Mutex::new(()),
             usage_queued: Mutex::new(None),
@@ -208,6 +211,17 @@ impl ManagedSnapshot {
         })
     }
 
+    /// Publish a newly selected account without waiting for an earlier
+    /// network check. Its result must not restore the old account.
+    pub(crate) fn selected_account(&self, auth: Value) {
+        let mut revision = lock(&self.account_revision);
+        *revision = revision.wrapping_add(1);
+        self.modify(|row| {
+            row["auth"] = auth;
+            true
+        });
+    }
+
     /// Changes the snapshot in place, as a driver learns something between checks; publishes
     /// when `change` says it changed something.
     pub fn modify(&self, change: impl FnOnce(&mut Value) -> bool) {
@@ -222,6 +236,7 @@ impl ManagedSnapshot {
     /// `applySnapshot`: checks when `force`, or when the instance is enabled and signed out
     /// (nothing else would notice a sign-in); otherwise answers the snapshot as it is.
     async fn apply(&self, force: bool, defer_failure: bool) -> Value {
+        let revision = *lock(&self.account_revision);
         let current = self.get();
         let signed_out =
             current["enabled"] == true && auth_text(&current, "status") == Some("unauthenticated");
@@ -230,6 +245,10 @@ impl ManagedSnapshot {
         }
         let usage_before = usage_limits::limits_of(&current).cloned();
         let probed = self.check.check(defer_failure).await;
+        let current_revision = lock(&self.account_revision);
+        if *current_revision != revision {
+            return self.get();
+        }
         // One failed periodic check over a ready provider is often passing; check again first.
         if defer_failure
             && probed["status"] == "error"

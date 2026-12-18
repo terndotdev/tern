@@ -26,6 +26,7 @@ tern-ui.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
 # The examples show the settings, the model picker, the usage limits and the
 # new-thread defaults on a fake server's providers, with no server behind them.
 tern-backend = { workspace = true, features = ["testing"] }

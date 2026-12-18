@@ -8,6 +8,8 @@
 //! laid out as the rest of tern's settings. What each card shows and offers
 //! is decided in `tern_providers::provider_settings`.
 
+#[cfg(test)]
+mod account_dialog_tests;
 pub mod accounts;
 mod add_account;
 mod navigation;
@@ -38,7 +40,9 @@ use tern_providers::provider_settings::{
     GoogleVia, InstallAction, InstallLine, KnownMessage, PathCheck, Service, Status, Tone,
 };
 
-use crate::host::{self, ProvidersShown, ProvidersState, SetupState};
+use crate::host::{
+    self, AccountRequest, AccountServer, ProvidersShown, ProvidersState, SetupState,
+};
 use crate::prefs::Prefs;
 use crate::text::{ProviderStrings, t};
 use crate::usage::{codex_icon, provider_icon};
@@ -243,8 +247,17 @@ impl ProvidersView {
     /// Sends a setup step for an instance and shows why it failed, if it
     /// did.
     fn run(&mut self, call: SetupCall, cx: &mut Context<Self>) {
+        self.run_on(None, call, cx);
+    }
+
+    fn run_on(&mut self, server: Option<&AccountServer>, call: SetupCall, cx: &mut Context<Self>) {
         let instance = call.instance().to_owned();
-        let Some(answer) = host::provider_setup(call, cx) else {
+        let answer = match server {
+            Some(server) => server.send(AccountRequest::Setup(call), cx),
+            None => host::provider_setup(call, cx),
+        };
+        let server = server.cloned();
+        let Some(answer) = answer else {
             return;
         };
         self.busy.insert(instance.clone());
@@ -254,6 +267,10 @@ impl ProvidersView {
             let result = answer.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy.remove(&instance);
+                if server.is_some_and(|s| s.current(cx).is_none()) {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
@@ -421,8 +438,14 @@ impl ProvidersView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(state) = shown(cx) else { return };
+        let mut server = AccountServer::new(&state, Some(&instance));
+        server.sign_out =
+            settings::provider(state.providers.as_deref().unwrap_or_default(), &instance)
+                .and_then(|p| p.auth.clone());
         let view = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, cx| {
+            let server = server.clone();
             let (view, instance, pt) = (view.clone(), instance.clone(), pt(cx));
             tern_ui::surfaces::alert(alert, cx)
                 .title((pt.sign_out_title)(name(service)))
@@ -435,7 +458,9 @@ impl ProvidersView {
                     let input = SetupInput {
                         instance_id: instance.clone(),
                     };
-                    let _ = view.update(cx, |view, cx| view.run(SetupCall::SignOut(input), cx));
+                    let _ = view.update(cx, |view, cx| {
+                        view.run_on(Some(&server), SetupCall::SignOut(input), cx)
+                    });
                     true
                 })
         });
@@ -475,8 +500,11 @@ impl ProvidersView {
                 }
             }
             InstallAction::Remove => {
+                let Some(state) = shown(cx) else { return };
+                let server = AccountServer::new(&state, Some(&instance));
                 let view = cx.weak_entity();
                 window.open_alert_dialog(cx, move |alert, _, cx| {
+                    let server = server.clone();
                     let (view, instance, pt) = (view.clone(), instance.clone(), pt(cx));
                     let (title, body) = if service == Service::Claude {
                         (pt.claude_sdk_remove_title, pt.claude_sdk_remove_body)
@@ -495,7 +523,7 @@ impl ProvidersView {
                                 instance_id: instance.clone(),
                             };
                             let _ = view.update(cx, |view, cx| {
-                                view.run(SetupCall::RemoveInstall(input), cx)
+                                view.run_on(Some(&server), SetupCall::RemoveInstall(input), cx)
                             });
                             true
                         })
@@ -506,9 +534,10 @@ impl ProvidersView {
 
     /// Asks before adding Google, then adds its default Antigravity instance:
     /// local `agy` CLI mode on this Mac, or the server-managed runtime remotely.
-    fn confirm_add_google(local: bool, window: &mut Window, cx: &mut App) {
+    fn confirm_add_google(server: AccountServer, local: bool, window: &mut Window, cx: &mut App) {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let pt = pt(cx);
+            let server = server.clone();
             tern_ui::surfaces::alert(alert, cx)
                 .title(pt.add_google_title)
                 .description(pt.add_google_body)
@@ -522,16 +551,22 @@ impl ProvidersView {
                         GoogleMode::Managed
                     };
                     let (id, instance) = settings::google_to_add_in(mode);
-                    host::save_provider_instance(id, instance, cx);
+                    server.send(AccountRequest::Add(id.into(), instance), cx);
                     true
                 })
         });
     }
 
     /// Asks before removing Google, then forgets its instance's settings.
-    fn confirm_remove_google(instance: String, window: &mut Window, cx: &mut App) {
+    fn confirm_remove_google(
+        server: AccountServer,
+        instance: String,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (pt, instance) = (pt(cx), instance.clone());
+            let server = server.clone();
             tern_ui::surfaces::alert(alert, cx)
                 .title(pt.remove_google_title)
                 .description(pt.remove_google_body)
@@ -540,7 +575,7 @@ impl ProvidersView {
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
-                    host::remove_provider_instance(&instance, cx);
+                    server.send(AccountRequest::Remove(instance.clone()), cx);
                     true
                 })
         });
@@ -548,14 +583,13 @@ impl ProvidersView {
 
     /// Opens the ChatGPT account picker for Codex.
     fn open_picker(&mut self, instance: String, window: &mut Window, cx: &mut Context<Self>) {
-        let methods = shown(cx)
-            .and_then(|state| {
-                state
-                    .setup
-                    .get(&instance)
-                    .and_then(|setup| setup.auth.as_ref())
-                    .and_then(|auth| auth.methods.clone())
-            })
+        let Some(state) = shown(cx) else { return };
+        let server = AccountServer::new(&state, Some(&instance));
+        let methods = state
+            .setup
+            .get(&instance)
+            .and_then(|setup| setup.auth.as_ref())
+            .and_then(|auth| auth.methods.clone())
             .unwrap_or_default();
         let picker = cx.new(|_| AccountPicker {
             chosen: settings::picked_account(&methods, None),
@@ -571,6 +605,11 @@ impl ProvidersView {
                 .iter()
                 .any(|method| method.id == chosen && method.can_remove == Some(true));
             let (start, remove) = (view.clone(), view.clone());
+            let mut start_server = server.clone();
+            // The last option ("another account") is also offered by
+            // older servers that do not list it among their profiles.
+            start_server.method = state.methods.iter().find(|m| m.id == chosen).cloned();
+            let remove_server = start_server.clone();
             let (start_instance, remove_instance) = (instance.clone(), instance.clone());
             let (start_chosen, remove_chosen) = (chosen.clone(), chosen.clone());
             let remove_picker = picker.clone();
@@ -585,13 +624,20 @@ impl ProvidersView {
                                     .ghost()
                                     .label(pt.picker_remove)
                                     .on_click(move |_, _, cx| {
+                                        if remove_server.current(cx).is_none() {
+                                            return;
+                                        }
                                         let input =
                                             tern_protocol::provider_setup::AuthRemoveMethodInput {
                                                 instance_id: remove_instance.clone(),
                                                 method_id: remove_chosen.clone(),
                                             };
                                         let _ = remove.update(cx, |view, cx| {
-                                            view.run(SetupCall::RemoveAccount(input), cx)
+                                            view.run_on(
+                                                Some(&remove_server),
+                                                SetupCall::RemoveAccount(input),
+                                                cx,
+                                            )
                                         });
                                         remove_picker.update(cx, |picker, cx| {
                                             picker
@@ -611,12 +657,19 @@ impl ProvidersView {
                                 .icon(codex_icon(14., cx))
                                 .label(pt.picker_continue)
                                 .on_click(move |_, window, cx| {
+                                    if start_server.current(cx).is_none() {
+                                        return;
+                                    }
                                     let input = AuthStartInput {
                                         instance_id: start_instance.clone(),
                                         method_id: Some(start_chosen.clone()),
                                     };
                                     let _ = start.update(cx, |view, cx| {
-                                        view.run(SetupCall::SignIn(input), cx)
+                                        view.run_on(
+                                            Some(&start_server),
+                                            SetupCall::SignIn(input),
+                                            cx,
+                                        )
                                     });
                                     window.close_dialog(cx);
                                 }),
@@ -817,16 +870,23 @@ impl ProvidersView {
                     )
                     .when(service == Service::Google && primary, |this| {
                         let id = id.clone();
+                        let server = AccountServer::new(state, Some(&id));
                         this.child(
                             look::icon_button("remove-google", Lucide::Trash, pt.remove_google)
                                 .disabled(!state.connected)
                                 .on_click(move |_, window, cx| {
-                                    Self::confirm_remove_google(id.clone(), window, cx)
+                                    Self::confirm_remove_google(
+                                        server.clone(),
+                                        id.clone(),
+                                        window,
+                                        cx,
+                                    )
                                 }),
                         )
                     })
                     .when(!primary, |this| {
                         let (id, title) = (id.clone(), title.clone());
+                        let server = AccountServer::new(state, Some(&id));
                         this.child(
                             look::icon_button(
                                 SharedString::from(format!("remove-{id}")),
@@ -835,7 +895,13 @@ impl ProvidersView {
                             )
                             .disabled(!state.connected)
                             .on_click(move |_, window, cx| {
-                                Self::confirm_remove_account(id.clone(), title.clone(), window, cx)
+                                Self::confirm_remove_account(
+                                    server.clone(),
+                                    id.clone(),
+                                    title.clone(),
+                                    window,
+                                    cx,
+                                )
                             }),
                         )
                     })
@@ -938,6 +1004,7 @@ impl ProvidersView {
             Service::Google => pt.other_accounts_google,
             _ => pt.other_accounts_codex,
         };
+        let server = AccountServer::new(state, None);
         let button = Button::new(SharedString::from(format!(
             "add-account-{}",
             service.driver()
@@ -947,7 +1014,7 @@ impl ProvidersView {
         .icon(Lucide::UserPlus)
         .label(pt.add_account)
         .disabled(!state.connected)
-        .on_click(move |_, window, cx| add_account::open(service, window, cx));
+        .on_click(move |_, window, cx| add_account::open(server.clone(), service, window, cx));
         row(
             pt.other_accounts,
             help_text(help, cx),
@@ -960,6 +1027,7 @@ impl ProvidersView {
     /// Asks before removing an account added beside the first, then forgets
     /// its instance's settings.
     fn confirm_remove_account(
+        server: AccountServer,
         instance: String,
         title: SharedString,
         window: &mut Window,
@@ -967,6 +1035,7 @@ impl ProvidersView {
     ) {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (pt, instance) = (pt(cx), instance.clone());
+            let server = server.clone();
             tern_ui::surfaces::alert(alert, cx)
                 .title((pt.remove_account_title)(&title))
                 .description(pt.remove_account_body)
@@ -975,7 +1044,7 @@ impl ProvidersView {
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
-                    host::remove_provider_instance(&instance, cx);
+                    server.send(AccountRequest::Remove(instance.clone()), cx);
                     true
                 })
         });
@@ -1038,7 +1107,10 @@ impl ProvidersView {
                     .disabled(!state.connected)
                     .on_click({
                         let local = state.local;
-                        move |_, window, cx| Self::confirm_add_google(local, window, cx)
+                        let server = AccountServer::new(state, Some(Service::Google.driver()));
+                        move |_, window, cx| {
+                            Self::confirm_add_google(server.clone(), local, window, cx)
+                        }
                     }),
             )
             .into_any_element()

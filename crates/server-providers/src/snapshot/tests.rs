@@ -244,3 +244,35 @@ async fn limits_are_read_again_once_a_window_resets() {
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     snapshot.close();
 }
+
+#[tokio::test]
+async fn a_late_check_cannot_publish_the_previous_account() {
+    struct Slow(Arc<Notify>);
+    impl Check for Slow {
+        fn initial(&self) -> Value {
+            ready("fake", "fake", "t0")
+        }
+        fn check(&self, _: bool) -> BoxFuture<'static, Value> {
+            let release = self.0.clone();
+            Box::pin(async move {
+                release.notified().await;
+                json!({"auth":{"profileId":"old"}})
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let release = Arc::new(Notify::new());
+    let snapshot = ManagedSnapshot::new(
+        "fake",
+        Arc::new(Slow(release.clone())),
+        host(dir.path(), &json!({})).unwrap(),
+    );
+    let changes = snapshot.subscribe();
+    let mut check = snapshot.refresh();
+    tokio::select! { biased; _ = &mut check => panic!("check did not wait"), _ = std::future::ready(()) => {} }
+    snapshot.selected_account(json!({"profileId":"new"}));
+    release.notify_one();
+    assert_eq!(check.await["auth"]["profileId"], "new");
+    assert_eq!(snapshot.get()["auth"]["profileId"], "new");
+    assert_eq!(changes.borrow()["auth"]["profileId"], "new");
+}

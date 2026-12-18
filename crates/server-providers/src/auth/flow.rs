@@ -373,6 +373,15 @@ impl AuthFlow {
         empty
     }
 
+    /// Serializes only the local commit of a prechecked selection with
+    /// sign-in and logout. Never wait for a browser flow or a token refresh.
+    pub(crate) fn idle_guard(&self, admission: &Access) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        let guard = self.lock.try_lock().ok()?;
+        let inner = lock(&self.inner);
+        (inner.operation == Operation::Idle && inner.owned.contains_key(&admission.id))
+            .then_some(guard)
+    }
+
     /// Whether a sign-in, sign-out or removal runs (`isChangingCredentials`).
     pub fn is_changing(&self) -> bool {
         lock(&self.inner).operation != Operation::Idle

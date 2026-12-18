@@ -131,3 +131,25 @@ pub fn verify(
         email: claims["email"].as_str().map(str::to_owned),
     })
 }
+
+/// Compare the retained, previously verified ID token with its protected
+/// session. These claims never authorize a new account or replace verify().
+pub(super) fn matches_saved_identity(record: &super::Record) -> bool {
+    let (Some(token), Some(issuer)) = (&record.id_token, &record.issuer) else {
+        return false;
+    };
+    let mut parts = token.split('.');
+    let (Some(header), Some(payload), Some(signature), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    !header.is_empty()
+        && !signature.is_empty()
+        && !issuer.is_empty()
+        && part(payload).is_ok_and(|claims| {
+            claims["iss"] == *issuer
+                && claims["sub"] == record.subject
+                && audience_matches(&claims["aud"], &record.client_id)
+        })
+}

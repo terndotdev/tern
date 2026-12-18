@@ -4,12 +4,13 @@
 //! as they change and puts its functions in [`Host`].
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_kit::{AnyView, App, Global, Window};
 use jiff::Timestamp;
 use tern_backend::SetupCall;
 use tern_protocol::ids::RunId;
-use tern_protocol::provider_setup::{AuthState, InstallState};
+use tern_protocol::provider_setup::{AuthMethod, AuthState, InstallState};
 use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::claude_accounts::{
@@ -31,6 +32,8 @@ pub struct SetupState {
 /// The active server's providers, as the AI services settings show them.
 #[derive(Debug, Clone, Default)]
 pub struct ProvidersState {
+    pub session: Option<tern_backend::Session>,
+    pub scope: AccountScope,
     /// The server key, independent of its editable display name.
     pub origin: String,
     /// Whether the server is connected, so a change can reach it.
@@ -57,6 +60,134 @@ pub struct ProvidersState {
 pub struct ProvidersShown(pub Option<ProvidersState>);
 
 impl Global for ProvidersShown {}
+
+/// A dialog may outlive Settings. Keep its connection and the incarnation
+/// of the selected row, including across a removal followed by a re-add.
+#[derive(Debug, Clone, Default)]
+pub struct AccountScope {
+    connection: Rc<()>,
+    rows: HashMap<String, Rc<()>>,
+}
+
+impl ProvidersShown {
+    pub fn publish(mut state: ProvidersState, cx: &mut App) {
+        state.scope = AccountScope::default();
+        let previous = cx
+            .try_global::<Self>()
+            .and_then(|shown| shown.0.as_ref())
+            .filter(|old| {
+                old.connected
+                    && state.connected
+                    && old.providers.is_some()
+                    && state.providers.is_some()
+                    && old.origin == state.origin
+                    && match (&old.session, &state.session) {
+                        (Some(a), Some(b)) => a.same_connection(b),
+                        (None, None) => true, // View examples without a backend.
+                        _ => false,
+                    }
+            });
+        if let Some(old) = previous {
+            state.scope.connection = old.scope.connection.clone();
+        }
+        let providers = state.providers.as_deref().unwrap_or_default();
+        for id in state
+            .saved
+            .keys()
+            .chain(providers.iter().map(|p| &p.instance_id))
+        {
+            let row = previous
+                .filter(|old| {
+                    old.saved.get(id) == state.saved.get(id)
+                        && driver(old, id) == driver(&state, id)
+                })
+                .and_then(|old| old.scope.rows.get(id))
+                .cloned()
+                .unwrap_or_default();
+            state.scope.rows.insert(id.clone(), row);
+        }
+        cx.set_global(Self(Some(state)));
+    }
+}
+
+fn driver<'a>(state: &'a ProvidersState, id: &str) -> Option<&'a Option<String>> {
+    state
+        .providers
+        .as_ref()?
+        .iter()
+        .find(|p| p.instance_id == id)
+        .map(|p| &p.driver)
+}
+
+#[derive(Clone)]
+pub struct AccountServer {
+    connection: Rc<()>,
+    row: Option<(String, Option<Rc<()>>)>,
+    pub(crate) method: Option<AuthMethod>,
+    pub(crate) sign_out: Option<tern_protocol::server::ProviderAuth>,
+}
+
+impl AccountServer {
+    pub(crate) fn new(state: &ProvidersState, instance: Option<&str>) -> Self {
+        Self {
+            connection: state.scope.connection.clone(),
+            method: None,
+            sign_out: None,
+            row: instance.map(|id| (id.to_owned(), state.scope.rows.get(id).cloned())),
+        }
+    }
+
+    pub fn current<'a>(&self, cx: &'a App) -> Option<&'a ProvidersState> {
+        let state = cx.try_global::<ProvidersShown>()?.0.as_ref()?;
+        if !state.connected
+            || state.providers.is_none()
+            || !Rc::ptr_eq(&self.connection, &state.scope.connection)
+            || state.session.as_ref().is_some_and(|s| !s.is_connected())
+        {
+            return None;
+        }
+        if let Some((id, row)) = &self.row {
+            if let Some(auth) = &self.sign_out
+                && state
+                    .providers
+                    .as_ref()?
+                    .iter()
+                    .find(|p| p.instance_id == *id)
+                    .and_then(|p| p.auth.as_ref())
+                    != Some(auth)
+            {
+                return None;
+            }
+            if let Some(method) = &self.method
+                && !state
+                    .setup
+                    .get(id)
+                    .and_then(|setup| setup.auth.as_ref())
+                    .and_then(|auth| auth.methods.as_ref())
+                    .is_some_and(|methods| methods.contains(method))
+            {
+                return None;
+            }
+            match (row, state.scope.rows.get(id)) {
+                (Some(a), Some(b)) if Rc::ptr_eq(a, b) => (),
+                (None, None) => (),
+                _ => return None,
+            }
+        }
+        Some(state)
+    }
+
+    pub(crate) fn send(&self, action: AccountRequest, cx: &mut App) -> Option<SetupAnswer> {
+        self.current(cx)?;
+        (host(cx)?.account_request)(self.clone(), action, cx)
+    }
+}
+
+pub enum AccountRequest {
+    Add(String, serde_json::Value),
+    Remove(String),
+    Setup(SetupCall),
+}
 
 /// Adding a Claude account, where Claude Code's card reads it.
 #[derive(Clone, Default)]
@@ -148,8 +279,7 @@ pub type SetupAnswer = oneshot::Receiver<Result<(), String>>;
 pub struct Host {
     /// Saves one provider instance's settings, whole, on the active server.
     pub save_provider_instance: fn(&str, serde_json::Value, &App),
-    /// Forgets one provider instance's settings on the active server.
-    pub remove_provider_instance: fn(&str, &App),
+    pub account_request: fn(AccountServer, AccountRequest, &mut App) -> Option<SetupAnswer>,
     /// Takes a step of setting a provider up on the active server. `None`
     /// when there is no server to send it to.
     pub provider_setup: fn(SetupCall, &App) -> Option<SetupAnswer>,
@@ -191,13 +321,6 @@ fn host(cx: &App) -> Option<Host> {
 pub fn save_provider_instance(instance: &str, settings: serde_json::Value, cx: &App) {
     if let Some(host) = host(cx) {
         (host.save_provider_instance)(instance, settings, cx);
-    }
-}
-
-/// Forgets one provider instance's settings on the active server.
-pub fn remove_provider_instance(instance: &str, cx: &App) {
-    if let Some(host) = host(cx) {
-        (host.remove_provider_instance)(instance, cx);
     }
 }
 

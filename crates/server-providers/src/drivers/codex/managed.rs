@@ -8,7 +8,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_server_codex::ManagedSpawn;
 use tern_server_codex::provider::chatgpt::{self, Failure, Record};
-use tern_server_codex::provider::managed::{Grant, Prepared};
+use tern_server_codex::provider::managed::{Grant, Prepared, TokenGrant};
 use tern_server_codex::provider::oauth::ChatGptAuth;
 use tern_server_codex::provider::probe::{self, Discovery, Launch};
 use tern_server_codex::provider::settings::{HomeLayout, Mode, Settings};
@@ -42,6 +42,7 @@ pub(super) struct Managed {
     pub(super) initialized: Arc<Initialized>,
     /// Each session process's grant, by the lease id its adapter gave.
     pub(super) leases: Mutex<Leases>,
+    pub(super) selection: tokio::sync::Mutex<u64>,
 }
 
 #[derive(Default)]
@@ -129,13 +130,14 @@ impl Managed {
 
     /// What stops a session's app-server when the sign-in changes: the adapter's processes of
     /// this instance.
-    fn session_stop(&self) -> Stop {
-        let shared = Arc::downgrade(&self.shared);
+    fn session_stop(self: &Arc<Self>) -> Stop {
+        let managed = Arc::downgrade(self);
         let id = self.id.clone();
         Arc::new(move || {
-            let stop = shared
-                .upgrade()
-                .and_then(|shared| shared.stop_processes.get().cloned());
+            let stop = managed.upgrade().and_then(|instance| {
+                instance.revoke();
+                instance.shared.stop_processes.get().cloned()
+            });
             let id = id.clone();
             Box::pin(async move {
                 if let Some(stop) = stop {
@@ -163,9 +165,78 @@ impl Managed {
     }
 
     /// The token the broker hands a process made for `profile_key`.
-    pub(super) async fn token(&self, profile_key: &str) -> Result<String, Failure> {
+    pub(super) async fn token(&self, grant: TokenGrant) -> Result<String, Failure> {
         let _admitted = self.admit(nothing_to_stop())?;
-        Ok(self.oauth.access(Some(profile_key)).await?.access_token)
+        self.oauth.grant_token(grant).await
+    }
+
+    pub(super) fn revoke(&self) {
+        let bindings: Vec<_> = self
+            .leases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .live
+            .values()
+            .map(|g| g.binding.clone())
+            .collect();
+        for binding in bindings {
+            binding.revoke();
+        }
+    }
+
+    pub(super) async fn select(
+        self: &Arc<Self>,
+        client: &str,
+        snapshot: Arc<crate::snapshot::ManagedSnapshot>,
+    ) -> Result<(), Failure> {
+        let changed = || Failure::new("select", CONNECTION_CHANGED);
+        if !self.enabled || self.flow.is_changing() {
+            return Err(changed());
+        }
+        let admission = self.flow.access(nothing_to_stop()).map_err(|_| changed())?;
+        let generation = *self.selection.lock().await;
+        let candidate = self
+            .oauth
+            .candidate(client, &self.shared.services.models_url)
+            .await?;
+        let (client, email) = candidate.identity();
+        let mut auth = json!({"status":"authenticated","type":"chatgpt","label":"ChatGPT","subscriptionSharing":true,"profileId":client});
+        if let Some(email) = email {
+            auth["email"] = json!(email);
+        }
+        // Once local storage starts, finish publication even if the
+        // requesting socket goes away. No network work under these locks.
+        let this = self.clone();
+        tokio::spawn(async move {
+            {
+                let mut active = this.selection.lock().await;
+                let _idle = this.flow.idle_guard(&admission).ok_or_else(changed)?;
+                if *active != generation {
+                    return Err(changed());
+                }
+                if !this.oauth.activate(candidate).await? {
+                    return Ok(());
+                }
+                *active = active.wrapping_add(1);
+                for grant in this
+                    .leases
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .live
+                    .values()
+                {
+                    grant.binding.retire();
+                }
+                snapshot.selected_account(auth);
+            }
+            this.flow.refresh_methods().await;
+            tokio::spawn(async move {
+                snapshot.refresh().await;
+            });
+            Ok(())
+        })
+        .await
+        .map_err(|_| changed())?
     }
 
     pub(super) async fn run_check(self: Arc<Self>) -> Value {
@@ -329,13 +400,21 @@ impl Managed {
                 }
             }
             this.shared.own_lease(&lease, &this.id);
+            let generation = *this.selection.lock().await;
             let prepared = this.prepare(this.session_stop()).await;
+            let active = this.selection.lock().await;
             let mut leases = this.leases.lock().unwrap_or_else(PoisonError::into_inner);
             leases.pending.remove(&lease);
             let ended = leases.ended.remove(&lease);
             let prepared = match prepared {
-                Ok(prepared) if !ended => prepared,
-                Ok(_) => return Err("The managed Codex lease ended.".to_owned()),
+                Ok(prepared) if !ended && generation == *active && !this.flow.is_changing() => {
+                    prepared
+                }
+                Ok(_) => {
+                    drop(leases);
+                    this.shared.disown_lease(&lease);
+                    return Err("The managed Codex lease ended.".to_owned());
+                }
                 Err(failure) => {
                     drop(leases);
                     this.shared.disown_lease(&lease);
@@ -343,6 +422,7 @@ impl Managed {
                 }
             };
             let spawn = ManagedSpawn {
+                binding: prepared.grant.binding.clone(),
                 command: prepared.command,
                 args: prepared.args,
                 home: prepared.home.display().to_string(),

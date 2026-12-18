@@ -6,6 +6,9 @@
 //! for its lifetime: the broker hands a token only to a request whose instance and profile match
 //! a live grant, and only while it stays live.
 
+mod binding;
+pub use binding::Binding;
+pub(crate) use binding::Running;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,9 +21,17 @@ use super::install::{Installs, Source};
 use super::settings::Settings;
 use crate::managed_token::{self, Token};
 
+/// Only the broker can construct a request for a particular live launch.
+pub struct TokenGrant {
+    pub(super) profile: String,
+    pub(super) binding: Binding,
+}
+
 /// Hands the token of `instance`'s connection with profile `profile_key`, as the broker asks.
 pub type Access = Arc<
-    dyn Fn(String, String) -> BoxFuture<'static, Result<Token, managed_token::Error>> + Send + Sync,
+    dyn Fn(String, TokenGrant) -> BoxFuture<'static, Result<Token, managed_token::Error>>
+        + Send
+        + Sync,
 >;
 /// This server's environment id, which the broker's requests carry.
 pub type EnvironmentId = Arc<dyn Fn() -> std::io::Result<String> + Send + Sync>;
@@ -34,6 +45,8 @@ const STRIPPED: [&str; 4] = [
 ];
 
 struct Entry {
+    selector: String,
+    binding: Binding,
     instance: String,
     profile_key: String,
     /// What the process holds while it runs: the installation lease, its sign-in admission.
@@ -48,6 +61,7 @@ struct Grants {
 
 /// A process's grant; dropping it ends the grant and what it held.
 pub struct Grant {
+    pub binding: Binding,
     grants: Weak<Grants>,
     id: u64,
 }
@@ -65,7 +79,14 @@ impl Drop for Grant {
 }
 
 impl Grants {
-    fn add(self: &Arc<Self>, instance: &str, profile_key: &str, held: Box<dyn Send>) -> Grant {
+    fn add(
+        self: &Arc<Self>,
+        instance: &str,
+        selector: &str,
+        profile_key: &str,
+        held: Box<dyn Send>,
+    ) -> Grant {
+        let binding = Binding::default();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.live
             .lock()
@@ -73,12 +94,15 @@ impl Grants {
             .insert(
                 id,
                 Arc::new(Entry {
+                    binding: binding.clone(),
+                    selector: selector.to_owned(),
                     instance: instance.to_owned(),
                     profile_key: profile_key.to_owned(),
                     _held: Mutex::new(Some(held)),
                 }),
             );
         Grant {
+            binding,
             grants: Arc::downgrade(self),
             id,
         }
@@ -91,14 +115,17 @@ impl Grants {
             .unwrap_or_else(PoisonError::into_inner)
             .values()
             .find(|grant| {
-                grant.instance == request.instance_id()
-                    && grant.profile_key == request.profile_key()
+                grant.instance == request.instance_id() && grant.selector == request.profile_key()
             })
             .cloned()
             .ok_or(managed_token::Error)?;
+        grant.binding.access().ok_or(managed_token::Error)?;
         let token = (self.access)(
             request.instance_id().to_owned(),
-            request.profile_key().to_owned(),
+            TokenGrant {
+                profile: grant.profile_key.clone(),
+                binding: grant.binding.clone(),
+            },
         )
         .await?;
         let still_live = self
@@ -107,7 +134,7 @@ impl Grants {
             .unwrap_or_else(PoisonError::into_inner)
             .values()
             .any(|live| Arc::ptr_eq(live, &grant));
-        if still_live {
+        if still_live && grant.binding.access().is_some() {
             Ok(token)
         } else {
             Err(managed_token::Error)
@@ -188,10 +215,18 @@ impl ManagedRuntime {
         })?;
         let record = credentials.await?;
         let profile_key = record.profile_key();
+        // A profile can have multiple simultaneous launches. Give each a
+        // distinct broker selector so a probe cannot borrow a turn's grant.
+        use ring::rand::{SecureRandom, SystemRandom};
+        let mut nonce = [0; 32];
+        SystemRandom::new()
+            .fill(&mut nonce)
+            .map_err(|_| listener_failure())?;
+        let selector = tern_server_wire::encoding::sha256_hex(&nonce);
         let request = managed_token::Request::new(
             instance_id.to_owned(),
             endpoint.environment_id.clone(),
-            profile_key.clone(),
+            selector.clone(),
         )
         .map_err(|_| Failure::new("runtime", "Could not prepare the managed Codex runtime."))?;
         let home = self
@@ -204,9 +239,12 @@ impl ManagedRuntime {
             stripped.remove(key);
         }
         stripped.remove("CODEX_HOME");
-        let grant = self
-            .grants
-            .add(instance_id, &profile_key, Box::new((acquired.lease, held)));
+        let grant = self.grants.add(
+            instance_id,
+            &selector,
+            &profile_key,
+            Box::new((acquired.lease, held)),
+        );
         Ok(Prepared {
             command: acquired.executable.path.display().to_string(),
             version: acquired.executable.version,
@@ -401,7 +439,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        let grant = runtime.grants.add("work", &key, Box::new(()));
+        let grant = runtime.grants.add("work", &key, &key, Box::new(()));
         let token = managed_token::exchange(&endpoint.path, &request(&key))
             .await
             .unwrap();

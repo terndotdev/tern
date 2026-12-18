@@ -20,8 +20,8 @@ use tern_providers::account_setup::{AccountSetup, CHATGPT_METHOD, Step};
 use tern_providers::accounts;
 use tern_providers::provider_settings::{self as settings, Service};
 
-use super::{help_text, pt, server_text, shown};
-use crate::host::{self, ProvidersShown};
+use super::{AccountServer, help_text, pt, server_text};
+use crate::host::{AccountRequest, ProvidersShown};
 use crate::text::t;
 use tern_ui::look::{self, Lucide};
 
@@ -32,6 +32,8 @@ enum Stage {
     Setup {
         instance: String,
         display_name: String,
+        expected: Box<serde_json::Value>,
+        created: bool,
         setup: AccountSetup,
         /// The sign-in page, once the flow has one, to open again.
         page: Option<String>,
@@ -41,6 +43,7 @@ enum Stage {
 }
 
 pub struct AddAccount {
+    server: AccountServer,
     service: Service,
     name: Entity<InputState>,
     stage: Stage,
@@ -49,8 +52,8 @@ pub struct AddAccount {
 }
 
 /// Opens the dialog that adds an account of `service`.
-pub fn open(service: Service, window: &mut Window, cx: &mut App) {
-    let form = cx.new(|cx| AddAccount::new(service, window, cx));
+pub(super) fn open(server: AccountServer, service: Service, window: &mut Window, cx: &mut App) {
+    let form = cx.new(|cx| AddAccount::new(server, service, window, cx));
     let focus = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if focus.replace(false) {
@@ -66,7 +69,7 @@ pub fn open(service: Service, window: &mut Window, cx: &mut App) {
         let footer = match &state.stage {
             Stage::Name => {
                 let blank = state.name.read(cx).value().trim().is_empty();
-                let connected = shown(cx).is_some_and(|state| state.connected);
+                let connected = state.server.current(cx).is_some();
                 let save = form.clone();
                 DialogFooter::new()
                     .child(tern_ui::surfaces::dialog_cancel(t(cx).cancel))
@@ -88,6 +91,9 @@ pub fn open(service: Service, window: &mut Window, cx: &mut App) {
             ),
         };
         tern_ui::surfaces::dialog(dialog, cx)
+            // The input handles Enter. The dialog must stay alive for the
+            // save reply and the Codex setup that follows it.
+            .on_ok(|_, _, _| false)
             .title(title)
             .child(form.clone())
             .footer(footer)
@@ -95,7 +101,12 @@ pub fn open(service: Service, window: &mut Window, cx: &mut App) {
 }
 
 impl AddAccount {
-    fn new(service: Service, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        server: AccountServer,
+        service: Service,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let pt = pt(cx);
         let name = cx.new(|cx| {
             InputState::new(window, cx)
@@ -117,6 +128,7 @@ impl AddAccount {
             }),
         ];
         Self {
+            server,
             service,
             name,
             stage: Stage::Name,
@@ -131,14 +143,28 @@ impl AddAccount {
         if !matches!(self.stage, Stage::Name) {
             return;
         }
-        let Some(state) = shown(cx).filter(|state| state.connected) else {
+        let Some(state) = self.server.current(cx) else {
             return;
         };
         let name = self.name.read(cx).value().to_string();
-        let Some(account) = accounts::new_account(self.service, &name, &state.saved) else {
+        let Some(mut account) = accounts::new_account(self.service, &name, &state.saved) else {
             return;
         };
-        host::save_provider_instance(&account.id, account.settings, cx);
+        // The server folds config.enabled into enabled. Send the canonical
+        // entry so the echo can be compared before acting on the new ID.
+        if let Some(config) = account
+            .settings
+            .get_mut("config")
+            .and_then(|v| v.as_object_mut())
+        {
+            config.remove("enabled");
+        }
+        let Some(answer) = self.server.send(
+            AccountRequest::Add(account.id.clone(), account.settings.clone()),
+            cx,
+        ) else {
+            return;
+        };
         if self.service != Service::Codex {
             window.close_dialog(cx);
             return;
@@ -146,11 +172,34 @@ impl AddAccount {
         self.stage = Stage::Setup {
             instance: account.id,
             display_name: account.display_name,
+            expected: Box::new(account.settings),
+            created: false,
             setup: AccountSetup::default(),
             page: None,
             failed: None,
         };
-        self.advance(window, cx);
+        // A settings notification can arrive before the create reply.
+        // Only a successful create authorizes installing or signing in.
+        cx.spawn_in(window, async move |this, cx| {
+            let result = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.server.current(cx).is_none() {
+                    return;
+                }
+                match result {
+                    Ok(Ok(())) => {
+                        if let Stage::Setup { created, .. } = &mut this.stage {
+                            *created = true;
+                        }
+                        this.advance(window, cx);
+                    }
+                    Ok(Err(error)) => this.error = Some(server_text(&error, cx).into()),
+                    Err(_) => this.error = Some(pt(cx).setup_failed.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -158,6 +207,8 @@ impl AddAccount {
     fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Stage::Setup {
             instance,
+            expected,
+            created: true,
             setup,
             page,
             failed,
@@ -166,11 +217,15 @@ impl AddAccount {
         else {
             return;
         };
-        let Some(state) = shown(cx) else {
+        let Some(state) = self.server.current(cx) else {
             return;
         };
         let providers = state.providers.as_deref().unwrap_or_default();
         let provider = settings::provider(providers, instance);
+        if state.saved.get(instance.as_str()) != Some(expected.as_ref()) || provider.is_none() {
+            return;
+        }
+        self.server = AccountServer::new(state, Some(instance));
         let progress = state.setup.get(instance.as_str());
         let install = progress.and_then(|setup| setup.install.as_ref());
         let auth = progress.and_then(|setup| setup.auth.as_ref());
@@ -201,13 +256,17 @@ impl AddAccount {
     }
 
     fn run(&mut self, call: SetupCall, cx: &mut Context<Self>) {
-        let Some(answer) = host::provider_setup(call, cx) else {
+        let Some(answer) = self.server.send(AccountRequest::Setup(call), cx) else {
             return;
         };
+
         self.error = None;
         cx.spawn(async move |this, cx| {
             let result = answer.await;
             let _ = this.update(cx, |this, cx| {
+                if this.server.current(cx).is_none() {
+                    return;
+                }
                 this.error = match result {
                     Ok(Ok(())) => None,
                     Ok(Err(error)) => Some(server_text(&error, cx).into()),
@@ -223,7 +282,7 @@ impl AddAccount {
     fn render_setup(&self, instance: &str, cx: &App) -> AnyElement {
         let pt = pt(cx);
         let theme = cx.theme();
-        let state = shown(cx);
+        let state = self.server.current(cx);
         let progress = state
             .as_ref()
             .and_then(|state| state.setup.get(instance).cloned())
@@ -252,6 +311,11 @@ impl AddAccount {
             (_, Some(auth)) if auth.phase == AuthPhase::Starting => pt.starting.into(),
             (_, Some(auth)) if auth.phase == AuthPhase::Verifying => pt.verifying.into(),
             (_, Some(auth)) if auth.phase == AuthPhase::Waiting => pt.finish_in_browser.into(),
+            _ if self.error.is_some()
+                && matches!(self.stage, Stage::Setup { created: false, .. }) =>
+            {
+                return Empty.into_any_element();
+            }
             _ => pt.preparing_account.into(),
         };
         let fraction = downloading.and_then(|install| {
@@ -264,6 +328,7 @@ impl AddAccount {
             Stage::Setup { page, failed, .. } => (page.clone(), failed.clone()),
             Stage::Name => (None, None),
         };
+        let server = self.server.clone();
         let waiting = auth.is_some_and(|auth| auth.phase == AuthPhase::Waiting);
         v_flex()
             .gap_2()
@@ -278,7 +343,11 @@ impl AddAccount {
                                 .small()
                                 .icon(Lucide::ExternalLink)
                                 .label(pt.open_browser)
-                                .on_click(move |_, _, cx| open_external(&url, cx)),
+                                .on_click(move |_, _, cx| {
+                                    if server.current(cx).is_some() {
+                                        open_external(&url, cx)
+                                    }
+                                }),
                         )
                     }),
             )
@@ -324,7 +393,7 @@ impl Render for AddAccount {
             Stage::Setup { instance, .. } => self.render_setup(instance, cx),
             Stage::Name => {
                 // Upstream's note, when the agent already has an account signed in.
-                let signed_in = shown(cx).is_some_and(|state| {
+                let signed_in = self.server.current(cx).is_some_and(|state| {
                     state
                         .providers
                         .as_deref()
@@ -372,7 +441,13 @@ impl Render for AddAccount {
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .child(Icon::new(Lucide::Info).size_3p5().flex_none().mt_0p5())
-                                .child((pt.several_accounts_note)(agent)),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .child((pt.several_accounts_note)(agent)),
+                                ),
                         )
                     })
                     .into_any_element()

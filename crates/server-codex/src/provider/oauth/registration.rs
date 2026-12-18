@@ -9,7 +9,7 @@ use serde_json::Value;
 use tern_server_store::secrets;
 
 use super::callback::is_app_client;
-use crate::provider::chatgpt::Failure;
+use crate::provider::chatgpt::{Failure, Record};
 
 const NAMESPACE: &str = "codex-chatgpt-registration";
 
@@ -203,6 +203,34 @@ impl RegistrationStore {
                 profiles,
                 last_client_id: Some(client_id),
             },
+            Failure::new(
+                "registration",
+                "Could not save the ChatGPT sign-in registration. Try again.",
+            ),
+        )
+        .await
+    }
+
+    /// Fill gaps before clearing a session. A failed renewal is not
+    /// a new sign-in and must preserve order and the reconnect hint.
+    pub(super) async fn remember(&self, record: &Record) -> Result<(), Failure> {
+        let mut saved = self.read().await?;
+        let Some(profile) = saved
+            .profiles
+            .iter_mut()
+            .find(|p| p.client_id == record.client_id)
+        else {
+            return Ok(());
+        };
+        if profile.subject.is_some() && profile.email.is_some() {
+            return Ok(());
+        }
+        profile
+            .subject
+            .get_or_insert_with(|| record.subject.clone());
+        profile.email.get_or_insert_with(|| record.email.clone());
+        self.write(
+            &saved,
             Failure::new(
                 "registration",
                 "Could not save the ChatGPT sign-in registration. Try again.",

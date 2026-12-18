@@ -12,6 +12,7 @@ const THREAD_ENV: &str = "TERN_THREAD_ID";
 const DIRECT_TOOLS: &[&str] = &["tern_thread_wait", "delegate_task"];
 const AGENT_TOOL_TIMEOUT_SECS: u64 = 65 * 60;
 
+#[derive(Clone)]
 pub(super) struct ThreadConfig {
     thread: Option<String>,
     mcp: Value,
