@@ -8,73 +8,29 @@
 //! An agent's launch is `launch::Threads::launch_agent`, and its other commands (an unsettle, a
 //! queue edit) go through `Threads::dispatch_with`, both with the modes of the agent they are
 //! sent for (`DispatchModeLimit`).
+//!
+//! What a send, a wait and a settle decide of what they read is `tern-server-threads-model`'s
+//! `threads::agents`; the reads stay here, in the order they ran.
 
+use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 use tern_server_provider::failure::terminal_failure;
+use tern_server_threads_model::threads::agents::{
+    self as model, Decision, MAX_WAIT, Outcome, Send, Wait, latest_run, load_error, tagged,
+};
 
 use super::delegation::completion::{Record, awaits_restart, child_with_runs};
 use super::{Answer, Threads, control, read_receipt, thread};
-use crate::turns::{BackgroundWaitError, intake::Limit};
-use tern_server_wire::schema::js_trim;
+use crate::turns::BackgroundWaitError;
 
-/// `MAX_WAIT_TIMEOUT_MS`'s bound, which the tool applies before it asks; the server waits at most
-/// a day (`SETTLE_AFTER_RUN_WAIT_MS`).
-const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
-
-fn trimmed(object: &Map<String, Value>, key: &str) -> Option<String> {
-    let text = js_trim(object.get(key)?.as_str()?);
-    (!text.is_empty()).then(|| text.to_owned())
-}
+pub use tern_server_threads_model::threads::agents::limit;
 
 fn text<'a>(record: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     record.get(key).and_then(Value::as_str)
-}
-
-/// The modes an agent's request is limited to (`limit`), when it names them.
-pub fn limit(input: &Value) -> Option<Limit> {
-    let limit = input.get("limit")?.as_object()?;
-    Some(Limit {
-        runtime_mode: text(limit, "runtimeMode")?.to_owned(),
-        interaction_mode: text(limit, "interactionMode")?.to_owned(),
-    })
-}
-
-/// `isTerminalRunStatus`.
-fn is_terminal(status: &str) -> bool {
-    matches!(
-        status,
-        "completed" | "failed" | "cancelled" | "interrupted" | "rolled_back"
-    )
-}
-
-/// One of `ThreadManagementService`'s tagged errors, with its message.
-fn tagged(tag: &str, message: String, fields: Value) -> Value {
-    let mut error = json!({ "_tag": tag, "message": message });
-    if let (Some(error), Value::Object(fields)) = (error.as_object_mut(), fields) {
-        error.extend(fields);
-    }
-    error
-}
-
-fn not_found(project_id: &str, thread_id: &str) -> Value {
-    tagged(
-        "ThreadManagementThreadNotFoundError",
-        format!("Thread {thread_id} was not found in project {project_id}."),
-        json!({ "projectId": project_id, "threadId": thread_id }),
-    )
-}
-
-fn load_error(project_id: &str, thread_id: &str, cause: String) -> Value {
-    tagged(
-        "ThreadManagementProjectionLoadError",
-        format!("Unable to load thread {thread_id} in project {project_id}."),
-        json!({ "projectId": project_id, "threadId": thread_id, "cause": cause }),
-    )
 }
 
 /// A thread and its runs.
@@ -86,26 +42,11 @@ fn project_thread(
     project_id: &str,
     thread_id: &str,
 ) -> rusqlite::Result<Result<ThreadRuns, Value>> {
-    let thread = match thread::read(transaction, thread_id)? {
-        Some(Ok(thread)) => thread,
-        Some(Err(_)) => {
-            return Ok(Err(load_error(
-                project_id,
-                thread_id,
-                "The thread's stored payload could not be read.".to_owned(),
-            )));
-        }
-        None => {
-            return Ok(Err(load_error(
-                project_id,
-                thread_id,
-                format!("Thread {thread_id} was not found."),
-            )));
-        }
+    let read = thread::read(transaction, thread_id)?;
+    let thread = match model::project_thread(project_id, thread_id, read) {
+        Ok(thread) => thread,
+        Err(error) => return Ok(Err(error)),
     };
-    if thread.text("projectId") != Some(project_id) || thread.deleted() {
-        return Ok(Err(not_found(project_id, thread_id)));
-    }
     let runs = control::runs(transaction, thread_id)?;
     Ok(Ok((thread, runs)))
 }
@@ -116,52 +57,14 @@ fn latest_steerable_run(
     thread_id: &str,
     runs: &[Map<String, Value>],
 ) -> rusqlite::Result<Option<String>> {
-    let mut steerable = None;
-    let mut best = i64::MIN;
-    for run in runs {
-        if text(run, "status") != Some("running") {
-            continue;
-        }
-        let Some(attempt) = text(run, "activeAttemptId") else {
-            continue;
-        };
-        let running: bool = transaction
+    model::latest_steerable_run(runs, |attempt| {
+        transaction
             .prepare_cached(
                 "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_turns \
                  WHERE thread_id = ?1 AND run_attempt_id = ?2 AND status = 'running')",
             )?
-            .query_row([thread_id, attempt], |row| row.get(0))?;
-        let ordinal = run.get("ordinal").and_then(Value::as_i64).unwrap_or(0);
-        if running && ordinal > best {
-            best = ordinal;
-            steerable = text(run, "id").map(str::to_owned);
-        }
-    }
-    Ok(steerable)
-}
-
-/// `latestRun`: the run with the highest ordinal.
-fn latest_run(runs: &[Map<String, Value>]) -> Option<&Map<String, Value>> {
-    runs.iter()
-        .max_by_key(|run| run.get("ordinal").and_then(Value::as_i64).unwrap_or(0))
-}
-
-/// `latestRestartContinuation`: a run a restart cut, followed to the run that continues it.
-fn latest_restart_continuation<'a>(
-    runs: &'a [Map<String, Value>],
-    run: &'a Map<String, Value>,
-) -> &'a Map<String, Value> {
-    let mut current = run;
-    for _ in 0..runs.len() {
-        let Some(next) = runs
-            .iter()
-            .find(|candidate| text(candidate, "restartContinuationOfRunId") == text(current, "id"))
-        else {
-            break;
-        };
-        current = next;
-    }
-    current
+            .query_row([thread_id, attempt], |row| row.get(0))
+    })
 }
 
 /// `restartContinuationPending`: the run's restart continuation is still to run.
@@ -179,13 +82,6 @@ pub(super) fn continuation_pending(
         })
 }
 
-/// Where a wait stands (`waitForThread`'s `outcome`).
-struct Outcome {
-    run: Record,
-    settled: bool,
-    result_run: Option<Record>,
-}
-
 /// A completion wake can answer after the selected run. Use the same progress as the
 /// parent observing this thread, including work delegated by its children.
 fn delegated_work_result(
@@ -196,15 +92,7 @@ fn delegated_work_result(
     let child = child_with_runs(transaction, thread, runs)?;
     let progress = child.progress(false);
     let Some(result) = progress.result_run else {
-        // Rolling back every run leaves no answer and nothing that can produce one.
-        if child
-            .runs
-            .iter()
-            .all(|run| is_terminal(text(run, "status").unwrap_or_default()))
-        {
-            return Ok(latest_run(&child.runs).cloned());
-        }
-        return Ok(None);
+        return Ok(model::resultless(&child.runs).cloned());
     };
     if !progress.result_available {
         return Ok(None);
@@ -230,42 +118,32 @@ fn wait_outcome(
         Ok(records) => records,
         Err(error) => return Ok(Err(error)),
     };
-    let Some(current) = runs.iter().find(|run| text(run, "id") == Some(run_id)) else {
-        return Ok(Err(run_not_found(thread_id, run_id)));
+    let run = match model::waited_run(thread_id, &runs, run_id) {
+        Ok(run) => run,
+        Err(error) => return Ok(Err(error)),
     };
-    let run = latest_restart_continuation(&runs, current);
-    let status = text(run, "status").unwrap_or_default();
-    let pending = is_terminal(status)
+    let pending = model::may_continue(run)
         && continuation_pending(transaction, text(run, "id").unwrap_or_default())?;
-    let owes_output = until_output
-        && status == "completed"
-        && run.contains_key("outputSchema")
-        && !run.contains_key("output");
-    let mut result = run.clone();
-    if status == "failed" && !run.contains_key("failure") {
-        // Runs saved before this field was written may still have a diagnostic in their timeline.
+    let failure = if model::reads_failure(run) {
         let failure = control::root_failure(transaction, run)?.map_or(Value::Null, Value::Object);
-        result.insert("failure".into(), terminal_failure(&failure).into_owned());
-    }
-    let ended = is_terminal(status) && !pending && !owes_output;
+        Some(terminal_failure(&failure).into_owned())
+    } else {
+        None
+    };
+    let ended = model::wait_ended(run, pending, until_output);
+    let run = run.clone();
     let result_run = if ended && until_delegated {
         delegated_work_result(transaction, thread, runs)?
     } else {
         None
     };
-    Ok(Ok(Outcome {
-        run: result,
-        settled: ended && (!until_delegated || result_run.is_some()),
+    Ok(Ok(Outcome::of(
+        run,
+        failure,
+        ended,
+        until_delegated,
         result_run,
-    }))
-}
-
-fn run_not_found(thread_id: &str, run_id: &str) -> Value {
-    tagged(
-        "ThreadManagementRunNotFoundError",
-        format!("Run {run_id} does not belong to thread {thread_id}."),
-        json!({ "threadId": thread_id, "runId": run_id }),
-    )
+    )))
 }
 
 /// The message, its run and its user message item, after a send.
@@ -341,26 +219,15 @@ impl Threads {
     }
 
     async fn send_inner(self: &Arc<Self>, input: &Value) -> Answer {
-        let Some(object) = input.as_object() else {
+        let Some((object, send)) = input
+            .as_object()
+            .and_then(|object| Some((object, Send::read(object)?)))
+        else {
             return Answer::Defect("The thread send payload does not match its schema.".to_owned());
         };
-        let fields = (
-            trimmed(object, "projectId"),
-            trimmed(object, "commandId"),
-            trimmed(object, "threadId"),
-            trimmed(object, "messageId"),
-        );
-        let (Some(project_id), Some(command_id), Some(thread_id), Some(message_id)) = fields else {
-            return Answer::Defect("The thread send payload does not match its schema.".to_owned());
-        };
-        let mode = text(object, "mode").unwrap_or("auto").to_owned();
-        if !matches!(mode.as_str(), "auto" | "queue" | "steer" | "restart") {
-            return Answer::Defect("The thread send payload does not match its schema.".to_owned());
-        }
-        let fresh = object.get("freshContext") == Some(&json!(true));
         let db = self.db.clone();
-        let (project, thread) = (project_id.clone(), thread_id.clone());
-        let command = command_id.clone();
+        let (project, thread) = (send.project_id.clone(), send.thread_id.clone());
+        let command = send.command_id.clone();
         let read = tokio::task::spawn_blocking(move || {
             db.read(|transaction| {
                 let (thread_record, runs) = match project_thread(transaction, &project, &thread)? {
@@ -384,87 +251,34 @@ impl Threads {
             Ok(Ok(Ok(read))) => read,
             Ok(Ok(Err(error))) => return Answer::Exit(Err(error)),
             Ok(Err(error)) => {
-                return Answer::Exit(Err(load_error(&project_id, &thread_id, error.to_string())));
+                return Answer::Exit(Err(load_error(
+                    &send.project_id,
+                    &send.thread_id,
+                    error.to_string(),
+                )));
             }
             Err(error) => {
-                return Answer::Exit(Err(load_error(&project_id, &thread_id, error.to_string())));
+                return Answer::Exit(Err(load_error(
+                    &send.project_id,
+                    &send.thread_id,
+                    error.to_string(),
+                )));
             }
         };
-        // A fresh send never joins a running turn.
-        let mode = if fresh && matches!(mode.as_str(), "steer" | "restart") {
-            "queue".to_owned()
-        } else {
-            mode
-        };
-        let explicit = matches!(mode.as_str(), "steer" | "restart");
-        // A receipt outlives its target turn; dispatching it replays the answer.
-        if explicit && steerable.is_none() && !replay {
-            let verb = if mode == "steer" {
-                "steered"
-            } else {
-                "restarted"
-            };
-            return Answer::Exit(Err(tagged(
-                "ThreadManagementNoSteerableRunError",
-                format!("Thread {thread_id} has no running turn that can be {verb}."),
-                json!({ "threadId": thread_id, "mode": mode }),
-            )));
+        if let Some(error) = send.refusal(steerable.as_deref(), replay) {
+            return Answer::Exit(Err(error));
         }
-        let dispatch_mode = match (&steerable, mode.as_str()) {
-            (Some(run), "restart") => json!({ "type": "restart_active", "targetRunId": run }),
-            (Some(run), "steer" | "auto") => json!({ "type": "steer_active", "targetRunId": run }),
-            (_, "queue") => json!({ "type": "queue_after_active" }),
-            _ => json!({ "type": "start_immediately" }),
-        };
-        let mut command = Map::new();
-        command.insert("type".into(), json!("message.dispatch"));
-        command.insert("commandId".into(), json!(command_id));
-        command.insert("threadId".into(), json!(thread_id));
-        command.insert("messageId".into(), json!(message_id));
-        for key in ["scheduledTaskId", "senderThreadId", "linkedSender"] {
-            if let Some(value) = object.get(key) {
-                command.insert(key.into(), value.clone());
-            }
-        }
-        command.insert(
-            "text".into(),
-            object.get("text").cloned().unwrap_or(json!("")),
-        );
-        command.insert(
-            "attachments".into(),
-            object.get("attachments").cloned().unwrap_or(json!([])),
-        );
-        for key in ["modelSelection", "outputSchema"] {
-            if let Some(value) = object.get(key) {
-                command.insert(key.into(), value.clone());
-            }
-        }
-        if fresh {
-            command.insert("freshContext".into(), json!(true));
-        }
-        command.insert("dispatchMode".into(), dispatch_mode);
-        match mode.as_str() {
-            "auto" => {
-                command.insert("deliveryIntent".into(), json!("auto"));
-            }
-            "queue" => {
-                command.insert("explicitQueue".into(), json!(true));
-            }
-            _ => {}
-        }
-        for key in ["createdBy", "creationSource"] {
-            command.insert(key.into(), object.get(key).cloned().unwrap_or(Value::Null));
-        }
-        let dispatched = match self
-            .dispatch_with(&Value::Object(command), limit(input))
-            .await
-        {
+        let command = send.command(object, steerable.as_deref());
+        let dispatched = match self.dispatch_with(&command, limit(input)).await {
             Answer::Exit(Ok(dispatched)) => dispatched,
             other => return other,
         };
         let db = self.db.clone();
-        let (thread, message, command) =
-            (thread_id.clone(), message_id.clone(), command_id.clone());
+        let (thread, message, command) = (
+            send.thread_id.clone(),
+            send.message_id.clone(),
+            send.command_id.clone(),
+        );
         let sent = tokio::task::spawn_blocking(move || {
             db.read(|transaction| {
                 let Some((message_record, run, item)) =
@@ -481,42 +295,10 @@ impl Threads {
             })
         })
         .await;
-        let durable = |thread_id: &str, message_id: &str| {
-            tagged(
-                "ThreadManagementDurableRunProjectionError",
-                format!(
-                    "Message {message_id} was accepted on thread {thread_id} without a durable run projection."
-                ),
-                json!({ "threadId": thread_id, "messageId": message_id }),
-            )
-        };
         let Ok(Ok(Some((message, run, item, restarted)))) = sent else {
-            return Answer::Exit(Err(durable(&thread_id, &message_id)));
+            return Answer::Exit(Err(send.not_durable()));
         };
-        if item.is_none() && text(&run, "status") != Some("queued") {
-            return Answer::Exit(Err(durable(&thread_id, &message_id)));
-        }
-        let intent = item
-            .as_ref()
-            .and_then(|item| text(item, "inputIntent"))
-            .map(str::to_owned);
-        let delivery = if mode == "restart" && restarted {
-            "restarted"
-        } else {
-            match intent.as_deref() {
-                None | Some("queued_turn") => "queued",
-                Some("turn_start") => "started",
-                _ if mode == "restart" => "restarted",
-                _ => "steered",
-            }
-        };
-        Answer::Exit(Ok(json!({
-            "sequence": dispatched["sequence"],
-            "message": message,
-            "run": run,
-            "turnItem": item,
-            "delivery": delivery,
-        })))
+        Answer::Exit(send.answer(&dispatched, message, run, item, restarted))
     }
 
     /// `ThreadManagementService.waitForThread`: waits until the run (the thread's latest when
@@ -528,40 +310,22 @@ impl Threads {
     }
 
     async fn wait_inner(self: &Arc<Self>, input: &Value) -> Answer {
-        let Some(object) = input.as_object() else {
+        let Some(wait) = input.as_object().and_then(Wait::read) else {
             return Answer::Defect("The thread wait payload does not match its schema.".to_owned());
         };
-        let (Some(project_id), Some(thread_id)) =
-            (trimmed(object, "projectId"), trimmed(object, "threadId"))
-        else {
-            return Answer::Defect("The thread wait payload does not match its schema.".to_owned());
-        };
-        let until_delegated = object.get("untilDelegatedWorkSettled") == Some(&json!(true));
-        let until_output = object.get("untilOutput") == Some(&json!(true));
-        let timeout = object
-            .get("timeoutMs")
-            .and_then(Value::as_u64)
-            .map_or(MAX_WAIT, |ms| Duration::from_millis(ms.max(1)))
-            .min(MAX_WAIT);
-        let named = trimmed(object, "runId");
+        let (project_id, thread_id) = (wait.project_id.clone(), wait.thread_id.clone());
+        let (until_output, until_delegated) = (wait.until_output, wait.until_delegated);
         // Subscribed before the first read, so a change between them still wakes the wait.
         let mut changes = self.db.changes();
         let db = self.db.clone();
-        let (project, thread) = (project_id.clone(), thread_id.clone());
+        let asked = wait.clone();
         let first = tokio::task::spawn_blocking(move || {
             db.read(|transaction| {
-                let runs = match project_thread(transaction, &project, &thread)? {
+                let runs = match project_thread(transaction, &asked.project_id, &asked.thread_id)? {
                     Ok((_, runs)) => runs,
                     Err(error) => return Ok(Err(error)),
                 };
-                let selected = match &named {
-                    Some(id) => match runs.iter().find(|run| text(run, "id") == Some(id)) {
-                        Some(run) => Some(run.clone()),
-                        None => return Ok(Err(run_not_found(&thread, id))),
-                    },
-                    None => latest_run(&runs).cloned(),
-                };
-                Ok::<_, rusqlite::Error>(Ok(selected))
+                Ok::<_, rusqlite::Error>(asked.selected(&runs).map(|run| run.cloned()))
             })
         })
         .await;
@@ -576,9 +340,7 @@ impl Threads {
             }
         };
         let Some(selected) = selected else {
-            return Answer::Exit(Ok(
-                json!({ "threadId": thread_id, "run": null, "timedOut": false }),
-            ));
+            return Answer::Exit(Ok(wait.no_run()));
         };
         let run_id = text(&selected, "id").unwrap_or_default().to_owned();
         let evaluate = || {
@@ -602,18 +364,8 @@ impl Threads {
                 .map_err(|error| error.to_string())
             }
         };
-        let answer = |outcome: Outcome| {
-            let mut response = json!({
-                "threadId": thread_id,
-                "run": outcome.run,
-                "timedOut": !outcome.settled,
-            });
-            if let Some(run) = outcome.result_run {
-                response["resultRun"] = Value::Object(run);
-            }
-            Answer::Exit(Ok(response))
-        };
-        let deadline = tokio::time::Instant::now() + timeout;
+        let answer = |outcome: Outcome| Answer::Exit(Ok(wait.answer(outcome)));
+        let deadline = tokio::time::Instant::now() + wait.timeout;
         loop {
             match evaluate().await {
                 Ok(Ok(outcome)) if outcome.settled => return answer(outcome),
@@ -648,9 +400,10 @@ impl Threads {
                 "The thread settle payload does not match its schema.".to_owned(),
             );
         };
-        let (Some(command_id), Some(thread_id)) =
-            (trimmed(object, "commandId"), trimmed(object, "threadId"))
-        else {
+        let (Some(command_id), Some(thread_id)) = (
+            model::trimmed(object, "commandId"),
+            model::trimmed(object, "threadId"),
+        ) else {
             return Answer::Defect(
                 "The thread settle payload does not match its schema.".to_owned(),
             );
@@ -658,28 +411,23 @@ impl Threads {
         if object.get("byOwnAgent") == Some(&json!(true)) {
             let db = self.db.clone();
             let thread = thread_id.clone();
-            let active = tokio::task::spawn_blocking(move || {
-                db.read(|transaction| {
-                    let Some(Ok(record)) = thread::read(transaction, &thread)? else {
-                        return Ok(None);
-                    };
-                    let runs = control::runs(transaction, &thread)?;
-                    let active = runs
-                        .iter()
-                        .filter(|run| control::is_active(run))
-                        .max_by_key(|run| run.get("ordinal").and_then(Value::as_i64).unwrap_or(0))
-                        .and_then(|run| text(run, "id").map(str::to_owned));
-                    Ok::<_, rusqlite::Error>(
-                        active.map(|run| {
+            let active =
+                tokio::task::spawn_blocking(move || {
+                    db.read(|transaction| {
+                        let Some(Ok(record)) = thread::read(transaction, &thread)? else {
+                            return Ok(None);
+                        };
+                        let runs = control::runs(transaction, &thread)?;
+                        let active = model::active_run(&runs).map(str::to_owned);
+                        Ok::<_, rusqlite::Error>(active.map(|run| {
                             (record.text("projectId").unwrap_or_default().to_owned(), run)
-                        }),
-                    )
+                        }))
+                    })
                 })
-            })
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten();
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
             if let Some((project_id, run_id)) = active {
                 let this = self.clone();
                 tokio::spawn(async move {
@@ -690,7 +438,7 @@ impl Threads {
             }
         }
         self.dispatch_with(
-            &json!({ "type": "thread.settle", "commandId": command_id, "threadId": thread_id }),
+            &model::settle_command(&command_id, &thread_id),
             limit(input),
         )
         .await
@@ -702,23 +450,14 @@ impl Threads {
     async fn settle_after_run(self: &Arc<Self>, project_id: &str, thread_id: &str, run_id: &str) {
         let requested_at = jiff::Timestamp::now();
         let waited = self
-            .wait(&json!({
-                "projectId": project_id,
-                "threadId": thread_id,
-                "runId": run_id,
-                "timeoutMs": MAX_WAIT.as_millis() as u64,
-            }))
+            .wait(&model::settle_wait(project_id, thread_id, run_id))
             .await;
         let Answer::Exit(Ok(waited)) = waited else {
             return;
         };
-        let Some(run) = waited["run"].as_object().cloned() else {
+        let Some(ended_run) = model::completed_run(&waited).map(str::to_owned) else {
             return;
         };
-        if text(&run, "status") != Some("completed") {
-            return;
-        }
-        let ended_run = text(&run, "id").unwrap_or_default().to_owned();
         let mut changes = self.db.changes();
         let deadline = tokio::time::Instant::now() + MAX_WAIT;
         loop {
@@ -733,12 +472,8 @@ impl Threads {
             match decided {
                 Some(Decision::Leave) | None => return,
                 Some(Decision::Settle { latest, sequence }) => {
-                    let command = json!({
-                        "type": "thread.settle",
-                        "commandId": format!("server:settle-after-run:{run_id}:{sequence}"),
-                        "threadId": thread_id,
-                        "expectedLatestRunId": latest,
-                    });
+                    let command =
+                        model::settle_after_run_command(run_id, sequence, thread_id, &latest);
                     // A notification can start between the read and the guarded settle.
                     if let Answer::Exit(Ok(_)) = self.dispatch(&command).await {
                         return;
@@ -754,18 +489,8 @@ impl Threads {
     }
 }
 
-/// What `settleAfterRun`'s `trySettle` decides.
-enum Decision {
-    /// Done without settling.
-    Leave,
-    /// Not yet: a later automatic run is still going.
-    Wait,
-    Settle {
-        latest: String,
-        sequence: i64,
-    },
-}
-
+/// `settleAfterRun`'s `trySettle`: the reads, each after the decision before it left the settle
+/// open, for `threads::agents`.
 fn settle_decision(
     transaction: &Transaction<'_>,
     thread_id: &str,
@@ -776,7 +501,6 @@ fn settle_decision(
         at.and_then(|at| at.parse::<jiff::Timestamp>().ok())
             .is_some_and(|at| at >= requested_at)
     };
-    // A message steered into this run and read after the request supersedes it.
     let steered: Vec<Option<String>> = transaction
         .prepare_cached(
             "SELECT json_extract(payload_json, '$.completedAt') \
@@ -786,94 +510,56 @@ fn settle_decision(
         )?
         .query_map([thread_id, run_id], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    if steered.iter().any(|at| after_request(at.as_deref())) {
+    if model::steered_after(&steered, after_request) {
         return Ok(Decision::Leave);
     }
     let Some(Ok(thread)) = thread::read(transaction, thread_id)? else {
         return Ok(Decision::Leave);
     };
-    // Settling ends every watch; one the agent started after asking to settle outlives it.
-    let watched = thread
-        .get("pullRequests")
-        .and_then(Value::as_array)
-        .is_some_and(|links| {
-            links
-                .iter()
-                .any(|link| after_request(link["watch"]["startedAt"].as_str()))
-        });
-    if watched {
+    if model::watched_after(&thread, after_request) {
         return Ok(Decision::Leave);
     }
     let runs = control::runs(transaction, thread_id)?;
-    let ordinal =
-        |run: &Map<String, Value>| run.get("ordinal").and_then(Value::as_i64).unwrap_or(0);
-    let Some(ended) = runs.iter().find(|run| text(run, "id") == Some(run_id)) else {
+    let Some(later) = model::later_runs(&runs, run_id) else {
         return Ok(Decision::Leave);
     };
-    let later: Vec<&Map<String, Value>> = runs
-        .iter()
-        .filter(|run| ordinal(run) > ordinal(ended))
-        .collect();
     // Send cancels a queued run and moves its message into the running turn.
     let mut following = Vec::new();
     for run in later {
-        if text(run, "status") == Some("cancelled")
-            && let Some(id) = text(run, "userMessageId")
-            && control::message(transaction, thread_id, id)?
-                .is_some_and(|message| text(&message, "runId") == Some(run_id))
+        if let Some(id) = model::moved_message(run)
+            && model::moved_into(
+                control::message(transaction, thread_id, id)?.as_ref(),
+                run_id,
+            )
         {
             continue;
         }
         following.push(run);
     }
-    if !following.is_empty() {
-        let mut automatic = std::collections::HashSet::new();
-        let mut person = false;
-        for run in &following {
-            let messages = transaction
-                .prepare_cached(
-                    "SELECT message_id, payload_json FROM orchestration_v2_projection_messages \
-                     WHERE thread_id = ?1 AND json_extract(payload_json, '$.runId') = ?2 \
-                       AND json_extract(payload_json, '$.role') = 'user'",
-                )?
-                .query_map([thread_id, text(run, "id").unwrap_or_default()], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for (id, payload) in messages {
-                let message: Map<String, Value> =
-                    serde_json::from_str(&payload).unwrap_or_default();
-                if message.contains_key("notification")
-                    || message.contains_key("delegatedCompletion")
-                {
-                    automatic.insert(id);
-                } else {
-                    person = true;
-                }
+    let mut automatic = HashSet::new();
+    let mut person = false;
+    for run in &following {
+        let messages = transaction
+            .prepare_cached(
+                "SELECT message_id, payload_json FROM orchestration_v2_projection_messages \
+                 WHERE thread_id = ?1 AND json_extract(payload_json, '$.runId') = ?2 \
+                   AND json_extract(payload_json, '$.role') = 'user'",
+            )?
+            .query_map([thread_id, text(run, "id").unwrap_or_default()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, payload) in messages {
+            let message: Map<String, Value> = serde_json::from_str(&payload).unwrap_or_default();
+            if model::automatic(&message) {
+                automatic.insert(id);
+            } else {
+                person = true;
             }
         }
-        if person
-            || following
-                .iter()
-                .any(|run| !text(run, "userMessageId").is_some_and(|id| automatic.contains(id)))
-        {
-            return Ok(Decision::Leave);
-        }
-        if following.iter().any(|run| {
-            let status = text(run, "status").unwrap_or_default();
-            status != "queued" && !is_terminal(status)
-        }) {
-            return Ok(Decision::Wait);
-        }
-        // A wake cancelled before it started did nothing.
-        if following.iter().any(|run| {
-            let status = text(run, "status").unwrap_or_default();
-            status != "queued"
-                && status != "completed"
-                && !(status == "cancelled" && run.get("startedAt").is_none_or(Value::is_null))
-        }) {
-            return Ok(Decision::Leave);
-        }
+    }
+    if let Some(decided) = model::following(&following, &automatic, person) {
+        return Ok(decided);
     }
     let Some(latest) = latest_run(&runs).and_then(|run| text(run, "id")) else {
         return Ok(Decision::Leave);
@@ -888,6 +574,7 @@ fn settle_decision(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::turns::intake::Limit;
 
     fn run(id: &str, ordinal: i64, continues: Option<&str>) -> Map<String, Value> {
         let mut run = json!({ "id": id, "ordinal": ordinal, "status": "completed" });
@@ -895,20 +582,6 @@ mod tests {
             run["restartContinuationOfRunId"] = json!(source);
         }
         run.as_object().cloned().unwrap()
-    }
-
-    #[test]
-    fn a_wait_follows_a_cut_run_to_the_run_that_continues_it() {
-        let runs = vec![
-            run("a", 1, None),
-            run("b", 2, Some("a")),
-            run("c", 3, Some("b")),
-        ];
-        assert_eq!(
-            text(latest_restart_continuation(&runs, &runs[0]), "id"),
-            Some("c")
-        );
-        assert_eq!(text(latest_run(&runs).unwrap(), "id"), Some("c"));
     }
 
     #[test]

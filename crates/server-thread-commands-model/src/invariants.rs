@@ -7,13 +7,15 @@
 //! `limit_recovery`, what the pull request watch and link commands decide and which queued wakes
 //! they leave current in `watches`, what the pull request sync and watches decide of the links
 //! they read in `pull_request_sync` and `pull_request_watch`, what a delegated task's
-//! progress, result and delivery decide in `delegation`, and what a thread launch and its
-//! workspace preparation decide of what they read in `launch` and `workspace`.
+//! progress, result and delivery decide in `delegation`, what a thread launch and its
+//! workspace preparation decide of what they read in `launch` and `workspace`, and what the
+//! thread tools agents call decide in `agents`.
 
 use serde_json::Value;
 
 use crate::threads::opens::record_open;
 
+mod agents;
 mod control;
 mod decide;
 mod delegation;
