@@ -1079,7 +1079,14 @@ pub(crate) fn decide_message(
         if let Ok(plan) = &mut plan
             && let Some(owner) = &ownership
         {
-            owner.record(transaction, command_id, message, &driver, &mut plan.events)?;
+            crate::threads::delegation::followup::record(
+                owner,
+                transaction,
+                command_id,
+                message,
+                &driver,
+                &mut plan.events,
+            )?;
         }
         return Ok(plan);
     }
@@ -1222,7 +1229,14 @@ pub(crate) fn decide_message(
         if let Ok(plan) = &mut plan
             && let Some(owner) = &ownership
         {
-            owner.record(transaction, command_id, message, &driver, &mut plan.events)?;
+            crate::threads::delegation::followup::record(
+                owner,
+                transaction,
+                command_id,
+                message,
+                &driver,
+                &mut plan.events,
+            )?;
         }
         return Ok(plan);
     }
@@ -1502,7 +1516,14 @@ pub(crate) fn decide_message(
         effects.push(admit::start_effect(command_id, &run_id));
     }
     if let Some(owner) = &ownership {
-        owner.record(transaction, command_id, message, &driver, &mut events)?;
+        crate::threads::delegation::followup::record(
+            owner,
+            transaction,
+            command_id,
+            message,
+            &driver,
+            &mut events,
+        )?;
     }
     Ok(Ok(Plan {
         events,

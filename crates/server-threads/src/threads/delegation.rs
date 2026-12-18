@@ -14,7 +14,8 @@
 //! about a task (`commands`: acknowledging or disposing a delivery, the wake policy, the marker
 //! a cancel commits). Intake records follow-up tasks with the message (`followup`).
 //!
-//! The child's title, a task's progress and result, and its delivery are decided in
+//! The child's title, a task's progress and result, its delivery, the commands about a task and
+//! which task a follow-up continues are decided in
 //! `tern-server-threads-model`'s `threads::delegation` from the records read here.
 
 use std::sync::Arc;
