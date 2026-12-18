@@ -8428,6 +8428,7 @@ dependencies = [
  "tempfile",
  "tern-command-output",
  "tern-conversation",
+ "tern-conversation-view",
  "tern-core",
  "tern-l10n",
  "tern-protocol",
