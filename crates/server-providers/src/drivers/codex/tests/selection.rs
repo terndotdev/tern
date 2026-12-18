@@ -68,6 +68,7 @@ async fn accounts(fixture: &Fixture) {
             .save(Registration {
                 client_id: client.clone(),
                 subject: Some(subject.clone()),
+                email: Some(Some("shared@example.test".into())),
                 sharing_enabled: Some(true),
                 ..Default::default()
             })
@@ -87,16 +88,30 @@ async fn accounts(fixture: &Fixture) {
     Store::new(dir, "work").write(&saved).await.unwrap();
 }
 
+struct NoRelease;
+impl crate::auth::Sessions for NoRelease {
+    fn release(
+        &self,
+        _: Vec<String>,
+    ) -> futures_util::future::BoxFuture<'static, Result<(), crate::auth::SessionsError>> {
+        panic!("manual selection must preserve running turns")
+    }
+}
+
 #[tokio::test]
 async fn the_first_turn_after_selection_uses_the_new_registration() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::with_settings(&json!({"providerInstances":{
+        "work":{"driver":"codex","enabled":true,"config":{"setupMode":"managed"}}
+    }}));
     std::fs::write(fixture.bin.join("codex"), APP).unwrap();
     accounts(&fixture).await;
     let url = serve(json!({"models":[{"slug":"fake","display_name":"Fake","visibility":"list"}]}));
     let driver = fixture.driver(&url);
-    let instance = fixture
-        .create(&driver, "work", json!({"setupMode":"managed"}))
-        .await;
+    let registry = crate::Registry::new(fixture.host.clone(), vec![driver]);
+    registry.start().await;
+    let instance = registry.instance("work").unwrap();
+    let service = crate::auth::AuthService::new(registry.clone(), Arc::new(NoRelease));
+    let select = |method: &str| json!({"instanceId":"work","methodId":method});
     let codex = codex_instance(&instance).unwrap();
     let (sink, mut events) = tokio::sync::mpsc::channel(128);
     let (start, release) = (instance.clone(), instance.clone());
@@ -128,8 +143,29 @@ async fn the_first_turn_after_selection_uses_the_new_registration() {
         .run(Operation::StartTurn, input.clone())
         .await
         .unwrap();
-    assert!(codex.select_account("oaiapp_missing").await.is_err());
-    codex.select_account("oaiapp_b").await.unwrap();
+    for method in [
+        "chatgpt",
+        "chatgpt-change-account",
+        "oaiapp_b",
+        "chatgpt-profile:oaiapp_missing",
+    ] {
+        assert!(
+            service
+                .select_account(&select(method), "owner")
+                .await
+                .is_err()
+        );
+    }
+    let flow = instance.auth().unwrap();
+    flow.refresh_methods().await;
+    assert_eq!(flow.current()["accounts"][1]["active"], true);
+    let reply = service
+        .select_account(&select("chatgpt-profile:oaiapp_b"), "owner")
+        .await
+        .unwrap();
+    assert_eq!(reply["accounts"][0]["active"], true);
+    assert_eq!(flow.current()["accounts"][0]["active"], true);
+    assert_eq!(flow.current()["accounts"][1]["active"], false);
     assert_eq!(instance.snapshot().get()["auth"]["profileId"], "oaiapp_b");
     input["providerTurnId"] = json!(ids::provider_turn("codex", "turn"));
     session
@@ -183,6 +219,7 @@ async fn the_first_turn_after_selection_uses_the_new_registration() {
         Err(AdapterError::Closed)
     ));
     assert!(codex.prepare_managed("codex-99").await.is_err());
+    registry.close();
 }
 
 #[tokio::test]
@@ -233,4 +270,67 @@ async fn logout_during_catalog_discovery_invalidates_selection() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn account_selection_lists_the_active_registration_without_sign_in_hints() {
+    let fixture = Fixture::new();
+    accounts(&fixture).await;
+    let driver = fixture.driver("http://127.0.0.1:1/models");
+    let instance = fixture
+        .create(&driver, "work", json!({"setupMode":"managed"}))
+        .await;
+    let flow = instance.auth().unwrap();
+    flow.refresh_methods().await;
+    let state = flow.current();
+    let list = state["accounts"].as_array().expect("managed accounts");
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["methodId"], "chatgpt-profile:oaiapp_b");
+    assert_eq!(list[0]["active"], false);
+    assert_eq!(list[1]["active"], true);
+    assert_eq!(list[0]["canSelect"], true);
+    for account in list {
+        assert_eq!(account.as_object().unwrap().len(), 4);
+        assert!(account["displayName"].is_string());
+    }
+    assert_ne!(list[0]["displayName"], list[1]["displayName"]);
+    assert!(list.iter().all(|a| {
+        a["displayName"]
+            .as_str()
+            .unwrap()
+            .contains("shared@example.test")
+    }));
+    let codex = codex_instance(&instance).unwrap();
+    assert!(
+        codex
+            .select_method("chatgpt-profile:oaiapp_b")
+            .await
+            .is_err()
+    );
+    assert_eq!(flow.current()["accounts"], state["accounts"]);
+    let dir = tern_server_store::secrets::dir(&fixture.host.state_dir);
+    let registrations = RegistrationStore::new(dir, "work");
+    for index in 0..30 {
+        registrations
+            .save(Registration {
+                client_id: format!("oaiapp_extra{index}"),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+    flow.refresh_methods().await;
+    let full = flow.current();
+    assert_eq!(full["methods"].as_array().unwrap().len(), 32);
+    assert_eq!(full["accounts"][0]["canSelect"], false);
+    assert_eq!(full["accounts"][30], list[0]);
+    assert_eq!(full["accounts"][31], list[1]);
+    flow.logout(Box::pin(async { Ok(()) })).await.unwrap();
+    assert!(
+        flow.current()["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["active"] == false)
+    );
 }

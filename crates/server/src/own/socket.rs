@@ -672,6 +672,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         | "provider.auth.complete"
         | "provider.auth.cancel"
         | "provider.auth.removeMethod"
+        | "provider.auth.selectAccount"
         | "provider.auth.logout"
         | "provider.install.start"
         | "provider.install.cancel"

@@ -2,6 +2,18 @@ use super::*;
 
 #[test]
 fn a_payload_reads_as_upstream_decodes_it() {
+    let select = "provider.auth.selectAccount";
+    assert!(decode(select, Some(json!({"instanceId":"work"}))).is_none());
+    assert!(decode(select, Some(json!({"methodId":"chatgpt-profile:oaiapp_b"}))).is_none());
+    assert!(decode(select, Some(json!({"instanceId":"work","methodId":"  "}))).is_none());
+    assert_eq!(
+        decode(
+            select,
+            Some(json!({"instanceId":"work","methodId":" chatgpt-profile:oaiapp_b "}))
+        )
+        .unwrap()["methodId"],
+        "chatgpt-profile:oaiapp_b"
+    );
     let start = decode(
         "provider.auth.start",
         Some(json!({ "instanceId": "  codex_work " })),

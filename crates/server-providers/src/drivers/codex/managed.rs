@@ -195,10 +195,18 @@ impl Managed {
         }
         let admission = self.flow.access(nothing_to_stop()).map_err(|_| changed())?;
         let generation = *self.selection.lock().await;
-        let candidate = self
+        let candidate = match self
             .oauth
             .candidate(client, &self.shared.services.models_url)
-            .await?;
+            .await
+        {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                // Renewal may have invalidated this registration.
+                self.flow.refresh_methods().await;
+                return Err(error);
+            }
+        };
         let (client, email) = candidate.identity();
         let mut auth = json!({"status":"authenticated","type":"chatgpt","label":"ChatGPT","subscriptionSharing":true,"profileId":client});
         if let Some(email) = email {

@@ -219,10 +219,11 @@ fn account_request(
     let instance = match &request {
         AccountRequest::Add(id, _) | AccountRequest::Remove(id) => id.as_str(),
         AccountRequest::Setup(call) => call.instance(),
+        AccountRequest::Select(input, _) => &input.instance_id,
     }
     .to_owned();
     let expected = shown.saved.get(&instance).cloned();
-    let settings_change = !matches!(request, AccountRequest::Setup(_));
+    let settings_change = matches!(request, AccountRequest::Add(..) | AccountRequest::Remove(_));
     let (reply, answer) = oneshot::channel();
     cx.spawn(async move |cx| {
         let saved: Result<ServerSettings, _> =
@@ -231,7 +232,7 @@ fn account_request(
         let result = match saved {
             Ok(settings)
                 if settings.provider_instances.get(&instance) == expected.as_ref()
-                    && cx.update(|cx| target.current(cx).is_some()) =>
+                    && cx.update(|cx| target.permits(&request, cx)) =>
             {
                 send_account_request(&session, request).await
             }
@@ -298,6 +299,13 @@ async fn send_account_request(
             })),
         },
         AccountRequest::Remove(id) => UpdateSettingsInput::remove_instance(&id),
+        AccountRequest::Select(input, _) => {
+            let instance = input.instance_id.clone();
+            let auth = session
+                .call(tern_protocol::provider_setup::AUTH_SELECT_ACCOUNT, input)
+                .await?;
+            return Ok(Event::ProviderAuth(instance, auth));
+        }
         AccountRequest::Setup(call) => {
             let id = call.instance().to_owned();
             let auth = match call {

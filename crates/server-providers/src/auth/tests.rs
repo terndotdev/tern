@@ -173,3 +173,17 @@ async fn following_a_sign_in_fails_at_once_without_one() {
     assert_eq!(first["phase"], "idle");
     registry.close();
 }
+
+#[tokio::test]
+async fn account_selection_never_starts_other_authenticators() {
+    let (_dir, registry, service, released) = service().await;
+    for id in ["gone", "plain", "work"] {
+        let input = json!({"instanceId":id,"methodId":"chatgpt-profile:oaiapp_b"});
+        assert!(service.select_account(&input, "alice").await.is_err());
+    }
+    let flow = registry.instance("work").unwrap().auth().unwrap();
+    flow.refresh_methods().await;
+    assert!(flow.current().get("accounts").is_none());
+    assert!(released.0.lock().unwrap().is_empty());
+    registry.close();
+}

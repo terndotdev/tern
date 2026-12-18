@@ -38,6 +38,17 @@ impl Authenticator for ChatGptAuthenticator {
         Box::pin(async move { oauth.methods().await.map_err(error) })
     }
 
+    fn options(&self) -> BoxFuture<'static, Result<crate::auth::flow::SignInOptions, SetupError>> {
+        let (oauth, error) = (self.oauth.clone(), self.error());
+        Box::pin(async move {
+            let (methods, accounts) = oauth.options().await.map_err(error)?;
+            Ok(crate::auth::flow::SignInOptions {
+                methods,
+                accounts: Some(accounts),
+            })
+        })
+    }
+
     fn refresh_methods_after_auth(&self) -> bool {
         true
     }

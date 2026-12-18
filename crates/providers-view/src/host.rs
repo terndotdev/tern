@@ -10,7 +10,9 @@ use gpui_kit::{AnyView, App, Global, Window};
 use jiff::Timestamp;
 use tern_backend::SetupCall;
 use tern_protocol::ids::RunId;
-use tern_protocol::provider_setup::{AuthMethod, AuthState, InstallState};
+use tern_protocol::provider_setup::{
+    AuthMethod, AuthSelectAccountInput, AuthState, InstallState, SavedAccount,
+};
 use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::claude_accounts::{
@@ -177,8 +179,40 @@ impl AccountServer {
         Some(state)
     }
 
+    /// Recheck the exact row before dispatch and after the settings read.
+    /// A successful switch itself changes the row, so replies use current().
+    pub fn permits(&self, request: &AccountRequest, cx: &App) -> bool {
+        let Some(state) = self.current(cx) else {
+            return false;
+        };
+        let AccountRequest::Select(input, account) = request else {
+            return true;
+        };
+        let Some((id, _)) = &self.row else {
+            return false;
+        };
+        id == &input.instance_id
+            && account.method_id == input.method_id
+            && account.can_select
+            && !account.active
+            && state
+                .setup
+                .get(id)
+                .and_then(|setup| setup.auth.as_ref())
+                .is_some_and(|auth| {
+                    auth.instance_id == *id
+                        && !auth.phase.is_active()
+                        && auth
+                            .accounts
+                            .as_ref()
+                            .is_some_and(|list| list.contains(account))
+                })
+    }
+
     pub(crate) fn send(&self, action: AccountRequest, cx: &mut App) -> Option<SetupAnswer> {
-        self.current(cx)?;
+        if !self.permits(&action, cx) {
+            return None;
+        }
         (host(cx)?.account_request)(self.clone(), action, cx)
     }
 }
@@ -187,6 +221,7 @@ pub enum AccountRequest {
     Add(String, serde_json::Value),
     Remove(String),
     Setup(SetupCall),
+    Select(AuthSelectAccountInput, SavedAccount),
 }
 
 /// Adding a Claude account, where Claude Code's card reads it.

@@ -347,3 +347,119 @@ fn codex_setup_requires_a_successful_create_on_the_original_server(cx: &mut Test
         cx.run_until_parked();
     }
 }
+
+#[gpui_kit::test]
+fn saved_chatgpt_selection_is_bound_to_the_row_and_keeps_the_active_account_on_failure(
+    cx: &mut TestAppContext,
+) {
+    use crate::host::AccountRequest;
+    use gpui_kit::base::test_support;
+    use serde_json::json;
+    init(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = ProvidersView::new(window, cx);
+        view.navigation.service = Some(Service::Codex);
+        view
+    });
+    cx.simulate_resize(size(px(960.), px(1000.)));
+    let publish = |origin: &str, supported: bool, cx: &mut App| {
+        let mut auth = json!({"instanceId":"codex","phase":"idle"});
+        if supported {
+            auth["accounts"] = json!([
+                {"methodId":"chatgpt-profile:oaiapp_a","displayName":"same@example.test · Connection 1","active":true,"canSelect":false},
+                {"methodId":"chatgpt-profile:oaiapp_b","displayName":"same@example.test · Connection 2","active":false,"canSelect":true}
+            ]);
+        }
+        ProvidersShown::publish(
+            ProvidersState {
+                origin: origin.into(),
+                connected: true,
+                providers: Some(tern_providers::testing::providers()),
+                saved: [(
+                    "codex".into(),
+                    json!({"driver":"codex","enabled":true,"config":{"setupMode":"managed"}}),
+                )]
+                .into_iter()
+                .collect(),
+                setup: [(
+                    "codex".into(),
+                    super::SetupState {
+                        auth: Some(serde_json::from_value(auth).unwrap()),
+                        install: None,
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            },
+            cx,
+        );
+    };
+    let button = "select-chatgpt-codex-1";
+    cx.update(|_, cx| {
+        cx.global_mut::<Host>().account_request = |_, request, cx| {
+            let AccountRequest::Select(input, _) = request else {
+                panic!("unexpected sign-in")
+            };
+            assert_eq!(input.instance_id, "codex");
+            assert_eq!(input.method_id, "chatgpt-profile:oaiapp_b");
+            record(cx);
+            let (send, answer) = tokio::sync::oneshot::channel();
+            send.send(Err("Selection failed".into())).unwrap();
+            Some(answer)
+        };
+        publish("one", false, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(test_support::find(window, &[], &button.into()).is_none());
+        publish("one", true, cx);
+        let state = super::shown(cx).unwrap();
+        let server = AccountServer::new(&state, Some("codex"));
+        let row = state.setup["codex"]
+            .auth
+            .as_ref()
+            .unwrap()
+            .accounts
+            .as_ref()
+            .unwrap()[1]
+            .clone();
+        let request = || {
+            AccountRequest::Select(
+                tern_protocol::provider_setup::AuthSelectAccountInput {
+                    instance_id: "codex".into(),
+                    method_id: row.method_id.clone(),
+                },
+                row.clone(),
+            )
+        };
+        assert!(server.permits(&request(), cx));
+        publish("one", false, cx);
+        assert!(!server.permits(&request(), cx));
+        publish("two", true, cx);
+        assert!(!server.permits(&request(), cx));
+    });
+    cx.run_until_parked();
+    let at = cx.update(|window, _| {
+        test_support::find(window, &[], &button.into())
+            .unwrap()
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(at, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(cx.global::<Writes>().0.take(), ["two"]);
+        assert!(!view.read(cx).busy.contains("codex"));
+        assert!(view.read(cx).errors.contains_key("codex"));
+        assert!(
+            super::shown(cx).unwrap().setup["codex"]
+                .auth
+                .as_ref()
+                .unwrap()
+                .accounts
+                .as_ref()
+                .unwrap()[0]
+                .active
+        );
+    });
+}

@@ -209,6 +209,31 @@ impl AuthService {
         }
     }
 
+    /// Manual selection keeps the old launch's running turns. Resolve the
+    /// instance once and let its own admission guard cover the network check.
+    pub async fn select_account(&self, input: &Value, owner: &str) -> Result<Value, SetupError> {
+        let id = input["instanceId"].as_str().unwrap_or_default();
+        let method = input["methodId"].as_str().unwrap_or_default();
+        let changed =
+            || SetupError::new(id, "selectAccount", "This account is no longer available.");
+        let instance = self.registry.instance(id).ok_or_else(changed)?;
+        let flow = instance.auth().ok_or_else(changed)?;
+        self.check_shared(&flow, "selectAccount")?;
+        let codex = crate::drivers::codex::codex_instance(&instance).ok_or_else(changed)?;
+        codex
+            .select_method(method)
+            .await
+            .map_err(|e| SetupError::new(id, "selectAccount", &e.detail))?;
+        if !self
+            .registry
+            .instance(id)
+            .is_some_and(|live| Arc::ptr_eq(&live, &instance))
+        {
+            return Err(changed());
+        }
+        flow.subscribe(owner).next().await.ok_or_else(changed)
+    }
+
     /// `provider.auth.logout`: `{instanceId}`.
     pub async fn logout(&self, input: &Value) -> Result<Value, SetupError> {
         let instance_id = input["instanceId"].as_str().unwrap_or_default();

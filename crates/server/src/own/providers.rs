@@ -123,7 +123,7 @@ fn decode(method: &str, payload: Option<Value>) -> Option<Value> {
         "provider.auth.respond" => &["flowId", "interactionId"],
         "provider.auth.complete" => &["flowId", "callbackUrl"],
         "provider.auth.cancel" => &["flowId"],
-        "provider.auth.removeMethod" => &["methodId"],
+        "provider.auth.removeMethod" | "provider.auth.selectAccount" => &["methodId"],
         "provider.install.cancel" => &["operationId"],
         _ => &[],
     };
@@ -290,6 +290,9 @@ impl Providers {
             "provider.auth.complete" => answered(started.auth.complete(&input, owner).await),
             "provider.auth.cancel" => answered(started.auth.cancel(&input, owner).await),
             "provider.auth.removeMethod" => answered(started.auth.remove_method(&input).await),
+            "provider.auth.selectAccount" => {
+                answered(started.auth.select_account(&input, owner).await)
+            }
             "provider.auth.logout" => answered(started.auth.logout(&input).await),
             "provider.install.start" => answered(started.installation.start(&input).await),
             "provider.install.cancel" => answered(started.installation.cancel(&input).await),
