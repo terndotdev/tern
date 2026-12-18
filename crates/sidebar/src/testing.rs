@@ -1,12 +1,14 @@
-//! A fake server's projects and threads, for examples that run without a
-//! server. Behind the `testing` feature.
+//! A fake server's projects and threads, archived ones too, for examples
+//! that run without a server. Behind the `testing` feature.
 
 use jiff::{Timestamp, ToSpan as _};
 use tern_core::Shell;
-use tern_protocol::ids::{ProjectId, RuntimeRequestId};
+use tern_protocol::ids::{ProjectId, RuntimeRequestId, ThreadId};
 use tern_protocol::pull_request::ThreadPullRequestLink;
+use tern_protocol::shell::{
+    ArchivedShellSnapshot, ProjectShell, RelationshipToParent, ThreadShell,
+};
 use tern_protocol::shell::{PendingRuntimeRequestSummary, SettledOverride, ShellThreadStatus};
-use tern_protocol::shell::{ProjectShell, ThreadShell};
 
 /// Two projects and their threads around `now`, one in each state a card
 /// shows: at work, waiting on an approval or an answer, finished unseen,
@@ -143,6 +145,34 @@ pub fn shell(now: Timestamp) -> Shell {
         threads,
         synchronized: true,
         ..Shell::default()
+    }
+}
+
+/// The archived threads of [`shell`]'s two projects around `now`, as the
+/// archive reads them: three in one, two in the other, and a subagent the
+/// archive leaves out.
+pub fn archived(now: Timestamp) -> ArchivedShellSnapshot {
+    let archived = |id: &str, project: &str, title: &str, minutes: i64| ThreadShell {
+        archived_at: Some((now - minutes.minutes()).to_string()),
+        ..tern_core::testing::thread(id, project, title, "2026-11-20T00:00:00.000Z")
+    };
+    let mut subagent = archived("subagent", "tern", "Read the crate graph", 30);
+    subagent.lineage.parent_thread_id = Some(ThreadId("crates".into()));
+    subagent.lineage.relationship_to_parent = Some(RelationshipToParent::Subagent);
+    ArchivedShellSnapshot {
+        threads: vec![
+            archived("crates", "tern", "Split the app into crates", 40),
+            archived("icons", "tern", "Redraw the toolbar icons", 3 * 60),
+            archived(
+                "onboarding",
+                "tern",
+                "Draft the first-run screen",
+                2 * 24 * 60,
+            ),
+            archived("pricing", "prism", "Compare the pricing pages", 90),
+            archived("notes", "prism", "Collect the meeting notes", 5 * 24 * 60),
+            subagent,
+        ],
     }
 }
 
