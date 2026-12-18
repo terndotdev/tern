@@ -25,6 +25,8 @@
 //! What the release leaves out: the pin that keeps an idle session with pending background work, which own mode does not
 //! need, since a run keeps reading a session's events, and so keeps it busy, while its provider
 //! thread reports background work.
+//!
+//! What a release decides from what it reads is `tern_server_threads_model`'s `turns::sessions`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -44,12 +46,9 @@ use super::write::{Domain, Writer};
 use super::{Session, Turns};
 use crate::threads::thread::iso;
 use tern_server_provider::{Operation, SessionRuntime};
-
-/// `DEFAULT_IDLE_TIMEOUT_MS`.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
-/// `NO_NATIVE_RESUME_IDLE_TIMEOUT_MS`: a released session comes back as a summary of the
-/// thread, so it stays longer.
-const NO_NATIVE_RESUME_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+use tern_server_threads_model::turns::sessions::{
+    self as decide, cleared_tasks, expired, interrupted_tool_call, released, started_before,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub enum BackgroundWaitError {
@@ -109,19 +108,6 @@ impl Session {
     }
 }
 
-/// `writeReleasedSessionEvents`' payload: the session as it opened, stopped.
-fn released(mut payload: Map<String, Value>, now: &str) -> Map<String, Value> {
-    payload.shift_remove("startupPhase");
-    payload.shift_remove("startupPhaseThreadId");
-    payload.insert("status".into(), json!("stopped"));
-    if payload.contains_key("extensionStatuses") {
-        payload.insert("extensionStatuses".into(), json!([]));
-    }
-    payload.insert("updatedAt".into(), json!(now));
-    payload.insert("lastError".into(), Value::Null);
-    payload
-}
-
 impl Turns {
     /// Sets how long an idle session stays before it is released, for every driver; the
     /// harness's runs use it to see a release without waiting half an hour.
@@ -142,17 +128,13 @@ impl Turns {
                 None
             }
         };
-        let fallback = || match session.reported() {
-            Ok(payload) if payload["capabilities"]["turns"]["supportsNativeResume"] == true => {
-                IDLE_TIMEOUT
-            }
-            Ok(_) => NO_NATIVE_RESUME_IDLE_TIMEOUT,
+        decide::idle_timeout(set, || match session.reported() {
+            Ok(payload) => decide::supports_native_resume(&payload),
             Err(error) => {
                 tracing::warn!(session = session.id, %error);
-                NO_NATIVE_RESUME_IDLE_TIMEOUT
+                false
             }
-        };
-        set.unwrap_or_else(fallback).max(Duration::from_millis(1))
+        })
     }
 
     /// `markBusy`: a turn starts on the session, which keeps it.
@@ -665,9 +647,7 @@ impl Turns {
         let Some((session_id, provider_thread_id, provider_thread)) = running else {
             return Ok(());
         };
-        if request["providerSessionId"] != session_id.as_str()
-            || request["providerThreadId"] != provider_thread_id.as_str()
-        {
+        if !decide::targets_running_turn(request, &session_id, &provider_thread_id) {
             return Ok(());
         }
         let session = self.sessions.lock().await.get(&session_id).cloned();
@@ -721,34 +701,8 @@ fn expire_requests(
     }
     let now = iso(Timestamp::now().as_millisecond());
     let mut events = Vec::new();
-    let event = |kind: &'static str, run: Option<&Value>, node: Option<&Value>, payload| Domain {
-        kind,
-        thread_id: thread_id.to_owned(),
-        run_id: run.and_then(Value::as_str).map(str::to_owned),
-        node_id: node.and_then(Value::as_str).map(str::to_owned),
-        driver: Some(session.driver.clone()),
-        occurred_at: now.clone(),
-        payload,
-        ..Domain::default()
-    };
     for request in requests {
         let node_id = request["nodeId"].as_str().unwrap_or_default().to_owned();
-        let mut expired = request.clone();
-        expired.insert("status".into(), json!("expired"));
-        expired.insert(
-            "responseCapability".into(),
-            json!({
-                "type": "not_resumable",
-                "reason": "Provider session was closed before this runtime request was resolved.",
-            }),
-        );
-        expired.insert("resolvedAt".into(), json!(now));
-        events.push(event(
-            "runtime-request.updated",
-            None,
-            Some(&request["nodeId"]),
-            expired,
-        ));
         let node: Option<String> = transaction
             .prepare_cached(
                 "SELECT payload_json FROM orchestration_v2_projection_nodes \
@@ -756,12 +710,6 @@ fn expire_requests(
             )?
             .query_row([thread_id, node_id.as_str()], |row| row.get(0))
             .optional()?;
-        if let Some(mut node) = node.and_then(decode) {
-            node.insert("status".into(), json!("cancelled"));
-            node.insert("completedAt".into(), json!(now));
-            let (run, id) = (node["runId"].clone(), node["id"].clone());
-            events.push(event("node.updated", Some(&run), Some(&id), node));
-        }
         let item: Option<String> = transaction
             .prepare_cached(
                 "SELECT payload_json FROM orchestration_v2_projection_turn_items \
@@ -773,13 +721,14 @@ fn expire_requests(
                 |row| row.get(0),
             )
             .optional()?;
-        if let Some(mut item) = item.and_then(decode) {
-            item.insert("status".into(), json!("cancelled"));
-            item.insert("completedAt".into(), json!(now));
-            item.insert("updatedAt".into(), json!(now));
-            let (run, node) = (item["runId"].clone(), item["nodeId"].clone());
-            events.push(event("turn-item.updated", Some(&run), Some(&node), item));
-        }
+        events.extend(expired(
+            thread_id,
+            &session.driver,
+            request,
+            node.and_then(decode),
+            item.and_then(decode),
+            &now,
+        ));
     }
     let writers = vec![
         Writer {
@@ -827,29 +776,10 @@ fn end_released_work(
     let mut dying = Vec::new();
     for provider_thread in &provider_threads {
         let id = provider_thread["id"].as_str().unwrap_or_default();
-        let driver = provider_thread["driver"].as_str().map(str::to_owned);
+        let driver = provider_thread["driver"].as_str();
         let now = iso(Timestamp::now().as_millisecond());
         // Dead processes cannot report task endings; stale lists keep threads waiting.
-        let listed = provider_thread
-            .get("pendingBackgroundTasks")
-            .and_then(Value::as_array)
-            .is_some_and(|tasks| !tasks.is_empty());
-        if listed {
-            let mut cleared = provider_thread.clone();
-            cleared.insert("pendingBackgroundTasks".into(), json!([]));
-            cleared.insert("updatedAt".into(), json!(now));
-            events.push(Domain {
-                kind: "provider-thread.updated",
-                thread_id: thread_id.to_owned(),
-                driver: driver.clone(),
-                provider_instance_id: provider_thread["providerInstanceId"]
-                    .as_str()
-                    .map(str::to_owned),
-                occurred_at: now.clone(),
-                payload: cleared,
-                ..Domain::default()
-            });
-        }
+        events.extend(cleared_tasks(thread_id, provider_thread, &now));
         // Tool calls the dead process started never report an end either. Items started after
         // the release belong to a replacement session.
         let items: Vec<Map<String, Value>> = transaction
@@ -866,20 +796,9 @@ fn end_released_work(
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .filter_map(decode)
-            .filter(|item| {
-                let started = item
-                    .get("startedAt")
-                    .filter(|at| !at.is_null())
-                    .or_else(|| item.get("updatedAt"))
-                    .and_then(Value::as_str)
-                    .and_then(|at| at.parse::<jiff::Timestamp>().ok());
-                match (started, released) {
-                    (Some(started), Some(released)) => started <= released,
-                    _ => true,
-                }
-            })
+            .filter(|item| started_before(item, released))
             .collect();
-        for mut item in items {
+        for item in items {
             if item["type"] == "subagent" {
                 dying.push(Dying::of_item(&item));
                 continue;
@@ -896,39 +815,7 @@ fn end_released_work(
                     .and_then(decode),
                 None => None,
             };
-            let text = |value: &Value| value.as_str().map(str::to_owned);
-            if let Some(mut node) = node.filter(|node| {
-                matches!(
-                    node["status"].as_str(),
-                    Some("pending" | "running" | "waiting")
-                )
-            }) {
-                node.insert("status".into(), json!("interrupted"));
-                node.insert("completedAt".into(), json!(now));
-                events.push(Domain {
-                    kind: "node.updated",
-                    thread_id: thread_id.to_owned(),
-                    run_id: text(&node["runId"]),
-                    node_id: text(&node["id"]),
-                    driver: driver.clone(),
-                    occurred_at: now.clone(),
-                    payload: node,
-                    ..Domain::default()
-                });
-            }
-            item.insert("status".into(), json!("interrupted"));
-            item.insert("completedAt".into(), json!(now));
-            item.insert("updatedAt".into(), json!(now));
-            events.push(Domain {
-                kind: "turn-item.updated",
-                thread_id: thread_id.to_owned(),
-                run_id: text(&item["runId"]),
-                node_id: text(&item["nodeId"]),
-                driver: driver.clone(),
-                occurred_at: now,
-                payload: item,
-                ..Domain::default()
-            });
+            events.extend(interrupted_tool_call(thread_id, driver, item, node, &now));
         }
     }
     let mut ended = Vec::new();
@@ -1194,34 +1081,6 @@ mod tests {
             ends_work_with_process,
             _agent_guard: None,
         }
-    }
-
-    #[test]
-    fn a_released_session_is_stopped_without_its_startup_phase() {
-        let opened = json!({
-            "id": "s",
-            "status": "ready",
-            "capabilities": {},
-            "extensionStatuses": [{ "id": "x" }],
-            "startupPhase": "ready",
-            "startupPhaseThreadId": "t",
-            "updatedAt": "2026-12-01T00:00:00.000Z",
-            "lastError": "old",
-        });
-        let session = held(opened, false);
-        let payload = released(session.reported().unwrap(), "2026-12-03T00:00:00.000Z");
-        assert_eq!(
-            Value::Object(payload).to_string(),
-            json!({
-                "id": "s",
-                "status": "stopped",
-                "capabilities": {},
-                "extensionStatuses": [],
-                "updatedAt": "2026-12-03T00:00:00.000Z",
-                "lastError": null,
-            })
-            .to_string()
-        );
     }
 
     /// A change of model or runtime mode waits for a session's background work, so work a

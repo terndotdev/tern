@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-threads-model"
-description = "tern-server's turn decisions as pure functions, over tern-server-thread-commands-model, whose modules it re-exports where they were: the child work a run owns, how provider-native subagents end and what a single subagent's Stop requires, what an adapter event becomes, what a run decides while its events are ingested and when it settles, how a streaming message is delivered, what a message checks and records on its way to a run and what one that starts a run at once writes, what starting a run's turn decides, what a context handoff carries and which a run delivers, what recovery decides after a restart or shutdown and the events its reconcile builds, what rewinding a thread to a checkpoint decides, where a fresh context starts and what a provider switch hands over, what thread.fork decides and what a fork's first run hands over, what a side chat's first message hands over and what a title generation reads and its completion writes, with no I/O"
+description = "tern-server's turn decisions as pure functions, over tern-server-thread-commands-model, whose modules it re-exports where they were: the child work a run owns, how provider-native subagents end and what a single subagent's Stop requires, what an adapter event becomes, what a run decides while its events are ingested and when it settles, what letting go of a provider session decides, how a streaming message is delivered, what a message checks and records on its way to a run and what one that starts a run at once writes, what starting a run's turn decides, what a context handoff carries and which a run delivers, what recovery decides after a restart or shutdown and the events its reconcile builds, what rewinding a thread to a checkpoint decides, where a fresh context starts and what a provider switch hands over, what thread.fork decides and what a fork's first run hands over, what a side chat's first message hands over and what a title generation reads and its completion writes, with no I/O"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,6 +14,7 @@ tier = "feature"
 pure = true
 
 [dependencies]
+jiff.workspace = true
 # `withMessageSenderNote`'s leading command, as the server crates match it.
 regex = "1"
 serde_json.workspace = true
