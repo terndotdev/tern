@@ -17,7 +17,7 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 use tern_server_provider::failure::terminal_failure;
 
-use super::delegation::completion::{Child, Record, ran_after};
+use super::delegation::completion::{Child, Record};
 use super::{Answer, Threads, control, read_receipt, thread};
 use crate::turns::{BackgroundWaitError, intake::Limit};
 use tern_server_wire::schema::js_trim;
@@ -165,7 +165,10 @@ fn latest_restart_continuation<'a>(
 }
 
 /// `restartContinuationPending`: the run's restart continuation is still to run.
-fn continuation_pending(transaction: &Transaction<'_>, run_id: &str) -> rusqlite::Result<bool> {
+pub(super) fn continuation_pending(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+) -> rusqlite::Result<bool> {
     transaction
         .prepare_cached(
             "SELECT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox \
@@ -206,12 +209,10 @@ fn delegated_work_result(
     if !progress.result_available {
         return Ok(None);
     }
-    for run in &child.runs {
-        if (run.get("id") == result.get("id") || ran_after(run, &result))
-            && continuation_pending(transaction, text(run, "id").unwrap_or_default())?
-        {
-            return Ok(None);
-        }
+    if child.awaits_restart(transaction, &result)?
+        || super::delegation::completion::owes_result(transaction, child.thread.id())?
+    {
+        return Ok(None);
     }
     Ok(Some(result))
 }

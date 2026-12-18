@@ -367,7 +367,7 @@ impl Threads {
 
     /// `finalizeAppOwnedSubagent`: the child's task takes its result once its work is done, the
     /// finished delegate's session is let go, and the parent's wake goes out when it is due.
-    pub(super) async fn sync_delegated_child(
+    pub(in crate::threads) async fn sync_delegated_child(
         self: &Arc<Self>,
         child_id: &str,
     ) -> Result<(), String> {
@@ -375,7 +375,7 @@ impl Threads {
         let synced = tokio::task::spawn_blocking(move || {
             this.db.write(|transaction| {
                 let finalized = completion::finalize(transaction, &child, &now())?;
-                if finalized.is_some() {
+                if !finalized.is_empty() {
                     for (command_id, plan) in completion::release_plans(transaction, &child)? {
                         commit(
                             transaction,
@@ -392,8 +392,10 @@ impl Threads {
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
-        if let Some(finalized) = synced {
+        if !synced.is_empty() {
             self.run_effects_later(child_id);
+        }
+        for finalized in synced {
             if let Some(run_id) = finalized.offer {
                 self.offer_delivery(&finalized.parent_id, &run_id).await?;
             }

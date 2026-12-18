@@ -881,31 +881,40 @@ impl Threads {
                     "messages": all("SELECT payload_json FROM orchestration_v2_projection_messages \
                                      WHERE thread_id = ?1 AND role = 'assistant' ORDER BY created_at ASC")?,
                 });
-                if include_progress
-                    && completion::at(&task, "result").is_null()
-                    && completion::at(&task, "cancelledRunId").is_null()
-                    && let Some(thread) = thread
-                {
+                if let Some(thread) = thread {
                     let runs = completion::runs_of(transaction, &child)?;
-                    let child = completion::Child::with_runs(transaction, thread, runs)?;
-                    let progress = child.progress(true);
-                    records["workState"] = json!(if progress.working {
-                        "working"
-                    } else if progress.result_available {
-                        "result_available"
-                    } else {
-                        "waiting_for_children"
-                    });
-                    if let Some(run) = progress.result_run {
-                        records["resultRunId"] = completion::at(&run, "id").clone();
+                    let child = completion::Child::with_runs(transaction, thread, runs)?
+                        .for_task(task_id);
+                    if include_progress && completion::at(&task, "result").is_null() {
+                        let unsettled = completion::at(&task, "cancelledRunId").is_null();
+                        let progress = child.task_progress(transaction, unsettled)?;
+                        records["workState"] = json!(if progress.working {
+                            "working"
+                        } else if progress.result_available {
+                            "result_available"
+                        } else {
+                            "waiting_for_children"
+                        });
+                        if let Some(run) = progress.result_run {
+                            records["resultRunId"] = completion::at(&run, "id").clone();
+                        }
+                    }
+                    let run_ids: std::collections::HashSet<_> = child.runs.iter()
+                        .filter_map(|run| text(run, "id")).collect();
+                    if let Some(nodes) = records["nodes"].as_array_mut() {
+                        nodes.retain(|node| node["runId"].as_str().is_some_and(|id| run_ids.contains(id)));
+                    }
+                    let node_ids: std::collections::HashSet<_> = records["nodes"]
+                        .as_array().into_iter().flatten()
+                        .filter_map(|node| node["id"].as_str().map(str::to_owned)).collect();
+                    if let Some(requests) = records["requests"].as_array_mut() {
+                        requests.retain(|request|request["nodeId"].as_str().is_none_or(|id| node_ids.contains(id)));
                     }
                     records["runs"] = json!(child.runs);
                     records["userMessages"] = json!(child.messages);
                 } else {
-                    records["runs"] = json!(all("SELECT payload_json FROM orchestration_v2_projection_runs \
-                                 WHERE thread_id = ?1 ORDER BY ordinal ASC")?);
-                    records["userMessages"] = json!(all("SELECT payload_json FROM orchestration_v2_projection_messages \
-                                         WHERE thread_id = ?1 AND role = 'user'")?);
+                    records["runs"] = json!([]);
+                    records["userMessages"] = json!([]);
                 }
                 Ok(Some(records))
             })

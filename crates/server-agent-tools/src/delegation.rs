@@ -1422,6 +1422,7 @@ fn task_result(records: &Value, link: impl Fn(&str, &str) -> String) -> Value {
     };
     let latest_status = latest_terminal.map(|run| run_status(run["status"].as_str()));
     // The results the child sent its parent (`subagent_result`), by the run each came from.
+    let original = records["childThread"]["forkedFrom"]["nodeId"] == task_id;
     let result_transfers: Vec<&Value> = records["transfers"]
         .as_array()
         .into_iter()
@@ -1430,6 +1431,10 @@ fn task_result(records: &Value, link: impl Fn(&str, &str) -> String) -> Value {
             transfer["type"] == "subagent_result"
                 && transfer["sourceThreadId"] == child_id
                 && transfer["targetThreadId"] == task["threadId"]
+                && match transfer["sourcePoint"]["runId"].as_str() {
+                    Some(id) => runs.iter().any(|run| run["id"] == id),
+                    None => original,
+                }
         })
         .collect();
     let transfer_for = |run: &Value| {

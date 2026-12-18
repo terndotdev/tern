@@ -19,8 +19,8 @@
 //! continuation and the next turn to mention (`restart_note`). A run that completed continues
 //! when such work was what it waited on.
 //!
-//! Not ported: delegated tasks, waiting runs, and resends of scheduled and agent prompts. A
-//! thread holding any of it is left as it is, with a warning.
+//! Local delegations keep their task rows and completion wakes. Unrecognized child
+//! lineages and unsent scheduled or agent prompts keep the conservative recovery path.
 //!
 //! What recovery decides of the records it reads (the runs it rewinds, what it leaves, the held
 //! queue's order, how items end, the cut work it notes and the run that continues) is
@@ -418,7 +418,36 @@ fn reconcile(
         runs.push(run.clone());
     }
     let live: Vec<&Record> = runs.iter().collect();
-    if let Some(what) = unported(&projection, &live) {
+    // Only recover local app-owned tasks. A provider-native child or an
+    // incomplete imported lineage must keep its existing recovery rules.
+    let local_child = projection.thread["lineage"]["relationshipToParent"] == "subagent"
+        && projection.thread.get("creationSource") != Some(&json!("provider"))
+        && projection
+            .thread
+            .get("forkedFrom")
+            .is_some_and(|fork| fork["type"] == "node")
+        && transaction
+            .prepare_cached(
+                "SELECT 1 FROM orchestration_v2_projection_subagents
+            WHERE thread_id=?1 AND child_thread_id=?2 AND subagent_id=?3 AND origin='app_owned'",
+            )?
+            .exists(rusqlite::params![
+                projection.thread["lineage"]["parentThreadId"].as_str(),
+                thread_id,
+                projection.thread["forkedFrom"]["nodeId"].as_str()
+            ])?;
+    let local_parent = projection
+        .subagents
+        .iter()
+        .any(|task| text(task, "origin") == Some("app_owned"));
+    let local = (local_child || local_parent)
+        && (projection.thread["lineage"]["relationshipToParent"] != "subagent" || local_child)
+        && projection.subagents.iter().all(|task| {
+            matches!(text(task, "origin"), Some("provider_native"))
+                || (text(task, "origin") == Some("app_owned")
+                    && text(task, "childThreadId").is_some())
+        });
+    if !local && let Some(what) = unported(&projection, &live) {
         tracing::warn!(
             thread = thread_id,
             "recovery leaves a thread holding {what} as it is"
@@ -438,7 +467,7 @@ fn reconcile(
     let mut events: Vec<Event> = Vec::new();
     let mut lost = LostWork::default();
     let unstarted = reconcile::unstarted(&runs, &projection);
-    let queued = reconcile::queued(&projection);
+    let mut queued = reconcile::queued(&projection);
     let mut queued_messages: Vec<Record> = Vec::new();
     for run in unstarted.iter().chain(&queued) {
         if let Some(found) = message(transaction, text(run, "userMessageId").unwrap_or_default())? {
@@ -446,6 +475,16 @@ fn reconcile(
         }
     }
     let prompts = Prompts::new(&queued_messages);
+    // The delegation follower owns queued completions. Leave their position and
+    // delivery intact while reconciling the interrupted provider turn.
+    if local {
+        queued.retain(|run| {
+            !queued_messages.iter().any(|message| {
+                message.get("id") == run.get("userMessageId")
+                    && message.contains_key("delegatedCompletion")
+            })
+        });
+    }
     if let Some(what) = left_queued(
         trigger,
         continue_after_restart,

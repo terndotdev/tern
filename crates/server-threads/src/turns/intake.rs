@@ -714,15 +714,62 @@ pub fn message(
         Err(refusal) => return Ok(Err(refusal)),
     };
     let side_chat = lineage.side_chat;
-    // A task an agent delegated (`delegate_task`) runs in a child thread of its own, which takes
-    // the task as its first message. Later messages there continue the task as a follow-up. A
-    // server's wake that reports the child's own delegated tasks is not a follow-up: a delegated
-    // agent may delegate in turn, and its results must reach it.
-    let follow_up = lineage.delegated_child
-        && message.delegated_completion.is_none()
-        && transaction
-            .prepare_cached("SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ?1")?
-            .exists([thread_id])?;
+    let runs = control::runs(transaction, thread_id)?;
+    let active_run = runs.iter().find(|run| control::is_active(run));
+    // `continuedTaskId`: a child may queue work for itself during its turn, or
+    // resume the run interrupted by a restart. Neither creates a follow-up.
+    let source = if let Some(source) = message.restart_continuation_of.as_deref() {
+        runs.iter().find(|run| run["id"] == source)
+    } else if message.sender_thread_id.as_deref() == Some(thread_id)
+        && message.created_by == "agent"
+        && message.creation_source == "mcp"
+        && message.explicit_queue
+        && message.queue
+        && message.limit.is_some()
+        && message.scheduled_task_id.is_none()
+        && message.explicit_steer.is_none()
+    {
+        active_run
+    } else {
+        None
+    };
+    let continued = source
+        .and_then(|run| run.get("delegatedTaskId"))
+        .and_then(Value::as_str);
+    let mut follow_up =
+        lineage.delegated_child && !runs.is_empty() && message.delegated_completion.is_none();
+    if follow_up
+        && source.is_some()
+        && let Some(parent) = thread
+            .get("lineage")
+            .and_then(|l| l["parentThreadId"].as_str())
+        && let Some(task) = continued.or_else(|| {
+            thread
+                .get("forkedFrom")
+                .filter(|fork| fork["type"] == "node")
+                .and_then(|fork| fork["nodeId"].as_str())
+        })
+    {
+        follow_up = !transaction
+            .prepare_cached(
+                "SELECT 1 FROM orchestration_v2_projection_subagents
+            WHERE thread_id=?1 AND child_thread_id=?2 AND subagent_id=?3 AND origin='app_owned'
+            AND json_extract(payload_json,'$.result') IS NULL
+            AND json_extract(payload_json,'$.cancelledRunId') IS NULL",
+            )?
+            .exists([parent, thread_id, task])?;
+    }
+    let tag_run = |events: &mut [Event]| {
+        if let Some(task) = continued
+            && let Some(event) = events.iter_mut().find(|e| e.kind == "run.created")
+        {
+            event.payload = super::schemas::with(
+                &event.payload,
+                &[("delegatedTaskId", json!(task))],
+                super::schemas::RUN,
+            );
+        }
+    };
     if let Err(refusal) = lineage.admits(follow_up) {
         return Ok(Err(refusal));
     }
@@ -751,7 +798,6 @@ pub fn message(
         return Ok(Err(refusal));
     }
 
-    let runs = control::runs(transaction, thread_id)?;
     let run_text = |run: &Map<String, Value>, key: &str| {
         run.get(key).and_then(Value::as_str).map(str::to_owned)
     };
@@ -761,7 +807,6 @@ pub fn message(
     let fresh = message.fresh_context;
     // `resolveMessageDispatch`: a message to a thread with a run under way queues behind it,
     // unless its delivery intent steers the run's turn.
-    let active_run = runs.iter().find(|run| control::is_active(run));
     // A delivery intent decides how the message joins the active run; without one, an agent's
     // explicit `steer_active` or `restart_active` names the run it steers. A fresh send never
     // joins a running turn.
@@ -1044,7 +1089,11 @@ pub fn message(
                 pending_provider_thread: &pending_provider_thread,
             },
         };
-        return queue(transaction, &queued, active, events, effects);
+        let mut plan = queue(transaction, &queued, active, events, effects)?;
+        if let Ok(plan) = &mut plan {
+            tag_run(&mut plan.events);
+        }
+        return Ok(plan);
     }
     if let Err(refusal) = admit::fresh_over_fork(fresh, pending_fork.is_some()) {
         return Ok(Err(refusal));
@@ -1321,6 +1370,7 @@ pub fn message(
         }
         effects.push(admit::start_effect(command_id, &run_id));
     }
+    tag_run(&mut events);
     Ok(Ok(Plan {
         events,
         effects,

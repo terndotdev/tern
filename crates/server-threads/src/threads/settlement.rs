@@ -195,6 +195,16 @@ fn candidates(
             let Ok(Value::Object(payload)) = serde_json::from_str(&row.get::<_, String>(1)?) else {
                 continue;
             };
+            if payload
+                .get("lineage")
+                .is_some_and(|l| l["relationshipToParent"] == "subagent")
+                && super::delegation::completion::owes_result(
+                    transaction,
+                    &row.get::<_, String>(0)?,
+                )?
+            {
+                continue;
+            }
             let time = |index: usize| -> rusqlite::Result<Option<i64>> {
                 Ok(row
                     .get::<_, Option<String>>(index)?
@@ -279,6 +289,11 @@ pub(super) fn decide_auto_settle(
     };
     if let Some(refusal) = changed(id, &thread, snapshot_at) {
         return Ok(Err(refusal));
+    }
+    if super::delegation::completion::owes_result(transaction, id)? {
+        return Ok(Err(Refusal::Dispatch(
+            "The delegated task is still waiting for its result.".into(),
+        )));
     }
     if let Some(refusal) = queued_may_start(id, &runs(transaction, id)?, now) {
         return Ok(Err(refusal));
