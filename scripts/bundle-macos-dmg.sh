@@ -43,13 +43,15 @@ if [[ "$dmg" != *.dmg || -d "$dmg" || -L "$dmg" ]]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/tern-dmg.XXXXXX")"
-mount="$work/mount"
+# macOS refuses to mount an image on a folder of some volumes, such as an
+# external drive TMPDIR may point to, so the mount point is on the startup disk.
+mount="$(mktemp -d /tmp/tern-dmg-mount.XXXXXX)"
 attached=""
 cleanup() {
 	if [[ -n "$attached" ]] && ! hdiutil detach "$mount" -quiet && ! hdiutil detach "$mount" -force -quiet; then
-		# Removing the folder under a mounted volume would reach into it.
 		echo "Could not eject the disk image at $mount; eject it, then remove $work." >&2
-		return
+	else
+		rmdir "$mount" 2>/dev/null || true
 	fi
 	rm -rf "$work"
 }
@@ -76,12 +78,11 @@ for attempt in 1 2 3; do
 	echo "hdiutil create failed (attempt $attempt of 3); trying again" >&2
 	sleep $((attempt * 5))
 done
-if ! hdiutil verify -quiet "$image"; then
+if ! hdiutil verify "$image" >/dev/null; then
 	fail 'hdiutil verify rejected the new disk image.'
 fi
 
-mkdir "$mount"
-if ! hdiutil attach "$image" -readonly -nobrowse -noautoopen -mountpoint "$mount" -quiet; then
+if ! hdiutil attach "$image" -readonly -nobrowse -noautoopen -mountpoint "$mount" >/dev/null; then
 	fail 'hdiutil could not mount the new disk image.'
 fi
 attached=1
