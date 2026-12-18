@@ -8,8 +8,9 @@
 //! tab's state over its web view (`session`), find in page (`find`), why a
 //! load failed (`failure`), where a web link from the conversation opens
 //! (`links`), the local servers the tab offers (`servers`, `discovery`),
-//! what an agent asks of a tab (`automation`), and the boundary each
-//! platform's web view plugs into (`host`).
+//! what an agent asks of a tab (`automation`), where the wheel over a page in
+//! the conversation goes (`wheel`), and the boundary each platform's web view
+//! plugs into (`host`).
 
 pub mod address;
 pub mod automation;
@@ -24,3 +25,4 @@ pub mod servers;
 pub mod session;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod wheel;
