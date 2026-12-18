@@ -342,6 +342,7 @@ impl ProvidersView {
 
     /// Runs the service's own sign-in in Terminal, with the binary the user
     /// set.
+    #[cfg(target_os = "macos")]
     fn run_login(&self, service: Service, binary: Option<String>) {
         let Some(command) = settings::login_command(service, binary.as_deref()) else {
             return;
@@ -399,8 +400,11 @@ impl ProvidersView {
             // adding an account does.
             AccountAction::RunLogin if service == Service::Claude => host::add_claude_account(cx),
             AccountAction::RunLogin => {
-                let binary = shown(cx).and_then(|state| saved_path(&state, service));
-                self.run_login(service, binary);
+                #[cfg(target_os = "macos")]
+                {
+                    let binary = shown(cx).and_then(|state| saved_path(&state, service));
+                    self.run_login(service, binary);
+                }
             }
             AccountAction::OpenDocs(url) => {
                 if url.starts_with("https://") || url.starts_with("http://") {
@@ -1330,7 +1334,8 @@ impl ProvidersView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let pt = pt(cx);
-        let account = settings::account(service, provider, setup.auth.as_ref(), enabled, local);
+        let cli_login = can_launch_cli_login(service, local);
+        let account = settings::account(service, provider, setup.auth.as_ref(), enabled, cli_login);
         // Claude's sign-in waits while an account is being added, which runs it.
         let busy = busy || (service == Service::Claude && host::claude_add_shown(cx).is_some());
         let saved_binary = shown(cx).and_then(|state| saved_path(&state, service));
@@ -1945,6 +1950,10 @@ fn driver_of(state: &ProvidersState, instance: &str, service: Service) -> String
         .to_owned()
 }
 
+fn can_launch_cli_login(service: Service, local: bool) -> bool {
+    local && (service == Service::Claude || cfg!(target_os = "macos"))
+}
+
 fn saved_path(state: &ProvidersState, service: Service) -> Option<String> {
     let instance = card_instance(state, service)?;
     settings::binary_path(state.saved.get(&instance))
@@ -2082,4 +2091,26 @@ fn row(
         )
         .children(under)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn external_terminal_is_only_offered_when_the_launch_adapter_exists() {
+        assert!(can_launch_cli_login(Service::Claude, true));
+        for service in [Service::Claude, Service::Codex, Service::Google] {
+            assert!(!can_launch_cli_login(service, false));
+        }
+        for service in [Service::Codex, Service::Google] {
+            assert_eq!(
+                can_launch_cli_login(service, true),
+                cfg!(target_os = "macos")
+            );
+            let command = settings::login_command(service, Some("/opt/fake tools/provider"))
+                .expect("the CLI fallback has a command");
+            assert!(command.starts_with("'/opt/fake tools/provider' "));
+        }
+    }
 }

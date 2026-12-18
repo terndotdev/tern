@@ -15,11 +15,14 @@ part = "view"
 [dependencies]
 gpui-kit.workspace = true
 image.workspace = true
+tempfile = "3"
 tern-conversation.workspace = true
 tern-core.workspace = true
 tern-l10n.workspace = true
 tern-ui.workspace = true
+tokio = { workspace = true, features = ["io-util", "process"] }
 ureq.workspace = true
+url.workspace = true
 usvg.workspace = true
 
 [dev-dependencies]

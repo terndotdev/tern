@@ -377,8 +377,8 @@ pub enum ImageMenuItem {
     /// A web image's address.
     CopyImageAddress,
     RevealInFinder,
-    /// In the Preview app.
-    OpenInPreview,
+    /// In the desktop image viewer.
+    OpenExternally,
 }
 
 /// What an image's menu is built from.
@@ -424,7 +424,7 @@ pub fn menu_items(facts: ImageFacts<'_>) -> Vec<Vec<ImageMenuItem>> {
     if facts.file_here && matches!(facts.location, Some(ImageLocation::File(_))) {
         open.push(RevealInFinder);
     }
-    open.push(OpenInPreview);
+    open.push(OpenExternally);
     groups.push(open);
     groups
 }
@@ -596,7 +596,7 @@ mod tests {
                 vec![ViewLarger],
                 vec![CopyImage, SaveImage],
                 vec![CopyPath, CopyRelativePath],
-                vec![RevealInFinder, OpenInPreview],
+                vec![RevealInFinder, OpenExternally],
             ]
         );
 
@@ -612,7 +612,7 @@ mod tests {
             vec![
                 vec![CopyImage, SaveImage],
                 vec![CopyPath],
-                vec![OpenInPreview]
+                vec![OpenExternally]
             ]
         );
 

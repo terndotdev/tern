@@ -5,6 +5,7 @@
 //! stays in the app, where it meets the composer (see `docs/crates.md`).
 
 pub mod code_block;
+mod desktop;
 pub mod file_panel;
 pub mod find_marks;
 pub mod images;

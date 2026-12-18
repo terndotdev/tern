@@ -352,7 +352,7 @@ pub fn image_menu<V: ImageHost>(
                 ImageMenuItem::CopyRelativePath => t.copy_relative_path,
                 ImageMenuItem::CopyImageAddress => t.image_copy_address,
                 ImageMenuItem::RevealInFinder => t.reveal_in_finder,
-                ImageMenuItem::OpenInPreview => t.image_open_in_preview,
+                ImageMenuItem::OpenExternally => t.image_open_in_preview,
             };
             let (items, view, folder) = (items.clone(), view.clone(), folder.clone());
             menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
@@ -409,17 +409,25 @@ fn act<V: ImageHost>(
                 cx.reveal_path(path);
             }
         }
-        ImageMenuItem::CopyImage | ImageMenuItem::SaveImage | ImageMenuItem::OpenInPreview => {
+        ImageMenuItem::CopyImage | ImageMenuItem::SaveImage | ImageMenuItem::OpenExternally => {
             let window = window.window_handle();
-            with_image(&item, view, cx, move |item, loaded, cx| match action {
-                ImageMenuItem::CopyImage => {
-                    let _ = window.update(cx, |_, window, cx| {
-                        copy_from_menu(image_clipboard_item(&loaded), window, cx);
-                    });
-                }
-                ImageMenuItem::SaveImage => save_image(item, loaded, cx),
-                _ => open_in_preview(item, loaded, cx),
-            });
+            let failure = (action == ImageMenuItem::OpenExternally)
+                .then_some((window, t(cx).image_open_failed));
+            with_image(
+                &item,
+                view,
+                failure,
+                cx,
+                move |item, loaded, cx| match action {
+                    ImageMenuItem::CopyImage => {
+                        let _ = window.update(cx, |_, window, cx| {
+                            copy_from_menu(image_clipboard_item(&loaded), window, cx);
+                        });
+                    }
+                    ImageMenuItem::SaveImage => save_image(item, loaded, cx),
+                    _ => open_externally(item, loaded, window, cx),
+                },
+            );
         }
     }
 }
@@ -428,6 +436,7 @@ fn act<V: ImageHost>(
 fn with_image<V: ImageHost>(
     item: &ViewerItem,
     view: &WeakEntity<V>,
+    failure: Option<(AnyWindowHandle, &'static str)>,
     cx: &mut App,
     then: impl FnOnce(&ViewerItem, Loaded, &mut App) + 'static,
 ) {
@@ -438,12 +447,17 @@ fn with_image<V: ImageHost>(
         return;
     };
     let Some(task) = load(item, &sent, cx) else {
+        if let Some((window, failure)) = failure {
+            crate::desktop::show_failure(window, failure, cx);
+        }
         return;
     };
     let item = item.clone();
     cx.spawn(async move |cx| {
         if let Some(loaded) = task.await {
             cx.update(|cx| then(&item, loaded, cx));
+        } else if let Some((window, failure)) = failure {
+            cx.update(|cx| crate::desktop::show_failure(window, failure, cx));
         }
     })
     .detach();
@@ -505,34 +519,27 @@ fn save_image(item: &ViewerItem, loaded: Loaded, cx: &mut App) {
         .detach();
 }
 
-/// Opens the image in the Preview app: its file, or a copy in a folder of
-/// its own under the temporary folder when it has none.
-fn open_in_preview(item: &ViewerItem, loaded: Loaded, cx: &mut App) {
-    let path = match item.local_file() {
-        Some(path) => path.to_path_buf(),
-        None => {
-            let name = file_name_for(item, &loaded);
-            let folder = std::env::temp_dir()
-                .join("tern-images")
-                .join(format!("{}", loaded.image.id));
-            let path = folder.join(name);
-            if std::fs::create_dir_all(&folder)
-                .and_then(|_| std::fs::write(&path, &loaded.image.bytes))
-                .is_err()
-            {
-                return;
-            }
-            path
+/// Gives the external viewer a file it can read after the launcher exits.
+fn open_externally(item: &ViewerItem, loaded: Loaded, window: AnyWindowHandle, cx: &mut App) {
+    let path = item.local_file().map(Path::to_path_buf);
+    let name = file_name_for(item, &loaded);
+    let failure = t(cx).image_open_failed;
+    let image = loaded.image;
+    crate::desktop::launch(window, failure, cx, move |runtime| {
+        if let Some(path) = path {
+            return runtime.block_on(crate::desktop::open_image(&path));
         }
-    };
-    cx.background_executor()
-        .spawn(async move {
-            let _ = std::process::Command::new("open")
-                .args(["-a", "Preview"])
-                .arg(path)
-                .status();
-        })
-        .detach();
+        let directory = tempfile::Builder::new().prefix("tern-image-").tempdir()?;
+        let name = Path::new(&name).file_name().map_or_else(
+            || format!("image.{}", image.format.extension()).into(),
+            |name| name.to_os_string(),
+        );
+        let path = directory.path().join(name);
+        std::fs::write(&path, &image.bytes)?;
+        runtime.block_on(crate::desktop::open_image(&path))?;
+        let _ = directory.keep();
+        Ok(())
+    });
 }
 
 /// Where the viewer's image frame was last drawn, in window coordinates.
