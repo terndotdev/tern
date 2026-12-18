@@ -38,6 +38,7 @@ fn delegated_completion(
     thread_id: &str,
     message: &Message,
     requested: &Value,
+    retry: bool,
 ) -> rusqlite::Result<Result<(Value, String), Refusal>> {
     use crate::threads::delegation::completion;
     if let Err(refusal) =
@@ -51,7 +52,8 @@ fn delegated_completion(
         .find(|run| run.get("id") == requested.get("parentRunId"));
     let delivery = match admit::open_delivery(parent_run, requested, &message.message_id) {
         Some(delivery)
-            if control::message(transaction, thread_id, &message.message_id)?.is_none() =>
+            if retry
+                || control::message(transaction, thread_id, &message.message_id)?.is_none() =>
         {
             delivery
         }
@@ -670,6 +672,71 @@ pub fn message(
     providers: &dyn Providers,
     now: i64,
 ) -> rusqlite::Result<Result<Plan, Refusal>> {
+    decide_message(
+        transaction,
+        thread_id,
+        command_id,
+        message,
+        providers,
+        now,
+        None,
+    )
+}
+
+/// Only the effect worker can retry a recorded steer. These fields never
+/// come from a client command.
+pub(crate) struct Retry<'a> {
+    pub source: &'a str,
+    pub declined: bool,
+    pub after: Option<i64>,
+    pub selection: Option<&'a Value>,
+}
+
+type Record = Map<String, Value>;
+
+/// Preserve earlier steers even if their retry runs have newer ordinals.
+fn retry_position(
+    tx: &Transaction<'_>,
+    thread: &str,
+    message: &str,
+    after: i64,
+    queued: &[(&Record, Record)],
+) -> rusqlite::Result<i64> {
+    let mut query = tx.prepare_cached(
+        "SELECT json_extract(payload_json,'$.messageId') FROM orchestration_v2_projection_turn_items
+         WHERE thread_id=?1 AND type='user_message' AND ordinal < (
+           SELECT ordinal FROM orchestration_v2_projection_turn_items
+           WHERE thread_id=?1 AND type='user_message' AND json_extract(payload_json,'$.messageId')=?2
+         )")?;
+    let earlier = query
+        .query_map([thread, message], |row| row.get::<_, Option<String>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect::<std::collections::HashSet<_>>();
+    Ok(admit::queue_position(queued.iter().filter_map(
+        |(run, _)| {
+            (run.get("ordinal")
+                .and_then(Value::as_i64)
+                .is_some_and(|n| n <= after)
+                || run
+                    .get("userMessageId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| earlier.contains(id)))
+            .then_some(*run)
+        },
+    )))
+}
+
+pub(crate) fn decide_message(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    command_id: &str,
+    message: &Message,
+    providers: &dyn Providers,
+    now: i64,
+    retry: Option<Retry<'_>>,
+) -> rusqlite::Result<Result<Plan, Refusal>> {
     let mut thread = match thread::read(transaction, thread_id)? {
         None => return Ok(Err(Refusal::Missing)),
         Some(Err(_)) => {
@@ -679,6 +746,15 @@ pub fn message(
         }
         Some(Ok(thread)) => thread,
     };
+    let declined = retry.as_ref().is_some_and(|r| r.declined);
+    if let Some(retry) = &retry
+        && retry.declined
+        && (thread.archived()
+            || thread.deleted()
+            || super::steer::stop_reached(transaction, thread_id, retry.source)?)
+    {
+        return Ok(Ok(Plan::default()));
+    }
     // `refuseNativeSubagentMessage`: a provider runs its own subagents.
     if is_native_subagent(&thread) {
         return Ok(Err(Refusal::Failed {
@@ -749,7 +825,8 @@ pub fn message(
     let delegated_completion = match &message.delegated_completion {
         None => None,
         Some(requested) => {
-            match delegated_completion(transaction, thread_id, message, requested)? {
+            match delegated_completion(transaction, thread_id, message, requested, retry.is_some())?
+            {
                 Ok(completion) => Some(completion),
                 Err(refusal) => return Ok(Err(refusal)),
             }
@@ -814,7 +891,12 @@ pub fn message(
     let queue_behind = if steer_target.is_some() {
         None
     } else {
-        active_run
+        active_run.or_else(|| {
+            retry
+                .as_ref()
+                .filter(|r| r.declined)
+                .and_then(|r| runs.iter().find(|run| run["id"] == r.source))
+        })
     };
     // Own mode hands context over only between a thread's own provider threads. A merge from a
     // fork that was applied or superseded no longer counts, as upstream reads only pending ones.
@@ -871,7 +953,12 @@ pub fn message(
         };
         queued_messages.push((run, stored));
     }
-    let model_selection = thread.get("modelSelection").cloned().unwrap_or(Value::Null);
+    let model_selection = retry
+        .as_ref()
+        .and_then(|r| r.selection)
+        .or_else(|| thread.get("modelSelection"))
+        .cloned()
+        .unwrap_or(Value::Null);
     let Some(instance) = model_selection["instanceId"].as_str().map(str::to_owned) else {
         return Ok(Err(not_applied("a thread without a model selection")));
     };
@@ -959,7 +1046,7 @@ pub fn message(
             Ok(event) => event,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        return super::steer::restart(
+        let mut plan = super::steer::restart(
             transaction,
             super::steer::Restart {
                 thread_id,
@@ -975,7 +1062,13 @@ pub fn message(
                 now: at,
             },
             events,
-        );
+        )?;
+        if let Ok(plan) = &mut plan
+            && let Some(owner) = &ownership
+        {
+            owner.record(transaction, command_id, message, &driver, &mut plan.events)?;
+        }
+        return Ok(plan);
     }
     let mut effects = Vec::new();
     // A thread seeded with its first message gets its title generated, unless it was named
@@ -1017,7 +1110,7 @@ pub fn message(
     let releases = admit::releases(
         thread_id,
         queued_messages.iter().map(|(run, _)| *run),
-        sender.person(),
+        sender.person() && !declined,
         &now,
     );
     let released = releases.len();
@@ -1035,6 +1128,19 @@ pub fn message(
         let root_node_id = ids::root_node(&run_id);
         let scope_id = ids::root_scope(thread_id);
         let pending_provider_thread = ids::provider_thread(&driver, &format!("pending:{run_id}"));
+        let insertion = retry
+            .as_ref()
+            .and_then(|r| r.after)
+            .map(|after| {
+                retry_position(
+                    transaction,
+                    thread_id,
+                    &message.message_id,
+                    after,
+                    &queued_messages,
+                )
+            })
+            .transpose()?;
         let queued = Queued {
             thread_id,
             message: queue_message(message),
@@ -1047,7 +1153,9 @@ pub fn message(
             driver: &driver,
             held: released == 0 && queued_messages.iter().any(|(run, _)| admit::held(run)),
             park_on: park_on.as_deref(),
-            position: admit::queue_position(queued_messages.iter().map(|(run, _)| *run)),
+            position: insertion.unwrap_or_else(|| {
+                admit::queue_position(queued_messages.iter().map(|(run, _)| *run))
+            }),
             now: &now,
             text,
             completion: delegated_completion
@@ -1061,6 +1169,43 @@ pub fn message(
             },
         };
         let mut plan = queue(transaction, &queued, active, events, effects)?;
+        if let Ok(plan) = &mut plan
+            && let Some(retry) = &retry
+            && let Some(stored) = plan.events.iter_mut().find(|e| {
+                e.kind == "message.updated"
+                    && e.payload.get("id") == Some(&json!(message.message_id))
+            })
+        {
+            if retry.selection.is_some() {
+                stored.payload.shift_remove("followsThreadSelection");
+            }
+            if let Some(notification) = &message.notification {
+                stored
+                    .payload
+                    .insert("notification".into(), notification.clone());
+            }
+        }
+        if let Ok(plan) = &mut plan
+            && let Some(position) = insertion
+        {
+            for (run, _) in &queued_messages {
+                let current = run
+                    .get("queuePosition")
+                    .and_then(Value::as_i64)
+                    .unwrap_or_else(|| ordinal_of(run));
+                if current >= position {
+                    let mut shifted = (*run).clone();
+                    shifted.insert("queuePosition".into(), json!(current + 1));
+                    if released > 0 && admit::held(run) {
+                        shifted.insert("queueHeld".into(), json!(false));
+                    }
+                    plan.events
+                        .push(crate::threads::delegation::completion::run_event(
+                            thread_id, shifted, &now,
+                        ));
+                }
+            }
+        }
         if let Ok(plan) = &mut plan
             && let Some(owner) = &ownership
         {

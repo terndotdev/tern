@@ -167,7 +167,7 @@ pub(crate) fn coordinator(turns: Value, run_status: &str, turn_status: &str) -> 
 impl Thread {
     /// Queues `text` as run `ordinal`, sent by `sender` (an agent's thread, or a person when
     /// `None`), held when `held`.
-    fn queued(&self, ordinal: i64, sender: Option<&str>, held: bool) {
+    pub(crate) fn queued(&self, ordinal: i64, sender: Option<&str>, held: bool) {
         let (run_id, message_id) = (format!("r{ordinal}"), format!("m{ordinal}"));
         let mut run = json!({
             "id": run_id, "threadId": COORDINATOR, "ordinal": ordinal,
@@ -242,7 +242,7 @@ impl Thread {
     }
 
     /// Stop asked the run to end (`run_interrupt_request`).
-    fn stopping(&self) {
+    pub(crate) fn stopping(&self) {
         let item = json!({
             "id": "stop", "threadId": COORDINATOR, "runId": "r1", "nodeId": "n1",
             "type": "run_interrupt_request", "status": "completed", "ordinal": 2,
@@ -263,11 +263,20 @@ impl Thread {
     }
 
     /// What `send` is decided to do.
-    fn plan(&self, send: &Value) -> Result<Plan, Refusal> {
+    pub(crate) fn plan(&self, send: &Value) -> Result<Plan, Refusal> {
         let message = decode_message(send.as_object().unwrap())
             .unwrap_or_else(|why| panic!("the send does not decode: {why:?}"));
         self.db
-            .read(|tx| super::message(tx, COORDINATOR, "c", &message, &Claude, 0))
+            .read(|tx| {
+                super::message(
+                    tx,
+                    COORDINATOR,
+                    send["commandId"].as_str().unwrap_or("c"),
+                    &message,
+                    &Claude,
+                    0,
+                )
+            })
             .unwrap()
     }
 
@@ -314,7 +323,7 @@ impl Thread {
 }
 
 /// What `tern_thread_send` dispatches for `mode` (`auto` or `queue`) from `sender`.
-fn agent_send(mode: &str, sender: &str, id: &str) -> Value {
+pub(crate) fn agent_send(mode: &str, sender: &str, id: &str) -> Value {
     let mut send = json!({
         "type": "message.dispatch",
         "commandId": format!("command:{id}"),
@@ -529,4 +538,56 @@ fn a_steer_reaches_the_turn_and_leaves_a_queued_automatic_message_alone() {
             "{kind}: the steer changed the queued message"
         );
     }
+}
+
+#[test]
+fn completed_targets_keep_sends_and_stop_distinguishes_explicit_steers() {
+    for intent in ["auto", "steer", "restart"] {
+        let mut send = agent_send("auto", WORKER, "late");
+        send["deliveryIntent"] = json!(intent);
+        for (run, turn) in [
+            ("completed", "completed"),
+            ("running", "completed"),
+            ("waiting", "completed"),
+        ] {
+            let thread = coordinator(steers(), run, turn);
+            let plan = thread.plan(&send).unwrap();
+            assert!(
+                plan.events
+                    .iter()
+                    .any(|e| e.kind == "run.created" && e.payload["userMessageId"] == "late")
+            );
+            assert!(
+                !plan
+                    .effects
+                    .iter()
+                    .any(|e| e.request["type"] == "provider-turn.steer")
+            );
+        }
+        let thread = coordinator(steers(), "running", "running");
+        thread.stopping();
+        if intent == "steer" {
+            assert!(
+                matches!(thread.plan(&send),Err(Refusal::Dispatch(error)) if error.contains("stopping"))
+            );
+        } else {
+            assert_eq!(thread.delivery(&send), "queued");
+        }
+    }
+}
+
+#[test]
+fn auto_keeps_an_agents_earlier_implicit_send_ahead_of_it() {
+    let thread = coordinator(steers(), "running", "running");
+    thread.queued(2, Some(WORKER), false);
+    let send = agent_send("auto", WORKER, "later");
+    assert_eq!(thread.delivery(&send), "steered");
+    thread.db.write(|tx| tx.execute(
+        "UPDATE orchestration_v2_projection_runs SET payload_json=json_remove(payload_json,'$.explicitQueue') WHERE run_id='r2'",[]
+    )).unwrap();
+    assert_eq!(thread.delivery(&send), "queued");
+    assert_eq!(
+        thread.delivery(&agent_send("auto", "other", "another")),
+        "steered"
+    );
 }
