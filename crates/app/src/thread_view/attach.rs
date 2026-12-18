@@ -603,7 +603,7 @@ impl ThreadView {
         for row in self.rows.iter() {
             if let Row::Work(group) = row {
                 for path in group.images.iter() {
-                    if let Some(path) = rows::image_path(path, folder.as_deref()) {
+                    if let Some(path) = steps::image_path(path, folder.as_deref()) {
                         images::preload(&images::ViewerItem::file(path), cx);
                     }
                 }

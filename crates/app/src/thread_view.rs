@@ -9,20 +9,19 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::message::{Message, MessageContent, MessageFooter};
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_command_output::{CommandOutput, Pen};
+use tern_command_output::CommandOutput;
 use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::{self, Drafts};
 use tern_composer::relocate;
 use tern_composer_view::text as composer_text;
-use tern_conversation::mcp::{MutedNotices, NoticeState, Notices, sign_in_requests};
+use tern_conversation::mcp::{MutedNotices, Notices, sign_in_requests};
 use tern_conversation::questions::{self, Draft};
-use tern_conversation::timeline::{Detail, Tone, Work, WorkStatus};
+use tern_conversation::timeline::{Detail, Work};
 use tern_conversation::user_message::{self, Attribution, Fold, SteerMark};
-use tern_conversation::work_log::{self, Action};
+use tern_conversation::work_log;
 use tern_conversation::{Author, Thread};
 use tern_core::command::{self, Attempt};
 use tern_core::outgoing::Outgoing;
@@ -52,6 +51,9 @@ pub use rows::debug_mcp::{
 };
 pub use tern_composer_view::catalog::{CatalogSource, CommandCatalog};
 use tern_conversation_view::images;
+use tern_conversation_view::steps::{
+    self, CommandText, Group, GroupShape, Need, Step, StepDetail, StepInput, StepRetry, StepSignIn,
+};
 use tern_conversation_view::{code_block, mermaid, viewer};
 
 /// The key context of the composer's text, which takes the alternate send
@@ -173,110 +175,6 @@ enum Row {
     },
 }
 
-/// Steps between two messages, under one line or as one step.
-#[derive(Debug, Clone, PartialEq)]
-struct Group {
-    /// The first step's id, which names the group for whether it is open.
-    id: SharedString,
-    steps: Rc<[Step]>,
-    shape: GroupShape,
-    /// Whether its steps show under its line.
-    open: bool,
-    /// The images its steps opened, as their paths.
-    images: Rc<[SharedString]>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum GroupShape {
-    /// One step, shown as it is.
-    Single,
-    /// Several steps under one line: "명령 3개 실행함 및 파일 1개 읽음".
-    Summary {
-        text: SharedString,
-        failed: usize,
-        /// The one kind of step it holds, for its icon.
-        action: Option<Action>,
-    },
-    /// The steps of the turn under way, under the one it is on.
-    Live {
-        label: SharedString,
-        action: Action,
-        running: bool,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct Step {
-    id: SharedString,
-    label: SharedString,
-    /// What kind of step it is, for its icon.
-    action: Action,
-    /// Whether it failed or was declined.
-    failed: bool,
-    detail: Option<StepDetail>,
-    /// Whether the server holds more to show, fetched when the step opens.
-    fetch: bool,
-    status: WorkStatus,
-    tone: Tone,
-    /// The MCP server of a tool call, shown beside its tool.
-    server: Option<SharedString>,
-    /// For a notice that an MCP server needs the user to sign in.
-    sign_in: Option<StepSignIn>,
-    /// For a notice that an MCP server failed to start, the server and kind
-    /// the user can hide its notices by.
-    mute: Option<(SharedString, McpStartupFailure)>,
-    /// For the error of a run a usage limit stopped, the run, whose notice
-    /// offers to switch Claude accounts while it stays stopped.
-    usage_limit: Option<RunId>,
-    /// For the latest notice that a server restart cancelled a turn, while
-    /// that turn can be continued, the run a retry continues.
-    retry: Option<StepRetry>,
-}
-
-/// The run a restart notice's Retry continues, and whether a retry of it
-/// went out.
-#[derive(Debug, Clone, PartialEq)]
-struct StepRetry {
-    run: RunId,
-    pending: bool,
-}
-
-/// An MCP server a notice asks the user to sign in to.
-#[derive(Debug, Clone, PartialEq)]
-struct StepSignIn {
-    target: McpSignInStartInput,
-    /// ISO 8601, the server's time: when the notice was raised.
-    notice_at: Option<String>,
-    state: NoticeState,
-}
-
-/// What a tool call was given, as the step shows it.
-#[derive(Debug, Clone, PartialEq)]
-enum StepInput {
-    None,
-    Text(SharedString),
-    /// An object's fields in order.
-    Fields(Rc<[(SharedString, SharedString)]>),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum StepDetail {
-    Text(SharedString),
-    Code(SharedString),
-    Command {
-        input: SharedString,
-        output: Option<CommandText>,
-    },
-    Diff(SharedString),
-    Tool {
-        input: StepInput,
-        output: Option<SharedString>,
-        /// Whether it returned an MCP app, which tern cannot show.
-        app: bool,
-    },
-    Lines(SharedString),
-}
-
 impl Row {
     /// Identifies the row across updates, as the id of its first item.
     fn id(&self) -> &SharedString {
@@ -292,36 +190,6 @@ impl Row {
             Self::Work(group) => &group.id,
             Self::Working { .. } => &WORKING,
             Self::Queue => &QUEUE,
-        }
-    }
-}
-
-/// A command's output, styled once when it arrives.
-#[derive(Debug, Clone, Default, PartialEq)]
-struct CommandText {
-    /// The output as the server keeps it, for a finished command. Empty for
-    /// streamed output.
-    source: SharedString,
-    text: SharedString,
-    /// Byte lengths of `text` and their styles.
-    spans: Rc<[(usize, Pen)]>,
-}
-
-impl CommandText {
-    fn new(source: SharedString, output: &CommandOutput) -> Self {
-        let styled = output.styled();
-        Self {
-            source,
-            text: styled.text.into(),
-            spans: styled.spans.into(),
-        }
-    }
-
-    /// A finished command's output, reusing `old` when it came from the same text.
-    fn finished(old: Option<&Self>, source: &str) -> Self {
-        match old {
-            Some(old) if old.source.as_ref() == source => old.clone(),
-            _ => Self::new(source.to_owned().into(), &CommandOutput::finished(source)),
         }
     }
 }
@@ -614,16 +482,6 @@ pub enum ThreadViewEvent {
     /// An agent's MCP server to sign in to, from the notice that asked,
     /// with when the notice was raised.
     McpSignIn(McpSignInStartInput, Option<String>),
-}
-
-/// What opening a step asks of the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Need {
-    Nothing,
-    /// The item whole, for what the stream left out.
-    Fetch,
-    /// The output of the running command, as it streams.
-    Follow,
 }
 
 impl EventEmitter<ThreadViewEvent> for ThreadView {}

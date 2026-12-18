@@ -1,5 +1,6 @@
 //! Right-click menus in the conversation: a message's, with the link under
-//! the pointer and the text selected, a command step's, and the composer's.
+//! the pointer and the text selected, and the composer's. A command step's
+//! menu is drawn with its step, in `tern_conversation_view::steps`.
 //!
 //! The text view reports a right click on a link only as the button comes
 //! up, after a menu opened on the button going down was already built. So a
@@ -204,38 +205,6 @@ fn message_menu(
             );
     }
     menu
-}
-
-/// The menu of a command step: its command, and its output once known.
-pub(super) fn command_menu(
-    menu: PopupMenu,
-    input: &SharedString,
-    output: Option<&SharedString>,
-    cx: &App,
-) -> PopupMenu {
-    let t = t(cx);
-    let input = input.to_string();
-    let output = output.map(SharedString::to_string);
-    menu.item(
-        PopupMenuItem::new(t.copy_command).on_click(move |_, window, cx| {
-            tern_ui::copy_feedback::copy_from_menu(
-                ClipboardItem::new_string(input.clone()),
-                window,
-                cx,
-            );
-        }),
-    )
-    .when_some(output, |menu, output| {
-        menu.item(
-            PopupMenuItem::new(t.copy_output).on_click(move |_, window, cx| {
-                tern_ui::copy_feedback::copy_from_menu(
-                    ClipboardItem::new_string(output.clone()),
-                    window,
-                    cx,
-                );
-            }),
-        )
-    })
 }
 
 /// The composer's menu, in tern's language. Its text is plain already, so

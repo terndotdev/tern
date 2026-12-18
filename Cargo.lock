@@ -8426,6 +8426,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "tempfile",
+ "tern-command-output",
  "tern-conversation",
  "tern-core",
  "tern-l10n",
