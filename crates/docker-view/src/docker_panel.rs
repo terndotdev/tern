@@ -539,7 +539,6 @@ impl DockerPanel {
         let status = container.status();
         let color = tone_color(status.tone(), cx);
         let selected = self.selected.as_deref() == Some(container.id.as_str());
-        let hover = look::hover_fill(cx);
         let busy = self.busy.contains(&Target::Container(container.id.clone()));
         let mut state = status_label(status, t);
         if let Some(uptime) = container.uptime(now) {
@@ -606,14 +605,13 @@ impl DockerPanel {
         let urls: Vec<String> = container.ports.iter().filter_map(Port::url).collect();
         h_flex()
             .id(SharedString::from(format!("container-{}", container.id)))
-            .px_2()
-            .py_1p5()
+            // 8px and 6px in, the border's 1px included.
+            .px(px(7.))
+            .py(px(5.))
             .gap_2()
             .items_start()
-            .rounded_md()
             .cursor_pointer()
-            .when(selected, |this| this.bg(hover))
-            .when(!selected, |this| this.hover(move |style| style.bg(hover)))
+            .map(|this| look::picked(this, selected, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.select(&select, cx)))
             .child(
                 div()

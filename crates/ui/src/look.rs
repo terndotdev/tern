@@ -27,15 +27,41 @@ pub fn hover_fill(cx: &App) -> Hsla {
     cx.theme().accent
 }
 
-/// The fill of the tab that shows: `accent`, as T3 Code's, in light. In dark
-/// that is white at 4% on black, which hardly shows, so it is the fill of the
-/// sidebar's selected thread there.
-fn tab_fill(cx: &App) -> Hsla {
+/// A row or tab picked from a list, drawn as the thread sidebar's row
+/// (upstream's `SidebarThreadRow`), so the sidebars and the right panel pick
+/// alike: 6px corners and a 1px border that always keeps its room, so
+/// picking never moves the text. The picked one is `sidebar_accent` with
+/// `sidebar_accent_foreground` text, ringed with `sidebar_border` at 70% in
+/// light (upstream's `light:ring-sidebar-border/70`) and with no ring in
+/// dark; the rest fill with `sidebar_accent` at 50% under the pointer.
+pub fn picked<E: Styled + InteractiveElement>(element: E, picked: bool, cx: &App) -> E {
+    picked_with_hover(element, picked, |style| style, cx)
+}
+
+/// [`picked`], with more to change under the pointer than the fill of a
+/// row that is not picked, such as its text color.
+pub fn picked_with_hover<E: Styled + InteractiveElement>(
+    element: E,
+    picked: bool,
+    hover: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    cx: &App,
+) -> E {
     let theme = cx.theme();
+    let element = element
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(transparent_black());
+    if !picked {
+        let fill = theme.sidebar_accent.opacity(0.5);
+        return element.hover(move |style| hover(style.bg(fill)));
+    }
+    let element = element
+        .bg(theme.sidebar_accent)
+        .text_color(theme.sidebar_accent_foreground);
     if theme.is_dark() {
-        theme.sidebar_accent
+        element
     } else {
-        theme.accent
+        element.border_color(theme.sidebar_border.opacity(0.7))
     }
 }
 
@@ -577,10 +603,10 @@ pub fn tab_strip(
         .children(suffix)
 }
 
-/// A tab of a [`tab_strip`], as upstream's: a 24px pill with 6px corners,
-/// `icon` and `label` in `text_xs`, filled while it shows ([`tab_fill`]) and
-/// muted with a faint fill on hover otherwise. While the pointer is on it, a close button
-/// takes the icon's place.
+/// A tab of a [`tab_strip`], as upstream's: a 24px pill, `icon` and `label`
+/// in `text_xs`, drawn as a picked row ([`picked`]) while it shows and muted
+/// otherwise. While the pointer is on it, a close button takes the icon's
+/// place.
 pub fn pill_tab(
     id: impl Into<ElementId>,
     icon: impl Into<Icon>,
@@ -604,7 +630,6 @@ pub fn pill_tab_marked(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let fill = tab_fill(cx);
     let dot = if active {
         theme.foreground
     } else {
@@ -619,19 +644,16 @@ pub fn pill_tab_marked(
         .flex_none()
         .h_6()
         .max_w(px(144.))
-        .pl(px(6.))
-        .pr_2()
+        // 6px and 8px in, the border's 1px included.
+        .pl(px(5.))
+        .pr(px(7.))
         .gap(px(2.))
-        .rounded(px(RADIUS_MD))
         .text_xs()
         .cursor_pointer()
+        .when(!active, |this| this.text_color(theme.muted_foreground))
         .map(|this| {
-            if active {
-                this.bg(fill).text_color(theme.foreground)
-            } else {
-                this.text_color(theme.muted_foreground)
-                    .hover(|style| style.bg(fill.opacity(0.6)).text_color(theme.foreground))
-            }
+            let hover = theme.foreground;
+            picked_with_hover(this, active, move |style| style.text_color(hover), cx)
         })
         .child(
             div()

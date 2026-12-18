@@ -1239,24 +1239,24 @@ impl SettingsPage {
                             .gap_2()
                             .px_3()
                             .py_1p5()
-                            .rounded(px(look::RADIUS_LG))
-                            .border_1()
                             .text_sm()
                             .cursor_pointer()
                             .map(|this| {
                                 if current {
-                                    this.bg(theme.sidebar_accent)
-                                        .border_color(theme.ring.opacity(0.25))
-                                        .font_medium()
-                                        .text_color(theme.sidebar_accent_foreground)
+                                    this.font_medium()
                                 } else {
-                                    this.border_color(transparent_black())
-                                        .text_color(theme.sidebar_foreground.opacity(0.6))
-                                        .hover(|this| {
-                                            this.bg(theme.sidebar_accent.opacity(0.6))
-                                                .text_color(theme.sidebar_foreground)
-                                        })
+                                    this.text_color(theme.sidebar_foreground.opacity(0.6))
                                 }
+                            })
+                            // The thread sidebar's row.
+                            .map(|this| {
+                                let hover = theme.sidebar_foreground;
+                                look::picked_with_hover(
+                                    this,
+                                    current,
+                                    move |style| style.text_color(hover),
+                                    cx,
+                                )
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if section != Section::Appearance {

@@ -1057,15 +1057,12 @@ fn render_row(
         .id(("files-row", at))
         .w_full()
         .h(px(ROW_HEIGHT))
-        .px(px(6.))
+        // 6px in, the border's 1px included.
+        .px(px(5.))
         .gap(px(6.))
-        .rounded(px(look::RADIUS_MD))
         .text_xs()
         .cursor_pointer()
-        .when(selected, |this| this.bg(theme.foreground.opacity(0.12)))
-        .when(!selected, |this| {
-            this.hover(|style| style.bg(theme.foreground.opacity(0.07)))
-        })
+        .map(|this| look::picked(this, selected, cx))
         .child(h_flex().h_full().flex_none().children(indent))
         .child(div().flex_none().child(icon))
         .child(label)
