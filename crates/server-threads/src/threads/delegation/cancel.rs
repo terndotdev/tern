@@ -349,21 +349,25 @@ impl Cancellation {
             })?;
         }
         // Stop holds queued turns for Resume. Cancel removes just this task's queued turns.
-        for run in completion::runs_of(tx, &self.child_id)? {
+        // Upstream 9677111b also cancels every queued parent message. Scope
+        // that fallback to the task so another follow-up cannot lose its input.
+        let child = completion::Child::read(tx, &self.child_id)?
+            .ok_or_else(|| DelegationFailure::refused("The delegated thread is unavailable."))?
+            .for_task(&self.task_id);
+        for run in child.runs {
             if text(&run, "status") != Some("queued") {
                 continue;
             }
             let Some(run_id) = text(&run, "id") else {
                 continue;
             };
-            let follow_up = match text(&run, "userMessageId") {
-                Some(message) => control::message(tx, &self.child_id, message)?
-                    .is_some_and(|m| text(&m, "senderThreadId") == Some(parent)),
-                None => false,
-            };
-            if text(&run, "delegatedTaskId") == Some(&self.task_id)
-                || run_id == self.child_run_id
-                || follow_up
+            let from_parent = text(&run, "userMessageId").is_some_and(|id| {
+                child.messages.iter().any(|message| {
+                    text(message, "id") == Some(id)
+                        && text(message, "senderThreadId") == Some(parent)
+                })
+            });
+            if text(&run, "delegatedTaskId").is_some() || run_id == self.child_run_id || from_parent
             {
                 apply(Command {
                     command_id: self.id(&format!("cancel-task-queued-run:{run_id}")),

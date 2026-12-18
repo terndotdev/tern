@@ -94,10 +94,10 @@ async fn watch_wake(own: &Own, number: u64) -> TestResult {
 }
 
 /// Queues the wake of a background command that finished after its turn.
-fn background_wake(own: &Own) {
+pub(super) fn background_wake(own: &Own, target: &str) {
     own.threads.offer_continuation(
         &json!({
-            "threadId": TARGET, "providerThreadId": "fixture", "driver": "codex",
+            "threadId": target, "providerThreadId": "fixture", "driver": "codex",
             "messageId": "background-wake", "detail": "The build finished.",
             "notification": {
                 "source": {"kind": "command"}, "outcome": "completed",
@@ -139,7 +139,7 @@ async fn messages_behind_automatic_ones_run_in_the_order_they_were_sent() -> Tes
     wait_run(&own, TARGET, 2, "queued").await?;
     dispatch(&mut socket, queue_message(1)?).await?;
     wait_run(&own, TARGET, 3, "queued").await?;
-    background_wake(&own);
+    background_wake(&own, TARGET);
     wait_run(&own, TARGET, 4, "queued").await?;
     let mut scheduled = queue_message(2)?;
     scheduled["scheduledTaskId"] = json!("nightly");

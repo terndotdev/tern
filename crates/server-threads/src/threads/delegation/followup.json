@@ -1,0 +1,15 @@
+[
+  {"name": "user", "command": {"createdBy": "user", "creationSource": "server", "text": "more"}, "type": "run.created", "owns": true},
+  {"name": "parent", "command": {"createdBy": "agent", "creationSource": "mcp", "text": "more", "senderThreadId": "parent"}, "type": "run.created", "owns": true},
+  {"name": "outside", "command": {"createdBy": "agent", "creationSource": "mcp", "text": "more"}, "type": "run.created", "owns": true},
+  {"name": "foreign", "command": {"createdBy": "agent", "creationSource": "mcp", "text": "more", "senderThreadId": "other"}, "type": "run.created", "owns": false},
+  {"name": "scheduled", "command": {"createdBy": "user", "creationSource": "server", "text": "more", "scheduledTaskId": "schedule"}, "type": "run.created", "owns": false},
+  {"name": "restart", "command": {"createdBy": "user", "creationSource": "server", "text": "more", "restartContinuationOfRunId": "previous"}, "type": "run.created", "owns": false},
+  {"name": "compact", "command": {"createdBy": "user", "creationSource": "server", "text": "/compact"}, "type": "run.created", "owns": false},
+  {"name": "limit", "command": {"createdBy": "agent", "creationSource": "server", "text": "more", "usageLimitContinuationOfRunId": "previous"}, "type": "run.created", "owns": true},
+  {"name": "monitor", "command": {"createdBy": "agent", "creationSource": "server", "text": "more", "notification": {"source": {"kind": "monitor"}, "outcome": "updated"}}, "type": "run.created", "owns": false},
+  {"name": "finished", "command": {"createdBy": "agent", "creationSource": "server", "text": "more", "notification": {"source": {"kind": "monitor"}, "outcome": "completed"}}, "type": "run.created", "owns": true},
+  {"name": "watch", "command": {"createdBy": "agent", "creationSource": "server", "text": "more", "notification": {"source": {"kind": "pull_request"}, "outcome": "updated"}}, "type": "run.created", "owns": true},
+  {"name": "steer", "command": {"createdBy": "user", "creationSource": "server", "text": "more"}, "type": "message.updated", "owns": false},
+  {"name": "attempt", "command": {"createdBy": "user", "creationSource": "server", "text": "more"}, "type": "run-attempt.created", "owns": true}
+]
