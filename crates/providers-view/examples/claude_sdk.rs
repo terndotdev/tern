@@ -118,7 +118,7 @@ fn main() {
             })));
             cx.set_global(Host {
                 save_provider_instance: |_, _, _| {},
-                remove_provider_instance: |_, _| {},
+                account_request: |_, _, _| None,
                 provider_setup: |_, _| None,
                 refresh_provider: |_, _, _| {},
                 check_claude_accounts: |_| {},

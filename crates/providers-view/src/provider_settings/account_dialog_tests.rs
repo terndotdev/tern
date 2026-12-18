@@ -1,0 +1,342 @@
+use super::{AccountServer, ProvidersShown, ProvidersState, ProvidersView, Service, add_account};
+use crate::host::Host;
+use gpui_kit::component::{Root, WindowExt as _};
+use gpui_kit::{App, AppContext as _, Empty, Global, TestAppContext, px, size};
+use std::cell::RefCell;
+
+#[derive(Default)]
+struct Writes(RefCell<Vec<String>>);
+impl Global for Writes {}
+
+fn record(cx: &App) {
+    let origin = &cx.global::<ProvidersShown>().0.as_ref().unwrap().origin;
+    cx.global::<Writes>().0.borrow_mut().push(origin.clone());
+}
+
+fn show(origin: &str, connected: bool, loaded: bool, cx: &mut App) {
+    ProvidersShown::publish(
+        ProvidersState {
+            origin: origin.into(),
+            connected,
+            providers: loaded.then(Vec::new),
+            saved: [("work".into(), serde_json::json!({"driver":"codex"}))]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        },
+        cx,
+    );
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Action {
+    AddGoogle,
+    RemoveGoogle,
+    Add(Service),
+    Remove,
+}
+
+fn init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(Writes::default());
+        cx.set_global(Host {
+            save_provider_instance: |_, _, cx| record(cx),
+            account_request: |_, _, cx| {
+                record(cx);
+                Some(tokio::sync::oneshot::channel().1)
+            },
+            provider_setup: |_, _| None,
+            refresh_provider: |_, _, _| {},
+            switch_claude_account: |_, _| {},
+            add_claude_account: |_| {},
+            cancel_adding_claude: |_| {},
+            finish_adding_claude: |_, _| {},
+            move_claude_account: |_, _, _| {},
+            rename_claude_account: |_, _, _| {},
+            remove_claude_account: |_, _| {},
+            open_claude_accounts: |_, _| {},
+            check_claude_accounts: |_| {},
+            sign_in_claude_again: |_, _| {},
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn account_dialogs_only_write_to_the_server_that_opened_them(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
+    cx.simulate_resize(size(px(960.), px(800.)));
+    cx.run_until_parked();
+
+    for (origin, connected, loaded) in [
+        ("one", true, true),
+        ("two", true, true),
+        ("two", true, false),
+        ("one", true, false),
+        ("one", false, true),
+    ] {
+        for action in [
+            Action::AddGoogle,
+            Action::RemoveGoogle,
+            Action::Add(Service::Google),
+            Action::Remove,
+            Action::Add(Service::Codex),
+        ] {
+            cx.update(|window, cx| {
+                show("one", true, true, cx);
+                let state = cx.global::<ProvidersShown>().0.as_ref().unwrap();
+                let server = AccountServer::new(
+                    state,
+                    match action {
+                        Action::Add(_) => None,
+                        Action::Remove => Some("work"),
+                        _ => Some("antigravity"),
+                    },
+                );
+                match action {
+                    Action::AddGoogle => {
+                        ProvidersView::confirm_add_google(server, false, window, cx)
+                    }
+                    Action::RemoveGoogle => ProvidersView::confirm_remove_google(
+                        server,
+                        "antigravity".into(),
+                        window,
+                        cx,
+                    ),
+                    Action::Add(service) => add_account::open(server, service, window, cx),
+                    Action::Remove => ProvidersView::confirm_remove_account(
+                        server,
+                        "work".into(),
+                        "Work".into(),
+                        window,
+                        cx,
+                    ),
+                }
+            });
+            cx.run_until_parked();
+            // A notification can change the active server while the window keeps its dialog.
+            cx.update(|_, cx| show(origin, connected, loaded, cx));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("dialog-0").is_some());
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let writes = cx.global::<Writes>().0.take();
+                let expected = if origin == "one" && connected && loaded {
+                    vec!["one"]
+                } else {
+                    vec![]
+                };
+                assert_eq!(
+                    writes, expected,
+                    "{action:?} on {origin}, connected={connected}, loaded={loaded}"
+                );
+                if window.has_active_dialog(cx) {
+                    window.close_dialog(cx);
+                }
+            });
+            cx.run_until_parked();
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn account_target_expires_on_reconnection_or_replacement(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let target = |cx: &mut App| {
+            show("one", true, true, cx);
+            AccountServer::new(
+                cx.global::<ProvidersShown>().0.as_ref().unwrap(),
+                Some("work"),
+            )
+        };
+        let old = target(cx);
+        show("one", false, true, cx);
+        let connected = target(cx);
+        assert!(old.current(cx).is_none());
+        let mut state = connected.current(cx).unwrap().clone();
+        state
+            .saved
+            .insert("other".into(), serde_json::json!({"driver":"codex"}));
+        ProvidersShown::publish(state.clone(), cx);
+        assert!(connected.current(cx).is_some());
+        state.saved.remove("work");
+        ProvidersShown::publish(state, cx);
+        let restored = target(cx);
+        assert!(connected.current(cx).is_none());
+        let mut state = restored.current(cx).unwrap().clone();
+        state.saved["work"]["displayName"] = serde_json::json!("Replacement");
+        ProvidersShown::publish(state, cx);
+        assert!(restored.current(cx).is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn picker_rechecks_the_server_and_method_for_both_buttons(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support;
+    init(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
+    cx.simulate_resize(size(px(960.), px(800.)));
+    let view = cx.update(|window, cx| cx.new(|cx| ProvidersView::new(window, cx)));
+    let publish = |origin: &str, name: &str, cx: &mut App| {
+        let auth = serde_json::from_value(serde_json::json!({
+            "instanceId":"work","phase":"idle",
+            "methods":[{"id":"chatgpt-profile:test","name":name,"canRemove":true}]
+        }))
+        .unwrap();
+        ProvidersShown::publish(
+            ProvidersState {
+                origin: origin.into(),
+                connected: true,
+                providers: Some(vec![]),
+                setup: [(
+                    "work".into(),
+                    super::SetupState {
+                        auth: Some(auth),
+                        install: None,
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            },
+            cx,
+        );
+    };
+    for button in ["picker-remove", "picker-continue"] {
+        for (origin, name, allowed) in [
+            ("two", "Test", false),
+            ("one", "Changed", false),
+            ("one", "Test", true),
+        ] {
+            cx.update(|window, cx| {
+                publish("one", "Test", cx);
+                view.update(cx, |view, cx| view.open_picker("work".into(), window, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                publish(origin, name, cx);
+                window.draw(cx).clear(cx);
+            });
+            let at = cx.update(|window, _| {
+                test_support::find(window, &[], &button.into())
+                    .unwrap()
+                    .bounds()
+                    .center()
+            });
+            cx.simulate_click(at, Default::default());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let writes = cx.global::<Writes>().0.take();
+                assert_eq!(
+                    writes,
+                    if allowed { vec!["one"] } else { vec![] },
+                    "{button} {origin} {name}"
+                );
+                if window.has_active_dialog(cx) {
+                    window.close_dialog(cx);
+                }
+            });
+            cx.run_until_parked();
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn codex_setup_requires_a_successful_create_on_the_original_server(cx: &mut TestAppContext) {
+    use crate::host::AccountRequest;
+    use serde_json::json;
+    use tokio::sync::oneshot;
+    struct Pending(
+        String,
+        serde_json::Value,
+        oneshot::Sender<Result<(), String>>,
+    );
+    impl Global for Pending {}
+    init(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
+    cx.simulate_resize(size(px(960.), px(800.)));
+    for (origin, success, enter) in [
+        ("two", true, false),
+        ("one", false, false),
+        ("one", true, false),
+        ("one", true, true),
+    ] {
+        cx.update(|window, cx| {
+            cx.global_mut::<Host>().account_request = |_, request, cx| {
+                let (reply, answer) = oneshot::channel();
+                match request {
+                    AccountRequest::Add(id, value) => cx.set_global(Pending(id, value, reply)),
+                    AccountRequest::Setup(tern_backend::SetupCall::SignIn(_)) => record(cx),
+                    _ => panic!("unexpected setup step"),
+                }
+                Some(answer)
+            };
+            show("one", true, true, cx);
+            let server =
+                AccountServer::new(cx.global::<ProvidersShown>().0.as_ref().unwrap(), None);
+            add_account::open(server, Service::Codex, window, cx);
+        });
+        cx.run_until_parked();
+        if enter {
+            cx.simulate_keystrokes("enter");
+        } else {
+            let at = cx.update(|window, _| {
+                gpui_kit::base::test_support::find(window, &[], &"add-account-continue".into())
+                    .unwrap()
+                    .bounds()
+                    .center()
+            });
+            cx.simulate_click(at, Default::default());
+        }
+        cx.run_until_parked();
+        let reply = cx.update(|_, cx| {
+            let Pending(id, value, reply) = cx.remove_global::<Pending>();
+            let provider = serde_json::from_value(json!({
+                "instanceId":id,"driver":"codex","enabled":true,"installed":true,
+                "status":"warning","models":[],"setup":{"canInstall":false,"canAuthenticate":true}
+            }))
+            .unwrap();
+            let auth = serde_json::from_value(json!({"instanceId":id,"phase":"idle"})).unwrap();
+            let mut state = ProvidersState {
+                origin: origin.into(),
+                connected: true,
+                providers: Some(vec![provider]),
+                ..Default::default()
+            };
+            state.saved.insert(id.clone(), value);
+            state.setup.insert(
+                id,
+                super::SetupState {
+                    auth: Some(auth),
+                    install: None,
+                },
+            );
+            ProvidersShown::publish(state, cx);
+            reply
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(cx.global::<Writes>().0.borrow().is_empty()));
+        reply
+            .send(if success {
+                Ok(())
+            } else {
+                Err("failed".into())
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(
+                cx.global::<Writes>().0.take(),
+                if success && origin == "one" {
+                    vec!["one"]
+                } else {
+                    vec![]
+                }
+            );
+            window.close_dialog(cx);
+        });
+        cx.run_until_parked();
+    }
+}

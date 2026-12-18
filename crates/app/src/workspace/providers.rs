@@ -7,7 +7,9 @@ use tern_protocol::provider_setup::{AuthState, InstallState};
 use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::provider_settings::{self, Service};
-use tern_providers_view::host::{Host, ProvidersShown, ProvidersState};
+use tern_providers_view::host::{
+    AccountRequest, AccountServer, Host, ProvidersShown, ProvidersState,
+};
 use tokio::sync::oneshot;
 
 impl Workspace {
@@ -37,6 +39,8 @@ impl Workspace {
         }
         let server_name = (!local).then(|| self.server_name(key)).flatten();
         let state = ProvidersState {
+            session: server.backend.session(),
+            scope: Default::default(),
             origin: key.origin().to_owned(),
             connected,
             local,
@@ -49,7 +53,7 @@ impl Workspace {
         if let Some(server) = self.servers.active_mut() {
             server.setup_watched = watched;
         }
-        cx.set_global(ProvidersShown(Some(state)));
+        ProvidersShown::publish(state, cx);
     }
 
     /// Takes in a provider instance's sign-in or install state.
@@ -163,7 +167,7 @@ fn set_up_by_server(
 pub fn install_providers(cx: &mut App) {
     cx.set_global(Host {
         save_provider_instance,
-        remove_provider_instance,
+        account_request,
         provider_setup,
         refresh_provider,
         check_claude_accounts: super::accounts::check_claude_accounts,
@@ -195,11 +199,132 @@ fn save_provider_instance(instance: &str, settings: serde_json::Value, cx: &App)
     }
 }
 
-/// Forgets one provider instance's settings on the active server.
-fn remove_provider_instance(instance: &str, cx: &App) {
-    if let Some(backend) = backend(cx) {
-        backend.remove_provider_instance(instance);
+/// The ordinary backend queue follows reconnects. A confirmation must
+/// reach only the socket that supplied the dialog's settings.
+fn account_request(
+    target: AccountServer,
+    request: AccountRequest,
+    cx: &mut App,
+) -> Option<tern_providers_view::host::SetupAnswer> {
+    use tern_protocol::server::{GET_SETTINGS, ServerSettings};
+    let shown = target.current(cx)?;
+    let session = shown.session.clone()?;
+    let key = ServerKey(shown.origin.clone());
+    let workspace = workspace(cx)?;
+    let server = workspace.read(cx).servers.get(&key)?;
+    if !server.backend.session()?.same_connection(&session) {
+        return None;
     }
+    let revision = server.settings_revision.clone();
+    let instance = match &request {
+        AccountRequest::Add(id, _) | AccountRequest::Remove(id) => id.as_str(),
+        AccountRequest::Setup(call) => call.instance(),
+    }
+    .to_owned();
+    let expected = shown.saved.get(&instance).cloned();
+    let settings_change = !matches!(request, AccountRequest::Setup(_));
+    let (reply, answer) = oneshot::channel();
+    cx.spawn(async move |cx| {
+        let saved: Result<ServerSettings, _> =
+            session.call(GET_SETTINGS, serde_json::json!({})).await;
+        let before = revision.get();
+        let result = match saved {
+            Ok(settings)
+                if settings.provider_instances.get(&instance) == expected.as_ref()
+                    && cx.update(|cx| target.current(cx).is_some()) =>
+            {
+                send_account_request(&session, request).await
+            }
+            Ok(_) => Err(tern_core::RpcError::Interrupted),
+            Err(error) => Err(error),
+        };
+        workspace.update(cx, |workspace, cx| {
+            if !workspace
+                .servers
+                .get(&key)
+                .and_then(|s| s.backend.session())
+                .is_some_and(|s| s.same_connection(&session))
+            {
+                return;
+            }
+            match result {
+                Ok(event) => {
+                    if (settings_change && before == revision.get())
+                        || (!settings_change && target.current(cx).is_some())
+                    {
+                        workspace.receive(&key, event, cx);
+                    }
+                    let _ = reply.send(Ok(()));
+                }
+                Err(error) => {
+                    if settings_change && target.current(cx).is_some() {
+                        workspace.receive(
+                            &key,
+                            Event::CommandFailed(Attempt::Change, error.to_string()),
+                            cx,
+                        );
+                    }
+                    let detail = match &error {
+                        tern_core::RpcError::Failed(value) => value
+                            .get("detail")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty()),
+                        _ => None,
+                    };
+                    let _ =
+                        reply.send(Err(detail.map_or_else(|| error.to_string(), str::to_owned)));
+                }
+            }
+        });
+    })
+    .detach();
+    Some(answer)
+}
+
+async fn send_account_request(
+    session: &tern_backend::Session,
+    request: AccountRequest,
+) -> Result<Event, tern_core::RpcError> {
+    use tern_protocol::provider_setup::{
+        AUTH_LOGOUT, AUTH_REMOVE_METHOD, AUTH_START, INSTALL_REMOVE, INSTALL_START,
+    };
+    use tern_protocol::server::{UPDATE_SETTINGS, UpdateSettingsInput};
+    let settings = match request {
+        // The server rejects a concurrent creation of the same Google slug.
+        AccountRequest::Add(id, value) => UpdateSettingsInput {
+            patch: Default::default(),
+            provider_instance_mutation: Some(serde_json::json!({
+                "operation":"create","instanceId":id,"instance":value
+            })),
+        },
+        AccountRequest::Remove(id) => UpdateSettingsInput::remove_instance(&id),
+        AccountRequest::Setup(call) => {
+            let id = call.instance().to_owned();
+            let auth = match call {
+                SetupCall::SignIn(input) => session.call(AUTH_START, input).await?,
+                SetupCall::RemoveAccount(input) => session.call(AUTH_REMOVE_METHOD, input).await?,
+                SetupCall::SignOut(input) => session.call(AUTH_LOGOUT, input).await?,
+                SetupCall::Install(input) => {
+                    return session
+                        .call(INSTALL_START, input)
+                        .await
+                        .map(|s| Event::ProviderInstall(id, s));
+                }
+                SetupCall::RemoveInstall(input) => {
+                    return session
+                        .call(INSTALL_REMOVE, input)
+                        .await
+                        .map(|s| Event::ProviderInstall(id, s));
+                }
+                _ => return Err(tern_core::RpcError::Interrupted),
+            };
+            return Ok(Event::ProviderAuth(id, auth));
+        }
+    };
+    session
+        .call(UPDATE_SETTINGS, settings)
+        .await
+        .map(Event::Settings)
 }
 
 /// Takes a step of setting a provider up on the active server. `None` when
