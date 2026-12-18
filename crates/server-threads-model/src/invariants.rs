@@ -4,14 +4,16 @@
 //! `queue`, what a message checks and records on its way to a run in `admit`, what a run started
 //! from a message writes in `begin`, how a run's turn starts in `start`, what stopping a thread's
 //! work decides in `stop`, what answering a runtime request decides in `respond`, what
-//! `thread.fork` decides and what a fork's first run hands over in `fork`, what a context
+//! `thread.fork` decides and what a fork's first run hands over in `fork`, what a side chat's
+//! first message hands over in `side_chat`, what a context
 //! handoff carries and which a run delivers in `handoff`, what recovery decides after a
 //! restart or shutdown, with the cut work it notes, in `recovery`, the events its reconcile
 //! builds in `reconcile`, what rewinding a thread to a checkpoint decides in `rollback`,
 //! which threads settle on their own and when in `settlement`, what usage-limit recovery
 //! decides in `limit_recovery`, where a fresh context starts and what a provider switch hands
-//! over in `switch`, and what the pull request watch and link commands decide and which queued
-//! wakes they leave current in `watches`.
+//! over in `switch`, what the pull request watch and link commands decide and which queued
+//! wakes they leave current in `watches`, and what a title generation reads and its completion
+//! writes in `titles`.
 
 use serde_json::{Value, json};
 
@@ -32,9 +34,11 @@ mod recovery;
 mod respond;
 mod rollback;
 mod settlement;
+mod side_chat;
 mod start;
 mod stop;
 mod switch;
+mod titles;
 mod watches;
 
 const CASES: usize = 1_000;
