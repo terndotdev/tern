@@ -104,12 +104,11 @@ impl SaveQueue {
     }
 
     /// Lets go of the edits not written yet, as the user chose not to save
-    /// them. A write already under way still ends, and only its edits are
-    /// still on their way.
+    /// them. A write already under way is not waited for: its edits are
+    /// let go too, and should it fail, that is not shown.
     pub fn discard(&mut self) {
-        self.latest_revision = self.writing.map_or(self.confirmed_revision, |writing| {
-            writing.max(self.confirmed_revision)
-        });
+        // Taken as the file's text from here on, so nothing is pending.
+        self.confirmed_revision = self.latest_revision;
         self.failed = None;
         self.flushing = None;
         // The text the edits left is no longer the file's, so the same
@@ -186,7 +185,11 @@ impl SaveQueue {
                 self.confirmed_revision = self.confirmed_revision.max(revision);
                 self.failed = None;
             }
-            Err(why) => self.failed = Some((revision, why)),
+            // A write whose edits were let go since fails unseen.
+            Err(why) if revision > self.confirmed_revision => {
+                self.failed = Some((revision, why));
+            }
+            Err(_) => {}
         }
         if !self.pending() {
             self.flushing = None;
@@ -316,15 +319,24 @@ mod tests {
         queue.change("draft".into(), start + DEBOUNCE);
         assert_eq!(queue.unconfirmed(), Some("draft"));
 
-        // A save already under way still ends; the edits after it go.
+        // A save under way is not waited for, as when the server is gone,
+        // and its end changes nothing.
         queue.flush();
         let (revision, _) = write(queue.next(start + DEBOUNCE, false));
         queue.change("draft and more".into(), start + DEBOUNCE * 2);
         queue.discard();
-        assert!(queue.pending() && !queue.settled());
-        queue.finished(revision, Ok(()));
+        assert!(!queue.pending());
+        queue.finished(revision, Err("offline".into()));
         assert!(!queue.pending() && queue.settled());
+        assert_eq!(queue.failure(), None);
         assert_eq!(queue.next(start + DEBOUNCE * 4, true), Next::Idle);
+        // An edit after it is new, whatever that write did.
+        queue.change("again".into(), start + DEBOUNCE * 5);
+        queue.flush();
+        let (revision, contents) = write(queue.next(start + DEBOUNCE * 5, false));
+        assert_eq!(contents, "again");
+        queue.finished(revision, Ok(()));
+        assert!(!queue.pending());
     }
 
     #[test]

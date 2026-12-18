@@ -134,13 +134,18 @@ fn close_in_scratch(cx: &mut TestAppContext) {
     assert!(!tab_open(&workspace, cx));
     assert_eq!(state(&workspace, cx), (None, false));
 
-    // Save writes them as the tab closes.
+    // Save tries to write them first. The test server writes nothing, so
+    // the tab stays and the question comes back, where Don't Save still
+    // lets them go.
     reread(&workspace, "on disk", cx);
     edit(&workspace, "edited again", cx);
     close_tab(&workspace, cx);
     click("unsaved-save", cx);
-    assert!(!tab_open(&workspace, cx));
+    assert!(tab_open(&workspace, cx));
     assert!(state(&workspace, cx).1);
+    click("unsaved-discard", cx);
+    assert!(!tab_open(&workspace, cx));
+    assert_eq!(state(&workspace, cx), (None, false));
 }
 
 #[test]

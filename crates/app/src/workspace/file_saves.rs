@@ -64,8 +64,9 @@ type WriteAnswer = tokio::sync::oneshot::Receiver<Result<WriteFileResult, RpcErr
 /// The server's answer to a read that checks a file before a save.
 type ReadAnswer = tokio::sync::oneshot::Receiver<Result<ReadFileResult, RpcError>>;
 
-/// How long quitting waits for the last writes before it goes anyway.
-const QUIT_WAIT: Duration = Duration::from_secs(3);
+/// How long quitting waits for the last writes before it goes anyway, and
+/// how long a save the user asked for before closing is waited for.
+pub(super) const QUIT_WAIT: Duration = Duration::from_secs(3);
 
 /// How long a quit sent by macOS, which did not wait, still waits for them.
 const LAST_WRITES_WAIT: Duration = Duration::from_secs(1);
@@ -553,6 +554,13 @@ impl Workspace {
             }
         }
         answers
+    }
+
+    /// Whether the save of the file at `target` has ended, written or not.
+    pub(super) fn file_settled(&self, target: &SaveTarget) -> bool {
+        self.file_saves
+            .get(target)
+            .is_none_or(|save| save.queue.settled())
     }
 
     /// Whether the file at `target` has edits not written yet.

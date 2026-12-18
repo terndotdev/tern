@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use tern_conversation::file_save::SaveTarget;
 use tern_core::panel::PanelTab;
@@ -107,6 +108,36 @@ impl Workspace {
                 unsaved_dialog(title, asked, workspace, window, cx)
             });
         });
+    }
+
+    /// Goes on with `then` once the saves of `targets` the user asked for
+    /// are written, since what follows can close the connection they go
+    /// through. One that fails, finds its file changed on disk, or gets no
+    /// answer in time is asked about again instead, where Don't Save still
+    /// lets it go.
+    fn when_saved(&mut self, targets: Vec<SaveTarget>, then: Then, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let deadline = Instant::now() + file_saves::QUIT_WAIT;
+            loop {
+                let settled = this.read_with(cx, |this, _| {
+                    targets.iter().all(|target| this.file_settled(target))
+                });
+                if settled.unwrap_or(true) || Instant::now() >= deadline {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                let left: Vec<SaveTarget> = targets
+                    .into_iter()
+                    .filter(|target| this.file_pending(Some(target)))
+                    .collect();
+                this.ask_unsaved(left, then, cx);
+            });
+        })
+        .detach();
     }
 
     /// Saves or discards the edits of `targets`, as the user answered.
@@ -225,7 +256,10 @@ fn answered(workspace: &WeakEntity<Workspace>, asked: &Asked, answer: Answer, cx
     };
     let _ = workspace.update(cx, |this, cx| {
         this.answer_unsaved(&targets, answer, cx);
-        then(this, cx);
+        match answer {
+            Answer::Save => this.when_saved(targets, then, cx),
+            Answer::Discard => then(this, cx),
+        }
     });
 }
 
