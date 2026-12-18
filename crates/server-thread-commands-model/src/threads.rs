@@ -7,8 +7,10 @@
 //! request sync and watches decide of the links they read (`pull_request_sync`,
 //! `pull_request_watch`), what a delegated task's progress, result and delivery decide
 //! (`delegation`), what a thread launch and its workspace preparation decide of what they read
-//! (`launch`, `workspace`), and the palette visit a thread open records (`opens`).
+//! (`launch`, `workspace`), what the thread tools agents call decide of what they read
+//! (`agents`), and the palette visit a thread open records (`opens`).
 
+pub mod agents;
 pub mod control;
 pub mod decide;
 pub mod delegation;

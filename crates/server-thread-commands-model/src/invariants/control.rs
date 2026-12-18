@@ -1,6 +1,7 @@
 //! Invariants for `threads::control`: which run ran last, what cancelling queued runs ends,
-//! what editing a queued message changes, and what resuming a queue releases, on runs drawn in
-//! every status a thread's runs take.
+//! what editing a queued message changes, what resuming a queue releases, when a usage limit
+//! holds a queue, when a cancellation reads a preparation and which queued messages follow the
+//! thread's model, on runs drawn in every status a thread's runs take.
 
 use serde_json::{Map, Value, json};
 use tern_server_projection_model::thread::Thread;
@@ -8,8 +9,10 @@ use tern_server_wire::time::iso;
 
 use super::{CASES, Draw};
 use crate::threads::control::{
-    Cancel, Edit, Resume, Underway, cancel_runs, cancellation, cancelled_runs, deleted_requests,
-    edit_text, is_active, latest_executed, queue_resume, queued_cancel, queued_edit, queued_run,
+    Cancel, Edit, Resume, Underway, cancel_runs, cancellation, cancelled_runs, cancels_preparation,
+    deleted_requests, edit_text, follows_thread_selection, has_root_failure,
+    instance_latest_executed, is_active, latest_executed, queue_resume, queued_cancel, queued_edit,
+    queued_run, usage_limit, usage_limit_holds_queue,
 };
 use crate::threads::plan::Refusal;
 use crate::turns::intake::WORKSPACE_PREPARATION_INPUT;
@@ -493,6 +496,118 @@ fn invariant_resuming_a_queue_releases_every_queued_run_and_nothing_else() {
             assert_eq!(event.kind, "run.updated");
             assert_eq!(event.payload["queueHeld"], json!(false));
             assert_eq!(event.payload["status"], "queued");
+        }
+    }
+}
+
+#[test]
+fn invariant_a_usage_limit_holds_a_queue_only_while_it_is_the_last_word() {
+    let mut draw = Draw::new(0xC0_0009);
+    for _ in 0..CASES {
+        let runs = runs(&mut draw);
+        let instance = *draw.pick(&[Some("codex"), Some("claude"), None]);
+        let Some(limited) = instance_latest_executed(&runs, instance) else {
+            assert!(
+                latest_executed(
+                    &runs
+                        .iter()
+                        .filter(|run| text(run, "providerInstanceId") == instance)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                )
+                .is_none()
+            );
+            continue;
+        };
+        // The run asked about is the instance's, and none of the instance's ran after it.
+        assert_eq!(text(&limited, "providerInstanceId"), instance);
+        assert!(runs.contains(&limited));
+        // Only a failed run has a root failure to read.
+        assert_eq!(
+            has_root_failure(&limited),
+            text(&limited, "status") == Some("failed")
+        );
+        let class = *draw.pick(&[Some("usage_limit"), Some("provider_error"), None]);
+        let mut failure = Map::new();
+        if let Some(class) = class {
+            failure.insert("class".into(), json!(class));
+        }
+        failure.insert("message".into(), json!(*draw.pick(&["limit", "other"])));
+        let session_error = *draw.pick(&[None, Some("limit"), Some("other")]);
+        let holds = usage_limit_holds_queue(&runs, &limited, &failure, session_error);
+        let latest = latest_executed(&runs).and_then(|run| text(run, "id"));
+        assert_eq!(
+            holds,
+            usage_limit(class)
+                && session_error.is_none_or(|error| text(&failure, "message") == Some(error))
+                && latest == text(&limited, "id"),
+            "{runs:?} {failure:?} {session_error:?}"
+        );
+        assert_eq!(usage_limit(class), class == Some("usage_limit"));
+    }
+}
+
+#[test]
+fn invariant_a_cancellation_reads_a_preparation_only_when_it_cancels_one() {
+    let mut draw = Draw::new(0xC0_000A);
+    for _ in 0..CASES {
+        let runs = runs(&mut draw);
+        let statuses: Vec<&str> = STATUSES
+            .iter()
+            .copied()
+            .filter(|_| draw.below(2) == 0)
+            .collect();
+        let cancelled = cancelled_runs(&runs, &statuses);
+        let preparation = draw.below(2) == 0;
+        assert_eq!(
+            cancels_preparation(&cancelled, preparation),
+            preparation && cancelled.iter().any(|run| run["status"] == "preparing"),
+            "{cancelled:?}"
+        );
+    }
+}
+
+#[test]
+fn invariant_a_queued_wake_or_delegated_result_follows_the_threads_model() {
+    let mut draw = Draw::new(0xC0_000B);
+    for _ in 0..CASES {
+        let mut message = Map::new();
+        if draw.below(2) == 0 {
+            message.insert(
+                "followsThreadSelection".into(),
+                json!(*draw.pick(&[true, false])),
+            );
+        }
+        if draw.below(3) == 0 {
+            message.insert("delegatedCompletion".into(), json!({ "parentRunId": "r1" }));
+        }
+        if draw.below(2) == 0 {
+            message.insert(
+                "notification".into(),
+                json!({ "source": { "kind": *draw.pick(&["monitor", "schedule"]) } }),
+            );
+        }
+        message.insert("createdBy".into(), json!(*draw.pick(&["agent", "user"])));
+        let follows = follows_thread_selection(&message);
+        // A person's message keeps the model it was queued with unless it asks otherwise.
+        if message["createdBy"] == "user" && !message.contains_key("delegatedCompletion") {
+            assert_eq!(
+                follows,
+                message.get("followsThreadSelection") == Some(&json!(true)),
+                "{message:?}"
+            );
+        }
+        if message.get("followsThreadSelection") == Some(&json!(true))
+            || message.contains_key("delegatedCompletion")
+        {
+            assert!(follows, "{message:?}");
+        }
+        if follows && message.get("followsThreadSelection") != Some(&json!(true)) {
+            assert!(
+                message.contains_key("delegatedCompletion")
+                    || crate::threads::watches::is_monitor_wake(&message),
+                "{message:?}"
+            );
         }
     }
 }

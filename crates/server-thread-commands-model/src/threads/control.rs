@@ -58,6 +58,53 @@ pub fn latest_executed(runs: &[Map<String, Value>]) -> Option<&Map<String, Value
         .max_by_key(|run| (end(run), ordinal(run)))
 }
 
+/// Whether a queued message runs on the model the thread is on when it starts, not the one it
+/// was queued with (`followsCurrentConversation`): a message that names no model, a monitor's
+/// wake or a delegated task's.
+pub fn follows_thread_selection(message: &Map<String, Value>) -> bool {
+    message.get("followsThreadSelection") == Some(&json!(true))
+        || super::watches::is_monitor_wake(message)
+        || message.contains_key("delegatedCompletion")
+}
+
+/// Whether `latestRootProviderFailure` reads the run's root failure: only a failed run has one.
+pub fn has_root_failure(run: &Map<String, Value>) -> bool {
+    text(run, "status") == Some("failed")
+}
+
+/// Whether a root failure of `class` is a usage limit, which holds the thread's queue.
+pub fn usage_limit(class: Option<&str>) -> bool {
+    class == Some("usage_limit")
+}
+
+/// The run `usageLimitHoldsQueue` asks about: the latest of the instance's own runs that ran.
+pub fn instance_latest_executed(
+    runs: &[Map<String, Value>],
+    instance: Option<&str>,
+) -> Option<Map<String, Value>> {
+    let own: Vec<Map<String, Value>> = runs
+        .iter()
+        .filter(|run| text(run, "providerInstanceId") == instance)
+        .cloned()
+        .collect();
+    latest_executed(&own).cloned()
+}
+
+/// `usageLimitHoldsQueue` of the instance's `limited` run, its root `failure` and its latest
+/// session's last error: the failure is a usage limit, the session reports no other error since
+/// (`threadErrorSummary`), and nothing ran after it.
+pub fn usage_limit_holds_queue(
+    runs: &[Map<String, Value>],
+    limited: &Map<String, Value>,
+    failure: &Map<String, Value>,
+    session_error: Option<&str>,
+) -> bool {
+    let current = session_error.is_none_or(|error| text(failure, "message") == Some(error));
+    current
+        && usage_limit(text(failure, "class"))
+        && latest_executed(runs).and_then(|run| text(run, "id")) == text(limited, "id")
+}
+
 /// An event of the command, scoped as `emit` scopes it.
 pub fn scoped(
     kind: &'static str,
@@ -209,6 +256,15 @@ pub fn cancelled_runs<'a>(
     runs.iter()
         .filter(|run| text(run, "status").is_some_and(|status| statuses.contains(&status)))
         .collect()
+}
+
+/// Whether a cancellation reads the command executions of a preparation it cancels: only with
+/// `preparation`, and when a cancelled run is preparing.
+pub fn cancels_preparation(cancelled: &[&Map<String, Value>], preparation: bool) -> bool {
+    preparation
+        && cancelled
+            .iter()
+            .any(|run| text(run, "status") == Some("preparing"))
 }
 
 /// What the cancelled runs' rows read: their command executions when a preparation is

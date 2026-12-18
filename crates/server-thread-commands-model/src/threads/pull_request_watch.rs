@@ -3,7 +3,8 @@
 //! watches end without a read, what a group of watches reads this pass and what it remembers of
 //! the read, what a failed detail read does, the wake a watch that gives up sends, which review
 //! thread tails a read reuses and when a tail is complete, which merge and close commands are the
-//! agent's own, which new watches read at once and how a pass's wakes go out by thread.
+//! agent's own, which new watches read at once, which links a pass reads and how it groups them,
+//! what a watch with changes records, and how a pass's wakes go out by thread.
 //!
 //! What reads or writes stays there: the rows, the host's reads, what a read evaluates
 //! (`tern_server_vcs::pull_requests::watch`) and the commands it dispatches.
@@ -86,6 +87,61 @@ pub fn ends_without_read(thread: &LinkedThread) -> Option<&'static str> {
         Some("subagent")
     } else {
         None
+    }
+}
+
+/// A link a pass reads, with its saved watch: a visible link with a watch whose pull request
+/// key reads, and with `changed` (a key's text) only that pull request's.
+pub fn watched_link<'a>(link: &'a Value, changed: Option<&str>) -> Option<(Key, &'a Value)> {
+    if !visible(link) {
+        return None;
+    }
+    let watch = link.get("watch").filter(|watch| watch.is_object())?;
+    let key = Key::of(link)?;
+    if changed.is_some_and(|changed| key.text() != changed) {
+        return None;
+    }
+    Some((key, watch))
+}
+
+/// A pass's watches as it reads them: grouped by `group_key` in the order each group first
+/// appears, and those whose thread ends them without a read apart, with why.
+#[derive(Debug, PartialEq)]
+pub struct Grouped<T> {
+    pub groups: Vec<(String, Vec<T>)>,
+    pub ending: Vec<(T, &'static str)>,
+}
+
+/// `targets` grouped, `of` naming each one's thread and its pull request's key text.
+pub fn group_targets<T>(targets: Vec<T>, of: impl Fn(&T) -> (&LinkedThread, String)) -> Grouped<T> {
+    let mut groups: Vec<(String, Vec<T>)> = Vec::new();
+    let mut ending = Vec::new();
+    for target in targets {
+        let (thread, pull_request) = of(&target);
+        if let Some(reason) = ends_without_read(thread) {
+            ending.push((target, reason));
+            continue;
+        }
+        let key = group_key(&thread.project_id, &pull_request);
+        match groups.iter_mut().find(|(group, _)| *group == key) {
+            Some((_, targets)) => targets.push(target),
+            None => groups.push((key, vec![target])),
+        }
+    }
+    Grouped { groups, ending }
+}
+
+/// What a watch whose evaluation found changes records with its held wake: the watch as it now
+/// stands, or, when its remarks ran out (`exhausted`), no watch, the ended watch keeping what
+/// this pass saw so watching again starts from it, and why it ends.
+pub fn held_watch(
+    next: Value,
+    exhausted: bool,
+) -> (Option<Value>, Option<Value>, Option<&'static str>) {
+    if exhausted {
+        (None, Some(next), Some("comment-limit"))
+    } else {
+        (Some(next), None, None)
     }
 }
 
