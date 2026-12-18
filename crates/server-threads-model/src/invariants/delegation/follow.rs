@@ -45,9 +45,10 @@ fn cohort_store(draw: &mut Draw) -> Store {
     }
     let mut runs = Vec::new();
     if draw.below(6) != 0 {
-        let delivery = match draw.below(4) {
+        let delivery = match draw.below(5) {
             0 => Value::Null,
             1 => json!({ "generation": 2, "taskIds": ["A"] }),
+            2 => json!({ "generation": 2, "messageId": "", "taskIds": ["A"] }),
             _ => json!({
                 "generation": 2,
                 "messageId": "wake",
@@ -90,7 +91,8 @@ fn wake_run(store: &Store) -> Option<Record> {
 }
 
 #[test]
-fn invariant_a_wake_is_offered_only_while_its_cohort_can_take_it_and_was_never_dispatched() {
+fn invariant_a_wake_is_offered_only_while_its_cohort_names_and_can_take_it_and_was_never_dispatched()
+ {
     let mut draw = Draw::new(0x5EED_2811);
     for case in 0..CASES {
         let mut store = cohort_store(&mut draw);
@@ -116,12 +118,14 @@ fn invariant_a_wake_is_offered_only_while_its_cohort_can_take_it_and_was_never_d
         let carries = delivery["taskIds"]
             .as_array()
             .is_some_and(|ids| !ids.is_empty());
+        let message_id = delivery["messageId"].as_str().unwrap_or_default();
+        // A delivery that names no wake message is offered nothing.
         let open = !parent.archived()
             && !parent.deleted()
             && cohort["disposition"] == "open"
+            && !message_id.is_empty()
             && carries
             && !run["providerThreadId"].is_null();
-        let message_id = delivery["messageId"].as_str().unwrap_or_default();
         // The wake message is read only when nothing else rules the wake out.
         let asked_message = store.asked.len() == 3;
         assert_eq!(asked_message, open, "case {case}");
@@ -142,6 +146,38 @@ fn invariant_a_wake_is_offered_only_while_its_cohort_can_take_it_and_was_never_d
     }
 }
 
+/// The behavior change of #464's Part 29: a delivery whose wake message id is missing or empty is
+/// offered nothing, as upstream offers nothing without a delivery, and no message is looked up
+/// under an empty id.
+#[test]
+fn invariant_a_delivery_that_names_no_wake_message_is_offered_nothing() {
+    for message_id in [None, Some("")] {
+        let mut store = Store::default();
+        store.threads.insert(
+            "parent".into(),
+            Ok(Thread(record(json!({ "id": "parent" })))),
+        );
+        let mut delivery = json!({ "generation": 2, "taskIds": ["A"] });
+        if let Some(message_id) = message_id {
+            delivery["messageId"] = json!(message_id);
+        }
+        store.runs.insert(
+            "parent".into(),
+            vec![record(json!({
+                "id": "P",
+                "providerThreadId": "pt",
+                "delegatedCompletion": { "disposition": "open", "delivery": delivery },
+            }))],
+        );
+        assert_eq!(offer_due(&mut store, "parent", "P").unwrap(), None);
+        assert_eq!(
+            store.asked,
+            ["thread:parent", "runs:parent"],
+            "{message_id:?}"
+        );
+    }
+}
+
 #[test]
 fn invariant_a_restart_finishes_only_an_ended_wake_and_offers_one_never_dispatched() {
     let mut draw = Draw::new(0x5EED_2812);
@@ -152,13 +188,22 @@ fn invariant_a_restart_finishes_only_an_ended_wake_and_offers_one_never_dispatch
             .iter()
             .find(|run| text(run, "id") == Some("P"))
             .and_then(|run| run["delegatedCompletion"]["delivery"]["messageId"].as_str());
-        if message_id.is_none() {
+        let Some(message_id) = message_id else {
             assert_eq!(recovery, Recovery::Offer, "case {case}");
             assert_eq!(store.asked, ["runs:parent"], "case {case}");
             continue;
-        }
-        assert_eq!(store.asked, ["runs:parent", "message:parent:wake"]);
-        match (wake_run(&store), recovery) {
+        };
+        assert_eq!(
+            store.asked,
+            [
+                String::from("runs:parent"),
+                format!("message:parent:{message_id}")
+            ],
+            "case {case}"
+        );
+        // Only the message the cohort names can be its wake.
+        let wake = (message_id == "wake").then(|| wake_run(&store)).flatten();
+        match (wake, recovery) {
             (None, Recovery::Offer) => {}
             (Some(run), Recovery::Finish(id)) => {
                 assert_eq!(text(&run, "id"), Some(id.as_str()));

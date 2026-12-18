@@ -88,8 +88,10 @@ pub struct Due {
 
 /// `offerDelegatedCompletionDelivery`: the wake the cohort of `parent_run_id` reserved, unless it
 /// was already dispatched, or no longer can be: the thread is archived or deleted, the cohort is
-/// not open, it carries no task or the run has no provider thread. The wake message is read only
-/// when nothing else rules it out.
+/// not open, its delivery names no wake message or carries no task, or the run has no provider
+/// thread. Upstream offers nothing for a cohort without a delivery, whose `messageId` is always
+/// set; a delivery without one is offered nothing either, rather than a wake under an empty id.
+/// The wake message is read only when nothing else rules it out.
 pub fn offer_due<R: FollowReads>(
     reads: &mut R,
     thread_id: &str,
@@ -112,6 +114,7 @@ pub fn offer_due<R: FollowReads>(
     if parent.archived()
         || parent.deleted()
         || cohort["disposition"] != "open"
+        || message_id.is_empty()
         || task_ids.is_empty()
         || at(&parent_run, "providerThreadId").is_null()
         || reads.message(thread_id, message_id)?.is_some()
