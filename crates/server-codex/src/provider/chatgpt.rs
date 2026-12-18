@@ -200,40 +200,32 @@ impl Store {
 
     /// `save`: `record` in place of its client's, made the active one when `activate`.
     pub async fn save(&self, record: Record, activate: bool) -> Result<(), Failure> {
-        let saved = self.saved().await?;
-        let active_client_id = if activate {
-            Some(record.client_id.clone())
-        } else {
-            saved.active_client_id
-        };
-        let mut sessions: Vec<Record> = saved
+        let mut saved = self.saved().await?;
+        if activate {
+            saved.active_client_id = Some(record.client_id.clone());
+        }
+        if let Some(session) = saved
             .sessions
-            .into_iter()
-            .filter(|session| session.client_id != record.client_id)
-            .collect();
-        sessions.push(record);
-        self.write(&Saved {
-            active_client_id,
-            sessions,
-        })
-        .await
+            .iter_mut()
+            .find(|s| s.client_id == record.client_id)
+        {
+            *session = record;
+        } else {
+            saved.sessions.push(record);
+        }
+        self.write(&saved).await
     }
 
-    /// `clearTokens`: the active connection forgotten; the secret goes once none is left.
-    pub async fn clear_active(&self) -> Result<(), Failure> {
-        let saved = self.saved().await?;
-        let sessions: Vec<Record> = saved
-            .sessions
-            .into_iter()
-            .filter(|session| Some(&session.client_id) != saved.active_client_id.as_ref())
-            .collect();
-        if !sessions.is_empty() {
-            return self
-                .write(&Saved {
-                    active_client_id: None,
-                    sessions,
-                })
-                .await;
+    /// Forget just the expired registration, even during a late renewal
+    /// for a turn that began before the user switched.
+    pub(super) async fn clear(&self, client: &str) -> Result<(), Failure> {
+        let mut saved = self.saved().await?;
+        saved.sessions.retain(|s| s.client_id != client);
+        if saved.active_client_id.as_deref() == Some(client) {
+            saved.active_client_id = None;
+        }
+        if !saved.sessions.is_empty() {
+            return self.write(&saved).await;
         }
         let (dir, name) = (self.secrets_dir.clone(), self.name.clone());
         tokio::task::spawn_blocking(move || secrets::remove(&dir, &name))
@@ -262,6 +254,12 @@ impl Store {
                 "The ChatGPT connection changed. Start a new session.",
             ));
         }
+        self.fresh(record, renew).await
+    }
+
+    /// Caller holds the connection lock. A renewal can never change the
+    /// current selection, nor return the active client's token by mistake.
+    pub(super) async fn fresh(&self, record: Record, renew: &Renew) -> Result<Record, Failure> {
         if !record.shares_tokens() {
             return Err(Failure::new(
                 "sharing",
@@ -284,10 +282,14 @@ impl Store {
                 "ChatGPT cannot renew this connection yet. Try again shortly.",
             ));
         }
+        let key = record.profile_key();
         renew(self.clone(), record).await?;
         let renewed = self
-            .read()
+            .saved()
             .await?
+            .sessions
+            .into_iter()
+            .find(|s| s.profile_key() == key)
             .ok_or_else(|| Failure::new("access", "Sign in with ChatGPT to use managed Codex."))?;
         if !renewed.shares_tokens() {
             return Err(Failure::new(

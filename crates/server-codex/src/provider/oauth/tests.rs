@@ -119,6 +119,10 @@ impl FakeIssuer {
                                 "jwks_uri": format!("{issuer}/jwks"),
                                 "revocation_endpoint": format!("{issuer}/oauth/revoke") }),
                         ),
+                        "/models" => (
+                            200,
+                            json!({"models":[{"slug":"fake","display_name":"Fake","visibility":"list"}]}),
+                        ),
                         "/jwks" => (200, answers.keys.clone()),
                         "/oauth/token" => answers
                             .token
@@ -651,4 +655,120 @@ fn an_id_token_is_checked_for_its_issuer_client_and_time() {
         verify(&token(good), &other, issuer, "oaiapp_a", now),
         Err(Rejected::KeyNotFound)
     );
+}
+
+#[tokio::test]
+async fn refreshing_one_registration_never_selects_it_or_clears_another() {
+    let scratch = tempfile::tempdir().unwrap();
+    let issuer = FakeIssuer::start();
+    let auth = auth(&scratch, &issuer);
+    let a = due_record(Some("fixture-a"));
+    let b = Record {
+        client_id: "oaiapp_two".into(),
+        subject: "user-2".into(),
+        refresh_token: Some("fixture-b".into()),
+        ..a.clone()
+    };
+    let both = Saved {
+        active_client_id: Some(a.client_id.clone()),
+        sessions: vec![a.clone(), b.clone()],
+    };
+    for error in ["invalid_client", "invalid_grant"] {
+        auth.store.write(&both).await.unwrap();
+        issuer.token(400, json!({"error":error}));
+        assert!(auth.renew(b.clone()).await.is_err());
+        let saved = auth.store.saved().await.unwrap();
+        assert!(saved.active() == Some(&a));
+        assert_eq!(
+            saved.sessions.len(),
+            if error == "invalid_client" { 2 } else { 1 }
+        );
+    }
+    // A turn on A needs another token after B became active.
+    auth.store
+        .write(&Saved {
+            active_client_id: Some(b.client_id.clone()),
+            ..both
+        })
+        .await
+        .unwrap();
+    issuer.token(200,json!({"access_token":"fixture-replacement","refresh_token":"fixture-next","token_type":"Bearer","expires_in":3600,"scope":REQUIRED_SCOPE}));
+    auth.renew(a.clone()).await.unwrap();
+    let saved = auth.store.saved().await.unwrap();
+    assert!(saved.active() == Some(&b));
+    let renewed = saved
+        .sessions
+        .iter()
+        .find(|s| s.client_id == a.client_id)
+        .unwrap();
+    assert_eq!(renewed.profile_key(), a.profile_key());
+    assert!(renewed.access_token == "fixture-replacement");
+    let requests = issuer.requests("/oauth/token");
+    for (request, record) in requests.iter().zip([&b, &b, &a]) {
+        let fields: HashMap<_, _> = url::form_urlencoded::parse(request.as_bytes())
+            .into_owned()
+            .collect();
+        assert_eq!(fields["client_id"], record.client_id);
+        assert!(Some(&fields["refresh_token"]) == record.refresh_token.as_ref());
+    }
+}
+
+#[tokio::test]
+async fn selection_checks_the_workspace_binding_before_using_the_catalog() {
+    let scratch = tempfile::tempdir().unwrap();
+    let issuer = FakeIssuer::start();
+    let key = Key::new("fixture");
+    issuer.keys(&[&key]);
+    let auth = auth(&scratch, &issuer);
+    for (client, subject) in [("oaiapp_b", "b"), ("oaiapp_a", "a")] {
+        let (result, _, _) = sign_in(
+            &auth,
+            CHANGE_ACCOUNT,
+            |req| {
+                let token = key.sign(&claims(&issuer, client, &req["nonce"], subject));
+                issuer.token(200, tokens(token, &shared_scope()));
+            },
+            |req| code(req, client),
+        )
+        .await;
+        result.unwrap();
+    }
+    let initial = auth.store.saved().await.unwrap();
+    assert_eq!(initial.active_client_id.as_deref(), Some("oaiapp_a"));
+    let list = auth.methods().await.unwrap();
+    let url = format!("{}/models", issuer.origin);
+    for problem in ["subject", "audience", "missing"] {
+        let mut saved = initial.clone();
+        let wrong = Some(key.sign(&claims(&issuer, "oaiapp_a", "saved", "b")));
+        let b = saved
+            .sessions
+            .iter_mut()
+            .find(|s| s.client_id == "oaiapp_b")
+            .unwrap();
+        match problem {
+            "subject" => b.subject = "a".into(),
+            "audience" => b.id_token = wrong,
+            _ => b.id_token = None,
+        }
+        auth.store.write(&saved).await.unwrap();
+        assert!(auth.candidate("oaiapp_b", &url).await.is_err());
+        assert!(auth.store.saved().await.unwrap() == saved);
+    }
+    assert!(issuer.requests("/models").is_empty());
+    auth.store.write(&initial).await.unwrap();
+    assert!(
+        auth.candidate("oaiapp_b", &format!("{}/denied", issuer.origin))
+            .await
+            .is_err()
+    );
+    assert!(auth.store.saved().await.unwrap() == initial);
+    let selected = auth.candidate("oaiapp_b", &url).await.unwrap();
+    let stale = auth.candidate("oaiapp_b", &url).await.unwrap();
+    assert!(auth.activate(selected).await.unwrap());
+    assert!(auth.activate(stale).await.is_err());
+    let current = auth.store.saved().await.unwrap();
+    assert_eq!(current.active_client_id.as_deref(), Some("oaiapp_b"));
+    assert!(current.sessions == initial.sessions);
+    assert_eq!(auth.methods().await.unwrap()[2..], list[2..]);
+    assert_eq!(auth.store.read().await.unwrap().unwrap().subject, "b");
 }

@@ -9,6 +9,8 @@
 mod callback;
 mod jwt;
 mod registration;
+mod selection;
+pub use selection::Candidate;
 
 pub use callback::{CallbackServer, callback_url, page};
 pub use jwt::{Claims, Rejected, verify};
@@ -330,6 +332,10 @@ impl ChatGptAuth {
             .find(|(key, _)| *key == "grant_type")
             .map(|(_, grant)| grant.clone())
             .unwrap_or_default();
+        let client = form
+            .iter()
+            .find(|(key, _)| *key == "client_id")
+            .map(|(_, value)| value.clone());
         let unavailable = || {
             Failure::new(
                 "exchange",
@@ -348,7 +354,9 @@ impl ChatGptAuth {
                 )
             })?;
             if grant == "refresh_token" && DEAD_REFRESH.contains(&error) {
-                self.remove().await?;
+                if let Some(client) = client {
+                    self.remove(&client).await?;
+                }
                 return Err(Failure::new(
                     "refresh",
                     "Your ChatGPT connection expired or was disconnected. Sign in again.",
@@ -383,10 +391,17 @@ impl ChatGptAuth {
         })
     }
 
-    /// `remove`: the active connection forgotten, after its account is written on its
+    /// `remove`: one connection forgotten, after its account is written on its
     /// registration so a reconnect knows it.
-    async fn remove(&self) -> Result<(), Failure> {
-        if let Some(credentials) = self.store.read().await? {
+    async fn remove(&self, client: &str) -> Result<(), Failure> {
+        if let Some(credentials) = self
+            .store
+            .saved()
+            .await?
+            .sessions
+            .into_iter()
+            .find(|s| s.client_id == client)
+        {
             let saved = self.registrations.read().await?;
             if let Some(profile) = saved
                 .find(&credentials.client_id)
@@ -401,13 +416,13 @@ impl ChatGptAuth {
                     .await?;
             }
         }
-        self.store.clear_active().await
+        self.store.clear(client).await
     }
 
     /// `access` steps 6 to 10: a due token renewed and saved.
     async fn renew(&self, record: Record) -> Result<(), Failure> {
         let Some(refresh_token) = record.refresh_token.clone() else {
-            self.remove().await?;
+            self.remove(&record.client_id).await?;
             return Err(Failure::new(
                 "refresh",
                 "Your ChatGPT connection expired. Sign in again.",
@@ -447,7 +462,7 @@ impl ChatGptAuth {
             scopes,
             ..record
         };
-        self.store.save(renewed, true).await
+        self.store.save(renewed, false).await
     }
 
     /// `access`: the active connection with a token good for at least a minute, renewed when
@@ -457,12 +472,9 @@ impl ChatGptAuth {
         let this = self.clone();
         let expected = expected.map(str::to_owned);
         let task = tokio::spawn(async move {
-            let renewer = this.clone();
-            let renew: Renew = Arc::new(move |_, record| {
-                let renewer = renewer.clone();
-                Box::pin(async move { renewer.renew(record).await })
-            });
-            this.store.access(expected.as_deref(), &renew).await
+            this.store
+                .access(expected.as_deref(), &this.renewal())
+                .await
         });
         task.await.unwrap_or_else(|_| {
             Err(Failure::new(
@@ -472,8 +484,15 @@ impl ChatGptAuth {
         })
     }
 
-    /// The sign-in methods: the default sign-in, another account, and the saved registrations,
-    /// the current one first.
+    fn renewal(self: &Arc<Self>) -> Renew {
+        let this = self.clone();
+        Arc::new(move |_, record| {
+            let this = this.clone();
+            Box::pin(async move { this.renew(record).await })
+        })
+    }
+
+    /// Keep registration order independent of the active connection.
     pub async fn methods(&self) -> Result<Vec<Value>, Failure> {
         let saved = self.registrations.read().await?;
         let sessions = self.store.saved().await?;
@@ -482,13 +501,6 @@ impl ChatGptAuth {
             .map(|active| active.client_id.clone())
             .or_else(|| saved.last_client_id.clone());
         let current = current_id.as_deref().and_then(|id| saved.find(id));
-        let mut profiles: Vec<&Registration> = current.into_iter().collect();
-        profiles.extend(
-            saved
-                .profiles
-                .iter()
-                .filter(|profile| Some(&profile.client_id) != current.map(|c| &c.client_id)),
-        );
         let mut first = json!({
             "id": "chatgpt",
             "name": "Sign in with ChatGPT",
@@ -507,7 +519,7 @@ impl ChatGptAuth {
                 "type": "agent",
             }),
         ];
-        for profile in profiles.into_iter().take(LISTED_PROFILES) {
+        for profile in saved.profiles.iter().take(LISTED_PROFILES) {
             let has_tokens = sessions
                 .sessions
                 .iter()
@@ -882,7 +894,9 @@ impl ChatGptAuth {
                 tokio::time::sleep(Duration::from_millis(wait)).await;
             }
         }
-        self.remove().await?;
+        if let Some(credentials) = credentials {
+            self.remove(&credentials.client_id).await?;
+        }
         Ok((!confirmed).then(|| {
             "Signed out locally. Remote revocation could not be confirmed. Disconnect the app in ChatGPT Settings."
                 .to_owned()
