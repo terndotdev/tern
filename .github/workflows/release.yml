@@ -31,7 +31,7 @@ jobs:
         id: release
         env:
           # Add a platform here together with its tested artifact producer.
-          READY_PLATFORMS: ""
+          READY_PLATFORMS: "macos"
         shell: python
         run: |
           import datetime
@@ -97,6 +97,8 @@ jobs:
     uses: ./.github/workflows/release-bundle.yml
     with:
       ref: ${{ needs.validate.outputs.ref }}
+      version: ${{ needs.validate.outputs.version }}
+      upload-artifacts: ${{ contains(fromJSON(needs.validate.outputs.platforms), 'macos') }}
 
   linux-smoke:
     needs: validate

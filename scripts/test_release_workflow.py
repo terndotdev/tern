@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import tempfile
 import textwrap
 import unittest
@@ -83,6 +84,37 @@ class ReleaseSource(unittest.TestCase):
             with self.subTest(event=event, ref=ref, commit=commit, version=version):
                 with self.assertRaises(ValueError):
                     self.release_inputs(event, ref, commit, version, "linux")
+
+
+class TestedArtifacts(unittest.TestCase):
+    """The draft job stages only what a platform job returned after it passed."""
+
+    def require(self, platforms, jobs):
+        with tempfile.TemporaryDirectory() as scratch:
+            output = Path(scratch) / "output"
+            output.touch()
+            env = {"RELEASE_PLATFORMS": json.dumps(platforms), "JOB_RESULTS": json.dumps(jobs),
+                   "GITHUB_OUTPUT": str(output)}
+            with patch.dict(os.environ, env):
+                workflow_step("Require artifact IDs from successful platform jobs")
+            return output.read_text()
+
+    def test_passing_bundle_job_hands_over_its_artifact_id(self):
+        jobs = {"bundle-smoke": {"result": "success", "outputs": {"artifact-id": "123"}}}
+        self.assertEqual(self.require(["macos"], jobs), "macos=123\n")
+
+    def test_failed_or_smoke_only_bundle_job_stages_nothing(self):
+        for job in [
+            {"result": "failure", "outputs": {}},
+            {"result": "failure", "outputs": {"artifact-id": "123"}},
+            {"result": "cancelled", "outputs": {}},
+            {"result": "success", "outputs": {"artifact-id": ""}},
+            {"result": "success", "outputs": {"artifact-id": "0"}},
+        ]:
+            with self.subTest(job=job), self.assertRaisesRegex(ValueError, "No tested macos artifact"):
+                self.require(["macos"], {"bundle-smoke": job})
+        with self.assertRaisesRegex(ValueError, "No tested macos artifact"):
+            self.require(["macos"], {})
 
 
 class FakeGitHub:
