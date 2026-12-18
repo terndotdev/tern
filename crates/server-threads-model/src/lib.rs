@@ -7,7 +7,8 @@
 //! (`turns::start`), what a context handoff carries and which a run delivers (`turns::handoff`),
 //! what recovery decides of a thread's records after a restart or shutdown, with the cut work
 //! it notes and the events its reconcile builds (`turns::recovery`, `turns::recovery::reconcile`,
-//! `turns::restart_note`), what rewinding a thread to a checkpoint decides (`turns::rollback`),
+//! `turns::restart_note`), how provider-native subagents end when nothing will report on them
+//! (`turns::subagents`), what rewinding a thread to a checkpoint decides (`turns::rollback`),
 //! where a fresh context starts and what a provider switch hands over (`turns::boundary`,
 //! `turns::switch`), what `thread.fork` decides and what a fork's first run hands over
 //! (`turns::fork`), what a side chat's first message hands over (`turns::side_chat`), which
