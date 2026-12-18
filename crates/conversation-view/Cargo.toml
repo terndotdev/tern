@@ -37,7 +37,7 @@ usvg.workspace = true
 # The example's code block and file are colored as the app colors them.
 gpui-kit = { workspace = true, features = ["tree-sitter-rust"] }
 tern-conversation = { workspace = true, features = ["testing"] }
-# The steps example shows the fake steps.
+# The steps and answers examples show the fakes.
 tern-conversation-view = { path = ".", features = ["testing"] }
 
 [lints]
