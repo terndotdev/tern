@@ -6,7 +6,9 @@
 //! unusable; cached tails are reused only while nothing they cover changed and a page comment read
 //! twice is kept once; a merge or close counts as the agent's while it runs and, when it ended,
 //! until the read at its end; a synced watch reads at once only when no watch of it lived; and a
-//! pass's wakes go out once per thread, in order.
+//! pass's wakes go out once per thread, in order; a pass reads only the visible watched links it
+//! names and groups each watch once by project and pull request; and a watch whose remarks ran
+//! out ends keeping what the pass saw.
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,8 +21,8 @@ use crate::threads::pull_request_watch::{
     AgentEnds, DetailFailure, FINGERPRINT_REREAD_MS, Failure, Fingerprint, Landed, LastRead,
     QUIET_REREAD_MS, READ_FAILURE_LIMIT, ReadPlan, ReadWatch, Tail, Tails, by_thread,
     detail_failure, ends_without_read, fresh_tails, give_up, gives_up, group_fingerprint,
-    keep_page_comment, life_key, plan_read, reusable_tails, sort_remarks, tail_complete,
-    unread_watches, watch_key,
+    group_key, group_targets, held_watch, keep_page_comment, life_key, plan_read, reusable_tails,
+    sort_remarks, tail_complete, unread_watches, watch_key, watched_link,
 };
 
 /// 2026-12-06T12:00:00.000Z.
@@ -667,4 +669,100 @@ fn invariant_settled_and_subagent_threads_end_their_watches_without_a_read() {
         format!("\nopen{}false", " ".repeat(6))
     );
     assert_ne!(watch_key("t1", "a"), watch_key("t2", "a"));
+}
+
+#[test]
+fn invariant_a_pass_reads_only_the_visible_watched_links_it_names() {
+    let mut draw = Draw::new(0x5EED_231A);
+    for _ in 0..CASES {
+        let mut link = json!({
+            "host": "github.com",
+            "repository": *draw.pick(&["o/r", "o/s"]),
+            "number": 1 + draw.below(3),
+            "source": *draw.pick(&["manual", "stack-dismissed"]),
+        });
+        match draw.below(4) {
+            0 => {}
+            1 => link["watch"] = Value::Null,
+            2 => link["watch"] = json!("started"),
+            _ => link["watch"] = json!({ "startedAt": "s1" }),
+        }
+        if draw.below(8) == 0 {
+            link["number"] = json!("one");
+        }
+        let changed = *draw.pick(&[None, Some("github.com/o/r#1"), Some("github.com/o/s#2")]);
+        let key = Key::of(&link);
+        let expected = link["source"] != "stack-dismissed"
+            && link["watch"].is_object()
+            && key
+                .as_ref()
+                .is_some_and(|key| changed.is_none_or(|changed| key.text() == changed));
+        match watched_link(&link, changed) {
+            Some((read, watch)) => {
+                assert!(expected, "{link} {changed:?}");
+                assert_eq!(Some(&read), key.as_ref());
+                assert_eq!(watch, &link["watch"]);
+            }
+            None => assert!(!expected, "{link} {changed:?}"),
+        }
+    }
+}
+
+#[test]
+fn invariant_a_pass_groups_each_watch_once_by_project_and_pull_request() {
+    let mut draw = Draw::new(0x5EED_231B);
+    for _ in 0..CASES {
+        let targets: Vec<(LinkedThread, String, usize)> = (0..draw.below(10))
+            .map(|at| {
+                let thread = LinkedThread {
+                    id: draw.pick(&["t1", "t2"]).to_string(),
+                    project_id: draw.pick(&["p1", "p2"]).to_string(),
+                    subagent: draw.below(5) == 0,
+                    settled: draw.below(5) == 0,
+                    pull_requests: Vec::new(),
+                };
+                (thread, draw.pick(&["a#1", "a#2"]).to_string(), at)
+            })
+            .collect();
+        let grouped = group_targets(targets.clone(), |(thread, pull_request, _)| {
+            (thread, pull_request.clone())
+        });
+        // Each watch is either read in its group or ends without a read, once.
+        let mut seen: Vec<usize> = grouped
+            .groups
+            .iter()
+            .flat_map(|(_, members)| members.iter().map(|(_, _, at)| *at))
+            .chain(grouped.ending.iter().map(|((_, _, at), _)| *at))
+            .collect();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..targets.len()).collect::<Vec<_>>());
+        for ((thread, _, _), reason) in &grouped.ending {
+            assert_eq!(ends_without_read(thread), Some(*reason));
+        }
+        let mut keys = HashSet::new();
+        let mut order = Vec::new();
+        for (key, members) in &grouped.groups {
+            assert!(keys.insert(key.clone()), "{key} twice");
+            assert!(!members.is_empty());
+            for (thread, pull_request, _) in members {
+                assert_eq!(ends_without_read(thread), None);
+                assert_eq!(*key, group_key(&thread.project_id, pull_request));
+            }
+            // Members keep the pass's order.
+            assert!(members.windows(2).all(|pair| pair[0].2 < pair[1].2));
+            order.push(members[0].2);
+        }
+        // Groups come in the order each first appears.
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+    }
+}
+
+#[test]
+fn invariant_a_watch_whose_remarks_ran_out_ends_keeping_what_the_pass_saw() {
+    let next = json!({ "startedAt": "s1", "wakes": 2 });
+    assert_eq!(
+        held_watch(next.clone(), true),
+        (None, Some(next.clone()), Some("comment-limit"))
+    );
+    assert_eq!(held_watch(next.clone(), false), (Some(next), None, None));
 }

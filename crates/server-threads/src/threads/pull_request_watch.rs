@@ -21,11 +21,11 @@ use futures_util::StreamExt;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use tern_server_threads_model::threads::pull_request_watch::{
-    AgentEnds, DetailFailure, Failure, Fingerprint, Landed, LastRead, ReadWatch, Tail, Tails,
-    by_thread, comment_count, detail_failure, ends_without_read, finish_reason, fresh_tails,
-    give_up, gives_up, group_fingerprint, group_key, keep_page_comment, life_key, merged_snapshot,
-    paginated, plan_read, remarks_unfinishable, reusable_tails, sort_remarks, tail_complete,
-    tails_reread_ms, unread_watches, visible_through, watch_key,
+    AgentEnds, DetailFailure, Failure, Fingerprint, Grouped, Landed, LastRead, ReadWatch, Tail,
+    Tails, by_thread, comment_count, detail_failure, finish_reason, fresh_tails, give_up, gives_up,
+    group_fingerprint, group_key, group_targets, held_watch, keep_page_comment, life_key,
+    merged_snapshot, paginated, plan_read, remarks_unfinishable, reusable_tails, sort_remarks,
+    tail_complete, tails_reread_ms, unread_watches, visible_through, watch_key, watched_link,
 };
 
 use super::Threads;
@@ -764,13 +764,7 @@ impl PullRequestWatches {
                     .iter()
                     .any(|change| matches!(change, Change::Remarks(_))),
             };
-            // An ending watch keeps what this pass saw, so watching again starts from it.
-            let next = report.next.to_value();
-            let (next, ended_watch, reason) = if report.exhausted {
-                (None, Some(next), Some("comment-limit"))
-            } else {
-                (Some(next), None, None)
-            };
+            let (next, ended_watch, reason) = held_watch(report.next.to_value(), report.exhausted);
             held.lock()
                 .map_err(|_| "the pending watch wakes were poisoned")?
                 .push(Held {
@@ -898,14 +892,9 @@ impl PullRequestWatches {
                 thread
                     .pull_requests
                     .iter()
-                    .filter(|link| visible(link))
                     .filter_map(|link| {
-                        let watch_value = link.get("watch").filter(|watch| watch.is_object())?;
+                        let (key, watch_value) = watched_link(link, changed)?;
                         let watch = Watch::read(watch_value)?;
-                        let key = Key::of(link)?;
-                        if changed.is_some_and(|changed| key.text() != changed) {
-                            return None;
-                        }
                         Some(Target {
                             thread: thread.clone(),
                             link: link.clone(),
@@ -938,26 +927,16 @@ impl PullRequestWatches {
         for target in &targets {
             self.life(target);
         }
-        let mut groups: Vec<Group> = Vec::new();
-        let mut ending: Vec<(Target, &'static str)> = Vec::new();
-        for target in targets {
-            if let Some(reason) = ends_without_read(&target.thread) {
-                ending.push((target, reason));
-                continue;
-            }
-            let key = group_key(&target.thread.project_id, &target.key.text());
-            match groups.iter_mut().find(|group| group.key == key) {
-                Some(group) => group.targets.push(target),
-                None => groups.push(Group {
-                    key,
-                    targets: vec![target],
-                    fingerprint: String::new(),
-                }),
-            }
-        }
-        for group in &mut groups {
-            group.fingerprint = group_fingerprint(group.targets.iter().map(|target| &target.link));
-        }
+        let Grouped { groups, ending } =
+            group_targets(targets, |target| (&target.thread, target.key.text()));
+        let groups: Vec<Group> = groups
+            .into_iter()
+            .map(|(key, targets)| Group {
+                fingerprint: group_fingerprint(targets.iter().map(|target| &target.link)),
+                key,
+                targets,
+            })
+            .collect();
         if changed.is_none() {
             let present: HashSet<&String> = groups.iter().map(|group| &group.key).collect();
             let mut state = self.state()?;
