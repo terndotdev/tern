@@ -173,6 +173,22 @@ async fn cancelling_a_task_releases_the_wait_without_a_wake() -> crate::common::
         .unwrap();
     assert_eq!(records["task"]["completionDelivery"]["state"], "disposed");
     replay::effects_done(own.db.path(), &child).await;
+    let disposed = saved_task(&own, &task).await?;
+    assert_eq!(disposed["status"], "interrupted");
+    dispatch(&mut socket, replay::message(&child, 2)).await?;
+    let resumed = turn(&mut turns, &child).await?;
+    let run = wait_run(&own, &child, 2, "running").await?;
+    let new_id = run["delegatedTaskId"]
+        .as_str()
+        .ok_or("missing resumed task")?;
+    assert_ne!(new_id, task);
+    resumed.finish("completed").await?;
+    let wake = turn(&mut turns, "parent").await?;
+    assert_eq!(saved_task(&own, new_id).await?["status"], "completed");
+    assert_eq!(saved_task(&own, &task).await?, disposed);
+    wake.finish("completed").await?;
+    wait_run(&own, "parent", 2, "completed").await?;
+    replay::effects_done(own.db.path(), "parent").await;
     Ok(())
 }
 
@@ -591,6 +607,209 @@ async fn a_running_child_can_queue_more_work_for_its_task() -> TestResult {
     );
     wake.finish("completed").await?;
     wait_run(&own, "parent", 2, "completed").await?;
+    replay::effects_done(own.db.path(), "parent").await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_resumes_a_finished_child_and_each_result_wakes_the_parent_once() -> TestResult {
+    let base = tempfile::tempdir()?;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
+    let mut turns = fake_provider::controlled(&own);
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-main", "Follow-ups").await?;
+    dispatch(&mut socket, thread("parent", "p-main", "Parent")).await?;
+    dispatch(&mut socket, replay::message("parent", 1)).await?;
+    let parent = turn(&mut turns, "parent").await?;
+    let original = wait_run(&own, "parent", 1, "running").await?;
+    let child = delegate(&own, &original, "initial").await?;
+    let first = turn(&mut turns, &child).await?;
+    wait_run(&own, &child, 1, "running").await?;
+    parent.finish("completed").await?;
+    wait_run(&own, "parent", 1, "completed").await?;
+    first.finish("completed").await?;
+    let mut previous = tern_server_provider::ids::delegated_task_node("initial");
+    for index in 2..=3 {
+        let wake = turn(&mut turns, "parent").await?;
+        let owner = wait_run(&own, "parent", index, "running").await?;
+        wake.finish("completed").await?;
+        wait_run(&own, "parent", index, "completed").await?;
+        let before = own
+            .threads
+            .delegated_task("parent", &previous)?
+            .ok_or("prior task")?;
+        let input = replay::message(&child, index as usize);
+        let task =
+            tern_server_provider::ids::delegated_task_node(input["commandId"].as_str().unwrap());
+        dispatch(&mut socket, input.clone()).await?;
+        dispatch(&mut socket, input).await?;
+        let next = turn(&mut turns, &child).await?;
+        let run = wait_run(&own, &child, index, "running").await?;
+        assert_eq!(run["delegatedTaskId"], task);
+        let records = own
+            .threads
+            .delegated_task("parent", &task)?
+            .ok_or("missing follow-up")?;
+        assert_eq!(records["task"]["runId"], owner["id"]);
+        assert_eq!(records["task"]["completionWake"], "always");
+        assert_eq!(records["task"]["completionDelivery"]["state"], "pending");
+        assert_eq!(records["runs"].as_array().unwrap().len(), 1);
+        assert!(records["task"]["result"].is_null());
+        next.finish("completed").await?;
+        wait_run(&own, &child, index, "completed").await?;
+        let after = own
+            .threads
+            .delegated_task("parent", &previous)?
+            .ok_or("prior result")?;
+        assert_eq!(before["task"]["result"], after["task"]["result"]);
+        previous = task;
+    }
+    let last = turn(&mut turns, "parent").await?;
+    last.finish("completed").await?;
+    wait_run(&own, "parent", 4, "completed").await?;
+    replay::effects_done(own.db.path(), "parent").await;
+    Ok(())
+}
+
+async fn saved_task(own: &Own, id: &str) -> TestResult<Value> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let records = own
+                .threads
+                .delegated_task("parent", id)?
+                .ok_or("missing task")?;
+            if !records["task"]["result"].is_null() {
+                return Ok(records["task"].clone());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_after_parent_stop_reopens_delivery_only_for_the_new_task() -> TestResult {
+    let base = tempfile::tempdir()?;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
+    let mut turns = fake_provider::controlled(&own);
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-main", "Resume").await?;
+    dispatch(&mut socket, thread("parent", "p-main", "Parent")).await?;
+    dispatch(&mut socket, replay::message("parent", 1)).await?;
+    let _parent = turn(&mut turns, "parent").await?;
+    let original = wait_run(&own, "parent", 1, "running").await?;
+    let child = delegate(&own, &original, "stopped").await?;
+    let _first = turn(&mut turns, &child).await?;
+    wait_run(&own, &child, 1, "running").await?;
+    dispatch(
+        &mut socket,
+        json!({"type":"thread.stop","threadId":"parent","commandId":"stop-parent"}),
+    )
+    .await?;
+    wait_run(&own, &child, 1, "interrupted").await?;
+    let id = tern_server_provider::ids::delegated_task_node("stopped");
+    let old = saved_task(&own, &id).await?;
+    assert_eq!(old["status"], "interrupted");
+    assert_eq!(old["completionDelivery"]["state"], "disposed");
+    dispatch(&mut socket, replay::message(&child, 2)).await?;
+    let second = turn(&mut turns, &child).await?;
+    let run = wait_run(&own, &child, 2, "running").await?;
+    let task = run["delegatedTaskId"]
+        .as_str()
+        .ok_or("untagged follow-up")?;
+    assert_ne!(task, id);
+    // Only the parent may watch a pull request.
+    let watched = own
+        .threads
+        .dispatch(&json!({
+            "type":"thread.pull-request.watch","commandId":"child-watch","threadId":child,
+            "host":"github.com","repository":"example/fixture","number":27,
+            "watching":true,"until":"merged",
+            "link":{"url":"https://github.com/example/fixture/pull/27","source":"agent"},
+        }))
+        .await;
+    assert!(
+        matches!(watched,tern_server_wire::Answer::Exit(Err(error)) if error["message"].as_str().is_some_and(|text|text.contains("parent thread watches")))
+    );
+    // A background notification belongs to the open follow-up. It must
+    // finish before the new result can wake the stopped parent.
+    super::queue_order::background_wake(&own, &child);
+    let queued = wait_run(&own, &child, 3, "queued").await?;
+    assert_eq!(queued["delegatedTaskId"], task);
+    second.finish("completed").await?;
+    let notice = turn(&mut turns, &child).await?;
+    let running = wait_run(&own, &child, 3, "running").await?;
+    assert_eq!(running["delegatedTaskId"], task);
+    notice.finish("completed").await?;
+    let wake = turn(&mut turns, "parent").await?;
+    assert_eq!(saved_task(&own, task).await?["status"], "completed");
+    assert_eq!(saved_task(&own, &id).await?, old);
+    wake.finish("completed").await?;
+    wait_run(&own, "parent", 2, "completed").await?;
+    replay::effects_done(own.db.path(), "parent").await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_parent_can_queue_and_cancel_a_follow_up_after_the_child_finishes() -> TestResult {
+    let base = tempfile::tempdir()?;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
+    let mut turns = fake_provider::controlled(&own);
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-main", "Queue").await?;
+    dispatch(&mut socket, thread("parent", "p-main", "Parent")).await?;
+    dispatch(&mut socket, replay::message("parent", 1)).await?;
+    let parent = turn(&mut turns, "parent").await?;
+    let original = wait_run(&own, "parent", 1, "running").await?;
+    let child = delegate(&own, &original, "prior").await?;
+    let first = turn(&mut turns, &child).await?;
+    wait_run(&own, &child, 1, "running").await?;
+    first.finish("completed").await?;
+    let prior = tern_server_provider::ids::delegated_task_node("prior");
+    saved_task(&own, &prior).await?;
+    let session = own.turns.mcp.session("parent").ok_or("missing session")?;
+    let token = session
+        .authorization_header
+        .strip_prefix("Bearer ")
+        .ok_or("no bearer")?;
+    let mut agent = McpClient::new(port(&address)?, token);
+    agent.open().await?;
+    let read = agent
+        .invoke("task_status", json!({"taskId":prior}), &[])
+        .await?;
+    assert_eq!(success(&read)["status"], "completed");
+    dispatch(&mut socket, replay::message(&child, 2)).await?;
+    let _second = turn(&mut turns, &child).await?;
+    let busy = wait_run(&own, &child, 2, "running").await?;
+    let input =
+        json!({"threadId":child,"message":"One more","mode":"queue","clientRequestId":"more"});
+    let sent = agent.invoke("tern_thread_send", input.clone(), &[]).await?;
+    let queued = wait_run(&own, &child, 3, "queued").await?;
+    assert_eq!(success(&sent)["runId"], queued["id"]);
+    let retry = agent.invoke("tern_thread_send", input, &[]).await?;
+    assert_eq!(success(&retry)["runId"], queued["id"]);
+    let task = queued["delegatedTaskId"].as_str().ok_or("untagged queue")?;
+    assert_ne!(busy["delegatedTaskId"], task);
+    let cancel = json!({"taskId":task,"clientRequestId":"cancel-queued"});
+    let stopped = agent.invoke("task_cancel", cancel.clone(), &[]).await?;
+    assert_eq!(success(&stopped)["taskId"], task);
+    wait_run(&own, &child, 3, "cancelled").await?;
+    let cancelled = saved_task(&own, task).await?;
+    assert_eq!(cancelled["completionDelivery"]["state"], "disposed");
+    let again = agent.invoke("task_cancel", cancel, &[]).await?;
+    assert_eq!(success(&again)["taskId"], task);
+    assert_eq!(saved_task(&own, task).await?, cancelled);
+    let busy_id = busy["delegatedTaskId"].as_str().ok_or("active task")?;
+    let ended = saved_task(&own, busy_id).await?;
+    assert_eq!(ended["status"], "interrupted");
+    let acknowledged = agent
+        .invoke("task_status", json!({"taskId":busy_id}), &[])
+        .await?;
+    assert_eq!(success(&acknowledged)["status"], "interrupted");
+    assert_eq!(saved_task(&own, task).await?, cancelled);
+    replay::effects_done(own.db.path(), &child).await;
+    parent.finish("completed").await?;
+    wait_run(&own, "parent", 1, "completed").await?;
     replay::effects_done(own.db.path(), "parent").await;
     Ok(())
 }
