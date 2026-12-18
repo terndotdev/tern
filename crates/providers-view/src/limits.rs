@@ -33,9 +33,6 @@ pub struct Section<'a> {
     /// came from.
     pub server: &'a str,
     pub providers: &'a [ServerProvider],
-    /// Each provider instance's saved settings, by instance id, which
-    /// allowing usage access sends again.
-    pub saved: &'a serde_json::Map<String, serde_json::Value>,
     pub choices: ProviderChoices,
     /// Whether the server is connected, so a refresh can reach it.
     pub connected: bool,
@@ -53,13 +50,13 @@ pub trait Host: 'static {
     /// Closes the thread panel while it is a popover, as an action in it
     /// opens a dialog.
     fn close_popover(&self, cx: &mut App);
-    /// Lets the active server read a provider's sign-in, once the user
-    /// allowed it.
+    /// Asks before allowing the displayed server to read this agent's usage.
     fn allow_access(
         &self,
         instance: &str,
         driver: &str,
-        saved: Option<&serde_json::Value>,
+        name: &str,
+        window: &mut Window,
         cx: &mut App,
     );
     /// Redeems a reset credit, the next one banked when `credit_id` is
@@ -126,7 +123,7 @@ pub fn section(state: &Section<'_>, host: &Rc<dyn Host>, cx: &App) -> Option<Any
             .children(
                 shown
                     .iter()
-                    .map(|item| provider_limits(item, state, host, reorder_on, cx)),
+                    .map(|item| provider_limits(item, host, reorder_on, cx)),
             )
             .into_any_element()
     };
@@ -145,7 +142,6 @@ pub fn section(state: &Section<'_>, host: &Rc<dyn Host>, cx: &App) -> Option<Any
 /// there are none.
 fn provider_limits(
     item: &ProviderLimits<'_>,
-    state: &Section<'_>,
     host: &Rc<dyn Host>,
     reorder_on: Option<&str>,
     cx: &App,
@@ -161,7 +157,6 @@ fn provider_limits(
             let instance = item.instance_id.to_owned();
             let driver = item.driver.unwrap_or(item.instance_id).to_owned();
             let name = item.name.to_owned();
-            let saved = state.saved.get(&instance).cloned();
             let button = Button::new(ElementId::Name(
                 format!("allow-usage-access-{instance}").into(),
             ))
@@ -170,18 +165,7 @@ fn provider_limits(
             .label(strings.allow_access)
             .on_click(move |_, window, cx| {
                 host.close_popover(cx);
-                let (host, instance, driver, saved) = (
-                    host.clone(),
-                    instance.clone(),
-                    driver.clone(),
-                    saved.clone(),
-                );
-                allow_access_dialog(
-                    &name,
-                    move |cx| host.allow_access(&instance, &driver, saved.as_ref(), cx),
-                    window,
-                    cx,
-                );
+                host.allow_access(&instance, &driver, &name, window, cx);
             });
             vec![
                 note(strings.needs_access.into(), cx),
