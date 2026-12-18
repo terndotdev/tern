@@ -10,6 +10,9 @@ mod paging;
 mod projection;
 mod records;
 mod search;
+mod thread_events;
+mod tool_output;
+mod wire;
 
 use std::collections::HashSet;
 

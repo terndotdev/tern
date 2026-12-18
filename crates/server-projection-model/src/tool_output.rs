@@ -14,9 +14,9 @@ use crate::turn_item::{
 use tern_server_wire::schema::{js_trim, utf16_len};
 
 const MAX_PARSED_BYTES: usize = 16_384;
-const MAX_METADATA_BYTES: usize = 8_192;
-const MAX_ID_LENGTH: usize = 256;
-const MAX_THREADS: usize = 100;
+pub(crate) const MAX_METADATA_BYTES: usize = 8_192;
+pub(crate) const MAX_ID_LENGTH: usize = 256;
+pub(crate) const MAX_THREADS: usize = 100;
 const MAX_PULL_REQUEST_ITEMS: usize = 100;
 const MAX_CONTENT_BLOCKS: usize = 32;
 const MAX_ENVELOPE_DEPTH: usize = 4;
