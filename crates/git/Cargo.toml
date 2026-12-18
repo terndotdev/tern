@@ -13,7 +13,8 @@ feature = "git"
 part = "logic"
 
 [features]
-# Fakes of a thread's changes, for other crates' tests and examples.
+# Fakes of a thread's changes and a folder's stashes, for other crates' tests
+# and examples.
 testing = []
 
 [dependencies]

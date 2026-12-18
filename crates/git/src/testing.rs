@@ -1,17 +1,19 @@
-//! Fakes of a thread's changes and of a server's source control settings,
-//! for tests and examples that run without a server. Behind the `testing`
-//! feature.
+//! Fakes of a thread's changes, of a folder's stashes and of a server's
+//! source control settings, for tests and examples that run without a
+//! server or a repository. Behind the `testing` feature.
 //!
 //! The patches were recorded with `git diff` in a scratch repository,
 //! between three commits that stand for the checkpoints before a thread's
 //! first turn and after each of its two turns.
 
+use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 use tern_protocol::diff::TurnDiff;
 use tern_protocol::ids::RunId;
 use tern_protocol::server::{ServerProvider, ServerSettings};
 
 use crate::changes::TurnChanges;
+use crate::stash::Stash;
 
 /// A thread's two turns, latest first, as the recorded patches count them.
 pub fn turns() -> Vec<TurnChanges> {
@@ -46,6 +48,39 @@ pub fn turn_diff(range: (u64, u64)) -> Option<TurnDiff> {
         diff: diff.to_owned(),
         repositories: Vec::new(),
     })
+}
+
+/// A folder's stashes as `git stash list` reads them, latest first: one
+/// stashed with a message three days before `now`, one without a message
+/// on another branch, and an older one.
+pub fn stashes(now: Timestamp) -> Vec<Stash> {
+    let days = |days: i64| Some(now - SignedDuration::from_hours(24 * days));
+    vec![
+        Stash {
+            index: 0,
+            oid: "8a7120a85525a1a91d7d67444f7aeeb1d7088167".into(),
+            branch: Some("main".into()),
+            message: "Spanish greeting and release notes".into(),
+            untitled: false,
+            created: days(3),
+        },
+        Stash {
+            index: 1,
+            oid: "0f2f7e639634dac5c63a2ec61e1c0b6119327ad3".into(),
+            branch: Some("feature/settings".into()),
+            message: "Initial commit".into(),
+            untitled: true,
+            created: days(40),
+        },
+        Stash {
+            index: 2,
+            oid: "522fbe2e37fa997074e9227cb3f601b5bc293c7d".into(),
+            branch: Some("main".into()),
+            message: "Try a friendlier greeting".into(),
+            untitled: false,
+            created: days(290),
+        },
+    ]
 }
 
 /// A server's settings as the Source Control section shows them: GitHub and

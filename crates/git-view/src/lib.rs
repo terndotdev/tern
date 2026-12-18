@@ -1,7 +1,7 @@
 //! The Git views: the Changes tab, with what a thread's runs changed or a
-//! stash holds, the thread's pull request, the dialogs of the Git actions
-//! and the stashes, checking a pull request out for a new thread, and the
-//! Source Control settings section.
+//! stash holds, the thread's pull request, the Source Control tab with the
+//! stashes, the dialogs of the Git actions and the stashes, checking a pull
+//! request out for a new thread, and the Source Control settings section.
 
 pub mod changes_panel;
 pub mod checkout;
@@ -9,6 +9,7 @@ pub mod git_actions;
 pub mod pull_request_panel;
 pub mod source_control;
 pub mod stash;
+pub mod stash_list;
 pub mod text;
 
 gpui_kit::actions!(
