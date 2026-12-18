@@ -7,7 +7,10 @@
 //! (`limit_recovery`), a pull request link's key (`pull_requests`), a thread's payload as a
 //! command changes it (`thread`), one turn item as `getTurnItem` sends it, its long fields
 //! bounded (`turn_item`), a project's repository identity as git's and ssh's output name it
-//! (`identity`), and the events a V1 message becomes when its transcript is imported (`legacy`).
+//! (`identity`), the events a V1 message becomes when its transcript is imported (`legacy`),
+//! which turn items a timeline shows (`visibility`), a thread's projection as built from its
+//! rows with the history a fork inherits and the windows it is read with (`projection`), and
+//! what the agent tools' record reads refuse, look up and page (`records`).
 //!
 //! Nothing here runs a task, opens a database or touches a file: `tern-server-projection` reads
 //! the rows and events and hands them in, so these rules are tested without a server.
