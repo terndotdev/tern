@@ -7,7 +7,8 @@
 use tern_server_threads_model::threads::delegation::followup::{self as decide, Gap, Sent};
 
 use super::completion::Store;
-use super::{Event, Record, Thread, Transaction, ids, intake::Message};
+use super::{Record, Thread, Transaction, ids, intake::Message};
+use crate::threads::decide::Event;
 
 pub(crate) use tern_server_threads_model::threads::delegation::followup::Owner;
 

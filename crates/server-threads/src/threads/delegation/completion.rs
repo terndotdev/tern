@@ -509,25 +509,17 @@ pub(crate) fn dispose_queued_wake(
     decide::dispose_queued_wake(&mut Store(transaction), thread_id, run, wake, now)
 }
 
-/// The thread's runs as `events` leave them, so a later event does not revive an earlier one's.
+/// `decide::runs_after`, reading the thread's runs in the caller's transaction.
 pub(crate) fn runs_after(
     transaction: &Transaction<'_>,
     thread_id: &str,
     events: &[Event],
 ) -> rusqlite::Result<Vec<Record>> {
-    let mut runs = runs_of(transaction, thread_id)?;
-    for event in events
-        .iter()
-        .filter(|event| event.kind == "run.updated" && event.thread_id == thread_id)
-    {
-        if let Some(run) = runs
-            .iter_mut()
-            .find(|run| run.get("id") == event.payload.get("id"))
-        {
-            *run = event.payload.clone();
-        }
-    }
-    Ok(runs)
+    Ok(decide::runs_after(
+        runs_of(transaction, thread_id)?,
+        thread_id,
+        events,
+    ))
 }
 
 /// `decide::dispose_cohorts`, taking the queued wake a Stop or an interrupt disposes off the

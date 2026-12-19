@@ -16,15 +16,19 @@
 //! - **Result** (`result_for_run`, through `ResultReads`): the text a task's run reports, with the
 //!   message and turn item it came from, an earlier run's when a completed run said nothing.
 //! - **Wake end and disposal** (`finish_wake`, `dispose_queued_wake`, `dispose_cohorts`, through
-//!   `Reads`): what a wake run's end delivers and whom it wakes next, what cancelling a queued
-//!   wake disposes, and what Stop, an interrupt, archive and delete dispose of each cohort.
+//!   `Reads`, and `runs_after`): what a wake run's end delivers and whom it wakes next, what
+//!   cancelling a queued wake disposes, what Stop, an interrupt, archive and delete dispose of
+//!   each cohort, and the runs a command's events leave.
 //! - **Finalize** (`subagent_parent`, `finalize_task`, through `FinalizeReads`): which parent a
 //!   child's tasks belong to, and what a task whose work is done writes: its result and status,
 //!   its node, the parent's turn item, its delivery and the result's transfer.
 //! - **Release and notice** (`release_run`, `release_plans`, `wake_notification`): which finished
 //!   delegate's sessions are let go and how, and the notice a wake's turn item shows.
-//! - **Request** (`subagent_thread_title`, `source_point_order`): the child thread's title and
-//!   the order a transfer's source point is written in.
+//! - **Request** (`request`, through `RequestReads`, and `subagent_thread_title`,
+//!   `source_point_order`): the run a thread's agent delegates from, whether a request may
+//!   delegate from it and what it writes, how a retry and a refusal are answered, and what
+//!   `delegated_task` answers of a task's child records; the child thread's title and the order a
+//!   transfer's source point is written in.
 //! - **Follow** (`sweeps`, and `follow`): whether an event may have ended a delegated thread's
 //!   work, which events end a wake or touch a child's task, what a restart left of a wake, whether
 //!   a wake is due, which run read a result, and which children Stop reaches.
@@ -33,7 +37,8 @@
 //!   and what recording it writes.
 //!
 //! `tern-server-threads` reads the records through `Reads`, `ResultReads`, `FinalizeReads`,
-//! `FollowReads`, `CommandReads` and `FollowUpReads`, allocates the wake's message id, cancels a
+//! `FollowReads`, `CommandReads`, `FollowUpReads` and `RequestReads`, decides the child's first
+//! message against the thread the request creates, allocates the wake's message id, cancels a
 //! queued wake run, and commits what comes back.
 
 use serde_json::{Map, Value, json};
@@ -49,6 +54,7 @@ pub mod cancel;
 pub mod commands;
 pub mod follow;
 pub mod followup;
+pub mod request;
 
 pub type Record = Map<String, Value>;
 
@@ -1200,6 +1206,23 @@ pub enum Disposal<'a> {
     Archive,
     /// Delete (`planThreadDeletion`): every cohort and every task's run, `disposed`.
     Delete,
+}
+
+/// The thread's `runs` as `events` leave them: each `run.updated` of the thread replaces the run
+/// it names, in place, so a later event does not revive an earlier one's.
+pub fn runs_after(mut runs: Vec<Record>, thread_id: &str, events: &[Event]) -> Vec<Record> {
+    for event in events
+        .iter()
+        .filter(|event| event.kind == "run.updated" && event.thread_id == thread_id)
+    {
+        if let Some(run) = runs
+            .iter_mut()
+            .find(|run| run.get("id") == event.payload.get("id"))
+        {
+            *run = event.payload.clone();
+        }
+    }
+    runs
 }
 
 /// `disposeDelegatedCompletionCohort` for the cohorts `disposal` ends. `runs` are the thread's
