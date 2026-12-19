@@ -35,9 +35,9 @@ Codex, Claude Code, Antigravity를 지원해요. 컴퓨터에 설치하고 로�
 - **내 구독 그대로.** tern은 토큰을 팔지 않아요. 이미 로그인해 둔 에이전트를 그대로 실행해요.
 - **에이전트를 한곳에서.** 스레드마다 다른 에이전트와 모델을 고를 수 있어요. Claude 계정을 여러 개 등록해 두고, 사용 한도에 닿으면 다른 계정으로 바꿔 같은 대화를 이어 갈 수 있어요.
 - **Git이 기본.** 스레드마다 워크트리를 따로 만들 수 있어서 같은 저장소에서 작업해도 변경 사항이 섞이지 않아요. 변경 사항을 파일별로 확인하고, 커밋하고, 풀 리퀘스트를 열 수 있어요. 풀 리퀘스트와 이슈 화면에서는 각 항목을 맡은 스레드가 입력을 기다리는지, 실패했는지 바로 보여요.
-- **작업 도구가 옆에.** 내장 터미널, 오른쪽 패널의 브라우저, iOS 시뮬레이터와 Android 에뮬레이터 화면을 앱 안에서 바로 열 수 있어요.
+- **작업 도구가 옆에.** 내장 터미널, 오른쪽 패널의 브라우저, iOS 시뮬레이터와 Android 에뮬레이터 화면을 앱 안에서 바로 열 수 있어요. iOS 시뮬레이터는 macOS에서만 열려요.
 - **원격 작업.** 다른 컴퓨터에서 돌고 있는 tern 서버에 페어링 링크나 주소와 코드로 연결해, 그 컴퓨터의 프로젝트와 스레드를 다룰 수 있어요.
-- **빠르게.** Electron이 아닌 Rust와 [GPUI](https://gpui.rs)로 만들었어요. 서버도 Rust로 옮겨 이 Mac에서 함께 돌아요.
+- **빠르게.** Electron이 아닌 Rust와 [GPUI](https://gpui.rs)로 만들었어요. 서버도 Rust로 옮겨 내 컴퓨터에서 앱과 함께 돌아요.
 - **열린 소스.** 소스 코드는 [AGPL-3.0](LICENSE)으로 공개돼 있어요.
 
 ## 설치
@@ -45,16 +45,18 @@ Codex, Claude Code, Antigravity를 지원해요. 컴퓨터에 설치하고 로�
 | 플랫폼 | 설치 방법 |
 | --- | --- |
 | macOS | [tern-macos-arm64.dmg](https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg)를 열고 `tern.app`을 `Applications`로 끌어다 놓기 |
-| Linux | Ubuntu, Arch Linux 패키지를 준비 중이에요 |
+| Linux | [최신 릴리스](https://github.com/terndotdev/tern/releases/latest)에서 Ubuntu 24.04, 26.04는 `.deb`, Arch Linux와 CachyOS는 `.pkg.tar.zst` 패키지를 받아 설치하기. 서명까지 확인하는 설치 방법은 [Linux 설치 안내](docs/linux-release.md)에 있어요 |
 | Windows | 아직 지원하지 않아요 |
 
-macOS는 Apple Silicon Mac을 지원해요. 앱은 Apple의 공증을 받아서 받은 뒤 바로 열려요. 새 버전이 나오면 같은 방법으로 받아 기존 앱을 대치하세요.
+macOS는 Apple Silicon Mac을 지원해요. 앱은 Apple의 공증을 받아서 받은 뒤 바로 열려요. Linux 패키지는 x86_64용이에요.
+
+새 버전이 나오면 같은 방법으로 받아 설치하세요. macOS에서는 기존 앱을 덮어쓰고, Linux에서는 새 패키지를 설치하면 바뀌어요. 저장된 연결과 스레드는 그대로 남아요.
 
 tern은 컴퓨터에 설치된 Codex, Claude Code, Antigravity를 실행하고, 각 에이전트에 로그인해 둔 계정을 그대로 써요. 처음 열면 설정의 `에이전트` 항목에서 설치와 로그인을 할 수 있어요.
 
 ### 받은 파일 검증하기
 
-릴리스마다 `SHA256SUMS-macos`, 그 서명 `SHA256SUMS-macos.sig`, 서명 키 `tern-release.asc`가 함께 올라가요. 릴리스 서명 키의 지문은 아래와 같아요.
+릴리스마다 플랫폼별 체크섬 파일(`SHA256SUMS-macos`, `SHA256SUMS-linux`)과 그 서명(`.sig`), 서명 키 `tern-release.asc`가 함께 올라가요. 받은 파일이 체크섬과 맞는지, 체크섬 파일의 서명이 아래 지문의 키로 되어 있는지 확인하면 돼요.
 
 ```text
 B796 37B7 0295 E3DE 97E0  E815 729C 5633 9AF5 D111

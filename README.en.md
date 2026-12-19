@@ -35,9 +35,9 @@ It works with Codex, Claude Code and Antigravity. If an agent is installed and s
 - **Your subscriptions.** tern does not sell tokens. It runs the agents you are already signed in to.
 - **Every agent in one place.** Pick a different agent and model for each thread. Add several Claude accounts and, when one reaches its usage limit, switch to another and carry on in the same conversation.
 - **Git built in.** Each thread can work in its own worktree, so threads in the same repository never mix their changes. Review the changes file by file, commit, and open a pull request. The pull request and issue pages show at a glance whether the thread on each item is waiting for you or has failed.
-- **Your tools beside it.** Open a terminal, a browser in the right panel, and the iOS Simulator or Android Emulator screen without leaving the app.
+- **Your tools beside it.** Open a terminal, a browser in the right panel, and the iOS Simulator or Android Emulator screen without leaving the app. The iOS Simulator needs macOS.
 - **Remote work.** Connect to a tern server running on another computer with a pairing link, or an address and a code, and work with that computer's projects and threads.
-- **Fast.** Built with Rust and [GPUI](https://gpui.rs), not Electron. The server is Rust too and runs alongside the app on your Mac.
+- **Fast.** Built with Rust and [GPUI](https://gpui.rs), not Electron. The server is Rust too and runs alongside the app on your computer.
 - **Open source.** The source code is available under [AGPL-3.0](LICENSE).
 
 ## Install
@@ -45,16 +45,18 @@ It works with Codex, Claude Code and Antigravity. If an agent is installed and s
 | Platform | How |
 | --- | --- |
 | macOS | Open [tern-macos-arm64.dmg](https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg) and drag `tern.app` to `Applications` |
-| Linux | Ubuntu and Arch Linux packages are on the way |
+| Linux | From the [latest release](https://github.com/terndotdev/tern/releases/latest), install the `.deb` on Ubuntu 24.04 or 26.04, or the `.pkg.tar.zst` on Arch Linux or CachyOS. [Installing on Linux](docs/linux-release.md) has an installer that checks the signature first |
 | Windows | Not supported yet |
 
-On macOS, tern runs on Apple silicon Macs. The app is notarized by Apple, so it opens right after you download it. When a new version comes out, download it the same way and replace the app.
+On macOS, tern runs on Apple silicon Macs. The app is notarized by Apple, so it opens right after you download it. The Linux packages are for x86_64.
+
+When a new version comes out, install it the same way: replace the app on macOS, or install the new package on Linux. Your saved connections and threads stay.
 
 tern runs the Codex, Claude Code and Antigravity installed on your computer, with the accounts you signed in to. The first time you open it, the `Providers` section of Settings can install each agent and sign you in.
 
 ### Verify your download
 
-Each release carries `SHA256SUMS-macos`, its signature `SHA256SUMS-macos.sig`, and the signing key `tern-release.asc`. The release signing key's fingerprint is:
+Each release carries a checksum file per platform (`SHA256SUMS-macos`, `SHA256SUMS-linux`), its signature (`.sig`) and the signing key `tern-release.asc`. Check that your file matches the checksums and that the checksum file is signed by the key with this fingerprint:
 
 ```text
 B796 37B7 0295 E3DE 97E0  E815 729C 5633 9AF5 D111
