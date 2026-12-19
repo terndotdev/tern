@@ -7,11 +7,13 @@
 //! repositories go back with the files and which are left as they are, and the events a finished
 //! rewind writes.
 //!
-//! What reads the store or the file system stays there: the thread's records, whether another
-//! thread shares the folders a restore reaches (`restore_isolated`), whether a worktree is gone,
+//! It also decides which other threads count when a restore needs a worktree no other thread
+//! works in (`sharing`, `overlaps`). What reads the store or the file system stays there: the
+//! thread's records, the other threads' folders and how the file system names them
+//! (`restore_isolated`), whether a worktree is gone,
 //! the session a rewind opens, the provider's rollback, the restore and the refs it deletes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 use tern_server_projection_model::thread::Thread;
@@ -111,6 +113,45 @@ pub fn task_repositories(task_folder: Option<&Value>) -> Vec<String> {
         .flatten()
         .filter_map(|repository| repository["worktreePath"].as_str().map(str::to_owned))
         .collect()
+}
+
+/// What a restore's isolation check (`isCheckpointRestoreIsolated`) makes of another thread
+/// before it reads that thread's folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sharing {
+    /// A deleted thread shares nothing.
+    Ignored,
+    /// An idle side chat in the restored worktree shares it only once it ran a command, changed a
+    /// file or called a tool, which is read only then.
+    IfItWorked,
+    /// Its worktree, checkpoint folders and open sessions' folders count.
+    Counts,
+}
+
+/// What a restore of `worktree` makes of another thread: a deleted one is left out, and an idle
+/// side chat in the same worktree counts only once it worked.
+///
+/// Upstream also leaves out a finished subagent's thread in the same worktree; own mode runs
+/// none, so one from a copied database counts as sharing it.
+pub fn sharing(other: &Record, worktree: &str) -> Sharing {
+    if !other.get("deletedAt").is_none_or(Value::is_null) {
+        return Sharing::Ignored;
+    }
+    if other["lineage"]["sideChat"] == true
+        && other.get("activeRunId").is_none_or(Value::is_null)
+        && text(other, "worktreePath") == Some(worktree)
+    {
+        return Sharing::IfItWorked;
+    }
+    Sharing::Counts
+}
+
+/// Whether another thread's folder, as the file system names it, is inside a folder a restore
+/// reaches (`restored`) or holds one.
+pub fn overlaps(restored: &[PathBuf], other: &Path) -> bool {
+    restored
+        .iter()
+        .any(|folder| other.starts_with(folder) || folder.starts_with(other))
 }
 
 /// `commandPolicy.ensureRollback`: the capability a provider session lacks for a rollback, and
