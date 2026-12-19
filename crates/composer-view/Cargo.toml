@@ -1,6 +1,6 @@
 [package]
 name = "tern-composer-view"
-description = "The composer's views that stand apart from the thread view: what it takes in to attach, the chips in its text, the catalog of its menu, and its text"
+description = "The composer's views: its card, what is attached, the `@` `/` `$` menu with its catalog, what it takes in to attach, the chips and links in its text, and its text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,11 @@ layer = "feature"
 feature = "composer"
 part = "view"
 
+[features]
+# Attachments in each of their states and the menu's rows, with no thread
+# behind them, for tests and the examples.
+testing = []
+
 [dependencies]
 gpui-kit.workspace = true
 image.workspace = true
@@ -20,6 +25,10 @@ tern-core.workspace = true
 tern-protocol.workspace = true
 tern-l10n.workspace = true
 tern-ui.workspace = true
+
+[dev-dependencies]
+# The composer example shows the fakes.
+tern-composer-view = { path = ".", features = ["testing"] }
 
 [lints]
 workspace = true

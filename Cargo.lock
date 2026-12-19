@@ -8356,6 +8356,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "tern-composer",
+ "tern-composer-view",
  "tern-core",
  "tern-l10n",
  "tern-protocol",
