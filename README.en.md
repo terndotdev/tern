@@ -36,7 +36,6 @@ It works with Codex, Claude Code and Antigravity. If an agent is installed and s
 - **Every agent in one place.** Pick a different agent and model for each thread. Add several Claude accounts and, when one reaches its usage limit, switch to another and carry on in the same conversation.
 - **Git built in.** Each thread can work in its own worktree, so threads in the same repository never mix their changes. Review the changes file by file, commit, and open a pull request. The pull request and issue pages show at a glance whether the thread on each item is waiting for you or has failed.
 - **Your tools beside it.** Open a terminal, a browser in the right panel, and the iOS Simulator or Android Emulator screen without leaving the app. The iOS Simulator needs macOS.
-- **Remote work.** Connect to a tern server running on another computer with a pairing link, or an address and a code, and work with that computer's projects and threads.
 - **Fast.** Built with Rust and [GPUI](https://gpui.rs), not Electron. The server is Rust too and runs alongside the app on your computer.
 - **Open source.** The source code is available under [AGPL-3.0](LICENSE).
 
@@ -57,11 +56,11 @@ tern runs the Codex, Claude Code and Antigravity installed on your computer, wit
 
 ## Code map
 
-The desktop app is built with Rust and [GPUI](https://gpui.rs). The [Rust server](docs/server.md) manages threads, Git and terminals, and runs Codex and ACP agents. Claude Code runs through a [Node.js adapter](bridge/) on the [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk).
+Built with Rust and [GPUI](https://gpui.rs). The [Rust server](docs/server.md) manages threads, Git and terminals, and runs Codex and Antigravity. Claude Code runs through a [Node.js adapter](bridge/) on the [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk).
 
 [![tern code map](https://raw.githubusercontent.com/terndotdev/tern/crate-map/crate-map.svg)](https://raw.githubusercontent.com/terndotdev/tern/crate-map/crate-map.svg)
 
-The desktop app is on the left, and the server and the Claude adapter are on the right. Each block's area is its number of lines of code, and each thin line inside a file is one line of code. Read the map alongside [what each crate does and depends on](docs/crates.md). CI redraws it with [its script](scripts/crate-map.py) each time a change lands on `main`.
+Each block's area is its number of lines of code, and each thin line inside a file is one line of code. Read the map alongside [what each crate does and depends on](docs/crates.md). CI redraws it with [its script](scripts/crate-map.py) each time a change lands on `main`.
 
 ## Feedback
 
