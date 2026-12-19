@@ -24,6 +24,7 @@ Contributions to tern are licensed under [AGPL-3.0-only](LICENSE). Parts ported 
 - **Platform code:** OS-specific APIs stay behind platform modules ([CLAUDE.md](CLAUDE.md#code)).
 - **upstream:** fetch the reference checkout with `./scripts/fetch-upstream.sh` when you port. Treat `upstream/` as read-only. Building, checking and bundling tern need none of it: since step 18p the Claude adapter holds no upstream code.
 - **Claude adapter:** `bridge/` needs Node 22.18 or later and npm to run from source and to check: `npm ci --omit=optional` in `bridge/`, then `scripts/check-bridge.sh`. The packed adapter that `tern.app` carries runs on Node 18.14 or later, the Claude Agent SDK's floor, and CI checks the pack there. The pack never holds the SDK, which the person installs ([integrations](docs/integrations.md#the-claude-agent-sdk)).
+- **Run from source:** `cargo build -p tern-server`, then `cargo run -p tern`. With the Claude adapter, run `npm ci --omit=optional` in `bridge/` first. On Linux, saved server connections need a desktop keyring with Secret Service ([server](docs/server.md#credential-storage-on-linux)).
 - **Server tests that need Node:** a few of `tern-server`'s tests run Node, and some of them the Claude adapter from source, so they need Node and the adapter's packages (`npm ci --omit=optional` in `bridge/`).
 
 ## Build machine
