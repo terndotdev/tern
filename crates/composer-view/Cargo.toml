@@ -12,6 +12,11 @@ layer = "feature"
 feature = "composer"
 part = "view"
 
+[features]
+# Attachments in each of their states and the menu's rows, with no thread
+# behind them, for tests and the examples.
+testing = []
+
 [dependencies]
 gpui-kit.workspace = true
 image.workspace = true
@@ -20,6 +25,10 @@ tern-core.workspace = true
 tern-protocol.workspace = true
 tern-l10n.workspace = true
 tern-ui.workspace = true
+
+[dev-dependencies]
+# The composer example shows the fakes.
+tern-composer-view = { path = ".", features = ["testing"] }
 
 [lints]
 workspace = true

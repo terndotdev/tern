@@ -13,3 +13,6 @@ pub mod intake;
 pub mod links;
 pub mod menu;
 pub mod text;
+
+#[cfg(feature = "testing")]
+pub mod testing;
