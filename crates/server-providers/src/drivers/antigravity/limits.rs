@@ -45,7 +45,7 @@ fn account(core: &Core) -> Option<String> {
     if !core.managed() {
         return lock(&core.local_auth).account_key.clone();
     }
-    let raw = match std::fs::read(token_path(core)) {
+    let raw = match std::fs::read(token_path(core)?) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(_) => return lock(&core.usage).account.clone(),
@@ -56,11 +56,18 @@ fn account(core: &Core) -> Option<String> {
     }
 }
 
-fn token_path(core: &Core) -> std::path::PathBuf {
-    core.settings
-        .profile
-        .join("antigravity-cli")
-        .join("antigravity-oauth-token")
+fn token_path(core: &Core) -> Option<std::path::PathBuf> {
+    if core.settings.managed_google() {
+        return match core.settings.google_storage()? {
+            super::settings::GoogleStorage::Single(path) => Some(path),
+            super::settings::GoogleStorage::UnifiedOrMixed => None,
+        };
+    }
+    Some(
+        core.settings
+            .profile
+            .join("antigravity-cli/antigravity-oauth-token"),
+    )
 }
 
 /// `accountKeyFor`.
@@ -231,10 +238,13 @@ async fn probe(core: &Core, account: &str) -> Option<Value> {
         return Some(failed());
     };
     let profile = TokenProfile {
-        token_path: token_path(core),
+        token_path: token_path(core)?,
         directory: Some(settings.profile.clone()),
         account: account.to_owned(),
     };
     let env = usage::managed_environment(&settings.environment);
+    if core.check_google_version(&executable, &env).await.is_err() {
+        return Some(failed());
+    }
     Some(usage::probe_usage(&executable.path, env, Some(profile)).await)
 }

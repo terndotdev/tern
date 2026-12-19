@@ -1234,6 +1234,8 @@ pub enum KnownMessage {
     GoogleUnchecked,
     /// The Google sign-in timed out.
     GoogleSignInExpired,
+    GoogleProfileMissing,
+    GoogleVersionRequired,
     /// The Google sign-in failed, or the user did not approve it.
     GoogleSignInFailed,
     GoogleSignInCancelled,
@@ -1271,6 +1273,14 @@ pub fn known_message(message: &str) -> Option<KnownMessage> {
         Some(KnownMessage::GoogleUnchecked)
     } else if message == "Google sign-in expired. Start sign-in again." {
         Some(KnownMessage::GoogleSignInExpired)
+    } else if message
+        == "No usable Google sign-in was found in this profile. Sign in again from this instance in provider settings."
+    {
+        Some(KnownMessage::GoogleProfileMissing)
+    } else if message
+        == "Managed Google sign-in needs a supported Antigravity CLI version (1.5.30 or newer). Update Antigravity and try again."
+    {
+        Some(KnownMessage::GoogleVersionRequired)
     } else if matches!(
         message,
         "Google sign-in failed. Start sign-in again."
@@ -2436,6 +2446,30 @@ mod tests {
         assert_eq!(
             known_message("Google sign-in was cancelled by sign-out."),
             Some(KnownMessage::GoogleSignInCancelled)
+        );
+        assert_eq!(
+            known_message(
+                "Managed Google sign-in needs a supported Antigravity CLI version (1.5.30 or newer). Update Antigravity and try again."
+            ),
+            Some(KnownMessage::GoogleVersionRequired)
+        );
+        assert_eq!(
+            known_message(
+                "Managed Google sign-in needs a supported Antigravity CLI version (1.5.30 or newer). Update Antigravity and try again. Other details."
+            ),
+            None
+        );
+        assert_eq!(
+            known_message(
+                "No usable Google sign-in was found in this profile. Sign in again from this instance in provider settings."
+            ),
+            Some(KnownMessage::GoogleProfileMissing)
+        );
+        assert_eq!(
+            known_message(
+                "No usable Google sign-in was found in this profile. Sign in again from this instance in provider settings. Other details."
+            ),
+            None
         );
         // Anything else shows as the server says it.
         assert_eq!(known_message("Codex CLI is not authenticated."), None);

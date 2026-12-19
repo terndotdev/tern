@@ -204,6 +204,31 @@ pub(crate) fn runtime_incompatibility(
     }
 }
 
+/// The floor for managed personal Google profiles is a compatibility policy,
+/// not a capability advertised by the ACP handshake.
+pub(super) fn google_incompatibility(
+    installation: &Installation,
+    version: Option<&str>,
+    update: Update<'_>,
+) -> Option<String> {
+    use tern_server_provider::semver;
+    let detail = "Managed Google sign-in needs a supported Antigravity CLI version (1.5.30 or newer). Update Antigravity and try again.";
+    let reported = version.unwrap_or_default().trim();
+    let release = reported
+        .strip_prefix("agy_acp_server_")
+        .or_else(|| reported.strip_prefix('v'))
+        .unwrap_or(reported);
+    let release = release.split([' ', '(', '_']).next().unwrap_or_default();
+    if antigravity_serves_tern(reported) != Some(true)
+        || !semver::is_version(release)
+        || semver::compare(release, "1.5.30").is_lt()
+        || installation.withdrawn(release)
+    {
+        return Some(detail.into());
+    }
+    runtime_incompatibility(installation, release, update)
+}
+
 /// An executable file as it was when a version was read off it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileIdentity {

@@ -216,7 +216,7 @@ async fn assert_modes(socket: &mut Socket, local: bool) -> common::TestResult {
         );
         if existing {
             assert_eq!(provider["setupMode"], "existing", "{id}: {provider}");
-            assert_eq!(provider["version"], "1.5.12", "{id}: {provider}");
+            assert_eq!(provider["version"], "1.5.30", "{id}: {provider}");
             assert_eq!(provider["auth"]["email"], "fixture@example.invalid");
         } else {
             assert!(provider.get("setupMode").is_none(), "{id}: {provider}");
@@ -307,6 +307,16 @@ async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_n
         }
         assert_modes(&mut socket, local).await?;
 
+        // Only the standalone server needs a managed sign-in to start the saved instance.
+        if !local {
+            let acp = fixture.managed_profile.join("antigravity-acp");
+            fs::create_dir_all(&acp)?;
+            fs::write(
+                acp.join("antigravity-oauth-token"),
+                r#"{"token":{"refresh_token":"managed-fake"},"id_token_email":"managed@example.invalid"}"#,
+            )?;
+        }
+
         success(
             &mut socket,
             4,
@@ -340,6 +350,20 @@ async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_n
             fixture.managed_profile.clone()
         };
         assert_eq!(Path::new(&launched_profile), expected);
+        if !local {
+            let result = success(
+                &mut socket,
+                9,
+                "server.refreshProviders",
+                json!({"fresh": true}),
+            )
+            .await?;
+            let saved = result["providers"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["instanceId"] == SAVED))
+                .ok_or("missing saved Google instance")?;
+            assert_eq!(saved["auth"]["status"], "authenticated");
+        }
         assert_eq!(
             fs::read_to_string(fixture.managed_profile.join("saved-profile")).unwrap(),
             "synthetic profile"

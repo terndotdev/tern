@@ -442,7 +442,9 @@ async fn code_login(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
         .prefix("tern-antigravity-login-")
         .tempdir()
         .map_err(|_| failed("Could not create an Antigravity setup workspace."))?;
-    let prepared = core.prepare(&core.settings.environment).await?;
+    let prepared = core
+        .prepare_profile_spawn(&core.settings.environment)
+        .await?;
     ensure_current(core, "start")?;
     let mut env = prepared.env.clone();
     env.remove("DISPLAY");

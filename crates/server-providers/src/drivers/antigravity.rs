@@ -521,17 +521,13 @@ impl Core {
         };
         let (version, invalidated) =
             lock(&self.rejections).for_check(&executable.path, executable.version.as_deref());
-        if let Some(version) = &version {
-            let update = match executable.source {
-                installation::Source::Managed => Update::Managed,
-                _ => Update::Executable(&executable.path),
+        if let Some(version) = &version
+            && let Some(detail) = self.refusal(&executable, Some(version))
+        {
+            return Probe::Incompatible {
+                version: version.clone(),
+                detail,
             };
-            if let Some(detail) = probe::runtime_incompatibility(installation, version, update) {
-                return Probe::Incompatible {
-                    version: version.clone(),
-                    detail,
-                };
-            }
         }
         Probe::Ready {
             version,
