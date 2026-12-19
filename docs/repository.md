@@ -58,11 +58,12 @@ Branches and release tags are guarded by repository rulesets, not by classic bra
 
 ## Release app
 
-A GitHub App, `tern release`, cuts releases for **Cut release** and **Tag release** ([Releases](release.md#cutting-a-release)). It exists because GitHub starts no workflow for what the built-in token does: a pull request the token opened would never run `check`, and a tag it pushed would never start `release.yml`.
+A GitHub App, `terndotdev release` (app ID 6297514; `tern release` was taken), cuts releases for **Cut release** and **Tag release** ([Releases](release.md#cutting-a-release)). It exists because GitHub starts no workflow for what the built-in token does: a pull request the token opened would never run `check`, and a tag it pushed would never start `release.yml`.
 
 - It is owned by `terndotdev` and installed on `tern` only. It has no webhook and no user authorization.
 - Repository permissions: Contents read and write, to create the release branch, its commit and the tag; Pull requests read and write, to open the release pull request and turn on its auto-merge. Nothing else. Metadata read comes with every app.
 - Its client ID and private key are the `release-cut` environment's secrets ([Environments](#environments)). Each run creates a token for this repository alone, which expires within the hour.
+- The private key exists only in that secret: none is kept outside GitHub. If it has to change, generate a new key in the app's settings, replace `RELEASE_APP_PRIVATE_KEY`, then delete the old key there.
 - It is the second bypass actor of `release tag creation`, so it can create a release tag. `release tags` gives it no bypass, so it can never move or delete one.
 - It never pushes to `main`. The release pull request merges through the queue like any other.
 
