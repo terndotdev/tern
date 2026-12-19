@@ -1,4 +1,4 @@
-//! An idle logical session can outlive its managed app-server. Keep the
+//! An idle logical session can outlive its managed or shadow app-server. Keep the
 //! application session and MCP configuration, but resume the native thread
 //! on the selected launch before submitting another turn.
 
@@ -9,10 +9,10 @@ pub(in crate::adapter) fn with_handoff(
     runtime: Arc<Runtime>,
     adapter: &Arc<Adapter>,
 ) -> Arc<dyn SessionRuntime> {
-    if !runtime.shared.process.managed {
+    if !runtime.shared.process.managed && runtime.shared.process.shadow.is_none() {
         return runtime;
     }
-    Arc::new(ManagedSession {
+    Arc::new(RestartableSession {
         id: runtime.id().to_owned(),
         opened: runtime.opened.clone(),
         adapter: adapter.clone(),
@@ -20,14 +20,14 @@ pub(in crate::adapter) fn with_handoff(
     })
 }
 
-struct ManagedSession {
+struct RestartableSession {
     id: String,
     opened: Opened,
     adapter: Arc<Adapter>,
     live: Arc<Mutex<Option<Arc<Runtime>>>>,
 }
 
-impl SessionRuntime for ManagedSession {
+impl SessionRuntime for RestartableSession {
     fn adapter(&self) -> &'static str {
         NAME
     }
@@ -51,6 +51,74 @@ impl SessionRuntime for ManagedSession {
             let mut slot = live.lock().await;
             let mut runtime = slot.as_ref().ok_or(AdapterError::Closed)?.clone();
             let old = &runtime.shared;
+            if let Some(binding) = &old.process.shadow {
+                let state = old.state.lock().await;
+                if state.closed {
+                    if op == Operation::UnloadThread {
+                        return Ok(Value::Null);
+                    }
+                    let resume = matches!(
+                        op,
+                        Operation::StartTurn | Operation::CompactThread | Operation::McpSignIn
+                    );
+                    if resume {
+                        let native =
+                            required(&input["providerThread"]["nativeThreadRef"], "nativeId")?;
+                        if state.native_thread.as_deref() != Some(native) {
+                            return Err(failure(
+                                "The turn does not match the loaded Codex thread.",
+                            ));
+                        }
+                    } else if !matches!(
+                        op,
+                        Operation::EnsureThread
+                            | Operation::ResumeThread
+                            | Operation::ForkThread
+                            | Operation::ReadThreadSnapshot
+                            | Operation::RollbackThread
+                    ) {
+                        return Err(AdapterError::Closed);
+                    }
+                    drop(state);
+                    let process = adapter.shadow_process(&old.instance).await?;
+                    if !process
+                        .shadow
+                        .as_ref()
+                        .is_some_and(|next| next.home == binding.home)
+                    {
+                        return Err(AdapterError::Closed);
+                    }
+                    let next = Runtime::new(
+                        old.id.clone(),
+                        old.instance.clone(),
+                        old.cwd.clone(),
+                        process,
+                        runtime.opened.clone(),
+                        adapter.sink.clone(),
+                        old.inputs.clone(),
+                    );
+                    if resume {
+                        next.run(Operation::ResumeThread, input.clone()).await?;
+                    }
+                    *slot = Some(next.clone());
+                    runtime = next;
+                } else {
+                    drop(state);
+                }
+                drop(slot);
+                let result = runtime.run(op, input).await;
+                if result.is_err()
+                    || matches!(
+                        op,
+                        Operation::ReadThreadSnapshot
+                            | Operation::RollbackThread
+                            | Operation::UnloadThread
+                    )
+                {
+                    runtime.release_idle_shadow().await;
+                }
+                return result;
+            }
             if old
                 .process
                 .binding

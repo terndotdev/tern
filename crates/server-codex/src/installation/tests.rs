@@ -237,3 +237,24 @@ fn independent_installation_lock() {
         ));
     }
 }
+
+/// Use a local test executable with the production layout and file checks.
+pub(crate) async fn shadow_fixture(base: &Path, script: &str) -> ShadowRuntime {
+    let install = Installation::new(base, target());
+    let (release, archive) = package(base, "0.166.0", "0.166.0");
+    let exe = install.install_archive(&release, archive).await.unwrap();
+    fs::write(exe.path, script).unwrap();
+    let dir = install.directory.join(release.version());
+    let files = ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"];
+    let hashes = files.map(|name| {
+        let bytes = fs::read(dir.join(name)).unwrap();
+        (
+            bytes.len() as u64,
+            tern_server_wire::encoding::sha256_hex(&bytes),
+        )
+    });
+    let expected = hashes
+        .each_ref()
+        .map(|(size, digest)| (*size, digest.as_str()));
+    ShadowRuntime::verify(&install.directory, &release, &expected).unwrap()
+}

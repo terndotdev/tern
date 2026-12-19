@@ -605,3 +605,59 @@ fn installer_publishes_coupled_services_only_after_initialization() {
 
 #[cfg(unix)]
 mod selection;
+
+#[tokio::test]
+async fn shadow_configuration_is_an_exact_server_owned_mode() {
+    let fixture = Fixture::new();
+    let driver = fixture.driver("http://127.0.0.1:1");
+    assert!(driver.check_config(&json!({"setupMode":"shadow"})).is_ok());
+    for field in ["homePath", "shadowHomePath", "binaryPath", "launchArgs"] {
+        assert!(
+            driver
+                .check_config(&json!({"setupMode":"shadow",field:"override"}))
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn shadow_requires_a_server_row_and_never_uses_a_personal_launch() {
+    let fixture = Fixture::new();
+    let driver = fixture.driver("http://127.0.0.1:1");
+    let config = json!({"setupMode":"shadow"});
+    let unowned = CreateInput {
+        instance_id: "personal".into(),
+        display_name: None,
+        accent_color: None,
+        environment: json!([]),
+        enabled: true,
+        usage_access: UsageAccess::new(false),
+        config: config.clone(),
+        host: fixture.host.clone(),
+    };
+    assert!(driver.create(unowned).await.is_err());
+    let id = fixture
+        .host
+        .settings
+        .create_codex_shadow("Work", "00000000-0000-4000-8000-000000000001")
+        .await
+        .unwrap();
+    let instance = fixture.create(&driver, &id, config).await;
+    let codex = codex_instance(&instance).unwrap();
+    assert!(instance.auth().is_none());
+    assert!(codex.prepare_existing().await.is_err());
+    assert!(codex.prepare_managed("lease").await.is_err());
+    assert!(codex.text_generation(&json!({})).await.is_err());
+    let row = instance.snapshot().refresh().await;
+    assert_eq!(row["status"], "error");
+    assert_eq!(
+        row["continuation"]["groupKey"],
+        format!("codex:shadow:{id}")
+    );
+    assert!(
+        !row.to_string()
+            .contains(&fixture.root.display().to_string())
+    );
+    assert!(fixture.log("args.log").is_empty());
+    instance.close();
+}
