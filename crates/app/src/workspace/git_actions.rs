@@ -1,12 +1,10 @@
 //! Committing the thread's work, pushing it and opening a pull request, from
 //! a row of the thread panel's Git section, as upstream's Git actions
-//! control does.
+//! control does. `tern_git_view::thread_panel` draws the row.
 
 use tern_git::git_actions::{self, Outcome, Progress, Reason, Request, Summary};
-use tern_git_view::git_actions::{
-    RunAction, action_icon, action_label, commit_dialog, menu_label, progress_label,
-    push_to_default_dialog, reason_text,
-};
+use tern_git_view::git_actions::{RunAction, commit_dialog, push_to_default_dialog, reason_text};
+use tern_git_view::thread_panel as git_panel;
 use tern_protocol::git::{ActionProgressEvent, StackedAction};
 use tern_protocol::vcs::{StatusInput, VCS_REFRESH_STATUS, VcsStatus};
 
@@ -113,7 +111,7 @@ impl Workspace {
 
     /// Starts `action` on the thread's folder: a commit asks for its message,
     /// and a push from the default branch asks first.
-    fn start_git_action(
+    pub(super) fn start_git_action(
         &mut self,
         action: StackedAction,
         label: &'static str,
@@ -157,7 +155,7 @@ impl Workspace {
 
     /// A click on an action while the status shown may be out of date: one
     /// still read says so, and one whose read failed is read again.
-    fn unsettled_git_click(&mut self, reason: Reason, cx: &mut Context<Self>) {
+    pub(super) fn unsettled_git_click(&mut self, reason: Reason, cx: &mut Context<Self>) {
         if reason == Reason::ReadFailed {
             self.refresh_git();
         } else {
@@ -247,130 +245,36 @@ impl Workspace {
     pub(super) fn render_git_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (_, _, folder) = self.git_target()?;
         let status = self.git_status().filter(|status| status.is_repo)?;
-        let t = t(cx);
         let running = self
             .thread_git
             .running
             .as_ref()
             .filter(|running| running.cwd == folder);
-        let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, theme.accent);
         if let Some(running) = running {
-            let progress = &running.progress;
-            let label = progress_label(progress, cx);
-            // A spinner in the icon's place, saying what runs.
-            let tooltip = match &progress.output {
-                Some(output) => format!("{label}: {output}"),
-                None => label.clone(),
-            };
-            let spinner = div()
-                .size_4()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(muted)
-                .child(Spinner::new().small())
-                .into_any_element();
-            let line = super::thread_panel::row_with(spinner, SharedString::from(label), cx)
-                .id("git-action")
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx));
-            return Some(line.into_any_element());
+            return Some(git_panel::running_action_row(&running.progress, cx));
         }
         let busy = self.thread_git.running.is_some();
         // While the status is read again, the row keeps what it showed but
         // starts nothing until the answer.
         let unsettled = self.git_status_unsettled(&folder);
-        let (quick, items) = git_actions::offers(status, busy, unsettled);
-        let label = action_label(quick.label, cx);
-        let reason = quick.reason.map(|reason| reason_text(reason, cx));
         // Stashing runs the local git, so it shows only for a server on this
         // Mac.
         let stashes = self
             .offers_stashes()
             .then(|| self.stash_push_blocked(cx).is_none());
-        let workspace = cx.weak_entity();
-        let more = Button::new("git-actions-menu")
-            .ghost()
-            .xsmall()
-            .icon(IconName::ChevronDown)
-            .tooltip(t.git_more_actions)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                let menu = items.iter().fold(menu, |menu, (item, enabled)| {
-                    let (item, workspace) = (*item, workspace.clone());
-                    let label = menu_label(item, cx);
-                    menu.item(PopupMenuItem::new(label).disabled(!enabled).on_click(
-                        move |_, window, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.start_git_action(item.action(), label, window, cx)
-                            });
-                        },
-                    ))
-                });
-                let Some(can_stash) = stashes else {
-                    return menu;
-                };
-                let t = tern_git_view::text::t(cx);
-                let (stash, show) = (workspace.clone(), workspace.clone());
-                menu.separator()
-                    .item(
-                        PopupMenuItem::new(t.stash_changes_ellipsis)
-                            .disabled(!can_stash)
-                            .on_click(move |_, window, cx| {
-                                let _ = stash.update(cx, |this, cx| this.ask_stash(window, cx));
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new(t.show_stashes).on_click(move |_, _, cx| {
-                            let _ = show.update(cx, |this, cx| this.open_source_control(cx));
-                        }),
-                    )
-            });
-        // The action as a row of the panel, with why it cannot run in its
-        // tooltip and the other actions behind the chevron at its end.
-        let tip = reason;
-        let line = super::thread_panel::row(action_icon(quick.label).into(), label, cx)
-            .id("git-action")
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .when_some(tip, |this, reason| {
-                this.tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
-            })
-            .on_click(cx.listener(move |this, _, window, cx| match quick.action {
-                Some(action) => this.start_git_action(action, label, window, cx),
-                None if quick.reason == Some(Reason::ReadFailed) => {
-                    this.unsettled_git_click(Reason::ReadFailed, cx)
-                }
-                // Nothing to run says why, as upstream's hint does.
-                None => {
-                    this.notice = reason.map(SharedString::from);
-                    cx.notify();
-                }
-            }))
-            .child(more);
         let report = self
             .thread_git
             .report
             .as_ref()
             .filter(|(cwd, _)| *cwd == folder)
-            .map(|(_, summary)| {
-                // Under the label, past the icon's column.
-                div()
-                    .pl(px(36.))
-                    .pr(px(10.))
-                    .pb_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(muted)
-                    .child((t.git_report)(summary))
-            });
-        Some(
-            v_flex()
-                .min_w_0()
-                .child(line)
-                .children(report)
-                .into_any_element(),
-        )
+            .map(|(_, summary)| summary);
+        let row = git_panel::ActionRow {
+            status,
+            busy,
+            unsettled,
+            stashes,
+            report,
+        };
+        Some(git_panel::action_row(row, cx))
     }
 }

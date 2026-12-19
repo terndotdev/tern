@@ -262,6 +262,30 @@ pub fn thread_panel_row(lead: AnyElement, label: impl IntoElement, cx: &App) -> 
 /// The height of [`thread_panel_row`], upstream's `h-8`.
 pub const THREAD_PANEL_ROW_HEIGHT: f32 = 32.;
 
+/// A [`thread_panel_row`] with `icon` in its icon column: 16px, in muted
+/// text. The features draw their sections of the thread panel with it.
+pub fn thread_panel_icon_row(icon: Icon, label: impl IntoElement, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
+    let icon = icon
+        .size_4()
+        .flex_none()
+        .text_color(muted)
+        .into_any_element();
+    thread_panel_row(icon, label, cx)
+}
+
+/// Muted text at a [`thread_panel_row`]'s end.
+pub fn thread_panel_end_text(text: SharedString, color: Hsla) -> impl IntoElement {
+    div()
+        .flex_none()
+        .max_w(px(150.))
+        .truncate()
+        .text_xs()
+        .font_weight(FontWeight::NORMAL)
+        .text_color(color)
+        .child(text)
+}
+
 /// One setting of the settings page: its label and what it does on the
 /// left, its control against the right edge, and a line under it, as
 /// Orca's settings rows. The settings page and the sections the features

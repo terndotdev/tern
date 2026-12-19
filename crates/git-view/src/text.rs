@@ -130,6 +130,11 @@ pub struct Text {
     /// Why a step of a Git action failed. The error line says it failed.
     pub git_step_failed: fn(Option<ActionPhase>, &str) -> String,
     pub git_report: fn(&Summary) -> String,
+    /// The thread panel's Git section: a branch with no upstream, and the
+    /// changes in the thread's folder.
+    pub not_on_remote: &'static str,
+    pub panel_files_changed: fn(usize) -> String,
+    pub no_changes: &'static str,
     pub source_control: &'static str,
     pub toggle_source_control: &'static str,
     pub stash_changes: &'static str,
@@ -343,6 +348,12 @@ static EN: Text = Text {
             parts.join(", ")
         }
     },
+    not_on_remote: "Not on a remote",
+    panel_files_changed: |count| match count {
+        1 => "1 file changed".to_owned(),
+        count => format!("{count} files changed"),
+    },
+    no_changes: "No changes",
     source_control: "Source Control",
     toggle_source_control: "Toggle Source Control",
     stash_changes: "Stash changes",
@@ -569,6 +580,9 @@ static KO: Text = Text {
             parts.join(", ")
         }
     },
+    not_on_remote: "원격에 없음",
+    panel_files_changed: |count| format!("변경된 파일 {count}개"),
+    no_changes: "변경 사항 없음",
     source_control: "소스 제어",
     toggle_source_control: "소스 제어 보기/숨기기",
     stash_changes: "변경 사항 스태시",

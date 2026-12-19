@@ -1,6 +1,6 @@
 [package]
 name = "tern-git-view"
-description = "Git views: the new thread's workspace and branch line, the Changes, Pull Request and Source Control tabs, the Git action and stash dialogs, checking a pull request out, and the Source Control settings"
+description = "Git views: the new thread's workspace and branch line, the Changes, Pull Request and Source Control tabs, the Git action and stash dialogs, checking a pull request out, the Source Control settings, and the thread panel's work space and Git sections"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
