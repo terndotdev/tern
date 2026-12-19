@@ -28,6 +28,7 @@ use super::{secrets, settings_secrets};
 mod mcp_servers;
 mod model_options;
 pub mod new_thread_defaults;
+mod shadows;
 mod source_control;
 mod usage_prices;
 
@@ -257,6 +258,13 @@ impl Settings {
     }
 
     fn effective(&self, file: &Map<String, Value>) -> Value {
+        let mut settings = self.file_settings(file);
+        self.project_shadows(&mut settings);
+        settings
+    }
+
+    // Only physical settings participate in secret reconciliation and writes.
+    fn file_settings(&self, file: &Map<String, Value>) -> Value {
         let mut settings = Value::Object(self.defaults.clone());
         merge(&mut settings, &Value::Object(file.clone()));
         if let Some(Value::Object(instances)) = settings.get_mut("providerInstances") {
@@ -358,7 +366,15 @@ impl Settings {
                 None,
             ));
         }
-        let current = self.effective(&file);
+        if let Some(mutation) = &input.provider_instance_mutation
+            && let Some(id) = shadows::check_mutation(mutation)?
+        {
+            if !input.patch.is_empty() {
+                return Err(shadows::conflict());
+            }
+            return self.remove_shadow(&file, id);
+        }
+        let current = self.file_settings(&file);
         if let Some(expected) = github_session
             && self.session_from(&current).as_deref() != expected
         {
@@ -980,6 +996,10 @@ fn resolve_text_generation(settings: &mut Value) {
     let Some(selected) = selection["instanceId"].as_str() else {
         return;
     };
+    // A missing server-owned account must never silently select Direct.
+    if shadows::reserved(selected) {
+        return;
+    }
     let instances = settings["providerInstances"].clone();
     let selected_enabled = match settings["textGenerators"].get(selected) {
         // `enabled` decodes to true when the file leaves it out.

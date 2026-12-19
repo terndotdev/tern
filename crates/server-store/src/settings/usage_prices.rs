@@ -104,6 +104,12 @@ pub(super) fn for_summary(settings: &Value) -> UsageModelPrices {
 }
 
 impl Patch {
+    pub(super) fn is_empty(&self) -> bool {
+        self.other.is_empty()
+            && self.usage_price_overrides.is_none()
+            && self.usage_model_aliases.is_none()
+    }
+
     pub(super) fn apply(
         &self,
         current: &Value,
