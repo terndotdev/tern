@@ -51,6 +51,7 @@ tern-listings.workspace = true
 tern-listings-view.workspace = true
 tern-notifications.workspace = true
 tern-notifications-view.workspace = true
+tern-panel-view.workspace = true
 tern-preview.workspace = true
 tern-preview-view.workspace = true
 tern-protocol.workspace = true

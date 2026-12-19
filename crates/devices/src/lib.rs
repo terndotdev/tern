@@ -26,6 +26,7 @@ pub mod server;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tools;
+pub mod user_devices;
 pub mod xcode;
 
 use tern_protocol::device::{
@@ -293,6 +294,15 @@ pub fn diagnostics(state: &DeviceServiceState) -> Vec<Diagnostic> {
             })
         })
         .collect()
+}
+
+/// What the server says of the host `host_id`, which the device's tools
+/// show, as upstream's `DevicePanel` finds it.
+pub fn host_diagnostics(state: &DeviceServiceState, host_id: &str) -> Option<String> {
+    diagnostics(state)
+        .into_iter()
+        .find(|diagnostic| diagnostic.host_id == host_id)
+        .map(|diagnostic| diagnostic.detail)
 }
 
 /// A device on a host.

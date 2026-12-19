@@ -304,6 +304,29 @@ impl Sessions {
         terminals.active = Some(drawer[next].clone());
     }
 
+    /// The panel terminal `delta` tabs away from `id` among the thread's
+    /// panel terminals, wrapping around at either end. None when `id` is
+    /// not one of them.
+    pub fn step_in_panel(&self, thread: &ThreadId, id: &str, delta: isize) -> Option<&str> {
+        let panel = self.panel(thread);
+        let index = panel.iter().position(|other| *other == id)?;
+        let next = (index as isize + delta).rem_euclid(panel.len() as isize) as usize;
+        Some(&panel[next])
+    }
+
+    /// Opens the thread's drawer again as it was left at the last launch,
+    /// once the server's list gives it a terminal. False while it has none
+    /// in the drawer yet.
+    pub fn restore_drawer(&mut self, thread: &ThreadId) -> bool {
+        if self.is_open(thread) {
+            return true;
+        }
+        if self.drawer_tabs(thread).is_empty() {
+            return false;
+        }
+        matches!(self.toggle(thread), Toggled::Opened { created: None })
+    }
+
     /// Takes `id` off the thread, from the drawer or the panel. In the
     /// drawer the tab beside it shows in its place, and the drawer closes
     /// with the last one. False when there was no such terminal.
@@ -573,6 +596,36 @@ mod tests {
         assert_eq!(sessions.active(&a), Some("term-3"));
         sessions.step(&a, -1);
         assert_eq!(sessions.active(&a), Some("term-2"));
+    }
+
+    #[test]
+    fn stepping_among_the_panel_terminals_wraps_around() {
+        let mut sessions = Sessions::default();
+        let a = thread("a");
+        let first = sessions.open_new_in_panel(&a);
+        let second = sessions.open_new_in_panel(&a);
+        assert_eq!(sessions.step_in_panel(&a, &first, 1), Some(second.as_str()));
+        assert_eq!(
+            sessions.step_in_panel(&a, &first, -1),
+            Some(second.as_str())
+        );
+        assert_eq!(sessions.step_in_panel(&a, &second, 1), Some(first.as_str()));
+        assert_eq!(sessions.step_in_panel(&a, "term-9", 1), None);
+    }
+
+    #[test]
+    fn restore_drawer_reuses_a_session_and_waits_when_none_exists() {
+        let mut sessions = Sessions::default();
+        let a = thread("a");
+        assert!(!sessions.restore_drawer(&a));
+        assert!(sessions.tabs(&a).is_empty());
+
+        let id = sessions.open_new(&a);
+        assert_eq!(sessions.toggle(&a), Toggled::Closed);
+        assert!(sessions.restore_drawer(&a));
+        assert!(sessions.restore_drawer(&a));
+        assert_eq!(sessions.active(&a), Some(id.as_str()));
+        assert_eq!(sessions.tabs(&a).len(), 1);
     }
 
     #[test]

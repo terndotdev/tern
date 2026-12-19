@@ -139,8 +139,8 @@ mod usage;
 pub use title_bar::TRAFFIC_LIGHT_POSITION;
 
 use dialogs::*;
-use git_status::Reread;
 use menus::FileAction;
+use tern_git::status_reads::Reread;
 
 /// The workspace's key context, for shortcuts a focused field should win.
 pub const CONTEXT: &str = "Workspace";
@@ -371,7 +371,7 @@ pub struct Workspace {
     device_setup: WeakEntity<tern_devices_view::device_setup::DeviceSetup>,
     /// The devices the user opened, by thread, the latest last. Closing one
     /// closes it on the server.
-    user_devices: Vec<(ThreadId, tern_devices::DeviceKey)>,
+    user_devices: tern_devices::user_devices::UserDevices,
     /// The screens the threads float over the conversation.
     floating: mini_player::Floating,
     /// The mirror of another Mac app's window, while its tab is open.
@@ -471,8 +471,10 @@ impl Workspace {
         if panel_on_launch.is_some() {
             panel.tabs.toggle_collapsed();
         }
-        let panel_launcher = cx.new(|cx| launcher::Launcher::new(launcher::Style::Empty, cx));
-        let add_menu = cx.new(|cx| launcher::Launcher::new(launcher::Style::Menu, cx));
+        let panel_launcher =
+            cx.new(|cx| launcher::Launcher::new(launcher::Style::Empty, launcher::label, cx));
+        let add_menu =
+            cx.new(|cx| launcher::Launcher::new(launcher::Style::Menu, launcher::label, cx));
         let launcher_events = [&panel_launcher, &add_menu].map(|launcher| {
             cx.subscribe_in(
                 launcher,
@@ -647,7 +649,7 @@ impl Workspace {
             no_rewind: Default::default(),
             device: None,
             device_setup: WeakEntity::new_invalid(),
-            user_devices: Vec::new(),
+            user_devices: Default::default(),
             floating: Default::default(),
             moving_from: None,
             _search_wait: None,

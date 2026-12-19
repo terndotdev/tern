@@ -3,12 +3,11 @@
 //! control does. `tern_git_view::thread_panel` draws the row.
 
 use tern_git::git_actions::{self, Outcome, Progress, Reason, Request, Summary};
+use tern_git::status_reads::GitReads;
 use tern_git_view::git_actions::{RunAction, commit_dialog, push_to_default_dialog, reason_text};
 use tern_git_view::thread_panel as git_panel;
 use tern_protocol::git::{ActionProgressEvent, StackedAction};
 use tern_protocol::vcs::{StatusInput, VCS_REFRESH_STATUS, VcsStatus};
-
-use super::git_status::GitReads;
 
 use super::*;
 use tern_git_view::text::t;

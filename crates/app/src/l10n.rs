@@ -191,17 +191,6 @@ pub struct Strings {
     pub close: &'static str,
     /// The "+" after the right panel's tabs.
     pub add_panel_tool: &'static str,
-    /// The panel's launcher, with no tab open and in the "+" menu.
-    pub open_a_surface: &'static str,
-    pub surface_files: &'static str,
-    pub surface_diff: &'static str,
-    pub surface_pull_request: &'static str,
-    pub surface_emulator: &'static str,
-    pub surface_needs_thread: &'static str,
-    pub surface_needs_project: &'static str,
-    pub surface_needs_git: &'static str,
-    pub surface_needs_pull_request: &'static str,
-    pub surface_needs_this_mac: &'static str,
 
     // The usage limits in the thread panel.
     pub reset_done: &'static str,
@@ -426,16 +415,6 @@ pub static EN: Strings = Strings {
 
     close: "Close",
     add_panel_tool: "Add to panel",
-    open_a_surface: "Open a surface",
-    surface_files: "Files",
-    surface_diff: "Diff",
-    surface_pull_request: "Pull request",
-    surface_emulator: "Emulator",
-    surface_needs_thread: "Available from a thread.",
-    surface_needs_project: "Available when a project is open.",
-    surface_needs_git: "Available for Git repositories.",
-    surface_needs_pull_request: "No pull request on this branch yet.",
-    surface_needs_this_mac: "Available for a server on this Mac.",
 
     reset_done: "Limits reset.",
     reset_nothing: "There was nothing to reset.",
@@ -655,16 +634,6 @@ pub static KO: Strings = Strings {
 
     close: "닫기",
     add_panel_tool: "패널에 추가",
-    open_a_surface: "화면 열기",
-    surface_files: "파일",
-    surface_diff: "변경 사항",
-    surface_pull_request: "풀 리퀘스트",
-    surface_emulator: "에뮬레이터",
-    surface_needs_thread: "스레드에서 쓸 수 있어요.",
-    surface_needs_project: "프로젝트를 열면 쓸 수 있어요.",
-    surface_needs_git: "Git 저장소에서 쓸 수 있어요.",
-    surface_needs_pull_request: "이 브랜치에는 아직 풀 리퀘스트가 없어요.",
-    surface_needs_this_mac: "이 Mac에서 실행 중인 서버에서 쓸 수 있어요.",
 
     reset_done: "한도를 재설정했어요.",
     reset_nothing: "재설정할 사용량이 없었어요.",

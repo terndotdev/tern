@@ -8282,6 +8282,7 @@ dependencies = [
  "tern-listings-view",
  "tern-notifications",
  "tern-notifications-view",
+ "tern-panel-view",
  "tern-preview",
  "tern-preview-view",
  "tern-protocol",
@@ -8638,6 +8639,16 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "tern-panel-view"
+version = "0.0.0"
+dependencies = [
+ "gpui-kit",
+ "tern-core",
+ "tern-l10n",
+ "tern-ui",
 ]
 
 [[package]]
