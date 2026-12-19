@@ -509,7 +509,7 @@ impl ClaudeAccountsView {
             .children(adding.map(|adding| render_adding(adding, cx)))
             .child(list)
             .into_any_element();
-        super::row(at.section, help, add.into_any_element(), Some(under), cx)
+        super::row(at.row, help, add.into_any_element(), Some(under), cx)
     }
 
     /// One account: a handle to drag it by, its summary, then a switch and

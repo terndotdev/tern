@@ -123,7 +123,8 @@ pub struct ProviderStrings {
     pub unavailable_detail: &'static str,
     pub not_installed_detail: &'static str,
     pub old_server: &'static str,
-    pub account: &'static str,
+    /// The row that says who a provider is signed in to.
+    pub sign_in_status: &'static str,
     pub codex_workspace_unavailable: &'static str,
     pub codex_identity_unverified: &'static str,
     pub codex_changed: &'static str,
@@ -337,7 +338,7 @@ static EN: Text = Text {
         unavailable_detail: "It failed its startup checks.",
         not_installed_detail: "The server did not find its CLI on PATH.",
         old_server: "Update the server to set this provider up here.",
-        account: "Account",
+        sign_in_status: "Sign-in status",
         codex_workspace_unavailable: "Could not access this ChatGPT workspace. Check its sharing permission and try again.",
         codex_identity_unverified: "Could not verify this ChatGPT account and workspace. Sign in again.",
         codex_changed: "The ChatGPT connection changed. Choose the account again.",
@@ -632,7 +633,7 @@ static KO: Text = Text {
         unavailable_detail: "시작 점검을 통과하지 못했어요.",
         not_installed_detail: "서버가 PATH에서 CLI를 찾지 못했어요.",
         old_server: "여기서 설정하려면 서버를 업데이트하세요.",
-        account: "계정",
+        sign_in_status: "로그인 상태",
         codex_workspace_unavailable: "ChatGPT 워크스페이스에 접근할 수 없어요. 공유 권한을 확인한 뒤 다시 시도하세요.",
         codex_identity_unverified: "ChatGPT 계정과 워크스페이스를 확인할 수 없어요. 다시 로그인하세요.",
         codex_changed: "ChatGPT 연결이 바뀌었어요. 계정을 다시 선택하세요.",
@@ -861,7 +862,11 @@ static KO: Text = Text {
 /// The Claude accounts tern keeps, in the settings, the thread panel and a
 /// usage limit notice.
 pub struct AccountStrings {
+    /// The accounts' name in settings search, where Claude's card is not
+    /// around it.
     pub section: &'static str,
+    /// The accounts' row in Claude Code's card.
+    pub row: &'static str,
     pub section_help: &'static str,
     pub keywords: &'static str,
     pub auto_switch: &'static str,
@@ -946,6 +951,7 @@ pub struct AccountStrings {
 
 static EN_ACCOUNTS: AccountStrings = AccountStrings {
     section: "Claude accounts",
+    row: "Accounts",
     section_help: "Keep several Claude accounts, each signed in with Claude Code in a folder of its own, and switch Claude on this Mac between them. Sessions carry on in the account you switch to.",
     keywords: "claude account accounts switch sign in login limit usage",
     auto_switch: "Switch accounts automatically",
@@ -1051,6 +1057,7 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
 
 static KO_ACCOUNTS: AccountStrings = AccountStrings {
     section: "Claude 계정",
+    row: "계정",
     section_help: "Claude 계정마다 Claude Code로 로그인한 폴더를 따로 두고 이 Mac의 Claude가 쓸 계정을 바꿔요. 세션은 바꾼 계정에서 이어져요.",
     keywords: "계정 전환 로그인 한도 사용량 claude account switch",
     auto_switch: "계정 자동 전환",

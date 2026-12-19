@@ -1632,7 +1632,7 @@ impl ProvidersView {
             );
         }
         row(
-            pt.account,
+            pt.sign_in_status,
             line,
             controls.into_any_element(),
             (!extra.is_empty()).then(|| v_flex().gap_2().children(extra).into_any_element()),

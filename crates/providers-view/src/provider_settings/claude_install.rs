@@ -1,4 +1,4 @@
-//! Claude Code's account row while the server finds no `claude`: where the
+//! Claude Code's sign-in row while the server finds no `claude`: where the
 //! install runs, its command to copy and its button, then the installer's
 //! terminal with what the install waits on, as upstream's onboarding
 //! terminal sits in a bordered box with a strip above it.
@@ -16,9 +16,9 @@ use super::{help_text, pt, row};
 use crate::host::{self, InstallShown, ProvidersState};
 use crate::text::t;
 
-/// The row that stands in for the account row of a Claude Code the server
+/// The row that stands in for the sign-in row of a Claude Code the server
 /// did not find, with no path the user set: titled Claude Code, since it is
-/// about the CLI and not an account, with the consent and its buttons, or the
+/// about the CLI and not the sign-in, with the consent and its buttons, or the
 /// install under way.
 pub(super) fn account_row(state: &ProvidersState, cx: &App) -> AnyElement {
     let pt = pt(cx);
