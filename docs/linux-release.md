@@ -1,4 +1,4 @@
-# Linux preview packages
+# Linux packages
 
 `tern-desktop` is available for x86_64 Ubuntu 24.04 and 26.04, Arch Linux, and
 CachyOS when the requested version has Linux assets on [GitHub Releases][releases].
@@ -10,8 +10,8 @@ preview uses WebKitGTK 6.0.
 
 Before you install, confirm that the chosen tag includes both Linux packages,
 `install-linux.sh`, `SHA256SUMS-linux`, `SHA256SUMS-linux.sig` and the shared
-public key `tern-release.asc`. The tag below is an example. A Linux preview
-may be a prerelease, so always use the exact tag for every download.
+public key `tern-release.asc`. The tag below is an example. Always use the
+exact tag for every download.
 
 Use the full 40-character OpenPGP primary-key fingerprint from the maintainers'
 independent signing-key announcement. Compare it with the key pinned in the
@@ -146,7 +146,7 @@ The shared signer checks the key against the pinned primary fingerprint and
 exports `tern-release.asc`. It writes `SHA256SUMS-linux` over both packages,
 the installer and the public key, then signs it as `SHA256SUMS-linux.sig`.
 It verifies the signature and checksums before uploading `linux-release`.
-The draft job checks both platforms and stages one copy of the shared key.
+The publish job checks both platforms and uploads one copy of the shared key.
 Use disposable test keys and synthetic packages for local rehearsals.
 
 [releases]: https://github.com/terndotdev/tern/releases
