@@ -12,6 +12,7 @@ use super::{Error, Release};
 const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
 const MAX_UNPACKED: u64 = 2 * MAX_ARCHIVE;
 const MAX_ENTRIES: usize = 10_000;
+const MAX_PAX_MTIME: usize = 64;
 
 pub(super) fn archive_limit(release: &Release) -> u64 {
     release
@@ -59,6 +60,7 @@ pub(super) fn verified(mut source: File, temp: &Path, release: &Release) -> Resu
 pub(super) fn extract(file: File, directory: &Path) -> Result<(), Error> {
     let mut archive = tar::Archive::new(GzDecoder::new(file));
     let mut total = 0u64;
+    let mut pending_mtime = false;
     for (index, entry) in archive.entries()?.raw(true).enumerate() {
         let mut entry = entry?;
         let size = entry.size();
@@ -66,9 +68,18 @@ pub(super) fn extract(file: File, directory: &Path) -> Result<(), Error> {
         if index >= MAX_ENTRIES || total > MAX_UNPACKED {
             return Err(Error::Archive);
         }
+        let kind = entry.header().entry_type();
+        // Keep the raw iterator so PAX cannot override any header fields.
+        if kind.is_pax_local_extensions() {
+            if pending_mtime {
+                return Err(Error::Archive);
+            }
+            read_pax_mtime(entry)?;
+            pending_mtime = true;
+            continue;
+        }
         let relative = safe_path(entry.path_bytes().as_ref())?;
         let path = directory.join(relative);
-        let kind = entry.header().entry_type();
         if kind.is_dir() && size == 0 {
             fs::create_dir_all(path)?;
         } else if kind.is_file() {
@@ -87,8 +98,41 @@ pub(super) fn extract(file: File, directory: &Path) -> Result<(), Error> {
         } else {
             return Err(Error::Archive);
         }
+        pending_mtime = false;
+    }
+    if pending_mtime {
+        return Err(Error::Archive);
     }
     Ok(())
+}
+
+fn read_pax_mtime(mut entry: tar::Entry<'_, impl Read>) -> Result<(), Error> {
+    let mut buffer = [0; MAX_PAX_MTIME];
+    let size = usize::try_from(entry.size()).map_err(|_| Error::Archive)?;
+    let record = buffer.get_mut(..size).ok_or(Error::Archive)?;
+    entry.read_exact(record).map_err(|_| Error::Archive)?;
+    let record = std::str::from_utf8(record).map_err(|_| Error::Archive)?;
+
+    let (length, field) = record.split_once(' ').ok_or(Error::Archive)?;
+    if length.starts_with('0') || !decimal_digits(length) || length.parse() != Ok(size) {
+        return Err(Error::Archive);
+    }
+    let timestamp = field
+        .strip_prefix("mtime=")
+        .and_then(|value| value.strip_suffix('\n'))
+        .ok_or(Error::Archive)?;
+    let valid = match timestamp.split_once('.') {
+        Some((seconds, fraction)) => decimal_digits(seconds) && decimal_digits(fraction),
+        None => decimal_digits(timestamp),
+    };
+    if !valid {
+        return Err(Error::Archive);
+    }
+    Ok(())
+}
+
+fn decimal_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn safe_path(bytes: &[u8]) -> Result<PathBuf, Error> {
@@ -106,3 +150,6 @@ fn safe_path(bytes: &[u8]) -> Result<PathBuf, Error> {
     }
     Ok(relative)
 }
+
+#[cfg(test)]
+mod tests;
