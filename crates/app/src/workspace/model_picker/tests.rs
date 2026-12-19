@@ -220,3 +220,76 @@ fn stale_confirmation_in_scratch(cx: &mut TestAppContext) {
         assert!(sent().is_empty() && replaced().is_empty(), "{change}");
     }
 }
+
+#[test]
+fn codex_shadow_switch() {
+    test_support::run_in_scratch(concat!(module_path!(), "::codex_shadow_switch_in_scratch"));
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn codex_shadow_switch_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = test_support::open_window(cx);
+    let (backend, mut sent) = Backend::record_dispatches();
+    let shadow = "codex_shadow_00000000-0000-4000-8000-000000000001";
+    let (direct,home)=cx.update(|_,cx|{
+        tern_providers_view::model_picker::init(cx);
+        crate::keymap::apply(cx);
+        workspace.update(cx,|this,cx|{
+            this.servers.active_mut().unwrap().backend=backend;
+            selected(this,"codex");
+            let providers=["codex",shadow,"managed"].map(|id|json!({
+                "instanceId":id,"displayName":id,"driver":"codex","enabled":true,"installed":true,
+                "status":"ready","models":[{"slug":"flash","name":"Model"}]
+            }));
+            this.receive(&ServerKey(test_support::SERVER.into()),Event::Config(serde_json::from_value(json!({
+                "providers":providers,"settings":{"providerInstances":{(shadow):{"driver":"codex","enabled":true,"config":{"setupMode":"shadow"}}}}
+            })).unwrap()),cx);
+            this.select(Some(ThreadId("a".into())),cx);
+            load(this,projection("codex"),cx);
+            let choice=|id:&str|this.models.iter().find(|m|m.instance_id==id).unwrap().clone();
+            let managed=choice("managed");
+            let pair=(choice("codex"),choice(shadow));
+            this.pick_model_choice(&managed,cx);
+            pair
+        })
+    });
+    assert_eq!(sent().len(), 1);
+    for action in ["cancel", "stale", "confirm"] {
+        cx.update(|_, cx| workspace.update(cx, |this, cx| this.pick_model_choice(&home, cx)));
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+        assert!(sent().is_empty());
+        if action == "stale" {
+            cx.update(|_, cx| {
+                workspace.update(cx, |this, _| {
+                    let revision = &this.servers.active().unwrap().settings_revision;
+                    revision.set(revision.get() + 1);
+                })
+            });
+        }
+        cx.simulate_keystrokes(if action == "cancel" {
+            "escape"
+        } else {
+            "enter"
+        });
+        cx.run_until_parked();
+        assert_eq!(sent().len(), usize::from(action == "confirm"));
+    }
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            selected(this, shadow);
+            this.pick_model_choice(&direct, cx);
+        })
+    });
+    assert_eq!(sent().len(), 1);
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            load(this, projection(shadow), cx);
+            this.pick_model_choice(&direct, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+    assert!(sent().is_empty());
+}

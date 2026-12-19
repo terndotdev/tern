@@ -130,7 +130,7 @@ impl Workspace {
             return;
         };
         if let Target::Thread(id) = &target
-            && choice.driver.as_deref() == Some("antigravity")
+            && self.needs_account_check(id, choice, cx)
             && self.confirm_account_switch(id, choice, cx)
         {
             return;

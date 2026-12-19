@@ -111,20 +111,64 @@ struct Reading {
     items: Vec<Record>,
 }
 
-/// A Google profile switch starts a new conversation even when returning to an
+/// An isolated account switch starts a new conversation even when returning to an
 /// instance that already has a native thread. Check the stored conversation,
 /// not the most recent selection (which can change twice before a send).
 #[derive(PartialEq)]
-pub(crate) struct GoogleSwitch {
+pub(crate) struct AccountSwitch {
+    codex: bool,
     source: String,
     target: String,
+}
+
+fn shadow(id: &str) -> bool {
+    id.strip_prefix("codex_shadow_").is_some_and(|value| {
+        uuid::Uuid::parse_str(value).is_ok_and(|id| {
+            id.get_version_num() == 4
+                && id.get_variant() == uuid::Variant::RFC4122
+                && id.to_string() == value
+        })
+    })
+}
+
+const UNVERIFIED: &str =
+    "Could not verify the Codex account switch. Check the selected provider and try again.";
+
+pub(crate) fn codex_switch(
+    active: &Record,
+    target: &str,
+    target_driver: Option<&str>,
+    providers: &dyn Providers,
+) -> Result<Option<AccountSwitch>, String> {
+    let source = text(active, "providerInstanceId").filter(|s| !s.is_empty());
+    if source == Some(target) || !(shadow(target) || source.is_some_and(shadow)) {
+        return Ok(None);
+    }
+    let source = source.ok_or(UNVERIFIED)?;
+    let driver = text(active, "driver").ok_or(UNVERIFIED)?;
+    let target_driver = target_driver.ok_or(UNVERIFIED)?;
+    // Reserved IDs are filtered from ordinary settings by the store. Verify
+    // the live rows as well as the driver recorded on the conversation.
+    if (shadow(source) && driver != "codex")
+        || (shadow(target) && target_driver != "codex")
+        || providers.driver(source).as_deref() != Ok(driver)
+    {
+        return Err(UNVERIFIED.into());
+    }
+    Ok(
+        (driver == "codex" && target_driver == "codex").then(|| AccountSwitch {
+            codex: true,
+            source: source.into(),
+            target: target.into(),
+        }),
+    )
 }
 
 pub(crate) fn google_switch(
     active: &Record,
     target: &str,
     target_driver: Option<&str>,
-) -> Result<Option<GoogleSwitch>, String> {
+) -> Result<Option<AccountSwitch>, String> {
     let source = text(active, "providerInstanceId").filter(|id| !id.is_empty());
     let driver = text(active, "driver").filter(|driver| !driver.is_empty());
     if source == Some(target)
@@ -134,7 +178,7 @@ pub(crate) fn google_switch(
     }
     match (source, driver, target_driver) {
         (Some(source), Some("antigravity"), Some("antigravity")) => {
-            Ok(Some(GoogleSwitch { source: source.to_owned(), target: target.to_owned() }))
+            Ok(Some(AccountSwitch { codex: false, source: source.to_owned(), target: target.to_owned() }))
         }
         (Some(_), Some(_), Some(_)) => Ok(None),
         _ => Err("Could not verify the Google account switch. Check the selected provider and try again.".into()),
@@ -144,7 +188,15 @@ pub(crate) fn google_switch(
 pub(crate) const ACCOUNT_CHANGED: &str =
     "The selected Google account changed. Check the account and try again.";
 
-impl GoogleSwitch {
+impl AccountSwitch {
+    pub(crate) fn changed(&self) -> &'static str {
+        if self.codex {
+            UNVERIFIED
+        } else {
+            ACCOUNT_CHANGED
+        }
+    }
+
     pub(crate) fn still_selected(
         &self,
         tx: &Transaction<'_>,
@@ -152,13 +204,13 @@ impl GoogleSwitch {
         providers: &Turns,
     ) -> rusqlite::Result<bool> {
         Ok(
-            matches!(reading(tx, id, Some(providers))?, Some(Plan::Fresh(change)) if change == *self),
+            matches!(reading(tx, id, Some(providers), true)?, Some(Plan::Fresh(change)) if change == *self),
         )
     }
 }
 
 enum Plan {
-    Fresh(GoogleSwitch),
+    Fresh(AccountSwitch),
     Handoff(Box<Reading>),
     Refused(String),
 }
@@ -167,6 +219,7 @@ fn reading(
     transaction: &Transaction<'_>,
     thread_id: &str,
     providers: Option<&Turns>,
+    manual: bool,
 ) -> rusqlite::Result<Option<Plan>> {
     let Some(Ok(thread)) = thread::read(transaction, thread_id)? else {
         return Ok(None);
@@ -189,11 +242,13 @@ fn reading(
     if let Some(providers) = providers
         && text(&active, "providerInstanceId") != Some(&instance)
     {
-        match google_switch(
-            &active,
-            &instance,
-            providers.driver(&instance).ok().as_deref(),
-        ) {
+        let driver = providers.driver(&instance).ok();
+        match codex_switch(&active, &instance, driver.as_deref(), providers).and_then(|change| {
+            match change {
+                None if manual => google_switch(&active, &instance, driver.as_deref()),
+                some => Ok(some),
+            }
+        }) {
             Ok(Some(change)) => return Ok(Some(Plan::Fresh(change))),
             Err(reason) => return Ok(Some(Plan::Refused(reason))),
             Ok(None) => {}
@@ -227,7 +282,7 @@ impl Turns {
         if fresh {
             return Ok(None);
         }
-        self.plan_switch(thread_id, None)
+        self.plan_switch(thread_id, None, false)
             .await
             .map(|(_, handoff)| handoff)
     }
@@ -237,23 +292,31 @@ impl Turns {
         self: &Arc<Self>,
         thread_id: &str,
         message: &mut Message,
-    ) -> Result<Option<GoogleSwitch>, String> {
-        if message.fresh_context || message.scheduled_task_id.is_some() {
+    ) -> Result<Option<AccountSwitch>, String> {
+        if message.fresh_context {
             message.switch = self
                 .prepare_switch(thread_id, message.fresh_context)
                 .await?;
             return Ok(None);
         }
-        let (change, handoff) = self.plan_switch(thread_id, Some(self.clone())).await?;
-        if change.is_some() {
+        let (change, handoff) = self
+            .plan_switch(
+                thread_id,
+                Some(self.clone()),
+                message.scheduled_task_id.is_none(),
+            )
+            .await?;
+        if let Some(account) = &change {
             if message.restart_continuation_of.is_some()
                 || message.manual_continuation_of.is_some()
                 || message.usage_limit_continuation_of.is_some()
             {
-                return Err(
+                return Err(if account.codex {
+                    "A turn cannot resume in a different Codex home. Send a new message."
+                } else {
                     "A turn cannot resume on a different Google account. Send a new message."
-                        .into(),
-                );
+                }
+                .into());
             }
             message.fresh_context = true;
         }
@@ -265,11 +328,12 @@ impl Turns {
         &self,
         thread_id: &str,
         profiles: Option<Arc<Turns>>,
-    ) -> Result<(Option<GoogleSwitch>, Option<Prepared>), String> {
+        manual: bool,
+    ) -> Result<(Option<AccountSwitch>, Option<Prepared>), String> {
         let db = self.db.clone();
         let read_thread = thread_id.to_owned();
         let plan = tokio::task::spawn_blocking(move || {
-            db.read(|tx| reading(tx, &read_thread, profiles.as_deref()))
+            db.read(|tx| reading(tx, &read_thread, profiles.as_deref(), manual))
         })
         .await
         .map_err(|error| error.to_string())?
@@ -348,6 +412,19 @@ impl Turns {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_names_require_a_canonical_server_uuid() {
+        assert!(shadow("codex_shadow_00000000-0000-4000-8000-000000000001"));
+        for id in [
+            "codex_shadow_work",
+            "codex_shadow_00000000-0000-4000-8000-00000000000A",
+            "codex_shadow_00000000-0000-1000-8000-000000000001",
+            "codex_shadow_00000000-0000-4000-0000-000000000001",
+        ] {
+            assert!(!shadow(id));
+        }
+    }
 
     #[test]
     fn missing_drivers_only_block_a_possible_google_switch() {
