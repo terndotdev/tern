@@ -42,25 +42,18 @@ It works with Codex, Claude Code and Antigravity. If an agent is installed and s
 
 ## Install
 
-| Platform | How |
+| OS | How |
 | --- | --- |
-| macOS | Open [tern-macos-arm64.dmg](https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg) and drag `tern.app` to `Applications` |
-| Linux | From the [latest release](https://github.com/terndotdev/tern/releases/latest), install the `.deb` on Ubuntu 24.04 or 26.04, or the `.pkg.tar.zst` on Arch Linux or CachyOS. [Installing on Linux](docs/linux-release.md) has an installer that checks the signature first |
+| macOS | Download [tern-macos-arm64.dmg](https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg) |
+| Ubuntu 24.04, 26.04 | Install the `.deb` package from the [latest release](https://github.com/terndotdev/tern/releases/latest) |
+| Arch Linux, CachyOS | Install the `.pkg.tar.zst` package from the [latest release](https://github.com/terndotdev/tern/releases/latest) |
 | Windows | Not supported yet |
 
-On macOS, tern runs on Apple silicon Macs. The app is notarized by Apple, so it opens right after you download it. The Linux packages are for x86_64.
+On macOS, tern runs on Apple silicon Macs. The app is notarized by Apple, so it opens right after you download it. The Linux packages are for x86_64. [Installing on Linux](docs/linux-release.md) has the details.
 
-When a new version comes out, install it the same way: replace the app on macOS, or install the new package on Linux. Your saved connections and threads stay.
+When a new version comes out, install it the same way. Your saved connections and threads stay.
 
 tern runs the Codex, Claude Code and Antigravity installed on your computer, with the accounts you signed in to. The first time you open it, the `Providers` section of Settings can install each agent and sign you in.
-
-### Verify your download
-
-Each release carries a checksum file per platform (`SHA256SUMS-macos`, `SHA256SUMS-linux`), its signature (`.sig`) and the signing key `tern-release.asc`. Check that your file matches the checksums and that the checksum file is signed by the key with this fingerprint:
-
-```text
-B796 37B7 0295 E3DE 97E0  E815 729C 5633 9AF5 D111
-```
 
 ## Feedback
 
