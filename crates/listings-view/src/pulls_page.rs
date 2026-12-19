@@ -10,6 +10,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_listings::agent::{self, AgentState};
+use tern_listings::links;
 use tern_listings::pulls::{self, Group, Pulls, PullsQuery, Sort};
 use tern_listings::query;
 use tern_listings::read::{self, Body, Problem, Reads, ViewMode};
@@ -573,13 +575,15 @@ impl PullRequestsPage {
                 cx,
             ));
         }
+        let threads = host::threads(cx);
         for (group, rows) in groups {
             let mut section = v_flex().gap_0p5();
             if let Some(name) = text.group(group) {
                 section = section.child(common::group_heading(name, rows.len(), cx));
             }
             for row in rows {
-                section = section.child(self.render_row(&row, group, cx));
+                let agent = agent::pressing(links::pull_request_threads(&row, &threads));
+                section = section.child(self.render_row(&row, group, agent, cx));
             }
             list = list.child(section);
         }
@@ -697,12 +701,13 @@ impl PullRequestsPage {
     }
 
     /// A row as upstream's `PullRequestRow`: the state glyph, then the
-    /// number, the title and the checks, over the project, author, labels,
-    /// branches, size and age.
+    /// number, the title, the agent state of a linked thread and the checks,
+    /// over the project, author, labels, branches, size and age.
     fn render_row(
         &self,
         entry: &PullRequestListEntry,
         group: Group,
+        agent: Option<AgentState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let text = t(cx);
@@ -756,6 +761,7 @@ impl PullRequestsPage {
                                     .text_sm()
                                     .child(entry.title.clone()),
                             )
+                            .children(agent.map(|state| glyph::agent(state, text, cx)))
                             .children(
                                 entry
                                     .review_decision
