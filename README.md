@@ -42,17 +42,7 @@ Codex, Claude Code, Antigravity를 지원해요. 컴퓨터에 설치하고 로�
 
 macOS는 Apple Silicon Mac을 지원해요. 앱은 Apple의 공증을 받아서 받은 뒤 바로 열려요. 새 버전이 나오면 같은 방법으로 받아 기존 앱을 대치하세요.
 
-### 에이전트 로그인
-
-에이전트가 하나 이상 설치되어 있고 로그인되어 있어야 해요.
-
-| 에이전트 | 설치 | 로그인 |
-| --- | --- | --- |
-| Codex | [Codex CLI](https://developers.openai.com/codex/cli) | `codex login` |
-| Claude Code | [Claude Code](https://claude.com/product/claude-code), Node.js 22.18 이상 | `claude auth login` |
-| Antigravity | Antigravity | `agy` 명령을 쓸 수 있게 해 두기 |
-
-Claude Agent SDK는 Claude를 처음 쓸 때 tern이 설치를 안내해요. 설치한 도구를 tern이 찾지 못하면 설정에서 경로를 직접 지정할 수 있어요.
+tern은 컴퓨터에 설치된 Codex, Claude Code, Antigravity를 실행하고, 각 에이전트에 로그인해 둔 계정을 그대로 써요. 처음 열면 설정의 `에이전트` 항목에서 설치와 로그인을 할 수 있어요.
 
 ### 받은 파일 검증하기
 
