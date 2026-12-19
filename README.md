@@ -15,6 +15,13 @@
   <a href="https://github.com/terndotdev/tern/issues">이슈</a>
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/readme/hero-dark.webp">
+    <img src=".github/readme/hero-light.webp" width="100%" alt="tern 데스크톱 앱 화면. 왼쪽 사이드바에 작업 중, 승인 대기, 완료 상태의 Codex 스레드가 브랜치 이름과 함께 있고, 가운데에는 검색 API에 요청 한도를 추가하는 작업을 끝낸 스레드의 요약과 코드, 확인 결과 표가, 오른쪽 패널에는 바뀐 파일 3개의 diff가 보여요.">
+  </picture>
+</p>
+
 tern은 내 컴퓨터에 설치된 코딩 에이전트를 실행하고, 그 작업을 빠른 화면 하나에 모아 보여 줘요. 한 스레드에서 버그를 고치는 동안 다른 스레드에서 새 기능을 만들고, 끝나면 알림으로 알려 줘요.
 
 Codex, Claude Code, Antigravity를 지원해요. 컴퓨터에 설치하고 로그인해 둔 에이전트라면 tern이 그대로 이어서 써요.
