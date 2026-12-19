@@ -55,6 +55,14 @@ When a new version comes out, install it the same way. Your saved connections an
 
 tern runs the Codex, Claude Code and Antigravity installed on your computer, with the accounts you signed in to. The first time you open it, the `Providers` section of Settings can install each agent and sign you in.
 
+## Code map
+
+The desktop app is built with Rust and [GPUI](https://gpui.rs). The [Rust server](docs/server.md) manages threads, Git and terminals, and runs Codex and ACP agents. Claude Code runs through a [Node.js adapter](bridge/) on the [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk).
+
+[![tern code map](https://raw.githubusercontent.com/terndotdev/tern/crate-map/crate-map.svg)](https://raw.githubusercontent.com/terndotdev/tern/crate-map/crate-map.svg)
+
+The desktop app is on the left, and the server and the Claude adapter are on the right. Each block's area is its number of lines of code, and each thin line inside a file is one line of code. Read the map alongside [what each crate does and depends on](docs/crates.md). CI redraws it with [its script](scripts/crate-map.py) each time a change lands on `main`.
+
 ## Feedback
 
 Found a bug or want a feature? Tell us in [Issues](https://github.com/terndotdev/tern/issues). If you want to contribute code, read [CONTRIBUTING.md](CONTRIBUTING.md) first.

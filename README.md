@@ -55,6 +55,14 @@ macOS는 Apple Silicon Mac을 지원해요. 앱은 Apple의 공증을 거쳐서 
 
 tern은 컴퓨터에 설치된 Codex, Claude Code, Antigravity를 실행하고 각 에이전트에 로그인해 둔 계정을 그대로 써요. 처음 열면 설정의 `에이전트` 항목에서 설치와 로그인을 할 수 있어요.
 
+## 코드 지도
+
+데스크톱 앱은 Rust와 [GPUI](https://gpui.rs)로 만들었어요. [Rust 서버](docs/server.md)가 스레드, Git, 터미널을 관리하고 Codex와 ACP 에이전트를 실행해요. Claude Code는 [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk)를 사용하는 [Node.js 어댑터](bridge/)를 거쳐 실행해요.
+
+[![tern 코드 지도](https://raw.githubusercontent.com/terndotdev/tern/crate-map/crate-map.svg)](https://raw.githubusercontent.com/terndotdev/tern/crate-map/crate-map.svg)
+
+왼쪽은 데스크톱 앱이고 오른쪽은 서버와 Claude 어댑터예요. 블록의 넓이는 코드 줄 수를 나타내요. 파일 안의 가는 선 하나가 코드 한 줄이에요. [크레이트별 역할과 의존성](docs/crates.md)을 보면서 지도를 읽을 수 있어요. CI가 `main`에 변경 사항이 합쳐질 때마다 [생성 스크립트](scripts/crate-map.py)로 지도를 다시 그려요.
+
 ## 피드백
 
 버그를 찾았거나 원하는 기능이 있으면 [이슈](https://github.com/terndotdev/tern/issues)로 알려 주세요. 코드로 기여하고 싶다면 [CONTRIBUTING.md](CONTRIBUTING.md)를 먼저 읽어 주세요.
