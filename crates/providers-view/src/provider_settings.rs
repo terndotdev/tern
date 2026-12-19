@@ -2162,6 +2162,8 @@ pub fn server_text(message: &str, cx: &App) -> String {
         Some(KnownMessage::AcpRuntimeMissing) => pt.acp_runtime_missing.to_owned(),
         Some(KnownMessage::AcpAuthFailed) => pt.acp_auth_failed.to_owned(),
         Some(KnownMessage::GoogleUnchecked) => pt.google_unchecked.to_owned(),
+        Some(KnownMessage::GoogleVersionRequired) => pt.google_version_required.to_owned(),
+        Some(KnownMessage::GoogleProfileMissing) => pt.google_profile_missing.to_owned(),
         Some(KnownMessage::GoogleSignInExpired) => pt.google_sign_in_expired.to_owned(),
         Some(KnownMessage::GoogleSignInFailed) => pt.google_sign_in_failed.to_owned(),
         Some(KnownMessage::GoogleSignInCancelled) => pt.google_sign_in_cancelled.to_owned(),
