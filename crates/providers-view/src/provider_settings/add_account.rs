@@ -25,6 +25,8 @@ use crate::host::{AccountRequest, ProvidersShown};
 use crate::text::t;
 use tern_ui::look::{self, Lucide};
 
+pub(super) mod shadow;
+
 enum Stage {
     /// The account's name, before anything is saved.
     Name,
@@ -47,6 +49,7 @@ pub struct AddAccount {
     service: Service,
     name: Entity<InputState>,
     stage: Stage,
+    shadow: shadow::Flow,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -63,10 +66,14 @@ pub(super) fn open(server: AccountServer, service: Service, window: &mut Window,
         let state = form.read(cx);
         let title: SharedString = match (&state.stage, service) {
             (Stage::Setup { display_name, .. }, _) => display_name.clone().into(),
+            (Stage::Name, _) if state.shadow.started() => {
+                state.name.read(cx).value().to_string().into()
+            }
             (Stage::Name, Service::Google) => pt.add_google_account_title.into(),
             (Stage::Name, _) => pt.add_codex_title.into(),
         };
         let footer = match &state.stage {
+            Stage::Name if state.shadow.started() => state.shadow_footer(&form, cx),
             Stage::Name => {
                 let blank = state.name.read(cx).value().trim().is_empty();
                 let connected = state.server.current(cx).is_some();
@@ -123,15 +130,20 @@ impl AddAccount {
                 }
             }),
             cx.observe_global_in::<ProvidersShown>(window, |this, window, cx| {
+                this.bind_shadow(cx);
                 this.advance(window, cx);
                 cx.notify();
             }),
         ];
+        if service == Service::Codex {
+            Self::check_support(&server, cx);
+        }
         Self {
             server,
             service,
             name,
             stage: Stage::Name,
+            shadow: shadow::Flow::default(),
             error: None,
             _subscriptions: subscriptions,
         }
@@ -147,6 +159,10 @@ impl AddAccount {
             return;
         };
         let name = self.name.read(cx).value().to_string();
+        if self.shadow.selected {
+            self.create_shadow(&name, cx);
+            return;
+        }
         let Some(mut account) = accounts::new_account(self.service, &name, &state.saved) else {
             return;
         };
@@ -385,7 +401,11 @@ impl Render for AddAccount {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pt = pt(cx);
         let theme = cx.theme();
+        if self.shadow.started() {
+            return self.shadow_progress(cx);
+        }
         let body = match self.service {
+            Service::Codex if self.shadow.selected => pt.shadow_intro,
             Service::Google => pt.add_google_account_body,
             _ => pt.add_codex_body,
         };
@@ -455,6 +475,9 @@ impl Render for AddAccount {
         };
         v_flex()
             .gap_4()
+            .when(self.shadow.supported, |this| {
+                this.child(self.shadow_choice(cx))
+            })
             .child(
                 div()
                     .text_sm()
@@ -467,5 +490,6 @@ impl Render for AddAccount {
                     .clone()
                     .map(|error| div().text_xs().text_color(theme.danger).child(error)),
             )
+            .into_any_element()
     }
 }

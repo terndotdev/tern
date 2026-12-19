@@ -707,6 +707,11 @@ impl ProvidersView {
         let id = instance.id.clone();
         let saved = state.saved.get(&id);
         let provider = settings::provider(providers, &id);
+        let shadow = service == Service::Codex
+            && add_account::shadow::issued(&id)
+            && saved.is_some_and(|row| {
+                row["driver"] == "codex" && row["config"]["setupMode"] == "shadow"
+            });
         let title: SharedString = if primary {
             name(service).into()
         } else {
@@ -733,7 +738,8 @@ impl ProvidersView {
         // What the server said is wrong, under the header.
         let detail = provider
             .filter(|_| {
-                enabled
+                !shadow
+                    && enabled
                     && !matches!(
                         status,
                         Status::SignedIn
@@ -756,6 +762,9 @@ impl ProvidersView {
             })
             .or_else(|| {
                 // Upstream's words when the server gives none.
+                if shadow {
+                    return None;
+                }
                 let fallback = match status {
                     Status::NotInstalled => pt.not_installed_detail,
                     Status::NeedsAttention => pt.attention_detail,
@@ -958,27 +967,42 @@ impl ProvidersView {
                             }),
                         )
                     })
-                    .child(
-                        Switch::new(SharedString::from(format!("enabled-{}", id)))
-                            .checked(enabled)
-                            .disabled(!state.connected)
-                            .tooltip(pt.enabled)
-                            .on_change(move |on, _, cx| {
-                                let value = settings::with_enabled(
-                                    switch_saved.as_ref(),
-                                    &switch_driver,
-                                    *on,
-                                );
-                                host::save_provider_instance(&switch_id, value, cx);
-                            }),
-                    ),
+                    .when(!shadow, |this| {
+                        this.child(
+                            Switch::new(SharedString::from(format!("enabled-{}", id)))
+                                .checked(enabled)
+                                .disabled(!state.connected)
+                                .tooltip(pt.enabled)
+                                .on_change(move |on, _, cx| {
+                                    let value = settings::with_enabled(
+                                        switch_saved.as_ref(),
+                                        &switch_driver,
+                                        *on,
+                                    );
+                                    host::save_provider_instance(&switch_id, value, cx);
+                                }),
+                        )
+                    }),
             );
 
         let mut rows: Vec<AnyElement> = Vec::new();
         // The accounts follow Claude's sign-in, or stand in for it.
         let mut accounts =
             (service == Service::Claude).then(|| self.accounts.clone().into_any_element());
-        if let Some(provider) = provider {
+        if shadow {
+            if status != Status::SignedIn {
+                rows.push(
+                    div()
+                        .px_4()
+                        .pb_3()
+                        .child(add_account::shadow::instructions(&id, state.local, cx))
+                        .into_any_element(),
+                );
+            }
+            if let Some(provider) = provider {
+                rows.push(self.models_row(&id, provider, cx));
+            }
+        } else if let Some(provider) = provider {
             let codex_mode = settings::codex_mode(saved);
             if service == Service::Codex && primary {
                 rows.push(self.codex_mode_row(&id, saved, codex_mode, busy, cx));

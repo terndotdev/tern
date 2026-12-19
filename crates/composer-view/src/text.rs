@@ -8,6 +8,10 @@ use tern_core::command::Attempt;
 use tern_l10n::Locale;
 use tern_protocol::command::BACKGROUND_WORK_REFUSAL;
 
+const CODEX_SWITCH: &str =
+    "Could not verify the Codex account switch. Check the selected provider and try again.";
+const CODEX_RESUME: &str = "A turn cannot resume in a different Codex home. Send a new message.";
+
 const SEND_MODIFIER: &str = if cfg!(target_os = "linux") {
     "Ctrl"
 } else {
@@ -63,6 +67,8 @@ pub struct Text {
     pub could_not_send: fn(&str) -> String,
     pub could_not_change: fn(&str) -> String,
     pub could_not_do_that: fn(&str) -> String,
+    codex_switch: &'static str,
+    codex_resume: &'static str,
     /// What the server's `BACKGROUND_WORK_REFUSAL` says.
     pub background_work_refusal: &'static str,
     pub attach_error: fn(&AttachError) -> String,
@@ -138,6 +144,10 @@ impl Text {
     fn reason<'a>(&self, reason: &'a str) -> &'a str {
         if reason.ends_with(BACKGROUND_WORK_REFUSAL) {
             self.background_work_refusal
+        } else if reason.ends_with(CODEX_SWITCH) {
+            self.codex_switch
+        } else if reason.ends_with(CODEX_RESUME) {
+            self.codex_resume
         } else {
             reason
         }
@@ -171,6 +181,8 @@ static EN: Text = Text {
     could_not_send: |reason| format!("Could not send: {reason}"),
     could_not_change: |reason| format!("Could not make the change: {reason}"),
     could_not_do_that: |reason| format!("Could not do that: {reason}"),
+    codex_switch: CODEX_SWITCH,
+    codex_resume: CODEX_RESUME,
     background_work_refusal: "Background work is still running in this thread, and this change would end it. Wait for it to finish or stop it, then try again.",
     attach_error: AttachError::to_string,
     question_takes_no_files: "This question cannot accept attachments.",
@@ -264,6 +276,8 @@ static KO: Text = Text {
     could_not_send: |reason| format!("보내지 못했어요: {reason}"),
     could_not_change: |reason| format!("변경하지 못했어요: {reason}"),
     could_not_do_that: |reason| format!("실행하지 못했어요: {reason}"),
+    codex_switch: "Codex 계정 전환을 확인하지 못했어요. 선택한 제공자를 확인한 뒤 다시 시도하세요.",
+    codex_resume: "다른 Codex 홈에서는 이전 작업을 이어갈 수 없어요. 새 메시지를 보내세요.",
     background_work_refusal: "이 스레드에서 백그라운드 작업이 실행 중이에요. 지금 변경하면 작업이 중단돼요. 작업이 끝나길 기다리거나 중지한 뒤 다시 시도하세요.",
     question_takes_no_files: "이 질문에는 파일을 첨부할 수 없어요.",
     attach_error: |error| match error {
@@ -355,6 +369,24 @@ static KO: Text = Text {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_complete_codex_refusals_are_translated() {
+        for locale in [Locale::English, Locale::Korean] {
+            let t = text(locale);
+            for (reason, expected) in [
+                (CODEX_SWITCH, t.codex_switch),
+                (CODEX_RESUME, t.codex_resume),
+            ] {
+                assert_eq!(
+                    t.failed(Attempt::Message, &format!("server: {reason}")),
+                    (t.could_not_send)(expected)
+                );
+                let other = format!("{reason} More information.");
+                assert_eq!(t.reason(&other), other);
+            }
+        }
+    }
 
     #[test]
     fn a_failure_says_what_did_not_happen() {

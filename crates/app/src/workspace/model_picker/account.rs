@@ -1,4 +1,4 @@
-//! Confirm a change of Google profile against the conversation the next message continues.
+//! Confirm a change of Google profile or Codex home against the conversation the next message continues.
 
 use super::*;
 use std::rc::Rc;
@@ -8,12 +8,14 @@ use tern_protocol::thread::{ProviderThread, Run, RunStatus, ThreadProjection, Tu
 
 struct Text {
     title: &'static str,
+    codex_title: &'static str,
     body: fn(&str) -> String,
     switch: &'static str,
     retry: &'static str,
 }
 
 const EN: Text = Text {
+    codex_title: "Switch Codex accounts?",
     title: "Switch Google accounts?",
     body: |name| {
         format!(
@@ -25,6 +27,7 @@ const EN: Text = Text {
 };
 
 const KO: Text = Text {
+    codex_title: "Codex 계정을 전환할까요?",
     title: "Google 계정을 전환할까요?",
     body: |name| {
         format!(
@@ -155,6 +158,48 @@ impl Pending {
 }
 
 impl Workspace {
+    // Ordinary Codex model changes do not need a loaded conversation. Check
+    // the actual conversation too, since the selection may have changed
+    // several times since the last message.
+    pub(super) fn needs_account_check(
+        &self,
+        id: &ThreadId,
+        choice: &ModelChoice,
+        cx: &App,
+    ) -> bool {
+        match choice.driver.as_deref() {
+            Some("antigravity") => true,
+            Some("codex") => {
+                self.codex_home(&choice.instance_id)
+                    || self.picked().is_some_and(|(_, selection, _)| {
+                        selection.0["instanceId"]
+                            .as_str()
+                            .is_some_and(|id| self.codex_home(id))
+                    })
+                    || self
+                        .thread_view
+                        .read(cx)
+                        .conversation_for(id)
+                        .is_some_and(|p| {
+                            p.provider_threads.iter().any(|t| {
+                                t.provider_instance_id
+                                    .as_deref()
+                                    .is_some_and(|id| self.codex_home(id))
+                            })
+                        })
+            }
+            _ => false,
+        }
+    }
+
+    fn codex_home(&self, id: &str) -> bool {
+        self.servers
+            .active()
+            .and_then(|server| server.config.as_ref())
+            .and_then(|config| config.settings.provider_instances.get(id))
+            .is_some_and(|row| row["driver"] == "codex" && row["config"]["setupMode"] == "shadow")
+    }
+
     // Err means the source or destination cannot be verified. A verified
     // choice that needs no confirmation returns Ok(None).
     fn account_switch(
@@ -193,7 +238,16 @@ impl Workspace {
             .or_else(|| provider(instance)?.driver.as_deref())
             .filter(|s| !s.is_empty())
             .ok_or(())?;
-        if driver != "antigravity" {
+        if choice.driver.as_deref() == Some("codex") {
+            if driver != "codex"
+                || !(self.codex_home(instance) || self.codex_home(&choice.instance_id))
+            {
+                return Ok(None);
+            }
+            if provider(instance).and_then(|p| p.driver.as_deref()) != Some(driver) {
+                return Err(());
+            }
+        } else if driver != "antigravity" {
             return Ok(None);
         }
         let server = self.servers.active().ok_or(())?;
@@ -264,7 +318,11 @@ impl Workspace {
                 window.open_alert_dialog(cx, move |alert, _, cx| {
                     let (workspace, pending) = (workspace.clone(), pending.clone());
                     tern_ui::surfaces::alert(alert, cx)
-                        .title(text.title)
+                        .title(if pending.choice.driver.as_deref() == Some("codex") {
+                            text.codex_title
+                        } else {
+                            text.title
+                        })
                         .description((text.body)(&pending.choice.provider))
                         .ok_text(text.switch)
                         .cancel_text(t(cx).cancel)
