@@ -5,13 +5,8 @@ name: macOS release
 # release and with the hardened runtime, and tests it: its bundled tern-server
 # and Claude adapter start and answer, and only then is it packed into
 # tern-macos-arm64.dmg and the mounted image checked. A manual run stops
-# there. On a release tag, `sign` takes the tested app without rebuilding it,
-# signs it with the Developer ID certificate in the `release` environment,
-# notarizes it until the date in .github/release-platforms.json, packs and
-# signs the image, writes SHA256SUMS-macos and its signature, and hands the
-# macos-release artifact to release.yml's draft job by ID. This workflow only
-# reads the repository: the draft job alone writes to the release (docs/ci.md,
-# "Release workflow").
+# there. On a release tag, release.yml's release-macos job takes the tested
+# app and checks its digest before signing it.
 
 on:
   workflow_call:
@@ -25,13 +20,16 @@ on:
         type: string
         required: true
       upload-artifacts:
-        description: Sign and hand off the tested app from a release tag
+        description: Hand off the tested app from a release tag
         type: boolean
         default: false
     outputs:
-      artifact-id:
-        description: Signed macos-release artifact ID, empty for a build-only run
-        value: ${{ jobs.sign.outputs.artifact-id }}
+      handoff-id:
+        description: Tested app artifact ID on a release tag
+        value: ${{ jobs.build.outputs.handoff-id }}
+      app-sha256:
+        description: SHA-256 of the tested app archive
+        value: ${{ jobs.build.outputs.app-sha256 }}
 
 permissions:
   contents: read
@@ -90,7 +88,7 @@ jobs:
           node-version: 26.13.1
           package-manager-cache: false
       # Signed ad hoc with the hardened runtime: what the test below runs is
-      # what `sign` signs again with the certificate.
+      # what `release-macos` signs again with the certificate.
       - run: ./scripts/bundle-macos.sh
         env:
           TERN_SIGN_IDENTITY: "-"
@@ -109,13 +107,13 @@ jobs:
             node scripts/smoke-server.mjs "$app/Contents/MacOS/tern-server" "$app/Contents/Resources/bridge" "$RUNNER_TEMP/smoke"
       # Runs only after the smoke check passed, on the app it tested. The
       # script mounts the image and checks it again for the SDK. On a release
-      # tag `sign` packs the image again from the signed app.
+      # tag `release-macos` packs the image again from the signed app.
       - name: Pack and check the disk image
         env:
           VERSION: ${{ inputs.version }}
         run: ./scripts/bundle-macos-dmg.sh target/release/tern.app "$VERSION" "$RUNNER_TEMP/macos-build/tern-macos-arm64.dmg"
       # ditto keeps the bundle's symlinks, modes and signature, which an
-      # artifact's zip would not. The digest lets `sign` check that it signs
+      # artifact's zip would not. The digest lets the signer check it signs
       # these bytes.
       - name: Pack the tested app for signing
         if: inputs.upload-artifacts
@@ -135,94 +133,3 @@ jobs:
           path: ${{ runner.temp }}/macos-handoff/tern.app.zip
           if-no-files-found: error
           retention-days: 1
-
-  # The contract's sign stage: only on a release tag, in the `release`
-  # environment, whose secrets nothing else reads. A missing secret or a
-  # failed check fails it before anything is uploaded.
-  sign:
-    if: inputs.upload-artifacts
-    needs: build
-    runs-on: macos-latest
-    timeout-minutes: 90
-    environment: release
-    outputs:
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
-    steps:
-      - name: Validate release inputs
-        env:
-          SOURCE_SHA: ${{ inputs.ref }}
-          VERSION: ${{ inputs.version }}
-          HANDOFF_ID: ${{ needs.build.outputs.handoff-id }}
-          APP_SHA256: ${{ needs.build.outputs.app-sha256 }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != "refs/tags/v$VERSION" || "$GITHUB_SHA" != "$SOURCE_SHA" ]]; then
-            echo 'A signed release needs the matching release tag and commit.' >&2
-            exit 1
-          fi
-          if [[ ! "$HANDOFF_ID" =~ ^[1-9][0-9]*$ || ! "$APP_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo 'The tested app handoff or its digest is missing.' >&2
-            exit 1
-          fi
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          artifact-ids: ${{ needs.build.outputs.handoff-id }}
-          path: ${{ runner.temp }}/macos-handoff
-      - name: Unpack the tested app
-        env:
-          SOURCE_SHA: ${{ inputs.ref }}
-          APP_SHA256: ${{ needs.build.outputs.app-sha256 }}
-        run: |
-          set -euo pipefail
-          if [[ "$(git rev-parse HEAD)" != "$SOURCE_SHA" ]]; then
-            echo 'The signing checkout does not match the tested commit.' >&2
-            exit 1
-          fi
-          cd "$RUNNER_TEMP/macos-handoff"
-          if [[ "$(find . -mindepth 1 -print)" != ./tern.app.zip || -L tern.app.zip ]]; then
-            echo 'The tested app handoff holds unexpected files.' >&2
-            exit 1
-          fi
-          echo "$APP_SHA256  tern.app.zip" | shasum -a 256 --check --strict
-          ditto -x -k tern.app.zip "$RUNNER_TEMP/macos-signing"
-          if [[ "$(cd "$RUNNER_TEMP/macos-signing" && find . -mindepth 1 -maxdepth 1 -print)" != ./tern.app ]]; then
-            echo 'The tested app handoff does not hold tern.app alone.' >&2
-            exit 1
-          fi
-      - name: Sign, notarize and pack the tested app
-        env:
-          VERSION: ${{ inputs.version }}
-          MACOS_SIGNING_KEYCHAIN: ${{ runner.temp }}/tern-release.keychain-db
-          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
-          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
-          MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
-        run: |
-          ./scripts/sign-macos-release.sh "$RUNNER_TEMP/macos-signing/tern.app" "$VERSION" \
-            "$RUNNER_TEMP/macos-release"
-      - name: Write and sign the checksums
-        env:
-          RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
-        run: ./scripts/sign-release-checksums.sh "$RUNNER_TEMP/macos-release" macos
-      - name: Upload the signed macOS release assets
-        id: upload
-        uses: actions/upload-artifact@v7
-        with:
-          name: macos-release
-          path: ${{ runner.temp }}/macos-release/
-          if-no-files-found: error
-          overwrite: true
-      # The script deletes its keychain itself; this covers a run cancelled
-      # or timed out before it could.
-      - name: Delete the signing keychain and directories
-        if: always()
-        run: |
-          keychain="$RUNNER_TEMP/tern-release.keychain-db"
-          if [[ -e "$keychain" ]]; then
-            security delete-keychain "$keychain" || rm -f -- "$keychain"
-          fi
-          rm -rf -- "$RUNNER_TEMP/macos-handoff" "$RUNNER_TEMP/macos-signing" "$RUNNER_TEMP/macos-release"
