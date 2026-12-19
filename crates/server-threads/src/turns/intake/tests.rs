@@ -1,6 +1,8 @@
 //! How an agent's message joins a thread whose run is under way (#531): a report another thread
 //! queued reaches a turn that runs and takes a steer as it runs, and waits anywhere else.
 
+use serde_json::json;
+
 use super::*;
 use crate::db::Database;
 

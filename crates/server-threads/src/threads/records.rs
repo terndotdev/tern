@@ -5,6 +5,7 @@
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::Value;
 use tern_server_projection::reads::rendered_attachment_id;
+use tern_server_threads_model::threads::work;
 
 use crate::assets;
 
@@ -115,11 +116,10 @@ pub fn ends_background_work<'a>(
         )?
         .query_map([thread_id], |row| row.get::<_, Option<String>>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(running.iter().any(|session| {
-        session
-            .as_deref()
-            .is_none_or(|session| sessions.contains(&session))
-    }))
+    Ok(work::ends_background(
+        running.iter().map(Option::as_deref),
+        &sessions,
+    ))
 }
 
 /// The settle check's `awaitedSessionWork`: whether the background work
@@ -133,26 +133,11 @@ pub fn awaited_background_work(
     active_provider_thread_id: Option<&str>,
     runs: &[Run],
 ) -> rusqlite::Result<bool> {
-    if runs
-        .iter()
-        .any(|run| matches!(run.status.as_str(), "preparing" | "starting" | "running"))
-    {
-        return Ok(false);
-    }
-    let latest = runs
-        .iter()
-        .filter(|run| run.status != "queued")
-        .max_by_key(|run| run.ordinal);
-    if !latest.is_some_and(|run| {
-        matches!(
-            run.status.as_str(),
-            "cancelled" | "completed" | "failed" | "interrupted" | "waiting"
-        )
-    }) {
+    if !work::may_await_background_work(runs) {
         return Ok(false);
     }
     let decode = |stored: String| serde_json::from_str::<Value>(&stored).ok();
-    let mut listed = std::collections::HashSet::new();
+    let mut awaited = work::Awaited::default();
     let provider_threads: Vec<Value> = transaction
         .prepare_cached(
             "SELECT payload_json FROM orchestration_v2_projection_provider_threads \
@@ -166,28 +151,9 @@ pub fn awaited_background_work(
         .into_iter()
         .filter_map(decode)
         .collect();
-    for task in provider_threads
-        .iter()
-        .filter_map(|thread| thread["pendingBackgroundTasks"].as_array())
-        .flatten()
-    {
-        let Some(id) = task["taskId"].as_str().filter(|id| !id.is_empty()) else {
-            continue;
-        };
-        if !listed.insert(id.to_owned()) {
-            continue;
-        }
-        // A kind upstream does not know decodes as a background task.
-        let command = matches!(task["kind"].as_str(), Some("command" | "monitor"));
-        if task["awaited"] == true || !command {
-            return Ok(true);
-        }
+    if awaited.tasks_hold(&provider_threads) {
+        return Ok(true);
     }
-    let rolled_back: Vec<&str> = runs
-        .iter()
-        .filter(|run| run.status == "rolled_back")
-        .map(|run| run.id.as_str())
-        .collect();
     let items: Vec<Value> = transaction
         .prepare_cached(
             "SELECT payload_json FROM orchestration_v2_projection_turn_items \
@@ -200,30 +166,7 @@ pub fn awaited_background_work(
         .into_iter()
         .filter_map(decode)
         .collect();
-    for item in &items {
-        let kind = item["type"].as_str().unwrap_or_default();
-        if (kind == "subagent" && item["origin"] == "app_owned")
-            || (kind == "dynamic_tool" && item["input"]["persistent"] == true)
-            || item["runId"]
-                .as_str()
-                .is_some_and(|run| rolled_back.contains(&run))
-        {
-            continue;
-        }
-        let id = item["nativeItemRef"]["nativeId"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .or_else(|| item["id"].as_str())
-            .unwrap_or_default();
-        if !listed.insert(id.to_owned()) {
-            continue;
-        }
-        // Commands, monitors among them, never hold from an item.
-        if kind != "command_execution" {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(awaited.items_hold(&items, runs))
 }
 
 /// The thread's bound provider sessions, by `updated_at` then id.

@@ -2,7 +2,9 @@
 //! `dispatchThreadCreate`, `dispatchMessage`, `resolveDeliveryIntent`,
 //! `resolveMessageDispatchIntent`, `modelSwitchSince`, `usageLimitContinuation`, and the queue
 //! branch of `dispatchMessage`): the events and effects a command commits, or why it is refused,
-//! from the state `tern-server-threads` reads in its transaction.
+//! from the state `tern-server-threads` reads in its transaction, and the smaller checks
+//! `dispatchMessage` makes on the way (a declined retry, a Resume's shape, the queue tail's model,
+//! `/goal`, a retitle), asking for a read only when the check reaches it.
 
 use std::collections::HashSet;
 
@@ -1145,4 +1147,142 @@ pub fn queue(
         effects,
         ..Plan::default()
     })
+}
+
+/// Whether an effect worker's retry of a steer the provider declined is dropped: its thread was
+/// archived or deleted, or Stop reached the run it came from. `stop_reached` is asked only for a
+/// thread that is neither.
+pub fn declined_retry_dropped<E>(
+    thread: &Thread,
+    stop_reached: impl FnOnce() -> Result<bool, E>,
+) -> Result<bool, E> {
+    Ok(thread.archived() || thread.deleted() || stop_reached()?)
+}
+
+/// Whether a Resume (`manualContinuationOfRunId`) has the shape that starts at once: it neither
+/// queues, steers a run nor prepares a workspace first.
+pub fn resumes_at_once(queue: bool, explicit_steer: bool, prepares: bool) -> bool {
+    !queue && !explicit_steer && !prepares
+}
+
+/// The model a message runs on: the one a retried steer recorded, else the thread's.
+pub fn dispatch_selection(retried: Option<&Value>, thread: &Thread) -> Value {
+    retried
+        .or_else(|| thread.get("modelSelection"))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// `queueTailModelSelection`: a message that queues behind a run (`behind`) without parking for
+/// it waits only behind runs on its own model, `selection`, or ones that follow the thread's,
+/// such as an automatic message. `queued` pairs each queued run with its stored message.
+pub fn queue_tail_refused<'a>(
+    behind: bool,
+    parked: bool,
+    mut queued: impl Iterator<Item = (&'a Map<String, Value>, &'a Map<String, Value>)>,
+    selection: &Value,
+) -> bool {
+    behind
+        && !parked
+        && queued.any(|(run, stored)| {
+            !crate::threads::control::follows_thread_selection(stored)
+                && !selections_equal(run.get("modelSelection").unwrap_or(&Value::Null), selection)
+        })
+}
+
+/// `goalDriverFor`: a `/goal` command to a driver that tracks goals, which own mode refuses.
+pub fn goal_refused(text: &str, attachments: &[Value], driver: &str) -> bool {
+    commands::is_goal(text, attachments)
+        && matches!(driver, "codex" | "claudeAgent" | "antigravity")
+}
+
+/// Whether a fresh session drops a fork's pending context: a scheduled fresh run is a side
+/// conversation and keeps it.
+pub fn supersedes_fork(fresh: bool, scheduled: bool) -> bool {
+    fresh && !scheduled
+}
+
+/// Whether a message retitles its thread: one seeded with its first message, unless it was named
+/// before on purpose, and a person's message to a thread whose messages so far were only
+/// `/compact` or `/logout`, unless someone named it; never a maintenance command itself.
+/// `message_count` is asked only for a seeded message, and `only_maintenance` only when nothing
+/// before it decided.
+pub fn retitles<E>(
+    thread: &Thread,
+    title_seed: Option<&str>,
+    maintenance: bool,
+    created_by: &str,
+    message_count: impl FnOnce() -> Result<i64, E>,
+    only_maintenance: impl FnOnce() -> Result<bool, E>,
+) -> Result<bool, E> {
+    let seeds = match title_seed {
+        Some(seed) => message_count()? == 0 && !title_set_before_first_message(thread, seed),
+        None => false,
+    };
+    Ok(!maintenance
+        && (seeds
+            || (created_by == "user"
+                && thread.get("titleRenamed") != Some(&json!(true))
+                && only_maintenance()?)))
+}
+
+/// `onlyMaintenanceHistory`: the thread has user messages, and each is `/compact` or `/logout`.
+/// `messages` yields each message's text and attachments; it is read no further than the first
+/// that is not one.
+pub fn only_maintenance<E>(
+    messages: impl IntoIterator<Item = Result<(Option<String>, Vec<Value>), E>>,
+) -> Result<bool, E> {
+    let mut any = false;
+    for message in messages {
+        let (text, attachments) = message?;
+        if !commands::is_maintenance(text.as_deref().unwrap_or_default(), &attachments) {
+            return Ok(false);
+        }
+        any = true;
+    }
+    Ok(any)
+}
+
+/// `turnStartedModes`: the runtime and interaction modes a run's active attempt started in, full
+/// access when it recorded either one not.
+pub fn started_modes(recorded: Option<(Option<String>, Option<String>)>) -> (String, String) {
+    match recorded {
+        Some((Some(runtime), Some(interaction))) => (runtime, interaction),
+        _ => ("full-access".to_owned(), "default".to_owned()),
+    }
+}
+
+/// The `lastErrorClass` of the thread's shell, among the shells of active and archived threads.
+pub fn shell_last_error_class<'a>(
+    shells: impl IntoIterator<Item = &'a Value>,
+    thread_id: &str,
+) -> Option<String> {
+    shells
+        .into_iter()
+        .find(|shell| shell["id"].as_str() == Some(thread_id))
+        .and_then(|shell| shell["lastErrorClass"].as_str())
+        .map(str::to_owned)
+}
+
+/// A retried steer's stored message, which queues again: it no longer follows the thread's model
+/// when the retry recorded one (`selected`), and keeps the notice it showed.
+pub fn restore_retried(
+    events: &mut [Event],
+    message_id: &str,
+    selected: bool,
+    notification: Option<&Value>,
+) {
+    let Some(stored) = events.iter_mut().find(|event| {
+        event.kind == "message.updated" && event.payload.get("id") == Some(&json!(message_id))
+    }) else {
+        return;
+    };
+    if selected {
+        stored.payload.shift_remove("followsThreadSelection");
+    }
+    if let Some(notification) = notification {
+        stored
+            .payload
+            .insert("notification".into(), notification.clone());
+    }
 }

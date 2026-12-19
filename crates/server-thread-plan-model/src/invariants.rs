@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::threads::opens::record_open;
 
+mod continuations;
 mod control;
 mod decide;
 mod intake;
@@ -19,6 +20,7 @@ mod pull_request_watch;
 mod queue;
 mod steer;
 mod watches;
+mod work;
 
 const CASES: usize = 1_000;
 

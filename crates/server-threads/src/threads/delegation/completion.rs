@@ -33,8 +33,7 @@ use crate::threads::thread::{self, Thread};
 use crate::turns::ids;
 
 pub(crate) use tern_server_threads_model::threads::delegation::{
-    Child, Disposal, Progress, Record, at, completion_text, delivery_state, run_event, text,
-    wake_detail,
+    Child, Disposal, Progress, Record, at, completion_text, delivery_state, text, wake_detail,
 };
 
 pub(crate) fn rows(
