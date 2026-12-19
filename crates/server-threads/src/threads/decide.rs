@@ -21,9 +21,7 @@ use tern_server_threads_model::threads::decide::{
     user_queued_runs,
 };
 
-pub use tern_server_threads_model::threads::decide::{
-    detach_effect, detached_event, thread_event, unreadable,
-};
+pub use tern_server_threads_model::threads::decide::{thread_event, unreadable};
 pub use tern_server_threads_model::threads::plan::{
     Cascade, Effect, Event, Plan, Refusal, not_applied,
 };
