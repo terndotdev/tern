@@ -66,12 +66,12 @@ download() {
 		die "Could not download $1 for $tag."
 }
 
-download tern-linux-release.asc
-download SHA256SUMS
-download SHA256SUMS.sig
-gpg "${gpg_args[@]}" --import "$work/tern-linux-release.asc" >/dev/null 2>&1 ||
+download tern-release.asc
+download SHA256SUMS-linux
+download SHA256SUMS-linux.sig
+gpg "${gpg_args[@]}" --import "$work/tern-release.asc" >/dev/null 2>&1 ||
 	die 'Could not import the release key.'
-status="$(gpg "${gpg_args[@]}" --status-fd 1 --verify "$work/SHA256SUMS.sig" "$work/SHA256SUMS" 2>/dev/null)" ||
+status="$(gpg "${gpg_args[@]}" --status-fd 1 --verify "$work/SHA256SUMS-linux.sig" "$work/SHA256SUMS-linux" 2>/dev/null)" ||
 	die 'The release manifest signature is invalid.'
 # VALIDSIG gives the primary fingerprint even when a subkey signed. Require
 # GOODSIG as well, since an expired or revoked key can still give VALIDSIG.
@@ -92,7 +92,7 @@ digest="$(awk -v package="$package" '
 		if (count != 1 || digest == "") exit 1
 		print digest
 	}
-' "$work/SHA256SUMS")" || die "The signed manifest lacks a unique checksum for $package."
+' "$work/SHA256SUMS-linux")" || die "The signed manifest lacks a unique checksum for $package."
 download "$package"
 if ! (cd "$work" && printf '%s  %s\n' "$digest" "$package" | sha256sum --check --status); then
 	die "The downloaded package failed SHA-256 verification: $package."

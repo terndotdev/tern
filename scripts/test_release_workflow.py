@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/release.yml"
+LINUX_WORKFLOW = ROOT / ".github/workflows/release-linux.yml"
 MACOS_WORKFLOW = ROOT / ".github/workflows/release-macos.yml"
 CUT_WORKFLOW = ROOT / ".github/workflows/cut-release.yml"
 TAG_WORKFLOW = ROOT / ".github/workflows/tag-release.yml"
@@ -24,6 +25,9 @@ TAG = f"v{VERSION}"
 COMMIT = "a" * 40
 FINGERPRINT = "0123456789ABCDEF0123456789ABCDEF01234567"
 MACOS_ASSETS = ["SHA256SUMS-macos", "SHA256SUMS-macos.sig", "tern-macos-arm64.dmg"]
+DEB = f"tern-desktop_{VERSION}_amd64.deb"
+ARCH = f"tern-desktop-{VERSION}-1-x86_64.pkg.tar.zst"
+LINUX_ASSETS = ["SHA256SUMS-linux", "SHA256SUMS-linux.sig", "install-linux.sh", ARCH, DEB]
 HAS_GPG = all(shutil.which(tool) for tool in ("gpg", "gpgconf"))
 
 
@@ -69,7 +73,7 @@ class ReleaseSource(unittest.TestCase):
         return self.release_inputs("push", f"refs/tags/{TAG}", COMMIT, VERSION, ready, text or table())
 
     def test_matching_tag_releases_the_ready_platforms_with_their_table_assets(self):
-        for ready, expected in [("", []), ("macos", ["macos"])]:
+        for ready, expected in [("", []), ("macos", ["macos"]), ("macos linux", ["macos", "linux"])]:
             with self.subTest(ready=ready):
                 outputs = self.tag(ready)
                 self.assertEqual(outputs["ref"], COMMIT)
@@ -78,6 +82,7 @@ class ReleaseSource(unittest.TestCase):
                 release = json.loads(outputs["assets"])
                 self.assertEqual(list(release["assets"]), expected)
                 self.assertEqual(release["key"], {"asset": "tern-release.asc", "fingerprint": FINGERPRINT})
+        self.assertEqual(json.loads(self.tag("macos linux")["assets"])["assets"]["linux"], LINUX_ASSETS)
         self.assertEqual(json.loads(self.tag("macos")["assets"])["assets"]["macos"], MACOS_ASSETS)
 
     def test_versioned_asset_names_take_the_release_version(self):
@@ -90,11 +95,13 @@ class ReleaseSource(unittest.TestCase):
         for ready, message in [
             ("windows", "does not list"),
             ("macos macos", "twice"),
-            # Linux still ships SHA256SUMS until #729 moves it onto the contract.
-            ("linux", "not on the release contract"),
         ]:
             with self.subTest(ready=ready), self.assertRaisesRegex(ValueError, message):
                 self.tag(ready)
+
+        legacy = {"producer": "release-linux.yml", "signer": {}, "assets": ["SHA256SUMS", "SHA256SUMS.sig"]}
+        with self.assertRaisesRegex(ValueError, "not on the release contract"):
+            self.tag("linux", table(linux=legacy))
 
     def test_two_platforms_with_the_same_file_name_are_refused(self):
         clash = {"producer": "release-windows.yml", "signer": {},
@@ -180,18 +187,46 @@ class PlatformContract(unittest.TestCase):
             "      version: ${{ needs.validate.outputs.version }}",
             "      upload-artifacts: ${{ contains(fromJSON(needs.validate.outputs.platforms), 'macos') }}",
         ])
-        self.assertIn("    needs: [validate, release-macos]", job_lines(WORKFLOW, "draft"))
+        self.assertIn("    needs: [validate, release-macos, release-linux]", job_lines(WORKFLOW, "draft"))
 
-    def test_linux_smoke_only_receives_validated_inputs_without_secrets(self):
-        self.assertCountEqual(job_lines(WORKFLOW, "linux-smoke"), [
+    def test_build_linux_job_uses_validated_inputs_and_no_secrets(self):
+        self.assertIn('          READY_PLATFORMS: "macos linux"', job_lines(WORKFLOW, "validate"))
+        self.assertCountEqual(job_lines(WORKFLOW, "build-linux"), [
             "    needs: validate",
-            "    if: github.event_name == 'workflow_dispatch'",
             "    uses: ./.github/workflows/release-linux.yml",
             "    with:",
             "      ref: ${{ needs.validate.outputs.ref }}",
             "      version: ${{ needs.validate.outputs.version }}",
-            "      upload-artifacts: false",
+            "      upload-artifacts: ${{ contains(fromJSON(needs.validate.outputs.platforms), 'linux') }}",
         ])
+        workflow = LINUX_WORKFLOW.read_text()
+        for output in ("handoff-id", "deb-sha256", "arch-sha256"):
+            self.assertIn("value: ${{ jobs.build.outputs." + output + " }}", workflow)
+        self.assertNotIn("secrets.", workflow)
+        self.assertNotIn("environment:", workflow)
+        build = job_lines(LINUX_WORKFLOW, "build")
+        self.assertEqual(build[build.index("        id: handoff") - 1], "        if: inputs.upload-artifacts")
+
+    def test_only_the_linux_signing_step_reads_the_release_key_on_a_tag(self):
+        sign = job_lines(WORKFLOW, "release-linux")
+        for line in [
+            "    needs: [validate, build-linux]",
+            "    if: github.event_name == 'push' && github.ref_type == 'tag' && "
+            "contains(fromJSON(needs.validate.outputs.platforms), 'linux')",
+            "    environment: release",
+            "      artifact-id: ${{ steps.upload.outputs.artifact-id }}",
+            "          HANDOFF_ID: ${{ needs.build-linux.outputs.handoff-id }}",
+            "          DEB_SHA256: ${{ needs.build-linux.outputs.deb-sha256 }}",
+            "          ARCH_SHA256: ${{ needs.build-linux.outputs.arch-sha256 }}",
+            "          name: linux-release",
+        ]:
+            self.assertIn(line, sign)
+        self.assertNotIn("contents: write", "\n".join(sign))
+        self.assertEqual([line.strip() for line in sign if "secrets." in line], [
+            "RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}",
+        ])
+        step = sign.index("      - name: Sign the exact tested packages")
+        self.assertIn("secrets.RELEASE_SIGNING_PRIVATE_KEY", sign[step + 3])
 
     def test_only_the_macos_sign_job_reads_secrets_on_a_tag(self):
         workflow = MACOS_WORKFLOW.read_text()
@@ -216,11 +251,11 @@ class PlatformContract(unittest.TestCase):
             "          name: macos-release",
         ]:
             self.assertIn(line, sign)
-        self.assertEqual(WORKFLOW.read_text().count("environment: release"), 1)
+        self.assertEqual(WORKFLOW.read_text().count("environment: release"), 2)
         self.assertNotIn("contents: write", "\n".join(sign))
         self.assertIn("        if: always()", sign)
         self.assertIn("          ref: ${{ needs.validate.outputs.ref }}", sign)
-        for job in ["validate", "draft", "linux-smoke"]:
+        for job in ["validate", "draft", "build-linux"]:
             body = "\n".join(job_lines(WORKFLOW, job))
             self.assertNotIn("environment:", body)
             self.assertNotIn("secrets.", body)
@@ -228,12 +263,14 @@ class PlatformContract(unittest.TestCase):
     def test_draft_requires_success_from_each_enabled_signer(self):
         draft = job_lines(WORKFLOW, "draft")
         start = draft.index("    if: >-") + 1
-        self.assertEqual(draft[start:start + 4], [
+        self.assertEqual(draft[start:start + 5], [
             "      !cancelled() && !failure() && needs.validate.result == 'success' &&",
             "      github.event_name == 'push' && github.ref_type == 'tag' &&",
             "      needs.validate.outputs.platforms != '[]' &&",
             "      (!contains(fromJSON(needs.validate.outputs.platforms), 'macos') || "
-            "needs.release-macos.result == 'success')",
+            "needs.release-macos.result == 'success') &&",
+            "      (!contains(fromJSON(needs.validate.outputs.platforms), 'linux') || "
+            "needs.release-linux.result == 'success')",
         ])
 
 
@@ -252,9 +289,9 @@ class TestedArtifacts(unittest.TestCase):
 
     def test_passing_platform_jobs_hand_over_their_artifact_ids(self):
         jobs = {"release-macos": {"result": "success", "outputs": {"artifact-id": "123"}},
-                "release-windows": {"result": "success", "outputs": {"artifact-id": "456"}}}
+                "release-linux": {"result": "success", "outputs": {"artifact-id": "456"}}}
         self.assertEqual(self.require(["macos"], jobs), "ids=123\n")
-        self.assertEqual(self.require(["macos", "windows"], jobs), "ids=123,456\n")
+        self.assertEqual(self.require(["macos", "linux"], jobs), "ids=123,456\n")
 
     def test_failed_or_smoke_only_platform_job_stages_nothing(self):
         for job in [
@@ -266,8 +303,12 @@ class TestedArtifacts(unittest.TestCase):
             {"result": "success", "outputs": {"artifact-id": ""}},
             {"result": "success", "outputs": {"artifact-id": "0"}},
         ]:
-            with self.subTest(job=job), self.assertRaisesRegex(ValueError, "No tested macos artifact"):
-                self.require(["macos"], {"release-macos": job})
+            for platform, other in (("macos", "linux"), ("linux", "macos")):
+                jobs = {f"release-{platform}": job,
+                        f"release-{other}": {"result": "success", "outputs": {"artifact-id": "456"}}}
+                with self.subTest(platform=platform, job=job):
+                    with self.assertRaisesRegex(ValueError, f"No tested {platform} artifact"):
+                        self.require(["macos", "linux"], jobs)
         with self.assertRaisesRegex(ValueError, "No tested macos artifact"):
             self.require(["macos"], {})
 
@@ -369,6 +410,17 @@ class DraftRelease(unittest.TestCase):
                        key=b"another key")
         with self.assertRaisesRegex(ValueError, "differs from the other platforms"):
             self.local_assets(["macos", "windows"])
+
+    def test_linux_package_and_manifest_entry_are_both_required(self):
+        self.release["assets"]["linux"] = LINUX_ASSETS
+        write_platform(self.root / "macos-release", "macos", {self.dmg.name: self.dmg.read_bytes()})
+        linux = self.root / "linux-release"
+        write_platform(linux, "linux", {ARCH: b"arch", "install-linux.sh": b"installer"})
+        with self.assertRaisesRegex(ValueError, "Unexpected release asset list"):
+            self.local_assets(["macos", "linux"])
+        (linux / DEB).write_bytes(b"deb")
+        with self.assertRaisesRegex(ValueError, "SHA256SUMS-linux does not list exactly"):
+            self.local_assets(["macos", "linux"])
 
     def test_unknown_or_unvalidated_platforms_stage_nothing(self):
         for platforms in [[], ["windows"], ["macos", "macos"]]:
@@ -580,6 +632,40 @@ class SignedChecksums(unittest.TestCase):
 
     def local_assets(self):
         return workflow_step("Stage a draft release")["local_assets"](self.stage, ["macos"], self.release)
+
+    def test_both_signed_artifacts_stage_once_with_the_tested_package_digests(self):
+        root = self.stage.parent
+        macos = self.stage.rename(root / "macos-release")
+        result = self.sign(macos, self.fingerprint)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        packages = root / "packages"
+        tested = {}
+        for kind, name in [("deb", DEB), ("arch", ARCH)]:
+            path = packages / kind / name
+            path.parent.mkdir(parents=True)
+            path.write_bytes(f"tested {kind}".encode())
+            tested[name] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+        key = self.run_gpg("--armor", "--export-secret-subkeys", self.fingerprint)
+        result = subprocess.run(
+            [ROOT / "scripts/sign-linux-release.sh", packages, root / "linux-release", VERSION],
+            env={**self.env, "TERN_RELEASE_PLATFORMS": str(self.platforms), "RELEASE_SIGNING_PRIVATE_KEY": key},
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        outputs = ReleaseSource.release_inputs("push", f"refs/tags/{TAG}", COMMIT, VERSION,
+                                              "macos linux", self.platforms.read_text())
+        draft = workflow_step("Stage a draft release")
+        files = draft["local_assets"](root, json.loads(outputs["platforms"]), json.loads(outputs["assets"]))
+        gh = FakeGitHub()
+        with patch("builtins.print"):
+            draft["stage"](gh, TAG, COMMIT, files)
+            gh.releases[0]["body"] = "Linux preview"
+            draft["stage"](gh, TAG, COMMIT, files)
+        self.assertEqual(len(gh.releases), 1)
+        self.assertEqual(gh.releases[0]["body"], "Linux preview")
+        self.assertCountEqual(gh.uploads, [*MACOS_ASSETS, *LINUX_ASSETS, "tern-release.asc"])
+        self.assertEqual({a["name"]: a["digest"] for a in gh.assets if a["name"] in tested}, tested)
 
     def test_signed_checksums_pass_the_draft_checks(self):
         result = self.sign(self.stage, self.fingerprint)

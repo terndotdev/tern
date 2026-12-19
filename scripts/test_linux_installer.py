@@ -1,6 +1,7 @@
 """Exercise release signing and the installer with disposable keys and local files."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -72,9 +73,14 @@ class LinuxInstallerTest(unittest.TestCase):
 
     @classmethod
     def sign(cls, stage, fingerprint, key):
+        table = json.loads((SCRIPTS.parent / ".github/release-platforms.json").read_text())
+        table["release-key"]["fingerprint"] = fingerprint
+        platforms = cls.root / "platforms.json"
+        platforms.write_text(json.dumps(table))
         return subprocess.run(
-            [SCRIPTS / "sign-linux-release.sh", cls.packages, stage, VERSION, fingerprint],
-            env={**cls.env, "LINUX_SIGNING_PRIVATE_KEY": key}, capture_output=True, text=True, timeout=20,
+            [SCRIPTS / "sign-linux-release.sh", cls.packages, stage, VERSION],
+            env={**cls.env, "TERN_RELEASE_PLATFORMS": str(platforms), "RELEASE_SIGNING_PRIVATE_KEY": key},
+            capture_output=True, text=True, timeout=20,
         )
 
     def setUp(self):
@@ -146,6 +152,10 @@ class LinuxInstallerTest(unittest.TestCase):
     def test_installs_ubuntu_package_using_pinned_primary(self):
         result = self.install(fingerprint=self.fingerprint.lower())
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            (self.work / "downloads").read_text().splitlines(),
+            ["tern-release.asc", "SHA256SUMS-linux", "SHA256SUMS-linux.sig", DEB],
+        )
         self.assertEqual((self.work / "privileged").read_text(), f"apt\ninstall\n--reinstall\n{DEB}\n")
 
     def test_installs_arch_package_on_cachyos(self):
@@ -185,11 +195,16 @@ class LinuxInstallerTest(unittest.TestCase):
         self.assertNotIn(DEB, (self.work / "downloads").read_text())
 
     def test_missing_signature_fails_closed(self):
-        (self.assets / "SHA256SUMS.sig").unlink()
-        self.assert_rejected("Could not download SHA256SUMS.sig")
+        (self.assets / "SHA256SUMS-linux.sig").unlink()
+        self.assert_rejected("Could not download SHA256SUMS-linux.sig")
+
+    def test_invalid_signature_fails_before_package_download(self):
+        (self.assets / "SHA256SUMS-linux.sig").write_bytes(b"invalid signature")
+        self.assert_rejected("signature is invalid")
+        self.assertNotIn(DEB, (self.work / "downloads").read_text())
 
     def test_tampered_manifest_fails_closed(self):
-        with (self.assets / "SHA256SUMS").open("a") as manifest:
+        with (self.assets / "SHA256SUMS-linux").open("a") as manifest:
             manifest.write("tampered\n")
         self.assert_rejected("signature is invalid")
 
@@ -198,18 +213,22 @@ class LinuxInstallerTest(unittest.TestCase):
         self.assert_rejected("failed SHA-256 verification")
 
     def test_signed_manifest_covers_the_installer(self):
-        checksums = dict(
-            reversed(line.split()) for line in (self.assets / "SHA256SUMS").read_text().splitlines()
+        self.assertEqual(
+            {path.name for path in self.assets.iterdir()},
+            {DEB, ARCH, "install-linux.sh", "SHA256SUMS-linux", "SHA256SUMS-linux.sig", "tern-release.asc"},
         )
-        self.assertEqual(set(checksums), {DEB, ARCH, "install-linux.sh"})
+        checksums = dict(
+            reversed(line.split()) for line in (self.assets / "SHA256SUMS-linux").read_text().splitlines()
+        )
+        self.assertEqual(set(checksums), {DEB, ARCH, "install-linux.sh", "tern-release.asc"})
         for name, digest in checksums.items():
             self.assertEqual(hashlib.sha256((self.assets / name).read_bytes()).hexdigest(), digest)
 
     def test_signed_duplicate_package_checksum_fails_closed(self):
-        manifest = self.assets / "SHA256SUMS"
+        manifest = self.assets / "SHA256SUMS-linux"
         with manifest.open("a") as file:
             file.write(f"{hashlib.sha256((self.assets / DEB).read_bytes()).hexdigest()}  {DEB}\n")
-        signature = self.assets / "SHA256SUMS.sig"
+        signature = self.assets / "SHA256SUMS-linux.sig"
         signature.unlink()
         self.run_gpg("--local-user", self.fingerprint, "--detach-sign", "--output", str(signature), str(manifest))
         self.assert_rejected("lacks a unique checksum")
@@ -221,8 +240,8 @@ class LinuxInstallerTest(unittest.TestCase):
     def test_signer_requires_the_pinned_private_key(self):
         result = self.sign(self.work / "unsigned", self.other_fingerprint, self.secret)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("does not match", result.stderr)
-        self.assertFalse((self.work / "unsigned").exists())
+        self.assertIn("the one key the platform table pins", result.stderr)
+        self.assertFalse((self.work / "unsigned" / "SHA256SUMS-linux.sig").exists())
 
 
 if __name__ == "__main__":

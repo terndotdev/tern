@@ -62,7 +62,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 - Releases go out on Saturdays (KST). Each has a milestone named for its version, which holds the issues planned for it (`CONTRIBUTING.md`, "Issues").
 - Releases are tagged on `main`, with no release branches. How a release is cut, and how the macOS app is signed before and after notarization ends in March 2027, are in `docs/release.md`.
 - Bump with **Cut release** in Actions, which runs `./scripts/bump-version.sh` and opens the release pull request (`docs/release.md`). The script updates `Cargo.toml` and `Cargo.lock`. Do not edit the version by hand.
-- `.github/workflows/release.yml` smoke-tests the macOS bundle and Linux packages on manual runs from `main`. On release tags it validates the tag, smoke-tests the macOS bundle and stages a prerelease draft when tested packages are enabled and cleared for upload. A maintainer publishes the draft after review ([release handoff](docs/ci.md#release-workflow)). `./scripts/bundle-macos.sh --install` builds and copies `tern.app` to `/Applications` locally.
+- `.github/workflows/release.yml` smoke-tests the macOS bundle and Linux packages on manual runs from `main` without uploading. On a validated tag both platforms must pass testing and signing before the workflow stages a prerelease draft. For a stable macOS release, clear the prerelease flag before publishing and label Linux as a preview in the notes. Keep Linux installer links pinned to the tag and Linux-only releases marked as prereleases ([release handoff](docs/ci.md#release-workflow)). `./scripts/bundle-macos.sh --install` builds and copies `tern.app` to `/Applications` locally.
 
 ## Git
 
