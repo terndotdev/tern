@@ -65,7 +65,7 @@ strings! {
     token_help: "Save a token with access to contents and pull requests on this host.", "이 호스트의 저장소 콘텐츠와 풀 리퀘스트에 접근할 수 있는 토큰을 저장하세요.";
     token_saved: "A token is saved. Enter a new one to replace it.", "토큰이 저장되어 있어요. 새 토큰을 입력하면 바꿀 수 있어요.";
     token_placeholder: "New token", "새 토큰";
-    remove: "Remove", "삭제";
+    remove: "Remove", "제거";
     save: "Save", "저장";
     save_failed: "Could not save source control settings. Check the value and your server permissions.", "소스 관리 설정을 저장하지 못했어요. 입력한 값과 서버 권한을 확인하세요.";
     writing: "Commits & pull requests", "커밋과 풀 리퀘스트";

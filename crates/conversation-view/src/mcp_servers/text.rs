@@ -218,7 +218,7 @@ const KO: Text = Text {
     saved_value: "저장됨",
     secret: "비밀 값",
     not_secret: "일반 값",
-    remove_variable: "삭제",
+    remove_variable: "제거",
     enabled: "사용",
     enabled_help: "이제부터 시작하는 에이전트 세션에 이 서버를 연결해요.",
     name_empty: "이름을 입력하세요.",
