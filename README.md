@@ -34,38 +34,30 @@ Codex, Claude Code, Antigravity를 지원해요. 컴퓨터에 설치하고 로�
 
 ## 설치
 
-### macOS
+| 플랫폼 | 설치 방법 |
+| --- | --- |
+| macOS (Apple Silicon) | [tern-macos-arm64.dmg](https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg)를 열고 `tern.app`을 `Applications`로 끌어다 놓기 |
+| macOS (Intel) | [소스에서 빌드](#소스에서-빌드하기) |
+| Linux | [소스에서 빌드](#소스에서-빌드하기) (Ubuntu, Arch Linux 패키지 준비 중) |
+| Windows | 아직 지원하지 않아요 |
 
-Apple Silicon Mac용 디스크 이미지를 받아 설치하세요. Apple의 공증을 받은 앱이라 받은 뒤 바로 열려요.
-
-[tern-macos-arm64.dmg 내려받기](https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg)
-
-1. 디스크 이미지를 열고 `tern.app`을 `Applications` 폴더로 끌어다 놓으세요.
-2. `응용 프로그램` 폴더나 Spotlight에서 tern을 실행하세요.
-
-새 버전이 나오면 같은 방법으로 받아 기존 앱을 대치하세요. Intel Mac용 이미지는 아직 없어서, [소스에서 빌드](#소스에서-빌드하기)해야 해요.
-
-### Linux
-
-지금은 [소스에서 빌드](#소스에서-빌드하기)해서 실행할 수 있어요. Ubuntu와 Arch Linux용 패키지는 준비 중이에요.
-
-### Windows
-
-아직 지원하지 않아요.
+macOS 앱은 Apple의 공증을 받아서 받은 뒤 바로 열려요. 새 버전이 나오면 같은 방법으로 받아 기존 앱을 대치하세요.
 
 ### 에이전트 로그인
 
-tern을 쓰려면 에이전트가 하나 이상 설치되어 있고 로그인되어 있어야 해요.
+에이전트가 하나 이상 설치되어 있고 로그인되어 있어야 해요.
 
-- **Codex:** [Codex CLI](https://developers.openai.com/codex/cli)를 설치하고 `codex login`을 실행하세요.
-- **Claude Code:** [Claude Code](https://claude.com/product/claude-code)와 Node.js 22.18 이상을 설치하고 `claude auth login`을 실행하세요. Claude Agent SDK는 처음 쓸 때 tern이 설치를 안내해요.
-- **Antigravity:** Antigravity를 설치하고 `agy` 명령을 쓸 수 있게 해 두세요.
+| 에이전트 | 설치 | 로그인 |
+| --- | --- | --- |
+| Codex | [Codex CLI](https://developers.openai.com/codex/cli) | `codex login` |
+| Claude Code | [Claude Code](https://claude.com/product/claude-code), Node.js 22.18 이상 | `claude auth login` |
+| Antigravity | Antigravity | `agy` 명령을 쓸 수 있게 해 두기 |
 
-설치한 도구를 tern이 찾지 못하면 설정에서 경로를 직접 지정할 수 있어요.
+Claude Agent SDK는 Claude를 처음 쓸 때 tern이 설치를 안내해요. 설치한 도구를 tern이 찾지 못하면 설정에서 경로를 직접 지정할 수 있어요.
 
 ### 받은 파일 검증하기
 
-릴리스마다 `SHA256SUMS-macos`와 그 서명 `SHA256SUMS-macos.sig`, 서명 키 `tern-release.asc`가 함께 올라가요. 릴리스 서명 키의 지문은 아래와 같아요.
+릴리스마다 `SHA256SUMS-macos`, 그 서명 `SHA256SUMS-macos.sig`, 서명 키 `tern-release.asc`가 함께 올라가요. 릴리스 서명 키의 지문은 아래와 같아요.
 
 ```text
 B796 37B7 0295 E3DE 97E0  E815 729C 5633 9AF5 D111
@@ -75,8 +67,12 @@ B796 37B7 0295 E3DE 97E0  E815 729C 5633 9AF5 D111
 
 Git과 [rustup](https://rustup.rs)을 설치하세요. rustup이 [프로젝트의 Rust 버전](rust-toolchain.toml)을 알아서 골라요.
 
-- **macOS:** Metal 셰이더 컴파일러가 들어 있는 Xcode가 필요해요.
-- **Linux:** GTK 4.10 이상(Wayland 백엔드 포함)과 WebKitGTK 6.0(2.40 이상) 개발 패키지가 필요해요. Debian과 Ubuntu에서 설치할 패키지는 [이 목록](scripts/ci-gpui-packages.sh)에 있어요. 저장한 서버 연결을 다시 쓰려면 Secret Service를 제공하는 키링이 필요해요([자세히](docs/server.md#credential-storage-on-linux)).
+| OS | 필요한 것 |
+| --- | --- |
+| macOS | Metal 셰이더 컴파일러가 들어 있는 Xcode |
+| Linux | GTK 4.10 이상(Wayland 백엔드 포함), WebKitGTK 6.0(2.40 이상) 개발 패키지. Debian과 Ubuntu는 [패키지 목록](scripts/ci-gpui-packages.sh) 참고 |
+
+Linux에서 저장한 서버 연결을 다시 쓰려면 Secret Service를 제공하는 키링이 필요해요([자세히](docs/server.md#credential-storage-on-linux)).
 
 ```bash
 git clone https://github.com/terndotdev/tern.git && cd tern
