@@ -329,13 +329,7 @@ fn render_section<H: Host>(
 /// text, then its label in 13px medium text at 80%. Whatever follows sits
 /// at its end.
 pub fn row(icon: Icon, label: impl IntoElement, cx: &App) -> Div {
-    let muted = cx.theme().muted_foreground;
-    let icon = icon
-        .size_4()
-        .flex_none()
-        .text_color(muted)
-        .into_any_element();
-    row_with(icon, label, cx)
+    look::thread_panel_icon_row(icon, label, cx)
 }
 
 /// A row with something other than an icon in the icon's 16px column.
@@ -345,14 +339,7 @@ pub fn row_with(lead: AnyElement, label: impl IntoElement, cx: &App) -> Div {
 
 /// Muted text at a row's end.
 pub fn end_text(text: SharedString, color: Hsla) -> impl IntoElement {
-    div()
-        .flex_none()
-        .max_w(px(150.))
-        .truncate()
-        .text_xs()
-        .font_weight(FontWeight::NORMAL)
-        .text_color(color)
-        .child(text)
+    look::thread_panel_end_text(text, color)
 }
 
 fn section_title(section: Section, cx: &App) -> &'static str {
