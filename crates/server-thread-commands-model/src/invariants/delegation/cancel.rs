@@ -1,17 +1,168 @@
-//! Invariants for what a cancel stops (`threads::delegation::cancel`): each delegate stops after
-//! the ones under it, a tree it cannot stop whole is refused before anything stops, and only the
-//! task's own queued runs are removed.
+//! Invariants for what a cancel stops (`threads::delegation::cancel`): only the session still
+//! bound to its thread's provider thread owns it, each delegate stops after the ones under it, a
+//! tree it cannot stop whole is refused before anything stops, only the child's own Stop replays
+//! a cancel, and only the task's own queued runs are removed.
 
 use std::collections::HashSet;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tern_server_projection_model::thread::Thread;
 
 use super::super::{CASES, Draw};
 use super::commands::Store;
 use super::{child, record, text};
-use crate::threads::delegation::cancel::{Unstoppable, cancel_stops, queued_cancels};
+use crate::threads::delegation::Record;
+use crate::threads::delegation::cancel::{
+    OwnerReads, Unstoppable, cancel_stops, cancelled_task, modes, owns, queued_cancels, replays,
+    stop_command_id,
+};
+use crate::threads::work::BoundSession;
 use crate::turns::intake::Limit;
+
+/// The sessions and provider thread an ownership check reads, and what it asked, in order.
+#[derive(Default)]
+struct Owners {
+    sessions: Vec<BoundSession>,
+    provider: Option<Record>,
+    asked: Vec<&'static str>,
+}
+
+impl OwnerReads for Owners {
+    type Error = ();
+
+    fn bound_sessions(&mut self, thread_id: &str) -> Result<Vec<BoundSession>, ()> {
+        assert_eq!(thread_id, "P");
+        self.asked.push("sessions");
+        Ok(self.sessions.clone())
+    }
+
+    fn provider_thread(&mut self, id: &str) -> Result<Option<Record>, ()> {
+        assert_eq!(id, "pt");
+        self.asked.push("provider");
+        Ok(self.provider.clone())
+    }
+}
+
+#[test]
+fn invariant_a_session_owns_its_thread_only_while_bound_to_its_provider_thread_reading_only_what_it_needs()
+ {
+    let mut draw = Draw::new(0x5EED_4006);
+    for case in 0..CASES {
+        let field = |draw: &mut Draw, value: &str| {
+            if draw.below(8) == 0 {
+                Value::Null
+            } else {
+                json!(value)
+            }
+        };
+        let owner = Thread(record(json!({
+            "id": "P",
+            "activeProviderThreadId": field(&mut draw, "pt"),
+            "providerInstanceId": *draw.pick(&["codex", "codex", "claude"]),
+            "archivedAt": if draw.below(8) == 0 { json!("2026-12-01T00:00:00.000Z") } else { Value::Null },
+            "deletedAt": if draw.below(8) == 0 { json!("2026-12-01T00:00:00.000Z") } else { Value::Null },
+            "runtimeMode": field(&mut draw, "full-access"),
+            "interactionMode": field(&mut draw, "default"),
+        })));
+        let mut store = Owners {
+            sessions: (0..draw.below(3))
+                .map(|_| BoundSession {
+                    id: draw.pick(&["s", "s", "other"]).to_string(),
+                    driver: "codex".into(),
+                    provider_instance_id: draw.pick(&["codex", "codex", "claude"]).to_string(),
+                    status: draw
+                        .pick(&["running", "ready", "stopped", "error"])
+                        .to_string(),
+                    switches_runtime_mode: false,
+                    hosts_many_threads: false,
+                })
+                .collect(),
+            provider: (draw.below(6) != 0).then(|| {
+                record(json!({
+                    "appThreadId": *draw.pick(&["P", "P", "Q"]),
+                    "providerInstanceId": *draw.pick(&["codex", "codex", "claude"]),
+                    "providerSessionId": *draw.pick(&["s", "s", "other"]),
+                }))
+            }),
+            asked: Vec::new(),
+        };
+        let owned = owns(&mut store, "P", &owner, "s", "codex").unwrap();
+        let may = owner.text("activeProviderThreadId").is_some()
+            && !owner.deleted()
+            && !owner.archived()
+            && owner.provider_instance_id() == Some("codex");
+        let bound = store.sessions.iter().any(|binding| {
+            binding.id == "s"
+                && binding.provider_instance_id == "codex"
+                && !matches!(binding.status.as_str(), "stopped" | "error")
+        });
+        let on_provider = store.provider.as_ref().is_some_and(|provider| {
+            text(provider, "appThreadId") == Some("P")
+                && text(provider, "providerInstanceId") == Some("codex")
+                && text(provider, "providerSessionId") == Some("s")
+        });
+        assert_eq!(owned, may && bound && on_provider, "case {case}");
+        let asked: &[&str] = match (may, bound) {
+            (false, _) => &[],
+            (true, false) => &["sessions"],
+            (true, true) => &["sessions", "provider"],
+        };
+        assert_eq!(store.asked, asked, "case {case}");
+        // The modes a cancel stays within are the owner's, both or none.
+        let limit = modes(&owner);
+        match (owner.text("runtimeMode"), owner.text("interactionMode")) {
+            (Some(runtime), Some(interaction)) => {
+                let limit = limit.unwrap();
+                assert_eq!(
+                    (limit.runtime_mode.as_str(), limit.interaction_mode.as_str()),
+                    (runtime, interaction)
+                );
+            }
+            _ => assert!(limit.is_none(), "case {case}"),
+        }
+    }
+}
+
+#[test]
+fn invariant_a_cancel_takes_only_the_parents_own_task_and_replays_only_the_childs_accepted_stop() {
+    let mut draw = Draw::new(0x5EED_4007);
+    for case in 0..CASES {
+        let tasks: Vec<Record> = (0..draw.below(4))
+            .map(|index| {
+                record(json!({
+                    "id": *draw.pick(&["A", "B"]),
+                    "origin": *draw.pick(&["app_owned", "app_owned", "provider"]),
+                    "childThreadId": *draw.pick(&["c", "c", "d"]),
+                    "index": index,
+                }))
+            })
+            .collect();
+        let found = cancelled_task(tasks.clone(), "A", "c");
+        let first = tasks.iter().find(|task| {
+            text(task, "id") == Some("A")
+                && text(task, "origin") == Some("app_owned")
+                && text(task, "childThreadId") == Some("c")
+        });
+        assert_eq!(found.as_ref(), first, "case {case}");
+
+        let thread = *draw.pick(&["c", "c", "P"]);
+        let status = *draw.pick(&["accepted", "accepted", "rejected"]);
+        let command = *draw.pick(&["thread.stop", "thread.stop", "message.dispatch"]);
+        assert_eq!(
+            replays(thread, status, command, "c"),
+            thread == "c" && status == "accepted" && command == "thread.stop",
+            "case {case}"
+        );
+    }
+    // The child's Stop carries the cancel's own id; each delegate under it gets its own.
+    assert_eq!(stop_command_id("cancel", "c", "c"), "cancel");
+    let delegates: HashSet<_> = ["d", "e"]
+        .into_iter()
+        .map(|target| stop_command_id("cancel", target, "c"))
+        .collect();
+    assert_eq!(delegates.len(), 2);
+    assert!(delegates.iter().all(|id| id.starts_with("cancel:stop:")));
+}
 
 const CEILING: &str = "plan";
 
