@@ -15,6 +15,7 @@
 //! The registry starts with own mode ([`Providers::start`], `start`); until then the list is
 //! empty and the setup methods say so.
 
+pub(super) mod shadow;
 mod start;
 
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -51,6 +52,7 @@ pub enum StreamEvent {
 
 pub struct Providers {
     started: OnceLock<Started>,
+    shadow_check: Arc<tokio::sync::Mutex<()>>,
     /// The registry's list, as the config stream sends it.
     list: watch::Sender<Value>,
     /// The Codex adapter, whose live app-servers answer for their instances' usage.
@@ -64,6 +66,7 @@ impl Default for Providers {
     fn default() -> Self {
         Self {
             started: OnceLock::new(),
+            shadow_check: Default::default(),
             list: watch::Sender::new(json!([])),
             codex: OnceLock::new(),
             probed_manifest: Mutex::new(None),
