@@ -978,6 +978,15 @@ pub(crate) fn decide_message(
     };
 
     let switching = instance_changed && !fresh;
+    // Never deliver an ordinary handoff after the destination changed to
+    // another Codex home, including on a scheduled or retried dispatch.
+    if switching && let Some(active) = &dispatched {
+        match super::switch::codex_switch(active, &instance, Some(&driver), providers) {
+            Ok(None) => (),
+            Ok(Some(change)) => return Ok(Err(Refusal::Dispatch(change.changed().into()))),
+            Err(reason) => return Ok(Err(Refusal::Dispatch(reason))),
+        }
+    }
     // The selection may have changed while an ordinary handoff was being prepared.
     if switching
         && message.scheduled_task_id.is_none()
