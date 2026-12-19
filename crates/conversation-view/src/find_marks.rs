@@ -13,12 +13,26 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use tern_ui::look;
 
+use crate::code_block::CodeFind;
+
 /// What the marks were last set from, so a frame that changes none of it
 /// sets nothing, and the navigation last scrolled to.
 #[derive(Default)]
 struct Applied {
     key: Option<(RenderedText, SharedString, Option<usize>, bool)>,
     revealed: Option<u64>,
+}
+
+/// What find marks in one row.
+#[derive(Default)]
+pub struct RowMarks {
+    /// The state its Markdown is drawn from, with the marks set on it.
+    pub text: Option<Entity<TextViewState>>,
+    /// For text drawn as it is, the ranges to mark and whether each is the
+    /// selected match.
+    pub plain: Vec<(Range<usize>, bool)>,
+    /// What its code blocks mark.
+    pub code: Option<CodeFind>,
 }
 
 /// What find marks in one text view.

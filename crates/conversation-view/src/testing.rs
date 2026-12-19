@@ -1,5 +1,6 @@
-//! Steps as an agent takes them, with no thread behind them, for tests and
-//! the example. Behind the `testing` feature.
+//! Steps as an agent takes them, the lines a turn opens with, a plan and an
+//! answer, with no thread behind them, for tests and the examples. Behind
+//! the `testing` feature.
 
 use std::collections::HashSet;
 
@@ -247,3 +248,42 @@ pub fn expanded() -> HashSet<SharedString> {
         .map(SharedString::from)
         .collect()
 }
+
+/// A finished turn's line: the key it opens by, its label and whether it is
+/// open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnLine {
+    pub key: SharedString,
+    pub label: SharedString,
+    pub open: bool,
+}
+
+/// Two finished turns, the first folded and the second open, as the work
+/// log labels them in English.
+pub fn turn_lines() -> Vec<TurnLine> {
+    [
+        ("turn-1", "Worked for 1m 4s", false),
+        ("turn-2", "You stopped after 12s", true),
+    ]
+    .into_iter()
+    .map(|(key, label, open)| TurnLine {
+        key: key.into(),
+        label: label.into(),
+        open,
+    })
+    .collect()
+}
+
+/// When the turn under way started: 64 seconds ago, as the server writes
+/// it.
+pub fn working_since() -> SharedString {
+    let since = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(64);
+    since.to_string().into()
+}
+
+/// A plan the agent proposed, with a list and inline code.
+pub const PLAN: &str = "1. Read `src/math.ts` and its tests.\n2. Add a `clamp` helper beside `sum`.\n3. Run `vp test run` and fix what fails.\n";
+
+/// An answer with a heading, a list, a table, a shell command a code block
+/// can run, Rust code and a Mermaid diagram.
+pub const ANSWER: &str = "## Done\n\nI added **`clamp`** to `src/math.ts`:\n\n- it takes a value and its bounds\n- it returns the bound the value passes\n\n| Function | Tests |\n| --- | --- |\n| `sum` | 4 |\n| `clamp` | 3 |\n\nRun the tests again with:\n\n```sh\nvp test run\n```\n\n```rust\nfn clamp(value: i32, low: i32, high: i32) -> i32 {\n    value.max(low).min(high)\n}\n```\n\n```mermaid\nflowchart LR\n  value --> clamp --> result\n```\n";

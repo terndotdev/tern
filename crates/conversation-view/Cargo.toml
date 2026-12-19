@@ -1,6 +1,6 @@
 [package]
 name = "tern-conversation-view"
-description = "The conversation's views that stand apart from the thread view: its images and their menu, the image viewer, code blocks, Mermaid diagrams, the file panel, the notice that a file could not open, the MCP servers settings section, the steps the agent took, the thread panel's context section, and its text"
+description = "The conversation's views that stand apart from the thread view: its images and their menu, the image viewer, code blocks, Mermaid diagrams, the file panel, the notice that a file could not open, the MCP servers settings section, the steps the agent took, the lines a turn opens with, the Markdown of answers and plans, the thread panel's context section, and its text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,8 +13,8 @@ feature = "conversation"
 part = "view"
 
 [features]
-# Steps as an agent takes them, with no thread behind them, for tests and the
-# example.
+# Steps as an agent takes them, the lines a turn opens with, a plan and an
+# answer, with no thread behind them, for tests and the examples.
 testing = []
 
 [dependencies]
@@ -37,7 +37,7 @@ usvg.workspace = true
 # The example's code block and file are colored as the app colors them.
 gpui-kit = { workspace = true, features = ["tree-sitter-rust"] }
 tern-conversation = { workspace = true, features = ["testing"] }
-# The steps example shows the fake steps.
+# The steps and answers examples show the fakes.
 tern-conversation-view = { path = ".", features = ["testing"] }
 
 [lints]

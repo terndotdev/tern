@@ -10,15 +10,12 @@
 //! the older pages while a query is typed, so the count grows to the whole
 //! thread.
 
-use std::ops::Range;
-
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::text::TextViewState;
 use tern_conversation::find::{self, Finder, Hit, Occurrence, Place, Segment};
 use tern_conversation::markdown::composed_link_labels;
 use tern_conversation::timeline::Entry;
 use tern_conversation_view::code_block::CodeFind;
-use tern_conversation_view::find_marks::{self, Marks};
+use tern_conversation_view::find_marks::{self, Marks, RowMarks};
 use tern_notifications_view::toast;
 use tern_protocol::ids::MessageId;
 use tern_protocol::thread::TurnItemContent;
@@ -64,18 +61,6 @@ pub(super) struct FindPaint {
     found: Rc<HashMap<SharedString, Rc<[Occurrence]>>>,
     hit: Option<(SharedString, usize)>,
     navigation: u64,
-}
-
-/// What find marks in one row.
-#[derive(Default)]
-pub(super) struct RowMarks {
-    /// The state its Markdown is drawn from, with the marks set on it.
-    pub text: Option<Entity<TextViewState>>,
-    /// For text drawn as it is, the ranges to mark and whether each is the
-    /// selected match.
-    pub plain: Vec<(Range<usize>, bool)>,
-    /// What its code blocks mark.
-    pub code: Option<CodeFind>,
 }
 
 impl ThreadView {

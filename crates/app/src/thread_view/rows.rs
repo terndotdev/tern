@@ -973,6 +973,37 @@ impl steps::Host for ThreadView {
     }
 }
 
+/// What the answers and plans ask of the thread view.
+impl answers::Host for ThreadView {
+    fn folder(&self) -> Option<SharedString> {
+        self.folder.clone()
+    }
+
+    fn kept_text(&self, id: &SharedString) -> Option<Entity<base::text::TextViewState>> {
+        let texts = self.texts.borrow();
+        texts.get(id).map(|(_, state)| state.clone())
+    }
+
+    fn run_in_terminal(&mut self, command: String, cx: &mut Context<Self>) {
+        cx.emit(ThreadViewEvent::RunInTerminal(command));
+    }
+
+    fn chat_diagrams(cx: &App) -> bool {
+        prefs::get(cx).chat_diagrams
+    }
+}
+
+/// What the turn lines ask of the thread view.
+impl turns::Host for ThreadView {
+    fn toggle_turn(&mut self, key: SharedString, cx: &mut Context<Self>) {
+        ThreadView::toggle_turn(self, key, cx);
+    }
+
+    fn stopping(&self) -> bool {
+        self.stopping
+    }
+}
+
 /// Shared state each row reads while drawing.
 pub(super) struct RowDraw<'a> {
     pub expanded: &'a HashSet<SharedString>,
@@ -985,7 +1016,7 @@ fn render_row(
     index: usize,
     row: &Row,
     draw: &RowDraw<'_>,
-    marks: Option<&find::RowMarks>,
+    marks: Option<&RowMarks>,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -1339,7 +1370,7 @@ fn render_row(
                                 Bubble::new().with_variant(BubbleVariant::Ghost).child(
                                     // The answer's text sits a step under the
                                     // foreground, as upstream's.
-                                    markdown(
+                                    answers::markdown(
                                         id.clone(),
                                         text.clone(),
                                         cx.theme().foreground.opacity(0.9),
@@ -1355,7 +1386,7 @@ fn render_row(
                                             crate::workspace::open_link(href, window, cx)
                                         }
                                     })
-                                    .motion(stream_fade(*streaming)),
+                                    .motion(answers::stream_fade(*streaming)),
                                 ),
                             ),
                         )
@@ -1394,36 +1425,7 @@ fn render_row(
             };
             menus::with_menu(message, id, target, view)
         }
-        Row::Plan { id, markdown: text } => {
-            let theme = cx.theme();
-            v_flex()
-                .gap_2()
-                .px_3p5()
-                .py_3()
-                .rounded(px(look::RADIUS_XL))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .text_xs()
-                        .font_medium()
-                        .text_color(theme.muted_foreground)
-                        .child(Icon::new(Lucide::ListTodo).size_3p5())
-                        .child(t(cx).plan),
-                )
-                .child(markdown(
-                    id.clone(),
-                    text.clone(),
-                    theme.foreground,
-                    false,
-                    view,
-                    marks,
-                    cx,
-                ))
-                .into_any_element()
-        }
+        Row::Plan { id, markdown: text } => answers::plan(id, text, view, marks, cx),
         Row::Changes {
             id,
             turn_count,
@@ -1489,185 +1491,19 @@ fn render_row(
         ),
         Row::Turn {
             key, label, open, ..
-        } => {
-            let (view, key) = (view.clone(), key.clone());
-            let theme = cx.theme();
-            // Upstream's turn fold: the time in muted text, a chevron, and a
-            // line under it that closes off the turn's header.
-            div()
-                .pt_1()
-                .pb_2()
-                .border_b_1()
-                .border_color(theme.border.opacity(0.6))
-                .child(
-                    h_flex()
-                        .id(SharedString::from(format!("turn-{key}")))
-                        .h_6()
-                        .gap_1()
-                        .px_1()
-                        .rounded_md()
-                        .text_sm()
-                        .line_height(relative(1.625))
-                        .text_color(theme.muted_foreground)
-                        .cursor_pointer()
-                        .hover(|style| style.text_color(theme.foreground))
-                        .child(label.clone())
-                        .child(
-                            Icon::new(if *open {
-                                Lucide::ChevronDown
-                            } else {
-                                Lucide::ChevronRight
-                            })
-                            .size_3p5(),
-                        )
-                        .on_click(move |_, _, cx| {
-                            let key = key.clone();
-                            // The view outlives its list, so the update only fails while it closes.
-                            let _ = view.update(cx, |view, cx| view.toggle_turn(key, cx));
-                        }),
-                )
-                .into_any_element()
-        }
-        Row::Working { since } => {
-            let theme = cx.theme();
-            let stopping = view.upgrade().is_some_and(|view| view.read(cx).stopping);
-            let t = t(cx);
-            let label: SharedString = if stopping {
-                t.stopping.into()
-            } else {
-                match since {
-                    Some(since) => (t.working_for)(&work_log::working_for(
-                        since,
-                        jiff::Timestamp::now(),
-                        text::locale(cx),
-                    ))
-                    .into(),
-                    None => t.working.into(),
-                }
-            };
-            div()
-                .pt_1()
-                .pb_2()
-                .border_b_1()
-                .border_color(theme.border.opacity(0.6))
-                .child(
-                    h_flex()
-                        .h_6()
-                        .px_1()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(label),
-                )
-                .into_any_element()
-        }
+        } => turns::turn_line(key, label, *open, view, cx),
+        Row::Working { since } => turns::working_line(since.as_ref(), view, cx),
     }
 }
 
 /// The hover group of a message, whose actions show while it is pointed at.
 pub(super) const MESSAGE_GROUP: &str = "message";
 
-/// Markdown as the conversation shows it, as upstream's `.chat-markdown`
-/// (`index.css`): selectable, code blocks drawn by [`code_block`] and
-/// Mermaid fences by [`mermaid::render_in_chat`], images
-/// on lines of their own drawn by [`images::render_media`] and the others by
-/// [`images::InlineMedia`], in the style
-/// [`chat_style`](tern_conversation_view::markdown_style::chat_style) gives
-/// it. The body text is `foreground`.
-pub(super) fn markdown(
-    id: SharedString,
-    text: SharedString,
-    foreground: Hsla,
-    streaming: bool,
-    view: &WeakEntity<ThreadView>,
-    marks: Option<&find::RowMarks>,
-    cx: &App,
-) -> base::text::TextView {
-    let thread_view = view.upgrade();
-    let folder = thread_view
-        .as_ref()
-        .and_then(|view| view.read(cx).folder.clone());
-    let kept = thread_view.as_ref().and_then(|view| {
-        let texts = view.read(cx).texts.borrow();
-        texts.get(&id).map(|(_, state)| state.clone())
-    });
-    // A shell command runs in a terminal of the thread, as upstream's run
-    // button: once the message has stopped streaming, and only when the
-    // thread has a folder to run it in.
-    let run: Option<code_block::RunCommand> = (!streaming && folder.is_some()).then(|| {
-        let view = view.clone();
-        std::sync::Arc::new(move |command: String, _: &mut Window, cx: &mut App| {
-            // The view outlives its list, so the update only fails while it closes.
-            let _ = view.update(cx, |_, cx| cx.emit(ThreadViewEvent::RunInTerminal(command)));
-        }) as code_block::RunCommand
-    });
-    let media = images::MediaContext {
-        message: id.clone(),
-        text: text.clone(),
-        folder,
-        view: view.clone(),
-    };
-    let style = tern_conversation_view::markdown_style::chat_style(foreground, cx);
-    let message = id.clone();
-    let code_find = marks.and_then(|marks| marks.code.clone());
-    let diagram_message = id.clone();
-    let diagram_find = code_find.clone();
-    let diagrams = mermaid::ChatDiagrams {
-        by_default: prefs::get(cx).chat_diagrams,
-        streaming,
-    };
-    // A row with matches in its text is drawn from the state find marks,
-    // any other from its parsed text, kept while the thread is open.
-    match (marks.and_then(|marks| marks.text.as_ref()), kept) {
-        (Some(state), _) => base::text::TextView::new(state),
-        (None, Some(state)) => base::text::TextView::new(&state),
-        (None, None) => base::text::TextView::markdown(id, text),
-    }
-    .selectable(true)
-    .style(style)
-    // List markers in the text's own color, as the browser draws them.
-    .list_style(StyleRefinement::default().text_color(foreground))
-    // A Mermaid fence is a diagram, with a button to its code; the other
-    // fences are code.
-    .markdown_block_parser(mermaid::parse)
-    .markdown_block_parser(code_block::parse)
-    .markdown_block_renderer(mermaid::NAME, move |node, window, cx| {
-        mermaid::render_in_chat(
-            &diagram_message,
-            node,
-            diagrams,
-            diagram_find.as_ref(),
-            window,
-            cx,
-        )
-    })
-    .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
-        code_block::render(&message, node, run.clone(), code_find.as_ref(), window, cx)
-    })
-    .plugin(images::InlineMedia::new(media.clone()))
-    .markdown_block_parser(images::parse_media)
-    .markdown_block_renderer(images::MEDIA, move |node, window, cx| {
-        images::render_media(&media, node, window, cx)
-    })
-}
-
 /// An answer's Markdown as its row shows it, which find reads too, so their
 /// positions agree: context links as their labels, and the labels of its
 /// other links composed.
 pub(super) fn answer_text(text: &str) -> String {
     composed_link_labels(&relocate::display_text(text)).into_owned()
-}
-
-/// How the answer's text fades in as it streams, as Component's
-/// `stream_fade`.
-fn stream_fade(streaming: bool) -> base::text::TextViewMotion {
-    let motion = base::text::TextViewMotion::default();
-    if !streaming {
-        return motion;
-    }
-    motion
-        .with_stream_fade(std::time::Duration::from_millis(280))
-        .with_stream_fade_stagger(std::time::Duration::from_millis(10))
-        .with_stream_fade_easing(base::Easing::EaseOut)
 }
 
 /// The title of the thread whose agent sent a message: the one the message
