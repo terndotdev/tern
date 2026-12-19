@@ -115,7 +115,44 @@ fn user_home(environment: &HashMap<String, String>, home: &Path) -> PathBuf {
     set("HOME").map_or_else(|| home.to_path_buf(), PathBuf::from)
 }
 
+pub(super) enum GoogleStorage {
+    Single(PathBuf),
+    UnifiedOrMixed,
+}
+
 impl Settings {
+    pub(super) fn managed_google(&self) -> bool {
+        self.mode == Mode::Managed && self.auth.method == "oauth-personal"
+    }
+
+    /// Only agy can interpret Unified sign-ins. Never guess which credential to
+    /// give the usage command if several stores coexist.
+    pub(super) fn google_storage(&self) -> Option<GoogleStorage> {
+        let directory = self.profile.join("antigravity-acp");
+        if !directory.symlink_metadata().ok()?.is_dir() {
+            return None;
+        }
+        let mut storage = None;
+        for name in [
+            "antigravity-oauth-token",
+            "antigravity-oauth-token-unified",
+            "antigravity-oauth-token-unified-session",
+        ] {
+            let path = directory.join(name);
+            match path.symlink_metadata() {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Ok(metadata) if metadata.is_file() && metadata.len() > 0 => {}
+                _ => return None,
+            }
+            storage = Some(if name == "antigravity-oauth-token" {
+                GoogleStorage::Single(path)
+            } else {
+                GoogleStorage::UnifiedOrMixed
+            });
+        }
+        storage
+    }
+
     /// The settings of instance `instance_id` with `config` and `environment` (its variables),
     /// on a server whose environment is `host` and whose state folder is `state_dir`.
     pub(crate) fn read(

@@ -102,6 +102,20 @@ impl Core {
         &self,
         base_env: &HashMap<String, String>,
     ) -> Result<Prepared, Failure> {
+        if self.settings.managed_google() && self.settings.google_storage().is_none() {
+            return Err(Failure::setup(
+                "start",
+                "No usable Google sign-in was found in this profile. Sign in again from this instance in provider settings.",
+            ));
+        }
+        self.prepare_profile_spawn(base_env).await
+    }
+
+    /// Code login creates the sign-in, so only it skips the existing-file check.
+    pub(super) async fn prepare_profile_spawn(
+        &self,
+        base_env: &HashMap<String, String>,
+    ) -> Result<Prepared, Failure> {
         let settings = &self.settings;
         if let Some(issue) = settings.auth.issue() {
             return Err(Failure::setup("configure", issue));
@@ -129,14 +143,36 @@ impl Core {
                 "Could not create an Antigravity runtime temp directory.",
             )
         })?;
+        let env = profile.environment(base_env, &settings.auth, Some(&run_temp.0));
+        self.check_google_version(&executable, &env).await?;
         Ok(Prepared {
             command: executable.path.display().to_string(),
             args: profile.spawn_args(),
-            env: profile.environment(base_env, &settings.auth, Some(&run_temp.0)),
+            env,
             executable,
             release,
             run_temp,
         })
+    }
+
+    /// Login and usage have no ACP handshake. Check external launchers
+    /// before allowing an operation that can use or change a sign-in.
+    pub(super) async fn check_google_version(
+        &self,
+        executable: &Executable,
+        env: &HashMap<String, String>,
+    ) -> Result<(), Failure> {
+        if !self.settings.managed_google() {
+            return Ok(());
+        }
+        let version = match &executable.version {
+            Some(version) => Some(version.clone()),
+            None => super::probe::read_local_version(&executable.path, env).await,
+        };
+        match self.refusal(executable, version.as_deref()) {
+            Some(detail) => Err(Failure::setup("resolve", detail)),
+            None => Ok(()),
+        }
     }
 
     /// `runtimeIncompatibility` for `executable` at the version a handshake reported.
@@ -145,6 +181,13 @@ impl Core {
             Source::Managed => Update::Managed,
             _ => Update::Executable(&executable.path),
         };
+        if self.settings.managed_google() {
+            return super::probe::google_incompatibility(
+                &self.shared.installation,
+                version,
+                update,
+            );
+        }
         runtime_incompatibility(&self.shared.installation, version?, update)
     }
 }

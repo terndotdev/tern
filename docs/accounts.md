@@ -94,6 +94,12 @@ The default Google instance on the server the desktop app starts uses the user's
 
 **Add Google account** creates a managed instance on the selected server. Sign in with `agy` from its card. Each managed instance has its own `GEMINI_HOME` under `<state>/providers/antigravity/<key>` on that server.
 
+**Managed sign-ins.** Use Antigravity CLI 1.5.30 or newer. tern rejects older, unrecognized and known incompatible versions. It asks agy to store the sign-in under the profile’s `antigravity-acp` directory. Usage checks use a temporary CLI home and skip ambiguous or unrecognized credentials.
+
+The version check assumes agy honors the file storage option. If a CLI reports a supported version but ignores the option, it could use or sign out the system account. If you suspect that happened, stop using that instance and check the CLI installation before signing in or out. For a missing sign-in, update agy and sign in again from the same instance’s card. Keep the profile and thread history. tern does not import credentials from the system keyring.
+
+**Verification scope.** Isolated Linux x86-64 checks used synthetic data. The account and sign-out tests used a stand-in for agy. Checks with the official CLI did not establish real account behavior, the format written after sign-in, or Unified credential compatibility. macOS and Windows have not been verified.
+
 **Switching.** Choose the instance in the model picker. Claude's automatic switching rules do not apply. The picker asks before switching away from the Google instance that ran the conversation. If tern cannot verify the switch, it leaves the selection alone.
 
 - The next message starts a new session. The thread keeps its history, but the new session receives neither earlier messages nor a summary.

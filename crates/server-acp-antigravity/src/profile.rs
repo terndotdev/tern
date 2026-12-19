@@ -162,9 +162,11 @@ impl Profile {
         {
             env.insert("SSL_CERT_FILE".into(), bundle.display().to_string());
         }
-        // agy 1.5 keeps Google sign-ins in one OS keyring entry for every profile unless it
-        // believes it runs over SSH; then it keeps them in the profile.
+        // Request the same file storage as managed usage. Keep the SSH hint for older CLIs.
         if auth.method == "oauth-personal" {
+            const FILE_STORAGE: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+            env.retain(|key, _| !key.eq_ignore_ascii_case(FILE_STORAGE));
+            env.insert(FILE_STORAGE.into(), "true".into());
             let ssh = base
                 .get("SSH_CONNECTION")
                 .filter(|value| !value.is_empty())

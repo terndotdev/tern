@@ -9,6 +9,7 @@ use crate::auth::flow::StopSessions;
 use crate::driver::UsageAccess;
 
 mod accounts;
+mod storage;
 
 /// A stand-in for `agy`: its version, its usage, the code sign-in of `acp --login`, and an ACP
 /// agent with two models that needs the sign-in and can forget it. A stored sign-in that says
@@ -17,7 +18,8 @@ const FAKE_AGY: &str = r#"#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
 home = os.environ.get("GEMINI_HOME") or os.path.join(os.environ["HOME"], ".gemini")
-token = os.path.join(home, "antigravity-cli", "antigravity-oauth-token")
+directory = args[args.index("--app-data-dir") + 1] if "--app-data-dir" in args else "antigravity-cli"
+token = os.path.join(home, directory, "antigravity-oauth-token")
 log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acp.log")
 def note(text):
     with open(log, "a") as file:
@@ -30,7 +32,7 @@ def signed_in():
     except OSError:
         return False
 if args == ["--version"]:
-    print("1.5.12 (fake)")
+    print("1.5.30 (fake)")
     sys.exit(0)
 if args == ["usage", "--json"]:
     print(json.dumps({"groups": [{"name": "Gemini Models", "buckets": [
@@ -67,7 +69,7 @@ for line in sys.stdin:
         sys.stdout.flush()
         continue
     if method == "initialize":
-        result = {"protocolVersion": 1, "agentInfo": {"name": "agy", "version": "1.5.12"},
+        result = {"protocolVersion": 1, "agentInfo": {"name": "agy", "version": "1.5.30"},
                   "agentCapabilities": {"loadSession": True, "auth": {"logout": True}}}
     elif method == "logout":
         if os.path.exists(os.path.join(home, "refuse-logout")):
@@ -236,7 +238,7 @@ async fn existing_mode_distinguishes_old_unknown_and_absent_version_reports() {
         ("", None),
     ] {
         let fixture = Fixture::new();
-        let script = FAKE_AGY.replace("\"1.5.12 (fake)\"", &json!(output).to_string());
+        let script = FAKE_AGY.replace("\"1.5.30 (fake)\"", &json!(output).to_string());
         write_executable(&fixture.agy(), &script);
         let instance = fixture.instance(json!({ "setupMode": "existing" })).await;
         let snapshot = instance.snapshot().clone();
@@ -274,7 +276,7 @@ async fn an_instance_without_settings_runs_the_users_agy_and_lists_its_models_an
     })
     .await;
     assert_eq!(loaded["status"], "ready");
-    assert_eq!(loaded["version"], "1.5.12");
+    assert_eq!(loaded["version"], "1.5.30");
     assert_eq!(loaded["auth"]["status"], "authenticated");
     assert_eq!(loaded["auth"]["email"], "me@example.com");
     assert_eq!(loaded["setup"]["canAuthenticate"], false);
@@ -322,9 +324,9 @@ async fn periodic_status_checks_keep_the_signed_in_accounts_limits() {
     .await;
 
     let replacement = fixture.agy().with_extension("next");
-    write_executable(&replacement, &FAKE_AGY.replace("1.5.12", "1.5.13"));
+    write_executable(&replacement, &FAKE_AGY.replace("1.5.30", "1.5.31"));
     std::fs::rename(&replacement, fixture.agy()).unwrap();
-    let checked = until(snapshot, |current| current["version"] == "1.5.13").await;
+    let checked = until(snapshot, |current| current["version"] == "1.5.31").await;
     assert_eq!(checked["usageLimits"], loaded["usageLimits"]);
     instance.close();
     snapshot.close();
@@ -420,7 +422,7 @@ async fn a_managed_google_sign_in_takes_the_pasted_code_and_a_sign_out_forgets_i
         .downcast_ref::<AntigravityInstance>()
         .unwrap()
         .profile_directory();
-    let token = profile.join("antigravity-cli/antigravity-oauth-token");
+    let token = profile.join("antigravity-acp/antigravity-oauth-token");
     assert!(token.exists());
     let signed_out = flow.logout(no_sessions()).await.unwrap();
     assert_eq!(signed_out["phase"], "idle");
@@ -511,7 +513,7 @@ async fn a_publish_while_the_managed_token_file_is_rewritten_keeps_the_limits() 
     let token = core
         .settings
         .profile
-        .join("antigravity-cli/antigravity-oauth-token");
+        .join("antigravity-acp/antigravity-oauth-token");
     let signed_in = std::fs::read(&token).unwrap();
     // A routine publish, such as a session's new options, while agy rewrites the file.
     std::fs::write(&token, b"{\"token\":").unwrap();
