@@ -4,9 +4,10 @@
 
 use super::{Row, reserved, sha256_hex, valid_name};
 use crate::secrets;
+use rustix::fs::{Mode, OFlags, open, openat};
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
@@ -57,7 +58,7 @@ pub(super) fn lock(path: &Path, create: bool) -> io::Result<File> {
             result?;
         }
     }
-    let handle = File::open(dir)?;
+    let handle = open_directory(&dir)?;
     handle.try_lock()?;
     Ok(handle)
 }
@@ -67,15 +68,39 @@ pub(super) fn load(path: &Path) -> io::Result<Vec<Row>> {
     if !exists(&dir)? {
         return Ok(Vec::new());
     }
-    read(&dir)
+    read(&open_directory(&dir)?)
 }
 
-fn read(dir: &Path) -> io::Result<Vec<Row>> {
-    let info = fs::symlink_metadata(dir.join(FILE))?;
-    if !info.is_file() || info.nlink() != 1 || info.mode() & 0o077 != 0 {
+fn open_directory(dir: &Path) -> io::Result<File> {
+    let handle = File::from(open(
+        dir,
+        OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?);
+    let info = handle.metadata()?;
+    if info.uid() != rustix::process::geteuid().as_raw() || info.mode() & 0o077 != 0 {
         return Err(invalid());
     }
-    let data = fs::read_to_string(dir.join(FILE))?;
+    Ok(handle)
+}
+
+pub(super) fn read(dir: &File) -> io::Result<Vec<Row>> {
+    let mut file = File::from(openat(
+        dir,
+        FILE,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?);
+    let info = file.metadata()?;
+    if info.uid() != rustix::process::geteuid().as_raw()
+        || !info.is_file()
+        || info.nlink() != 1
+        || info.mode() & 0o077 != 0
+    {
+        return Err(invalid());
+    }
+    let mut data = String::new();
+    file.read_to_string(&mut data)?;
     let (digest, body) = data.split_once('\n').ok_or_else(invalid)?;
     if sha256_hex(body.as_bytes()) != digest {
         return Err(invalid());
