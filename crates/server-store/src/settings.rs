@@ -29,6 +29,7 @@ mod mcp_servers;
 mod model_options;
 pub mod new_thread_defaults;
 mod shadows;
+pub use shadows::CodexShadowHome;
 mod source_control;
 mod usage_prices;
 

@@ -1,0 +1,281 @@
+//! A reservation starts without a home. Only the local login helper may issue
+//! one. Publish a random directory name after recording its identity so an
+//! interrupted rename is recoverable without adopting an existing home.
+//!
+//! Older readers reject the whole ledger once a binding exists. They can
+//! still update ordinary settings, but cannot list or mutate reservations.
+//! Moving or restoring the server tree may invalidate bindings. Never rebuild
+//! a missing bound directory at the same path, even when it looks empty.
+
+use super::{Row, Settings, conflict, ledger, reserved, sha256_hex};
+use rustix::fs::{Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+#[cfg(test)]
+mod tests;
+
+const HOMES: &str = "codex-shadow-homes";
+const MARKER: &str = ".tern-home";
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Binding {
+    generation: Uuid,
+    identity: String,
+    ready: bool,
+}
+
+/// Holds a per-home lock. Keep it for the lifetime of the child process.
+/// Never send this server-local path to a client.
+pub struct CodexShadowHome {
+    settings: PathBuf,
+    id: String,
+    path: PathBuf,
+    directory: File,
+    marker: File,
+}
+
+impl CodexShadowHome {
+    /// The canonical CODEX_HOME for this lease.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Recheck immediately before launch and after it. An open descriptor
+    /// pins the inode, not the name a subprocess will resolve. This assumes
+    /// a trusted server OS account and trusted ancestors of its data root.
+    pub fn revalidate(&self) -> Result<(), Value> {
+        self.check().map_err(|_| conflict())
+    }
+
+    fn check(&self) -> io::Result<()> {
+        let state = State::read(&self.settings, &self.id)?;
+        let binding = state.binding()?;
+        require(binding.ready && self.path == state.path(binding))?;
+        let (dir, marker) = state.verify(binding, &binding.generation.to_string())?;
+        same(&dir, &self.directory)?;
+        same(&marker, &self.marker)
+    }
+}
+
+impl Settings {
+    /// Local login helper only. Issue or recover an active reservation's
+    /// home, exclusively. Does not run the CLI or read login material.
+    pub fn prepare_codex_shadow_home(&self, id: &str) -> Result<CodexShadowHome, Value> {
+        acquire(self.path(), id, true).map_err(|_| conflict())
+    }
+
+    /// For probes and turns. Only opens a completed, active home. A missing
+    /// or busy home must never cause a retry against the default account.
+    pub fn open_codex_shadow_home(&self, id: &str) -> Result<CodexShadowHome, Value> {
+        acquire(self.path(), id, false).map_err(|_| conflict())
+    }
+}
+
+fn acquire(settings: &Path, id: &str, prepare: bool) -> io::Result<CodexShadowHome> {
+    let mut state = State::read(settings, id)?;
+    if prepare {
+        if state.rows[state.index].home.is_none() {
+            state.stage()?;
+        }
+        if !state.binding()?.ready {
+            state.finish()?;
+        }
+    }
+    let binding = state.binding()?;
+    require(binding.ready)?;
+    let (directory, marker) = state.verify(binding, &binding.generation.to_string())?;
+    // Never wait for a running helper or a turn while holding the ledger.
+    if prepare {
+        marker.try_lock()?;
+    } else {
+        marker.try_lock_shared()?;
+    }
+    let handle = CodexShadowHome {
+        settings: settings.to_owned(),
+        id: id.to_owned(),
+        path: state.path(binding),
+        directory,
+        marker,
+    };
+    let (dir, file) = state.verify(binding, &binding.generation.to_string())?;
+    same(&dir, &handle.directory)?;
+    same(&file, &handle.marker)?;
+    Ok(handle)
+}
+
+fn invalid() -> io::Error {
+    ErrorKind::InvalidData.into()
+}
+
+fn require(ok: bool) -> io::Result<()> {
+    if ok { Ok(()) } else { Err(invalid()) }
+}
+
+fn same(a: &File, b: &File) -> io::Result<()> {
+    let a = a.metadata()?;
+    let b = b.metadata()?;
+    require((a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
+fn owned(file: &File, private: bool) -> io::Result<()> {
+    let m = file.metadata()?;
+    let forbidden = if private { 0o077 } else { 0o022 };
+    require(m.uid() == rustix::process::geteuid().as_raw() && m.mode() & forbidden == 0)
+}
+
+fn directory(parent: &File, name: &str) -> io::Result<File> {
+    let dir = File::from(openat(
+        parent,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    owned(&dir, true)?;
+    Ok(dir)
+}
+
+fn marker(dir: &File) -> io::Result<File> {
+    let file = File::from(openat(
+        dir,
+        MARKER,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    owned(&file, true)?;
+    let m = file.metadata()?;
+    require(m.is_file() && m.nlink() == 1 && m.len() == 16)?;
+    Ok(file)
+}
+
+struct State {
+    settings: PathBuf,
+    root: File,
+    ledger: File,
+    rows: Vec<Row>,
+    index: usize,
+}
+
+impl State {
+    fn read(settings: &Path, id: &str) -> io::Result<Self> {
+        require(reserved(id))?;
+        let parent = settings.parent().ok_or_else(invalid)?;
+        require(fs::symlink_metadata(parent)?.is_dir())?;
+        let base = parent.canonicalize()?;
+        let root = File::open(&base)?;
+        owned(&root, false)?;
+        let settings = base.join(settings.file_name().ok_or_else(invalid)?);
+        let ledger = ledger::lock(&settings, false)?;
+        let rows = ledger::read(&ledger)?;
+        let index = rows
+            .iter()
+            .position(|r| r.id == id && r.name.is_some())
+            .ok_or_else(invalid)?;
+        Ok(Self {
+            settings,
+            root,
+            ledger,
+            rows,
+            index,
+        })
+    }
+
+    fn binding(&self) -> io::Result<&Binding> {
+        self.rows[self.index].home.as_ref().ok_or_else(invalid)
+    }
+
+    fn path(&self, b: &Binding) -> PathBuf {
+        self.settings
+            .with_file_name(HOMES)
+            .join(b.generation.to_string())
+    }
+
+    fn record(&mut self, b: Binding) -> io::Result<()> {
+        self.rows[self.index].home = Some(b);
+        ledger::save(&self.settings, &self.rows, &self.ledger)
+    }
+
+    // Device numbers can change on reboot. Persist the canonical location,
+    // inode numbers and a random marker. Compare dev+ino on live descriptors.
+    fn identity(
+        &self,
+        b: &Binding,
+        homes: &File,
+        dir: &File,
+        mut file: &File,
+    ) -> io::Result<String> {
+        let mut bytes = self.path(b).as_os_str().as_encoded_bytes().to_vec();
+        bytes.extend(self.rows[self.index].id.as_bytes());
+        for f in [&self.root, &self.ledger, homes, dir, file] {
+            bytes.extend(f.metadata()?.ino().to_le_bytes());
+        }
+        let mut nonce = [0; 16];
+        file.read_exact(&mut nonce)?;
+        bytes.extend(nonce);
+        Ok(sha256_hex(&bytes))
+    }
+
+    fn verify(&self, b: &Binding, name: &str) -> io::Result<(File, File)> {
+        let homes = directory(&self.root, HOMES)?;
+        let dir = directory(&homes, name)?;
+        let file = marker(&dir)?;
+        require(self.identity(b, &homes, &dir, &file)? == b.identity)?;
+        Ok((dir, file))
+    }
+
+    fn stage(&mut self) -> io::Result<()> {
+        match mkdirat(&self.root, HOMES, Mode::RWXU) {
+            Ok(()) => self.root.sync_all()?,
+            Err(rustix::io::Errno::EXIST) => (),
+            Err(e) => return Err(e.into()),
+        }
+        let homes = directory(&self.root, HOMES)?;
+        let mut b = Binding {
+            generation: Uuid::new_v4(),
+            identity: String::new(),
+            ready: false,
+        };
+        let name = format!(".pending-{}", b.generation);
+        mkdirat(&homes, &name, Mode::RWXU)?;
+        let dir = directory(&homes, &name)?;
+        let mut file = File::from(openat(
+            &dir,
+            MARKER,
+            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        file.write_all(Uuid::new_v4().as_bytes())?;
+        file.sync_all()?;
+        dir.sync_all()?;
+        homes.sync_all()?;
+        b.identity = self.identity(&b, &homes, &dir, &marker(&dir)?)?;
+        self.record(b)
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        let mut b = self.binding()?.clone();
+        let homes = directory(&self.root, HOMES)?;
+        let pending = format!(".pending-{}", b.generation);
+        let name = b.generation.to_string();
+        // Only absence of the staging directory itself indicates the rename
+        // might have completed. Never ignore a missing or invalid marker.
+        match directory(&homes, &pending) {
+            Ok(_) => {
+                self.verify(&b, &pending)?;
+                renameat_with(&homes, &pending, &homes, &name, RenameFlags::NOREPLACE)?;
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        homes.sync_all()?;
+        self.verify(&b, &name)?;
+        b.ready = true;
+        self.record(b)
+    }
+}

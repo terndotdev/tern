@@ -292,3 +292,41 @@ async fn failed_commit_does_not_publish_or_retire_an_instance() {
         id
     );
 }
+
+#[tokio::test]
+async fn unknown_ledger_fields_fail_closed_without_overwriting_settings_or_reservations() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    let settings = Settings::open(&path);
+    let id = settings.create_codex_shadow("Work", &key()).await.unwrap();
+    let second = settings.create_codex_shadow("Other", &key()).await.unwrap();
+    let ledger = root.path().join("codex-shadows/instances.bin");
+    let text = fs::read_to_string(&ledger).unwrap();
+    let mut rows: serde_json::Value =
+        serde_json::from_str(text.split_once('\n').unwrap().1).unwrap();
+    rows[0]["futureBinding"] = json!({"version":2});
+    let data = format!("{}\n{rows}", super::sha256_hex(rows.to_string().as_bytes()));
+    fs::write(&ledger, &data).unwrap();
+    let direct = json!({"codex":{"driver":"codex","config":{"setupMode":"existing"}}});
+    fs::write(
+        &path,
+        json!({"providerInstances":direct,"unknownPreference":42}).to_string(),
+    )
+    .unwrap();
+    let old = Settings::open(&path);
+    assert_eq!(old.current()["providerInstances"], direct);
+    assert!(old.create_codex_shadow("New", &key()).await.is_err());
+    for invalid in [id, second] {
+        assert!(old.update(&remove(&invalid)).await.is_err());
+    }
+    let saved = old
+        .update(&json!({"patch":{"promptSuggestionsEnabled":false}}))
+        .await
+        .unwrap();
+    assert_eq!(saved["providerInstances"], direct);
+    let disk: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(disk["unknownPreference"], 42);
+    assert_eq!(disk["providerInstances"], direct);
+    assert_eq!(fs::read_to_string(ledger).unwrap(), data);
+}

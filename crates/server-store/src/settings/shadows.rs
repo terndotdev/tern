@@ -8,6 +8,8 @@ use serde_json::{Map, Value, json};
 use tern_server_wire::encoding::sha256_hex;
 use uuid::Uuid;
 
+mod home;
+pub use home::CodexShadowHome;
 mod ledger;
 #[cfg(test)]
 mod tests;
@@ -21,6 +23,8 @@ struct Row {
     intent: String,
     // A removed instance reserves both identifiers, but forgets its label.
     name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    home: Option<home::Binding>,
 }
 
 fn valid_uuid(value: &str) -> bool {
@@ -125,6 +129,7 @@ impl Settings {
                 id: id.clone(),
                 intent,
                 name: Some(display_name.to_owned()),
+                home: None,
             });
             Ok((id, true))
         })
@@ -169,7 +174,7 @@ impl Settings {
                 .as_object()
                 .is_some_and(|entries| entries.keys().any(|id| reserved(id)));
         let directory = ledger::lock(&self.path, initialize).map_err(|_| conflict())?;
-        let mut rows = ledger::load(&self.path).map_err(|_| conflict())?;
+        let mut rows = ledger::read(&directory).map_err(|_| conflict())?;
         let (answer, changed) = change(&mut rows)?;
         if changed {
             ledger::save(&self.path, &rows, &directory).map_err(|_| conflict())?;
