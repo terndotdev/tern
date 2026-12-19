@@ -379,7 +379,7 @@ impl ThreadView {
     }
 
     /// Puts `prompt` in the composer of the new thread on screen, under the
-    /// unsent draft it held (`tern_work_board::issues::with_prompt`), and
+    /// unsent draft it held (`tern_composer::drafts::with_prompt`), and
     /// focuses it.
     pub fn fill_draft(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) {
         // The draft `start_draft` restored waits for a render; a draft that
@@ -388,7 +388,7 @@ impl ThreadView {
             .restore
             .take()
             .unwrap_or_else(|| self.composer.read(cx).value().to_string());
-        self.restore = Some(tern_work_board::issues::with_prompt(&held, &prompt));
+        self.restore = Some(tern_composer::drafts::with_prompt(&held, &prompt));
         self.focus_composer(window, cx);
         cx.notify();
     }
