@@ -56,7 +56,7 @@ tern은 컴퓨터에 설치된 Codex, Claude Code, Antigravity를 실행하고 �
 
 ## 코드 지도
 
-Rust와 [GPUI](https://gpui.rs)로 만들었어요. [Rust 서버](docs/server.md)가 스레드, Git, 터미널을 관리하고 Codex와 ACP 에이전트를 실행해요. Claude Code는 [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk)를 사용하는 [Node.js 어댑터](bridge/)를 거쳐 실행해요.
+Rust와 [GPUI](https://gpui.rs)로 만들었어요. [Rust 서버](docs/server.md)가 스레드, Git, 터미널을 관리하고 Codex와 Antigravity를 실행해요. Claude Code는 [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk)를 사용하는 [Node.js 어댑터](bridge/)를 거쳐 실행해요.
 
 [![tern 코드 지도](https://raw.githubusercontent.com/terndotdev/tern/crate-map/crate-map.svg)](https://raw.githubusercontent.com/terndotdev/tern/crate-map/crate-map.svg)
 
