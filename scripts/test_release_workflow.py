@@ -502,7 +502,9 @@ class SignedChecksums(unittest.TestCase):
         cls.root = Path(temp.name)
         keyring = cls.root / "keys"
         keyring.mkdir(mode=0o700)
-        cls.env = {"HOME": str(cls.root), "PATH": os.defpath, "LC_ALL": "C"}
+        # GnuPG may live outside the system folders, as Homebrew installs it.
+        gnupg = Path(shutil.which("gpg")).parent
+        cls.env = {"HOME": str(cls.root), "PATH": f"{gnupg}{os.pathsep}{os.defpath}", "LC_ALL": "C"}
         cls.addClassCleanup(subprocess.run, ["gpgconf", "--homedir", str(keyring), "--kill", "all"],
                             capture_output=True, env=cls.env, timeout=10)
         cls.gpg = ["gpg", "--no-options", "--homedir", str(keyring), "--batch",
