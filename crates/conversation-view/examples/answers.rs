@@ -15,6 +15,7 @@ use tern_conversation_view::answers;
 use tern_conversation_view::images::{ImageHost, Items, SentImages};
 use tern_conversation_view::testing::{self, TurnLine};
 use tern_conversation_view::turns;
+use tern_protocol::ids::{RunId, ThreadId};
 use tern_ui::text;
 
 /// What the lines and the answer ask of: the turns and whether the run is
@@ -75,6 +76,14 @@ impl answers::Host for Example {
 
     fn chat_diagrams(_: &App) -> bool {
         true
+    }
+
+    fn fork(&mut self, thread: ThreadId, run: RunId, _: &mut Context<Self>) {
+        println!("Fork {} from {}", thread.as_str(), run.as_str());
+    }
+
+    fn link_clicked(href: &SharedString, _: &ClickEvent, _: &mut Window, _: &mut App) {
+        println!("Open {href}");
     }
 }
 

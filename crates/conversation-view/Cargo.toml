@@ -1,6 +1,6 @@
 [package]
 name = "tern-conversation-view"
-description = "The conversation's views that stand apart from the thread view: its images and their menu, the image viewer, code blocks, Mermaid diagrams, the file panel, the notice that a file could not open, the MCP servers settings section, the steps the agent took, the lines a turn opens with, the Markdown of answers and plans, the thread panel's context section, and its text"
+description = "The conversation's views that stand apart from the thread view: its images and their menu, the image viewer, code blocks, Mermaid diagrams, the file panel, the notice that a file could not open, the MCP servers settings section, the steps the agent took, the lines a turn opens with, the Markdown of answers and plans, an answer's row, the card of what a turn changed, the approvals, the thread panel's context section, and its text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

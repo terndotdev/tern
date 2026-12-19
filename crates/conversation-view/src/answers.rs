@@ -1,22 +1,28 @@
 //! The Markdown of the agent's answers and plans, as the conversation shows
-//! it, how an answer fades in as it streams, and the card a plan shows in.
-//! The thread view keeps each row's parsed text and the thread's folder,
-//! and runs a code block's command; it gives them through [`Host`].
+//! it, how an answer fades in as it streams, an answer's row with what shows
+//! under it, and the card a plan shows in. The thread view keeps each row's
+//! parsed text and the thread's folder, runs a code block's command, starts
+//! a fork and opens a link; it gives them through [`Host`].
 
 use gpui_kit::base;
+use gpui_kit::component::bubble::{Bubble, BubbleVariant};
+use gpui_kit::component::message::{Message, MessageContent, MessageFooter};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_protocol::ids::{RunId, ThreadId};
 use tern_ui::look::{self, Lucide};
 
 use crate::find_marks::RowMarks;
 use crate::images::{self, ImageHost};
 use crate::text::t;
-use crate::{code_block, mermaid};
+use crate::{code_block, mermaid, message_actions};
 
 /// The view the answers show in: it keeps each row's parsed text and the
-/// thread's folder, and runs a code block's shell command. An answer's
-/// images open in its viewer, as [`ImageHost`] says.
+/// thread's folder, runs a code block's shell command, starts a fork and
+/// opens a link. An answer's images open in its viewer, as [`ImageHost`]
+/// says.
 pub trait Host: ImageHost {
     /// The thread's folder, which a code block's command runs in and the
     /// relative paths of an answer's images are under.
@@ -31,6 +37,13 @@ pub trait Host: ImageHost {
     /// Whether a Mermaid fence shows as a diagram before its code, as the
     /// user chose.
     fn chat_diagrams(cx: &App) -> bool;
+
+    /// Starts a new thread from the answer that closes `run` in `thread`.
+    fn fork(&mut self, thread: ThreadId, run: RunId, cx: &mut Context<Self>);
+
+    /// Acts on a click on the link `href` in an answer, which `event` says
+    /// was the left button or the right.
+    fn link_clicked(href: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App);
 }
 
 /// Markdown as the conversation shows it, as upstream's `.chat-markdown`
@@ -125,6 +138,107 @@ pub fn stream_fade(streaming: bool) -> base::text::TextViewMotion {
         .with_stream_fade(std::time::Duration::from_millis(280))
         .with_stream_fade_stagger(std::time::Duration::from_millis(10))
         .with_stream_fade_easing(base::Easing::EaseOut)
+}
+
+/// An answer of the agent's, as its row shows it.
+pub struct Answer<'a> {
+    pub id: &'a SharedString,
+    pub text: &'a SharedString,
+    pub streaming: bool,
+    /// Where a fork from it starts, for a finished answer.
+    pub fork: &'a Option<(ThreadId, RunId)>,
+    /// For an answer that did not complete, its status.
+    pub unfinished: Option<&'static str>,
+    /// When it last changed, once it stopped streaming.
+    pub time: &'a Option<SharedString>,
+    /// Whether it closes its response, the only answer that shows its
+    /// actions and time.
+    pub closing: bool,
+}
+
+/// An answer's row: its Markdown, and under it, for the answer that closes
+/// its response, copy, fork and the time while the pointer is on it, and
+/// the status of an answer that did not complete.
+pub fn answer<V: Host>(
+    answer: Answer<'_>,
+    view: &WeakEntity<V>,
+    marks: Option<&RowMarks>,
+    cx: &App,
+) -> AnyElement {
+    let Answer {
+        id,
+        text,
+        streaming,
+        fork,
+        unfinished,
+        time,
+        closing,
+    } = answer;
+    let message = Message::new().id(id.clone());
+    let theme = cx.theme();
+    let copy = message_actions::copy_button(id, text, streaming, cx);
+    let actions = message_actions::actions(id);
+    let time = message_actions::time(time.clone(), cx);
+    let fork = fork.clone().map(|(thread, run)| {
+        let view = view.clone();
+        look::icon_button(
+            SharedString::from(format!("fork-{id}")),
+            Lucide::GitFork,
+            t(cx).fork_tooltip,
+        )
+        .on_click(move |_, _, cx| {
+            let (thread, run) = (thread.clone(), run.clone());
+            // The view outlives its list, so the update only fails while it closes.
+            let _ = view.update(cx, |view, cx| view.fork(thread, run, cx));
+        })
+    });
+    message
+        .content(
+            MessageContent::new().bubble(
+                Bubble::new().with_variant(BubbleVariant::Ghost).child(
+                    // The answer's text sits a step under the
+                    // foreground, as upstream's.
+                    markdown(
+                        id.clone(),
+                        text.clone(),
+                        cx.theme().foreground.opacity(0.9),
+                        streaming,
+                        view,
+                        marks,
+                        cx,
+                    )
+                    .on_link_click(|href, event, window, cx| {
+                        V::link_clicked(href, event, window, cx)
+                    })
+                    .motion(stream_fade(streaming)),
+                ),
+            ),
+        )
+        // Only the answer that closes its response shows its
+        // actions, as upstream's `showAssistantMeta`, and an
+        // answer with nothing under it has no footer to keep
+        // room for.
+        .when(closing || unfinished.is_some(), |this| {
+            this.footer(
+                MessageFooter::new()
+                    .font_normal()
+                    .children(unfinished.map(|status| {
+                        h_flex()
+                            .gap_1()
+                            .px_1p5()
+                            .h_5()
+                            .rounded_full()
+                            .bg(theme.warning.opacity(0.1))
+                            .text_color(theme.warning)
+                            .child(Icon::new(Lucide::CircleAlert).size_3())
+                            .child(status)
+                    }))
+                    .when(closing, |this| {
+                        this.child(actions.gap_2().children(copy).children(fork).children(time))
+                    }),
+            )
+        })
+        .into_any_element()
 }
 
 /// A plan the agent proposed, its Markdown `text` on a card under its
