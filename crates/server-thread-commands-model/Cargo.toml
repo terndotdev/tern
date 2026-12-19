@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-thread-commands-model"
-description = "tern-server's thread command decisions as pure functions: what a command decides, what each thread command does from the state read for it, what the queue commands, Stop and an answer to a runtime request decide, which threads settle on their own and when, whether a usage-limited thread is armed or resumed, what the pull request watch and link commands decide, what the pull request sync and watches decide of the links they read, what a delegated task's progress, result and delivery decide, what a thread launch and its workspace preparation decide of what they read, what the thread tools agents call decide of what they read, what thread.create and a dispatch's queue and steering decide, the domain event, the commands' and schemas' shapes and the palette visit a thread open records, with no I/O"
+description = "tern-server's thread command decisions as pure functions, over tern-server-thread-plan-model, whose modules it re-exports where they were: what Stop and an answer to a runtime request decide, which threads settle on their own and when, whether a usage-limited thread is armed or resumed, what a delegated task's progress, result and delivery decide, what a thread launch and its workspace preparation decide of what they read and what the thread tools agents call decide of what they read, with no I/O"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,13 +14,10 @@ tier = "feature"
 pure = true
 
 [dependencies]
-# NFC and NFKD for the palette queries a thread visit records, as upstream's
-# `String.prototype.normalize`; already in the lock through `url`.
-icu_normalizer.workspace = true
 serde_json.workspace = true
 tern-server-projection-model.workspace = true
+tern-server-thread-plan-model.workspace = true
 tern-server-wire.workspace = true
-unicode-properties.workspace = true
 
 [lints]
 workspace = true
