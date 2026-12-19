@@ -18,7 +18,7 @@ use tern_composer_view::text as composer_text;
 use tern_conversation::mcp::{MutedNotices, Notices, sign_in_requests};
 use tern_conversation::questions::{self, Draft};
 use tern_conversation::timeline::{Detail, Work};
-use tern_conversation::user_message::{self, Attribution, Fold, SteerMark};
+use tern_conversation::user_message::{self, Attribution, SteerMark};
 use tern_conversation::work_log;
 use tern_conversation::{Author, Thread};
 use tern_core::command::{self, Attempt};
@@ -51,10 +51,11 @@ pub use tern_composer_view::catalog::{CatalogSource, CommandCatalog};
 use tern_conversation_view::changes as changes_card;
 use tern_conversation_view::find_marks::RowMarks;
 use tern_conversation_view::images;
+use tern_conversation_view::question_banner::{self, ActiveQuestion};
 use tern_conversation_view::steps::{
     self, CommandText, Group, GroupShape, Need, Step, StepDetail, StepInput, StepRetry, StepSignIn,
 };
-use tern_conversation_view::{answers, approvals, message_actions, turns, viewer};
+use tern_conversation_view::{answers, approvals, message_actions, turns, user_messages, viewer};
 
 /// The key context of the composer's text, which takes the alternate send
 /// shortcut before the text field does.
