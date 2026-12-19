@@ -3,7 +3,8 @@
 //! (`start`), what a context handoff carries and which a run delivers (`handoff`), what
 //! `thread.fork` decides and what a fork's first run hands over (`fork`), what a side chat's
 //! first message hands over (`side_chat`), where a fresh context starts and which provider thread
-//! a message goes back to (`boundary`), and what a provider switch hands over (`switch`).
+//! a message goes back to (`boundary`), what a provider switch hands over (`switch`), and what
+//! starting the next queued run decides (`queue`).
 //!
 //! The child work a run owns (`children`), when a streaming message reaches storage (`stream`),
 //! what recovery decides after a restart or shutdown and the events its reconcile builds
@@ -30,6 +31,7 @@ pub mod begin;
 pub mod boundary;
 pub mod fork;
 pub mod handoff;
+pub mod queue;
 pub mod side_chat;
 pub mod start;
 pub mod switch;

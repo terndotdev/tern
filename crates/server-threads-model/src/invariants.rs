@@ -4,15 +4,16 @@
 //! `start`, what `thread.fork` decides and what a fork's first run hands over in `fork`, what a
 //! side chat's first message hands over in `side_chat`, what a context handoff carries and which
 //! a run delivers in `handoff`, where a fresh context starts and what a provider switch hands over
-//! in `switch`, and what a title generation reads and its completion writes in `titles`. The
-//! invariants of a run under way and after it are `tern-server-thread-runs-model`'s, and the
-//! thread commands' are in `tern-server-thread-commands-model` and
-//! `tern-server-thread-plan-model`.
+//! in `switch`, what starting the next queued run decides in `queue`, and what a title generation
+//! reads and its completion writes in `titles`. The invariants of a run under way and after it
+//! are `tern-server-thread-runs-model`'s, and the thread commands' are in
+//! `tern-server-thread-commands-model` and `tern-server-thread-plan-model`.
 
 mod admit;
 mod begin;
 mod fork;
 mod handoff;
+mod queue;
 mod side_chat;
 mod start;
 mod switch;

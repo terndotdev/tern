@@ -5,9 +5,12 @@
 //! effect, a failure shows only for the current request, a rewind goes back to a turn on its own
 //! provider thread and hands the provider only the turns it keeps, a finished rewind rolls back
 //! every discarded run and stales every later checkpoint, and a native session misses kept turns
-//! only once it was replaced while the thread keeps a conversation.
+//! only once it was replaced while the thread keeps a conversation. A file restore counts every
+//! live thread but an idle side chat in its worktree that never worked, and a folder shares the
+//! restore only inside or around one it reaches.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 use tern_server_projection_model::thread::Thread;
@@ -16,10 +19,10 @@ use tern_server_wire::time::iso;
 use super::{CASES, Draw};
 use crate::threads::plan::Refusal;
 use crate::turns::rollback::{
-    Accepted, any_repository_rewinds, discarded_ordinals, ensure_rollback, failed,
-    kept_provider_turns, kept_turns_replaced, provider_turn_target, repository_name,
+    Accepted, Sharing, any_repository_rewinds, discarded_ordinals, ensure_rollback, failed,
+    kept_provider_turns, kept_turns_replaced, overlaps, provider_turn_target, repository_name,
     repository_rewind_checkpoint, requested, restorable, rewind_repositories, rewound,
-    scope_refusal, stale_in_scope, target_turn, turn_refusal, unrestored, valid_target,
+    scope_refusal, sharing, stale_in_scope, target_turn, turn_refusal, unrestored, valid_target,
 };
 
 const STORED: &str = r#"{"createdBy":"user","creationSource":"web","id":"t1","projectId":"p1","title":"One","providerInstanceId":"codex","modelSelection":{"instanceId":"codex","model":"gpt-5.5"},"runtimeMode":"full-access","interactionMode":"default","branch":null,"worktreePath":null,"pullRequests":[],"activeProviderThreadId":null,"lineage":{"parentThreadId":null,"relationshipToParent":null,"rootThreadId":"t1"},"forkedFrom":null,"createdAt":"2026-12-02T07:56:46.080Z","updatedAt":"2026-12-02T07:56:46.080Z","archivedAt":null,"settledOverride":null,"settledAt":null,"snoozedUntil":null,"snoozedAt":null,"lastVisitedAt":null,"deletedAt":null}"#;
@@ -735,5 +738,75 @@ fn invariant_a_native_session_misses_kept_turns_only_once_replaced_with_a_kept_c
             missing,
             "{accepted:?}"
         );
+    }
+}
+
+#[test]
+fn invariant_a_restore_counts_every_live_thread_but_an_idle_side_chat_that_never_worked() {
+    let mut draw = Draw::new(0x2011_000C);
+    for _ in 0..CASES {
+        let deleted = draw.below(4) == 0;
+        let side_chat = draw.below(2) == 0;
+        let running = draw.below(3) == 0;
+        let worktree = *draw.pick(&[None, Some("/w/a"), Some("/w/b")]);
+        let mut other = map(json!({
+            "id": "t2",
+            "lineage": { "sideChat": side_chat },
+            "worktreePath": worktree,
+        }));
+        if deleted {
+            other.insert("deletedAt".into(), json!("2026-12-02T08:00:00.000Z"));
+        } else if draw.below(2) == 0 {
+            other.insert("deletedAt".into(), Value::Null);
+        }
+        if running {
+            other.insert("activeRunId".into(), json!("r1"));
+        } else if draw.below(2) == 0 {
+            other.insert("activeRunId".into(), Value::Null);
+        }
+        let expected = if deleted {
+            Sharing::Ignored
+        } else if side_chat && !running && worktree == Some("/w/a") {
+            Sharing::IfItWorked
+        } else {
+            Sharing::Counts
+        };
+        assert_eq!(sharing(&other, "/w/a"), expected, "{other:?}");
+    }
+}
+
+#[test]
+fn invariant_a_folder_overlaps_a_restore_only_inside_or_around_a_folder_it_reaches() {
+    let mut draw = Draw::new(0x2011_000D);
+    let path = |draw: &mut Draw| {
+        let mut path = PathBuf::from("/w");
+        for _ in 0..draw.below(4) {
+            path.push(*draw.pick(&["a", "b", "ab"]));
+        }
+        path
+    };
+    for _ in 0..CASES {
+        let restored: Vec<PathBuf> = (0..draw.below(4)).map(|_| path(&mut draw)).collect();
+        let other = path(&mut draw);
+        // Whole components only: `/w/ab` is neither inside nor around `/w/a`.
+        let within = |inner: &PathBuf, outer: &PathBuf| {
+            let inner: Vec<_> = inner.components().collect();
+            let outer: Vec<_> = outer.components().collect();
+            inner.len() >= outer.len() && inner[..outer.len()] == outer[..]
+        };
+        assert_eq!(
+            overlaps(&restored, &other),
+            restored
+                .iter()
+                .any(|folder| within(&other, folder) || within(folder, &other)),
+            "{restored:?} {other:?}"
+        );
+        for folder in &restored {
+            assert!(
+                overlaps(std::slice::from_ref(&other), folder)
+                    == overlaps(std::slice::from_ref(folder), &other)
+            );
+        }
+        assert!(restored.is_empty() || overlaps(&restored, &restored[0]));
     }
 }

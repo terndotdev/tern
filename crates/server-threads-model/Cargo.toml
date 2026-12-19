@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-threads-model"
-description = "tern-server's decisions of a turn's start as pure functions, over tern-server-thread-runs-model and tern-server-thread-commands-model, whose modules it re-exports where they were: what a message checks and records on its way to a run and what one that starts a run at once writes, what starting a run's turn decides, what a context handoff carries and which a run delivers, where a fresh context starts and what a provider switch hands over, what thread.fork decides and what a fork's first run hands over, what a side chat's first message hands over and what a title generation reads and its completion writes, with no I/O"
+description = "tern-server's decisions of a turn's start as pure functions, over tern-server-thread-runs-model and tern-server-thread-commands-model, whose modules it re-exports where they were: what a message checks and records on its way to a run and what one that starts a run at once writes, what starting a run's turn decides, what a context handoff carries and which a run delivers, where a fresh context starts and what a provider switch hands over, what thread.fork decides and what a fork's first run hands over, what a side chat's first message hands over, what starting the next queued run decides and what a title generation reads and its completion writes, with no I/O"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

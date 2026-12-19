@@ -20,10 +20,11 @@
 //! session; the next turn hands it the kept conversation (`native_session_misses_kept_turns`,
 //! `start`).
 //!
-//! What a rollback decides of the records read here is in `tern-server-threads-model`'s
+//! What a rollback decides of the records read here is in `tern-server-thread-runs-model`'s
 //! `turns::rollback`: which checkpoints it can restore, what the command refuses and records,
-//! which provider turn it goes back to, which repositories go back with the files, and the
-//! events a finished rewind writes.
+//! which other threads count when a restore needs a worktree of its own, which provider turn it
+//! goes back to, which repositories go back with the files, and the events a finished rewind
+//! writes.
 
 use std::sync::Arc;
 
@@ -31,12 +32,12 @@ use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 use tern_server_threads_model::turns::rollback::{
-    Accepted, SHARED_WORKSPACE_RESTORE_MESSAGE, any_repository_rewinds, discarded_ordinals,
-    ensure_rollback, failed, invalid_message, kept_provider_turns, kept_turns_replaced,
-    linked_project_folder, provider_changed, provider_turn_target, repository_name, requested,
-    restorable, rewind_repositories, rewound, runtime_policy, scope_refusal, stale_in_scope,
-    target_turn, task_repositories, thread_start_target, truncates_conversation, turn_refusal,
-    unrestored, valid_target,
+    Accepted, SHARED_WORKSPACE_RESTORE_MESSAGE, Sharing, any_repository_rewinds,
+    discarded_ordinals, ensure_rollback, failed, invalid_message, kept_provider_turns,
+    kept_turns_replaced, linked_project_folder, overlaps, provider_changed, provider_turn_target,
+    repository_name, requested, restorable, rewind_repositories, rewound, runtime_policy,
+    scope_refusal, sharing, stale_in_scope, target_turn, task_repositories, thread_start_target,
+    truncates_conversation, turn_refusal, unrestored, valid_target,
 };
 
 use super::Turns;
@@ -209,11 +210,8 @@ fn folders(
 /// `isCheckpointRestoreIsolated`: the thread works in a worktree that is the checkpoint's folder,
 /// and no other thread's worktree, checkpoint folder or open session's folder is inside it or
 /// holds it, nor inside or around the task folder's repository worktrees (`repositories`) a file
-/// restore reaches too. An idle side chat that never ran a command, changed a file or called a
-/// tool does not count.
-///
-/// Upstream also leaves out a finished subagent's thread in the same worktree; own mode runs
-/// none, so one from a copied database counts as sharing it.
+/// restore reaches too. Which other threads count is the model's `sharing`, and whether a folder
+/// is inside or around another its `overlaps`.
 fn restore_isolated(
     transaction: &Transaction<'_>,
     thread: &Thread,
@@ -237,14 +235,12 @@ fn restore_isolated(
     )?;
     let mut checked = std::collections::HashSet::new();
     for other in &others {
-        if !other.get("deletedAt").is_none_or(Value::is_null) {
+        let sharing = sharing(other, worktree);
+        if sharing == Sharing::Ignored {
             continue;
         }
         let other_id = text(other, "id").unwrap_or_default();
-        if other["lineage"]["sideChat"] == true
-            && other.get("activeRunId").is_none_or(Value::is_null)
-            && text(other, "worktreePath") == Some(worktree)
-        {
+        if sharing == Sharing::IfItWorked {
             let worked: bool = transaction
                 .prepare_cached(
                     "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items \
@@ -286,10 +282,7 @@ fn restore_isolated(
             let Ok(other_cwd) = std::fs::canonicalize(&path) else {
                 continue;
             };
-            if restored
-                .iter()
-                .any(|folder| other_cwd.starts_with(folder) || folder.starts_with(&other_cwd))
-            {
+            if overlaps(&restored, &other_cwd) {
                 return Ok(false);
             }
         }

@@ -28,7 +28,7 @@ use tern_server_threads_model::threads::stop;
 use tern_server_threads_model::threads::stop::STOPPED_BY_USER;
 
 pub(crate) use tern_server_threads_model::threads::control::{
-    follows_thread_selection, hold_event, is_active, latest_executed, scheduled,
+    follows_thread_selection, hold_event, is_active, latest_executed,
 };
 
 type Decided = Result<Plan, Refusal>;

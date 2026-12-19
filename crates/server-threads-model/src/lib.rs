@@ -4,8 +4,9 @@
 //! context handoff carries and which a run delivers (`turns::handoff`), where a fresh context
 //! starts and what a provider switch hands over (`turns::boundary`, `turns::switch`), what
 //! `thread.fork` decides and what a fork's first run hands over (`turns::fork`), what a side
-//! chat's first message hands over (`turns::side_chat`), and what a title generation reads and
-//! its completion writes (`threads::titles`).
+//! chat's first message hands over (`turns::side_chat`), what starting the next queued run decides
+//! (`turns::queue`), and what a title generation reads and its completion writes
+//! (`threads::titles`).
 //!
 //! The decisions of a run under way and after it, from the child work a run owns
 //! (`turns::children`) to what recovery decides after a restart or shutdown (`turns::recovery`)
