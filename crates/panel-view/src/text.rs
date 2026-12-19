@@ -22,6 +22,10 @@ pub struct Text {
     pub surface_needs_git: &'static str,
     pub surface_needs_pull_request: &'static str,
     pub surface_needs_this_mac: &'static str,
+    /// A tab's close button.
+    pub close: &'static str,
+    /// The "+" after the panel's tabs.
+    pub add_panel_tool: &'static str,
 }
 
 static EN: Text = Text {
@@ -35,6 +39,8 @@ static EN: Text = Text {
     surface_needs_git: "Available for Git repositories.",
     surface_needs_pull_request: "No pull request on this branch yet.",
     surface_needs_this_mac: "Available for a server on this Mac.",
+    close: "Close",
+    add_panel_tool: "Add to panel",
 };
 
 static KO: Text = Text {
@@ -48,4 +54,6 @@ static KO: Text = Text {
     surface_needs_git: "Git 저장소에서 쓸 수 있어요.",
     surface_needs_pull_request: "이 브랜치에는 아직 풀 리퀘스트가 없어요.",
     surface_needs_this_mac: "이 Mac에서 실행 중인 서버에서 쓸 수 있어요.",
+    close: "닫기",
+    add_panel_tool: "패널에 추가",
 };

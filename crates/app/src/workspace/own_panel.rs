@@ -23,7 +23,7 @@ mod tests;
 pub(super) struct ThreadPanel {
     pub(super) tabs: Tabs,
     /// Where their strip is scrolled to.
-    pub(super) scroll: right_panel::TabScroll,
+    pub(super) scroll: tern_panel_view::tabs::TabScroll,
     /// Whether it was maximized when the thread left the screen. While it
     /// is on screen the preferences say.
     mode: PanelMode,

@@ -121,7 +121,7 @@ impl Workspace {
                 .gap_1()
                 .border_l_1()
                 .border_color(cx.theme().border)
-                .child(self.render_panel_tabs(cx))
+                .child(tern_panel_view::tabs::strip(self, cx))
                 .child(self.render_dock_buttons(Surface::Tools, cx))
                 .child(panel_toggles);
             (None, Some((width, part)))

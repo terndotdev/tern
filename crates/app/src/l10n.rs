@@ -187,11 +187,6 @@ pub struct Strings {
     pub shortcut_group_threads: &'static str,
     pub shortcut_group_view: &'static str,
 
-    // The file and device panels.
-    pub close: &'static str,
-    /// The "+" after the right panel's tabs.
-    pub add_panel_tool: &'static str,
-
     // The usage limits in the thread panel.
     pub reset_done: &'static str,
     pub reset_nothing: &'static str,
@@ -413,9 +408,6 @@ pub static EN: Strings = Strings {
     shortcut_group_threads: "Threads",
     shortcut_group_view: "View",
 
-    close: "Close",
-    add_panel_tool: "Add to panel",
-
     reset_done: "Limits reset.",
     reset_nothing: "There was nothing to reset.",
     reset_no_credit: "No reset credit was left.",
@@ -631,9 +623,6 @@ pub static KO: Strings = Strings {
     shortcut_group_general: "일반",
     shortcut_group_threads: "스레드",
     shortcut_group_view: "보기",
-
-    close: "닫기",
-    add_panel_tool: "패널에 추가",
 
     reset_done: "한도를 재설정했어요.",
     reset_nothing: "재설정할 사용량이 없었어요.",

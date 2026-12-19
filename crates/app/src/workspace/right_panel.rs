@@ -1,13 +1,10 @@
 //! The panel beside the conversation: a tab per tool, such as the device,
 //! and per item opened there, such as a file.
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-
-use gpui_kit::ScrollHandle;
 use tern_core::panel::launcher::{self, Offer, Place, Surface};
-use tern_core::panel::{PanelTab, ToolTab};
+use tern_core::panel::{PanelTab, Tabs, ToolTab};
 use tern_explorer_view::files_tab;
+use tern_panel_view::tabs::{self, Face, TabScroll};
 
 use crate::prefs::panels::{Dock, PanelMode, Surface as DockSurface};
 
@@ -15,58 +12,6 @@ use super::*;
 
 #[cfg(test)]
 struct PanelResize;
-
-/// Where the panel's tab strip is scrolled to, and what it last brought
-/// into view.
-#[derive(Default, Clone)]
-pub(super) struct TabScroll {
-    handle: ScrollHandle,
-    /// The tab that showed when the strip was last drawn.
-    shown: Rc<RefCell<Option<PanelTab>>>,
-    /// How wide the strip was, and where in it and how wide that tab was.
-    place: Rc<Cell<Option<[Pixels; 3]>>>,
-}
-
-impl TabScroll {
-    /// Scrolls the strip to the tab that shows when another one comes to
-    /// show, as upstream's does. Otherwise it stays where the user scrolled
-    /// it.
-    fn follow(&self, tabs: &[PanelTab], active: Option<&PanelTab>) {
-        if self.shown.borrow().as_ref() == active {
-            return;
-        }
-        self.shown.replace(active.cloned());
-        if let Some(index) = tabs.iter().position(|tab| Some(tab) == active) {
-            self.handle.scroll_to_item(index);
-        }
-    }
-
-    /// Goes over the strip, after it, and scrolls to the tab at `active`
-    /// again when the strip's width or the tab's place or width changed, such
-    /// as by taking a file's name. `view` draws the strip.
-    fn watch(&self, active: Option<usize>, view: EntityId) -> impl IntoElement + use<> {
-        let scroll = self.clone();
-        canvas(
-            move |_, window, cx| {
-                let strip = scroll.handle.bounds();
-                let Some((index, tab)) =
-                    active.and_then(|index| Some((index, scroll.handle.bounds_for_item(index)?)))
-                else {
-                    return;
-                };
-                let place = Some([strip.size.width, tab.left() - strip.left(), tab.size.width]);
-                if scroll.place.replace(place) != place {
-                    scroll.handle.scroll_to_item(index);
-                    // A view takes no change while it is drawn.
-                    window.defer(cx, move |_, cx| cx.notify(view));
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0()
-    }
-}
 
 /// What shows under the pointer while the panel's edge is dragged: nothing,
 /// as the edge itself moves.
@@ -446,31 +391,6 @@ impl Workspace {
         Some(content)
     }
 
-    pub(super) fn panel_with_header(
-        &self,
-        content: AnyElement,
-        in_title_bar: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        v_flex()
-            .size_full()
-            .when(!in_title_bar, |this| {
-                this.child(
-                    h_flex()
-                        .flex_none()
-                        .h(px(look::TAB_STRIP_HEIGHT))
-                        .px_2()
-                        .gap_1()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(self.render_panel_tabs(cx))
-                        .child(self.render_dock_buttons(DockSurface::Tools, cx)),
-                )
-            })
-            .child(div().flex_1().min_h_0().overflow_hidden().child(content))
-            .into_any_element()
-    }
-
     /// Opening a tool also shows its panel. Keep that visibility across
     /// launches, including when the last tab closes on its own.
     pub(super) fn remember_panel_visibility(&self, cx: &mut App) {
@@ -546,85 +466,6 @@ impl Workspace {
         launcher::offers(&self.launcher_place(), &prefs::get(cx).panel_tools)
     }
 
-    /// The panel's tabs, then upstream's "+" with the tools the panel can
-    /// add, for the top bar over the panel, as upstream's right panel tab
-    /// bar sits in the top bar's row.
-    pub(super) fn render_panel_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let active = self.panel.tabs.active().cloned();
-        self.panel
-            .scroll
-            .follow(self.panel.tabs.tabs(), active.as_ref());
-        let tabs: Vec<AnyElement> = self
-            .panel
-            .tabs
-            .tabs()
-            .iter()
-            .enumerate()
-            .map(|(index, tab)| self.render_panel_tab(index, tab, Some(tab) == active.as_ref(), cx))
-            .collect();
-        let shown = self
-            .panel
-            .tabs
-            .tabs()
-            .iter()
-            .position(|tab| Some(tab) == active.as_ref());
-        div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(
-                h_flex()
-                    .id("panel-tabs")
-                    .size_full()
-                    .gap_1()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.panel.scroll.handle)
-                    .children(tabs)
-                    .children(self.render_add_tool(cx)),
-            )
-            .child(self.panel.scroll.watch(shown, cx.entity_id()))
-            .into_any_element()
-    }
-
-    /// Upstream's "+" after the panel's tabs: the launcher as a menu, shown
-    /// while anything in it can open.
-    fn render_add_tool(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let offers = self.launcher_offers(cx);
-        if !launcher::any_available(&offers) {
-            return None;
-        }
-        self.add_menu.update(cx, |menu, _| menu.set_offers(offers));
-        let (menu, workspace) = (self.add_menu.clone(), cx.weak_entity());
-        Some(
-            Popover::new("add-panel-surface")
-                .anchor(Anchor::TopLeft)
-                .p_1()
-                .open(self.add_menu_open)
-                .track_focus(&self.add_menu.focus_handle(cx))
-                .on_open_change(move |open, _, cx| {
-                    // The view outlives its menus.
-                    let _ = workspace.update(cx, |this, cx| {
-                        this.add_menu_open = *open;
-                        if *open {
-                            this.add_menu.update(cx, |menu, _| menu.reset());
-                        }
-                        cx.notify();
-                    });
-                })
-                .trigger(
-                    Button::new("add-panel-tool")
-                        .ghost()
-                        .xsmall()
-                        .flex_none()
-                        .icon(Icon::new(IconName::Plus).size_3p5())
-                        .tooltip(t(cx).add_panel_tool),
-                )
-                .content(move |_, _, _| menu.clone())
-                .into_any_element(),
-        )
-    }
-
     /// Shows `surface` in the panel: opens it, or brings its tab forward.
     pub(super) fn open_surface(
         &mut self,
@@ -675,96 +516,67 @@ impl Workspace {
         }
         cx.notify();
     }
+}
 
-    fn render_panel_tab(
-        &self,
-        index: usize,
-        tab: &PanelTab,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (icon, label): (Icon, SharedString) = match tab {
-            PanelTab::File(path) => (
-                IconName::File.into(),
-                self.panel
-                    .files
-                    .get(path)
-                    .map_or_else(|| path.clone().into(), FilePanel::label),
-            ),
+/// The panel's tab strip, which `tern_panel_view::tabs` draws, on the
+/// panel on screen.
+impl tabs::Host for Workspace {
+    fn panel_tabs(&self) -> &Tabs {
+        &self.panel.tabs
+    }
+
+    fn activate_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
+        self.panel.tabs.activate(tab);
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
+        self.close_panel_tab(tab, cx);
+    }
+
+    fn tab_scroll(&self) -> &TabScroll {
+        &self.panel.scroll
+    }
+
+    fn tab_face(&self, tab: &PanelTab, cx: &App) -> Face {
+        let label: SharedString = match tab {
+            PanelTab::File(path) => self
+                .panel
+                .files
+                .get(path)
+                .map_or_else(|| path.clone().into(), FilePanel::label),
             #[cfg(target_os = "macos")]
-            PanelTab::MacApp => (
-                Icon::new(tern_ui::look::Lucide::AppWindowMac),
-                self.mac_app.as_ref().map_or_else(
-                    || tern_devices_view::text::t(cx).mac_app.tab.into(),
-                    |panel| panel.read(cx).name(cx),
-                ),
+            PanelTab::MacApp => self.mac_app.as_ref().map_or_else(
+                || tern_devices_view::text::t(cx).mac_app.tab.into(),
+                |panel| panel.read(cx).name(cx),
             ),
             #[cfg(not(target_os = "macos"))]
-            PanelTab::MacApp => (
-                Icon::new(tern_ui::look::Lucide::AppWindowMac),
-                tern_devices_view::text::t(cx).mac_app.tab.into(),
+            PanelTab::MacApp => tern_devices_view::text::t(cx).mac_app.tab.into(),
+            PanelTab::Terminal(id) => self.terminal_label(id, cx),
+            PanelTab::Preview(_) => self.preview(tab).map_or_else(
+                || tern_preview_view::text::t(cx).browser.into(),
+                |panel| panel.read(cx).title(cx),
             ),
-            PanelTab::Terminal(id) => (
-                Icon::new(tern_ui::look::Lucide::SquareTerminal),
-                self.terminal_label(id, cx),
-            ),
-            PanelTab::Preview(_) => (
-                Icon::new(tern_ui::look::Lucide::Globe),
-                self.preview(tab).map_or_else(
-                    || tern_preview_view::text::t(cx).browser.into(),
-                    |panel| panel.read(cx).title(cx),
-                ),
-            ),
-            PanelTab::SideChat(side) => (
-                Icon::new(tern_ui::look::Lucide::MessagesSquare),
-                self.side_chat_title(side, cx),
-            ),
-            PanelTab::Tool(ToolTab::Changes) => {
-                (IconName::FileText.into(), git_text(cx).changes.into())
-            }
-            PanelTab::Tool(ToolTab::PullRequest) => (
-                Icon::empty().path("icons/git-pull-request.svg"),
-                git_text(cx).pull_request.into(),
-            ),
-            PanelTab::Tool(ToolTab::Docker) => (
-                Icon::new(gpui_kit::assets::IconName::Container),
-                tern_docker_view::text::t(cx).docker.into(),
-            ),
-            PanelTab::Tool(ToolTab::Search) => (
-                IconName::Search.into(),
-                tern_search_view::text::t(cx).search.into(),
-            ),
-            PanelTab::Tool(ToolTab::SourceControl) => (
-                Icon::empty().path("icons/git-branch.svg"),
-                git_text(cx).source_control.into(),
-            ),
+            PanelTab::SideChat(side) => self.side_chat_title(side, cx),
+            PanelTab::Tool(ToolTab::Changes) => git_text(cx).changes.into(),
+            PanelTab::Tool(ToolTab::PullRequest) => git_text(cx).pull_request.into(),
+            PanelTab::Tool(ToolTab::Docker) => tern_docker_view::text::t(cx).docker.into(),
+            PanelTab::Tool(ToolTab::Search) => tern_search_view::text::t(cx).search.into(),
+            PanelTab::Tool(ToolTab::SourceControl) => git_text(cx).source_control.into(),
             // Named after the file it shows, as upstream's file tab.
             PanelTab::Files(id)
                 if let Some(file) = self.files_tab(*id).and_then(|tab| tab.preview.as_ref()) =>
             {
-                (IconName::File.into(), file.label())
+                file.label()
             }
-            PanelTab::Files(_) | PanelTab::Tool(ToolTab::Explorer) => (
-                Icon::new(tern_ui::look::Lucide::Files),
-                tern_explorer_view::text::t(cx).files.into(),
-            ),
-            PanelTab::Tool(ToolTab::Device) => (
-                gpui_kit::assets::IconName::Smartphone.into(),
-                self.device.as_ref().map_or_else(
-                    || tern_devices_view::text::t(cx).devices.menu.into(),
-                    |(_, panel, _)| panel.read(cx).name(),
-                ),
+            PanelTab::Files(_) | PanelTab::Tool(ToolTab::Explorer) => {
+                tern_explorer_view::text::t(cx).files.into()
+            }
+            PanelTab::Tool(ToolTab::Device) => self.device.as_ref().map_or_else(
+                || tern_devices_view::text::t(cx).devices.menu.into(),
+                |(_, panel, _)| panel.read(cx).name(),
             ),
         };
-        let (closing, shown) = (tab.clone(), tab.clone());
-        let close = Button::new(("close-panel-tab", index))
-            .ghost()
-            .icon(Icon::new(IconName::Close).size_3())
-            .tooltip(t(cx).close)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.close_panel_tab(&closing, cx);
-            }));
         let pending = match tab {
             PanelTab::File(path) => {
                 self.file_pending(self.panel.files.get(path).and_then(FilePanel::save_target))
@@ -785,23 +597,32 @@ impl Workspace {
                 .map(FilePanel::path),
             _ => None,
         };
-        look::pill_tab_marked(
-            ("panel-tab", index),
-            icon,
+        Face {
             label,
-            active,
             pending,
-            close,
-            cx,
-        )
-        .when_some(path, |this, path| {
-            this.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
-        })
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.panel.tabs.activate(&shown);
-            cx.notify();
-        }))
-        .into_any_element()
+            path,
+        }
+    }
+
+    fn launcher_offers(&self, cx: &App) -> Vec<Offer> {
+        Workspace::launcher_offers(self, cx)
+    }
+
+    fn add_menu(&self) -> &Entity<tern_panel_view::launcher::Launcher> {
+        &self.add_menu
+    }
+
+    fn add_menu_open(&self) -> bool {
+        self.add_menu_open
+    }
+
+    fn set_add_menu_open(&mut self, open: bool) {
+        self.add_menu_open = open;
+    }
+
+    fn layout_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.render_dock_buttons(DockSurface::Tools, cx)
+            .into_any_element()
     }
 }
 
@@ -868,80 +689,7 @@ mod tests {
     };
     use tern_terminal_view::drawer::{self, TerminalResize};
 
-    use super::{NoDragImage, PanelResize, PanelTab, TabScroll, files, resize_edge, sidebar};
-
-    /// A strip 200px wide of tabs `tab_width` wide.
-    struct Strip {
-        tabs: Vec<PanelTab>,
-        tab_width: Pixels,
-        active: usize,
-        scroll: TabScroll,
-    }
-
-    impl Render for Strip {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            self.scroll.follow(&self.tabs, self.tabs.get(self.active));
-            div()
-                .relative()
-                .w(px(200.))
-                .h(px(20.))
-                .child(
-                    h_flex()
-                        .id("strip")
-                        .size_full()
-                        .overflow_x_scroll()
-                        .track_scroll(&self.scroll.handle)
-                        .children(
-                            self.tabs
-                                .iter()
-                                .map(|_| div().flex_none().w(self.tab_width).h(px(20.))),
-                        ),
-                )
-                .child(self.scroll.watch(Some(self.active), cx.entity_id()))
-        }
-    }
-
-    #[gpui_kit::test]
-    fn the_strip_scrolls_to_a_tab_only_as_it_comes_to_show(cx: &mut TestAppContext) {
-        let (strip, cx) = cx.add_window_view(|_, _| Strip {
-            tabs: (0..2).map(PanelTab::Preview).collect(),
-            tab_width: px(80.),
-            active: 0,
-            scroll: TabScroll::default(),
-        });
-        let offset = |cx: &mut VisualTestContext| {
-            cx.run_until_parked();
-            strip.read_with(cx, |strip, _| strip.scroll.handle.offset().x)
-        };
-        assert_eq!(offset(cx), px(0.));
-        // Two tabs open at the end and the last one shows.
-        strip.update(cx, |strip, cx| {
-            strip.tabs.extend((2..4).map(PanelTab::Preview));
-            strip.active = 3;
-            cx.notify();
-        });
-        assert_eq!(offset(cx), px(-120.));
-        strip.update(cx, |_, cx| cx.notify());
-        assert_eq!(offset(cx), px(-120.));
-        // The user scrolls back, and a redraw leaves the strip there.
-        strip.update(cx, |strip, cx| {
-            strip.scroll.handle.set_offset(point(px(0.), px(0.)));
-            cx.notify();
-        });
-        assert_eq!(offset(cx), px(0.));
-        // A tab half out of view comes in whole.
-        strip.update(cx, |strip, cx| {
-            strip.active = 2;
-            cx.notify();
-        });
-        assert_eq!(offset(cx), px(-40.));
-        // It stays whole as the tabs take longer names.
-        strip.update(cx, |strip, cx| {
-            strip.tab_width = px(100.);
-            cx.notify();
-        });
-        assert_eq!(offset(cx), px(-100.));
-    }
+    use super::{NoDragImage, PanelResize, files, resize_edge, sidebar};
 
     struct ResizeHarness {
         editor: Entity<EditorState>,

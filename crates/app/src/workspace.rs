@@ -6,7 +6,6 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1670,8 +1669,9 @@ impl Render for Workspace {
             conversation.into_any_element()
         });
         let main = show_workspace.then(|| {
-            let tools =
-                tools.map(|content| self.panel_with_header(content, title_tabs.is_some(), cx));
+            let tools = tools.map(|content| {
+                tern_panel_view::tabs::with_header(self, content, title_tabs.is_some(), cx)
+            });
             self.compose_docks(layout, conversation, tools, drawer, cx)
         });
         v_flex()
