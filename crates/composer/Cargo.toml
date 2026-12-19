@@ -1,6 +1,6 @@
 [package]
 name = "tern-composer"
-description = "The composer: drafts, attachments, the @ / $ menu, how a message goes to a run under way, starting a new thread, moving a thread, and the commands the composer sends"
+description = "The composer: drafts, attachments, the @ / $ menu, browsing sent prompts, how a message goes to a run under way, starting a new thread, moving a thread, and the commands the composer sends"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

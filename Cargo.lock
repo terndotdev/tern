@@ -8419,7 +8419,9 @@ name = "tern-conversation-interface"
 version = "0.0.0"
 dependencies = [
  "serde_json",
+ "tern-core",
  "tern-protocol",
+ "unicode-segmentation",
 ]
 
 [[package]]

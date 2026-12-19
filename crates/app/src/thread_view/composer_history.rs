@@ -1,9 +1,7 @@
 //! Browsing the user's sent prompts without replacing their draft.
 
-use gpui_kit::base::input::BufferPoint;
-use tern_composer::composer_attachments::chip_links;
-use tern_composer::composer_menu::show_mentions;
-use tern_conversation::message_context;
+use tern_composer::history::{recalled_text, with_staged_chips};
+use tern_composer_view::history::at_boundary;
 
 use super::*;
 
@@ -96,13 +94,13 @@ impl ThreadView {
             return;
         }
         let text = if let Some(entry) = history.entries.get(next) {
-            let text = self.with_staged_chips(recalled_text(entry), &[]);
+            let text = with_staged_chips(&self.attachments, recalled_text(entry), &[]);
             history.index = next;
             history.edited = false;
             self.composer_history = Some(history);
             text
         } else {
-            self.with_staged_chips(history.draft, &history.draft_chips)
+            with_staged_chips(&self.attachments, history.draft, &history.draft_chips)
         };
         let caret = text.len();
         self.composer.update(cx, |composer, cx| {
@@ -123,64 +121,11 @@ impl ThreadView {
         if let Some(history) = self.composer_history.take()
             && !history.edited
         {
-            self.restore = Some(self.with_staged_chips(history.draft, &history.draft_chips));
+            self.restore = Some(with_staged_chips(
+                &self.attachments,
+                history.draft,
+                &history.draft_chips,
+            ));
         }
     }
-
-    /// Draft attachments stay staged. Restore the positions of chips still
-    /// in the draft, and append chips for attachments added while browsing.
-    fn with_staged_chips(&self, mut text: String, draft_chips: &[String]) -> String {
-        let chips = chip_links(&text);
-        for chip in chips.iter().rev() {
-            if draft_chips.contains(&chip.context_id)
-                && self
-                    .attachments
-                    .by_context_id(&chip.context_id)
-                    .is_none_or(|item| !item.chipped)
-            {
-                text.replace_range(chip.range.clone(), "");
-            }
-        }
-        for attachment in self.attachments.items().iter().filter(|item| item.chipped) {
-            let id = attachment.context_id();
-            if chips.iter().any(|chip| chip.context_id == id) {
-                continue;
-            }
-            if !text.is_empty() && !text.ends_with(char::is_whitespace) {
-                text.push(' ');
-            }
-            text.push_str(&attachment.chip());
-        }
-        text
-    }
-}
-
-fn at_boundary(composer: &TextareaState, down: bool) -> bool {
-    let map = composer.display_map();
-    if map.display_row_count() <= 1 {
-        return true;
-    }
-    let point = map
-        .text()
-        .offset_to_point(composer.cursor().min(map.text().len()));
-    let row = map
-        .buffer_pos_to_display_pos(BufferPoint::new(point.row, point.column))
-        .row;
-    if down {
-        row + 1 == map.display_row_count()
-    } else {
-        row == 0
-    }
-}
-
-fn recalled_text(text: &str) -> String {
-    let mut recalled = String::with_capacity(text.len());
-    let mut last = 0;
-    for reference in message_context::references(text) {
-        recalled.push_str(&text[last..reference.range.start]);
-        recalled.push_str(&reference.label);
-        last = reference.range.end;
-    }
-    recalled.push_str(&text[last..]);
-    show_mentions(&recalled).0
 }

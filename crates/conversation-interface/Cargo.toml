@@ -1,6 +1,6 @@
 [package]
 name = "tern-conversation-interface"
-description = "What other features use of the conversation: a message waiting for the run under way, who sent a message and the attachments a message carries"
+description = "What other features use of the conversation: a message waiting for the run under way, who sent a message, the attachments a message carries and the context links in its text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,7 +14,9 @@ part = "interface"
 
 [dependencies]
 serde_json.workspace = true
+tern-core.workspace = true
 tern-protocol.workspace = true
+unicode-segmentation.workspace = true
 
 [lints]
 workspace = true

@@ -1,6 +1,9 @@
 //! What other features use of the conversation: a message waiting for the
 //! run under way, which the composer's queue shows and changes, who sent a
-//! message, and the attachments a message carries.
+//! message, the attachments a message carries, and the context links in a
+//! message's text, which the composer recalls as their labels.
+
+pub mod context_references;
 
 use tern_protocol::ids::{RunId, ScheduledTaskId, ThreadId};
 

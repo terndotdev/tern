@@ -1,6 +1,6 @@
 [package]
 name = "tern-composer-view"
-description = "The composer's views: its card, what is attached, the `@` `/` `$` menu with its catalog, what it takes in to attach, the chips and links in its text, and its text"
+description = "The composer's views: its card, what is attached, the `@` `/` `$` menu with its catalog, what it takes in to attach and what a paste attaches, the chips and links in its text, where the caret browses sent prompts, and its text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
