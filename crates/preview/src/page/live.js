@@ -4,17 +4,43 @@ window.__ternPage ??= (() => {
   let news = [];
   let wake = null;
   let height = 0;
+  // A web view lays a page out before it draws the page's images, so a page
+  // shown at once would show its images blank for a moment. One with images
+  // shows once they are decoded and two frames are drawn, or after WAIT for
+  // one that is slow or never comes, which is then drawn when it comes. One
+  // without shows as it is measured.
+  const WAIT = 500;
+  let shown = false;
+  let waiting = false;
   const say = (item) => {
     news.push(item);
     wake?.();
   };
   const measure = () => {
+    if (waiting) return;
+    if (!shown && document.images.length) {
+      waitForImages();
+      return;
+    }
     // scrollHeight is never less than the web view's own height.
     const tall = root.scrollHeight > root.clientHeight ? root.scrollHeight : root.getBoundingClientRect().height;
     const now = Math.max(1, Math.ceil(tall));
     if (now === height) return;
     height = now;
+    shown = true;
     say({ height: now });
+  };
+  const waitForImages = () => {
+    waiting = true;
+    const decoded = Promise.allSettled([...document.images].map((image) => image.decode())).then(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+    const late = new Promise((done) => setTimeout(done, WAIT));
+    Promise.race([decoded, late]).then(() => {
+      waiting = false;
+      shown = true;
+      measure();
+    });
   };
   const resized = new ResizeObserver(measure);
   resized.observe(root);

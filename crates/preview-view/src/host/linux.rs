@@ -240,8 +240,13 @@ impl WebView for LinuxWebView {
         );
     }
 
-    // tern paints this page itself, so nothing needs covering while it moves.
-    fn still(&mut self, _: Frame, _: Answer<Still>) {}
+    fn still(&mut self, part: Frame, answer: Answer<Still>) {
+        let _ = answer.send(
+            self.surface
+                .still(part)
+                .ok_or_else(|| "The page gave no picture.".to_owned()),
+        );
+    }
 
     fn answer_dialog(&mut self, accept: bool, text: Option<&str>) {
         self.state.answer_dialog(accept, text);

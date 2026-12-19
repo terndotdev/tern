@@ -38,10 +38,20 @@ const SHORTEST: f32 = 80.;
 const TALLEST: f32 = 20_000.;
 #[cfg(target_os = "linux")]
 const TALLEST: f32 = crate::host::linux::MAX_SIZE as f32;
+/// How long a page that was drawn waits for its web view to say it shows
+/// before it shows anyway.
+const PRESENTED: std::time::Duration = std::time::Duration::from_millis(200);
+/// The tallest page pictured whole, in CSS pixels: a taller one would take
+/// more memory than its picture is worth, so it keeps its web view.
+const PICTURED: f32 = 4_000.;
 
 /// What a frame tells what holds it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FrameEvent {
+    /// The page as it shows now, [`PageFrame::take_picture`] asked for:
+    /// nothing when the page is too tall to picture whole, is not laid out,
+    /// or gave no picture.
+    Pictured(Option<Picture>),
     /// The wheel turned this far over the page, down it when negative.
     Wheel(Pixels),
     /// The page has another height now, [`PageFrame::page_height`].
@@ -50,6 +60,77 @@ pub enum FrameEvent {
     Open(String),
     /// The reader asked for the page over the whole window.
     Expand,
+}
+
+/// A picture of a page that was drawn whole, which stands in for the page
+/// while it gets a web view again: [`PageFrame::picture`] takes it and
+/// [`PageFrame::stands_in`] shows it.
+#[derive(Clone)]
+pub struct Picture {
+    place: Bounds<Pixels>,
+    image: Arc<RenderImage>,
+    theme: Theme,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Picture")
+            .field("place", &self.place)
+            .finish()
+    }
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        self.place == other.place
+            && Arc::ptr_eq(&self.image, &other.image)
+            && self.theme == other.theme
+    }
+}
+
+impl Picture {
+    /// How wide the page was, as laid out.
+    pub fn width(&self) -> Pixels {
+        self.place.size.width
+    }
+
+    /// How much memory it holds.
+    pub fn bytes(&self) -> usize {
+        let size = self.image.size(0);
+        size.width.0.max(0) as usize * size.height.0.max(0) as usize * 4
+    }
+
+    /// Whether it shows the page as tern's theme draws it now.
+    pub fn fits(&self, cx: &App) -> bool {
+        self.theme == theme(cx)
+    }
+
+    /// Whether it shows the page as wide as `width`.
+    pub fn fits_width(&self, width: Pixels) -> bool {
+        (self.place.size.width - width).abs() < px(0.5)
+    }
+
+    /// Draws it in the page's place, while the place is as wide as the page
+    /// was.
+    pub fn element(&self) -> impl IntoElement + use<> {
+        let (place, image) = (self.place, self.image.clone());
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let place = place + bounds.origin;
+                if (place.size.width - bounds.size.width).abs() < px(0.5) {
+                    paint(place, image, window);
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// Lets go of it in the window's memory too.
+    pub fn release(self, cx: &mut App) {
+        cx.drop_image(self.image, None);
+    }
 }
 
 enum State {
@@ -80,6 +161,18 @@ pub struct PageFrame {
     over_page: bool,
     over_button: bool,
     cover: Cover,
+    /// What shows in the page's place until it is drawn.
+    stand_in: Option<Picture>,
+    /// Shows the page once what it drew is on screen.
+    showing: Vec<Task<()>>,
+    /// Whether it only pictures pages, one after another, and never shows
+    /// one: [`PageFrame::paints`].
+    paints: bool,
+    /// Where the page was laid out last.
+    placed: Option<Bounds<Pixels>>,
+    /// Takes a picture of the whole page, or waits to be laid out for it.
+    picturing: Option<Task<()>>,
+    wants_picture: bool,
     listening: Option<Task<()>>,
     _events: Task<()>,
     _theme: Subscription,
@@ -100,7 +193,13 @@ impl PageFrame {
             }
         });
         // The picture a page moves under goes with it.
-        cx.on_release(|this, cx| this.cover.release(cx)).detach();
+        cx.on_release(|this, cx| {
+            this.cover.release(cx);
+            if let Some(picture) = this.stand_in.take() {
+                picture.release(cx);
+            }
+        })
+        .detach();
         let this = Self {
             view: Rc::new(RefCell::new(host.web_view)),
             page: host.page,
@@ -118,6 +217,12 @@ impl PageFrame {
             over_page: false,
             over_button: false,
             cover: Cover::default(),
+            stand_in: None,
+            showing: Vec::new(),
+            paints: false,
+            placed: None,
+            picturing: None,
+            wants_picture: false,
             listening: None,
             _events: follow,
             _theme: cx.observe_global::<Look>(Self::follow_theme),
@@ -130,6 +235,113 @@ impl PageFrame {
     pub fn expands(mut self) -> Self {
         self.expands = true;
         self
+    }
+
+    /// Only pictures the page once it is drawn, with [`FrameEvent::Pictured`],
+    /// and never shows it: what shows in its place is the theme's background.
+    /// [`PageFrame::paint`] gives it the next page.
+    pub fn paints(mut self) -> Self {
+        self.paints = true;
+        self
+    }
+
+    /// Loads `html` in place of the page it had, `height` CSS pixels tall
+    /// until it is measured, as a frame that [`PageFrame::paints`] does for
+    /// each page in turn.
+    pub fn paint(&mut self, html: Rc<str>, height: f32, cx: &mut Context<Self>) {
+        self.html = html;
+        self.height = height;
+        self.listening = None;
+        self.picturing = None;
+        self.wants_picture = false;
+        self.load(cx);
+    }
+
+    /// Whether the pointer is on the page or its button, as the page last
+    /// told.
+    pub fn is_over(&self) -> bool {
+        self.over_page || self.over_button
+    }
+
+    /// Whether the page has the keys.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some((_, focus, ..)) = &self.raster {
+            return focus.is_focused(window);
+        }
+        (self.page.as_ref()).is_some_and(|page| page.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    /// Whether the page shows.
+    pub fn is_shown(&self) -> bool {
+        matches!(self.state, State::Shown)
+    }
+
+    /// Pictures the whole page as it shows now, once it is laid out, and
+    /// tells with [`FrameEvent::Pictured`].
+    pub fn take_picture(&mut self, cx: &mut Context<Self>) {
+        let Some(bounds) = self.placed else {
+            self.wants_picture = true;
+            return;
+        };
+        self.wants_picture = false;
+        let height = self.height * self.zoom;
+        if self.height > PICTURED || bounds.size.width <= px(0.) {
+            cx.emit(FrameEvent::Pictured(None));
+            return;
+        }
+        let place = Bounds::new(point(px(0.), px(0.)), size(bounds.size.width, px(height)));
+        let (answer, answered) = oneshot::channel();
+        self.view.borrow_mut().still(
+            tern_preview::host::Frame {
+                x: 0.,
+                y: 0.,
+                width: f32::from(bounds.size.width) / self.zoom,
+                height: self.height,
+            },
+            answer,
+        );
+        let theme = self.theme.clone();
+        self.picturing = Some(cx.spawn(async move |this, cx| {
+            let image = answered
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(cover::image);
+            let _ = this.update(cx, |this, cx| {
+                this.picturing = None;
+                let picture = image.map(|image| Picture {
+                    place,
+                    image,
+                    theme,
+                });
+                cx.emit(FrameEvent::Pictured(picture));
+            });
+        }));
+    }
+
+    /// Shows `picture`, of this page as another web view drew it, in its
+    /// place until the page is drawn.
+    pub fn stands_in(mut self, picture: Picture) -> Self {
+        self.stand_in = Some(picture);
+        self
+    }
+
+    /// The last picture of the whole page as it was drawn: taken once it was
+    /// drawn, each time it came to rest, and as it moved. Nothing when the
+    /// last one held only the part of the page around the view.
+    pub fn picture(&self) -> Option<Picture> {
+        let (place, image) = self.cover.last()?;
+        let whole =
+            place.origin.y <= px(0.) && place.size.height >= px(self.height * self.zoom) - px(0.5);
+        if !whole {
+            return None;
+        }
+        Some(Picture {
+            place,
+            image,
+            theme: self.theme.clone(),
+        })
     }
 
     /// How tall the page is, in CSS pixels.
@@ -145,6 +357,7 @@ impl PageFrame {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.state = State::Loading;
+        self.showing.clear();
         let mut view = self.view.borrow_mut();
         if PAGE_APPEARANCE {
             view.set_dark(self.theme.dark);
@@ -172,6 +385,16 @@ impl PageFrame {
 
     fn fail(&mut self, why: String, cx: &mut Context<Self>) {
         self.listening = None;
+        self.showing.clear();
+        // One that paints has nothing to picture.
+        if self.paints {
+            self.picturing = None;
+            self.wants_picture = false;
+            cx.emit(FrameEvent::Pictured(None));
+        }
+        if let Some(picture) = self.stand_in.take() {
+            picture.release(cx);
+        }
         self.state = State::Failed(why.into());
         cx.notify();
     }
@@ -204,7 +427,10 @@ impl PageFrame {
     fn learn(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
             News::Height(height) => {
-                self.state = State::Shown;
+                // The page is drawn: it shows itself once that is on screen.
+                if matches!(self.state, State::Loading) && self.showing.is_empty() {
+                    self.show_when_presented(cx);
+                }
                 self.height = height.clamp(SHORTEST, TALLEST);
                 // A page too tall for its frame needs the wheel itself.
                 self.view.borrow_mut().share_wheel(height <= TALLEST);
@@ -220,13 +446,60 @@ impl PageFrame {
         cx.notify();
     }
 
+    /// Shows the page in place of what stood in for it, once its web view
+    /// shows what it drew, so no frame goes by with neither, or after
+    /// [`PRESENTED`] when the web view does not say.
+    fn show_when_presented(&mut self, cx: &mut Context<Self>) {
+        let (answer, answered) = oneshot::channel();
+        self.view.borrow_mut().presented(answer);
+        let presented = cx.spawn(async move |this, cx| {
+            let _ = answered.await;
+            let _ = this.update(cx, |this, cx| this.show(cx));
+        });
+        let late = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PRESENTED).await;
+            let _ = this.update(cx, |this, cx| this.show(cx));
+        });
+        self.showing = vec![presented, late];
+    }
+
+    fn show(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.state, State::Loading) || self.showing.is_empty() {
+            return;
+        }
+        self.showing.clear();
+        // A frame that paints keeps the page behind the background, and
+        // pictures it now that it is on screen.
+        if self.paints {
+            self.take_picture(cx);
+            return;
+        }
+        self.state = State::Shown;
+        self.cover.wanted = true;
+        if let Some(picture) = self.stand_in.take() {
+            picture.release(cx);
+        }
+        cx.notify();
+    }
+
     fn follow_theme(&mut self, cx: &mut Context<Self>) {
         let theme = theme(cx);
         if theme == self.theme {
             return;
         }
         self.theme = theme;
+        // Pictures in the other theme no longer show the page.
+        self.cover.release(cx);
+        self.picturing = None;
+        if let Some(picture) = self.stand_in.take() {
+            picture.release(cx);
+        }
         self.paint_behind(cx);
+        // One that paints pictures its page again in the new theme.
+        if self.paints && matches!(self.state, State::Loading) {
+            self.load(cx);
+            return;
+        }
         let mut view = self.view.borrow_mut();
         if PAGE_APPEARANCE {
             view.set_dark(self.theme.dark);
@@ -259,6 +532,10 @@ impl PageFrame {
             (side(bounds.size.width), side(bounds.size.height))
         });
         self.view.borrow_mut().set_viewport(size, self.zoom.into());
+        self.placed = Some(bounds);
+        if self.wants_picture {
+            self.take_picture(cx);
+        }
         if self.page.is_some() && matches!(self.state, State::Shown) {
             self.follow_move(bounds, shows, window, cx);
         }
@@ -336,9 +613,11 @@ impl Render for PageFrame {
                 .absolute()
                 .inset_0(),
             )
-            // A web view is white until its page comes.
+            // A web view is white until its page comes: the page's picture
+            // stands in for it, where there is one of its width.
             .when(matches!(self.state, State::Loading), |this| {
                 this.child(div().absolute().inset_0().bg(look.background))
+                    .children(self.stand_in.as_ref().map(Picture::element))
             })
             .when(expand, |this| {
                 this.child(

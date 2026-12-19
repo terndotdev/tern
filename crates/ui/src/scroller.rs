@@ -213,7 +213,9 @@ impl ScrollerState {
         self.pending.is_some()
     }
 
-    /// Where the row at `index` was last laid out, if it is in view.
+    /// Where the row at `index` was last laid out, if it is measured and not
+    /// above the top of the view: a row below the view has bounds too, so
+    /// whether it is in view is whether they meet [`Self::viewport`].
     pub fn item_bounds(&self, index: usize) -> Option<Bounds<Pixels>> {
         self.list_state.bounds_for_item(index)
     }

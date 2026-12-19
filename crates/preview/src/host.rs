@@ -96,6 +96,11 @@ pub trait WebView {
     /// Reads the pixels of `part` of the page, in points from its top left, as
     /// many as the screen has for it.
     fn still(&mut self, part: Frame, answer: Answer<Still>);
+    /// Answers once what the page drew so far shows on screen. A web view
+    /// whose page tern draws itself shows it at once.
+    fn presented(&mut self, answer: Answer<()>) {
+        let _ = answer.send(Ok(()));
+    }
     /// Answers the dialog the page waits on, the last [`HostEvent::Dialog`], if
     /// it still does. `text` is what a prompt gets.
     fn answer_dialog(&mut self, accept: bool, text: Option<&str>);
