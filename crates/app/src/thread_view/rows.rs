@@ -1,7 +1,5 @@
 //! The conversation as rows: messages, plans, and steps of work.
 
-use gpui_kit::component::tooltip::Tooltip;
-
 use std::ops::Range;
 
 use tern_conversation::markdown::composed_link_labels;
@@ -1043,6 +1041,65 @@ impl turns::Host for ThreadView {
     }
 }
 
+/// What the user's messages ask of the thread view.
+impl user_messages::Host for ThreadView {
+    fn toggle(&mut self, key: SharedString, row: usize, cx: &mut Context<Self>) {
+        ThreadView::toggle_step(self, key, Need::Nothing, row, cx);
+    }
+
+    fn pause_following_tail(&self, cx: &App) {
+        self.scroller.read(cx).pause_following_tail();
+    }
+
+    fn remeasure_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.remeasure_items(row..row + 1, cx)
+        });
+    }
+
+    fn ask_rewind(
+        &mut self,
+        turn_count: u64,
+        text: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        ThreadView::ask_rewind(self, turn_count, text, window, cx);
+    }
+
+    fn text_size(cx: &App) -> f32 {
+        f32::from(crate::prefs::get(cx).text_size.get())
+    }
+
+    fn thread_title(thread: &ThreadId, cx: &App) -> Option<String> {
+        crate::workspace::thread_title(thread, cx)
+    }
+
+    fn open_thread(thread: ThreadId, window: &mut Window, cx: &mut App) {
+        crate::workspace::open_thread(thread, window, cx)
+    }
+
+    fn task_title(task: &ScheduledTaskId, cx: &App) -> Option<String> {
+        tern_scheduled_view::scheduled_tasks::task_title(task, cx)
+    }
+
+    fn open_scheduled_tasks(window: &mut Window, cx: &mut App) {
+        window.dispatch_action(Box::new(crate::OpenScheduledTasks), cx)
+    }
+
+    fn schedule_labels(cx: &App) -> user_messages::ScheduleLabels {
+        let text = tern_scheduled_view::text::t(cx);
+        user_messages::ScheduleLabels {
+            message: text.message_label,
+            open_task: text.open_task,
+        }
+    }
+
+    fn show_mentions(text: &str) -> (String, Vec<Range<usize>>) {
+        tern_composer::composer_menu::show_mentions(text)
+    }
+}
+
 /// Shared state each row reads while drawing.
 pub(super) struct RowDraw<'a> {
     pub expanded: &'a HashSet<SharedString>,
@@ -1108,269 +1165,45 @@ fn render_row(
             };
             let message = match author {
                 // The user's words are shown as typed, not read as Markdown.
-                Author::User => {
-                    let theme = cx.theme();
-                    let copy = message_actions::copy_button(id, text, *streaming, cx);
-                    let actions = message_actions::actions(id);
-                    let time = message_actions::time(time.clone(), cx);
-                    let rewind = rewind.map(|turn_count| {
-                        let (view, text) = (view.clone(), text.clone());
-                        look::icon_button(
-                            SharedString::from(format!("rewind-{id}")),
-                            Lucide::Undo2,
-                            t(cx).rewind_tooltip,
-                        )
-                        .on_click(move |_, window, cx| {
-                            let text = text.clone();
-                            // The view outlives its list, so the update only fails while it closes.
-                            let _ = view.update(cx, |view, cx| {
-                                view.ask_rewind(turn_count, text, window, cx)
-                            });
-                        })
-                    });
-                    let t = t(cx);
-                    // Messages from another agent, scheduled prompts and
-                    // long server messages fold to one line.
-                    let fold = user_message::fold(*attribution, scheduled_task.is_some(), text);
-                    let open = expanded.contains(id);
-                    let header = fold.map(|fold| {
-                        let sender_title = sender.as_ref().and_then(|(thread, title, linked)| {
-                            sender_title(thread, title.clone(), *linked, cx)
-                        });
-                        let (view, toggle) = (view.clone(), id.clone());
-                        fold_header(
-                            SharedString::from(format!("fold-{id}")),
-                            fold,
-                            sender_title,
-                            scheduled_task.as_ref(),
-                            text,
-                            open,
-                            cx,
-                        )
-                        .on_click(move |_, _, cx| {
-                            let toggle = toggle.clone();
-                            // The view outlives its list, so the update only fails while it closes.
-                            let _ = view.update(cx, |view, cx| {
-                                if !open {
-                                    view.scroller.read(cx).pause_following_tail();
-                                }
-                                view.toggle_step(toggle, Need::Nothing, index, cx)
-                            });
-                        })
-                    });
-                    let show_text = (fold.is_none() || open) && !text.is_empty();
-                    let source = fold.and_then(|fold| {
-                        fold_source(
-                            SharedString::from(format!("source-{id}")),
-                            fold,
-                            sender
-                                .as_ref()
-                                .map(|(thread, _, linked)| (thread.clone(), *linked)),
-                            cx,
-                        )
-                    });
-                    // A long message of the user's folds past upstream's
-                    // `max-h-44`, its foot fading out, once it measures
-                    // twice that, as `CollapsibleUserMessageBody`.
-                    let rem = f32::from(crate::prefs::get(cx).text_size.get());
-                    let full_key = SharedString::from(format!("full-{id}"));
-                    let foldable = fold.is_none()
-                        && heights
-                            .borrow()
-                            .get(id)
-                            .is_some_and(|height| user_message::tall_enough_to_fold(*height, rem));
-                    let collapsed = foldable && !expanded.contains(&full_key);
-                    let body = show_text.then(|| {
-                        let measure = {
-                            let (heights, key, view) = (heights.clone(), id.clone(), view.clone());
-                            canvas(
-                                move |bounds, _, cx| {
-                                    let height = f32::from(bounds.size.height);
-                                    let before = heights.borrow_mut().insert(key.clone(), height);
-                                    let folds = |height: Option<f32>| {
-                                        height.is_some_and(|height| {
-                                            user_message::tall_enough_to_fold(height, rem)
-                                        })
-                                    };
-                                    // Folding changes the row's height, so the list
-                                    // measures it again.
-                                    if folds(before) != folds(Some(height)) {
-                                        let view = view.clone();
-                                        cx.defer(move |cx| {
-                                            let _ = view.update(cx, |view, cx| {
-                                                view.scroller.update(cx, |scroller, cx| {
-                                                    scroller.remeasure_items(index..index + 1, cx)
-                                                });
-                                                cx.notify();
-                                            });
-                                        });
-                                    }
-                                },
-                                |_, _, _, _| {},
-                            )
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                        };
-                        let surface = look::message_surface(cx);
-                        div()
-                            .id(SharedString::from(format!("body-{id}")))
-                            .relative()
-                            .when(fold.is_some(), |this| this.px_3().pb_3())
-                            .when(collapsed, |this| {
-                                this.max_h(rems(user_message::FOLDED_HEIGHT_REMS))
-                                    .overflow_hidden()
-                            })
-                            .child(
-                                div()
-                                    .relative()
-                                    .whitespace_normal()
-                                    .child(match chips {
-                                        Some(chips) => chips::chip_text_view(
-                                            id,
-                                            chips,
-                                            sent,
-                                            images,
-                                            view,
-                                            marks.and_then(|marks| marks.text.as_ref()),
-                                            cx,
-                                        ),
-                                        None => user_text(
-                                            text,
-                                            marks.map_or(&[][..], |marks| &marks.plain[..]),
-                                            cx,
-                                        ),
-                                    })
-                                    .when(fold.is_none(), |this| this.child(measure)),
-                            )
-                            .when(collapsed, |this| {
-                                this.child(
-                                    div()
-                                        .absolute()
-                                        .bottom_0()
-                                        .left_0()
-                                        .right_0()
-                                        .h(rems(user_message::FOLD_FADE_REMS))
-                                        .bg(linear_gradient(
-                                            180.,
-                                            linear_color_stop(surface.opacity(0.), 0.),
-                                            linear_color_stop(surface, 1.),
-                                        )),
+                Author::User => user_messages::message(
+                    user_messages::UserMessage {
+                        index,
+                        id,
+                        text,
+                        streaming: *streaming,
+                        attachments,
+                        rewind: *rewind,
+                        time,
+                        scheduled_task: scheduled_task.as_ref(),
+                        attribution: *attribution,
+                        sender,
+                        steer: *steer,
+                        chips: chips.as_ref().map(|chips| {
+                            Box::new(move |cx: &App| {
+                                chips::chip_text_view(
+                                    id,
+                                    chips,
+                                    sent,
+                                    images,
+                                    view,
+                                    marks.and_then(|marks| marks.text.as_ref()),
+                                    cx,
                                 )
+                            }) as Box<dyn FnOnce(&App) -> AnyElement>
+                        }),
+                        images: (!sent.is_empty()).then(|| {
+                            Box::new(move |has_bubble, cx: &App| {
+                                attach::sent_images(id, sent, images, has_bubble, view, cx)
                             })
-                    });
-                    let show_more = foldable.then(|| {
-                        let (view, toggle) = (view.clone(), full_key.clone());
-                        h_flex().justify_end().mt_1p5().child(
-                            Button::new(SharedString::from(format!("show-more-{id}")))
-                                .ghost()
-                                .xsmall()
-                                .text_color(theme.muted_foreground)
-                                .label(if collapsed {
-                                    t.show_full_message
-                                } else {
-                                    t.show_less
-                                })
-                                .on_click(move |_, _, cx| {
-                                    let toggle = toggle.clone();
-                                    // The view outlives its list, so the update only fails while it closes.
-                                    let _ = view.update(cx, |view, cx| {
-                                        view.toggle_step(toggle, Need::Nothing, index, cx)
-                                    });
-                                }),
-                        )
-                    });
-                    // The mark over a steer, as upstream's
-                    // `UserMessageIntentMarker`.
-                    let steer_mark = steer.map(|mark| {
-                        let tooltip: SharedString = if mark.unread {
-                            t.steer_unread_tooltip
-                        } else if mark.promoted {
-                            t.steer_promoted_tooltip
-                        } else {
-                            t.steer_tooltip
-                        }
-                        .into();
-                        h_flex()
-                            .id(SharedString::from(format!("steer-{id}")))
-                            .mr_1()
-                            .gap_1()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(Icon::new(Lucide::Redo2).size_3())
-                            .child(if mark.unread {
-                                t.steer_unread
-                            } else {
-                                t.steer_mark
-                            })
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(tooltip.clone()).build(window, cx)
-                            })
-                    });
-                    let server_mark = (*attribution == Some(Attribution::Server)
-                        && fold != Some(Fold::Server))
-                    .then(|| {
-                        div()
-                            .mr_1()
-                            .text_size(px(11.))
-                            .text_color(theme.muted_foreground.opacity(0.7))
-                            .child(t.sent_by_server)
-                    });
-                    // Images sit above the bubble as their own shape, and
-                    // images alone need no bubble, as upstream shows them.
-                    let has_bubble =
-                        fold.is_some() || show_text || attachments.is_some() || sent.is_empty();
-                    let shown_images = (!sent.is_empty())
-                        .then(|| attach::sent_images(id, sent, images, has_bubble, view, cx));
-                    let bubble = v_flex()
-                        .when(fold.is_some() && open, |this| this.w(relative(0.8)))
-                        .max_w(relative(0.8))
-                        .min_w_0()
-                        .gap_1()
-                        .when(fold.is_none(), |this| this.p_3())
-                        .rounded(px(look::RADIUS_2XL))
-                        .bg(look::message_surface(cx))
-                        .text_sm()
-                        .line_height(relative(1.625))
-                        .children(header)
-                        .children(body)
-                        .children(show_more)
-                        .when_some(attachments.clone(), |this, attachments| {
-                            this.child(
-                                h_flex()
-                                    .gap_1()
-                                    .when(fold.is_some(), |this| this.px_3().pb_3())
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(Icon::new(Lucide::Paperclip).size_3())
-                                    .child(attachments),
-                            )
-                        });
-                    v_flex()
-                        .w_full()
-                        .items_end()
-                        .gap_1()
-                        .children(server_mark)
-                        .children(steer_mark)
-                        .children(shown_images)
-                        .when(has_bubble, |this| this.child(bubble))
-                        // Upstream's order: the time, then the buttons close
-                        // together (`gap-0.5`). A folded message shows them
-                        // only while open.
-                        .when(fold.is_none() || open, |this| {
-                            this.child(
-                                h_flex().text_xs().child(
-                                    actions
-                                        .gap_2()
-                                        .children(source)
-                                        .children(time)
-                                        .child(h_flex().gap_0p5().children(rewind).children(copy)),
-                                ),
-                            )
-                        })
-                        .into_any_element()
-                }
+                                as Box<dyn FnOnce(bool, &App) -> AnyElement>
+                        }),
+                    },
+                    expanded,
+                    heights,
+                    view,
+                    marks,
+                    cx,
+                ),
                 Author::Assistant => answers::answer(
                     answers::Answer {
                         id,
@@ -1432,138 +1265,6 @@ pub(super) fn answer_text(text: &str) -> String {
     composed_link_labels(&relocate::display_text(text)).into_owned()
 }
 
-/// The title of the thread whose agent sent a message: the one the message
-/// carries, or this server's thread's own.
-pub(super) fn sender_title(
-    thread: &ThreadId,
-    title: Option<SharedString>,
-    linked: bool,
-    cx: &App,
-) -> Option<SharedString> {
-    title.or_else(|| {
-        (!linked)
-            .then(|| crate::workspace::thread_title(thread, cx))
-            .flatten()
-            .map(SharedString::from)
-    })
-}
-
-/// The one line a message another sender sent folds to: its sender and
-/// what it says, as upstream's `FoldedMessageHeader`. Clicking it opens or
-/// closes the message.
-pub(super) fn fold_header(
-    id: SharedString,
-    fold: Fold,
-    sender_title: Option<SharedString>,
-    scheduled_task: Option<&ScheduledTaskId>,
-    text: &str,
-    open: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    let theme = cx.theme();
-    let (icon, label, fit) = match fold {
-        Fold::Agent => (
-            Lucide::MessagesSquare,
-            sender_title
-                .clone()
-                .unwrap_or_else(|| SharedString::from(t(cx).agent_sender)),
-            sender_title.is_none(),
-        ),
-        Fold::Automation => (
-            Lucide::CalendarClock,
-            SharedString::from(tern_scheduled_view::text::t(cx).message_label),
-            true,
-        ),
-        Fold::Server => (Lucide::Server, t(cx).sent_by_server.into(), true),
-    };
-    let summary: SharedString = match (fold, scheduled_task) {
-        (Fold::Automation, Some(task)) => {
-            tern_scheduled_view::scheduled_tasks::task_title(task, cx)
-                .unwrap_or_else(|| user_message::fold_summary(text).to_owned())
-                .into()
-        }
-        _ => user_message::fold_summary(text).to_owned().into(),
-    };
-    h_flex()
-        .id(id)
-        .when(fold == Fold::Server, |this| {
-            this.role(Role::Button).tab_index(0).aria_expanded(open)
-        })
-        .w_full()
-        .min_w_0()
-        .gap_1p5()
-        .px_3()
-        .py_2()
-        .rounded(px(look::RADIUS_2XL))
-        .cursor_pointer()
-        .child(
-            Icon::new(icon)
-                .size_4()
-                .flex_none()
-                .text_color(theme.muted_foreground),
-        )
-        .child(
-            div()
-                .flex_none()
-                .when(!fit, |this| this.max_w(relative(0.5)).truncate())
-                .text_color(theme.muted_foreground)
-                .child(label),
-        )
-        .child(div().min_w_0().flex_1().truncate().child(summary))
-        .child(
-            Icon::new(if open {
-                Lucide::ChevronUp
-            } else {
-                Lucide::ChevronDown
-            })
-            .size_3p5()
-            .flex_none()
-            .text_color(theme.muted_foreground),
-        )
-}
-
-/// What opens the thread or the task a folded message came from, as
-/// upstream's muted `InlineButton`: the scheduled tasks for a schedule's
-/// prompt, the sender's thread for another agent's message while it is on
-/// this server. `sender` is the sender's thread and whether it is linked.
-pub(super) fn fold_source(
-    id: SharedString,
-    fold: Fold,
-    sender: Option<(ThreadId, bool)>,
-    cx: &App,
-) -> Option<AnyElement> {
-    let muted = cx.theme().muted_foreground;
-    let link = |label: &'static str| {
-        div()
-            .id(id.clone())
-            .text_color(muted)
-            .cursor_pointer()
-            .hover(|style| style.underline())
-            .child(label)
-    };
-    match fold {
-        Fold::Server => None,
-        Fold::Automation => Some(
-            link(tern_scheduled_view::text::t(cx).open_task)
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(crate::OpenScheduledTasks), cx)
-                })
-                .into_any_element(),
-        ),
-        Fold::Agent => sender
-            .filter(|(thread, linked)| {
-                !linked && crate::workspace::thread_title(thread, cx).is_some()
-            })
-            .map(|(thread, _)| {
-                link(t(cx).open_sender_thread)
-                    .on_click(move |_, window, cx| {
-                        crate::workspace::open_thread(thread.clone(), window, cx)
-                    })
-                    .into_any_element()
-            }),
-    }
-}
-
 /// In a debug build, `TERN_DEBUG_COMMAND_OUTPUT` names a file of recorded
 /// output that every finished command shows in place of its own, to check how
 /// output is drawn.
@@ -1581,45 +1282,6 @@ fn debug_output() -> Option<&'static str> {
 #[cfg(not(debug_assertions))]
 fn debug_output() -> Option<&'static str> {
     None
-}
-
-/// The user's words as typed, with each file mention shown by its file's
-/// name on a chip-like fill, as upstream draws it.
-/// A message of the user's as typed, its mentions named, with `found`, the
-/// ranges find marks and whether each is the selected match.
-fn user_text(text: &SharedString, found: &[(Range<usize>, bool)], cx: &App) -> AnyElement {
-    let (shown, names) = tern_composer::composer_menu::show_mentions(text);
-    if names.is_empty() && found.is_empty() {
-        return text.clone().into_any_element();
-    }
-    let style = HighlightStyle {
-        font_weight: Some(FontWeight::MEDIUM),
-        background_color: Some(cx.theme().input),
-        ..Default::default()
-    };
-    let colors = look::find_match(cx);
-    let marks = found.iter().map(|(range, active)| {
-        let (fill, text) = if *active {
-            (colors.active_fill, colors.active_text)
-        } else {
-            (colors.fill, colors.text)
-        };
-        (
-            range.clone(),
-            HighlightStyle {
-                color: Some(text),
-                background_color: Some(fill),
-                ..Default::default()
-            },
-        )
-    });
-    let highlights: Vec<_> =
-        combine_highlights(names.into_iter().map(|range| (range, style)), marks)
-            .filter(|(range, _)| range.end <= shown.len())
-            .collect();
-    StyledText::new(shown)
-        .with_highlights(highlights)
-        .into_any_element()
 }
 
 /// Made-up MCP rows for a debug build run with `TERN_DEBUG_MCP` set, after

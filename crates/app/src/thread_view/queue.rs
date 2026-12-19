@@ -382,7 +382,7 @@ impl ThreadView {
             .map(|fold| {
                 let open = self.queue_open.contains(&run);
                 let sender_title = message.sender.and_then(|sender| {
-                    rows::sender_title(
+                    user_messages::sender_title::<ThreadView>(
                         sender.thread,
                         sender
                             .title
@@ -392,7 +392,7 @@ impl ThreadView {
                     )
                 });
                 let toggle = run.clone();
-                let header = rows::fold_header(
+                let header = user_messages::fold_header::<ThreadView>(
                     SharedString::from(format!("queued-fold-{}", run.as_str())),
                     fold,
                     sender_title,
@@ -409,7 +409,7 @@ impl ThreadView {
                     this.remeasure_queue(cx);
                     cx.notify();
                 }));
-                let source = rows::fold_source(
+                let source = user_messages::fold_source::<ThreadView>(
                     SharedString::from(format!("queued-source-{}", run.as_str())),
                     fold,
                     message

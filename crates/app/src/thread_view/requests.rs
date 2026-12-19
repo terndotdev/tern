@@ -1,5 +1,6 @@
-//! Answering the approvals and questions the provider waits on, and the
-//! question banner. An approval's row is `tern_conversation_view::approvals`.
+//! Answering the approvals and questions the provider waits on. An
+//! approval's row is `tern_conversation_view::approvals` and the question
+//! banner `tern_conversation_view::question_banner`.
 
 use super::*;
 
@@ -407,264 +408,44 @@ impl ThreadView {
         self.pick_option(value, window, cx);
     }
 
-    /// The question shown, as a banner attached above the composer: upstream's
-    /// `ComposerPendingUserInputPanel`. Its header line folds it; under it the
-    /// question and its options, each with its digit.
+    /// The question shown, as a banner attached above the composer, drawn
+    /// by `tern_conversation_view::question_banner`.
     pub(super) fn render_question_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let active = self.active_question()?;
-        let theme = cx.theme();
-        let t = t(cx);
         let key = (active.request.clone(), active.index);
         let folded = self.question_folded.as_ref() == Some(&key);
         let drafts = self.question_drafts.get(&active.request);
         let draft = drafts.and_then(|drafts| drafts.get(&active.question.id));
         let responding = self.responding.contains(&active.request);
-        let disabled = responding || !active.can_respond;
-        let multi = active.question.multi_select == Some(true);
-        let row_hover = theme.foreground.opacity(0.05);
-        let header = h_flex()
-            .id("question-header")
-            .w_full()
-            .min_w_0()
-            .gap_1()
-            // The header starts where the question under it starts.
-            .pl(px(21.))
-            .pr_4()
-            .py_1p5()
-            .rounded(px(look::RADIUS_XL))
-            .text_xs()
-            .cursor_pointer()
-            .hover(move |style| style.bg(row_hover))
-            .child(
-                div()
-                    .min_w_0()
-                    .when(folded, |this| this.max_w(relative(0.5)).truncate())
-                    .text_color(theme.muted_foreground)
-                    .child(active.question.header.clone()),
-            )
-            .when(folded, |this| {
-                this.child(div().text_color(theme.muted_foreground).child("·"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(active.question.question.clone()),
-                    )
-            })
-            .child(div().flex_1())
-            .when(active.count > 1, |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("{}/{}", active.index + 1, active.count)),
-                )
-            })
-            .child(
-                Icon::new(if folded {
-                    Lucide::ChevronUp
-                } else {
-                    Lucide::ChevronDown
-                })
-                .size_3p5()
-                .text_color(theme.muted_foreground),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.question_folded = if this.question_folded.as_ref() == Some(&key) {
-                    None
-                } else {
-                    Some(key.clone())
-                };
-                cx.notify();
-            }));
-        let options = active
-            .question
-            .options
-            .iter()
-            .enumerate()
-            .map(|(index, option)| {
-                let value = questions::option_value(option).to_owned();
-                let selected = questions::is_selected(&active.question, draft, &value);
-                let hover = theme.muted.opacity(0.3);
-                let mark = if multi {
-                    div()
-                        .size_4()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(if selected {
-                            theme.primary
-                        } else {
-                            theme.foreground.opacity(0.55)
-                        })
-                        .when(selected, |this| {
-                            this.bg(theme.primary).child(
-                                Icon::new(Lucide::Check)
-                                    .size_3()
-                                    .text_color(theme.primary_foreground),
-                            )
-                        })
-                } else {
-                    div()
-                        .size_4()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(if selected {
-                            theme.primary
-                        } else {
-                            theme.foreground.opacity(0.55)
-                        })
-                        .when(selected, |this| {
-                            this.bg(theme.primary).child(
-                                div()
-                                    .size(px(6.))
-                                    .rounded_full()
-                                    .bg(theme.primary_foreground),
-                            )
-                        })
-                };
-                h_flex()
-                    .id(("question-option", index))
-                    .w_full()
-                    .items_start()
-                    .gap(px(10.))
-                    .py_1p5()
-                    .pl_1p5()
-                    .rounded(px(look::RADIUS_MD))
-                    .text_color(if selected {
-                        theme.foreground
-                    } else {
-                        theme.foreground.opacity(0.7)
-                    })
-                    .when(disabled, |this| this.opacity(0.5))
-                    .when(!disabled, |this| {
-                        this.cursor_pointer()
-                            .when(!selected, |this| this.hover(move |style| style.bg(hover)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.question_focus.focus(window, cx);
-                                this.pick_option(value.clone(), window, cx)
-                            }))
-                    })
-                    .child(h_flex().flex_none().h_5().items_center().child(mark))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(div().text_sm().font_medium().child(option.label.clone()))
-                            .when(
-                                !option.description.trim().is_empty()
-                                    && option.description.trim() != option.label.trim(),
-                                |this| {
-                                    this.child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(theme.muted_foreground)
-                                            .child(option.description.clone()),
-                                    )
-                                },
-                            ),
-                    )
-                    .when(index < 9, |this| {
-                        this.child(
-                            h_flex()
-                                .flex_none()
-                                .w_6()
-                                .h_5()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .min_w_5()
-                                        .h_5()
-                                        .px_1()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(4.))
-                                        .bg(theme.foreground.opacity(0.07))
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(theme.muted_foreground)
-                                        .child((index + 1).to_string()),
-                                ),
-                        )
-                    })
-            });
-        let body = v_flex()
-            .pl(px(22.))
-            .pr_4()
-            .pb_1()
-            .child(
-                div()
-                    .pt_1()
-                    .text_sm()
-                    .text_color(theme.foreground.opacity(0.85))
-                    .child(active.question.question.clone()),
-            )
-            .child(
-                v_flex()
-                    .ml(px(-6.))
-                    .mt_1p5()
-                    .children(options.collect::<Vec<_>>()),
-            )
-            .when(!active.can_respond, |this| {
-                this.child(
-                    div()
-                        .pt_1()
-                        .text_xs()
-                        .text_color(theme.warning)
-                        .child(t.provider_gone),
-                )
-            });
-        Some(
-            v_flex()
-                .id("question-banner")
-                .track_focus(&self.question_focus)
-                .on_key_down(cx.listener(Self::question_key))
-                // Tucked under the composer card, which covers its bottom
-                // edge, as upstream's attached banner.
-                .mx(px(BANNER_INSET))
-                .mb(px(-(BANNER_TUCK)))
-                .px_1()
-                .pt_1()
-                .pb(px(BANNER_TUCK + 4.))
-                .rounded_t(px(look::RADIUS_COMPOSER))
-                .border_1()
-                .border_color(theme.border)
-                // The composer card's own surface.
-                .bg(if theme.is_dark() {
-                    theme.popover
-                } else {
-                    theme.background
-                })
-                .overflow_hidden()
-                .child(header)
-                .when(!folded, |this| this.child(body))
-                .into_any_element(),
-        )
+        Some(question_banner::banner(
+            &active,
+            folded,
+            draft,
+            responding,
+            &self.question_focus,
+            &cx.weak_entity(),
+            cx,
+        ))
     }
 }
 
-/// How far the question banner reaches under the composer card.
-const BANNER_TUCK: f32 = 17.;
+/// What the question banner asks of the thread view.
+impl question_banner::Host for ThreadView {
+    fn toggle_question_fold(&mut self, key: (RuntimeRequestId, usize), cx: &mut Context<Self>) {
+        self.question_folded = if self.question_folded.as_ref() == Some(&key) {
+            None
+        } else {
+            Some(key)
+        };
+        cx.notify();
+    }
 
-/// How far in from the composer card's sides the question banner sits,
-/// upstream's `--chat-composer-drawer-inset`.
-const BANNER_INSET: f32 = 22.;
+    fn option_clicked(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.question_focus.focus(window, cx);
+        self.pick_option(value, window, cx)
+    }
 
-/// The question shown and where it is among its request's questions.
-pub(super) struct ActiveQuestion {
-    pub request: RuntimeRequestId,
-    pub index: usize,
-    pub count: usize,
-    pub question: UserInputQuestion,
-    pub can_respond: bool,
+    fn question_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        ThreadView::question_key(self, event, window, cx);
+    }
 }
