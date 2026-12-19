@@ -4,6 +4,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::sync::Arc;
 use tempfile::{TempDir, tempdir};
 
+mod registration;
+
 async fn setup() -> (TempDir, Arc<Settings>, String) {
     let root = tempdir().unwrap();
     let settings = Settings::open(root.path().join("settings.json"));
