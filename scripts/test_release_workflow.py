@@ -255,7 +255,7 @@ class PlatformContract(unittest.TestCase):
         self.assertNotIn("contents: write", "\n".join(sign))
         self.assertIn("        if: always()", sign)
         self.assertIn("          ref: ${{ needs.validate.outputs.ref }}", sign)
-        for job in ["validate", "publish", "build-linux"]:
+        for job in ["validate", "publish", "build-linux", "milestone"]:
             body = "\n".join(job_lines(WORKFLOW, job))
             self.assertNotIn("environment:", body)
             self.assertNotIn("secrets.", body)
@@ -835,6 +835,98 @@ class BumpVersion(unittest.TestCase):
 
     def test_next_day_starts_again_at_zero(self):
         self.assertEqual(self.bump(f"1.{TODAY}.3", today="20261220"), "1.20261220.0\n")
+
+
+class FakeMilestones:
+    """Milestones and the open issues each holds, as the GitHub API returns and changes them."""
+
+    def __init__(self, milestones, items=()):
+        self.milestones = [dict(m) for m in milestones]
+        self.items = {number: milestone for number, milestone in items}
+        self.calls = []
+
+    def find(self, number):
+        return next(m for m in self.milestones if m["number"] == number)
+
+    def list(self, endpoint):
+        if endpoint == "milestones?state=all":
+            return self.milestones
+        milestone = int(endpoint.removeprefix("issues?milestone=").removesuffix("&state=open"))
+        return [{"number": number} for number, held in self.items.items() if held == milestone]
+
+    def api(self, endpoint, *args):
+        fields = dict(arg.split("=", 1) for arg in args if "=" in arg)
+        self.calls.append((endpoint, fields))
+        if endpoint == "milestones":
+            created = {"number": len(self.milestones) + 1, "state": "open", **fields}
+            self.milestones.append(created)
+            return created
+        if endpoint.startswith("milestones/"):
+            milestone = self.find(int(endpoint.removeprefix("milestones/")))
+            milestone.update(fields)
+            return milestone
+        number = int(endpoint.removeprefix("issues/"))
+        self.items[number] = int(fields["milestone"])
+        return {"number": number}
+
+
+class MilestoneRollover(unittest.TestCase):
+    """After a release goes out, its milestone closes and what is left moves to the next Saturday's."""
+
+    code = workflow_step("Roll the milestone over to the next release")
+
+    def roll(self, gh, version="1.20261219.0"):
+        with patch("builtins.print"):
+            self.code["roll_over"](gh, version)
+
+    def test_the_next_release_is_the_following_saturday(self):
+        import datetime
+        saturday = self.code["next_saturday"]
+        self.assertEqual(saturday(datetime.date(2026, 12, 19)), datetime.date(2026, 12, 26))
+        self.assertEqual(saturday(datetime.date(2026, 12, 18)), datetime.date(2026, 12, 19))
+        self.assertEqual(saturday(datetime.date(2026, 12, 20)), datetime.date(2026, 12, 26))
+
+    def test_open_items_move_to_a_new_milestone_and_the_old_one_closes(self):
+        gh = FakeMilestones([{"number": 2, "title": "1.20261219.0", "state": "open"}], [(1140, 2), (1154, 2)])
+        self.roll(gh)
+        created = next(m for m in gh.milestones if m["title"] == "1.20261226.0")
+        self.assertEqual(created["due_on"], "2026-12-26T00:00:00Z")
+        self.assertEqual(gh.items, {1140: created["number"], 1154: created["number"]})
+        self.assertEqual(gh.find(2)["state"], "closed")
+
+    def test_an_existing_next_milestone_is_reused_or_reopened(self):
+        for state in ("open", "closed"):
+            with self.subTest(state=state):
+                gh = FakeMilestones([{"number": 2, "title": "1.20261219.0", "state": "open"},
+                                     {"number": 3, "title": "1.20261226.0", "state": state}], [(1140, 2)])
+                self.roll(gh)
+                self.assertEqual(len(gh.milestones), 2)
+                self.assertEqual(gh.find(3)["state"], "open")
+                self.assertEqual(gh.items, {1140: 3})
+
+    def test_a_same_day_release_moves_what_was_added_since(self):
+        gh = FakeMilestones([{"number": 2, "title": "1.20261219.0", "state": "closed"},
+                             {"number": 3, "title": "1.20261226.0", "state": "open"}], [(1162, 2)])
+        self.roll(gh, "1.20261219.1")
+        self.assertEqual(gh.items, {1162: 3})
+        self.assertNotIn(("milestones/2", {"state": "closed"}), gh.calls)
+
+    def test_without_a_milestone_for_the_release_only_the_next_one_is_made(self):
+        gh = FakeMilestones([])
+        self.roll(gh)
+        self.assertEqual([m["title"] for m in gh.milestones], ["1.20261226.0"])
+
+    def test_an_unexpected_version_changes_nothing(self):
+        gh = FakeMilestones([{"number": 2, "title": "1.20261219.0", "state": "open"}], [(1140, 2)])
+        with self.assertRaisesRegex(ValueError, "Expected a version"):
+            self.roll(gh, "2.0")
+        self.assertEqual(gh.calls, [])
+
+    def test_runs_only_after_the_release_is_published(self):
+        job = job_lines(WORKFLOW, "milestone")
+        self.assertIn("    needs: [validate, publish]", job)
+        self.assertIn("    if: ${{ !cancelled() && needs.publish.result == 'success' }}", job)
+        self.assertNotIn("      contents: write", job)
 
 
 class CutRelease(unittest.TestCase):

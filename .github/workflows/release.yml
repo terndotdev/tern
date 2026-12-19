@@ -633,3 +633,81 @@ jobs:
 
           if __name__ == "__main__":
               main()
+
+  # Once the release is out, its milestone closes and what it still holds moves
+  # to the next Saturday's, which this creates if it is missing (docs/release.md).
+  milestone:
+    needs: [validate, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Roll the milestone over to the next release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        shell: python
+        run: |
+          import datetime
+          import json
+          import os
+          import re
+          import subprocess
+
+          def next_saturday(day):
+              """The first Saturday after day: releases go out on Saturdays (KST)."""
+              return day + datetime.timedelta(days=(5 - day.weekday()) % 7 or 7)
+
+          def milestone_title(day):
+              return f"1.{day:%Y%m%d}.0"
+
+          class GitHub:
+              def __init__(self, repository):
+                  if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository):
+                      raise ValueError("Invalid GitHub repository")
+                  self.repo = f"repos/{repository}"
+
+              def api(self, endpoint, *args):
+                  return json.loads(subprocess.check_output(
+                      ["gh", "api", f"{self.repo}/{endpoint}", *args], timeout=120, text=True,
+                  ))
+
+              def list(self, endpoint):
+                  separator = "&" if "?" in endpoint else "?"
+                  return [item for page in self.api(f"{endpoint}{separator}per_page=100", "--paginate", "--slurp")
+                          for item in page]
+
+          def roll_over(gh, version):
+              """Closes the released version's milestone and moves its open issues and pull requests to the next
+              Saturday's milestone, creating or reopening that one first."""
+              match = re.fullmatch(r"1\.([0-9]{8})\.(0|[1-9][0-9]*)", version)
+              if match is None:
+                  raise ValueError(f"Expected a version such as 1.20261219.0, not {version!r}")
+              day = datetime.datetime.strptime(match[1], "%Y%m%d").date()
+              milestones = {m["title"]: m for m in gh.list("milestones?state=all")}
+              current = milestones.get(milestone_title(day))
+              upcoming = next_saturday(day)
+              target = milestones.get(milestone_title(upcoming))
+              if target is None:
+                  target = gh.api("milestones", "--method", "POST", "-f", f"title={milestone_title(upcoming)}",
+                                  "-f", f"due_on={upcoming}T00:00:00Z",
+                                  "-f", f"description=토요일(KST) 정기 릴리스 목표 ({upcoming}).")
+                  print(f"Created {target['title']}")
+              elif target["state"] != "open":
+                  target = gh.api(f"milestones/{target['number']}", "--method", "PATCH", "-f", "state=open")
+                  print(f"Reopened {target['title']}")
+              if current is None:
+                  print(f"No milestone is named {milestone_title(day)}, so nothing moves")
+                  return
+              for item in gh.list(f"issues?milestone={current['number']}&state=open"):
+                  gh.api(f"issues/{item['number']}", "--method", "PATCH", "-F", f"milestone={target['number']}")
+                  print(f"Moved #{item['number']} to {target['title']}")
+              if current["state"] == "open":
+                  gh.api(f"milestones/{current['number']}", "--method", "PATCH", "-f", "state=closed")
+                  print(f"Closed {current['title']}")
+
+          if __name__ == "__main__":
+              roll_over(GitHub(os.environ["GITHUB_REPOSITORY"]), os.environ["RELEASE_VERSION"])

@@ -112,7 +112,7 @@ An issue is the brief for the work it asks for, so write it to be done without f
   - `dependencies`, `github_actions` and `rust` are Dependabot's, for its pull requests. Do not put them on issues.
   - `duplicate`, `invalid`, `wontfix` and `question` say why an issue closes or waits. `good first issue` and `help wanted` mark issues open to anyone.
   - Pull requests take no labels of their own: the issue they close carries them.
-- **Milestone:** an issue planned for a release goes in that release's milestone, named for its version, `1.YYYYMMDD.0`, with the Saturday (KST) it ships as its due date ([CLAUDE.md](CLAUDE.md#versions-and-releases)). A same-day fix ships as `1.YYYYMMDD.1` from the same milestone. What misses a release moves to the next one. Issues no release waits for have none.
+- **Milestone:** an issue planned for a release goes in that release's milestone, named for its version, `1.YYYYMMDD.0`, with the Saturday (KST) it ships as its due date ([CLAUDE.md](CLAUDE.md#versions-and-releases)). A same-day fix ships as `1.YYYYMMDD.1` from the same milestone. What misses a release moves to the next one: the release workflow moves it and creates the next Saturday's milestone once the release is out ([Releases](docs/release.md#cutting-a-release)). Issues no release waits for have none.
 - **Assignee:** when you start on an issue, assign it to yourself (`gh issue edit <n> --add-assignee @me`), so no one else starts it too, and open its pull request with `--assignee @me` as below. Leave issues nobody has started unassigned.
 
 ## Pull requests

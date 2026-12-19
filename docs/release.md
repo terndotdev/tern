@@ -14,11 +14,11 @@ How tern ships: the branch model, the steps of a release, and how the macOS app 
 
 Releases go out on Saturdays in Korea (KST). A release takes one button and the `release` environment's approval; the workflows do the rest ([CI](ci.md#cut-release-and-tag-release)).
 
-1. Open the milestone `1.YYYYMMDD.0`. Move what has not merged to the next Saturday's milestone.
+1. Open the milestone `1.YYYYMMDD.0` and check what it still holds. Nothing has to move by hand: the workflow moves it after the release (step 5).
 2. On the release day, run **Cut release** from Actions with `main` selected. It dates the version with today in KST, so a run the day before names the wrong day. It opens `chore(release): 1.YYYYMMDD.N` from `chore/release-1.YYYYMMDD.N` with auto-merge on, and the merge queue merges it once `check` and `codex-review` pass. The pull request needs no approving review: `main` requires none, and GitHub's extra approval for unattributed pull requests applies only to Copilot's and only where an approval is required. Neither needs anything from you: a pull request that changes only the version runs no CI job, and `codex-review` passes without a review ([CI](ci.md#codex-review-status)).
 3. When the queue lands it, **Tag release** creates the annotated tag `v1.YYYYMMDD.N` ("tern 1.YYYYMMDD.N") on the commit the queue squashed. The tag starts `release.yml`.
 4. `release.yml` validates the tag and builds and tests each enabled platform. Approve the `release` environment when the run asks for it, so each platform's `release-<id>` job can sign ([Signing in CI](#signing-in-ci)).
-5. Once both platforms are signed, the workflow publishes the release as the latest one ([CI](ci.md#release-workflow)). Close the milestone.
+5. Once both platforms are signed, the workflow publishes the release as the latest one ([CI](ci.md#release-workflow)). Its `milestone` job then closes `1.YYYYMMDD.0` and moves the issues and pull requests still open in it to the next Saturday's milestone, which it creates, or reopens, when needed.
 
 A same-day fix merges first, then repeats steps 2 to 5: `scripts/bump-version.sh` counts `N` up when the version already has today's date.
 
