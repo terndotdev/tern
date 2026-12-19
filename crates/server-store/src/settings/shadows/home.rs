@@ -39,9 +39,27 @@ pub struct CodexShadowHome {
     path: PathBuf,
     directory: File,
     marker: File,
+    login_base: Option<File>,
 }
 
 impl CodexShadowHome {
+    /// Prepare an existing server's reservation from its local login helper.
+    /// The operator must supply the absolute server base. Opening Settings
+    /// here would run startup migrations before we even checked the ID.
+    pub fn prepare_for_login(base_dir: &Path, id: &str) -> Result<Self, Value> {
+        Self::login(base_dir, id).map_err(|_| conflict())
+    }
+
+    fn login(base_dir: &Path, id: &str) -> io::Result<Self> {
+        require(reserved(id))?;
+        let base = login_base(base_dir)?;
+        let settings = base_dir.join("userdata/settings.json");
+        let mut home = acquire(&settings, id, true)?;
+        same(&base, &login_base(base_dir)?)?;
+        home.login_base = Some(base);
+        Ok(home)
+    }
+
     /// The canonical CODEX_HOME for this lease.
     pub fn path(&self) -> &Path {
         &self.path
@@ -55,6 +73,14 @@ impl CodexShadowHome {
     }
 
     fn check(&self) -> io::Result<()> {
+        if let Some(base) = &self.login_base {
+            let parent = self
+                .settings
+                .parent()
+                .and_then(Path::parent)
+                .ok_or_else(invalid)?;
+            same(base, &login_base(parent)?)?;
+        }
         let state = State::read(&self.settings, &self.id)?;
         let binding = state.binding()?;
         require(binding.ready && self.path == state.path(binding))?;
@@ -103,6 +129,7 @@ fn acquire(settings: &Path, id: &str, prepare: bool) -> io::Result<CodexShadowHo
         path: state.path(binding),
         directory,
         marker,
+        login_base: None,
     };
     let (dir, file) = state.verify(binding, &binding.generation.to_string())?;
     same(&dir, &handle.directory)?;
@@ -130,13 +157,33 @@ fn owned(file: &File, private: bool) -> io::Result<()> {
     require(m.uid() == rustix::process::geteuid().as_raw() && m.mode() & forbidden == 0)
 }
 
-fn directory(parent: &File, name: &str) -> io::Result<File> {
-    let dir = File::from(openat(
+// Walk from / without following aliases, including intermediate links.
+fn login_base(path: &Path) -> io::Result<File> {
+    use std::path::Component;
+    let mut parts = path.components();
+    require(parts.next() == Some(Component::RootDir) && path.parent().is_some())?;
+    let mut current = File::open("/")?;
+    for part in parts {
+        let Component::Normal(name) = part else {
+            return Err(invalid());
+        };
+        current = open_directory(&current, name)?;
+    }
+    owned(&current, false)?;
+    Ok(current)
+}
+
+fn open_directory(parent: &File, name: &std::ffi::OsStr) -> io::Result<File> {
+    Ok(File::from(openat(
         parent,
         name,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
-    )?);
+    )?))
+}
+
+fn directory(parent: &File, name: &str) -> io::Result<File> {
+    let dir = open_directory(parent, name.as_ref())?;
     owned(&dir, true)?;
     Ok(dir)
 }
