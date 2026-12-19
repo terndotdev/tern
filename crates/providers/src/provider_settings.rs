@@ -1037,6 +1037,28 @@ fn claude_sdk(can_install: bool, install: Option<&InstallState>) -> Install {
     }
 }
 
+/// Whether Claude Code's card leaves out the Claude Agent SDK's row: once the
+/// SDK is installed, with nothing under way and nothing the server said, there
+/// is nothing left to do there.
+pub fn claude_sdk_settled(install: &Install) -> bool {
+    matches!(
+        install.line,
+        InstallLine::UsingLocal(_) | InstallLine::Managed(_)
+    ) && install.message.is_none()
+        && install
+            .actions
+            .iter()
+            .all(|action| *action == InstallAction::Remove)
+}
+
+/// Whether Claude Code's card offers the SDK's removal beside its refresh, as
+/// Google's card offers its own: the row that would offer it is out of the
+/// card, and the server can remove its copy. One the server found beside its
+/// adapter is not its to remove.
+pub fn claude_sdk_removal_in_header(install: &Install) -> bool {
+    claude_sdk_settled(install) && install.actions.contains(&InstallAction::Remove)
+}
+
 /// Whether a turn on a provider can go for want of the Claude Agent SDK.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnSdk {
@@ -2180,11 +2202,14 @@ mod tests {
         let row = install(Service::Claude, &claude, Some(&missing), false, true);
         assert_eq!(row.line, InstallLine::NotInstalled);
         assert_eq!(row.actions, vec![InstallAction::Install]);
+        assert!(!claude_sdk_settled(&row));
+        assert!(!claude_sdk_removal_in_header(&row));
         // A failed install offers itself again, with the server's words.
         let failed = installing(json!({ "phase": "failed", "message": "No network." }));
         let row = install(Service::Claude, &claude, Some(&failed), false, true);
         assert_eq!(row.actions, vec![InstallAction::RetryInstall]);
         assert_eq!(row.message.as_deref(), Some("No network."));
+        assert!(!claude_sdk_settled(&row));
         // The server's own copy can be removed, never updated: the server pins it.
         let installed = installing(json!({
             "phase": "succeeded", "version": "0.3.321", "installedVersion": "0.3.321", "canRemove": true,
@@ -2192,6 +2217,25 @@ mod tests {
         let row = install(Service::Claude, &claude, Some(&installed), false, true);
         assert_eq!(row.line, InstallLine::Managed(Some("v0.3.321".into())));
         assert_eq!(row.actions, vec![InstallAction::Remove]);
+        // Installed, the card leaves the row out, and its removal moves beside
+        // the card's refresh.
+        assert!(claude_sdk_settled(&row));
+        assert!(claude_sdk_removal_in_header(&row));
+        // A removal that failed brings the row back, with the server's words
+        // and the row's own remove button.
+        let unremoved = installing(json!({
+            "phase": "succeeded", "installedVersion": "0.3.321", "canRemove": true,
+            "message": "Could not remove it.",
+        }));
+        let row = install(Service::Claude, &claude, Some(&unremoved), false, true);
+        assert!(!claude_sdk_settled(&row));
+        assert!(!claude_sdk_removal_in_header(&row));
+        // Unless the server has something to say, such as a failed removal.
+        let unsaid = installing(json!({
+            "phase": "succeeded", "installedVersion": "0.3.321", "message": "Could not remove it.",
+        }));
+        let row = install(Service::Claude, &claude, Some(&unsaid), false, true);
+        assert!(!claude_sdk_settled(&row));
         // One the server found beside its adapter is used as it is.
         let local = installing(
             json!({ "installedVersion": "0.3.321", "source": "local", "canRemove": true }),
@@ -2199,6 +2243,12 @@ mod tests {
         let row = install(Service::Claude, &claude, Some(&local), false, true);
         assert_eq!(row.line, InstallLine::UsingLocal(Some("v0.3.321".into())));
         assert!(row.actions.is_empty());
+        assert!(claude_sdk_settled(&row));
+        assert!(!claude_sdk_removal_in_header(&row));
+        // An install under way shows.
+        let downloading = installing(json!({ "phase": "downloading", "downloadedBytes": 10 }));
+        let row = install(Service::Claude, &claude, Some(&downloading), false, true);
+        assert!(!claude_sdk_settled(&row));
         // A server that does not install it shows no row.
         let older = provider("claudeAgent", "claudeAgent", json!({ "status": "ready" }));
         assert!(!shows_runtime(
