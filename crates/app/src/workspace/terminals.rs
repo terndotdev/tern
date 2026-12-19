@@ -39,26 +39,6 @@ impl ServerTerminals {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{ServerTerminals, ThreadId, Toggled};
-
-    #[test]
-    fn restore_drawer_reuses_a_session_and_waits_when_none_exists() {
-        let mut terminals = ServerTerminals::default();
-        let thread = ThreadId("synthetic-thread".into());
-        assert!(!terminals.restore_drawer(&thread));
-        assert!(terminals.sessions.tabs(&thread).is_empty());
-
-        let id = terminals.sessions.open_new(&thread);
-        assert_eq!(terminals.sessions.toggle(&thread), Toggled::Closed);
-        assert!(terminals.restore_drawer(&thread));
-        assert!(terminals.restore_drawer(&thread));
-        assert_eq!(terminals.sessions.active(&thread), Some(id.as_str()));
-        assert_eq!(terminals.sessions.tabs(&thread).len(), 1);
-    }
-}
-
 /// Where a terminal that ended showed, so the next frame gives focus to
 /// what took its place there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,14 +177,14 @@ impl Workspace {
             return;
         };
         if let Some((id, Refocus::Panel)) = self.focused_terminal(window, cx) {
-            let panel = self
-                .servers
-                .active()
-                .map(|server| server.terminals.sessions.panel(&thread).to_vec())
-                .unwrap_or_default();
-            if let Some(index) = panel.iter().position(|other| *other == id) {
-                let next = (index as isize + delta).rem_euclid(panel.len() as isize) as usize;
-                self.show_panel_terminal(&panel[next], window, cx);
+            let next = self.servers.active().and_then(|server| {
+                let sessions = &server.terminals.sessions;
+                sessions
+                    .step_in_panel(&thread, &id, delta)
+                    .map(str::to_owned)
+            });
+            if let Some(next) = next {
+                self.show_panel_terminal(&next, window, cx);
             }
             return;
         }
@@ -581,7 +561,7 @@ impl Workspace {
             return;
         };
         if let Some(terminals) = self.terminals_mut()
-            && terminals.restore_drawer(&thread)
+            && terminals.sessions.restore_drawer(&thread)
         {
             self.restore_drawer_on_launch = false;
         }
@@ -680,19 +660,6 @@ impl Host for Workspace {
 }
 
 impl ServerTerminals {
-    fn restore_drawer(&mut self, thread: &ThreadId) -> bool {
-        if self.is_open(thread) {
-            return true;
-        }
-        if self.sessions.drawer_tabs(thread).is_empty() {
-            return false;
-        }
-        matches!(
-            self.sessions.toggle(thread),
-            Toggled::Opened { created: None }
-        )
-    }
-
     /// Whether `thread` shows its drawer.
     pub(super) fn is_open(&self, thread: &ThreadId) -> bool {
         self.sessions.is_open(thread)
