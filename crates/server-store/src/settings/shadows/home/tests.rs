@@ -210,3 +210,100 @@ async fn stale_cache_cannot_authorize_a_replaced_ledger_directory() {
     assert!(s.prepare_codex_shadow_home(&id).is_err());
     assert!(s.open_codex_shadow_home(&id).is_err());
 }
+
+#[tokio::test]
+async fn login_entry_never_migrates_inline_settings_even_on_rejection() {
+    let root = tempdir().unwrap();
+    let base = root.path().canonicalize().unwrap();
+    let data = base.join("userdata");
+    let path = data.join("settings.json");
+    let s = Settings::open(&path);
+    let id = issue(&s).await;
+    let secrets = crate::secrets::dir(&data);
+    fs::create_dir(&secrets).unwrap();
+    fs::write(secrets.join("fixture"), "unchanged").unwrap();
+    let inline = r#"{"providerInstances":{"fixture":{"driver":"antigravity","config":{"apiKey":"fixture-only"}}}}"#;
+    fs::write(&path, inline).unwrap();
+    let missing = format!("codex_shadow_{}", Uuid::new_v4());
+    for requested in [&missing, &id] {
+        let login = CodexShadowHome::prepare_for_login(&base, requested);
+        assert_eq!(login.is_ok(), requested == &id);
+        assert_eq!(fs::read_to_string(&path).unwrap(), inline);
+        assert_eq!(fs::read_dir(&secrets).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_to_string(secrets.join("fixture")).unwrap(),
+            "unchanged"
+        );
+    }
+}
+
+#[tokio::test]
+async fn login_needs_an_existing_absolute_server_base_and_its_own_reservation() {
+    let root = tempdir().unwrap();
+    let parent = root.path().canonicalize().unwrap();
+    let base = parent.join("server");
+    let other = parent.join("other");
+    let s = Settings::open(base.join("userdata/settings.json"));
+    let id = issue(&s).await;
+    let missing = parent.join("absent");
+    let alias = parent.join("alias");
+    symlink(&base, &alias).unwrap();
+    let via_link = parent.join("via-link");
+    symlink(&parent, &via_link).unwrap();
+    let foreign = Settings::open(other.join("userdata/settings.json"));
+    issue(&foreign).await;
+    let empty = parent.join("empty");
+    fs::create_dir(&empty).unwrap();
+    let linked_data = parent.join("linked-data");
+    fs::create_dir(&linked_data).unwrap();
+    symlink(base.join("userdata"), linked_data.join("userdata")).unwrap();
+    for bad in [
+        missing.clone(),
+        empty.clone(),
+        alias,
+        via_link.join("server"),
+        linked_data,
+        other.clone(),
+        PathBuf::from("server"),
+        other.join("../server"),
+    ] {
+        assert!(CodexShadowHome::prepare_for_login(&bad, &id).is_err());
+    }
+    assert!(!missing.exists());
+    assert!(!empty.join("userdata").exists());
+    for dir in [&base, &other] {
+        assert!(!dir.join("userdata").join(HOMES).exists());
+    }
+    for dir in [base.clone(), base.join("userdata")] {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(CodexShadowHome::prepare_for_login(&base, &id).is_err());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let login = CodexShadowHome::prepare_for_login(&base, &id).unwrap();
+    login.revalidate().unwrap();
+    assert!(s.open_codex_shadow_home(&id).is_err());
+    assert!(CodexShadowHome::prepare_for_login(&base, &id).is_err());
+    drop(login);
+    let turn = s.open_codex_shadow_home(&id).unwrap();
+    assert!(CodexShadowHome::prepare_for_login(&base, &id).is_err());
+    drop(turn);
+    s.update(&json!({"providerInstanceMutation":{"operation":"remove","instanceId":id}}))
+        .await
+        .unwrap();
+    assert!(CodexShadowHome::prepare_for_login(&base, &id).is_err());
+}
+
+#[tokio::test]
+async fn login_detects_a_replaced_server_base_even_if_userdata_is_moved_back() {
+    let root = tempdir().unwrap();
+    let parent = root.path().canonicalize().unwrap();
+    let base = parent.join("server");
+    let moved = parent.join("moved");
+    let s = Settings::open(base.join("userdata/settings.json"));
+    let id = issue(&s).await;
+    let login = CodexShadowHome::prepare_for_login(&base, &id).unwrap();
+    fs::rename(&base, &moved).unwrap();
+    fs::create_dir(&base).unwrap();
+    fs::rename(moved.join("userdata"), base.join("userdata")).unwrap();
+    assert!(login.revalidate().is_err());
+}
