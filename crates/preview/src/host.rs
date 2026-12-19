@@ -83,9 +83,9 @@ pub trait WebView {
     /// Lays the page out at `size` in CSS pixels, drawn `scale` times as large
     /// so it fits where the tab has less room, or at the tab's own size.
     fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64);
-    /// Hands the wheel over the page to what the page is in, but for a push to
-    /// the side, which the page keeps. A web view that takes the wheel from the
-    /// system reports it as [`HostEvent::Wheel`].
+    /// Hands the wheel over the page to what the page is in, but for a swipe
+    /// to the side, which the page keeps ([`crate::wheel`]). A web view that
+    /// takes the wheel from the system reports it as [`HostEvent::Wheel`].
     fn share_wheel(&mut self, share: bool);
     /// Runs the function with body `script` in the page and answers the text it
     /// returns, once any promise in it settles. A page that could not run it

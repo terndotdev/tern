@@ -3,12 +3,14 @@
 
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
+use std::time::Instant;
 
 use gpui_kit::*;
 use gtk::gdk::{Key, ModifierType};
 use gtk::prelude::*;
 use smithay::backend::input::{ButtonState, KeyState};
 use smithay::input::keyboard::xkb;
+use tern_preview::wheel::{Swipe, WheelTo};
 use webkit6::prelude::WebViewExt as _;
 
 use super::display::{Command, Scroll};
@@ -81,7 +83,20 @@ pub(super) fn element(
         .on_scroll(move |event, _, cx| {
             if let Some(surface) = scroll.upgrade().filter(|surface| surface.visible()) {
                 let delta = event.delta.pixel_delta(px(20.));
-                if surface.shares_wheel.get() && delta.x.abs() <= delta.y.abs() {
+                // GPUI's Linux backends tell no swipe's start, so a swipe
+                // there ends where the wheel keeps still.
+                let swipe = match event.touch_phase {
+                    TouchPhase::Started => Swipe::Starts,
+                    _ => Swipe::Unknown,
+                };
+                if surface.shares_wheel.get()
+                    && surface.wheel.borrow_mut().route(
+                        f64::from(f32::from(delta.x)),
+                        f64::from(f32::from(delta.y)),
+                        swipe,
+                        Instant::now(),
+                    ) == WheelTo::Holder
+                {
                     return;
                 }
                 let scroll = match event.delta {

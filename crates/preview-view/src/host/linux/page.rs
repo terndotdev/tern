@@ -9,6 +9,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_kit::*;
 use gtk::prelude::*;
 use tern_preview::host::{Detail, Frame, PICTURE};
+use tern_preview::wheel::WheelLatch;
 use tern_protocol::preview_automation::Screenshot;
 use tokio::sync::mpsc::{Receiver, Sender};
 
@@ -34,6 +35,8 @@ pub(super) struct Surface {
     pub pressed_button: Cell<Option<MouseButton>>,
     /// A wheel up or down goes to what the page is in.
     pub shares_wheel: Cell<bool>,
+    /// Which way the swipe under way goes, while it shares the wheel.
+    pub wheel: RefCell<WheelLatch>,
 }
 
 impl Surface {
@@ -68,6 +71,7 @@ impl Surface {
             focused: Cell::default(),
             pressed_button: Cell::default(),
             shares_wheel: Cell::default(),
+            wheel: RefCell::default(),
         }
     }
 

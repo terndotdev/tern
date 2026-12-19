@@ -19,6 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::time::Instant;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use block2::{DynBlock, RcBlock};
@@ -26,7 +27,7 @@ use gpui_kit::{App, NativeView, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSImage};
+use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventPhase, NSImage};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
@@ -47,6 +48,7 @@ use tern_preview::host::{
     Answer, Detail, Edit, Frame, HostEvent, HostEvents, Navigation, PICTURE, Still, WebView,
 };
 use tern_preview::navigation::{Decision, PAGE_URL, decide, decide_staying};
+use tern_preview::wheel::{Swipe, WheelLatch, WheelTo};
 use tern_protocol::preview_automation::{Dialog, DialogKind, Screenshot};
 
 use super::Storage;
@@ -280,6 +282,8 @@ struct Placement {
     size: Cell<Option<NSSize>>,
     /// Where the wheel goes, when the page shares it.
     wheel: RefCell<Option<HostEvents>>,
+    /// Which way the swipe under way goes, when the page shares the wheel.
+    latch: RefCell<WheelLatch>,
 }
 
 define_class!(
@@ -308,7 +312,12 @@ define_class!(
         fn scroll_wheel(&self, event: &NSEvent) {
             let (x, y) = (event.scrollingDeltaX(), event.scrollingDeltaY());
             if let Some(events) = &*self.ivars().wheel.borrow()
-                && x.abs() <= y.abs()
+                && self
+                    .ivars()
+                    .latch
+                    .borrow_mut()
+                    .route(x, y, swipe(event), Instant::now())
+                    == WheelTo::Holder
             {
                 // A wheel with steps counts lines, which GPUI takes as 20 points.
                 let line = if event.hasPreciseScrollingDeltas() { 1. } else { 20. };
@@ -320,6 +329,19 @@ define_class!(
         }
     }
 );
+
+/// Where `event` stands in its swipe, as AppKit tells.
+fn swipe(event: &NSEvent) -> Swipe {
+    let (phase, coasting) = (event.phase(), event.momentumPhase());
+    if phase.0 & (NSEventPhase::Began.0 | NSEventPhase::MayBegin.0) != 0 {
+        Swipe::Starts
+    } else if phase == NSEventPhase::None && coasting == NSEventPhase::None {
+        // A mouse wheel, which has no swipes.
+        Swipe::Unknown
+    } else {
+        Swipe::Goes
+    }
+}
 
 impl PageView {
     fn new(configuration: &WKWebViewConfiguration, mtm: MainThreadMarker) -> Retained<Self> {
