@@ -321,6 +321,7 @@ class FakeGitHub:
         self.assets = []
         self.uploads = []
         self.tag_commit = COMMIT
+        self.notes_asked = []
 
     def verify_tag(self, tag, commit):
         if tag != TAG or commit != self.tag_commit:
@@ -335,12 +336,18 @@ class FakeGitHub:
 
     def api(self, endpoint, *args):
         if endpoint == f"{self.repo}/releases":
-            assert not self.releases and "draft=true" in args and "prerelease=true" in args
-            release = {"id": 1, "tag_name": TAG, "draft": True, "prerelease": True, "body": ""}
+            assert not any(item["tag_name"] == TAG for item in self.releases)
+            assert "draft=true" in args and "prerelease=true" in args
+            body = next(arg.removeprefix("body=") for arg in args if arg.startswith("body="))
+            release = {"id": 1, "tag_name": TAG, "draft": True, "prerelease": True, "body": body}
             self.releases.append(release)
             return release
+        if endpoint == f"{self.repo}/releases/generate-notes":
+            fields = dict(arg.split("=", 1) for arg in args if "=" in arg)
+            self.notes_asked.append(fields)
+            return {"name": fields["tag_name"], "body": f"Changes since {fields['previous_tag_name']}"}
         if endpoint == f"{self.repo}/releases/1":
-            return self.releases[0]
+            return next(item for item in self.releases if item["id"] == 1)
         upload_url = f"https://uploads.github.com/{self.repo}/releases/1/assets?name="
         if endpoint.startswith(upload_url):
             name = endpoint.removeprefix(upload_url)
@@ -469,6 +476,29 @@ class DraftRelease(unittest.TestCase):
         self.assertEqual(self.gh.uploads, uploaded)
         self.assertCountEqual([asset["name"] for asset in self.gh.assets],
                               [*MACOS_ASSETS, "tern-release.asc", "manual-notes.txt"])
+
+    def test_the_first_release_has_no_generated_notes(self):
+        self.stage_macos()
+        self.assertEqual(self.gh.notes_asked, [])
+        self.assertEqual(self.gh.releases[0]["body"], "")
+
+    def test_notes_cover_the_changes_since_the_latest_published_release(self):
+        def release(id, tag, draft=False):
+            return {"id": id, "tag_name": tag, "draft": draft, "prerelease": False, "body": ""}
+        self.gh.releases = [
+            release(10, "v1.20261205.0"),
+            release(11, "v1.20261205.1"),
+            # Not published, so people never had it: the notes reach past it.
+            release(12, "v1.20261211.0", draft=True),
+            # A later release does not count, nor does a tag of another form.
+            release(13, "v1.20261219.0"),
+            release(14, "nightly"),
+        ]
+        self.stage_macos()
+        self.assertEqual(self.gh.notes_asked, [{"tag_name": TAG, "target_commitish": COMMIT,
+                                                "previous_tag_name": "v1.20261205.1"}])
+        draft = next(item for item in self.gh.releases if item["tag_name"] == TAG)
+        self.assertEqual(draft["body"], "Changes since v1.20261205.1")
 
     def test_published_release_and_changed_tag_are_refused_before_upload(self):
         self.stage_macos()
