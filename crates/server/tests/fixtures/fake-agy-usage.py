@@ -14,7 +14,7 @@ def send(message):
 state = Path(__file__).with_suffix(".json")
 args = sys.argv[1:]
 if args == ["--version"]:
-    print("1.5.12 (fake)")
+    print("1.5.30 (fake)")
 elif args == ["usage", "--json"]:
     print(state.read_text())
 elif args[:1] == ["acp"]:
@@ -29,7 +29,7 @@ elif args[:1] == ["acp"]:
         result = {}
         method = request["method"]
         if method == "initialize":
-            result = {"protocolVersion": 1, "agentInfo": {"name": "agy", "version": "1.5.12"}}
+            result = {"protocolVersion": 1, "agentInfo": {"name": "agy", "version": "1.5.30"}}
         elif method == "session/new":
             result = {"sessionId": session, "configOptions": models,
                       "modes": {"currentModeId": "default", "availableModes": [
