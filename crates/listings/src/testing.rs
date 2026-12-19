@@ -3,6 +3,7 @@
 //! place of the server's. Behind the `testing` feature, or in a debug build.
 
 use tern_protocol::ids::ProjectId;
+use tern_protocol::ids::RuntimeRequestId;
 use tern_protocol::issue_list::{
     IssueComment, IssueLinkedPullRequest, IssueListEntry, IssueState, IssueTrackerSummary,
 };
@@ -22,7 +23,7 @@ use tern_protocol::pull_request_list::{
     PullRequestDetail, PullRequestInvolvement, PullRequestListEntry, PullRequestListInput,
     PullRequestListResult, PullRequestListState, PullRequestListStatsResult,
 };
-use tern_protocol::shell::ThreadShell;
+use tern_protocol::shell::{PendingRuntimeRequestSummary, ShellThreadStatus, ThreadShell};
 use tern_protocol::work_board::Milestone;
 
 /// The account the fake listings are read as.
@@ -466,40 +467,76 @@ pub fn issue_detail(key: &str) -> Option<IssueDetail> {
     Some(IssueDetail{summary,body:"Upstream has workspace-wide Pull Requests and Issues pages. tern lists them per project only.\n\nAdd both pages, reachable from the sidebar and the command palette.".into(),comments:vec![IssueComment{id:"c1".into(),author:Some(actor("alice")),body:"The server half can land first.".into(),created_at:"2026-12-10T12:00:00Z".into(),url:None}],linked_pull_requests:vec![IssueLinkedPullRequest{repository:"terndotdev/tern".into(),number:640,title:"Draw GitHub issue labels as GitHub label pills".into(),url:"https://github.com/terndotdev/tern/pull/640".into(),state:PullRequestState::Open,is_draft:false}]})
 }
 
-/// Threads of the fake projects: one linked to pull request 640, one on its
-/// branch, one whose title names issue 636, and one archived.
+/// Threads of the fake projects, each in the agent state its row shows: one
+/// linked to pull request 640 and running, one on its branch waiting on an
+/// approval, one whose title names issue 636 stopped on a usage limit, one
+/// archived (with an approval the row never shows), one naming issue 620 that
+/// failed, one on pull request 612's branch that failed, one linked to pull
+/// request 633 and running, and one naming issue 590 that finished.
 pub fn threads() -> Vec<ThreadShell> {
     let thread = |id, title, updated: &str| ThreadShell {
         updated_at: updated.into(),
         ..tern_core::testing::thread(id, "tern", title, "2026-12-01T00:00:00.000Z")
     };
-    let link = ThreadPullRequestLink {
+    let link = |number: u64| ThreadPullRequestLink {
         host: "github.com".into(),
         repository: "terndotdev/tern".into(),
-        number: 640,
-        url: "https://github.com/terndotdev/tern/pull/640".into(),
+        number,
+        url: format!("https://github.com/terndotdev/tern/pull/{number}"),
         source: "agent".into(),
         linked_at: "2026-12-01T00:00:00.000Z".into(),
         snapshot: None,
     };
+    let approval = || PendingRuntimeRequestSummary {
+        id: RuntimeRequestId("r".into()),
+        kind: "command".into(),
+        created_at: "2026-12-11T00:00:00.000Z".into(),
+    };
     vec![
         ThreadShell {
-            pull_requests: vec![link.clone()],
+            status: ShellThreadStatus::Running,
+            pull_requests: vec![link(640)],
             ..thread("t-linked", "Labels as pills", "2026-12-10T00:00:00.000Z")
         },
         ThreadShell {
+            status: ShellThreadStatus::Waiting,
+            pending_runtime_request: Some(approval()),
             branch: Some("feat/github-labels-640".into()),
             ..thread("t-branch", "Label colors", "2026-12-11T00:00:00.000Z")
         },
-        thread(
-            "t-title",
-            "Resolve #636: workspace pages",
-            "2026-12-10T12:00:00.000Z",
-        ),
+        ThreadShell {
+            status: ShellThreadStatus::Failed,
+            last_error_class: Some("usage_limit".into()),
+            ..thread(
+                "t-title",
+                "Resolve #636: workspace pages",
+                "2026-12-10T12:00:00.000Z",
+            )
+        },
         ThreadShell {
             archived_at: Some("2026-12-11T11:00:00.000Z".into()),
-            pull_requests: vec![link],
+            pending_runtime_request: Some(approval()),
+            pull_requests: vec![link(640)],
             ..thread("t-archived", "Old try at #636", "2026-12-11T10:00:00.000Z")
+        },
+        ThreadShell {
+            status: ShellThreadStatus::Failed,
+            last_error_class: Some("provider_error".into()),
+            ..thread("t-failed", "Resolve #620", "2026-12-09T00:00:00.000Z")
+        },
+        ThreadShell {
+            status: ShellThreadStatus::Failed,
+            branch: Some("feat/612".into()),
+            ..thread("t-bridge", "Split the bridge", "2026-12-09T10:00:00.000Z")
+        },
+        ThreadShell {
+            status: ShellThreadStatus::Running,
+            pull_requests: vec![link(633)],
+            ..thread("t-side", "Side chats", "2026-12-11T08:00:00.000Z")
+        },
+        ThreadShell {
+            status: ShellThreadStatus::Completed,
+            ..thread("t-done", "Resolve #590", "2026-12-08T00:00:00.000Z")
         },
     ]
 }
