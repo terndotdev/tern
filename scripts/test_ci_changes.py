@@ -83,6 +83,55 @@ class MergeGroup(unittest.TestCase):
         )
 
 
+BUMP = """\
+diff --git a/Cargo.lock b/Cargo.lock
+index 6f7b0024..05bdb76a 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -8253 +8253 @@ name = "tern"
+-version = "1.20261219.0"
++version = "1.20261219.1"
+@@ -8314 +8314 @@ name = "tern-backend"
+-version = "1.20261219.0"
++version = "1.20261219.1"
+diff --git a/Cargo.toml b/Cargo.toml
+index 1111111..2222222 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -5 +5 @@ members = ["crates/*"]
+-version = "1.20261219.0"
++version = "1.20261219.1"
+"""
+CARGO = ["Cargo.toml", "Cargo.lock"]
+
+
+class VersionBump(unittest.TestCase):
+    """Cut release's pull request needs no job, and nothing else passes for one."""
+
+    def test_a_release_version_bump_needs_no_job(self):
+        self.assertTrue(ci_changes.version_bump_only(CARGO, BUMP))
+
+    def test_another_file_or_line_is_not_a_bump(self):
+        self.assertFalse(ci_changes.version_bump_only([*CARGO, "crates/app/src/main.rs"], BUMP))
+        self.assertFalse(ci_changes.version_bump_only(["Cargo.lock"], BUMP))
+        dependency = BUMP + "@@ -40 +40 @@\n-serde = \"1.0.0\"\n+serde = \"1.0.1\"\n"
+        self.assertFalse(ci_changes.version_bump_only(CARGO, dependency))
+        # A third-party package's version line is not the release's.
+        self.assertFalse(ci_changes.version_bump_only(CARGO, BUMP + "@@ -9 +9 @@\n-version = \"0.4.1\"\n+version = \"0.4.2\"\n"))
+
+    def test_versions_must_move_together_and_change(self):
+        mixed = BUMP.replace('+version = "1.20261219.1"', '+version = "1.20261219.2"', 1)
+        self.assertFalse(ci_changes.version_bump_only(CARGO, mixed))
+        same = BUMP.replace('+version = "1.20261219.1"', '+version = "1.20261219.0"')
+        self.assertFalse(ci_changes.version_bump_only(CARGO, same))
+        added = BUMP + '@@ -0,0 +9 @@\n+version = "1.20261219.1"\n'
+        self.assertFalse(ci_changes.version_bump_only(CARGO, added))
+
+    def test_a_changed_line_that_looks_like_a_header_still_counts(self):
+        sneaky = BUMP + "@@ -12 +12 @@\n--- not a header\n+++ nor this\n"
+        self.assertFalse(ci_changes.version_bump_only(CARGO, sneaky))
+
+
 class Rules(unittest.TestCase):
     def test_the_cargo_helpers_run_their_tests_and_the_scripts_that_use_them(self):
         self.assertEqual(ci_changes.jobs_for("scripts/cargo-path.sh"), {"lint"})
