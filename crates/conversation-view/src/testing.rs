@@ -1,6 +1,6 @@
-//! Steps as an agent takes them, the lines a turn opens with, a plan and an
-//! answer, with no thread behind them, for tests and the examples. Behind
-//! the `testing` feature.
+//! Steps as an agent takes them, the lines a turn opens with, a plan,
+//! answers, a turn's changes and approvals, with no thread behind them, for
+//! tests and the examples. Behind the `testing` feature.
 
 use std::collections::HashSet;
 
@@ -8,9 +8,11 @@ use gpui_kit::SharedString;
 use tern_conversation::mcp::NoticeState;
 use tern_conversation::timeline::{Tone, WorkStatus};
 use tern_conversation::work_log::Action;
-use tern_protocol::ids::{ProviderThreadId, RunId, ThreadId};
+use tern_protocol::ids::{ProviderThreadId, RunId, RuntimeRequestId, ThreadId};
 use tern_protocol::mcp::McpSignInStartInput;
-use tern_protocol::thread::McpStartupFailure;
+use tern_protocol::thread::{
+    ApprovalDecision, ApprovalOption, McpStartupFailure, RuntimeRequestKind,
+};
 
 use crate::steps::{
     CommandText, Group, GroupShape, Step, StepDetail, StepInput, StepRetry, StepSignIn,
@@ -287,3 +289,105 @@ pub const PLAN: &str = "1. Read `src/math.ts` and its tests.\n2. Add a `clamp` h
 /// An answer with a heading, a list, a table, a shell command a code block
 /// can run, Rust code and a Mermaid diagram.
 pub const ANSWER: &str = "## Done\n\nI added **`clamp`** to `src/math.ts`:\n\n- it takes a value and its bounds\n- it returns the bound the value passes\n\n| Function | Tests |\n| --- | --- |\n| `sum` | 4 |\n| `clamp` | 3 |\n\nRun the tests again with:\n\n```sh\nvp test run\n```\n\n```rust\nfn clamp(value: i32, low: i32, high: i32) -> i32 {\n    value.max(low).min(high)\n}\n```\n\n```mermaid\nflowchart LR\n  value --> clamp --> result\n```\n";
+
+/// A short answer that closes its response, with a link, and the time it
+/// last changed.
+pub const CLOSING_ANSWER: &str = "I ran the tests again and all **15** pass. The [changelog](https://example.com/changelog) lists what changed.";
+
+/// The time [`CLOSING_ANSWER`] last changed, as the row shows it.
+pub const ANSWER_TIME: &str = "9:41 AM";
+
+/// An answer the user stopped before it completed, and its status.
+pub const UNFINISHED_ANSWER: (&str, &str) = (
+    "I started on the chart but stopped before `out/region.png` was written.",
+    "interrupted",
+);
+
+/// Where a fork from [`CLOSING_ANSWER`] starts.
+pub fn fork() -> (ThreadId, RunId) {
+    (ThreadId("thread".to_owned()), RunId("run-1".to_owned()))
+}
+
+/// What a turn changed in the files, as its card counts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnChanges {
+    pub turn_count: u64,
+    pub files: u64,
+    pub additions: u64,
+    pub deletions: u64,
+}
+
+/// A turn that changed three files.
+pub const CHANGES: TurnChanges = TurnChanges {
+    turn_count: 2,
+    files: 3,
+    additions: 1222,
+    deletions: 10,
+};
+
+/// An approval the provider waits on, as its row takes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Approval {
+    pub request: RuntimeRequestId,
+    pub kind: RuntimeRequestKind,
+    pub prompt: Option<SharedString>,
+    pub server: Option<&'static str>,
+    pub reason: Option<SharedString>,
+    pub options: Vec<ApprovalOption>,
+    pub can_respond: bool,
+}
+
+/// The choices a request brings when it brings none of its own, in English.
+fn usual_options() -> Vec<ApprovalOption> {
+    [
+        (ApprovalDecision::Cancel, "Cancel"),
+        (ApprovalDecision::Decline, "Decline"),
+        (
+            ApprovalDecision::AcceptForSession,
+            "Always allow this session",
+        ),
+        (ApprovalDecision::Accept, "Approve"),
+    ]
+    .into_iter()
+    .map(|(decision, label)| ApprovalOption {
+        decision,
+        label: label.to_owned(),
+        warning: None,
+    })
+    .collect()
+}
+
+/// Three approvals: a command with the agent's reason, tern's own tool,
+/// which reads as a sentence beside its server, and a file change whose
+/// provider is gone.
+pub fn approvals() -> Vec<Approval> {
+    vec![
+        Approval {
+            request: RuntimeRequestId("request-1".to_owned()),
+            kind: RuntimeRequestKind::Command,
+            prompt: Some("cargo test --workspace".into()),
+            server: None,
+            reason: Some("Run the tests to check the new helper.".into()),
+            options: usual_options(),
+            can_respond: true,
+        },
+        Approval {
+            request: RuntimeRequestId("request-2".to_owned()),
+            kind: RuntimeRequestKind::McpElicitation,
+            prompt: Some("Send a message to the thread \"Release notes\"?".into()),
+            server: Some("tern"),
+            reason: None,
+            options: usual_options(),
+            can_respond: true,
+        },
+        Approval {
+            request: RuntimeRequestId("request-3".to_owned()),
+            kind: RuntimeRequestKind::FileChange,
+            prompt: Some("src/math.ts".into()),
+            server: None,
+            reason: None,
+            options: usual_options(),
+            can_respond: false,
+        },
+    ]
+}
