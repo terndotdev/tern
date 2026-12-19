@@ -167,6 +167,9 @@ class Rules(unittest.TestCase):
         self.assertEqual(ci_changes.jobs_for("scripts/measure-loop.py"), {"lint"})
         self.assertEqual(ci_changes.jobs_for(".claude/settings.json"), {"lint"})
 
+    def test_the_readme_images_need_no_job(self):
+        self.assertEqual(ci_changes.jobs_for(".github/readme/hero-dark.webp"), set())
+
     def test_upstream_needs_no_job(self):
         self.assertEqual(ci_changes.jobs_for("UPSTREAM_REF"), set())
         self.assertEqual(ci_changes.jobs_for("scripts/fetch-upstream.sh"), set())

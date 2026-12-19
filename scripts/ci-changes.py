@@ -31,8 +31,11 @@ JOBS = ("lint", "server", "client", "macos", "bridge")
 # The first rule a path matches says which jobs it needs. Patterns are fnmatch's,
 # where `*` also matches `/`.
 RULES = [
-    # Text no build reads.
-    (("docs/*", "*.md", "LICENSE", ".github/dependabot.yml", ".gitignore"), ()),
+    # Text and images no build reads, such as the README's screenshots.
+    (
+        ("docs/*", "*.md", "LICENSE", ".github/dependabot.yml", ".github/readme/*", ".gitignore"),
+        (),
+    ),
     # tern-server and its areas: no GPUI, but the smoke run starts it.
     (("crates/server/*", "crates/server-*"), ("lint", "server", "macos", "bridge")),
     # The client's crates.
