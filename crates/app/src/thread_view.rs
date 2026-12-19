@@ -561,6 +561,7 @@ impl ThreadView {
         // near or older rows are wanted to fill the view.
         let scrolling = cx.observe(&scroller, |this, _, cx| {
             this.load_older_near_top(cx);
+            this.pages_scrolled(cx);
             // The message rail lights the turns that scrolled into view.
             cx.notify();
         });

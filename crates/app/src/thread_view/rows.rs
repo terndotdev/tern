@@ -529,10 +529,12 @@ impl ThreadView {
             },
         )
         .size_full();
+        let this = cx.entity();
         div()
             .relative()
             .size_full()
             .child(scroller)
+            .children(self.render_painter(&this, cx))
             .children(self.render_older_status(cx))
             .into_any_element()
     }
