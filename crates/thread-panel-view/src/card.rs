@@ -332,11 +332,6 @@ pub fn row(icon: Icon, label: impl IntoElement, cx: &App) -> Div {
     look::thread_panel_icon_row(icon, label, cx)
 }
 
-/// A row with something other than an icon in the icon's 16px column.
-pub fn row_with(lead: AnyElement, label: impl IntoElement, cx: &App) -> Div {
-    look::thread_panel_row(lead, label, cx)
-}
-
 /// Muted text at a row's end.
 pub fn end_text(text: SharedString, color: Hsla) -> impl IntoElement {
     look::thread_panel_end_text(text, color)

@@ -1,17 +1,19 @@
 //! The thread panel: the thread's session in one card, as upstream's
 //! `ThreadDetailsPanel` holds it. `tern_thread_panel_view::card` draws the
-//! card; the workspace keeps whether it is open, closes the popover as the
-//! pointer leaves it, and gives the rows of each section but the task
-//! list's and the context's.
+//! card and its features' crates draw its sections; the workspace keeps
+//! whether it is open, closes the popover as the pointer leaves it, reads
+//! what each section shows, and still gives the agents section's rows.
 
 use std::time::Duration;
 
-use tern_git::branches;
+use tern_git::git_actions::Reason;
+use tern_git_view::thread_panel as git_panel;
+use tern_protocol::git::StackedAction;
 use tern_scheduled_view::host::ScheduledState;
 use tern_thread_panel::card::{self as placement, CARD_WIDTH, GAP, PanelFlags};
 use tern_thread_panel::sections::{Section, SectionChoices};
+pub(super) use tern_thread_panel_view::card::row;
 use tern_thread_panel_view::card::{self, end_text};
-pub(super) use tern_thread_panel_view::card::{row, row_with};
 
 use super::*;
 
@@ -226,7 +228,6 @@ impl Workspace {
 
     /// The machine the thread runs on and its folder.
     fn render_workspace_section(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
-        let git = tern_git_view::text::t(cx);
         let machine = self
             .servers
             .active_key()
@@ -248,30 +249,7 @@ impl Workspace {
                 false,
             ),
         };
-        if machine.is_none() && folder.is_none() {
-            return None;
-        }
-        let summary = machine.clone().unwrap_or_default();
-        let muted = cx.theme().muted_foreground;
-        let folder_row = folder.map(|path| {
-            let name = SharedString::from(branches::folder_name(&path).to_owned());
-            let icon = if worktree {
-                Lucide::FolderGit2
-            } else {
-                Lucide::Folder
-            };
-            row(icon.into(), name, cx)
-                .id("thread-panel-folder")
-                .when(worktree, |this| {
-                    this.child(end_text(git.worktree.into(), muted))
-                })
-                .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
-        });
-        let body = v_flex()
-            .children(machine.map(|name| row(Lucide::Laptop.into(), SharedString::from(name), cx)))
-            .children(folder_row)
-            .into_any_element();
-        Some((body, summary))
+        git_panel::workspace_section(machine, folder, worktree, cx)
     }
 
     /// The branch, its pull request, the changes and the Git actions.
@@ -281,132 +259,14 @@ impl Workspace {
         let status = self.git_status().filter(|status| status.is_repo);
         let branch = tern_sidebar_view::hover_card::branch_label(thread, checkout, cx)?;
         let recorded = tern_sidebar_view::hover_card::branch_context(thread, checkout, cx);
-        let t = t(cx);
-        let theme = cx.theme();
-        let (muted, success, danger, hover) = (
-            theme.muted_foreground,
-            theme.success,
-            theme.danger,
-            theme.accent,
-        );
-        let mono = theme.mono_font_family.clone();
-        let standing = status.and_then(|status| {
-            if status.has_upstream {
-                Some(format!("↑{} ↓{}", status.ahead_count, status.behind_count))
-            } else if status.has_primary_remote && status.ref_name.is_some() {
-                Some(t.not_on_remote.to_owned())
-            } else {
-                None
-            }
-        });
-        let summary = standing.unwrap_or_else(|| branch.to_string());
-        let branch_row = row(
-            Icon::empty().path("icons/git-branch.svg"),
-            div()
-                .min_w_0()
-                .truncate()
-                .font_family(mono.clone())
-                .text_size(px(12.5))
-                .child(branch)
-                .into_any_element(),
-            cx,
-        );
-        let checkout_context = recorded.map(|recorded| {
-            let warning = cx.theme().warning;
-            row(
-                Icon::empty()
-                    .path("icons/circle-alert.svg")
-                    .text_color(warning),
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(recorded)
-                    .into_any_element(),
-                cx,
-            )
-        });
-        let pull_request = self.thread_pull_request().map(|(_, link)| {
-            let state = link.snapshot.as_ref().map_or(
-                tern_git::pull_request::DisplayState::Open,
-                |snapshot| {
-                    tern_git::pull_request::DisplayState::of(snapshot.state, snapshot.is_draft)
-                },
-            );
-            let color = tern_git_view::pull_request_panel::tone_color(state.tone(), cx);
-            let title = link
-                .snapshot
-                .as_ref()
-                .map(|snapshot| snapshot.title.clone())
-                .unwrap_or_default();
-            row(
-                Icon::empty()
-                    .path(tern_git_view::pull_request_panel::state_icon(state))
-                    .text_color(color),
-                h_flex()
-                    .min_w_0()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(mono.clone())
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!("#{}", link.number)),
-                    )
-                    .child(div().min_w_0().truncate().child(title))
-                    .into_any_element(),
-                cx,
-            )
-            .id("thread-panel-pull-request")
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .on_click(cx.listener(|this, _, window, cx| this.open_pull_request(window, cx)))
-        });
-        let changes = status.map(|status| {
-            let tree = &status.working_tree;
-            let files = tree.files.len();
-            row(
-                Lucide::FileDiff.into(),
-                SharedString::from(if files == 0 && !status.has_working_tree_changes {
-                    t.no_changes.to_owned()
-                } else {
-                    (t.files_changed)(files)
-                }),
-                cx,
-            )
-            .id("thread-panel-changes")
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .when(tree.insertions > 0 || tree.deletions > 0, |this| {
-                this.child(
-                    h_flex()
-                        .flex_none()
-                        .gap_1()
-                        .font_family(mono.clone())
-                        .text_xs()
-                        .child(
-                            div()
-                                .text_color(success)
-                                .child(format!("+{}", tree.insertions)),
-                        )
-                        .child(
-                            div()
-                                .text_color(danger)
-                                .child(format!("−{}", tree.deletions)),
-                        ),
-                )
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.open_changes(None, cx)))
-        });
-        let actions = self.render_git_actions(cx);
-        let body = v_flex()
-            .child(branch_row)
-            .children(checkout_context)
-            .children(pull_request)
-            .children(changes)
-            .children(actions)
-            .into_any_element();
-        Some((body, summary))
+        let section = git_panel::GitSection {
+            branch,
+            recorded,
+            status,
+            pull_request: self.thread_pull_request().map(|(_, link)| link),
+            actions: self.render_git_actions(cx),
+        };
+        Some(git_panel::git_section(section, cx))
     }
 
     /// The scheduled tasks whose runs go to the thread, each saying where
@@ -416,38 +276,12 @@ impl Workspace {
         let ScheduledState::Loaded(list) = &self.servers.active()?.scheduled else {
             return None;
         };
-        let threads = &self.shell().threads;
-        let tasks: Vec<_> = list
-            .tasks
-            .iter()
-            .filter(|task| {
-                tern_scheduled::schedule::latest_run_thread(task, threads) == Some(&thread.id)
-            })
-            .collect();
-        if tasks.is_empty() {
-            return None;
-        }
-        let now = jiff::Timestamp::now();
-        let (muted, hover) = (cx.theme().muted_foreground, cx.theme().accent);
-        let rows = tasks.iter().enumerate().map(|(index, task)| {
-            let state = tern_scheduled_view::scheduled_tasks::task_state(task, now, cx);
-            row(
-                Icon::empty().path("icons/calendar-clock.svg"),
-                SharedString::from(task.title.clone()),
-                cx,
-            )
-            .id(("thread-panel-automation", index))
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .child(end_text(state.into(), muted))
-            .on_click(
-                cx.listener(|this, _, window, cx| this.open_scheduled_tasks(false, window, cx)),
-            )
-        });
-        let body = v_flex()
-            .children(rows.collect::<Vec<_>>())
-            .into_any_element();
-        Some((body, tasks.len().to_string()))
+        tern_scheduled_view::thread_panel::automations_section(
+            list,
+            &self.shell().threads,
+            &thread.id,
+            cx,
+        )
     }
 
     /// The agent's newest task list, in the card's task list section.
@@ -514,5 +348,48 @@ impl card::Host for Workspace {
 
     fn update_section_choices(cx: &mut App, change: impl FnOnce(&mut SectionChoices)) {
         prefs::update_thread_sections(cx, change);
+    }
+}
+
+impl git_panel::Host for Workspace {
+    fn show_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_pull_request(window, cx);
+    }
+
+    fn show_changes(&mut self, cx: &mut Context<Self>) {
+        self.open_changes(None, cx);
+    }
+
+    fn start_git_action(
+        &mut self,
+        action: StackedAction,
+        label: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        Workspace::start_git_action(self, action, label, window, cx);
+    }
+
+    fn git_click_unsettled(&mut self, reason: Reason, cx: &mut Context<Self>) {
+        self.unsettled_git_click(reason, cx);
+    }
+
+    fn show_git_notice(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) {
+        self.notice = notice;
+        cx.notify();
+    }
+
+    fn stash_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_stash(window, cx);
+    }
+
+    fn show_stashes(&mut self, cx: &mut Context<Self>) {
+        self.open_source_control(cx);
+    }
+}
+
+impl tern_scheduled_view::thread_panel::Host for Workspace {
+    fn show_scheduled_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_scheduled_tasks(false, window, cx);
     }
 }

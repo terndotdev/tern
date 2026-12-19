@@ -2,7 +2,8 @@
 //! its workspace and branch, the Changes tab, with what a thread's runs changed or a
 //! stash holds, the thread's pull request, the Source Control tab with the
 //! stashes, the dialogs of the Git actions and the stashes, checking a pull
-//! request out for a new thread, and the Source Control settings section.
+//! request out for a new thread, the Source Control settings section, and
+//! the thread panel's work space and Git sections.
 
 pub mod branch_toolbar;
 pub mod changes_panel;
@@ -13,6 +14,7 @@ pub mod source_control;
 pub mod stash;
 pub mod stash_list;
 pub mod text;
+pub mod thread_panel;
 
 gpui_kit::actions!(
     tern,
