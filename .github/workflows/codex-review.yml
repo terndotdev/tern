@@ -20,6 +20,10 @@ name: Codex review
 # Codex does not review a draft, so a draft gets no pending status of its own:
 # it would hold the draft's required checks until it is marked ready. It still
 # gets success when a clean review covers its head.
+#
+# Cut release's pull request gets success without a review: it changes only the
+# release version, the release workflow builds and tests that commit on its
+# tag, and Codex does not review a pull request an app opened.
 on:
   workflow_run:
     workflows: [CI]
@@ -104,6 +108,13 @@ jobs:
               ...repo, sha: head, context: 'codex-review',
               target_url: `${pr.html_url}#issuecomment-new`,
             };
+            if (await isReleaseVersionBump(pr)) {
+              await github.rest.repos.createCommitStatus({
+                ...status, state: 'success', target_url: pr.html_url,
+                description: 'Release version bump: nothing for Codex to review',
+              });
+              return;
+            }
             // Codex does not review a draft, so a pending status would never clear while it
             // stays a draft, and a required check that stays pending holds everything that
             // waits for the checks to pass, such as a pull request watch (#500, #501). A draft
@@ -219,6 +230,39 @@ jobs:
             await github.rest.repos.createCommitStatus({
               ...status, state: 'success', description, target_url: summary.html_url,
             });
+
+            // Whether a pull request is Cut release's: opened by the release app from its
+            // branch in this repository, and changing nothing but `version = "1.YYYYMMDD.N"`
+            // lines in Cargo.toml and Cargo.lock, every one from the same old version to the
+            // same new one. Anything else is reviewed as usual, whoever opened it.
+            async function isReleaseVersionBump(pr) {
+              if (pr.user?.login !== 'terndotdev-release[bot]' || pr.user?.type !== 'Bot'
+                  || pr.head.repo?.full_name !== `${repo.owner}/${repo.repo}`
+                  || !/^chore\/release-1\.[0-9]{8}\.(0|[1-9][0-9]*)$/.test(pr.head.ref)) return false;
+              const { data } = await github.rest.repos.compareCommitsWithBasehead({
+                ...repo, basehead: `main...${pr.head.sha}`, per_page: 100,
+              });
+              const files = data.files ?? [];
+              if (files.map(file => file.filename).sort().join('\n') !== 'Cargo.lock\nCargo.toml') return false;
+              const versionLine = /^([+-])version = "(1\.[0-9]{8}\.(?:0|[1-9][0-9]*))"$/;
+              const versions = { '-': new Set(), '+': new Set() };
+              const counts = { '-': 0, '+': 0 };
+              for (const file of files) {
+                // A patch GitHub leaves out is too large to be a version bump.
+                if (file.status !== 'modified' || file.patch === undefined) return false;
+                for (const line of file.patch.split('\n')) {
+                  if (line.startsWith('@@') || !/^[+-]/.test(line)) continue;
+                  const match = versionLine.exec(line);
+                  if (!match) return false;
+                  versions[match[1]].add(match[2]);
+                  counts[match[1]] += 1;
+                }
+              }
+              const [before] = versions['-'];
+              const [after] = versions['+'];
+              return versions['-'].size === 1 && versions['+'].size === 1 && before !== after
+                && counts['-'] === counts['+'];
+            }
 
             // A queue entry's commit is `main` at the queue's base with every pull request
             // queued up to this one on top. Each of those has its own entry, and each pull

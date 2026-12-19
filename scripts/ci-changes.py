@@ -9,8 +9,10 @@ With `--event`, it reads the GitHub Actions event (`GITHUB_EVENT_NAME` and
 `GITHUB_EVENT_PATH`) and diffs the commits the event compares: a pull request's
 merge commit against its first parent, and a merge queue group's head against
 the queue's base, which it fetches when the checkout lacks it. Any other event,
-such as a push to `main`, runs every job. Without it, it reads the changed
-paths, one per line, on standard input.
+such as a push to `main`, runs every job. A pull request or queue group that
+changes nothing but the release version, as Cut release's pull request does,
+needs no job: the release workflow builds and tests that commit on its tag.
+Without `--event`, it reads the changed paths, one per line, on standard input.
 
 usage: scripts/ci-changes.py --event
        git diff --name-only <base> <head> | scripts/ci-changes.py
@@ -20,6 +22,7 @@ usage: scripts/ci-changes.py --event
 import fnmatch
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -118,6 +121,42 @@ def jobs_for_paths(paths):
     return needed
 
 
+# A line Cut release's version bump changes in Cargo.toml or Cargo.lock.
+VERSION_LINE = re.compile(r'([+-])version = "(1\.[0-9]{8}\.(?:0|[1-9][0-9]*))"')
+
+
+def version_bump_only(paths, diff):
+    """Whether a change touches only the workspace's release version: `paths` are
+    Cargo.toml and Cargo.lock, and `diff`, their `git diff -U0`, changes only
+    `version = "1.YYYYMMDD.N"` lines, every one from the same old version to the
+    same new one."""
+    if sorted(paths) != ["Cargo.lock", "Cargo.toml"]:
+        return False
+    old, new, removed, added = set(), set(), 0, 0
+    header = False
+    for line in diff.splitlines():
+        # A file's header runs from `diff --git` to its first hunk, so a changed
+        # line that happens to start with `---` is never taken for one.
+        if line.startswith("diff --git "):
+            header = True
+            continue
+        if line.startswith("@@"):
+            header = False
+            continue
+        if header or not line.startswith(("+", "-")):
+            continue
+        match = VERSION_LINE.fullmatch(line)
+        if match is None:
+            return False
+        if match[1] == "-":
+            old.add(match[2])
+            removed += 1
+        else:
+            new.add(match[2])
+            added += 1
+    return len(old) == 1 and len(new) == 1 and old != new and removed == added
+
+
 def diff_range(event_name, event):
     """The commits whose difference decides the jobs, as `(base, head)`, or None
     when the event runs every job."""
@@ -176,7 +215,15 @@ def jobs_for_event():
     print(f"Changed between {commits[0]} and {commits[1]}:", file=sys.stderr)
     for path in paths:
         print(f"  {path}", file=sys.stderr)
+    if version_bump_only(paths, version_diff(*commits)):
+        print("Only the release version changed; the release workflow tests it on its tag", file=sys.stderr)
+        return set()
     return jobs_for_paths(paths)
+
+
+def version_diff(base, head):
+    return git("diff", "-U0", "--no-color", "--no-ext-diff", base, head, "--",
+               "Cargo.toml", "Cargo.lock", capture=True)
 
 
 def main():

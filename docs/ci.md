@@ -38,6 +38,8 @@ Codex does not review a draft, so a draft gets no pending status of its own. A r
 
 A fork's pull request is found by its head branch, because CI's payload names only pull requests from this repository.
 
+Cut release's pull request gets success without a review. The release app opens it, and Codex does not review a pull request an app opened, so it would wait for an `@codex review` comment. The workflow gives success only when the release app opened it from `chore/release-1.YYYYMMDD.N` in this repository and its own changes are `version = "1.YYYYMMDD.N"` lines in `Cargo.toml` and `Cargo.lock` alone, every one from the same old version to the same new one. Any other change, or any other author, is reviewed as usual. The release workflow builds and tests the commit on its tag before anything ships.
+
 Enable automatic code review for the repository in Codex settings with the trigger set to review when a pull request opens or becomes ready for review, and request follow-up reviews with `@codex review` only after batching fixes and verifying CI (see [Git](git.md#opening-and-updating-a-pull-request)). The `main` ruleset requires `codex-review` from GitHub Actions alongside `check`. If a pull request's status is missing, use **Run workflow** with its number.
 
 ## Jobs
@@ -95,6 +97,8 @@ A push to `main` runs every job in `ci.yml` but **macos**: the merge queue alrea
 | `.github/release-platforms.json`, `scripts/sign-macos-release.sh`, `scripts/sign-release-checksums.sh`, `scripts/bump-version.sh` | lint, which runs their tests in `scripts/test_release_workflow.py` |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-gpui-packages.sh` | every job |
 | anything else | every job |
+
+Cut release's pull request changes only `Cargo.toml` and `Cargo.lock`, which would run every job. When the pull request or queue entry changes nothing in them but `version = "1.YYYYMMDD.N"` lines, every one from the same old version to the same new one, it needs no job and `check` passes at once: the release workflow builds and tests that commit on its tag before anything ships ([Release workflow](#release-workflow)). The push to `main` that lands it still runs its jobs, which save the Rust caches keyed on `Cargo.lock`.
 
 Before a push, `scripts/verify` checks only the crates a change affects and names the jobs above that check the rest ([Checks](../CONTRIBUTING.md#checks)).
 
