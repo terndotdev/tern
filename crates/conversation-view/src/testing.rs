@@ -1,7 +1,7 @@
 //! Steps as an agent takes them, the lines a turn opens with, a plan,
-//! answers, a turn's changes, approvals, the user's messages and a
-//! question, with no thread behind them, for tests and the examples. Behind
-//! the `testing` feature.
+//! answers, a turn's changes, approvals, the user's messages, a question
+//! and a queue, with no thread behind them, for tests and the examples.
+//! Behind the `testing` feature.
 
 use std::collections::HashSet;
 
@@ -10,6 +10,7 @@ use tern_conversation::mcp::NoticeState;
 use tern_conversation::timeline::{Tone, WorkStatus};
 use tern_conversation::user_message::{Attribution, SteerMark};
 use tern_conversation::work_log::Action;
+use tern_conversation::{QueuedMessage, Sender};
 use tern_protocol::ids::{ProviderThreadId, RunId, RuntimeRequestId, ScheduledTaskId, ThreadId};
 use tern_protocol::mcp::McpSignInStartInput;
 use tern_protocol::thread::{
@@ -543,3 +544,84 @@ pub fn question(multi: bool) -> ActiveQuestion {
         can_respond: true,
     }
 }
+
+/// A message waiting in the queue, as the thread holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Queued {
+    pub run: RunId,
+    pub text: String,
+    /// The run under way it joins on Send now, when it can.
+    pub steer_into: Option<RunId>,
+    /// Whether Send now starts its own run, as no run is under way.
+    pub starts_now: bool,
+    pub attribution: Option<Attribution>,
+    pub scheduled_task: Option<ScheduledTaskId>,
+    /// For a message an agent sent, its thread.
+    pub sender: Option<ThreadId>,
+}
+
+impl Queued {
+    /// The message as the queue shows it.
+    pub fn message(&self) -> QueuedMessage<'_> {
+        QueuedMessage {
+            run: &self.run,
+            text: &self.text,
+            attachments: Vec::new(),
+            steer_into: self.steer_into.as_ref(),
+            starts_now: self.starts_now,
+            attribution: self.attribution,
+            scheduled_task: self.scheduled_task.as_ref(),
+            sender: self.sender.as_ref().map(|thread| Sender {
+                thread,
+                title: None,
+                linked: false,
+            }),
+        }
+    }
+}
+
+/// A queue behind the run under way: two of the user's messages, another
+/// agent's, a schedule's prompt and one that waits for the run to end, so
+/// it folds to its first two.
+pub fn queue() -> Vec<Queued> {
+    let under_way = RunId("run-under-way".to_owned());
+    let queued = |run: &str, text: &str| Queued {
+        run: RunId(run.to_owned()),
+        text: text.to_owned(),
+        steer_into: Some(under_way.clone()),
+        starts_now: false,
+        attribution: None,
+        scheduled_task: None,
+        sender: None,
+    };
+    let (sender, _) = SENDER;
+    let (task, _) = TASK;
+    vec![
+        queued("run-tests", "Then run the tests."),
+        queued("run-changelog", "Also add a line to the changelog."),
+        Queued {
+            attribution: Some(Attribution::Agent),
+            sender: Some(ThreadId(sender.to_owned())),
+            ..queued(
+                "run-agent",
+                "Please review the release notes draft and tell me what is missing.",
+            )
+        },
+        Queued {
+            attribution: Some(Attribution::Automation),
+            scheduled_task: Some(ScheduledTaskId(task.to_owned())),
+            ..queued(
+                "run-schedule",
+                "Run the deploy checks and report what failed.",
+            )
+        },
+        Queued {
+            steer_into: None,
+            ..queued("run-later", "Write the summary once the run ends.")
+        },
+    ]
+}
+
+/// A message just sent to the queue, which the server does not hold yet:
+/// its key and its text.
+pub const SENDING: (&str, &str) = ("sending", "And bump the version.");

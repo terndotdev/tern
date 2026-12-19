@@ -2,6 +2,7 @@
 
 use super::*;
 use tern_conversation::rewind;
+use tern_conversation_view::rewind_dialog;
 
 impl ThreadView {
     /// Whether the thread's provider can rewind, as the server says.
@@ -31,39 +32,12 @@ impl ThreadView {
             return;
         };
         let files = rewind::can_restore_files(projection, turn_count);
-        let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let t = t(cx);
-            let choice = |id: &'static str, label: &'static str, restore_files: bool| {
-                let (view, text) = (view.clone(), text.clone());
-                Button::new(id).label(label).on_click(move |_, window, cx| {
-                    let text = text.clone();
-                    // The view outlives its dialogs.
-                    let _ = view.update(cx, |view, cx| {
-                        view.rewind(turn_count, restore_files, text, cx)
-                    });
-                    window.close_dialog(cx);
-                })
-            };
-            tern_ui::surfaces::dialog(dialog, cx)
-                .title(t.rewind_title)
-                .child(t.rewind_body)
-                .footer(
-                    DialogFooter::new()
-                        .child(tern_ui::surfaces::dialog_cancel(t.cancel))
-                        .when(files, |footer| {
-                            footer.child(
-                                choice("rewind-files", t.rewind_conversation_and_files, true)
-                                    .outline(),
-                            )
-                        })
-                        .child(
-                            choice("rewind-conversation", t.rewind_conversation, false).danger(),
-                        ),
-                )
-        });
+        rewind_dialog::ask(turn_count, text, files, cx.entity().downgrade(), window, cx);
     }
+}
 
+/// What the rewind dialog asks of the thread view.
+impl rewind_dialog::Host for ThreadView {
     fn rewind(
         &mut self,
         turn_count: u64,

@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -55,7 +54,9 @@ use tern_conversation_view::question_banner::{self, ActiveQuestion};
 use tern_conversation_view::steps::{
     self, CommandText, Group, GroupShape, Need, Step, StepDetail, StepInput, StepRetry, StepSignIn,
 };
-use tern_conversation_view::{answers, approvals, message_actions, turns, user_messages, viewer};
+use tern_conversation_view::{
+    answers, approvals, message_menu, older, turns, user_messages, viewer,
+};
 
 /// The key context of the composer's text, which takes the alternate send
 /// shortcut before the text field does.

@@ -538,58 +538,21 @@ impl ThreadView {
     }
 
     /// Over the top of the list: that older rows are on their way, or why
-    /// they did not come with a way to ask again. Older rows otherwise come
-    /// without being asked for, as the list nears its top or falls short.
+    /// they did not come with a way to ask again.
     fn render_older_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let t = t(cx);
-        let content = if self.thread.loading_older() {
-            h_flex()
-                .gap_2()
-                .child(Spinner::new())
-                .child(t.loading_earlier)
-                .into_any_element()
-        } else {
-            let error = self.thread.older_error()?;
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .text_color(cx.theme().danger)
-                        .child((t.earlier_failed)(error)),
-                )
-                .child(self.load_earlier_button(t.earlier_retry, cx))
-                .into_any_element()
-        };
-        Some(
-            h_flex()
-                .absolute()
-                .top_2()
-                .left_0()
-                .right_0()
-                .justify_center()
-                .child(
-                    h_flex()
-                        .px_3()
-                        .py_1()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().background)
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(content),
-                )
-                .into_any_element(),
+        older::status(
+            self.thread.loading_older(),
+            self.thread.older_error(),
+            &cx.weak_entity(),
+            cx,
         )
     }
+}
 
-    /// The retry after a page failed, drawn as the conversation's other
-    /// retries are, with an edge and an icon, so it reads apart from the
-    /// reason beside it.
-    fn load_earlier_button(&self, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        look::row_button("load-earlier", Lucide::RotateCcw, label)
-            .on_click(cx.listener(|this, _, _, cx| this.load_older(cx)))
-            .into_any_element()
+/// What the status of older rows asks of the thread view.
+impl older::Host for ThreadView {
+    fn load_older(&mut self, cx: &mut Context<Self>) {
+        ThreadView::load_older(self, cx);
     }
 }
 
@@ -995,8 +958,8 @@ impl answers::Host for ThreadView {
     }
 
     fn link_clicked(href: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App) {
-        if menus::is_right_click(event) {
-            menus::note_link(href, cx)
+        if message_menu::is_right_click(event) {
+            message_menu::note_link(href, cx)
         } else {
             crate::workspace::open_link(href, window, cx)
         }
@@ -1157,7 +1120,7 @@ fn render_row(
             steer,
             closing,
         } => {
-            let target = menus::MessageTarget {
+            let target = message_menu::MessageTarget {
                 author: *author,
                 text: text.clone(),
                 fork: fork.clone(),
@@ -1219,7 +1182,7 @@ fn render_row(
                     cx,
                 ),
             };
-            menus::with_menu(message, id, target, view)
+            message_menu::with_menu(message, id, target, view)
         }
         Row::Plan { id, markdown: text } => answers::plan(id, text, view, marks, cx),
         Row::Changes {
