@@ -35,7 +35,6 @@ tern-backend = { path = "crates/backend" }
 tern-listings = { path = "crates/listings" }
 tern-listings-view = { path = "crates/listings-view" }
 tern-work-board = { path = "crates/work-board" }
-tern-work-board-view = { path = "crates/work-board-view" }
 tern-command-output = { path = "crates/command-output" }
 tern-composer = { path = "crates/composer" }
 tern-composer-view = { path = "crates/composer-view" }

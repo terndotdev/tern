@@ -51,7 +51,7 @@ static KO: Text = Text { tab: "기기", /* … */ };
 pub fn t(cx: &App) -> &'static Text { tern_ui::text::pick(cx, &EN, &KO) }
 ```
 
-GPUI-free logic that writes text takes a `Locale`, as `timestamps` and `snooze` do. `tern-ui` keeps only the words its own controls draw, and holds no table of its own. A word two features show is kept in each, or in the interface of the feature it belongs to. Each feature's view crate has its table in `src/text.rs`: devices, terminal, Git, Docker, the scheduled tasks, the providers, the servers, the sidebar, the composer, the conversation, search, the notifications, the work board, the Usage page, the color themes, the keyboard shortcuts section and the thread panel's card. The views the app still draws (the menu bar, the settings page with the shortcuts' group headings, the thread panel's sections and the dialogs) have theirs in `crates/app/src/l10n.rs`, which moved there from `tern-ui` in stage 15.
+GPUI-free logic that writes text takes a `Locale`, as `timestamps` and `snooze` do. `tern-ui` keeps only the words its own controls draw, and holds no table of its own. A word two features show is kept in each, or in the interface of the feature it belongs to. Each feature's view crate has its table in `src/text.rs`: devices, terminal, Git, Docker, the scheduled tasks, the providers, the servers, the sidebar, the composer, the conversation, search, the notifications, the Usage page, the color themes, the keyboard shortcuts section and the thread panel's card. The views the app still draws (the menu bar, the settings page with the shortcuts' group headings, the thread panel's sections and the dialogs) have theirs in `crates/app/src/l10n.rs`, which moved there from `tern-ui` in stage 15.
 
 ## Crates
 
@@ -92,7 +92,6 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-notifications` | Feature, logic | Which thread changes notify, how (the notification mode and where the user is), the Dock badge's count, and the muted threads' file. |
 | `tern-notifications-view` | Feature, view | The macOS notifications, their sounds and permission, the Dock badge, the muted threads the window reads and changes, the settings the app keeps in step and saves through (`prefs`), the Notifications settings section's rows (`settings`), and the notifications' text. Example `settings`. |
 | `tern-work-board` | Feature, logic | The work board: where each thread of a project stands (`work`), the open GitHub issues of its repository matched to threads and grouped by milestone (`issues`), when to read them (`read`), the wide board's counts (`summary`), and where the wide board shows (`spot`). Fake threads and issues behind `testing`, and in a debug build. |
-| `tern-work-board-view` | Feature, view | The wide work board a right panel tab, a floating card or a window shows (`panel`), the marks its rows share, and its text. Example `panel`. |
 | `tern-listings` | Feature, logic | The workspace's Pull Requests and Issues pages without their views: the search box's qualifiers (`query`), the project a page opens on (`opening`), the pull requests' order and groups with their sizes read later (`pulls`), the issues' pages and groups (`issues`), when a read is current and what a failed one says (`read`), the threads a row links (`links`), and the agent state a row shows for them (`agent`). Fake pull requests, issues and threads behind `testing`, and in a debug build. |
 | `tern-listings-view` | Feature, view | The workspace's Pull Requests and Issues pages (`pulls_page`, `issues_page`) with their search, menus, rows and an item's detail beside them (`pull_detail`, `issue_detail`), the key context and `ClosePage` Esc sends, the functions the app hands them (`host::Host`), the setting row of the project they open on (`settings`), and the pages' text. Example `pages`. |
 | `tern-usage` | Feature, logic | The Usage page without its views: the periods and the window each asks `server.getUsageSummary` for (`period`), the providers' names, colors and order and the provider picker (`providers`), what an answer sums to for the providers shown (`summary`), the chart's scale and curves (`chart`), how tokens, shares, days and hours read (`format`), which read lands and what the page draws in each state (`read`), the servers the page reads at once with their statuses and which are picked (`servers`), and several servers' answers summed with each transcript folder counted once (`merge`). A made-up answer behind `testing`, and in a debug build. |
@@ -177,7 +176,6 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-notifications` | |
 | | `tern-notifications-view` | `tern-notifications` |
 | | `tern-work-board` | |
-| | `tern-work-board-view` | `tern-work-board` |
 | | `tern-listings` | |
 | | `tern-listings-view` | `tern-listings`, `tern-backend` |
 | | `tern-usage` | |
@@ -226,7 +224,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-server-acp-core` | `tern-server-bridge`, `tern-server-provider` |
 | | `tern-server-ids` | |
 
-Not every feature crate uses `tern-core`: `tern-composer-view`, `tern-devices-view`, `tern-terminal-view`, `tern-preview-view`, `tern-notifications-view`, `tern-work-board-view` and the interfaces do without it.
+Not every feature crate uses `tern-core`: `tern-composer-view`, `tern-devices-view`, `tern-terminal-view`, `tern-preview-view`, `tern-notifications-view` and the interfaces do without it.
 
 ## What stays, and why
 

@@ -151,7 +151,6 @@
 <path d="M2759.0,214 L2759.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-thread-panel-view → tern-thread-panel</title></path>
 <path d="M2909.0,214 C2909.0,354.0 634.0,354.0 634.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-usage-view → tern-backend</title></path>
 <path d="M2909.0,214 L2909.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-usage-view → tern-usage</title></path>
-<path d="M3059.0,214 L3059.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-work-board-view → tern-work-board</title></path>
 <rect x="1568.0" y="46" width="132" height="34" rx="6" fill="#ffffff" stroke="#7c5cc4" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1634.0" y="67.0">tern</tspan></text>
 <rect x="568.0" y="494" width="132" height="34" rx="6" fill="#ffffff" stroke="#3f8f5a" stroke-width="1.4"/>
@@ -310,7 +309,5 @@
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2909.0" y="201.0">tern-usage-view</tspan></text>
 <rect x="2993.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="3059.0" y="381.0">tern-work-board</tspan></text>
-<rect x="2993.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="3059.0" y="201.0">tern-work-board-view</tspan></text>
 <text x="24" y="1848" font-size="12" fill="#1f2328">Arrows point from a crate to what it uses; a dashed arrow is a dev-dependency. Left out: every crate's edges to tern-protocol and tern-l10n, a feature crate's to tern-core, a view crate's to tern-ui, a server crate's to tern-server-wire, and the app's and tern-server's.</text>
 </svg>
