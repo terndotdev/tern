@@ -5,10 +5,12 @@
 //! servers settings section, the steps the agent took, the lines a turn
 //! opens with, the Markdown of answers and plans, an answer's row and what
 //! shows under a message, the user's messages, the card of what a turn
-//! changed, the approvals and the question the provider waits on, the thread
-//! panel's context section, and the conversation's text. The thread view
-//! itself, which builds the rows and answers the requests, stays in the app,
-//! where it meets the composer (see `docs/crates.md`).
+//! changed, the approvals and the question the provider waits on, the
+//! queue, a message's menu and the dialog that asks how to rewind, the
+//! status of older rows, the thread panel's context section, and the
+//! conversation's text. The thread view itself, which builds the rows and
+//! answers the requests, stays in the app, where it meets the composer (see
+//! `docs/crates.md`).
 
 pub mod answers;
 pub mod approvals;
@@ -24,8 +26,12 @@ pub mod mcp_servers;
 pub mod mermaid;
 pub mod message_actions;
 pub mod message_chips;
+pub mod message_menu;
 pub mod notice;
+pub mod older;
 pub mod question_banner;
+pub mod queue;
+pub mod rewind_dialog;
 pub mod steps;
 #[cfg(feature = "testing")]
 pub mod testing;

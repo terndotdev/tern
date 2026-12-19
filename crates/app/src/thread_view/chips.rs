@@ -267,8 +267,8 @@ pub(super) fn chip_text_view(
     .style(style)
     .plugin(MessageChips::new(id.clone(), looks, clickable, on_click))
     .on_link_click(|href, event, window, cx| {
-        if menus::is_right_click(event) {
-            menus::note_link(href, cx);
+        if message_menu::is_right_click(event) {
+            message_menu::note_link(href, cx);
         } else {
             crate::workspace::open_link(href, window, cx);
         }
