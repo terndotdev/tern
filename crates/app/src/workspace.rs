@@ -139,8 +139,8 @@ mod usage;
 pub use title_bar::TRAFFIC_LIGHT_POSITION;
 
 use dialogs::*;
-use git_status::Reread;
 use menus::FileAction;
+use tern_git::status_reads::Reread;
 
 /// The workspace's key context, for shortcuts a focused field should win.
 pub const CONTEXT: &str = "Workspace";
