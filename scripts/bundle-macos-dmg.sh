@@ -10,7 +10,7 @@
 # - nothing of the Claude Agent SDK is in it, which tern does not
 #   redistribute (#763).
 # The release workflow runs it after the app's smoke test passes
-# (.github/workflows/release-bundle.yml, docs/ci.md).
+# (.github/workflows/release-macos.yml, docs/ci.md).
 #
 # usage: scripts/bundle-macos-dmg.sh <tern.app> <version> <output.dmg>
 set -euo pipefail

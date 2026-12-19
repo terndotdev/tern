@@ -100,7 +100,7 @@ class TestedArtifacts(unittest.TestCase):
             return output.read_text()
 
     def test_passing_bundle_job_hands_over_its_artifact_id(self):
-        jobs = {"bundle-smoke": {"result": "success", "outputs": {"artifact-id": "123"}}}
+        jobs = {"release-macos": {"result": "success", "outputs": {"artifact-id": "123"}}}
         self.assertEqual(self.require(["macos"], jobs), "macos=123\n")
 
     def test_failed_or_smoke_only_bundle_job_stages_nothing(self):
@@ -112,7 +112,7 @@ class TestedArtifacts(unittest.TestCase):
             {"result": "success", "outputs": {"artifact-id": "0"}},
         ]:
             with self.subTest(job=job), self.assertRaisesRegex(ValueError, "No tested macos artifact"):
-                self.require(["macos"], {"bundle-smoke": job})
+                self.require(["macos"], {"release-macos": job})
         with self.assertRaisesRegex(ValueError, "No tested macos artifact"):
             self.require(["macos"], {})
 

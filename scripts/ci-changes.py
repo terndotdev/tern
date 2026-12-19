@@ -71,7 +71,7 @@ RULES = [
         ),
         ("lint",),
     ),
-    # The macOS release bundle runs on v* tags in release-bundle.yml, not in ci.yml.
+    # The macOS release bundle runs on v* tags in release-macos.yml, not in ci.yml.
     (("scripts/bundle-macos.sh",), ()),
     # The workspace, the toolchain and CI itself: everything.
     (

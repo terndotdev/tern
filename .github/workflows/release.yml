@@ -92,9 +92,9 @@ jobs:
           if __name__ == "__main__":
               main()
 
-  bundle-smoke:
+  release-macos:
     needs: validate
-    uses: ./.github/workflows/release-bundle.yml
+    uses: ./.github/workflows/release-macos.yml
     with:
       ref: ${{ needs.validate.outputs.ref }}
       version: ${{ needs.validate.outputs.version }}
@@ -111,7 +111,7 @@ jobs:
 
   # Add each enabled platform producer to needs before enabling its artifact.
   draft:
-    needs: [validate, bundle-smoke]
+    needs: [validate, release-macos]
     if: github.event_name == 'push' && github.ref_type == 'tag' && needs.validate.outputs.platforms != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -130,7 +130,7 @@ jobs:
           import re
 
           jobs = json.loads(os.environ["JOB_RESULTS"])
-          producers = {"macos": "bundle-smoke", "linux": "linux-release"}
+          producers = {"macos": "release-macos", "linux": "linux-release"}
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               for platform in json.loads(os.environ["RELEASE_PLATFORMS"]):
                   job = jobs.get(producers[platform], {})
