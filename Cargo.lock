@@ -9330,6 +9330,16 @@ dependencies = [
 name = "tern-server-thread-commands-model"
 version = "0.0.0"
 dependencies = [
+ "serde_json",
+ "tern-server-projection-model",
+ "tern-server-thread-plan-model",
+ "tern-server-wire",
+]
+
+[[package]]
+name = "tern-server-thread-plan-model"
+version = "0.0.0"
+dependencies = [
  "icu_normalizer",
  "serde_json",
  "tern-server-projection-model",

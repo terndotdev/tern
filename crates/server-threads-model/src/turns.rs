@@ -11,10 +11,11 @@
 //! session decides (`sessions`), the background work a restart cut and the note it leaves
 //! (`restart_note`), what rewinding a thread to a checkpoint decides (`rollback`), where a fresh
 //! context starts and which provider thread a message goes back to (`boundary`), and what a
-//! provider switch hands over (`switch`). The domain event (`domain`), a model selection change's plan (`selection`), steering policy
-//! (`steer`), `thread.create` and `message.dispatch` decisions (`intake`) and the shapes of
-//! commands and schemas (`commands`, `schemas`) are `tern-server-thread-commands-model`'s,
-//! re-exported here where they were.
+//! provider switch hands over (`switch`). The domain event (`domain`), a model selection
+//! change's plan (`selection`), steering policy (`steer`), `thread.create` and
+//! `message.dispatch` decisions (`intake`) and the shapes of commands and schemas (`commands`,
+//! `schemas`) are `tern-server-thread-plan-model`'s, re-exported here where they were through
+//! `tern-server-thread-commands-model`.
 
 pub use tern_server_thread_commands_model::turns::{
     commands, domain, intake, schemas, selection, steer,

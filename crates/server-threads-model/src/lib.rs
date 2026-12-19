@@ -17,8 +17,9 @@
 //!
 //! They build on the thread commands' decisions, from what a command decides (`threads::plan`)
 //! to what a delegated task's progress, result and delivery decide (`threads::delegation`), which
-//! are `tern-server-thread-commands-model`'s and re-exported here where they were, so
-//! `tern-server-threads` reads every decision through this crate.
+//! are `tern-server-thread-plan-model`'s and `tern-server-thread-commands-model`'s, re-exported
+//! here where they were through `tern-server-thread-commands-model`, so `tern-server-threads`
+//! reads every decision through this crate.
 //!
 //! Nothing here runs a task, opens a database or touches a file: `tern-server-threads` reads the
 //! state, hands it in and carries out what comes back, so these rules are tested without a

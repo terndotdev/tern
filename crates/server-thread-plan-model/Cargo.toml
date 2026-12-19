@@ -1,0 +1,26 @@
+[package]
+name = "tern-server-thread-plan-model"
+description = "tern-server's thread command decisions the others build on, as pure functions: what a command decides, what each thread command does from the state read for it, what the queue commands decide, what the pull request watch and link commands decide and which queued wakes stay current, what the pull request sync and watches decide of the links they read, what thread.create and a dispatch's queue and steering decide, the domain event, the commands' and schemas' shapes and the palette visit a thread open records, with no I/O"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer and tier; see docs/crates.md. `pure` makes scripts/check-layers.py refuse
+# tokio, rusqlite and the file system here.
+[package.metadata.tern]
+layer = "server"
+tier = "feature"
+pure = true
+
+[dependencies]
+# NFC and NFKD for the palette queries a thread visit records, as upstream's
+# `String.prototype.normalize`; already in the lock through `url`.
+icu_normalizer.workspace = true
+serde_json.workspace = true
+tern-server-projection-model.workspace = true
+tern-server-wire.workspace = true
+unicode-properties.workspace = true
+
+[lints]
+workspace = true

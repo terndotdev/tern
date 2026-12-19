@@ -10,7 +10,8 @@
 //! `titles`, how provider-native subagents end and what a single subagent's Stop requires in
 //! `subagents`, what an adapter event becomes in `ingest`, what a run decides while its events are
 //! ingested and when it settles in `run`, and what letting go of a provider session decides in
-//! `sessions`. The thread commands' invariants are in `tern-server-thread-commands-model`.
+//! `sessions`. The thread commands' invariants are in `tern-server-thread-commands-model` and
+//! `tern-server-thread-plan-model`.
 
 use serde_json::{Value, json};
 
