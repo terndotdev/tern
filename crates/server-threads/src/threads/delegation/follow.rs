@@ -18,14 +18,15 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::commands::{self, Resolution};
-use super::completion::{self, Store, at, text};
+use super::completion::{self, Store};
 use crate::threads::command::{Command, Kind};
 use crate::threads::thread::iso;
 use crate::threads::{Answer, Threads, commit, control, launch};
 use crate::turns::ids;
 use crate::turns::intake::{Limit, Message};
 use tern_server_threads_model::threads::delegation::follow::{
-    self, Due, Recovery, observed_run, offer_due, recover_wake, syncs_child, wake_ended,
+    self, Due, Recovery, observed_run, offer_due, offered_runs, recover_wake, settles_soon,
+    syncs_child, wake_ended,
 };
 use tern_server_threads_model::threads::delegation::sweeps;
 
@@ -230,10 +231,7 @@ impl Threads {
         }
         // A thread that settles, or leaves the list, may free a delegated child whose own
         // events are all in: upstream sweeps every thread then.
-        if matches!(
-            kind,
-            "thread.settled" | "thread.archived" | "thread.deleted"
-        ) {
+        if settles_soon(kind) {
             self.settle_soon();
         }
     }
@@ -419,13 +417,8 @@ impl Threads {
         let Ok(Ok(runs)) = runs else {
             return;
         };
-        for run in runs
-            .iter()
-            .filter(|run| at(run, "delegatedCompletion")["delivery"].is_object())
-        {
-            if let Some(run_id) = text(run, "id")
-                && let Err(error) = self.offer_delivery(thread_id, run_id).await
-            {
+        for run_id in offered_runs(&runs) {
+            if let Err(error) = self.offer_delivery(thread_id, run_id).await {
                 tracing::warn!(%error, thread = thread_id, run = run_id, "a delegated task's wake was not dispatched");
             }
         }

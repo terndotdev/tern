@@ -10,7 +10,7 @@ use tern_server_mcp::ThreadCaller;
 use tern_server_wire::uri::encode_uri_component;
 
 use super::commands::{self, Resolution};
-use super::completion::{self, Store, text};
+use super::completion::{self, Store};
 use crate::threads::command::{Command, Kind};
 use crate::threads::metadata::mode_code;
 use crate::threads::thread::{self, iso};
@@ -18,7 +18,8 @@ use crate::threads::{Outcome, Threads, control, launch, read_receipt, records};
 use crate::turns::Session;
 use crate::turns::intake::Limit;
 use tern_server_threads_model::threads::delegation::cancel::{
-    Unstoppable, cancel_stops, queued_cancels,
+    OwnerReads, Unstoppable, cancel_stops, cancelled_task, modes, owns, queued_cancels, replays,
+    stop_command_id,
 };
 
 /// The same command id for each retry of an MCP operation within a credential.
@@ -57,16 +58,7 @@ impl DelegationFailure {
     }
 
     pub(super) fn limit(owner: &thread::Thread) -> Result<Limit, Self> {
-        Ok(Limit {
-            runtime_mode: owner
-                .text("runtimeMode")
-                .ok_or_else(DelegationFailure::denied)?
-                .to_owned(),
-            interaction_mode: owner
-                .text("interactionMode")
-                .ok_or_else(DelegationFailure::denied)?
-                .to_owned(),
-        })
+        modes(owner).ok_or_else(DelegationFailure::denied)
     }
 
     fn refused(message: impl Into<String>) -> Self {
@@ -83,6 +75,24 @@ impl From<rusqlite::Error> for DelegationFailure {
             code: "orchestration_error",
             message: "Unable to commit the delegated task command.".into(),
         }
+    }
+}
+
+/// What checking a caller's ownership reads, in the writer's transaction.
+struct Owner<'a, 'b>(&'a Transaction<'b>);
+
+impl OwnerReads for Owner<'_, '_> {
+    type Error = rusqlite::Error;
+
+    fn bound_sessions(
+        &mut self,
+        thread_id: &str,
+    ) -> rusqlite::Result<Vec<tern_server_threads_model::threads::work::BoundSession>> {
+        records::bound_sessions(self.0, thread_id)
+    }
+
+    fn provider_thread(&mut self, id: &str) -> rusqlite::Result<Option<completion::Record>> {
+        control::provider_thread(self.0, id)
     }
 }
 
@@ -138,23 +148,13 @@ impl Threads {
         let Some(Ok(owner)) = thread::read(tx, parent)? else {
             return Err(DelegationFailure::denied());
         };
-        let Some(id) = owner.text("activeProviderThreadId") else {
-            return Err(DelegationFailure::denied());
-        };
-        if owner.deleted()
-            || owner.archived()
-            || owner.provider_instance_id() != Some(session.instance_id.as_str())
-            || !records::bound_sessions(tx, parent)?.iter().any(|binding| {
-                binding.id == session.id
-                    && binding.provider_instance_id == session.instance_id
-                    && !matches!(binding.status.as_str(), "stopped" | "error")
-            })
-            || !control::provider_thread(tx, id)?.is_some_and(|provider| {
-                text(&provider, "appThreadId") == Some(parent)
-                    && text(&provider, "providerInstanceId") == Some(&session.instance_id)
-                    && text(&provider, "providerSessionId") == Some(&session.id)
-            })
-        {
+        if !owns(
+            &mut Owner(tx),
+            parent,
+            &owner,
+            &session.id,
+            &session.instance_id,
+        )? {
             return Err(DelegationFailure::denied());
         }
         Ok(owner)
@@ -284,23 +284,23 @@ impl Cancellation {
         live: &HashSet<String>,
     ) -> Result<(Vec<String>, bool), DelegationFailure> {
         let parent = &self.caller.thread_id;
-        let task = completion::tasks_of(tx, parent)?
-            .into_iter()
-            .find(|task| {
-                text(task, "id") == Some(&self.task_id)
-                    && text(task, "origin") == Some("app_owned")
-                    && text(task, "childThreadId") == Some(&self.child_id)
-            })
-            .ok_or_else(|| {
-                DelegationFailure::refused("The task is no longer delegated by this thread.")
-            })?;
+        let task = cancelled_task(
+            completion::tasks_of(tx, parent)?,
+            &self.task_id,
+            &self.child_id,
+        )
+        .ok_or_else(|| {
+            DelegationFailure::refused("The task is no longer delegated by this thread.")
+        })?;
         let stops = self.stops(tx, owner)?;
         let id = self.id("cancel-task");
         if let Some(receipt) = read_receipt(tx, &id)? {
-            if receipt.thread_id == self.child_id
-                && receipt.status == "accepted"
-                && receipt.command_type == "thread.stop"
-            {
+            if replays(
+                &receipt.thread_id,
+                &receipt.status,
+                &receipt.command_type,
+                &self.child_id,
+            ) {
                 return Ok((Vec::new(), false));
             }
             return Err(DelegationFailure::refused(
@@ -322,11 +322,7 @@ impl Cancellation {
         for target in &stops {
             let direct = target == &self.child_id;
             apply(Command {
-                command_id: if direct {
-                    id.clone()
-                } else {
-                    format!("{id}:stop:{target}")
-                },
+                command_id: stop_command_id(&id, target, &self.child_id),
                 thread_id: target.clone(),
                 kind: Kind::Stop {
                     reason: Some(self.reason.clone()),
