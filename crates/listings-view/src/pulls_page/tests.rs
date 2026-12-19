@@ -41,7 +41,7 @@ fn empty_and_failed_pull_request_lists_keep_hints_without_a_retry_button(cx: &mu
             fake: false,
         });
     });
-    let (page, cx) = cx.add_window_view(PullRequestsPage::new);
+    let (page, cx) = cx.add_window_view(|window, cx| PullRequestsPage::new(None, window, cx));
     cx.run_until_parked();
 
     // Offline before any answer.
@@ -117,7 +117,7 @@ fn empty_and_failed_pull_request_lists_keep_hints_without_a_retry_button(cx: &mu
 #[gpui_kit::test]
 fn a_new_query_disposes_the_old_list_and_detail_during_the_debounce(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (page, cx) = cx.add_window_view(PullRequestsPage::new);
+    let (page, cx) = cx.add_window_view(|window, cx| PullRequestsPage::new(None, window, cx));
     cx.run_until_parked();
     cx.update(|window, cx| {
         page.update(cx, |page, cx| {
@@ -191,7 +191,7 @@ fn the_list_ends_in_one_load_more_footer_that_keeps_its_height_while_it_reads(
     cx: &mut TestAppContext,
 ) {
     offline_host(cx);
-    let (page, cx) = cx.add_window_view(PullRequestsPage::new);
+    let (page, cx) = cx.add_window_view(|window, cx| PullRequestsPage::new(None, window, cx));
     cx.run_until_parked();
     page.update(cx, |page, cx| {
         page.problem = None;
@@ -232,7 +232,7 @@ fn the_list_ends_in_one_load_more_footer_that_keeps_its_height_while_it_reads(
 #[gpui_kit::test]
 fn a_list_empty_under_filters_with_more_to_read_offers_the_same_footer(cx: &mut TestAppContext) {
     offline_host(cx);
-    let (page, cx) = cx.add_window_view(PullRequestsPage::new);
+    let (page, cx) = cx.add_window_view(|window, cx| PullRequestsPage::new(None, window, cx));
     cx.run_until_parked();
     page.update(cx, |page, cx| {
         page.problem = None;
@@ -252,4 +252,57 @@ fn a_list_empty_under_filters_with_more_to_read_offers_the_same_footer(cx: &mut 
         cx.notify();
     });
     assert_eq!(footer(cx), (Footer::Spinner, idle));
+}
+
+#[gpui_kit::test]
+fn a_page_the_setting_opened_on_a_project_no_host_reads_shows_every_project(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(host::Host {
+            backend: |_| None,
+            projects: |_| Vec::new(),
+            threads: |_| Vec::new(),
+            open_thread: |_, _, _| {},
+            start_thread: |_, _, _, _| {},
+            back: |_, _| {},
+            image: |src| gpui_kit::ImageSource::from(src.to_owned()),
+            fake: false,
+        });
+    });
+    let sample = ProjectId("sample".into());
+    let opened = sample.clone();
+    let (page, cx) =
+        cx.add_window_view(move |window, cx| PullRequestsPage::new(Some(opened), window, cx));
+    cx.run_until_parked();
+    page.update(cx, |page, cx| {
+        assert_eq!(page.query.project.as_ref(), Some(&sample));
+        // A host reads it: the page stays on it, and a later answer that
+        // lists none no longer widens it.
+        assert!(!page.widen(1, cx));
+        assert!(!page.widen(0, cx));
+        assert_eq!(page.query.project.as_ref(), Some(&sample));
+    });
+
+    let opened = sample.clone();
+    let (page, cx) =
+        cx.add_window_view(move |window, cx| PullRequestsPage::new(Some(opened), window, cx));
+    cx.run_until_parked();
+    page.update(cx, |page, cx| {
+        assert!(page.widen(0, cx));
+        assert_eq!(page.query.project, None);
+    });
+
+    // A project the user picked stays, even when no host reads it.
+    let opened = sample.clone();
+    let (page, cx) =
+        cx.add_window_view(move |window, cx| PullRequestsPage::new(Some(opened), window, cx));
+    cx.run_until_parked();
+    page.update(cx, |page, cx| {
+        let other = ProjectId("other".into());
+        page.set_query(|query| query.project = Some(other.clone()), cx);
+        assert!(!page.widen(0, cx));
+        assert_eq!(page.query.project, Some(other));
+    });
 }

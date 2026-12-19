@@ -84,6 +84,9 @@ enum Item {
     TextSize,
     /// The Sidebar section's settings, which `tern-sidebar-view` draws.
     Sidebar(SidebarItem),
+    /// Which project the Pull Requests and Issues pages open on, which
+    /// `tern-listings-view` draws, at the top of Source Control.
+    ListingsOpenOn,
     OpenFiles,
     /// Where web links open, where the panel has a browser tab.
     OpenLinks,
@@ -199,7 +202,7 @@ impl Section {
             Section::Notifications => notifications_text(cx).section_notifications_help,
             Section::Devices => devices_text(cx).section_devices_help,
             Section::Integrations => t.section_integrations_help,
-            Section::SourceControl => source_control::text(cx).help,
+            Section::SourceControl => t.section_source_control_help,
             Section::NewThreads => new_thread_defaults::text(cx).help,
             Section::LocalServer => t.section_local_server_help,
             Section::ScheduledTasks => scheduled_text(cx).section_help,
@@ -244,7 +247,9 @@ impl Section {
                 items
             }
             Section::Integrations => vec![Item::GitCli, Item::DockerCli],
-            Section::SourceControl => vec![Item::SourceControl],
+            // The app's own row over the server's settings, so it shows
+            // without a server too.
+            Section::SourceControl => vec![Item::ListingsOpenOn, Item::SourceControl],
             Section::NewThreads => vec![Item::NewThreads],
             Section::LocalServer => vec![Item::NodePath],
             Section::ScheduledTasks => vec![Item::ScheduledTasks],
@@ -365,6 +370,7 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             t.setting_text_size_keywords,
         ],
         Item::Sidebar(item) => item.texts(cx),
+        Item::ListingsOpenOn => tern_listings_view::settings::texts(cx),
         Item::OpenFiles => [
             t.setting_open_files,
             t.setting_open_files_help,
@@ -1017,6 +1023,13 @@ impl SettingsPage {
                 prefs::set_text_size,
             ),
             Item::Sidebar(item) => return tern_sidebar_view::settings::row(item, cx),
+            Item::ListingsOpenOn => {
+                return tern_listings_view::settings::row(
+                    prefs.listings_open_on,
+                    prefs::set_listings_open_on,
+                    cx,
+                );
+            }
             Item::OpenFiles => look::picker(
                 "open-files",
                 vec![
@@ -1292,7 +1305,17 @@ impl Render for SettingsPage {
                 let body: Vec<AnyElement> = if section == Section::ScheduledTasks {
                     vec![self.scheduled.clone().into_any_element()]
                 } else if section == Section::SourceControl {
-                    vec![self.source_control.clone().into_any_element()]
+                    // The pages' row as the search finds it, then the
+                    // server's settings, which draw their own rows.
+                    let mut body: Vec<AnyElement> = items
+                        .iter()
+                        .filter(|item| **item == Item::ListingsOpenOn)
+                        .map(|item| self.render_item(*item, cx))
+                        .collect();
+                    if items.contains(&Item::SourceControl) {
+                        body.push(self.source_control.clone().into_any_element());
+                    }
+                    body
                 } else if section == Section::NewThreads {
                     vec![self.new_threads.clone().into_any_element()]
                 } else if section == Section::Providers {

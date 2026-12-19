@@ -57,9 +57,9 @@ fn main() {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
                 let page: AnyView = if issues {
-                    cx.new(|cx| IssuesPage::new(window, cx)).into()
+                    cx.new(|cx| IssuesPage::new(None, window, cx)).into()
                 } else {
-                    cx.new(|cx| PullRequestsPage::new(window, cx)).into()
+                    cx.new(|cx| PullRequestsPage::new(None, window, cx)).into()
                 };
                 cx.new(|_| Page(page))
             })

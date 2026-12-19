@@ -13,8 +13,10 @@ use gpui_kit::*;
 use tern_listings::agent::{self, AgentState};
 use tern_listings::issues::{self, Issues, IssuesQuery};
 use tern_listings::links;
+use tern_listings::opening;
 use tern_listings::query;
 use tern_listings::read::{self, Body, Problem, Reads, ViewMode};
+use tern_protocol::ids::ProjectId;
 use tern_protocol::issue_list::{
     ISSUES_DETAIL, ISSUES_LIST, IssueDetail, IssueInvolvement, IssueLinkedPullRequest,
     IssueListEntry, IssueListResult, IssueListSort, IssueListState,
@@ -55,6 +57,9 @@ pub struct IssuesPage {
     /// the list does not carry, so a row finds the threads on them too.
     closing: HashMap<issues::Key, Vec<IssueLinkedPullRequest>>,
     _read: Option<Task<()>>,
+    /// The project the setting opened the page on, until the first answer
+    /// lands (`tern_listings::opening::widens`).
+    opened_on: Option<ProjectId>,
     detail_read: u64,
     _detail: Option<Task<()>>,
     _settle: Option<Task<()>>,
@@ -62,7 +67,9 @@ pub struct IssuesPage {
 }
 
 impl IssuesPage {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The page on `project`'s rows, or every project's for `None`, as
+    /// `tern_listings::opening::project` picks it.
+    pub fn new(project: Option<ProjectId>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t(cx).search_issues));
         let subscription = cx.subscribe(&search, |this, _, event, cx| {
             if let InputEvent::Change = event {
@@ -72,7 +79,10 @@ impl IssuesPage {
         let mut page = Self {
             focus: cx.focus_handle(),
             search,
-            query: IssuesQuery::default(),
+            query: IssuesQuery {
+                project: project.clone(),
+                ..IssuesQuery::default()
+            },
             issues: Issues::default(),
             reads: Reads::default(),
             problem: None,
@@ -81,6 +91,7 @@ impl IssuesPage {
             detail: None,
             closing: HashMap::new(),
             _read: None,
+            opened_on: project,
             detail_read: 0,
             _detail: None,
             _settle: None,
@@ -163,6 +174,22 @@ impl IssuesPage {
         self.search_changed(cx);
     }
 
+    /// On the first answer to a page the setting opened on a project: when
+    /// no host reads that project (`hosts_projects` is zero), shows every
+    /// project instead and reads again. Whether it did.
+    fn widen(&mut self, hosts_projects: u64, cx: &mut Context<Self>) -> bool {
+        let opened_on = self.opened_on.take();
+        if !opening::widens(
+            opened_on.as_ref(),
+            self.query.project.as_ref(),
+            hosts_projects,
+        ) {
+            return false;
+        }
+        self.set_query(|query| query.project = None, cx);
+        true
+    }
+
     fn read(&mut self, more: bool, cx: &mut Context<Self>) {
         let cursors = more
             .then(|| self.issues.result.as_ref().map(|r| r.next_cursors.clone()))
@@ -178,6 +205,9 @@ impl IssuesPage {
             self.problem = None;
             self.errors.clear();
             let fake = tern_listings::testing::issues_for(&self.query.input(cursors));
+            if !more && self.widen(fake.trackers.iter().map(|h| h.project_count).sum(), cx) {
+                return;
+            }
             self.issues.take(fake, more);
             self.retain_detail(cx);
             cx.notify();
@@ -199,6 +229,11 @@ impl IssuesPage {
                 }
                 match answer {
                     Ok(Ok(mut result)) => {
+                        if !more
+                            && this.widen(result.trackers.iter().map(|h| h.project_count).sum(), cx)
+                        {
+                            return;
+                        }
                         this.problem = None;
                         let errors = std::mem::take(&mut result.errors);
                         if !more {

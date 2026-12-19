@@ -8278,6 +8278,7 @@ dependencies = [
  "tern-git",
  "tern-git-view",
  "tern-l10n",
+ "tern-listings",
  "tern-listings-view",
  "tern-notifications",
  "tern-notifications-view",

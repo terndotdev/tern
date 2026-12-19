@@ -23,6 +23,7 @@ use tern_conversation::mcp::MutedNotices;
 use tern_core::panel::{ToolLayout, ToolTab};
 use tern_explorer::kept::Kept;
 use tern_l10n::Locale;
+use tern_listings::opening::OpenOn;
 use tern_notifications::mode::NotificationMode;
 use tern_preview::links::OpenLinksWith;
 use tern_protocol::ids::ThreadId;
@@ -49,6 +50,8 @@ pub struct Prefs {
     pub open_files_with: OpenWith,
     /// Where web links in the conversation open.
     pub open_links_with: OpenLinksWith,
+    /// Which project the Pull Requests and Issues pages open on.
+    pub listings_open_on: OpenOn,
     /// Light or dark.
     pub appearance: Appearance,
     /// Saved custom palettes and the choice for each appearance.
@@ -154,6 +157,7 @@ impl Default for Prefs {
         Self {
             open_files_with: OpenWith::default(),
             open_links_with: OpenLinksWith::default(),
+            listings_open_on: OpenOn::default(),
             appearance: Appearance::default(),
             themes: Arc::default(),
             language: Language::default(),
@@ -369,6 +373,9 @@ fn parse(text: &str) -> Prefs {
         open_links_with: key("openLinksWith")
             .and_then(OpenLinksWith::from_key)
             .unwrap_or_default(),
+        listings_open_on: key("listingsOpenOn")
+            .and_then(OpenOn::from_key)
+            .unwrap_or_default(),
         appearance: key("appearance")
             .and_then(Appearance::from_key)
             .unwrap_or_default(),
@@ -550,6 +557,7 @@ fn written(prefs: &Prefs) -> String {
         ("accountDisplayOrders", json!(*prefs.account_display_orders)),
         ("openFilesWith", json!(prefs.open_files_with.key())),
         ("openLinksWith", json!(prefs.open_links_with.key())),
+        ("listingsOpenOn", json!(prefs.listings_open_on.key())),
         ("appearance", json!(prefs.appearance.key())),
         ("themes", prefs.themes.to_json()),
         ("language", json!(prefs.language.key())),
@@ -714,6 +722,12 @@ pub fn set_open_files_with(choice: OpenWith, cx: &mut App) {
 /// Sets where web links open, and keeps it for the next launch.
 pub fn set_open_links_with(choice: OpenLinksWith, cx: &mut App) {
     update(cx, |prefs| prefs.open_links_with = choice);
+}
+
+/// Sets which project the Pull Requests and Issues pages open on, and keeps
+/// it for the next launch.
+pub fn set_listings_open_on(choice: OpenOn, cx: &mut App) {
+    update(cx, |prefs| prefs.listings_open_on = choice);
 }
 
 /// Sets the language, and keeps it for the next launch.
@@ -1254,6 +1268,20 @@ mod tests {
         assert_eq!(parse("{}").open_links_with, OpenLinksWith::Browser);
         let prefs = Prefs {
             open_links_with: OpenLinksWith::Tern,
+            ..Prefs::default()
+        };
+        assert_eq!(parse(&written(&prefs)), prefs);
+    }
+
+    #[test]
+    fn the_listing_pages_open_on_the_current_project_until_the_user_picks_all() {
+        assert_eq!(parse("{}").listings_open_on, OpenOn::CurrentProject);
+        assert_eq!(
+            parse(r#"{"listingsOpenOn": "everything"}"#).listings_open_on,
+            OpenOn::CurrentProject
+        );
+        let prefs = Prefs {
+            listings_open_on: OpenOn::AllProjects,
             ..Prefs::default()
         };
         assert_eq!(parse(&written(&prefs)), prefs);

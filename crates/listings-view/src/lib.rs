@@ -1,7 +1,7 @@
 //! The workspace's Pull Requests and Issues pages, which show in place of
 //! the conversation: the search and menus over each list, its rows, and the
-//! detail of the row picked beside it (`pulls_page`, `issues_page`). The app
-//! opens them, puts its functions in [`host::Host`] and binds Esc to
+//! detail of the row picked beside it (`pulls_page`, `issues_page`), and the
+//! setting of the project they open on (`settings`). The app opens them, puts its functions in [`host::Host`] and binds Esc to
 //! [`ClosePage`] in their key context, [`CONTEXT`].
 
 mod common;
@@ -11,6 +11,7 @@ mod issue_detail;
 pub mod issues_page;
 mod pull_detail;
 pub mod pulls_page;
+pub mod settings;
 pub mod text;
 
 /// The pages' key context, where Esc goes back to the threads.
