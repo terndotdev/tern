@@ -8,7 +8,7 @@ How tern ships: the branch model, the steps of a release, and how the macOS app 
 - A release is the tag `v1.YYYYMMDD.N` on the commit that set that version ([Versions and releases](../CLAUDE.md#versions-and-releases)).
 - A fix after a release ships from `main`: the same day as the next `N`, otherwise in the next Saturday's release. Work on `main` that must not reach people yet stays behind an opt-in ([Git](git.md#size)), so a fix never needs a branch that leaves it out.
 - Between releases, builds from `main` carry the last release's version. They are not releases.
-- A release tag is never moved or deleted once pushed. A release that went wrong is followed by a new one with the next `N`.
+- A release tag is never moved or deleted once pushed: the `release tags` ruleset blocks both, for admins too, and only a repository admin can create one ([Repository](repository.md#rulesets)). A release that went wrong is followed by a new one with the next `N`.
 
 ## Cutting a release
 
@@ -100,7 +100,7 @@ Releases are signed in GitHub Actions, never on a maintainer's Mac, so every rel
   - `scripts/sign-release-checksums.sh`: writes `SHA256SUMS-macos`, its signature and `tern-release.asc`, and checks them against the exported key alone.
   - A missing secret, a failed notarization or a failed check fails the job with a message that names what is missing, and nothing is uploaded.
 - Pull requests, the merge queue and manual runs never enter the `release` environment and keep signing ad hoc.
-- A tag ruleset blocks updating and deleting `v*` tags, so a tag stays on the commit that was tested and signed.
+- The `release tags` ruleset blocks updating and deleting `v1.*` tags, so a tag stays on the commit that was tested and signed, and `release tag creation` lets only a repository admin create one ([Repository](repository.md#rulesets)).
 
 ## Where things stand
 
@@ -112,8 +112,8 @@ On 2026-12-19:
   - Create the Developer ID Application certificate, export it with its private key as a `.p12`, and back it and its password up outside GitHub. No certificate can be created once the membership ends.
   - Create the App Store Connect API key for `notarytool` (Users and Access, Integrations, Team Keys, with the Developer role).
   - Create the OpenPGP release key, back it up outside GitHub, and pin its fingerprint in `release-key` of `.github/release-platforms.json`.
-  - Create the `release` environment, with deployments only from `v*` tags, a required reviewer and the six secrets above.
-  - Add a tag ruleset that blocks updating and deleting `v*` tags, and update [Repository](repository.md) in the same pull request as the environment and ruleset changes.
+  - Create the `release` environment, with deployments only from `v*` tags, a required reviewer and the six secrets above, and update [Repository](repository.md) in the same pull request as the environment change.
+- The tag rulesets exist since 2026-12-19: `release tags` blocks updating and deleting `v1.*` tags, and `release tag creation` lets only a repository admin create one ([Repository](repository.md#rulesets)).
 - The README's macOS install section says what people see on first launch of an image that is not notarized ([macOS에 설치하기](../README.md#macos에-설치하기)). Update it once a notarized release is out.
 - Tag runs do not build Linux packages (#729, #664).
 - The `curl` installer and in-app updater are #420. They add `tern-macos-arm64.zip`, `install-macos.sh` and `latest-macos.json` to the `macos` entry.

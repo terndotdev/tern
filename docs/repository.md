@@ -33,17 +33,20 @@ The repository allows squash merges only. A squash takes the pull request's titl
 
 ## Rulesets
 
-Branches are guarded by repository rulesets, not by classic branch protection. No ruleset has a bypass actor, so an admin is held to them too, and `gh pr merge --admin` does not go around them.
+Branches and release tags are guarded by repository rulesets, not by classic branch protection. No branch ruleset has a bypass actor, so an admin is held to them too, and `gh pr merge --admin` does not go around them. The one bypass is on `release tag creation`: a repository admin can create a release tag, and nobody else can. Once created, a release tag cannot be moved or deleted by anyone, admins included.
 
-| Ruleset | Branches | Rules |
+| Ruleset | Applies to | Rules |
 | --- | --- | --- |
 | `main` | the default branch, `main` | No deletion and no force push. Changes come through a pull request, which needs no approving review, since Codex reviews instead, and merges by squash. The statuses `check` (CI) and `codex-review` (from GitHub Actions) must pass, without the branch being up to date. Merges go through the merge queue: squash, every entry must pass, up to five entries built and merged at once, no wait for a fuller group, and a 60-minute limit for statuses. |
 | `branch names` | every branch but the ones listed | Blocks creating a branch, so only `main`, `feat/**`, `fix/**`, `refactor/**`, `chore/**`, `dependabot/**`, `crate-map` and the merge queue's `gh-readonly-queue/main/**` can be created. |
 | `linear history` | `feat/**`, `fix/**`, `refactor/**`, `chore/**` | No merge commits. Bring a branch up to date with a rebase, not a merge. |
+| `release tags` | tags `v1.*` | No update and no deletion, with no bypass, so a release tag stays on the commit that was tested and signed ([Releases](release.md#branches-and-tags)). |
+| `release tag creation` | tags `v1.*` | Blocks creating a tag, except for a repository admin, who bypasses it always. |
 
 - The queue writes its entries on `gh-readonly-queue/main/**`. Removing that from `branch names` makes the queue drop every pull request at once ([CI](ci.md#the-merge-queue)).
 - `crate-map` holds the README's crate map, which `.github/workflows/crate-map.yml` redraws after each push to `main`.
 - `check` is the one status that stands for every CI job, so jobs can change without changing the ruleset ([CI](ci.md)).
+- A release tag is the release milestone's version `1.YYYYMMDD.N` with a `v` in front, such as `v1.20261219.0` ([Versions and releases](../CLAUDE.md#versions-and-releases)). Both tag rulesets match `v1.*`, and `release.yml` refuses a tag that is not exactly that form.
 
 ## GitHub Actions
 
