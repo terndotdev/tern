@@ -73,6 +73,16 @@ RULES = [
     ),
     # The macOS release bundle runs on v* tags in release-macos.yml, not in ci.yml.
     (("scripts/bundle-macos.sh",), ()),
+    # The release contract: lint runs test_release_workflow.py on the platform
+    # table and the signing scripts.
+    (
+        (
+            ".github/release-platforms.json",
+            "scripts/sign-macos-release.sh",
+            "scripts/sign-release-checksums.sh",
+        ),
+        ("lint",),
+    ),
     # The workspace, the toolchain and CI itself: everything.
     (
         (

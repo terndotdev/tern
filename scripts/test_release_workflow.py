@@ -1,8 +1,11 @@
-"""Exercise the release workflow's inline code without credentials or GitHub."""
+"""Exercise the release workflow's inline code and signing scripts without credentials or GitHub."""
 
+import copy
 import hashlib
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import textwrap
 import unittest
@@ -10,10 +13,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github/workflows/release.yml"
+MACOS_WORKFLOW = ROOT / ".github/workflows/release-macos.yml"
+TABLE = ROOT / ".github/release-platforms.json"
 VERSION = "1.20261212.0"
 TAG = f"v{VERSION}"
 COMMIT = "a" * 40
+FINGERPRINT = "0123456789ABCDEF0123456789ABCDEF01234567"
+MACOS_ASSETS = ["SHA256SUMS-macos", "SHA256SUMS-macos.sig", "tern-macos-arm64.dmg"]
+HAS_GPG = all(shutil.which(tool) for tool in ("gpg", "gpgconf"))
 
 
 def workflow_step(name):
@@ -29,47 +38,106 @@ def workflow_step(name):
     return namespace
 
 
+def job_lines(workflow, name):
+    """The non-empty lines of a top-level job, as written."""
+    lines = []
+    for line in workflow.read_text().split(f"\n  {name}:\n", 1)[1].splitlines():
+        if line and not line.startswith("    "):
+            break
+        if line.strip():
+            lines.append(line)
+    return lines
+
+
+def table(fingerprint=FINGERPRINT, **changes):
+    """The real platform table with the release key pinned, and any changes."""
+    loaded = json.loads(TABLE.read_text())
+    loaded["release-key"]["fingerprint"] = fingerprint
+    for platform, entry in changes.items():
+        loaded["platforms"] = [p for p in loaded["platforms"] if p["id"] != platform]
+        if entry is not None:
+            loaded["platforms"].append({"id": platform, **entry})
+    return json.dumps(loaded)
+
+
 class ReleaseSource(unittest.TestCase):
     release_inputs = staticmethod(workflow_step("Validate release source")["release_inputs"])
 
-    def test_matching_tag_releases_the_ready_platforms(self):
-        for ready, expected in [("", []), ("macos", ["macos"]), ("macos linux", ["macos", "linux"])]:
+    def tag(self, ready, text=None):
+        return self.release_inputs("push", f"refs/tags/{TAG}", COMMIT, VERSION, ready, text or table())
+
+    def test_matching_tag_releases_the_ready_platforms_with_their_table_assets(self):
+        for ready, expected in [("", []), ("macos", ["macos"])]:
             with self.subTest(ready=ready):
-                outputs = self.release_inputs("push", f"refs/tags/{TAG}", COMMIT, VERSION, ready)
+                outputs = self.tag(ready)
                 self.assertEqual(outputs["ref"], COMMIT)
                 self.assertEqual(outputs["tag"], TAG)
                 self.assertEqual(json.loads(outputs["platforms"]), expected)
+                release = json.loads(outputs["assets"])
+                self.assertEqual(list(release["assets"]), expected)
+                self.assertEqual(release["key"], {"asset": "tern-release.asc", "fingerprint": FINGERPRINT})
+        self.assertEqual(json.loads(self.tag("macos")["assets"])["assets"]["macos"], MACOS_ASSETS)
 
-    def test_unknown_or_repeated_platforms_are_refused(self):
-        for ready in ["windows", "macos macos"]:
-            with self.subTest(ready=ready), self.assertRaises(ValueError):
-                self.release_inputs("push", f"refs/tags/{TAG}", COMMIT, VERSION, ready)
+    def test_versioned_asset_names_take_the_release_version(self):
+        entry = {"producer": "release-windows.yml", "signer": {},
+                 "assets": ["tern-windows-{version}.msi", "SHA256SUMS-windows", "SHA256SUMS-windows.sig"]}
+        outputs = self.tag("windows", table(windows=entry))
+        self.assertIn(f"tern-windows-{VERSION}.msi", json.loads(outputs["assets"])["assets"]["windows"])
+
+    def test_unknown_repeated_or_off_contract_platforms_are_refused(self):
+        for ready, message in [
+            ("windows", "does not list"),
+            ("macos macos", "twice"),
+            # Linux still ships SHA256SUMS until #729 moves it onto the contract.
+            ("linux", "not on the release contract"),
+        ]:
+            with self.subTest(ready=ready), self.assertRaisesRegex(ValueError, message):
+                self.tag(ready)
+
+    def test_two_platforms_with_the_same_file_name_are_refused(self):
+        clash = {"producer": "release-windows.yml", "signer": {},
+                 "assets": ["tern-macos-arm64.dmg", "SHA256SUMS-windows", "SHA256SUMS-windows.sig"]}
+        with self.assertRaisesRegex(ValueError, "belongs to both macos and windows"):
+            self.tag("macos", table(windows=clash))
+        key = {"producer": "release-windows.yml", "signer": {},
+               "assets": ["tern-release.asc", "SHA256SUMS-windows", "SHA256SUMS-windows.sig"]}
+        with self.assertRaisesRegex(ValueError, "belongs to both release-key and windows"):
+            self.tag("macos", table(windows=key))
+        # Two templates that name the same file only at a version.
+        versioned = {"producer": "release-windows.yml", "signer": {},
+                     "assets": [f"tern-{VERSION}.zip", "tern-{version}.zip", "SHA256SUMS-windows",
+                                "SHA256SUMS-windows.sig"]}
+        with self.assertRaisesRegex(ValueError, "belongs to both windows and windows"):
+            self.tag("windows", table(windows=versioned))
+
+    def test_malformed_table_entries_are_refused(self):
+        macos = json.loads(TABLE.read_text())["platforms"][0]
+        for change, message in [
+            ({"producer": "release-bundle.yml"}, "producer must be release-macos.yml"),
+            ({"assets": []}, "lists no assets"),
+            ({"assets": ["../tern.dmg", "SHA256SUMS-macos", "SHA256SUMS-macos.sig"]}, "invalid asset name"),
+            ({"signer": None}, "exactly id, producer, assets and signer"),
+            ({"extra": 1}, "exactly id, producer, assets and signer"),
+        ]:
+            entry = {key: value for key, value in {**copy.deepcopy(macos), **change}.items() if key != "id"}
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
+                self.tag("macos", table(macos=entry))
+        for fingerprint in ["0123", FINGERPRINT.lower()]:
+            with self.subTest(fingerprint=fingerprint), self.assertRaisesRegex(ValueError, "release-key"):
+                self.tag("macos", table(fingerprint))
+
+    def test_a_tag_needs_the_pinned_release_key(self):
+        with self.assertRaisesRegex(ValueError, "Set release-key.fingerprint"):
+            self.tag("macos", table(""))
+        self.assertEqual(json.loads(self.tag("", table(""))["platforms"]), [])
 
     def test_dispatch_is_smoke_only_even_with_ready_platforms(self):
         outputs = self.release_inputs("workflow_dispatch", "refs/heads/main", COMMIT, "0.0.0",
-                                      "macos linux")
+                                      "macos linux", table(""))
         self.assertEqual(outputs["ref"], COMMIT)
         self.assertEqual(outputs["version"], "0.0.0")
         self.assertEqual(outputs["tag"], "")
         self.assertEqual(json.loads(outputs["platforms"]), [])
-
-    def test_linux_smoke_only_receives_validated_inputs_without_secrets(self):
-        workflow = WORKFLOW.read_text()
-        job = []
-        for line in workflow.split("\n  linux-smoke:\n", 1)[1].splitlines():
-            if line and not line.startswith("    "):
-                break
-            if line.strip():
-                job.append(line)
-        self.assertCountEqual(job, [
-            "    needs: validate",
-            "    if: github.event_name == 'workflow_dispatch'",
-            "    uses: ./.github/workflows/release-linux.yml",
-            "    with:",
-            "      ref: ${{ needs.validate.outputs.ref }}",
-            "      version: ${{ needs.validate.outputs.version }}",
-            "      upload-artifacts: false",
-        ])
 
     def test_invalid_trigger_tag_date_version_and_commit_are_refused(self):
         for event, ref, commit, version in [
@@ -83,7 +151,58 @@ class ReleaseSource(unittest.TestCase):
         ]:
             with self.subTest(event=event, ref=ref, commit=commit, version=version):
                 with self.assertRaises(ValueError):
-                    self.release_inputs(event, ref, commit, version, "linux")
+                    self.release_inputs(event, ref, commit, version, "macos", table())
+
+
+class PlatformContract(unittest.TestCase):
+    """What the checked-in table and workflows promise each other."""
+
+    def test_macos_entry_ships_the_signed_image_and_its_checksums(self):
+        loaded = json.loads(TABLE.read_text())
+        macos = next(entry for entry in loaded["platforms"] if entry["id"] == "macos")
+        self.assertEqual(macos["producer"], "release-macos.yml")
+        self.assertEqual(sorted(macos["assets"]), MACOS_ASSETS)
+        self.assertEqual(macos["signer"]["certificate"], "Developer ID Application: ")
+        self.assertEqual(macos["signer"]["anchor"], "Apple Root CA")
+        self.assertEqual(macos["signer"]["notarize-until"], "2027-03-01")
+        self.assertEqual(loaded["release-key"]["asset"], "tern-release.asc")
+        for entry in loaded["platforms"]:
+            self.assertTrue((ROOT / ".github/workflows" / entry["producer"]).is_file(), entry["producer"])
+
+    def test_release_macos_job_passes_the_contract_inputs_and_no_secrets(self):
+        self.assertCountEqual(job_lines(WORKFLOW, "release-macos"), [
+            "    needs: validate",
+            "    uses: ./.github/workflows/release-macos.yml",
+            "    with:",
+            "      ref: ${{ needs.validate.outputs.ref }}",
+            "      version: ${{ needs.validate.outputs.version }}",
+            "      upload-artifacts: ${{ contains(fromJSON(needs.validate.outputs.platforms), 'macos') }}",
+        ])
+        self.assertIn("    needs: [validate, release-macos]", job_lines(WORKFLOW, "draft"))
+
+    def test_linux_smoke_only_receives_validated_inputs_without_secrets(self):
+        self.assertCountEqual(job_lines(WORKFLOW, "linux-smoke"), [
+            "    needs: validate",
+            "    if: github.event_name == 'workflow_dispatch'",
+            "    uses: ./.github/workflows/release-linux.yml",
+            "    with:",
+            "      ref: ${{ needs.validate.outputs.ref }}",
+            "      version: ${{ needs.validate.outputs.version }}",
+            "      upload-artifacts: false",
+        ])
+
+    def test_only_the_macos_sign_job_reads_secrets_on_a_tag(self):
+        workflow = MACOS_WORKFLOW.read_text()
+        header = workflow.split("\njobs:\n", 1)[0]
+        for name in ["ref:", "version:", "upload-artifacts:", "artifact-id:"]:
+            self.assertIn(name, header)
+        self.assertNotIn("secrets", header)
+        self.assertNotIn("secrets.", "\n".join(job_lines(MACOS_WORKFLOW, "build")))
+        sign = job_lines(MACOS_WORKFLOW, "sign")
+        for line in ["    if: inputs.upload-artifacts", "    needs: build", "    environment: release",
+                     "          name: macos-release"]:
+            self.assertIn(line, sign)
+        self.assertIn("value: ${{ jobs.sign.outputs.artifact-id }}", header)
 
 
 class TestedArtifacts(unittest.TestCase):
@@ -99,11 +218,13 @@ class TestedArtifacts(unittest.TestCase):
                 workflow_step("Require artifact IDs from successful platform jobs")
             return output.read_text()
 
-    def test_passing_bundle_job_hands_over_its_artifact_id(self):
-        jobs = {"release-macos": {"result": "success", "outputs": {"artifact-id": "123"}}}
-        self.assertEqual(self.require(["macos"], jobs), "macos=123\n")
+    def test_passing_platform_jobs_hand_over_their_artifact_ids(self):
+        jobs = {"release-macos": {"result": "success", "outputs": {"artifact-id": "123"}},
+                "release-windows": {"result": "success", "outputs": {"artifact-id": "456"}}}
+        self.assertEqual(self.require(["macos"], jobs), "ids=123\n")
+        self.assertEqual(self.require(["macos", "windows"], jobs), "ids=123,456\n")
 
-    def test_failed_or_smoke_only_bundle_job_stages_nothing(self):
+    def test_failed_or_smoke_only_platform_job_stages_nothing(self):
         for job in [
             {"result": "failure", "outputs": {}},
             {"result": "failure", "outputs": {"artifact-id": "123"}},
@@ -157,77 +278,285 @@ class FakeGitHub:
         raise AssertionError(endpoint)
 
 
+def write_platform(directory, platform, files, key=b"stand-in key"):
+    """A platform's release artifact with SHA256SUMS-<id> over its files, and a stand-in signature."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, data in {**files, "tern-release.asc": key}.items():
+        (directory / name).write_bytes(data)
+    lines = "".join(f"{hashlib.sha256((directory / name).read_bytes()).hexdigest()}  {name}\n"
+                    for name in sorted([*files, "tern-release.asc"]))
+    (directory / f"SHA256SUMS-{platform}").write_text(lines)
+    (directory / f"SHA256SUMS-{platform}.sig").write_bytes(b"stand-in signature")
+
+
 class DraftRelease(unittest.TestCase):
+    """The draft checks each artifact against the table and its checksums before staging it."""
+
     code = workflow_step("Stage a draft release")
-    local_assets = staticmethod(code["local_assets"])
     stage = staticmethod(code["stage"])
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
-        self.macos = self.root / "macos"
-        self.macos.mkdir()
-        self.dmg = self.macos / "tern-macos-arm64.dmg"
-        self.dmg.write_bytes(b"synthetic DMG")
+        self.dmg = self.root / "tern-macos-arm64.dmg"
+        write_platform(self.root, "macos", {self.dmg.name: b"synthetic DMG"})
+        self.release = {"assets": {"macos": MACOS_ASSETS},
+                        "key": {"asset": "tern-release.asc", "fingerprint": FINGERPRINT}}
+        self.signatures = []
+        # The signature check needs GnuPG; SignedChecksums runs it for real.
+        patcher = patch.dict(self.code, {"verify_signature": lambda *args: self.signatures.append(args)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.gh = FakeGitHub()
+
+    def local_assets(self, platforms=("macos",)):
+        return self.code["local_assets"](self.root, list(platforms), self.release)
 
     def stage_macos(self):
         with patch("builtins.print"):
-            self.stage(self.gh, TAG, COMMIT, self.local_assets(self.root, ["macos"], VERSION))
+            self.stage(self.gh, TAG, COMMIT, self.local_assets())
+
+    def test_stages_the_table_files_and_the_release_key(self):
+        self.assertEqual(sorted(self.local_assets()), sorted([*MACOS_ASSETS, "tern-release.asc"]))
+        sums, signature, key, fingerprint = self.signatures[0]
+        self.assertEqual((sums.name, signature.name, key.name, fingerprint),
+                         ("SHA256SUMS-macos", "SHA256SUMS-macos.sig", "tern-release.asc", FINGERPRINT))
+
+    def test_two_platforms_come_from_their_own_folders_and_share_one_key(self):
+        for platform in ["macos", "windows"]:
+            name = "tern-macos-arm64.dmg" if platform == "macos" else "tern-windows-x64.msi"
+            write_platform(self.root / f"{platform}-release", platform, {name: platform.encode()})
+        self.release["assets"]["windows"] = ["SHA256SUMS-windows", "SHA256SUMS-windows.sig", "tern-windows-x64.msi"]
+        files = self.local_assets(["macos", "windows"])
+        self.assertEqual(len(files), 7)
+        self.assertEqual(files["tern-macos-arm64.dmg"][0].parent.name, "macos-release")
+        write_platform(self.root / "windows-release", "windows", {"tern-windows-x64.msi": b"windows"},
+                       key=b"another key")
+        with self.assertRaisesRegex(ValueError, "differs from the other platforms"):
+            self.local_assets(["macos", "windows"])
+
+    def test_unknown_or_unvalidated_platforms_stage_nothing(self):
+        for platforms in [[], ["windows"], ["macos", "macos"]]:
+            with self.subTest(platforms=platforms), self.assertRaisesRegex(ValueError, "No eligible"):
+                self.local_assets(platforms)
+        self.release["key"]["fingerprint"] = ""
+        with self.assertRaisesRegex(ValueError, "No eligible"):
+            self.local_assets()
+
+    def test_a_file_missing_from_the_checksums_is_refused(self):
+        sums = self.root / "SHA256SUMS-macos"
+        sums.write_text("".join(line + "\n" for line in sums.read_text().splitlines()
+                                if not line.endswith(self.dmg.name)))
+        with self.assertRaisesRegex(ValueError, "does not list exactly"):
+            self.local_assets()
+        sums.write_text(sums.read_text() + f"{'0' * 64}  extra.txt\n")
+        with self.assertRaisesRegex(ValueError, "does not list exactly"):
+            self.local_assets()
+        sums.write_text("not a checksum line\n")
+        with self.assertRaisesRegex(ValueError, "invalid or repeated line"):
+            self.local_assets()
+
+    def test_a_tampered_image_fails_the_checksum_check(self):
+        self.dmg.write_bytes(b"tampered DMG")
+        with self.assertRaisesRegex(ValueError, "tern-macos-arm64.dmg does not match SHA256SUMS-macos"):
+            self.local_assets()
+
+    def test_a_bad_signature_is_refused(self):
+        def refuse(sums, signature, key, fingerprint):
+            raise ValueError(f"{signature.name} is not a valid signature by the release key")
+        with patch.dict(self.code, {"verify_signature": refuse}), self.assertRaisesRegex(ValueError, "not a valid"):
+            self.local_assets()
 
     def test_retry_keeps_notes_and_unrelated_assets_and_skips_matching_content(self):
         self.stage_macos()
         draft = self.gh.releases[0]
         draft["body"] = "Maintainer notes"
         self.gh.assets.append({"name": "manual-notes.txt"})
+        uploaded = list(self.gh.uploads)
 
         self.stage_macos()
 
         self.assertEqual(self.gh.releases, [draft])
         self.assertTrue(draft["prerelease"])
         self.assertEqual(draft["body"], "Maintainer notes")
-        self.assertEqual(self.gh.uploads, [self.dmg.name])
-        self.assertEqual([asset["name"] for asset in self.gh.assets], [self.dmg.name, "manual-notes.txt"])
+        self.assertEqual(self.gh.uploads, uploaded)
+        self.assertCountEqual([asset["name"] for asset in self.gh.assets],
+                              [*MACOS_ASSETS, "tern-release.asc", "manual-notes.txt"])
 
     def test_published_release_and_changed_tag_are_refused_before_upload(self):
         self.stage_macos()
+        uploaded = list(self.gh.uploads)
         self.gh.releases[0]["draft"] = False
         with self.assertRaisesRegex(ValueError, "must still be a draft"):
             self.stage_macos()
         self.gh.tag_commit = "b" * 40
         with self.assertRaisesRegex(ValueError, "no longer points to the tested commit"):
             self.stage_macos()
-        self.assertEqual(self.gh.uploads, [self.dmg.name])
+        self.assertEqual(self.gh.uploads, uploaded)
 
     def test_conflict_and_incomplete_asset_stop_retry(self):
         self.stage_macos()
-        self.gh.assets[0]["state"] = "starter"
+        uploaded = list(self.gh.uploads)
+        dmg = next(asset for asset in self.gh.assets if asset["name"] == self.dmg.name)
+        dmg["state"] = "starter"
         with self.assertRaisesRegex(ValueError, "Conflicting release asset"):
             self.stage_macos()
-        self.gh.assets[0]["state"] = "uploaded"
-        self.dmg.write_bytes(b"different DMG")
+        dmg["state"] = "uploaded"
+        write_platform(self.root, "macos", {self.dmg.name: b"different DMG"})
         with self.assertRaisesRegex(ValueError, "Conflicting release asset"):
             self.stage_macos()
-        self.assertEqual(self.gh.uploads, [self.dmg.name])
+        self.assertEqual(self.gh.uploads, uploaded)
 
     def test_missing_extra_empty_and_symlink_assets_are_refused(self):
         self.dmg.unlink()
         with self.assertRaisesRegex(ValueError, "Unexpected release asset list"):
-            self.stage_macos()
+            self.local_assets()
         self.dmg.touch()
         with self.assertRaisesRegex(ValueError, "Invalid release asset"):
-            self.stage_macos()
+            self.local_assets()
         self.dmg.unlink()
-        unrelated = self.root / "unrelated"
-        unrelated.write_bytes(b"outside artifact")
-        self.dmg.symlink_to(unrelated)
+        outside = self.root.parent / f"{self.root.name}-outside"
+        outside.write_bytes(b"outside artifact")
+        self.addCleanup(outside.unlink)
+        self.dmg.symlink_to(outside)
         with self.assertRaisesRegex(ValueError, "Invalid release asset"):
-            self.stage_macos()
-        (self.macos / "extra.txt").touch()
+            self.local_assets()
+        (self.root / "extra.txt").touch()
         with self.assertRaisesRegex(ValueError, "Unexpected release asset list"):
-            self.stage_macos()
+            self.local_assets()
         self.assertEqual(self.gh.releases, [])
+
+
+class SigningSecrets(unittest.TestCase):
+    """The sign stage names every missing secret before it signs anything."""
+
+    def run_script(self, script, args, env, text):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "platforms.json"
+            path.write_text(text)
+            return subprocess.run(
+                [ROOT / "scripts" / script, *args],
+                env={"PATH": os.defpath, "HOME": scratch, "TERN_RELEASE_PLATFORMS": str(path), **env},
+                capture_output=True, text=True, timeout=30,
+            )
+
+    def macos_table(self, until):
+        loaded = json.loads(table())
+        next(p for p in loaded["platforms"] if p["id"] == "macos")["signer"]["notarize-until"] = until
+        return json.dumps(loaded)
+
+    def test_macos_signing_names_the_missing_secrets(self):
+        notary = ["MACOS_NOTARY_KEY", "MACOS_NOTARY_KEY_ID", "MACOS_NOTARY_ISSUER"]
+        for until, env, missing, present in [
+            ("2999-01-01", {}, ["MACOS_CERTIFICATE_P12", "MACOS_CERTIFICATE_PASSWORD", *notary], []),
+            ("2999-01-01", {"MACOS_CERTIFICATE_P12": "x", "MACOS_CERTIFICATE_PASSWORD": "x"}, notary,
+             ["MACOS_CERTIFICATE_P12"]),
+            # After the table's date there is nothing to notarize, so no notary key.
+            ("2000-01-01", {}, ["MACOS_CERTIFICATE_P12", "MACOS_CERTIFICATE_PASSWORD"], notary),
+        ]:
+            with self.subTest(until=until, env=env):
+                result = self.run_script("sign-macos-release.sh", ["missing.app", VERSION, "out"], env,
+                                         self.macos_table(until))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"missing {' '.join(missing)}.", result.stderr)
+                self.assertIn("nothing was signed", result.stderr)
+                for name in present:
+                    self.assertNotIn(name, result.stderr)
+
+    def test_checksum_signing_needs_the_pinned_key_and_its_secret(self):
+        with tempfile.TemporaryDirectory() as stage:
+            result = self.run_script("sign-release-checksums.sh", [stage, "macos"], {}, table(""))
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Set release-key.fingerprint", result.stderr)
+            result = self.run_script("sign-release-checksums.sh", [stage, "macos"], {}, table())
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("missing RELEASE_SIGNING_PRIVATE_KEY", result.stderr)
+            self.assertEqual(list(Path(stage).iterdir()), [])
+
+
+@unittest.skipUnless(HAS_GPG, "requires GnuPG")
+class SignedChecksums(unittest.TestCase):
+    """sign-release-checksums.sh's output passes the draft's checks, and a wrong signature does not."""
+
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory(prefix="tern-checksums-test-")
+        cls.addClassCleanup(temp.cleanup)
+        cls.root = Path(temp.name)
+        keyring = cls.root / "keys"
+        keyring.mkdir(mode=0o700)
+        cls.env = {"HOME": str(cls.root), "PATH": os.defpath, "LC_ALL": "C"}
+        cls.addClassCleanup(subprocess.run, ["gpgconf", "--homedir", str(keyring), "--kill", "all"],
+                            capture_output=True, env=cls.env, timeout=10)
+        cls.gpg = ["gpg", "--no-options", "--homedir", str(keyring), "--batch",
+                   "--pinentry-mode", "loopback", "--passphrase", ""]
+        cls.fingerprint = cls.make_key("Release Test")
+        cls.run_gpg("--quick-add-key", cls.fingerprint, "ed25519", "sign", "1d")
+        cls.other = cls.make_key("Wrong Test")
+        cls.run_gpg("--quick-add-key", cls.other, "ed25519", "sign", "1d")
+        cls.platforms = cls.root / "platforms.json"
+        cls.platforms.write_text(table(cls.fingerprint))
+        cls.release = {"assets": {"macos": MACOS_ASSETS},
+                       "key": {"asset": "tern-release.asc", "fingerprint": cls.fingerprint}}
+
+    @classmethod
+    def run_gpg(cls, *args):
+        return subprocess.run([*cls.gpg, *args], env=cls.env, capture_output=True, text=True,
+                              check=True, timeout=30).stdout
+
+    @classmethod
+    def make_key(cls, name):
+        cls.run_gpg("--quick-generate-key", f"{name} <test@example.invalid>", "ed25519", "cert", "1d")
+        listing = cls.run_gpg("--with-colons", "--list-keys", name)
+        return next(line.split(":")[9] for line in listing.splitlines() if line.startswith("fpr:"))
+
+    def sign(self, stage, fingerprint):
+        key = self.run_gpg("--armor", "--export-secret-subkeys", fingerprint)
+        return subprocess.run(
+            [ROOT / "scripts/sign-release-checksums.sh", stage, "macos"],
+            env={**self.env, "TERN_RELEASE_PLATFORMS": str(self.platforms), "RELEASE_SIGNING_PRIVATE_KEY": key},
+            capture_output=True, text=True, timeout=30,
+        )
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="tern-checksums-stage-")
+        self.addCleanup(temp.cleanup)
+        self.stage = Path(temp.name) / "macos"
+        self.stage.mkdir()
+        (self.stage / "tern-macos-arm64.dmg").write_bytes(b"synthetic DMG")
+
+    def local_assets(self):
+        return workflow_step("Stage a draft release")["local_assets"](self.stage, ["macos"], self.release)
+
+    def test_signed_checksums_pass_the_draft_checks(self):
+        result = self.sign(self.stage, self.fingerprint)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(self.local_assets()), sorted([*MACOS_ASSETS, "tern-release.asc"]))
+        listed = (self.stage / "SHA256SUMS-macos").read_text().split()[1::2]
+        self.assertEqual(listed, ["tern-macos-arm64.dmg", "tern-release.asc"])
+
+    def test_a_key_other_than_the_pinned_one_is_refused(self):
+        result = self.sign(self.stage, self.other)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the one key the platform table pins", result.stderr)
+        self.assertEqual([path.name for path in self.stage.iterdir()], ["tern-macos-arm64.dmg"])
+
+    def test_a_bad_signature_is_refused(self):
+        self.assertEqual(self.sign(self.stage, self.fingerprint).returncode, 0)
+        sums = self.stage / "SHA256SUMS-macos"
+        signature = self.stage / "SHA256SUMS-macos.sig"
+        original = sums.read_bytes()
+        # The list changed after it was signed.
+        sums.write_bytes(original + b"\n")
+        with self.assertRaisesRegex(ValueError, "not a valid signature"):
+            self.local_assets()
+        # A signature by another key over the same list.
+        sums.write_bytes(original)
+        signature.unlink()
+        self.run_gpg("--local-user", self.other, "--detach-sign", "--output", str(signature), str(sums))
+        with self.assertRaisesRegex(ValueError, "not a valid signature"):
+            self.local_assets()
 
 
 if __name__ == "__main__":

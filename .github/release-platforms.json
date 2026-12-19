@@ -1,0 +1,37 @@
+{
+  "release-key": {
+    "asset": "tern-release.asc",
+    "fingerprint": ""
+  },
+  "platforms": [
+    {
+      "id": "macos",
+      "producer": "release-macos.yml",
+      "assets": [
+        "tern-macos-arm64.dmg",
+        "SHA256SUMS-macos",
+        "SHA256SUMS-macos.sig"
+      ],
+      "signer": {
+        "certificate": "Developer ID Application: ",
+        "anchor": "Apple Root CA",
+        "notarize-until": "2027-03-01"
+      }
+    },
+    {
+      "id": "linux",
+      "producer": "release-linux.yml",
+      "assets": [
+        "install-linux.sh",
+        "SHA256SUMS",
+        "SHA256SUMS.sig",
+        "tern-linux-release.asc",
+        "tern-desktop_{version}_amd64.deb",
+        "tern-desktop-{version}-1-x86_64.pkg.tar.zst"
+      ],
+      "signer": {
+        "signing-fingerprint": ""
+      }
+    }
+  ]
+}

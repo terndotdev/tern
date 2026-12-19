@@ -21,6 +21,7 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       tag: ${{ steps.release.outputs.tag }}
       platforms: ${{ steps.release.outputs.platforms }}
+      assets: ${{ steps.release.outputs.assets }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -30,7 +31,8 @@ jobs:
       - name: Validate release source
         id: release
         env:
-          # Add a platform here together with its tested artifact producer.
+          # The platforms a release tag ships, each listed in
+          # .github/release-platforms.json with its release-<id> job below.
           READY_PLATFORMS: "macos"
         shell: python
         run: |
@@ -45,20 +47,81 @@ jobs:
           def git(*args):
               return subprocess.check_output(["git", *args], text=True, timeout=30).strip()
 
-          def release_inputs(event, ref, commit, version, ready):
+          ASSET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+
+          def platform_table(text):
+              """The release key and the platforms by ID, as docs/release.md ("Platform contract") lays them out."""
+              table = json.loads(text)
+              key = table.get("release-key")
+              if (not isinstance(key, dict) or set(key) != {"asset", "fingerprint"}
+                      or not isinstance(key["asset"], str) or not ASSET_NAME.fullmatch(key["asset"])
+                      or not isinstance(key["fingerprint"], str)
+                      or not re.fullmatch(r"(?:[0-9A-F]{40})?", key["fingerprint"])):
+                  raise ValueError("release-platforms.json: release-key needs an asset name and a fingerprint "
+                                   "of 40 capital hex digits, or an empty one before the key exists")
+              platforms = {}
+              owners = {key["asset"]: "release-key"}
+              entries = table.get("platforms")
+              if not isinstance(entries, list) or not entries:
+                  raise ValueError("release-platforms.json lists no platforms")
+              for entry in entries:
+                  platform = entry.get("id") if isinstance(entry, dict) else None
+                  if not isinstance(platform, str) or not re.fullmatch(r"[a-z][a-z0-9]*", platform) or platform in platforms:
+                      raise ValueError(f"release-platforms.json: invalid or repeated platform ID {platform!r}")
+                  if set(entry) != {"id", "producer", "assets", "signer"} or not isinstance(entry["signer"], dict):
+                      raise ValueError(f"release-platforms.json: {platform} needs exactly id, producer, assets and signer")
+                  if entry["producer"] != f"release-{platform}.yml":
+                      raise ValueError(f"release-platforms.json: {platform}'s producer must be release-{platform}.yml")
+                  assets = entry["assets"]
+                  if not isinstance(assets, list) or not assets:
+                      raise ValueError(f"release-platforms.json: {platform} lists no assets")
+                  for asset in assets:
+                      if not isinstance(asset, str) or not ASSET_NAME.fullmatch(asset.replace("{version}", "0.0.0")):
+                          raise ValueError(f"release-platforms.json: {platform} has an invalid asset name {asset!r}")
+                      if asset in owners:
+                          raise ValueError(f"release-platforms.json: {asset} belongs to both {owners[asset]} and {platform}")
+                      owners[asset] = platform
+                  platforms[platform] = entry
+              return key, platforms
+
+          def ready_assets(key, platforms, ready, version):
+              """The exact file names each ready platform ships at this version."""
+              if len(set(ready)) != len(ready):
+                  raise ValueError("READY_PLATFORMS names a platform twice")
+              assets = {}
+              owners = {key["asset"]: "release-key"}
+              for platform in ready:
+                  if platform not in platforms:
+                      raise ValueError(f"READY_PLATFORMS names {platform}, which release-platforms.json does not list")
+                  names = [asset.replace("{version}", version) for asset in platforms[platform]["assets"]]
+                  sums = f"SHA256SUMS-{platform}"
+                  if sums not in names or f"{sums}.sig" not in names:
+                      raise ValueError(f"{platform} is not on the release contract yet: its assets need {sums} and {sums}.sig")
+                  for name in names:
+                      if name in owners:
+                          raise ValueError(f"{name} belongs to both {owners[name]} and {platform}")
+                      owners[name] = platform
+                  assets[platform] = sorted(names)
+              if ready and not key["fingerprint"]:
+                  raise ValueError("Set release-key.fingerprint in .github/release-platforms.json to the release key's "
+                                   "primary fingerprint before tagging a release")
+              return assets
+
+          def release_inputs(event, ref, commit, version, ready, table):
+              key, platforms = platform_table(table)
               if not re.fullmatch(r"[0-9a-f]{40}", commit):
                   raise ValueError("Expected a full source commit SHA")
               if event == "workflow_dispatch" and ref == "refs/heads/main":
-                  return {"ref": commit, "version": version, "tag": "", "platforms": "[]"}
+                  return {"ref": commit, "version": version, "tag": "", "platforms": "[]", "assets": "{}"}
 
               tag = re.fullmatch(r"refs/tags/(v1\.([0-9]{8})\.(0|[1-9][0-9]*))", ref)
               if event != "push" or tag is None or version != tag[1][1:]:
                   raise ValueError("Expected a release tag matching workspace version v1.YYYYMMDD.N")
               datetime.date.fromisoformat(f"{tag[2][:4]}-{tag[2][4:6]}-{tag[2][6:]}")
-              platforms = ready.split()
-              if len(set(platforms)) != len(platforms) or set(platforms) - {"linux", "macos"}:
-                  raise ValueError("Invalid release platform configuration")
-              return {"ref": commit, "version": version, "tag": tag[1], "platforms": json.dumps(platforms)}
+              names = ready_assets(key, platforms, ready.split(), version)
+              release = {"assets": names, "key": key}
+              return {"ref": commit, "version": version, "tag": tag[1], "platforms": json.dumps(list(names)),
+                      "assets": json.dumps(release, separators=(",", ":"))}
 
           def main():
               event = os.environ["GITHUB_EVENT_NAME"]
@@ -82,7 +145,11 @@ jobs:
               locked = sdk[f"node_modules/{sdk_name}"]["version"]
               if sdk[""]["dependencies"][sdk_name] != locked or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", locked):
                   raise ValueError("The Claude Agent SDK dependency must match its locked version")
-              outputs = release_inputs(event, ref, commit, version, os.environ["READY_PLATFORMS"])
+              table = Path(".github/release-platforms.json").read_text()
+              for platform in platform_table(table)[1].values():
+                  if not Path(".github/workflows", platform["producer"]).is_file():
+                      raise ValueError(f"release-platforms.json names {platform['producer']}, which does not exist")
+              outputs = release_inputs(event, ref, commit, version, os.environ["READY_PLATFORMS"], table)
               if not json.loads(outputs["platforms"]):
                   print("Smoke only: no release assets will be uploaded")
               with open(os.environ["GITHUB_OUTPUT"], "a") as out:
@@ -92,6 +159,10 @@ jobs:
           if __name__ == "__main__":
               main()
 
+  # One caller job per platform, release-<id>, each with the same with: block
+  # (docs/release.md, "Platform contract"). GitHub needs uses: and needs: to
+  # be literal, so these jobs and the draft job's needs are the only places
+  # that name a platform.
   release-macos:
     needs: validate
     uses: ./.github/workflows/release-macos.yml
@@ -100,6 +171,8 @@ jobs:
       version: ${{ needs.validate.outputs.version }}
       upload-artifacts: ${{ contains(fromJSON(needs.validate.outputs.platforms), 'macos') }}
 
+  # Linux still runs on manual runs only, as before #1135, until #729 moves it
+  # onto the release contract as release-linux.
   linux-smoke:
     needs: validate
     if: github.event_name == 'workflow_dispatch'
@@ -109,7 +182,8 @@ jobs:
       version: ${{ needs.validate.outputs.version }}
       upload-artifacts: false
 
-  # Add each enabled platform producer to needs before enabling its artifact.
+  # Needs every release-<id> job. It reads which platforms ship, and their
+  # files, from validate's outputs, which come from the platform table.
   draft:
     needs: [validate, release-macos]
     if: github.event_name == 'push' && github.ref_type == 'tag' && needs.validate.outputs.platforms != '[]'
@@ -130,26 +204,20 @@ jobs:
           import re
 
           jobs = json.loads(os.environ["JOB_RESULTS"])
-          producers = {"macos": "release-macos", "linux": "linux-release"}
+          ids = []
+          for platform in json.loads(os.environ["RELEASE_PLATFORMS"]):
+              job = jobs.get(f"release-{platform}", {})
+              artifact_id = job.get("outputs", {}).get("artifact-id", "")
+              if job.get("result") != "success" or not re.fullmatch(r"[1-9][0-9]*", artifact_id):
+                  raise ValueError(f"No tested {platform} artifact ID for this run")
+              ids.append(artifact_id)
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              for platform in json.loads(os.environ["RELEASE_PLATFORMS"]):
-                  job = jobs.get(producers[platform], {})
-                  artifact_id = job.get("outputs", {}).get("artifact-id", "")
-                  if job.get("result") != "success" or not re.fullmatch(r"[1-9][0-9]*", artifact_id):
-                      raise ValueError(f"No tested {platform} artifact ID for this run")
-                  print(f"{platform}={artifact_id}", file=out)
-      - name: Download tested macOS assets from this run
-        if: contains(fromJSON(needs.validate.outputs.platforms), 'macos')
+              print(f"ids={','.join(ids)}", file=out)
+      - name: Download the tested release assets from this run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          artifact-ids: ${{ steps.artifacts.outputs.macos }}
-          path: ${{ runner.temp }}/release-assets/macos
-      - name: Download tested Linux assets from this run
-        if: contains(fromJSON(needs.validate.outputs.platforms), 'linux')
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          artifact-ids: ${{ steps.artifacts.outputs.linux }}
-          path: ${{ runner.temp }}/release-assets/linux
+          artifact-ids: ${{ steps.artifacts.outputs.ids }}
+          path: ${{ runner.temp }}/release-assets
       - name: Stage a draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -157,6 +225,7 @@ jobs:
           RELEASE_REF: ${{ needs.validate.outputs.ref }}
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
           RELEASE_PLATFORMS: ${{ needs.validate.outputs.platforms }}
+          RELEASE_ASSETS: ${{ needs.validate.outputs.assets }}
           ASSET_ROOT: ${{ runner.temp }}/release-assets
         shell: python
         run: |
@@ -165,30 +234,90 @@ jobs:
           import os
           import re
           import subprocess
+          import tempfile
           from pathlib import Path
 
-          def local_assets(root, platforms, version):
-              expected = {
-                  "macos": {"tern-macos-arm64.dmg"},
-                  "linux": {
-                      "install-linux.sh", "SHA256SUMS", "SHA256SUMS.sig", "tern-linux-release.asc",
-                      f"tern-desktop_{version}_amd64.deb", f"tern-desktop-{version}-1-x86_64.pkg.tar.zst",
-                  },
-              }
-              if not platforms or len(set(platforms)) != len(platforms) or set(platforms) - expected.keys():
+          def platform_folder(root, platforms, platform):
+              # download-artifact puts one artifact straight into its path, and
+              # each of several into a folder named after the artifact.
+              return root if len(platforms) == 1 else root / f"{platform}-release"
+
+          def sha256(path):
+              with path.open("rb") as data:
+                  return hashlib.file_digest(data, "sha256").hexdigest()
+
+          def checksums(path):
+              """The names and digests a SHA256SUMS-<id> file lists, as sha256sum writes them."""
+              listed = {}
+              for line in path.read_text().splitlines():
+                  entry = re.fullmatch(r"([0-9a-f]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._+-]*)", line)
+                  if entry is None or entry[2] in listed:
+                      raise ValueError(f"{path.name} has an invalid or repeated line")
+                  listed[entry[2]] = entry[1]
+              return listed
+
+          def verify_signature(sums, signature, key, fingerprint):
+              """Checks that the signature on SHA256SUMS-<id> is the pinned release key's, with that key alone."""
+              with tempfile.TemporaryDirectory() as home:
+                  gpg = ["gpg", "--no-options", "--homedir", home, "--batch", "--no-tty", "--no-auto-key-retrieve"]
+                  try:
+                      subprocess.run([*gpg, "--import", str(key)], check=True, capture_output=True, timeout=60)
+                      keys = subprocess.check_output([*gpg, "--with-colons", "--list-keys"], text=True, timeout=60)
+                      primaries, primary = [], False
+                      for fields in (line.split(":") for line in keys.splitlines()):
+                          if fields[0] in ("pub", "sub"):
+                              primary = fields[0] == "pub"
+                          elif fields[0] == "fpr" and primary:
+                              primaries.append(fields[9])
+                              primary = False
+                      if primaries != [fingerprint]:
+                          raise ValueError(f"{key.name} does not hold the pinned release key alone")
+                      status = subprocess.run([*gpg, "--status-fd", "1", "--verify", str(signature), str(sums)],
+                                              capture_output=True, text=True, timeout=60).stdout
+                  finally:
+                      subprocess.run(["gpgconf", "--homedir", home, "--kill", "all"], capture_output=True, timeout=30)
+              lines = [line.split() for line in status.splitlines() if line.startswith("[GNUPG:] ")]
+              good = [line for line in lines if line[1] == "GOODSIG"]
+              valid = [line for line in lines if line[1] == "VALIDSIG"]
+              if len(good) != 1 or len(valid) != 1 or len(valid[0]) < 12 or valid[0][11] != fingerprint:
+                  raise ValueError(f"{signature.name} is not a valid signature by the release key")
+
+          def local_assets(root, platforms, release):
+              """The files to stage, after checking each platform's against the table, its checksums and the release key."""
+              assets, key = release["assets"], release["key"]
+              if (not platforms or len(set(platforms)) != len(platforms) or set(platforms) != set(assets)
+                      or not re.fullmatch(r"[0-9A-F]{40}", key["fingerprint"])):
                   raise ValueError("No eligible release assets")
               files = {}
+              key_bytes = None
               for platform in platforms:
-                  directory = root / platform
-                  if directory.is_symlink() or {p.name for p in directory.iterdir()} != expected[platform]:
+                  directory = platform_folder(root, platforms, platform)
+                  names = set(assets[platform]) | {key["asset"]}
+                  if (directory.is_symlink() or not directory.is_dir()
+                          or {p.name for p in directory.iterdir()} != names):
                       raise ValueError(f"Unexpected release asset list for {platform}")
-                  for name in sorted(expected[platform]):
+                  for name in names:
                       path = directory / name
-                      if name in files or path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
+                      if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
                           raise ValueError(f"Invalid release asset: {name}")
-                      with path.open("rb") as data:
-                          digest = hashlib.file_digest(data, "sha256").hexdigest()
-                      files[name] = (path, f"sha256:{digest}", path.stat().st_size)
+                  sums = directory / f"SHA256SUMS-{platform}"
+                  signature = directory / f"SHA256SUMS-{platform}.sig"
+                  verify_signature(sums, signature, directory / key["asset"], key["fingerprint"])
+                  listed = checksums(sums)
+                  if set(listed) != names - {sums.name, signature.name}:
+                      raise ValueError(f"{sums.name} does not list exactly the other files of {platform}")
+                  for name, digest in listed.items():
+                      if sha256(directory / name) != digest:
+                          raise ValueError(f"{name} does not match {sums.name}")
+                  release_key = (directory / key["asset"]).read_bytes()
+                  if key_bytes is not None and release_key != key_bytes:
+                      raise ValueError(f"{platform}'s {key['asset']} differs from the other platforms'")
+                  key_bytes = release_key
+                  for name in sorted(names):
+                      if name in files and name != key["asset"]:
+                          raise ValueError(f"Invalid release asset: {name}")
+                      path = directory / name
+                      files[name] = (path, f"sha256:{sha256(path)}", path.stat().st_size)
               return files
 
           class GitHub:
@@ -273,7 +402,8 @@ jobs:
                   or tag != f"v{version}" or not re.fullmatch(r"v1\.[0-9]{8}\.(0|[1-9][0-9]*)", tag)
                   or not re.fullmatch(r"[0-9a-f]{40}", commit)):
                   raise ValueError("Only a validated release tag can stage a draft")
-              files = local_assets(Path(os.environ["ASSET_ROOT"]), json.loads(os.environ["RELEASE_PLATFORMS"]), version)
+              files = local_assets(Path(os.environ["ASSET_ROOT"]), json.loads(os.environ["RELEASE_PLATFORMS"]),
+                                   json.loads(os.environ["RELEASE_ASSETS"]))
               stage(GitHub(os.environ["GITHUB_REPOSITORY"]), tag, commit, files)
 
           if __name__ == "__main__":
