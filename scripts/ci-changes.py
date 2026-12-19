@@ -74,10 +74,11 @@ RULES = [
     # The macOS release bundle runs on v* tags in release-macos.yml, not in ci.yml.
     (("scripts/bundle-macos.sh",), ()),
     # The release contract: lint runs test_release_workflow.py on the platform
-    # table and the signing scripts.
+    # table, the signing scripts and the version bump the Cut release workflow runs.
     (
         (
             ".github/release-platforms.json",
+            "scripts/bump-version.sh",
             "scripts/sign-macos-release.sh",
             "scripts/sign-release-checksums.sh",
         ),

@@ -1,4 +1,4 @@
-"""Exercise the release workflow's inline code and signing scripts without credentials or GitHub."""
+"""Exercise the release workflows' inline code and the release scripts without credentials or GitHub."""
 
 import copy
 import hashlib
@@ -16,6 +16,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/release.yml"
 MACOS_WORKFLOW = ROOT / ".github/workflows/release-macos.yml"
+CUT_WORKFLOW = ROOT / ".github/workflows/cut-release.yml"
+TAG_WORKFLOW = ROOT / ".github/workflows/tag-release.yml"
 TABLE = ROOT / ".github/release-platforms.json"
 VERSION = "1.20261212.0"
 TAG = f"v{VERSION}"
@@ -25,14 +27,14 @@ MACOS_ASSETS = ["SHA256SUMS-macos", "SHA256SUMS-macos.sig", "tern-macos-arm64.dm
 HAS_GPG = all(shutil.which(tool) for tool in ("gpg", "gpgconf"))
 
 
-def workflow_step(name):
-    step = WORKFLOW.read_text().split(f"      - name: {name}\n", 1)[1]
+def workflow_step(name, workflow=WORKFLOW):
+    step = workflow.read_text().split(f"      - name: {name}\n", 1)[1]
     lines = []
     for line in step.split("        run: |\n", 1)[1].splitlines():
         if line and not line.startswith("          "):
             break
         lines.append(line)
-    code = compile(textwrap.dedent("\n".join(lines)), str(WORKFLOW), "exec")
+    code = compile(textwrap.dedent("\n".join(lines)), str(workflow), "exec")
     namespace = {"__name__": "release_test"}
     exec(code, namespace)
     return namespace
@@ -575,6 +577,291 @@ class SignedChecksums(unittest.TestCase):
         self.run_gpg("--local-user", self.other, "--detach-sign", "--output", str(signature), str(sums))
         with self.assertRaisesRegex(ValueError, "not a valid signature"):
             self.local_assets()
+
+
+TODAY = "20261219"
+HEAD = "c" * 40
+
+
+class BumpVersion(unittest.TestCase):
+    """scripts/bump-version.sh, run with a fixed day in Korea and a stand-in cargo on macOS and Linux alike."""
+
+    def bump(self, current, today=TODAY):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "scripts").mkdir()
+            for script in ("bump-version.sh", "cargo-path.sh"):
+                shutil.copy(ROOT / "scripts" / script, root / "scripts" / script)
+            manifest = root / "Cargo.toml"
+            text = (f'[workspace]\nmembers = ["crates/*"]\n\n[workspace.package]\nversion = "{current}"\n'
+                    'edition = "2024"\n\n[workspace.dependencies]\nserde = { version = "1.0.0" }\n')
+            manifest.write_text(text)
+            manifest.chmod(0o640)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            calls = root / "cargo-calls"
+            for name, body in [
+                # The script must ask for the day in Korea.
+                ("date", f'[[ "$TZ" == Asia/Seoul && "$1" == +%Y%m%d ]] || exit 3\necho {today}\n'),
+                ("cargo", f'printf "%s\\n" "$*" >> "{calls}"\n'),
+            ]:
+                tool = bin_dir / name
+                tool.write_text(f"#!/usr/bin/env bash\n{body}")
+                tool.chmod(0o755)
+            env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+            env.pop("CARGO", None)
+            done = subprocess.run(["bash", str(root / "scripts/bump-version.sh")], env=env, capture_output=True,
+                                  text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            after = manifest.read_text()
+            self.assertEqual(after, text.replace(f'version = "{current}"', f'version = "{done.stdout.strip()}"'))
+            self.assertEqual(manifest.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["Cargo.toml", "bin", "cargo-calls", "scripts"])
+            self.assertEqual(calls.read_text(),
+                             f"update --workspace --offline --manifest-path {manifest} --quiet\n")
+            return done.stdout
+
+    def test_first_release_of_the_day_is_zero(self):
+        self.assertEqual(self.bump("0.0.0"), f"1.{TODAY}.0\n")
+
+    def test_same_day_counts_up(self):
+        self.assertEqual(self.bump(f"1.{TODAY}.0"), f"1.{TODAY}.1\n")
+        self.assertEqual(self.bump(f"1.{TODAY}.9"), f"1.{TODAY}.10\n")
+
+    def test_next_day_starts_again_at_zero(self):
+        self.assertEqual(self.bump(f"1.{TODAY}.3", today="20261220"), "1.20261220.0\n")
+
+
+class CutRelease(unittest.TestCase):
+    """cut-release.yml: when it refuses to start and what it opens."""
+
+    check = workflow_step("Check that main has a release to cut", CUT_WORKFLOW)
+    refusal = staticmethod(check["refusal"])
+    code = workflow_step("Open the release pull request", CUT_WORKFLOW)
+    release_names = staticmethod(code["release_names"])
+    pull_body = staticmethod(code["pull_body"])
+    Stop = code["Stop"]
+    head = {"sha": HEAD, "title": "feat(app): something new (#1200)"}
+
+    def test_main_with_new_work_and_no_release_open_can_cut(self):
+        pulls = [{"number": 7, "title": "feat(app): next", "branch": "feat/next", "url": "u7"},
+                 {"number": 8, "title": "chore(release): sign macOS releases", "branch": "chore/sign", "url": "u8"}]
+        self.assertIsNone(self.refusal("refs/heads/main", self.head, pulls, {"v1.20261212.0": "d" * 40}))
+
+    def test_refusals_say_why_and_what_to_do(self):
+        for ref, head, pulls, tags, reason in [
+            ("refs/heads/feat/x", self.head, [], {}, "only on main"),
+            ("refs/heads/main", self.head,
+             [{"number": 9, "title": "chore(release): 1.20261219.0", "branch": "chore/release-1.20261219.0",
+               "url": "u9"}], {}, "#9 is already open"),
+            ("refs/heads/main", self.head,
+             [{"number": 10, "title": "Renamed", "branch": "chore/release-1.20261219.0", "url": "u10"}], {},
+             "#10 is already open"),
+            ("refs/heads/main", self.head, [], {"v1.20261212.0": HEAD}, "already released as v1.20261212.0"),
+            ("refs/heads/main", {"sha": HEAD, "title": "chore(release): 1.20261219.0 (#1201)"}, [], {},
+             "release commit for 1.20261219.0"),
+        ]:
+            with self.subTest(reason=reason):
+                why = self.refusal(ref, head, pulls, tags)
+                self.assertIsNotNone(why)
+                self.assertIn(reason, why[0])
+                self.assertTrue(why[1])
+
+    def test_names_follow_the_version_and_its_milestone(self):
+        self.assertEqual(self.release_names("1.20261219.0"),
+                         ("chore/release-1.20261219.0", "chore(release): 1.20261219.0", "1.20261219.0"))
+        # A same-day fix ships from the day's .0 milestone (CONTRIBUTING.md, "Issues").
+        self.assertEqual(self.release_names("1.20261219.2")[2], "1.20261219.0")
+        for version in ["0.0.0", "1.2026121.0", "1.20261219.01", "1.20261219.0 "]:
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                self.release_names(version)
+
+    def test_body_links_the_milestone_and_mentions_nobody(self):
+        milestone = {"title": "1.20261219.0", "html_url": "https://example.invalid/milestone/3"}
+        body = self.pull_body("1.20261219.0", milestone, "https://example.invalid/run")
+        self.assertIn("[1.20261219.0](https://example.invalid/milestone/3)", body)
+        self.assertIn("2026-12-19", body)
+        self.assertIn("`v1.20261219.0`", body)
+        self.assertNotIn("No milestone", body)
+        self.assertIn("No milestone is named `1.20261219.0`", self.pull_body("1.20261219.1", None, "r"))
+        self.assertNotIn("@", body)
+
+    def cut(self, gh, version="1.20261219.0"):
+        with tempfile.TemporaryDirectory() as scratch, patch("subprocess.run") as run:
+            cwd = os.getcwd()
+            os.chdir(scratch)
+            try:
+                Path("Cargo.toml").write_text('version = "1.20261219.0"\n')
+                Path("Cargo.lock").write_text("lock\n")
+                url = self.code["cut"](gh, version, HEAD, "https://example.invalid/run")
+            finally:
+                os.chdir(cwd)
+            return url, [call.args[0] for call in run.call_args_list]
+
+    def test_cut_branches_commits_opens_and_queues_in_that_order(self):
+        gh = FakeCutGitHub()
+        url, commands = self.cut(gh)
+        self.assertEqual(url, "https://example.invalid/pull/12")
+        self.assertEqual([call[0] for call in gh.writes], ["ref", "commit", "pull"])
+        ref, commit, pull = (call[1] for call in gh.writes)
+        self.assertEqual(ref, {"ref": "refs/heads/chore/release-1.20261219.0", "sha": HEAD})
+        change = commit["variables"]["input"]
+        self.assertEqual(change["expectedHeadOid"], HEAD)
+        self.assertEqual(change["message"]["headline"], "chore(release): 1.20261219.0")
+        self.assertEqual([f["path"] for f in change["fileChanges"]["additions"]], ["Cargo.toml", "Cargo.lock"])
+        self.assertEqual(pull["title"], "chore(release): 1.20261219.0")
+        self.assertEqual((pull["head"], pull["base"]), ("chore/release-1.20261219.0", "main"))
+        self.assertIn("(https://example.invalid/milestone/3)", pull["body"])
+        self.assertEqual(commands, [["gh", "pr", "merge", "12", "--repo", "example/stand-ins", "--auto", "--squash"]])
+
+    def test_existing_tag_or_branch_stops_before_anything_is_created(self):
+        for existing, reason in [("tags/v1.20261219.0", "tag v1.20261219.0 already exists"),
+                                 ("heads/chore/release-1.20261219.0", "branch chore/release-1.20261219.0 already")]:
+            gh = FakeCutGitHub(existing={existing})
+            with self.subTest(existing=existing), self.assertRaises(self.Stop) as stop:
+                self.cut(gh)
+            self.assertIn(reason, stop.exception.reason)
+            self.assertEqual(gh.writes, [])
+
+    def test_a_failed_stage_says_what_it_left_and_what_to_do(self):
+        for failing, left, next_step in [
+            ("ref", "Nothing was created", "Run Cut release again"),
+            ("commit", "exists without the version commit", "Delete `chore/release-1.20261219.0`"),
+            ("pull", "holds the version commit", "by hand"),
+        ]:
+            gh = FakeCutGitHub(failing=failing)
+            with self.subTest(failing=failing), self.assertRaises(self.Stop) as stop:
+                self.cut(gh)
+            self.assertIn(left, stop.exception.reason)
+            self.assertIn(next_step, stop.exception.next_step)
+
+
+class FakeCutGitHub:
+    repo = "example/stand-ins"
+
+    def __init__(self, existing=(), failing=None):
+        self.existing = set(existing)
+        self.failing = failing
+        self.writes = []
+
+    def api(self, endpoint, *args, body=None, missing=False):
+        ref = endpoint.removeprefix(f"repos/{self.repo}/git/ref/")
+        if ref != endpoint:
+            assert missing
+            return {"object": {"sha": "e" * 40}} if ref in self.existing else None
+        if endpoint.startswith(f"repos/{self.repo}/milestones"):
+            return [[{"title": "1.20261212.0", "html_url": "https://example.invalid/milestone/2"},
+                     {"title": "1.20261219.0", "html_url": "https://example.invalid/milestone/3"}]]
+        kind = {f"repos/{self.repo}/git/refs": "ref", "graphql": "commit", f"repos/{self.repo}/pulls": "pull"}[endpoint]
+        if kind == self.failing:
+            raise RuntimeError(f"HTTP 422 for {kind}")
+        self.writes.append((kind, body))
+        if kind == "commit":
+            return {"data": {"createCommitOnBranch": {"commit": {"oid": "f" * 40}}}}
+        if kind == "pull":
+            return {"number": 12, "html_url": "https://example.invalid/pull/12"}
+        return {}
+
+
+class TagRelease(unittest.TestCase):
+    """tag-release.yml: which pushes create a tag, and when the tag is refused."""
+
+    find = workflow_step("Find a release commit in the push", TAG_WORKFLOW)
+    release_version = staticmethod(find["release_version"])
+    check_release = staticmethod(find["check_release"])
+    code = workflow_step("Create the release tag", TAG_WORKFLOW)
+    tag_action = staticmethod(code["tag_action"])
+    tag_release = staticmethod(code["tag_release"])
+
+    def manifest(self, version):
+        return f'[workspace.package]\nversion = "{version}"\n'
+
+    def test_only_a_release_title_names_a_version(self):
+        for message, version in [
+            ("chore(release): 1.20261219.0 (#1201)", "1.20261219.0"),
+            ("chore(release): 1.20261219.1 (#1202)\n\n* chore(release): 1.20261219.9", "1.20261219.1"),
+            ("chore(release): 1.20261219.0", "1.20261219.0"),
+            ("chore(release): 1.20261219.0 and more (#1)", None),
+            ("chore(release): sign macOS releases (#1139)", None),
+            ("feat(app): chore(release): 1.20261219.0", None),
+            ("chore(release): 1.20261219.01 (#3)", None),
+            ("", None),
+        ]:
+            with self.subTest(message=message):
+                self.assertEqual(self.release_version(message), version)
+
+    def test_a_release_commit_sets_that_version_in_one_squashed_commit(self):
+        version = "1.20261219.0"
+        self.assertIsNone(self.check_release(version, ["p" * 40], self.manifest(version), self.manifest("0.0.0")))
+        for parents, manifest, parent, reason in [
+            (["p" * 40, "q" * 40], self.manifest(version), self.manifest("0.0.0"), "2 parents"),
+            (["p" * 40], self.manifest("1.20261219.1"), self.manifest("0.0.0"), "not 1.20261219.0"),
+            (["p" * 40], self.manifest(version), self.manifest(version), "does not change the version"),
+            (["p" * 40], "[workspace]\n", self.manifest("0.0.0"), "None"),
+        ]:
+            with self.subTest(reason=reason):
+                self.assertIn(reason, self.check_release(version, parents, manifest, parent))
+
+    def test_tag_is_created_once_and_never_moved(self):
+        tag = "v1.20261219.0"
+        self.assertEqual(self.tag_action(tag, HEAD, None)[0], "create")
+        self.assertEqual(self.tag_action(tag, HEAD, HEAD)[0], "done")
+        action, message = self.tag_action(tag, HEAD, "d" * 40)
+        self.assertEqual(action, "refuse")
+        self.assertIn("already exists", message)
+        self.assertEqual(self.tag_action("v1.20261219", HEAD, None)[0], "refuse")
+        self.assertEqual(self.tag_action(tag, "main", None)[0], "refuse")
+
+    def test_creates_an_annotated_tag_on_the_release_commit(self):
+        gh = FakeTagGitHub()
+        action, _ = self.tag_release(gh, "1.20261219.0", HEAD)
+        self.assertEqual(action, "created")
+        self.assertEqual(gh.created_tag, {"tag": "v1.20261219.0", "message": "tern 1.20261219.0",
+                                          "object": HEAD, "type": "commit"})
+        self.assertEqual(gh.refs["v1.20261219.0"], "t" * 40)
+        self.assertEqual(self.tag_release(gh, "1.20261219.0", HEAD)[0], "done")
+
+    def test_refuses_a_commit_off_main_or_a_tag_elsewhere(self):
+        gh = FakeTagGitHub(on_main="diverged")
+        self.assertEqual(self.tag_release(gh, "1.20261219.0", HEAD), ("refuse", f"{HEAD[:12]} is no longer on main."))
+        gh = FakeTagGitHub(refs={"v1.20261219.0": "d" * 40})
+        self.assertEqual(self.tag_release(gh, "1.20261219.0", HEAD)[0], "refuse")
+        self.assertIsNone(gh.created_tag)
+
+    def test_a_tag_created_at_the_same_moment_is_read_back(self):
+        gh = FakeTagGitHub(race=HEAD)
+        self.assertEqual(self.tag_release(gh, "1.20261219.0", HEAD)[0], "done")
+        gh = FakeTagGitHub(race="d" * 40)
+        self.assertEqual(self.tag_release(gh, "1.20261219.0", HEAD)[0], "refuse")
+
+
+class FakeTagGitHub:
+    repo = "example/stand-ins"
+
+    def __init__(self, refs=None, on_main="ahead", race=None):
+        self.refs = dict(refs or {})
+        self.on_main = on_main
+        self.race = race
+        self.created_tag = None
+
+    def tagged_commit(self, tag):
+        target = self.refs.get(tag)
+        return HEAD if target == "t" * 40 else target
+
+    def api(self, endpoint, *args, body=None, missing=False):
+        if endpoint == f"repos/{self.repo}/compare/{HEAD}...main":
+            return {"status": self.on_main}
+        if endpoint == f"repos/{self.repo}/git/tags":
+            self.created_tag = body
+            return {"sha": "t" * 40}
+        if endpoint == f"repos/{self.repo}/git/refs":
+            tag = body["ref"].removeprefix("refs/tags/")
+            if self.race:
+                self.refs[tag] = self.race
+                raise RuntimeError("Reference already exists (HTTP 422)")
+            self.refs[tag] = body["sha"]
+            return {}
+        raise AssertionError(endpoint)
 
 
 if __name__ == "__main__":

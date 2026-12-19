@@ -154,8 +154,9 @@ class EveryScript(unittest.TestCase):
                     self.assertIn('source "$root/scripts/cargo-path.sh"', text)
 
     def test_python_scripts_call_the_helper(self):
-        # The helper itself, and the hook that reads cargo commands but runs none.
-        others = {"cargo_path.py", "claude-cargo-guard.py"}
+        # The helper itself, the hook that reads cargo commands but runs none,
+        # and the release tests, which put a stand-in cargo on PATH.
+        others = {"cargo_path.py", "claude-cargo-guard.py", "test_release_workflow.py"}
         for script in [*sorted(SCRIPTS.glob("*.py")), SCRIPTS / "verify", SCRIPTS / "cargo-slot"]:
             text = script.read_text()
             if '"cargo"' in text and script.name not in others:
