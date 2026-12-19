@@ -74,7 +74,7 @@ Five years after it was created, new builds need a new certificate, and so a mem
 
 ## Platform contract
 
-Each platform needs a table entry, a reusable build workflow and a pair of jobs in `release.yml`. #1135 moved macOS onto it; Linux moves with #729 and until then keeps the assets and manual runs it had.
+Each platform needs a table entry, a reusable build workflow and a pair of jobs in `release.yml`.
 
 1. **One platform table.** `.github/release-platforms.json` lists each platform once:
    - `id`: `macos`, `linux`, later `windows`.
@@ -88,7 +88,7 @@ Each platform needs a table entry, a reusable build workflow and a pair of jobs 
 2. **One producer interface.** Each `build-<id>` calls `release-<id>.yml` with `ref`, `version` and `upload-artifacts` and no secrets. On a release tag the workflow returns `handoff-id` and the digests of the tested files. The signing job runs directly in `release.yml` because a rehearsal found that the called workflow could not read the environment secrets. It returns `artifact-id`, the ID of the signed `<id>-release` artifact.
 3. **The same stages, in this order.**
    1. `build`: builds once from `ref`, with `contents: read` and no secrets.
-   2. `test`: tests the product as a person gets it, such as the bundle smoke test on macOS or the installed packages on Linux. A manual run stops here and uploads nothing. macOS runs build and test in one job, since the test needs the app on that runner.
+   2. `test`: tests the product as a person gets it, such as the bundle smoke test on macOS or the installed packages on Linux. A manual run stops here and uploads nothing. Both producers build and test on the same runner.
    3. `release-<id>`: runs on a release tag only, in the `release` environment. It signs the tested bytes without rebuilding them, verifies its own output, writes the checksums and uploads `<id>-release`.
 4. **The same asset shape.** Each `<id>-release` artifact holds:
    - The packages, named `tern-<id>-<arch>.<ext>`, unless a package manager requires its own name, such as `.deb` and `.pkg.tar.zst`.
@@ -96,7 +96,7 @@ Each platform needs a table entry, a reusable build workflow and a pair of jobs 
    - `SHA256SUMS-<id>`, covering every other file in the artifact, and `SHA256SUMS-<id>.sig`, signed with the one OpenPGP release key every platform uses. `scripts/sign-release-checksums.sh` writes both, and the key's public half as `tern-release.asc`, which every artifact carries and the draft ships once. A platform's own code signature, such as Developer ID or Authenticode, comes on top of this and does not replace it.
    - Reserved for the in-app updater (#420): `latest-<id>.json`.
 
-   No two platforms share a file name, so one draft holds all of them.
+   Only the shared public key has the same file name across platforms, so one draft holds all of them.
 5. **One draft job for all platforms.**
    - It downloads each ready platform's artifact by its returned ID.
    - It checks that the files match the table exactly, that every file matches `SHA256SUMS-<id>`, that the signature verifies against `tern-release.asc`, which must hold the pinned key alone, and that every platform carries the same `tern-release.asc`.
@@ -111,11 +111,12 @@ Releases are signed in GitHub Actions, never on a maintainer's Mac, so every rel
 - The `release` environment holds the secrets, accepts only `v*` tags and needs a maintainer's approval, so a pull request, a branch or a manual run never reads them:
   - `MACOS_CERTIFICATE_P12` and `MACOS_CERTIFICATE_PASSWORD`: the Developer ID Application certificate with its private key, a `.p12` in base64, and its password.
   - `MACOS_NOTARY_KEY`, `MACOS_NOTARY_KEY_ID` and `MACOS_NOTARY_ISSUER`: until March 2027, the App Store Connect API key for `notarytool` (the `.p8` file's text), its key ID and its issuer ID.
-  - `RELEASE_SIGNING_PRIVATE_KEY`: the armored OpenPGP release key, whose fingerprint `release-key` pins. Linux's `LINUX_SIGNING_PRIVATE_KEY` gives way to it with #729.
+  - `RELEASE_SIGNING_PRIVATE_KEY`: the armored OpenPGP release key, whose fingerprint `release-key` pins.
 - `release-macos.yml`'s `build` job builds and tests the bundle with `contents: read` and no secrets, and on a tag hands the tested app to `release-macos` with its digest. `release-macos` checks the digest, then runs:
   - `scripts/sign-macos-release.sh`: imports the certificate into a temporary keychain it deletes afterwards, and a later `always()` step deletes it too if the job was stopped first. It signs `tern-server`, any native file under the Claude adapter's folder, then the app, with the hardened runtime and a secure timestamp, and checks each signature's certificate, chain, runtime flag and timestamp. Until the table's `notarize-until`, it notarizes the app, staples it and checks it with `spctl`. It then packs `tern-macos-arm64.dmg` with `scripts/bundle-macos-dmg.sh`, signs the image and, until that date, notarizes and staples it too.
   - `scripts/sign-release-checksums.sh`: writes `SHA256SUMS-macos`, its signature and `tern-release.asc`, and checks them against the exported key alone.
   - A missing secret, a failed notarization or a failed check fails the job with a message that names what is missing, and nothing is uploaded.
+- `release-linux.yml` hands both tested packages and their digests to `release-linux` in `release.yml`. After checking the handoff, the job calls `scripts/sign-linux-release.sh` to stage the packages and installer. That script calls `scripts/sign-release-checksums.sh` with the same release key as macOS.
 - Pull requests, the merge queue and manual runs never enter the `release` environment and keep signing ad hoc.
 - The `release tags` ruleset blocks updating and deleting `v1.*` tags, so a tag stays on the commit that was tested and signed, and `release tag creation` lets only a repository admin and the release app create one ([Repository](repository.md#rulesets)).
 
@@ -124,11 +125,10 @@ Releases are signed in GitHub Actions, never on a maintainer's Mac, so every rel
 On 2026-12-19:
 
 - No release has been tagged yet. The workspace version is `0.0.0`.
-- `READY_PLATFORMS` is `macos`. A tag run builds and smoke-tests the bundle, then `release-macos` signs, notarizes and packs `tern-macos-arm64.dmg`. The draft job stages it on a prerelease draft with `SHA256SUMS-macos`, its signature and `tern-release.asc` ([CI](ci.md#release-workflow)).
+- `READY_PLATFORMS` is `macos linux`. A matching tag stages the signed DMG, the Linux preview packages and installer, each platform's signed checksums and one copy of `tern-release.asc` on a prerelease draft ([CI](ci.md#release-workflow)).
 - The signing credentials are in place. The Developer ID Application certificate and the App Store Connect API key exist. The OpenPGP release key exists, and `release-key` pins its fingerprint. The `release` environment holds the six secrets above ([Repository](repository.md#environments)).
 - What only the first signed tag shows is still to be confirmed on a clean Mac: the DMG downloaded in a browser opens without a Gatekeeper warning, `spctl` accepts it, and a Keychain item saved by the previous signed build stays readable after the update, with no new permission prompts.
 - The tag rulesets exist since 2026-12-19: `release tags` blocks updating and deleting `v1.*` tags, and `release tag creation` lets only a repository admin create one ([Repository](repository.md#rulesets)). The release app joins it as a bypass actor once it exists.
 - Cut release and Tag release are in place (#1143). They need the release app and the `release-cut` environment, which a maintainer sets up ([Repository](repository.md#release-app)). Until then a run stops at the app's token, and releases are cut [by hand](#by-hand). The first run confirms that the app can turn on auto-merge, that Codex reviews the app's pull request, and that the app's tag starts `release.yml`.
 - The README's macOS install section says what people see on first launch of an image that is not notarized ([macOS에 설치하기](../README.md#macos에-설치하기)). Update it once a notarized release is out.
-- Tag runs do not build Linux packages (#729, #664).
 - The `curl` installer and in-app updater are #420. They add `tern-macos-arm64.zip`, `install-macos.sh` and `latest-macos.json` to the `macos` entry.

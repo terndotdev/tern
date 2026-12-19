@@ -8,14 +8,25 @@ preview uses WebKitGTK 6.0.
 
 ## Verify the download
 
+Before you install, confirm that the chosen tag includes both Linux packages,
+`install-linux.sh`, `SHA256SUMS-linux`, `SHA256SUMS-linux.sig` and the shared
+public key `tern-release.asc`. The tag below is an example. A Linux preview
+may be a prerelease, so always use the exact tag for every download.
+
 Use the full 40-character OpenPGP primary-key fingerprint from the maintainers'
-independent signing-key announcement. A fingerprint copied from the release
+independent signing-key announcement. Compare it with the key pinned in the
+[platform table](../.github/release-platforms.json) for that tag. The current
+pin is documented in [Releases](release.md#platform-contract).
+A fingerprint copied from the release
 assets cannot establish trust in those assets. Stop if you cannot obtain the
 fingerprint independently.
 
 Run the following in Bash as your regular user. It requires curl, GnuPG and
 `sha256sum`. Set the version to the release you want and replace the fingerprint
-placeholder. This creates a private download and keyring directory.
+placeholder. Close tern and let its server exit first. The commands use a
+temporary keyring, check the manifest signature against the pinned fingerprint
+and verify the installer's SHA-256 digest before running it. Never pipe the
+download directly into Bash.
 
 ```bash
 tag=v1.20261212.0
@@ -35,12 +46,12 @@ fingerprint=PASTE_THE_INDEPENDENTLY_PUBLISHED_FINGERPRINT
     curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
       --connect-timeout 15 --max-time 600 --output "$1" "$base/$1"
   }
-  download tern-linux-release.asc
-  download SHA256SUMS
-  download SHA256SUMS.sig
+  download tern-release.asc
+  download SHA256SUMS-linux
+  download SHA256SUMS-linux.sig
   gpg_opts=(--no-options --homedir "$dir/keys" --batch --no-auto-key-retrieve)
-  gpg "${gpg_opts[@]}" --import tern-linux-release.asc
-  status="$(gpg "${gpg_opts[@]}" --status-fd 1 --verify SHA256SUMS.sig SHA256SUMS)"
+  gpg "${gpg_opts[@]}" --import tern-release.asc
+  status="$(gpg "${gpg_opts[@]}" --status-fd 1 --verify SHA256SUMS-linux.sig SHA256SUMS-linux)"
   awk -v expected="${fingerprint^^}" '
     $1 == "[GNUPG:]" && $2 == "GOODSIG" { good++ }
     $1 == "[GNUPG:]" && $2 == "VALIDSIG" { valid++; primary = $12 }
@@ -59,7 +70,7 @@ fingerprint=PASTE_THE_INDEPENDENTLY_PUBLISHED_FINGERPRINT
         if (count != 1 || digest == "") exit 1
         print digest
       }
-    ' SHA256SUMS)"
+    ' SHA256SUMS-linux)"
     printf '%s  %s\n' "$digest" "$1" | sha256sum --check --strict
   }
 
@@ -70,11 +81,16 @@ fingerprint=PASTE_THE_INDEPENDENTLY_PUBLISHED_FINGERPRINT
 
 The installer verifies the signed manifest again, selects the package for
 your distribution and checks its SHA-256 digest. It calls `sudo` only to run the
-package manager. Close tern before starting. If tern or its local server is
+package manager. If tern or its local server is
 running, the installer asks you to quit and retry.
 
-For a manual install, replace the last two commands inside the block with the
-pair for your system. Close tern before running either pair.
+## Install manually
+
+To skip the installer, replace the two lines starting with
+`verify_asset install-linux.sh` and `bash ./install-linux.sh` inside the subshell
+above with the commands for your system below. Run the entire modified block
+so the signature and package digest are both checked before `sudo`. When installing
+manually, check that tern and its server have exited before you start.
 
 Ubuntu
 
@@ -97,7 +113,9 @@ sudo pacman -U "$dir/$package"
 
 ## Upgrade and remove
 
-Quit tern and repeat the verified installation for the newer tag. Uninstall
+Quit tern, wait for its server to exit and repeat either verified installation
+with the newer tag and the independently published fingerprint for that release.
+To reinstall, use the same tag. Uninstall
 with `sudo apt remove tern-desktop` on Ubuntu or `sudo pacman -R tern-desktop` on
 Arch Linux and CachyOS. Close tern before removal. Package operations leave
 your user profile, threads, attachments and settings in your home directory.
@@ -115,21 +133,20 @@ Neither package carries the Claude Agent SDK. tern-server downloads it from
 npm when the person installs it, and the checks fail if any file of
 `@anthropic-ai/claude-agent-sdk` is under `/usr/lib/tern-desktop`. The smoke
 tests fetch the SDK before they start and copy it into the test profile, so
-they reach no registry. On the
-matching release tag, the caller sets `upload-artifacts`, passes the bare
-workspace version, exact commit SHA and independently pinned primary
-fingerprint, and supplies `LINUX_SIGNING_PRIVATE_KEY` to the signing job. The
-secret holds an ASCII-armored dedicated signing key or signing subkey that
-GnuPG can use noninteractively. Keep the primary certification key offline
-when using a signing subkey.
+they reach no registry.
 
-The signer runs on a fresh runner, downloads the two tested packages by the
-immutable artifact ID from that workflow run and checks their recorded
-digests. It signs `SHA256SUMS`, which covers both packages and the installer.
-The final `linux-release` artifact adds the detached signature
-`SHA256SUMS.sig` and public certificate `tern-linux-release.asc`. The caller
-uses the returned artifact ID when staging a draft. Keep the signing key out
-of build-only runs and use disposable test keys with synthetic files in
-rehearsals.
+Manual runs stop after testing. On a validated release tag, the build job
+records both package digests and hands the tested files to a fresh signing
+runner by artifact ID. The `release-linux` job in `release.yml` checks the
+commit, file list and digests
+before staging the packages and installer. Only this job reads
+`RELEASE_SIGNING_PRIVATE_KEY` from the `release` environment.
+
+The shared signer checks the key against the pinned primary fingerprint and
+exports `tern-release.asc`. It writes `SHA256SUMS-linux` over both packages,
+the installer and the public key, then signs it as `SHA256SUMS-linux.sig`.
+It verifies the signature and checksums before uploading `linux-release`.
+The draft job checks both platforms and stages one copy of the shared key.
+Use disposable test keys and synthetic packages for local rehearsals.
 
 [releases]: https://github.com/terndotdev/tern/releases
