@@ -1,0 +1,214 @@
+//! The panel's tab strip on made-up tabs, without a server:
+//! `cargo run -p tern-panel-view --example tabs`.
+//!
+//! The header row over the panel holds a file with edits not saved, a Files
+//! tab showing a file, a terminal, a browser tab, the Changes tab and the
+//! device tab, then the "+" with what the panel can still add, and a layout
+//! button. Click a tab to bring it forward, hover one and click its ×
+//! to close it, or open the "+" and pick a surface to add it; the body says
+//! which tab shows.
+
+use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::*;
+use tern_core::panel::launcher::{self, Offer, Place, Surface};
+use tern_core::panel::{PanelTab, Tabs, ToolLayout, ToolTab};
+use tern_panel_view::launcher::{Launcher, Open, Style};
+use tern_panel_view::tabs::{self, Face, TabScroll};
+use tern_ui::look::{self, Lucide};
+use tern_ui::text;
+
+/// The names the app takes from the features that own each surface.
+fn label(surface: Surface, cx: &App) -> &'static str {
+    let t = tern_panel_view::text::t(cx);
+    match surface {
+        Surface::Browser => "Browser",
+        Surface::Terminal => "Terminal",
+        Surface::Tool(ToolTab::Explorer) => t.surface_files,
+        Surface::Tool(ToolTab::Search) => "Search",
+        Surface::Tool(ToolTab::Changes) => t.surface_diff,
+        Surface::Tool(ToolTab::SourceControl) => "Source Control",
+        Surface::Tool(ToolTab::PullRequest) => t.surface_pull_request,
+        Surface::Tool(ToolTab::Device) => t.surface_emulator,
+        Surface::Tool(ToolTab::Docker) => "Docker",
+        Surface::MacApp => "Mac app",
+    }
+}
+
+/// The window's content: the panel with its header over a body that says
+/// which tab shows.
+struct Example {
+    tabs: Tabs,
+    scroll: TabScroll,
+    add_menu: Entity<Launcher>,
+    add_menu_open: bool,
+    /// The number the next browser tab takes.
+    next_preview: u64,
+}
+
+impl Example {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let layout = ToolLayout::default();
+        let mut tabs = Tabs::default();
+        for tab in [
+            PanelTab::File("src/main.rs".to_owned()),
+            PanelTab::Files(1),
+            PanelTab::Terminal("terminal-1".to_owned()),
+            PanelTab::Preview(1),
+            PanelTab::Tool(ToolTab::Changes),
+            PanelTab::Tool(ToolTab::Device),
+        ] {
+            tabs.open(tab, &layout);
+        }
+        tabs.activate(&PanelTab::Files(1));
+        let add_menu = cx.new(|cx| Launcher::new(Style::Menu, label, cx));
+        cx.subscribe(&add_menu, |this, _, Open(surface), cx| {
+            this.add_menu_open = false;
+            let tab = match *surface {
+                Surface::Browser => {
+                    this.next_preview += 1;
+                    PanelTab::Preview(this.next_preview)
+                }
+                Surface::Terminal => PanelTab::Terminal("terminal-2".to_owned()),
+                Surface::Tool(tool) => PanelTab::Tool(tool),
+                Surface::MacApp => PanelTab::MacApp,
+            };
+            this.tabs.open(tab, &ToolLayout::default());
+            cx.notify();
+        })
+        .detach();
+        Self {
+            tabs,
+            scroll: TabScroll::default(),
+            add_menu,
+            add_menu_open: false,
+            next_preview: 1,
+        }
+    }
+}
+
+impl tabs::Host for Example {
+    fn panel_tabs(&self) -> &Tabs {
+        &self.tabs
+    }
+
+    fn activate_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
+        self.tabs.activate(tab);
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
+        self.tabs.close(tab);
+        cx.notify();
+    }
+
+    fn tab_scroll(&self) -> &TabScroll {
+        &self.scroll
+    }
+
+    fn tab_face(&self, tab: &PanelTab, cx: &App) -> Face {
+        let (label, pending, path) = match tab {
+            PanelTab::File(path) => ("main.rs".to_owned(), true, Some(path.clone())),
+            PanelTab::Files(_) => ("lib.rs".to_owned(), false, Some("src/lib.rs".to_owned())),
+            PanelTab::Terminal(id) => (
+                format!("Terminal {}", id.trim_start_matches("terminal-")),
+                false,
+                None,
+            ),
+            PanelTab::Preview(id) => (format!("localhost:{}", 3000 + id), false, None),
+            PanelTab::Tool(ToolTab::Changes) => ("Changes".to_owned(), false, None),
+            PanelTab::Tool(ToolTab::Device) => ("iPhone 17".to_owned(), false, None),
+            PanelTab::Tool(tool) => (label(Surface::Tool(*tool), cx).to_owned(), false, None),
+            PanelTab::MacApp => (label(Surface::MacApp, cx).to_owned(), false, None),
+            PanelTab::SideChat(_) => ("Side chat".to_owned(), false, None),
+        };
+        Face {
+            label: label.into(),
+            pending,
+            path: path.map(Into::into),
+        }
+    }
+
+    fn launcher_offers(&self, _: &App) -> Vec<Offer> {
+        let place = Place {
+            thread: true,
+            folder: true,
+            git_repo: Some(true),
+            pull_request: false,
+            this_mac: true,
+            mac_apps: cfg!(target_os = "macos"),
+            browser: true,
+        };
+        launcher::offers(&place, &ToolLayout::default())
+    }
+
+    fn add_menu(&self) -> &Entity<Launcher> {
+        &self.add_menu
+    }
+
+    fn add_menu_open(&self) -> bool {
+        self.add_menu_open
+    }
+
+    fn set_add_menu_open(&mut self, open: bool) {
+        self.add_menu_open = open;
+    }
+
+    fn layout_buttons(&self, _: &mut Context<Self>) -> AnyElement {
+        look::icon_button("example-maximize", Lucide::Maximize, "Maximize").into_any_element()
+    }
+}
+
+impl Render for Example {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let shows = match self.tabs.active() {
+            Some(tab) => format!("Shows {tab:?}"),
+            None => "No tab shows".to_owned(),
+        };
+        let body = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(shows)
+            .into_any_element();
+        let panel = tabs::with_header(self, body, false, cx);
+        div()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(panel)
+    }
+}
+
+fn main() {
+    gpui_kit::application()
+        .with_assets(tern_ui::assets::AppAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            cx.set_global(text::SystemLocale(text::system_locale()));
+            cx.set_global(text::ChosenLocale(None));
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(560.), px(360.)),
+                    cx,
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                tern_ui::theme::install(cx);
+                Theme::sync_system_appearance(Some(window), cx);
+                cx.new(Example::new)
+            })
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
+            cx.activate(true);
+        });
+}
