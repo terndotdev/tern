@@ -9609,17 +9609,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tern-work-board"
-version = "0.0.0"
-dependencies = [
- "jiff",
- "serde",
- "serde_json",
- "tern-core",
- "tern-protocol",
-]
-
-[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
