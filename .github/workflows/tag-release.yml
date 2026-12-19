@@ -1,0 +1,238 @@
+name: Tag release
+
+# Tags the release commit once the merge queue lands it on main
+# (docs/release.md, "Cutting a release"). `find` reads the push without
+# secrets and passes on only a commit titled `chore(release): <version>` that
+# sets the workspace version in Cargo.toml to that version. Any other push
+# ends there. `tag` then creates the annotated tag v<version> on it with the
+# release app's token: GitHub starts no workflow for a tag that GITHUB_TOKEN
+# pushes, and the tag has to start release.yml.
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  find:
+    # A push with no such title skips the job and takes no runner.
+    if: "contains(join(github.event.commits.*.message, ' '), 'chore(release): ')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+      commit: ${{ steps.find.outputs.commit }}
+    steps:
+      - name: Find a release commit in the push
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import base64
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          RELEASE_TITLE = re.compile(r"chore\(release\): (1\.([0-9]{8})\.(?:0|[1-9][0-9]*))(?: \(#[0-9]+\))?")
+
+          def release_version(message):
+              """The version a commit message's title releases, or None.
+
+              The queue squashes a pull request into a commit titled with its
+              title and number, `chore(release): 1.YYYYMMDD.N (#123)`.
+              """
+              lines = message.splitlines()
+              match = RELEASE_TITLE.fullmatch(lines[0]) if lines else None
+              return match[1] if match else None
+
+          def workspace_version(manifest):
+              return tomllib.loads(manifest).get("workspace", {}).get("package", {}).get("version")
+
+          def check_release(version, parents, manifest, parent_manifest):
+              """Why a commit titled for version is not that release, or None.
+
+              manifest and parent_manifest are Cargo.toml at the commit and at its parent.
+              """
+              if len(parents) != 1:
+                  return f"it has {len(parents)} parents, not the one a squash leaves"
+              if workspace_version(manifest) != version:
+                  return f"its Cargo.toml has version {workspace_version(manifest)!r}, not {version}"
+              if workspace_version(parent_manifest) == version:
+                  return f"it does not change the version, which was already {version}"
+              return None
+
+          def api(endpoint):
+              return json.loads(subprocess.check_output(["gh", "api", endpoint], text=True, timeout=60))
+
+          def manifest_at(repo, commit):
+              return base64.b64decode(api(f"repos/{repo}/contents/Cargo.toml?ref={commit}")["content"]).decode()
+
+          def main():
+              repo = os.environ["GITHUB_REPOSITORY"]
+              event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+              # The payload lists up to 20 commits. The queue lands at most five
+              # pull requests in one push, so a release commit is among them.
+              candidates = [(commit["id"], version) for commit in event.get("commits", [])
+                            if (version := release_version(commit.get("message", "")))]
+              if not candidates:
+                  print("No release commit in this push.")
+                  return
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  if len(candidates) > 1:
+                      found = ", ".join(f"{sha[:12]} ({version})" for sha, version in candidates)
+                      print(f"## Tag release found more than one release commit\n\n{found}\n\n"
+                            "**What to do:** Tag the one that should ship by hand (docs/release.md, "
+                            "\"Cutting a release\").", file=summary)
+                      sys.exit("More than one release commit in one push")
+                  commit, version = candidates[0]
+                  try:
+                      parents = [parent["sha"] for parent in api(f"repos/{repo}/commits/{commit}")["parents"]]
+                      why = check_release(version, parents, manifest_at(repo, commit),
+                                          manifest_at(repo, parents[0]) if parents else "")
+                  except (subprocess.SubprocessError, KeyError, ValueError) as error:
+                      print(f"## Tag release could not read {commit[:12]}\n\n{error}\n\n"
+                            "**What to do:** Re-run this job. If it fails again, tag the commit by hand "
+                            "(docs/release.md, \"Cutting a release\").", file=summary)
+                      sys.exit(f"Could not read the release commit: {error}")
+                  if why:
+                      print(f"## Tag release did not tag {commit[:12]}\n\nIts title releases {version}, but {why}.\n\n"
+                            "**What to do:** If it should be a release, fix the version in a new release pull request "
+                            "(docs/release.md, \"Cutting a release\").", file=summary)
+                      print(f"::warning title=Not a release commit::{commit[:12]} is titled for {version}, but {why}.")
+                      return
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  print(f"version={version}", file=out)
+                  print(f"commit={commit}", file=out)
+
+          if __name__ == "__main__":
+              main()
+
+  tag:
+    needs: find
+    if: needs.find.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release-cut
+    # Never two tag runs at once, so a retry and a new run cannot both create a tag.
+    concurrency:
+      group: tag-release
+      cancel-in-progress: false
+    permissions: {}
+    steps:
+      - name: Create the release app's token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Create the release tag
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          VERSION: ${{ needs.find.outputs.version }}
+          COMMIT: ${{ needs.find.outputs.commit }}
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import tempfile
+
+          def tag_action(tag, commit, tagged):
+              """What to do about tag for commit, given the commit it already names, or None.
+
+              Returns ("create", message), ("done", message) or ("refuse", message).
+              """
+              if not re.fullmatch(r"v1\.[0-9]{8}\.(?:0|[1-9][0-9]*)", tag) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+                  return "refuse", f"{tag} on {commit!r} is not a release tag on a full commit SHA."
+              if tagged is None:
+                  return "create", f"Creating {tag} on {commit[:12]}."
+              if tagged == commit:
+                  return "done", f"{tag} already names {commit[:12]}, so there is nothing to do."
+              return "refuse", (f"{tag} already exists on {tagged[:12]}, not on the release commit {commit[:12]}. "
+                                "A release tag never moves.")
+
+          class GitHub:
+              def __init__(self, repo):
+                  self.repo = repo
+
+              def api(self, endpoint, *args, body=None, missing=False):
+                  command = ["gh", "api", endpoint, *args]
+                  with tempfile.NamedTemporaryFile("w", suffix=".json") as data:
+                      if body is not None:
+                          json.dump(body, data)
+                          data.flush()
+                          command += ["--input", data.name]
+                      done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+                  if done.returncode != 0:
+                      if missing and "(HTTP 404)" in done.stderr:
+                          return None
+                      raise RuntimeError(done.stderr.strip() or f"gh api {endpoint} failed")
+                  return json.loads(done.stdout)
+
+              def tagged_commit(self, tag):
+                  ref = self.api(f"repos/{self.repo}/git/ref/tags/{tag}", missing=True)
+                  if ref is None:
+                      return None
+                  target = ref["object"]
+                  while target["type"] == "tag":
+                      target = self.api(f"repos/{self.repo}/git/tags/{target['sha']}")["object"]
+                  return target["sha"]
+
+          def tag_release(gh, version, commit):
+              tag = f"v{version}"
+              action, message = tag_action(tag, commit, gh.tagged_commit(tag))
+              if action != "create":
+                  return action, message
+              on_main = gh.api(f"repos/{gh.repo}/compare/{commit}...main")["status"]
+              if on_main not in ("ahead", "identical"):
+                  return "refuse", f"{commit[:12]} is no longer on main."
+              annotated = gh.api(f"repos/{gh.repo}/git/tags", "--method", "POST", body={
+                  "tag": tag, "message": f"tern {version}", "object": commit, "type": "commit",
+              })
+              try:
+                  gh.api(f"repos/{gh.repo}/git/refs", "--method", "POST",
+                         body={"ref": f"refs/tags/{tag}", "sha": annotated["sha"]})
+              except RuntimeError:
+                  # Someone may have created it at the same moment: say what is there now.
+                  action, message = tag_action(tag, commit, gh.tagged_commit(tag))
+                  if action == "create":
+                      raise
+                  return action, message
+              return "created", f"Created {tag} on {commit[:12]}. It starts release.yml."
+
+          def main():
+              version, commit = os.environ["VERSION"], os.environ["COMMIT"]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  try:
+                      action, message = tag_release(GitHub(os.environ["GITHUB_REPOSITORY"]), version, commit)
+                  except (subprocess.SubprocessError, RuntimeError, KeyError, ValueError) as error:
+                      action, message = "refuse", f"GitHub refused the tag: {error}"
+                  if action == "refuse":
+                      print(f"## Tag release did not tag {version}\n\n{message}\n\n**What to do:** If v{version} "
+                            "does not exist, re-run this job, or tag the release commit by hand. If it exists on "
+                            "another commit, cut a new release with the next number (docs/release.md, "
+                            "\"Cutting a release\").", file=summary)
+                      print(f"::error title=Tag release did not tag {version}::{message}")
+                      sys.exit(1)
+                  print(f"## v{version}\n\n{message}", file=summary)
+
+          if __name__ == "__main__":
+              main()
+      - name: Say what failed
+        if: failure() && steps.app.outcome == 'failure'
+        run: |
+          # shellcheck disable=SC2016 # The text names environment secrets, not variables.
+          printf '%s\n' "## Tag release stopped at: Create the release app's token" '' \
+            '**What to do:** Check that the release app is installed on this repository and that the `release-cut` environment holds `RELEASE_APP_CLIENT_ID` and `RELEASE_APP_PRIVATE_KEY` (docs/repository.md, "Environments"). Then re-run this job, or tag the release commit by hand (docs/release.md, "Cutting a release").' \
+            >> "$GITHUB_STEP_SUMMARY"

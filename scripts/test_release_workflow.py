@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/release.yml"
 MACOS_WORKFLOW = ROOT / ".github/workflows/release-macos.yml"
 CUT_WORKFLOW = ROOT / ".github/workflows/cut-release.yml"
+TAG_WORKFLOW = ROOT / ".github/workflows/tag-release.yml"
 TABLE = ROOT / ".github/release-platforms.json"
 VERSION = "1.20261212.0"
 TAG = f"v{VERSION}"
@@ -760,6 +761,107 @@ class FakeCutGitHub:
         if kind == "pull":
             return {"number": 12, "html_url": "https://example.invalid/pull/12"}
         return {}
+
+
+class TagRelease(unittest.TestCase):
+    """tag-release.yml: which pushes create a tag, and when the tag is refused."""
+
+    find = workflow_step("Find a release commit in the push", TAG_WORKFLOW)
+    release_version = staticmethod(find["release_version"])
+    check_release = staticmethod(find["check_release"])
+    code = workflow_step("Create the release tag", TAG_WORKFLOW)
+    tag_action = staticmethod(code["tag_action"])
+    tag_release = staticmethod(code["tag_release"])
+
+    def manifest(self, version):
+        return f'[workspace.package]\nversion = "{version}"\n'
+
+    def test_only_a_release_title_names_a_version(self):
+        for message, version in [
+            ("chore(release): 1.20261219.0 (#1201)", "1.20261219.0"),
+            ("chore(release): 1.20261219.1 (#1202)\n\n* chore(release): 1.20261219.9", "1.20261219.1"),
+            ("chore(release): 1.20261219.0", "1.20261219.0"),
+            ("chore(release): 1.20261219.0 and more (#1)", None),
+            ("chore(release): sign macOS releases (#1139)", None),
+            ("feat(app): chore(release): 1.20261219.0", None),
+            ("chore(release): 1.20261219.01 (#3)", None),
+            ("", None),
+        ]:
+            with self.subTest(message=message):
+                self.assertEqual(self.release_version(message), version)
+
+    def test_a_release_commit_sets_that_version_in_one_squashed_commit(self):
+        version = "1.20261219.0"
+        self.assertIsNone(self.check_release(version, ["p" * 40], self.manifest(version), self.manifest("0.0.0")))
+        for parents, manifest, parent, reason in [
+            (["p" * 40, "q" * 40], self.manifest(version), self.manifest("0.0.0"), "2 parents"),
+            (["p" * 40], self.manifest("1.20261219.1"), self.manifest("0.0.0"), "not 1.20261219.0"),
+            (["p" * 40], self.manifest(version), self.manifest(version), "does not change the version"),
+            (["p" * 40], "[workspace]\n", self.manifest("0.0.0"), "None"),
+        ]:
+            with self.subTest(reason=reason):
+                self.assertIn(reason, self.check_release(version, parents, manifest, parent))
+
+    def test_tag_is_created_once_and_never_moved(self):
+        tag = "v1.20261219.0"
+        self.assertEqual(self.tag_action(tag, HEAD, None)[0], "create")
+        self.assertEqual(self.tag_action(tag, HEAD, HEAD)[0], "done")
+        action, message = self.tag_action(tag, HEAD, "d" * 40)
+        self.assertEqual(action, "refuse")
+        self.assertIn("already exists", message)
+        self.assertEqual(self.tag_action("v1.20261219", HEAD, None)[0], "refuse")
+        self.assertEqual(self.tag_action(tag, "main", None)[0], "refuse")
+
+    def test_creates_an_annotated_tag_on_the_release_commit(self):
+        gh = FakeTagGitHub()
+        action, _ = self.tag_release(gh, "1.20261219.0", HEAD)
+        self.assertEqual(action, "created")
+        self.assertEqual(gh.created_tag, {"tag": "v1.20261219.0", "message": "tern 1.20261219.0",
+                                          "object": HEAD, "type": "commit"})
+        self.assertEqual(gh.refs["v1.20261219.0"], "t" * 40)
+        self.assertEqual(self.tag_release(gh, "1.20261219.0", HEAD)[0], "done")
+
+    def test_refuses_a_commit_off_main_or_a_tag_elsewhere(self):
+        gh = FakeTagGitHub(on_main="diverged")
+        self.assertEqual(self.tag_release(gh, "1.20261219.0", HEAD), ("refuse", f"{HEAD[:12]} is no longer on main."))
+        gh = FakeTagGitHub(refs={"v1.20261219.0": "d" * 40})
+        self.assertEqual(self.tag_release(gh, "1.20261219.0", HEAD)[0], "refuse")
+        self.assertIsNone(gh.created_tag)
+
+    def test_a_tag_created_at_the_same_moment_is_read_back(self):
+        gh = FakeTagGitHub(race=HEAD)
+        self.assertEqual(self.tag_release(gh, "1.20261219.0", HEAD)[0], "done")
+        gh = FakeTagGitHub(race="d" * 40)
+        self.assertEqual(self.tag_release(gh, "1.20261219.0", HEAD)[0], "refuse")
+
+
+class FakeTagGitHub:
+    repo = "example/stand-ins"
+
+    def __init__(self, refs=None, on_main="ahead", race=None):
+        self.refs = dict(refs or {})
+        self.on_main = on_main
+        self.race = race
+        self.created_tag = None
+
+    def tagged_commit(self, tag):
+        target = self.refs.get(tag)
+        return HEAD if target == "t" * 40 else target
+
+    def api(self, endpoint, *args, body=None, missing=False):
+        if endpoint == f"repos/{self.repo}/compare/{HEAD}...main":
+            return {"status": self.on_main}
+        if endpoint == f"repos/{self.repo}/git/tags":
+            self.created_tag = body
+            return {"sha": "t" * 40}
+        if endpoint == f"repos/{self.repo}/git/refs":
+            tag = body["ref"].removeprefix("refs/tags/")
+            if self.race:
+                self.refs[tag] = self.race
+                raise RuntimeError("Reference already exists (HTTP 422)")
+            self.refs[tag] = body["sha"]
+            return {}
+        raise AssertionError(endpoint)
 
 
 if __name__ == "__main__":
