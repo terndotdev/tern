@@ -1,4 +1,4 @@
-"""Exercise the release workflow's inline code and signing scripts without credentials or GitHub."""
+"""Exercise the release workflows' inline code and the release scripts without credentials or GitHub."""
 
 import copy
 import hashlib
@@ -575,6 +575,58 @@ class SignedChecksums(unittest.TestCase):
         self.run_gpg("--local-user", self.other, "--detach-sign", "--output", str(signature), str(sums))
         with self.assertRaisesRegex(ValueError, "not a valid signature"):
             self.local_assets()
+
+
+TODAY = "20261219"
+
+
+class BumpVersion(unittest.TestCase):
+    """scripts/bump-version.sh, run with a fixed day in Korea and a stand-in cargo on macOS and Linux alike."""
+
+    def bump(self, current, today=TODAY):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "scripts").mkdir()
+            for script in ("bump-version.sh", "cargo-path.sh"):
+                shutil.copy(ROOT / "scripts" / script, root / "scripts" / script)
+            manifest = root / "Cargo.toml"
+            text = (f'[workspace]\nmembers = ["crates/*"]\n\n[workspace.package]\nversion = "{current}"\n'
+                    'edition = "2024"\n\n[workspace.dependencies]\nserde = { version = "1.0.0" }\n')
+            manifest.write_text(text)
+            manifest.chmod(0o640)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            calls = root / "cargo-calls"
+            for name, body in [
+                # The script must ask for the day in Korea.
+                ("date", f'[[ "$TZ" == Asia/Seoul && "$1" == +%Y%m%d ]] || exit 3\necho {today}\n'),
+                ("cargo", f'printf "%s\\n" "$*" >> "{calls}"\n'),
+            ]:
+                tool = bin_dir / name
+                tool.write_text(f"#!/usr/bin/env bash\n{body}")
+                tool.chmod(0o755)
+            env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+            env.pop("CARGO", None)
+            done = subprocess.run(["bash", str(root / "scripts/bump-version.sh")], env=env, capture_output=True,
+                                  text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            after = manifest.read_text()
+            self.assertEqual(after, text.replace(f'version = "{current}"', f'version = "{done.stdout.strip()}"'))
+            self.assertEqual(manifest.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["Cargo.toml", "bin", "cargo-calls", "scripts"])
+            self.assertEqual(calls.read_text(),
+                             f"update --workspace --offline --manifest-path {manifest} --quiet\n")
+            return done.stdout
+
+    def test_first_release_of_the_day_is_zero(self):
+        self.assertEqual(self.bump("0.0.0"), f"1.{TODAY}.0\n")
+
+    def test_same_day_counts_up(self):
+        self.assertEqual(self.bump(f"1.{TODAY}.0"), f"1.{TODAY}.1\n")
+        self.assertEqual(self.bump(f"1.{TODAY}.9"), f"1.{TODAY}.10\n")
+
+    def test_next_day_starts_again_at_zero(self):
+        self.assertEqual(self.bump(f"1.{TODAY}.3", today="20261220"), "1.20261220.0\n")
 
 
 if __name__ == "__main__":
