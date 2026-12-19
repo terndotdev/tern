@@ -36,5 +36,9 @@ objc2-core-video = "0.3"
 objc2-video-toolbox = { version = "0.3", features = ["VTDecompressionSession", "VTDecompressionProperties", "VTPixelRotationSession", "VTPixelRotationProperties", "VTSession", "VTErrors", "objc2-core-media", "objc2-core-video"] }
 tokio-tungstenite.workspace = true
 
+[dev-dependencies]
+# The server's tests ask a backend that never connected.
+tern-backend = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true
