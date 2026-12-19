@@ -9348,6 +9348,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-server-thread-runs-model"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "serde_json",
+ "tern-server-projection-model",
+ "tern-server-thread-commands-model",
+ "tern-server-wire",
+]
+
+[[package]]
 name = "tern-server-threads"
 version = "0.0.0"
 dependencies = [
@@ -9379,11 +9390,11 @@ dependencies = [
 name = "tern-server-threads-model"
 version = "0.0.0"
 dependencies = [
- "jiff",
  "regex",
  "serde_json",
  "tern-server-projection-model",
  "tern-server-thread-commands-model",
+ "tern-server-thread-runs-model",
  "tern-server-wire",
 ]
 
