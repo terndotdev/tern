@@ -521,22 +521,46 @@ jobs:
               if release["tag_name"] != tag or release["draft"] is not True:
                   raise ValueError(f"Release {tag} must still be a draft")
 
+          def release_order(tag):
+              """A release tag's place among releases: its date, then its count that day, or None for another tag."""
+              match = re.fullmatch(r"v1\.([0-9]{8})\.(0|[1-9][0-9]*)", tag)
+              return (int(match[1]), int(match[2])) if match else None
+
+          def previous_release(releases, tag):
+              """The latest published release before tag, whose changes people already have, or None for the first."""
+              current = release_order(tag)
+              earlier = [(release_order(item["tag_name"]), item["tag_name"]) for item in releases
+                         if item["draft"] is False and release_order(item["tag_name"]) is not None
+                         and release_order(item["tag_name"]) < current]
+              return max(earlier)[1] if earlier else None
+
+          def release_notes(gh, tag, commit, previous):
+              """GitHub's notes for the pull requests merged since the previous release. The first release has none:
+              they would list every pull request since the repository began."""
+              if previous is None:
+                  return ""
+              return gh.api(f"{gh.repo}/releases/generate-notes", "--method", "POST", "-f", f"tag_name={tag}",
+                            "-f", f"target_commitish={commit}", "-f", f"previous_tag_name={previous}")["body"]
+
           def asset_matches(asset, digest, size):
               return asset["state"] == "uploaded" and asset.get("digest") == digest and asset["size"] == size
 
           def stage(gh, tag, commit, files):
               releases = f"{gh.repo}/releases"
               gh.verify_tag(tag, commit)
-              matches = [item for item in gh.list(releases) if item["tag_name"] == tag]
+              listed = gh.list(releases)
+              matches = [item for item in listed if item["tag_name"] == tag]
               if len(matches) > 1:
                   raise ValueError(f"Found multiple releases for {tag}")
               if matches:
                   release = matches[0]
               else:
                   gh.verify_tag(tag, commit)
+                  # A retry finds the draft above and keeps the notes the maintainer may have edited.
+                  notes = release_notes(gh, tag, commit, previous_release(listed, tag))
                   release = gh.api(releases, "--method", "POST", "-f", f"tag_name={tag}",
                                    "-f", f"target_commitish={commit}", "-f", f"name={tag}",
-                                   "-F", "draft=true", "-F", "prerelease=true")
+                                   "-f", f"body={notes}", "-F", "draft=true", "-F", "prerelease=true")
               require_draft(release, tag)
               release_id = int(release["id"])
               existing = {}
