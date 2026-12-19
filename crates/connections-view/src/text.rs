@@ -59,6 +59,23 @@ pub struct Text {
     pub folder_path_hint: &'static str,
     pub no_folders: &'static str,
     pub loading_folders: &'static str,
+    /// The Node setting under Local server.
+    pub setting_node: &'static str,
+    pub setting_node_help: &'static str,
+    pub setting_node_keywords: &'static str,
+    pub node_found: fn(&str, &str) -> String,
+    pub node_too_old: fn(&str, &str) -> String,
+    pub node_none: &'static str,
+    pub node_choose_prompt: &'static str,
+
+    // Words other features show too.
+    pub cli_automatic: &'static str,
+    pub cli_checking: &'static str,
+    pub cli_failed: fn(&str, &str) -> String,
+    pub cli_missing: &'static str,
+    pub cli_not_executable: &'static str,
+    pub choose_ellipsis: &'static str,
+    pub reset_to_automatic: &'static str,
 }
 
 static EN: Text = Text {
@@ -104,6 +121,24 @@ static EN: Text = Text {
     folder_path_hint: "Type a path that starts with / or ~/.",
     no_folders: "No folders here.",
     loading_folders: "Loading folders…",
+    setting_node: "Node path",
+    setting_node_help: "The node command tern's server runs the agents with. Leave it empty to look on PATH, in Homebrew and in mise, nvm and Volta.",
+    setting_node_keywords: "node nodejs path binary command local server tern-server bridge agents",
+    node_found: |version, path| format!("Found Node {version} at {path}."),
+    node_too_old: |version, path| {
+        format!("Node {version} at {path} is too old. tern's own server needs Node 18.14 or later.")
+    },
+    node_none: "No node command found. Install Node 18.14 or later, or choose where it is.",
+    node_choose_prompt: "Choose the node command",
+
+    // Words other features show too.
+    cli_automatic: "Automatic",
+    cli_checking: "Checking…",
+    cli_failed: |path, error| format!("Cannot run {path}: {error}"),
+    cli_missing: "there is no file there",
+    cli_not_executable: "it is not a program",
+    choose_ellipsis: "Choose…",
+    reset_to_automatic: "Reset to Automatic",
 };
 
 static KO: Text = Text {
@@ -156,4 +191,24 @@ static KO: Text = Text {
     folder_path_hint: "/ 또는 ~/로 시작하는 경로를 입력하세요.",
     no_folders: "폴더가 없어요.",
     loading_folders: "폴더를 불러오는 중…",
+    setting_node: "Node 경로",
+    setting_node_help: "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 Homebrew, mise, nvm, Volta에서 찾아요.",
+    setting_node_keywords: "node nodejs 경로 명령 실행 파일 로컬 서버 tern-server 에이전트",
+    node_found: |version, path| format!("{path}에서 Node {version} 버전을 찾았어요."),
+    node_too_old: |version, path| {
+        format!(
+            "{path}의 Node {version} 버전은 너무 오래됐어요. tern 자체 서버에는 Node 18.14 이상이 필요해요."
+        )
+    },
+    node_none: "node 명령을 찾지 못했어요. Node 18.14 이상을 설치하거나 node 위치를 직접 선택하세요.",
+    node_choose_prompt: "node 명령 선택",
+
+    // Words other features show too.
+    cli_automatic: "자동",
+    cli_checking: "확인하는 중…",
+    cli_failed: |path, error| format!("{path}을(를) 실행할 수 없어요: {error}"),
+    cli_missing: "그 위치에 파일이 없어요",
+    cli_not_executable: "실행할 수 있는 프로그램이 아니에요",
+    choose_ellipsis: "선택…",
+    reset_to_automatic: "자동으로 되돌리기",
 };

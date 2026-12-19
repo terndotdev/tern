@@ -1,6 +1,6 @@
 [package]
 name = "tern-docker-view"
-description = "The Docker tab: the containers of the Docker engine on this Mac, their compose projects and a container's log"
+description = "The Docker tab: the containers of the Docker engine on this Mac, their compose projects, a container's log, and the Docker CLI setting"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -202,8 +202,6 @@ pub struct Strings {
     pub surface_needs_git: &'static str,
     pub surface_needs_pull_request: &'static str,
     pub surface_needs_this_mac: &'static str,
-    pub choose_ellipsis: &'static str,
-    pub reset_to_automatic: &'static str,
 
     // The usage limits in the thread panel.
     pub reset_done: &'static str,
@@ -221,14 +219,9 @@ pub struct Strings {
     pub restore_tools: &'static str,
     pub maximize_drawer: &'static str,
     pub restore_drawer: &'static str,
-    // The Integrations section, and the words every CLI setting shows.
+    // The Integrations and Local server sections.
     pub section_integrations: &'static str,
     pub section_integrations_help: &'static str,
-    pub docker_cli_automatic: &'static str,
-    pub docker_cli_checking: &'static str,
-    pub docker_cli_failed: fn(&str, &str) -> String,
-    pub docker_cli_missing: &'static str,
-    pub docker_cli_not_executable: &'static str,
     pub section_local_server: &'static str,
     pub section_local_server_help: &'static str,
     pub setting_auto_resume_limited: &'static str,
@@ -239,13 +232,6 @@ pub struct Strings {
     pub setting_snooze_limited_keywords: &'static str,
     /// Under a server setting until the server sends its settings.
     pub setting_server_unknown: &'static str,
-    pub setting_node: &'static str,
-    pub setting_node_help: &'static str,
-    pub setting_node_keywords: &'static str,
-    pub node_found: fn(&str, &str) -> String,
-    pub node_too_old: fn(&str, &str) -> String,
-    pub node_none: &'static str,
-    pub node_choose_prompt: &'static str,
 }
 
 pub static EN: Strings = Strings {
@@ -449,8 +435,6 @@ pub static EN: Strings = Strings {
     surface_needs_git: "Available for Git repositories.",
     surface_needs_pull_request: "No pull request on this branch yet.",
     surface_needs_this_mac: "Available for a server on this Mac.",
-    choose_ellipsis: "Choose…",
-    reset_to_automatic: "Reset to Automatic",
 
     reset_done: "Limits reset.",
     reset_nothing: "There was nothing to reset.",
@@ -469,11 +453,6 @@ pub static EN: Strings = Strings {
     restore_drawer: "Restore Terminal Drawer Size",
     section_integrations: "Integrations",
     section_integrations_help: "Tools tern runs, such as Git and Docker",
-    docker_cli_automatic: "Automatic",
-    docker_cli_checking: "Checking…",
-    docker_cli_failed: |path, error| format!("Cannot run {path}: {error}"),
-    docker_cli_missing: "there is no file there",
-    docker_cli_not_executable: "it is not a program",
     section_local_server: "Local server",
     section_local_server_help: "The server tern runs on this Mac",
     setting_auto_resume_limited: "Resume after usage limits",
@@ -483,15 +462,6 @@ pub static EN: Strings = Strings {
     setting_snooze_limited_help: "Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset.",
     setting_snooze_limited_keywords: "usage quota rate limit reset wake recover continue",
     setting_server_unknown: "Shown once the server sends its settings.",
-    setting_node: "Node path",
-    setting_node_help: "The node command tern's server runs the agents with. Leave it empty to look on PATH, in Homebrew and in mise, nvm and Volta.",
-    setting_node_keywords: "node nodejs path binary command local server tern-server bridge agents",
-    node_found: |version, path| format!("Found Node {version} at {path}."),
-    node_too_old: |version, path| {
-        format!("Node {version} at {path} is too old. tern's own server needs Node 18.14 or later.")
-    },
-    node_none: "No node command found. Install Node 18.14 or later, or choose where it is.",
-    node_choose_prompt: "Choose the node command",
 };
 
 pub static KO: Strings = Strings {
@@ -693,8 +663,6 @@ pub static KO: Strings = Strings {
     surface_needs_git: "Git 저장소에서 쓸 수 있어요.",
     surface_needs_pull_request: "이 브랜치에는 아직 풀 리퀘스트가 없어요.",
     surface_needs_this_mac: "이 Mac에서 실행 중인 서버에서 쓸 수 있어요.",
-    choose_ellipsis: "선택…",
-    reset_to_automatic: "자동으로 되돌리기",
 
     reset_done: "한도를 재설정했어요.",
     reset_nothing: "재설정할 사용량이 없었어요.",
@@ -713,11 +681,6 @@ pub static KO: Strings = Strings {
     restore_drawer: "터미널 창 크기 복원",
     section_integrations: "연동",
     section_integrations_help: "Git, Docker 같은 외부 도구",
-    docker_cli_automatic: "자동",
-    docker_cli_checking: "확인하는 중…",
-    docker_cli_failed: |path, error| format!("{path}을(를) 실행할 수 없어요: {error}"),
-    docker_cli_missing: "그 위치에 파일이 없어요",
-    docker_cli_not_executable: "실행할 수 있는 프로그램이 아니에요",
     section_local_server: "로컬 서버",
     section_local_server_help: "tern이 이 Mac에서 실행하는 서버",
     setting_auto_resume_limited: "사용량 한도 후 재개",
@@ -727,15 +690,4 @@ pub static KO: Strings = Strings {
     setting_snooze_limited_help: "사용량 한도가 초기화될 때까지 스레드를 미뤄요. 초기화 뒤 에이전트가 이어서 하게 하려면 자동 재개를 켜세요.",
     setting_snooze_limited_keywords: "usage quota rate limit 사용량 한도 초기화 미루기 재개",
     setting_server_unknown: "서버에서 설정을 받으면 표시돼요.",
-    setting_node: "Node 경로",
-    setting_node_help: "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 Homebrew, mise, nvm, Volta에서 찾아요.",
-    setting_node_keywords: "node nodejs 경로 명령 실행 파일 로컬 서버 tern-server 에이전트",
-    node_found: |version, path| format!("{path}에서 Node {version} 버전을 찾았어요."),
-    node_too_old: |version, path| {
-        format!(
-            "{path}의 Node {version} 버전은 너무 오래됐어요. tern 자체 서버에는 Node 18.14 이상이 필요해요."
-        )
-    },
-    node_none: "node 명령을 찾지 못했어요. Node 18.14 이상을 설치하거나 node 위치를 직접 선택하세요.",
-    node_choose_prompt: "node 명령 선택",
 };

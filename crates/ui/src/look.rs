@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, IconNamed as _, Sizable, Size,
@@ -783,6 +784,109 @@ pub fn choices_enabled<T: Copy + PartialEq + 'static, const N: usize>(
                         .child(label)
                 }),
         )
+        .into_any_element()
+}
+
+/// A dropdown of `options`, showing `current`, that calls `choose` with the
+/// one the user picks, as the settings draw a choice of many.
+pub fn picker<T: Copy + PartialEq + 'static>(
+    id: impl Into<ElementId>,
+    options: Vec<(T, SharedString)>,
+    current: T,
+    choose: fn(T, &mut App),
+) -> AnyElement {
+    let label = options
+        .iter()
+        .find(|(value, _)| *value == current)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_default();
+    Button::new(id)
+        .outline()
+        .small()
+        .label(label)
+        .dropdown_caret(true)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            options.iter().fold(menu, |menu, (value, label)| {
+                let value = *value;
+                menu.item(
+                    PopupMenuItem::new(label.clone())
+                        .checked(value == current)
+                        .on_click(move |_, _, cx| choose(value, cx)),
+                )
+            })
+        })
+        .into_any_element()
+}
+
+/// A setting that points tern at a tool: its path as typed, how to choose
+/// it or go back to finding it, and what checking it found.
+pub struct PathSetting<'a> {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub help: &'static str,
+    pub input: &'a Entity<InputState>,
+    /// Whether the user chose a path, which they can reset.
+    pub chosen: bool,
+    /// The words on the button that chooses a path, and what it does.
+    pub choose: (&'static str, fn(&mut App)),
+    /// The words on the button that goes back to finding the tool, and what
+    /// it does.
+    pub reset: (&'static str, fn(&mut App)),
+    pub status: (SharedString, Hsla),
+}
+
+/// A tool's path setting: the label and help over a field, a picker and a
+/// reset, with what checking it found under them.
+pub fn path_setting(setting: PathSetting, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let PathSetting {
+        id,
+        label,
+        help,
+        input,
+        chosen,
+        choose: (choose_label, choose),
+        reset: (reset_label, reset),
+        status: (status, color),
+    } = setting;
+    v_flex()
+        .w_full()
+        .gap_2()
+        .py_3()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            v_flex()
+                .gap_0p5()
+                .child(div().text_sm().font_medium().child(label))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(with_code(help, cx)),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(Input::new(input).small()))
+                .child(
+                    Button::new(SharedString::from(format!("choose-{id}")))
+                        .outline()
+                        .small()
+                        .label(choose_label)
+                        .on_click(move |_, _, cx| choose(cx)),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("reset-{id}")))
+                        .ghost()
+                        .small()
+                        .label(reset_label)
+                        .disabled(!chosen)
+                        .on_click(move |_, _, cx| reset(cx)),
+                ),
+        )
+        .child(div().text_xs().text_color(color).child(status))
         .into_any_element()
 }
 

@@ -125,6 +125,8 @@ fn toasts_stack_below_the_find_bar_until_it_closes(cx: &mut TestAppContext) {
         cx.set_global(Prefs {
             mode: NotificationMode::Off,
             in_app: true,
+            save_mode: |_, _| {},
+            save_in_app: |_, _| {},
         });
         crate::toast::install(|_, _| {}, cx);
     });

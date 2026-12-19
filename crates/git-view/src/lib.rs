@@ -2,13 +2,16 @@
 //! its workspace and branch, the Changes tab, with what a thread's runs changed or a
 //! stash holds, the thread's pull request, the Source Control tab with the
 //! stashes, the dialogs of the Git actions and the stashes, checking a pull
-//! request out for a new thread, the Source Control settings section, and
-//! the thread panel's work space and Git sections.
+//! request out for a new thread, the Source Control settings section, the
+//! Git CLI setting with the setting it reads (`prefs`), and the thread
+//! panel's work space and Git sections.
 
 pub mod branch_toolbar;
 pub mod changes_panel;
 pub mod checkout;
+pub mod cli_setting;
 pub mod git_actions;
+pub mod prefs;
 pub mod pull_request_panel;
 pub mod source_control;
 pub mod stash;
