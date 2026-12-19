@@ -1,7 +1,7 @@
 //! What the composer takes in to attach, as upstream's
 //! `useComposerAttachmentIntake.ts` does: files picked, pasted or dropped,
 //! and image data from the clipboard, read and encoded off the UI thread
-//! with a preview of an image.
+//! with a preview of an image, and what a paste attaches.
 
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -13,6 +13,12 @@ use tern_protocol::attachments::Attachment;
 
 /// An image as GPUI draws it.
 pub type Preview = Arc<Image>;
+
+/// The view the composer is in, which attaches what comes in.
+pub trait Host: Sized + 'static {
+    /// Takes `sources` in, as attachments of the composer.
+    fn attach(&mut self, sources: Vec<Source>, window: &mut Window, cx: &mut Context<Self>);
+}
 
 /// Something to attach, before it is read.
 pub enum Source {
@@ -69,6 +75,26 @@ pub fn clipboard_sources(item: &ClipboardItem) -> Vec<Source> {
         }
     }
     sources
+}
+
+/// What Cmd-V in the composer does with `item`: copied files and image
+/// data are attached to `view`, after the paste, and anything else pastes as
+/// text.
+pub fn paste_handler<V: Host>(
+    view: WeakEntity<V>,
+) -> impl Fn(&ClipboardItem, &mut Window, &mut App) -> bool + 'static {
+    move |item, window, cx| {
+        let sources = clipboard_sources(item);
+        if sources.is_empty() {
+            return false;
+        }
+        let view = view.clone();
+        // The composer is busy with the paste, and attaching edits it.
+        window.defer(cx, move |window, cx| {
+            let _ = view.update(cx, |this, cx| this.attach(sources, window, cx));
+        });
+        true
+    }
 }
 
 /// The files among `paths`, as Finder copies or drags them. A folder is not

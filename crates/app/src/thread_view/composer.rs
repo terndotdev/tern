@@ -510,8 +510,11 @@ impl ThreadView {
         let composer = self.composer.clone();
         let text = Textarea::new(&self.composer)
             .appearance(false)
-            .token(self.token_renderer())
-            .on_paste(self.paste_handler(cx))
+            .token(tern_composer_view::chips::token_renderer(
+                &self.attachments,
+                self.locale,
+            ))
+            .on_paste(tern_composer_view::intake::paste_handler(cx.weak_entity()))
             .context_menu(move |menu, _, cx| {
                 let selected = !composer.read(cx).selected_range().is_empty();
                 menus::composer_menu(menu, selected, cx)
