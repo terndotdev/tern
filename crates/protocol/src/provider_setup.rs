@@ -7,6 +7,47 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Answers a [`CodexShadowSupport`]. This read never creates an instance.
+pub const CODEX_SHADOW_SUPPORT: &str = "provider.codex.shadowSupport";
+/// Takes a [`CreateShadowInput`] and returns a [`CreatedShadow`].
+pub const CODEX_CREATE_SHADOW: &str = "provider.codex.createShadow";
+
+/// Offer creation only after an affirmative reply from the current server.
+/// A missing method or a denial must never fall back to editing settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct CodexShadowSupport {
+    pub supported: bool,
+}
+
+/// The server chooses both the instance ID and its private Codex home.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateShadowInput {
+    /// A label for display only.
+    pub display_name: String,
+    /// Generate one UUID per creation and reuse it for retries on the same
+    /// server. Reusing a key for a different request must fail.
+    pub idempotency_key: String,
+}
+
+/// The opaque server-issued ID, unchanged when a lost reply is retried.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedShadow {
+    #[serde(deserialize_with = "issued_instance_id")]
+    pub instance_id: String,
+}
+
+fn issued_instance_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let id = String::deserialize(deserializer)?;
+    if id.trim().is_empty() {
+        return Err(serde::de::Error::custom("missing Codex instance ID"));
+    }
+    Ok(id)
+}
+
 /// Takes a [`AuthStartInput`] and returns an [`AuthState`].
 pub const AUTH_START: &str = "provider.auth.start";
 /// Takes an [`AuthRespondInput`] and returns an [`AuthState`].
@@ -307,6 +348,64 @@ impl InstallPhase {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shadow_support_requires_an_explicit_server_answer() {
+        assert_eq!(CODEX_SHADOW_SUPPORT, "provider.codex.shadowSupport");
+        for supported in [true, false] {
+            let reply = serde_json::from_value::<CodexShadowSupport>(json!({
+                "supported": supported
+            }))
+            .unwrap();
+            assert_eq!(reply.supported, supported);
+        }
+        for reply in [
+            json!(null),
+            json!({}),
+            json!({"supported":"true"}),
+            json!({"error":"unknown method"}),
+            json!({"_tag":"EnvironmentAuthorizationError"}),
+            json!({"instanceId":"codex","phase":"idle","methods":[]}),
+        ] {
+            assert!(serde_json::from_value::<CodexShadowSupport>(reply).is_err());
+        }
+    }
+
+    #[test]
+    fn shadow_creation_sends_only_the_label_and_a_stable_retry_key() {
+        assert_eq!(CODEX_CREATE_SHADOW, "provider.codex.createShadow");
+        let input = CreateShadowInput {
+            display_name: "Work".into(),
+            idempotency_key: "f3db0c24-7527-47a1-8481-8f629094554f".into(),
+        };
+        let retry = input.clone();
+        let sent = serde_json::to_value(input).unwrap();
+        assert_eq!(
+            sent,
+            json!({
+                "displayName":"Work",
+                "idempotencyKey":"f3db0c24-7527-47a1-8481-8f629094554f"
+            })
+        );
+        assert_eq!(serde_json::to_value(retry).unwrap(), sent);
+    }
+
+    #[test]
+    fn shadow_creation_requires_the_issued_instance_id() {
+        let created =
+            serde_json::from_value::<CreatedShadow>(json!({"instanceId":"codex_work"})).unwrap();
+        assert_eq!(created.instance_id, "codex_work");
+        for reply in [
+            json!({}),
+            json!({"supported":true}),
+            json!({"error":"permission denied"}),
+            json!({"instanceId":null}),
+            json!({"instanceId":"  "}),
+            json!({"instanceId":42}),
+        ] {
+            assert!(serde_json::from_value::<CreatedShadow>(reply).is_err());
+        }
+    }
 
     #[test]
     fn selection_sends_only_the_instance_and_registration_ids() {

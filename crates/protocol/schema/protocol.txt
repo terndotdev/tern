@@ -51,6 +51,8 @@ method provider.auth.respond takes provider_setup::AuthRespondInput gives provid
 method provider.auth.selectAccount takes provider_setup::AuthSelectAccountInput gives provider_setup::AuthState
 method provider.auth.start takes provider_setup::AuthStartInput gives provider_setup::AuthState
 method provider.auth.subscribe takes provider_setup::SetupInput gives provider_setup::AuthState
+method provider.codex.createShadow takes provider_setup::CreateShadowInput gives provider_setup::CreatedShadow
+method provider.codex.shadowSupport gives provider_setup::CodexShadowSupport
 method provider.consumeResetCredit takes usage_limits::ConsumeResetCreditInput gives usage_limits::ConsumeResetCreditResult
 method provider.install.cancel takes provider_setup::InstallCancelInput gives provider_setup::InstallState
 method provider.install.remove takes provider_setup::SetupInput gives provider_setup::InstallState
@@ -1642,6 +1644,16 @@ type provider_setup::AuthState (read) = {
 type provider_setup::BrowserAction (written) = one of {
   "accept"
   "decline"
+}
+type provider_setup::CodexShadowSupport (read) = {
+  supported: bool
+}
+type provider_setup::CreateShadowInput (written) = {
+  displayName: string
+  idempotencyKey: string
+}
+type provider_setup::CreatedShadow (read) = {
+  instanceId: string (read by `issued_instance_id`)
 }
 type provider_setup::CredentialField (read) = {
   name: string
