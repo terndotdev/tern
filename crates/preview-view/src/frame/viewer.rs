@@ -72,6 +72,7 @@ impl PageViewer {
             }
             FrameEvent::Open(url) => cx.emit(ViewerEvent::Open(url.clone())),
             FrameEvent::Resized | FrameEvent::Expand => cx.notify(),
+            FrameEvent::Pictured(_) => {}
         });
         Self {
             frame,

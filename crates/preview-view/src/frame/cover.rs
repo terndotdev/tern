@@ -27,12 +27,24 @@ pub(super) struct Cover {
     /// Waits for a picture.
     taking: Option<Task<()>>,
     /// Where in the frame the picture goes, the picture, and when it was
-    /// taken.
+    /// taken: the last one, kept once the page keeps still, so the page can
+    /// stand in for itself when it gets a web view again.
     picture: Option<(Bounds<Pixels>, Arc<RenderImage>, Instant)>,
+    /// Whether the picture is drawn over the page, while it moves.
+    shown: bool,
+    /// Whether the page is to be pictured once it keeps still: it was drawn
+    /// or came to rest since it last was.
+    pub(super) wanted: bool,
 }
 
 impl Cover {
+    /// The picture to draw over the page, while it moves.
     pub(super) fn picture(&self) -> Option<(Bounds<Pixels>, Arc<RenderImage>)> {
+        self.shown.then(|| self.last()).flatten()
+    }
+
+    /// The last picture taken, drawn or not.
+    pub(super) fn last(&self) -> Option<(Bounds<Pixels>, Arc<RenderImage>)> {
         self.picture
             .as_ref()
             .map(|(place, image, _)| (*place, image.clone()))
@@ -49,6 +61,7 @@ impl Cover {
         picture: Option<(Bounds<Pixels>, Arc<RenderImage>, Instant)>,
         window: &mut Window,
     ) {
+        self.shown = picture.is_some();
         if let Some((_, old, _)) = std::mem::replace(&mut self.picture, picture) {
             // One the window never drew is not there to drop.
             let _ = window.drop_image(old);
@@ -67,21 +80,30 @@ impl PageFrame {
     ) {
         let before = self.cover.at.replace(bounds.origin);
         if before.is_none_or(|before| before == bounds.origin) {
+            // A page that keeps still is pictured once it is drawn and each
+            // time it comes to rest, so a picture of it as it is now stands in
+            // for it if it lets its web view go before it moves again.
+            if self.cover.wanted && self.cover.taking.is_none() {
+                self.cover.wanted = false;
+                self.keep_picture(bounds, shows, window, cx);
+            }
             return;
         }
         self.cover.moving = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SETTLE).await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_in(cx, |this, _, cx| {
                 (this.cover.moving, this.cover.taking) = (None, None);
-                this.cover.replace(None, window);
+                this.cover.shown = false;
+                this.cover.wanted = true;
                 cx.notify();
             });
         }));
-        let fresh = self
-            .cover
-            .picture
-            .as_ref()
-            .is_some_and(|(_, _, taken)| taken.elapsed() < STALE);
+        let fresh = self.cover.shown
+            && self
+                .cover
+                .picture
+                .as_ref()
+                .is_some_and(|(_, _, taken)| taken.elapsed() < STALE);
         if fresh || self.cover.taking.is_some() {
             return;
         }
@@ -113,6 +135,45 @@ impl PageFrame {
     }
 }
 
+impl PageFrame {
+    /// Takes a picture of the page as it keeps still, which is drawn only if
+    /// the page moves by the time it comes.
+    fn keep_picture(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        shows: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(place) = part(bounds, shows) else {
+            return;
+        };
+        let (answer, answered) = oneshot::channel();
+        self.view.borrow_mut().still(
+            Frame {
+                x: 0.,
+                y: f32::from(place.origin.y) / self.zoom,
+                width: f32::from(place.size.width) / self.zoom,
+                height: f32::from(place.size.height) / self.zoom,
+            },
+            answer,
+        );
+        self.cover.taking = Some(cx.spawn_in(window, async move |this, cx| {
+            let still = answered.await.ok().and_then(Result::ok).and_then(image);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.cover.taking = None;
+                if let Some(still) = still {
+                    let moving = this.cover.moving.is_some();
+                    this.cover
+                        .replace(Some((place, still, Instant::now())), window);
+                    this.cover.shown = moving;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+}
+
 /// The part of a frame at `bounds` to take a picture of, from its top left,
 /// when `shows` of it is in view.
 fn part(bounds: Bounds<Pixels>, shows: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
@@ -122,7 +183,7 @@ fn part(bounds: Bounds<Pixels>, shows: Bounds<Pixels>) -> Option<Bounds<Pixels>>
         .then(|| Bounds::new(point(px(0.), top), size(bounds.size.width, bottom - top)))
 }
 
-fn image(still: Still) -> Option<Arc<RenderImage>> {
+pub(super) fn image(still: Still) -> Option<Arc<RenderImage>> {
     let image = image::RgbaImage::from_raw(still.width, still.height, still.pixels)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
 }

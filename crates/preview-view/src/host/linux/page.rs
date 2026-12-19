@@ -8,7 +8,7 @@ use std::sync::Arc;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_kit::*;
 use gtk::prelude::*;
-use tern_preview::host::{Detail, Frame, PICTURE};
+use tern_preview::host::{Detail, Frame, PICTURE, Still};
 use tern_preview::wheel::WheelLatch;
 use tern_protocol::preview_automation::Screenshot;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -140,6 +140,41 @@ impl Surface {
     }
 
     fn image(&self) -> Option<Arc<RenderImage>> {
+        let (bgra, width, height, _) = self.pixels()?;
+        let image = image::RgbaImage::from_raw(width, height, bgra)?;
+        Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
+    }
+
+    /// The pixels of `part` of the page, in points from its top left, as many
+    /// as the page is drawn with.
+    pub fn still(&self, part: Frame) -> Option<Still> {
+        let (bgra, width, height, scale) = self.pixels()?;
+        let side = |value: f32, most: u32| ((value * scale).round().max(0.) as u32).min(most);
+        let (left, top) = (side(part.x, width), side(part.y, height));
+        let right = side(part.x + part.width, width);
+        let bottom = side(part.y + part.height, height);
+        if right <= left || bottom <= top {
+            return None;
+        }
+        let row = width as usize * 4;
+        let mut pixels = Vec::with_capacity((right - left) as usize * (bottom - top) as usize * 4);
+        for scanline in bgra
+            .chunks(row)
+            .skip(top as usize)
+            .take((bottom - top) as usize)
+        {
+            pixels.extend_from_slice(scanline.get(left as usize * 4..right as usize * 4)?);
+        }
+        Some(Still {
+            width: right - left,
+            height: bottom - top,
+            pixels,
+        })
+    }
+
+    /// The page as drawn now: its blue, green, red and alpha bytes, its width
+    /// and height in pixels, and how many pixels it has to a point.
+    fn pixels(&self) -> Option<(Vec<u8>, u32, u32, f32)> {
         if !self.visible() || !self.view.is_mapped() {
             return None;
         }
@@ -173,8 +208,7 @@ impl Surface {
             }
             bgra
         };
-        let image = image::RgbaImage::from_raw(width, height, bgra)?;
-        Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
+        Some((bgra, width, height, scale))
     }
 }
 

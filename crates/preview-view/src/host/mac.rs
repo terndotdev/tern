@@ -775,6 +775,32 @@ impl WebView for MacWebView {
         }
     }
 
+    fn presented(&mut self, answer: Answer<()>) {
+        // A web view draws in a process of its own, and what it drew shows a
+        // frame or two later. A picture taken after the screen updates is
+        // ready once it shows; one point of it is enough.
+        // SAFETY: WKSnapshotConfiguration's initializer and properties, on the
+        // main thread.
+        let configuration = unsafe {
+            let configuration = WKSnapshotConfiguration::new(self.delegate.mtm());
+            configuration.setRect(NSRect::new(NSPoint::new(0., 0.), NSSize::new(1., 1.)));
+            configuration.setAfterScreenUpdates(true);
+            configuration
+        };
+        let answer = Cell::new(Some(answer));
+        let taken = RcBlock::new(move |_: *mut NSImage, _: *mut NSError| {
+            if let Some(answer) = answer.take() {
+                let _ = answer.send(Ok(()));
+            }
+        });
+        // SAFETY: a WKWebView method taking a configuration and a block WebKit
+        // copies, on the main thread.
+        unsafe {
+            self.view
+                .takeSnapshotWithConfiguration_completionHandler(Some(&configuration), &taken);
+        }
+    }
+
     fn answer_dialog(&mut self, accept: bool, text: Option<&str>) {
         self.delegate.answer_dialog(accept, text);
     }
