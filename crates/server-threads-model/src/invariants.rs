@@ -8,7 +8,9 @@
 //! thread to a checkpoint decides in `rollback`, where a fresh context starts and what a provider
 //! switch hands over in `switch`, what a title generation reads and its completion writes in
 //! `titles`, how provider-native subagents end and what a single subagent's Stop requires in
-//! `subagents`, and what an adapter event becomes in `ingest`. The thread commands' invariants are in `tern-server-thread-commands-model`.
+//! `subagents`, what an adapter event becomes in `ingest`, what a run decides while its events are
+//! ingested and when it settles in `run`, and what letting go of a provider session decides in
+//! `sessions`. The thread commands' invariants are in `tern-server-thread-commands-model`.
 
 use serde_json::{Value, json};
 
@@ -22,6 +24,8 @@ mod ingest;
 mod reconcile;
 mod recovery;
 mod rollback;
+mod run;
+mod sessions;
 mod side_chat;
 mod start;
 mod subagents;

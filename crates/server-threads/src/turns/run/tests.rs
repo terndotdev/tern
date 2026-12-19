@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 #[tokio::test]
 async fn interrupted_run_control_rolls_back_before_rejecting_poisoned_state() {

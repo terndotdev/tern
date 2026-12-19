@@ -19,6 +19,8 @@
 //! one that is interrupted, fails or is cancelled ends them with it.
 //!
 //! Not ported: inherited background items of earlier runs and workspace handoffs.
+//!
+//! What a run decides from what it reads is `tern_server_threads_model`'s `turns::run`.
 
 use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -27,106 +29,56 @@ use std::time::Instant;
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use tern_server_provider::failure::terminal_failure;
 use tokio::sync::oneshot;
 
+use tern_server_threads_model::turns::run::{
+    self as decide, Derive, Outlived, Settled, ended_early, ended_early_message, snapshot_key,
+};
+
 use super::batch::{Batch, Outcome, Priority};
-use super::children::{self, Children, Identity, Routing};
+use super::children::{self, Children, Routing};
 use super::ids;
-use super::ingest::{self, Input};
-use super::schemas::ordered;
+use super::ingest;
 use super::start::{run_current, write_events};
 use super::stream::{Filter, Mode};
-use super::write::{self, Domain, Writer};
+use super::write::{self, Writer};
 use super::{Session, Turns};
-use crate::threads::decide::Effect;
 use crate::threads::thread::iso;
+
+pub(super) use tern_server_threads_model::turns::run::Run;
 
 #[cfg(test)]
 mod tests;
 
-/// `RUN_STOPPED_BY_PROVIDER_REASON`.
-const STOPPED_BY_PROVIDER: &str = "Stopped by the provider";
-
 /// The most snapshots a stream holds before it waits for their outcomes.
 const MAX_PENDING: usize = 64;
 
-/// The run under way, as the running transition wrote it.
-#[derive(Clone)]
-pub(super) struct Run {
-    pub thread_id: String,
-    pub run: Map<String, Value>,
-    pub attempt: Map<String, Value>,
-    pub root_node: Map<String, Value>,
-    pub scope_id: String,
-    pub provider_thread_id: String,
-    pub provider_thread: Map<String, Value>,
-    pub instance_id: String,
-    pub session_id: String,
-    pub delegated: bool,
-    /// The child threads and provider threads of the thread's completed native subagents,
-    /// which this run takes if the provider resumes them.
-    pub related_threads: Vec<String>,
-    pub related_provider_threads: Vec<String>,
-}
+/// What a settlement derives from the run, as the provider's ids and failures shape it.
+const DERIVE: Derive = Derive {
+    run_signal_item: ids::run_signal_item,
+    provider_item: ids::provider_item,
+    failure: |failure| terminal_failure(failure).into_owned(),
+};
 
-impl Run {
-    fn reload(&self, transaction: &Transaction<'_>) -> rusqlite::Result<Self> {
-        use super::start::payload;
-        let load = |table, key, id| {
-            payload(transaction, table, key, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
-        };
-        Ok(Self {
-            run: load("runs", "run_id", self.id())?,
-            attempt: load("run_attempts", "attempt_id", self.attempt_id())?,
-            root_node: load("nodes", "node_id", self.root_id())?,
-            provider_thread: load(
-                "provider_threads",
-                "provider_thread_id",
-                &self.provider_thread_id,
-            )?,
-            ..self.clone()
-        })
-    }
-
-    fn id(&self) -> &str {
-        self.run["id"].as_str().unwrap_or_default()
-    }
-
-    fn root_id(&self) -> &str {
-        self.root_node["id"].as_str().unwrap_or_default()
-    }
-
-    fn attempt_id(&self) -> &str {
-        self.attempt["id"].as_str().unwrap_or_default()
-    }
-
-    fn identity(&self) -> Identity<'_> {
-        Identity {
-            thread_id: &self.thread_id,
-            run_id: self.id(),
-            attempt_id: self.attempt_id(),
-            provider_thread_id: &self.provider_thread_id,
-        }
-    }
-
-    fn owner(&self) -> children::Owner<'_> {
-        children::Owner {
-            thread_id: &self.thread_id,
-            run_id: self.id(),
-            provider_instance_id: &self.instance_id,
-        }
-    }
-
-    fn input(&self) -> Input<'_> {
-        Input {
-            thread_id: &self.thread_id,
-            run_id: Some(self.id()),
-            node_id: Some(self.root_id()),
-            provider_instance_id: &self.instance_id,
-        }
-    }
+/// The run as stored now, for a settlement that cannot trust the state it held.
+fn reload(run: &Run, transaction: &Transaction<'_>) -> rusqlite::Result<Run> {
+    use super::start::payload;
+    let load = |table, key, id| {
+        payload(transaction, table, key, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
+    };
+    Ok(Run {
+        run: load("runs", "run_id", run.id())?,
+        attempt: load("run_attempts", "attempt_id", run.attempt_id())?,
+        root_node: load("nodes", "node_id", run.root_id())?,
+        provider_thread: load(
+            "provider_threads",
+            "provider_thread_id",
+            &run.provider_thread_id,
+        )?,
+        ..run.clone()
+    })
 }
 
 /// What ingestion keeps between events.
@@ -172,22 +124,6 @@ fn lock(state: &Mutex<State>) -> rusqlite::Result<MutexGuard<'_, State>> {
     })
 }
 
-/// The entity key of a snapshot the batcher takes, or `None` for a control.
-fn snapshot_key(event: &Value) -> Option<String> {
-    let entity = match event["type"].as_str()? {
-        "node.updated" => &event["node"],
-        "message.updated" => &event["message"],
-        "turn_item.updated" => &event["turnItem"],
-        "plan.updated" => &event["plan"],
-        _ => return None,
-    };
-    Some(format!(
-        "{}:{}",
-        event["type"].as_str().unwrap_or_default(),
-        entity["id"].as_str().unwrap_or_default()
-    ))
-}
-
 /// Starts ingesting the session's events for `run`, from now on.
 pub(super) fn execute(turns: Arc<Turns>, session: Arc<Session>, run: Run, mode: Mode) {
     let started = Instant::now();
@@ -205,30 +141,16 @@ pub(super) fn execute(turns: Arc<Turns>, session: Arc<Session>, run: Run, mode: 
     ));
 }
 
-/// `routeEvent`: whether the run takes the event. A child another run took over stops counting
-/// here.
+/// `routeEvent`: whether the run takes the event (`turns::run::route`). The terminal a turn that
+/// failed to start published (`start.rs`) settles it.
 fn route(state: &mut State, run: &Run, event: &Value) -> bool {
-    // A turn that failed to start ends with the terminal its start published (`start.rs`), which
-    // names no provider turn the session reported. Upstream settles that run with it directly
-    // (`makeFailedTerminalEvent`), not through `routeProviderEvent`.
-    if event["type"] == "turn.terminal"
-        && event["providerTurnId"].as_str() == Some(state.failed_turn_id.as_str())
-    {
-        state.routing.root_turn_ended = true;
-        return true;
-    }
-    let identity = run.identity();
-    let child = event["subagent"]["childThreadId"].as_str();
-    let owned_before = event["type"] == "subagent.updated"
-        && child.is_some_and(|child| state.routing.owned_thread_ids.contains(child));
-    let accepted = state.routing.route(event, &identity);
-    if owned_before && child.is_some_and(|child| !state.routing.owned_thread_ids.contains(child)) {
-        let State {
-            routing, children, ..
-        } = state;
-        children.detach(&event["subagent"], routing);
-    }
-    accepted
+    let State {
+        routing,
+        children,
+        failed_turn_id,
+        ..
+    } = state;
+    decide::route(routing, children, failed_turn_id, &run.identity(), event)
 }
 
 /// What wakes the stream.
@@ -333,14 +255,7 @@ async fn consume(
             settled?;
             // A turn that starts running takes the steers parked for it.
             let started_attempt = match &signal {
-                Signal::Event(event)
-                    if event["type"] == "provider_turn.updated"
-                        && event["providerTurn"]["status"] == "running" =>
-                {
-                    event["providerTurn"]["runAttemptId"]
-                        .as_str()
-                        .map(str::to_owned)
-                }
+                Signal::Event(event) => decide::started_attempt(event),
                 _ => None,
             };
             let written = match signal {
@@ -403,11 +318,7 @@ async fn consume(
     let (state, ended, finalized, broken, poisoned) = match lock(&state) {
         Ok(mut held) => {
             held.runtime_lost = lost;
-            let broken = held
-                .terminal
-                .as_ref()
-                .is_some_and(|terminal| terminal["threadDisposition"] == "broken")
-                || held.latest_provider_thread["status"] == "error";
+            let broken = decide::broken(held.terminal.as_ref(), &held.latest_provider_thread);
             (
                 state.clone(),
                 held.terminal.is_none(),
@@ -442,22 +353,9 @@ async fn consume(
     }
     if ended || ingestion.is_err() {
         // A lost session or a failed write: the run would never settle.
-        let message = if ingestion.is_err() || poisoned {
-            "The server could not process the provider's turn events."
-        } else {
-            "Provider event stream ended without a root terminal."
-        };
+        let message = ended_early_message(ingestion.is_err() || poisoned);
         tracing::warn!(run = run.id(), message, "a run's ingestion ended early");
-        let terminal = json!({
-            "type": "turn.terminal",
-            "driver": run.provider_thread["driver"],
-            "status": "failed",
-            "providerThreadId": run.provider_thread_id,
-            "providerTurnId": format!("ingest-failure:{}", run.id()),
-            "failureItemOrdinal": 1,
-            "threadDisposition": "reusable",
-            "failure": { "class": "unknown", "message": message, "code": null, "retryable": null },
-        });
+        let terminal = ended_early(&run, message);
         let written = control(
             &turns,
             &run,
@@ -476,7 +374,7 @@ async fn consume(
                 // The previous transaction may have rolled back after setting this flag.
                 state.finalized = false;
                 if poisoned {
-                    let stored = run.reload(transaction)?;
+                    let stored = reload(run, transaction)?;
                     state.latest_provider_thread = stored.provider_thread.clone();
                     process(transaction, batch, &stored, state, &terminal)
                 } else {
@@ -513,13 +411,13 @@ async fn consume(
         (state.queued_effects, status)
     };
     // Before its queue moves: a continuation that failed to start still owes the turn.
-    if status.as_deref() == Some("failed") {
+    if decide::retries_continuation(status.as_deref()) {
         turns.retry_continuation_start(&run.thread_id, run.id());
     }
     // A completed run's queue starts once its checkpoint is recorded.
-    if let Some(status) = status.filter(|status| status != "completed") {
+    if let Some(failed) = decide::queue_now(status.as_deref()) {
         let options = super::queue::Options {
-            failed_run_id: (status == "failed").then(|| run.id().to_owned()),
+            failed_run_id: failed.then(|| run.id().to_owned()),
             ended_run_id: Some(run.id().to_owned()),
             ..Default::default()
         };
@@ -586,24 +484,14 @@ async fn control(
     .map_err(|error| error.to_string())
 }
 
-/// `shouldStopProviderEventIngestion`: the root turn ended and the turns it drives settled, and
-/// no background work it tracks or its provider thread reports is left.
+/// `shouldStopProviderEventIngestion` (`turns::run::should_stop`).
 fn should_stop(state: &State) -> bool {
-    let Some(terminal) = &state.terminal else {
-        return false;
-    };
-    if !state.children.agent_turns_settled(terminal) {
-        return false;
-    }
-    if terminal["status"] != "completed" && !children::children_continue(terminal) {
-        // A failed turn can leave background work running in a live provider process.
-        return terminal["status"] != "failed" || state.owner_lost || !state.pending_work;
-    }
-    // A run whose ownership moved on still waits for its own children's late reports.
-    if state.children.holds_stream() {
-        return false;
-    }
-    state.owner_lost || !state.pending_work
+    decide::should_stop(
+        state.terminal.as_ref(),
+        &state.children,
+        state.owner_lost,
+        state.pending_work,
+    )
 }
 
 /// `ingestEvent`: one event of the stream, in the caller's transaction.
@@ -614,27 +502,14 @@ fn process(
     state: &mut State,
     event: &Value,
 ) -> rusqlite::Result<()> {
-    let mut missing_status;
-    let event = if event["type"] == "turn.terminal" && !event["status"].is_string() {
-        missing_status = event.clone();
-        missing_status["status"] = json!("failed");
-        &missing_status
-    } else {
-        event
-    };
+    let event = decide::with_status(event);
+    let event: &Value = &event;
     let now = Timestamp::now().as_millisecond();
     let delivered = state.filter.filter(event, now);
     let mut stored = 0;
     if let Some(delivered) = &delivered {
         stored = ingest_delivered(transaction, batch, run, state, event, delivered)?;
-    } else if event["type"] == "turn_item.updated"
-        && matches!(
-            event["turnItem"]["type"].as_str(),
-            Some("assistant_message" | "reasoning")
-        )
-        && event["turnItem"]["streaming"] == true
-    {
-        let item = &event["turnItem"];
+    } else if let Some(item) = decide::held_streaming_item(event) {
         let id = item["id"].as_str().unwrap_or_default();
         if !state.reserved.contains(id) {
             write::allocate(
@@ -648,15 +523,9 @@ fn process(
             state.reserved.insert(id.to_owned());
         }
     }
-    if event["type"] == "provider_thread.updated"
-        && event["providerThread"]["id"] == run.provider_thread_id.as_str()
-        && stored > 0
-    {
-        state.latest_provider_thread = adapter_thread(run, &event["providerThread"]);
-        state.pending_work = event["pendingBackgroundWork"] == true
-            || event["providerThread"]["pendingBackgroundTasks"]
-                .as_array()
-                .is_some_and(|tasks| !tasks.is_empty());
+    if decide::root_thread_update(run, event) && stored > 0 {
+        state.latest_provider_thread = decide::adapter_thread(run, &event["providerThread"]);
+        state.pending_work = decide::reports_pending_work(event);
     }
     if event["type"] == "turn.terminal" {
         state.terminal = Some(event.clone());
@@ -668,25 +537,6 @@ fn process(
     } = state;
     children.track(event, delivered.is_some(), &run.identity(), routing);
     Ok(())
-}
-
-/// The adapter's provider thread as upstream holds it in process. The bridge decodes the turn's
-/// input, which adds `pendingBackgroundTasks` and `goal` to a running thread that had neither, and
-/// the adapter spreads that thread into its updates. Upstream's adapter gets the thread
-/// undecoded, so a default the running thread lacked is not there. Claude's adapter sets both on
-/// every thread it reports (its task list, and the goal it tracks from the turn's input,
-/// `goalsByNativeThread`), so its thread stays as it came.
-fn adapter_thread(run: &Run, thread: &Value) -> Map<String, Value> {
-    let mut thread = thread.as_object().cloned().unwrap_or_default();
-    if thread.get("driver").and_then(Value::as_str) == Some("claudeAgent") {
-        return thread;
-    }
-    for (key, default) in [("pendingBackgroundTasks", json!([])), ("goal", Value::Null)] {
-        if !run.provider_thread.contains_key(key) && thread.get(key) == Some(&default) {
-            thread.shift_remove(key);
-        }
-    }
-    thread
 }
 
 /// `ingestDelivered`: the event's domain events, with the root provider thread's guard. Returns
@@ -703,9 +553,7 @@ fn ingest_delivered(
     if events.is_empty() {
         return Ok(0);
     }
-    let root_thread_update = event["type"] == "provider_thread.updated"
-        && event["providerThread"]["id"] == run.provider_thread_id.as_str();
-    if root_thread_update {
+    if decide::root_thread_update(run, event) {
         if state.root_terminal_seen {
             if !owns_provider_thread(transaction, run)? {
                 state.owner_lost = true;
@@ -728,10 +576,7 @@ fn ingest_delivered(
     };
     let writers = vec![writer; events.len()];
     write_events(transaction, batch, &mut events, &writers)?;
-    if delivered["type"] == "turn.terminal"
-        && delivered["status"] == "failed"
-        && delivered["failure"]["class"] == "usage_limit"
-    {
+    if decide::usage_limit_reached(delivered) {
         state.refresh_usage = Some(UsageRefresh::LimitReached);
     }
     let mut followed = ingest::follow_up(transaction, &run.input(), delivered, &events)?;
@@ -742,7 +587,8 @@ fn ingest_delivered(
     Ok(events.len())
 }
 
-/// `writeIfProviderThreadOwner`: the run's attempt is active and the thread's last run is this.
+/// `writeIfProviderThreadOwner`: the run's attempt is active and the thread's last run is this
+/// (`turns::run::owns_provider_thread`).
 fn owns_provider_thread(transaction: &Transaction<'_>, run: &Run) -> rusqlite::Result<bool> {
     let current: Option<(Option<String>, Option<i64>)> = transaction
         .prepare_cached(
@@ -755,9 +601,12 @@ fn owns_provider_thread(transaction: &Transaction<'_>, run: &Run) -> rusqlite::R
             Ok((row.get(0)?, row.get(1)?))
         })
         .optional()?;
-    Ok(current.is_some_and(|(attempt, ordinal)| {
-        attempt.as_deref() == Some(run.attempt_id()) && ordinal == run.run["ordinal"].as_i64()
-    }))
+    Ok(decide::owns_provider_thread(
+        run,
+        current
+            .as_ref()
+            .map(|(attempt, ordinal)| (attempt.as_deref(), *ordinal)),
+    ))
 }
 
 /// `flushIdleAssistantText`: the held snapshots due now, delivered whole.
@@ -772,12 +621,8 @@ fn flush_idle(
     }
     let now = Timestamp::now().as_millisecond();
     for event in state.filter.take_idle_flushes(now) {
-        let thread = match event["type"].as_str() {
-            Some("message.updated") => &event["message"]["threadId"],
-            _ => &event["turnItem"]["threadId"],
-        };
         // Settling the root run closed its messages; only children may still stream.
-        if state.finalized && thread == run.thread_id.as_str() {
+        if decide::closed_by_settlement(run, state.finalized, &event) {
             continue;
         }
         // The held text's child may have gone to another run since it arrived.
@@ -794,7 +639,8 @@ fn flush_idle(
 }
 
 /// `writeFinalRunEvents`: the attempt, the run and its root node settled with the turn's status,
-/// the provider thread idle, and the checkpoint effect, if the run is still running.
+/// the provider thread idle, and the checkpoint effect, if the run is still running
+/// (`turns::run::final_events`).
 fn finalize(
     transaction: &Transaction<'_>,
     batch: &mut Batch,
@@ -806,8 +652,8 @@ fn finalize(
         return Ok(());
     }
     state.finalized = true;
-    let status = terminal["status"].as_str().unwrap_or("failed");
-    let ends_children = children::ends_children(status) && !children::children_continue(terminal);
+    let status = decide::status(terminal);
+    let ends_children = decide::ends_open_children(terminal);
     if ends_children {
         // Its children can no longer stream.
         state.idle_closed = true;
@@ -825,98 +671,23 @@ fn finalize(
         return Ok(());
     }
     let completed_at = iso(Timestamp::now().as_millisecond());
-    let settled = |payload: &Map<String, Value>| {
-        let mut payload = payload.clone();
-        payload.insert("status".into(), json!(status));
-        payload.insert("completedAt".into(), json!(completed_at));
-        payload
-    };
-    let attempt = settled(&run.attempt);
-    let mut finished_run = settled(&run.run);
-    finished_run.shift_remove("delegatedCompletion");
-    if status == "failed" {
-        finished_run.insert(
-            "failure".into(),
-            terminal_failure(&terminal["failure"]).into_owned(),
-        );
-    }
-    let mut root = settled(&run.root_node);
-    root.insert("checkpointScopeId".into(), json!(run.scope_id));
-    let mut provider_thread = state.latest_provider_thread.clone();
-    let thread_status = if terminal["threadDisposition"] == "broken" {
-        "error"
+    // The child work the terminal ends is no longer the run's to track.
+    let open = if ends_children {
+        std::mem::take(&mut state.children.open)
     } else {
-        "idle"
+        children::Open::default()
     };
-    provider_thread.insert("status".into(), json!(thread_status));
-    provider_thread.insert("updatedAt".into(), json!(completed_at));
-    let run_scoped = |kind: &'static str, payload: Map<String, Value>| Domain {
-        kind,
-        thread_id: run.thread_id.clone(),
-        run_id: Some(run.id().to_owned()),
-        node_id: Some(run.root_id().to_owned()),
-        provider_instance_id: Some(run.instance_id.clone()),
-        occurred_at: completed_at.clone(),
-        payload,
-        ..Domain::default()
-    };
-    // A run signal item: why the run stopped, after its attempt settles.
-    let signal = |signal: &str,
-                  parent: Value,
-                  status: &str,
-                  title: &str,
-                  kind: &str,
-                  fields: &[(&str, Value)]| {
-        let mut item = ordered(&[
-            ("id", json!(ids::run_signal_item(run.id(), signal))),
-            ("threadId", json!(run.thread_id)),
-            ("runId", json!(run.id())),
-            ("nodeId", json!(run.root_id())),
-            ("providerThreadId", json!(run.provider_thread_id)),
-            ("providerTurnId", run.root_node["providerTurnId"].clone()),
-            ("nativeItemRef", Value::Null),
-            ("parentItemId", parent),
-            (
-                "ordinal",
-                json!(run.run["ordinal"].as_i64().unwrap_or(0) * 100 + 98),
-            ),
-            ("status", json!(status)),
-            ("title", json!(title)),
-            ("startedAt", json!(completed_at)),
-            ("completedAt", json!(completed_at)),
-            ("updatedAt", json!(completed_at)),
-            ("type", json!(kind)),
-        ]);
-        for (key, value) in fields {
-            item.insert((*key).to_owned(), value.clone());
-        }
-        run_scoped("turn-item.updated", item)
-    };
-    let mut events = if ends_children && !state.children.open.is_empty() {
-        children::cascade(&run.owner(), &state.children.open, status, &completed_at)
-    } else {
-        Vec::new()
-    };
-    if ends_children {
-        state.children.open = children::Open::default();
-    }
-    // `interruptLostToolCalls`: tool calls on the root thread only the lost process could end.
-    if state.runtime_lost {
-        let calls = stored_open_items(
+    let lost_calls = if state.runtime_lost {
+        stored_open_items(
             transaction,
             &run.thread_id,
             &state.children.open_root_tool_calls,
-        )?;
-        events.extend(
-            calls
-                .into_iter()
-                .map(|item| lost_tool_call(run, item, &completed_at)),
-        );
-    }
-    events.push(run_scoped("run-attempt.updated", attempt));
-    if status == "interrupted" {
-        // The reason Stop gave, else the provider's.
-        let requested: Option<String> = transaction
+        )?
+    } else {
+        Vec::new()
+    };
+    let interrupt_request = if status == "interrupted" {
+        transaction
             .prepare_cached(
                 "SELECT json_extract(payload_json, '$.message') \
                  FROM orchestration_v2_projection_turn_items \
@@ -924,75 +695,29 @@ fn finalize(
             )?
             .query_row([run.thread_id.as_str(), run.id()], |row| row.get(0))
             .optional()?
-            .flatten();
-        let reason = requested
-            .or_else(|| terminal["reason"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| STOPPED_BY_PROVIDER.to_owned());
-        events.push(signal(
-            "interrupt-result",
-            json!(ids::run_signal_item(run.id(), "interrupt-request")),
-            "interrupted",
-            "Interrupted",
-            "run_interrupt_result",
-            &[("message", json!(reason))],
-        ));
-    }
-    if status == "completed"
-        && let Some(reason) = terminal["reason"].as_str()
-    {
-        events.push(signal(
-            "provider-stop-reason",
-            Value::Null,
-            "completed",
-            "Stopped by the provider",
-            "system_notice",
-            &[("level", json!("warning")), ("message", json!(reason))],
-        ));
-    }
-    if status == "failed" && terminal["failureItemPersisted"] == false {
-        events.push(run_scoped(
-            "turn-item.updated",
-            ingest::failure_item(
-                &run.thread_id,
-                run.id(),
-                run.root_id(),
-                terminal,
-                &completed_at,
-            ),
-        ));
-    }
-    events.extend([
-        run_scoped("run.updated", finished_run),
-        run_scoped("node.updated", root),
-        Domain {
-            kind: "provider-thread.updated",
-            thread_id: run.thread_id.clone(),
-            provider_instance_id: Some(run.instance_id.clone()),
-            occurred_at: completed_at.clone(),
-            payload: provider_thread,
-            ..Domain::default()
+            .flatten()
+    } else {
+        None
+    };
+    let mut events = decide::final_events(
+        run,
+        Settled {
+            terminal,
+            latest_provider_thread: &state.latest_provider_thread,
+            open: &open,
+            lost_calls,
+            interrupt_request,
+            completed_at: &completed_at,
         },
-    ]);
+        &DERIVE,
+    );
     let writers = vec![Writer::default(); events.len()];
     write_events(transaction, batch, &mut events, &writers)?;
-    if status == "completed" {
+    if decide::refreshes_usage(status) {
         state.refresh_usage = Some(UsageRefresh::Completed);
     }
-    if matches!(status, "completed" | "interrupted" | "cancelled") {
-        let command_id = format!("command:effect:checkpoint.capture:{}", run.id());
-        crate::threads::effects::enqueue(
-            transaction,
-            &command_id,
-            &run.thread_id,
-            &[Effect {
-                id: format!("effect:checkpoint.capture:{}", run.id()),
-                request: json!({
-                    "type": "checkpoint.capture",
-                    "runId": run.id(),
-                    "scopeId": run.scope_id,
-                }),
-            }],
-        )?;
+    if let Some((command_id, effect)) = decide::checkpoint(run, status) {
+        crate::threads::effects::enqueue(transaction, &command_id, &run.thread_id, &[effect])?;
         state.queued_effects = true;
     }
     Ok(())
@@ -1021,26 +746,6 @@ fn stored_open_items(
                 .filter_map(|row| serde_json::from_str(&row).ok())
                 .collect()
         })
-}
-
-/// A tool call the lost process left open, interrupted.
-fn lost_tool_call(run: &Run, mut item: Map<String, Value>, at: &str) -> Domain {
-    item.insert("status".into(), json!("interrupted"));
-    item.insert("completedAt".into(), json!(at));
-    item.insert("updatedAt".into(), json!(at));
-    Domain {
-        kind: "turn-item.updated",
-        thread_id: item["threadId"]
-            .as_str()
-            .unwrap_or(&run.thread_id)
-            .to_owned(),
-        run_id: Some(item["runId"].as_str().unwrap_or(run.id()).to_owned()),
-        node_id: item["nodeId"].as_str().map(str::to_owned),
-        provider_instance_id: Some(run.instance_id.clone()),
-        occurred_at: at.to_owned(),
-        payload: item,
-        ..Domain::default()
-    }
 }
 
 /// `endWorkLostAfterRootRun`: the subagents and root tool calls that outlived the root run die
@@ -1073,42 +778,22 @@ fn end_work_lost(
     for subagent in subagents {
         let id = subagent["id"].as_str().unwrap_or_default();
         let child = subagent["childThreadId"].as_str();
-        let mut single = children::Open::default();
-        single.subagents.insert(id.to_owned(), subagent.clone());
-        if let Some(item) = open.turn_items.get(id)
-            && let Some(stored) = stored_open_items(
+        let item = match open.turn_items.get(id) {
+            Some(item) => stored_open_items(
                 transaction,
                 item["threadId"].as_str().unwrap_or_default(),
                 &[item["id"].as_str().unwrap_or_default().to_owned()],
             )?
-            .pop()
-            && stored.get("type") == Some(&json!("subagent"))
-        {
-            single
-                .turn_items
-                .insert(id.to_owned(), Value::Object(stored));
-        }
-        if let Some(child) = child {
-            let items: Vec<String> = open
-                .child_turn_items
-                .iter()
-                .filter(|(_, item)| item["threadId"] == child)
-                .map(|(id, _)| id.clone())
-                .collect();
-            for item in stored_open_items(transaction, child, &items)? {
-                let key = item["id"].as_str().unwrap_or_default().to_owned();
-                single.child_turn_items.insert(key, Value::Object(item));
+            .pop(),
+            None => None,
+        };
+        let child_items = match child {
+            Some(child) => {
+                stored_open_items(transaction, child, &decide::child_items(&open, child))?
             }
-            single.linked_child_thread_ids.push(child.to_owned());
-        }
-        let nodes: Vec<String> = open
-            .nodes
-            .iter()
-            .filter(|(node_id, node)| {
-                node_id.as_str() == id || (child.is_some() && node["threadId"].as_str() == child)
-            })
-            .map(|(node_id, _)| node_id.clone())
-            .collect();
+            None => Vec::new(),
+        };
+        let nodes = decide::subagent_nodes(&open, id, child);
         let nodes = Value::from(nodes).to_string();
         let stored_nodes: Vec<Value> = transaction
             .prepare_cached(
@@ -1121,14 +806,19 @@ fn end_work_lost(
             .into_iter()
             .filter_map(decode)
             .collect();
-        for node in stored_nodes {
-            let key = node["id"].as_str().unwrap_or_default().to_owned();
-            single.nodes.insert(key, node);
-        }
-        events.extend(children::cascade(&run.owner(), &single, "failed", &at));
+        events.extend(decide::end_outlived(
+            run,
+            Outlived {
+                subagent,
+                item,
+                child_items,
+                nodes: stored_nodes,
+            },
+            &at,
+        ));
     }
     for call in stored_open_items(transaction, &run.thread_id, &root_calls)? {
-        events.push(lost_tool_call(run, call, &at));
+        events.push(decide::lost_tool_call(run, call, &at));
     }
     if events.is_empty() {
         return Ok(());
