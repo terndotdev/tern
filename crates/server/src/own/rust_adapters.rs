@@ -63,6 +63,7 @@ pub(super) fn registry(
         },
         sink,
     );
+    adapter.enable_shadow(own.base_dir().to_owned(), Arc::downgrade(&own.settings));
     adapter.refuse_incompatible(started.codex.refusal());
     // A managed instance's sign-in change stops its app-servers, which ran on the old sign-in.
     let stopping = Arc::downgrade(&adapter);

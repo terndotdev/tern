@@ -15,7 +15,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, broadcast};
 
 use crate::methods::{Capabilities, ClientInfo, Initialize};
-use crate::provider::managed::Binding;
+use crate::provider::{managed::Binding, shadow};
 use crate::{Error, Event, Session};
 
 mod capabilities;
@@ -24,6 +24,8 @@ mod mcp_sign_in;
 mod prompt;
 mod requests;
 mod runtime;
+#[cfg(test)]
+mod shadow_tests;
 mod thread_config;
 
 const NAME: &str = "codex";
@@ -100,6 +102,7 @@ struct Adapter {
     sink: EventSink,
     processes: Mutex<HashMap<String, Weak<Process>>>,
     compatibility: std::sync::OnceLock<Compatibility>,
+    shadow: std::sync::OnceLock<shadow::Source>,
 }
 
 struct Process {
@@ -108,6 +111,7 @@ struct Process {
     // the channel also closes every session that reads it.
     events: broadcast::Receiver<Arc<Event>>,
     live: Arc<std::sync::atomic::AtomicBool>,
+    shadow: Option<shadow::Binding>,
     managed: bool,
     binding: Option<Binding>,
     instance: String,
@@ -133,8 +137,23 @@ impl CodexAdapter {
                 sink,
                 processes: Mutex::default(),
                 compatibility: std::sync::OnceLock::new(),
+                shadow: Default::default(),
             }),
         })
+    }
+
+    /// Supply the server's own installation and settings, never a caller's path.
+    pub fn enable_shadow(
+        &self,
+        base: std::path::PathBuf,
+        settings: Weak<tern_server_store::settings::Settings>,
+    ) {
+        let _ = self.inner.shadow.set(shadow::Source {
+            base,
+            settings,
+            #[cfg(test)]
+            fixture: None,
+        });
     }
 
     /// Refuses, at its handshake, an app-server whose version `compatibility` says does not work.
@@ -252,7 +271,11 @@ impl Adapter {
         let thread_config = thread_config::ThreadConfig::from_session(&mut input);
         let id = required(&input, "providerSessionId")?.to_owned();
         let cwd = required(&input["runtimePolicy"], "cwd")?;
-        let process = self.process(&instance, cwd).await?;
+        let process = if shadow::reserved(&instance) {
+            self.shadow_process(&instance).await?
+        } else {
+            self.process(&instance, cwd).await?
+        };
         let now = format!("{:.3}", jiff::Timestamp::now());
         let opened = Opened {
             provider_session: Map::from_iter([
@@ -286,7 +309,7 @@ impl Adapter {
     }
 
     async fn process(&self, id: &str, cwd: &str) -> Result<Arc<Process>, AdapterError> {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::Ordering;
         let mut processes = self.processes.lock().await;
         if let Some(process) = processes.get(id).and_then(Weak::upgrade)
             && process.live.load(Ordering::Acquire)
@@ -321,7 +344,7 @@ impl Adapter {
         };
         let command = spawn_command(&binary, &args, home.as_deref(), &environment, cwd, managed)?;
         let zone = crate::failure::time_zone(&environment);
-        let (session, initialized, mut incoming) = Session::open_with_guard(
+        let opened = Session::open_with_guard(
             command,
             lease.map(|lease| Box::new(lease) as Box<dyn Send>),
             Initialize {
@@ -338,6 +361,46 @@ impl Adapter {
         )
         .await
         .map_err(native_error)?;
+        let process = self.connect(id, opened, managed, binding, zone, None)?;
+        processes.insert(id.to_owned(), Arc::downgrade(&process));
+        Ok(process)
+    }
+
+    async fn shadow_process(&self, id: &str) -> Result<Arc<Process>, AdapterError> {
+        let source = self.shadow.get().ok_or(AdapterError::Closed)?;
+        let lease = source
+            .acquire(id)
+            .await
+            .map_err(|_| failure(shadow::FAILED))?;
+        let opened = lease
+            .open(&self.host.version)
+            .await
+            .map_err(|_| failure(shadow::FAILED))?;
+        lease
+            .verify(opened.0.client(), false)
+            .await
+            .map_err(|_| failure(shadow::FAILED))?;
+        self.connect(
+            id,
+            opened,
+            false,
+            None,
+            jiff::tz::TimeZone::system(),
+            Some(lease.binding()),
+        )
+    }
+
+    fn connect(
+        &self,
+        id: &str,
+        opened: (Session, crate::methods::Initialized, crate::Incoming),
+        managed: bool,
+        binding: Option<Binding>,
+        zone: jiff::tz::TimeZone,
+        shadow: Option<shadow::Binding>,
+    ) -> Result<Arc<Process>, AdapterError> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (session, initialized, mut incoming) = opened;
         if let Some(detail) = self
             .compatibility
             .get()
@@ -357,6 +420,7 @@ impl Adapter {
             session: session.clone(),
             events,
             live: live.clone(),
+            shadow,
             managed,
             binding,
             instance: id.to_owned(),
@@ -405,12 +469,24 @@ impl Adapter {
             }
             live.store(false, Ordering::Release);
         });
-        processes.insert(id.to_owned(), Arc::downgrade(&process));
         Ok(process)
     }
 }
 
 impl Process {
+    async fn check_turn(&self) -> Result<(), AdapterError> {
+        if let Some(binding) = &self.shadow {
+            binding
+                .lease
+                .upgrade()
+                .ok_or(AdapterError::Closed)?
+                .verify(self.session.client(), true)
+                .await
+                .map_err(|_| failure(shadow::FAILED))?;
+        }
+        Ok(())
+    }
+
     fn account_limits(&self) -> std::sync::MutexGuard<'_, AccountLimits> {
         self.usage
             .lock()
@@ -473,7 +549,7 @@ impl Process {
             }
         }
         stored.latest = Some((snapshot, limits.clone()));
-        if !self.managed {
+        if !self.managed && self.shadow.is_none() {
             (self.publish_account)(&self.instance, json!({"usageLimits": limits}));
         }
         true
@@ -554,7 +630,7 @@ fn spawn_command(
 }
 
 /// The version in `initialize`'s `userAgent` (`codex_cli_rs/0.166.0 (...)`).
-fn handshake_version(user_agent: &str) -> Option<String> {
+pub(crate) fn handshake_version(user_agent: &str) -> Option<String> {
     let (_, rest) = user_agent.split_once('/')?;
     let version: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
     (!version.is_empty()).then_some(version)

@@ -438,6 +438,7 @@ fn remove_directory(directory: &Path, protected: &[PathBuf]) -> Result<(), Error
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     }
+    let _exclusive = super::shadow::maintenance(directory)?;
     let managed = fs::canonicalize(directory)?;
     for path in protected {
         let absolute = std::path::absolute(path)?;

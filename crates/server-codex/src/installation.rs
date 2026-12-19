@@ -5,6 +5,8 @@ mod archive;
 mod local;
 mod release;
 mod service;
+mod shadow;
+pub use shadow::ShadowRuntime;
 
 pub use local::LocalCodex;
 pub use service::{InstallOffer, InstallState, Installer, Lease, Phase};
@@ -299,6 +301,7 @@ fn activate(
     release: &Release,
     staged: Option<Staged>,
 ) -> Result<Executable, Error> {
+    let _exclusive = shadow::maintenance(directory)?;
     let destination = directory.join(release.version());
     if let Some(staged) = staged {
         let runtime = staged.directory.path().join("runtime");
@@ -388,4 +391,4 @@ async fn probe_output(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

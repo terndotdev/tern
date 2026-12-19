@@ -22,5 +22,6 @@ pub mod models;
 pub mod oauth;
 pub mod probe;
 pub mod settings;
+pub mod shadow;
 pub mod status;
 pub mod usage;

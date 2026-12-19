@@ -148,7 +148,18 @@ impl Runtime {
                         let Some(runtime) = state.upgrade() else {
                             return;
                         };
-                        for event in runtime.project(event.as_ref()).await {
+                        let events = runtime.project(event.as_ref()).await;
+                        let retire = runtime.process.shadow.is_some()
+                            && events
+                                .iter()
+                                .any(|event| matches!(event, ProviderEvent::TurnTerminal(_)));
+                        if retire {
+                            // Close the native thread before announcing idle. A later turn
+                            // must reopen this exact thread under a fresh home lease.
+                            let mut state = runtime.state.lock().await;
+                            runtime.retire(&mut state).await;
+                        }
+                        for event in events {
                             match runtime.with_reset(event) {
                                 Reset::Known(event) => {
                                     if !send(event).await {
@@ -163,6 +174,12 @@ impl Runtime {
                                     }
                                 }
                             }
+                        }
+                        if retire {
+                            if let Some(terminal) = held.take() {
+                                send(terminal.await).await;
+                            }
+                            return;
                         }
                     }
                     Err(broadcast::error::RecvError::Closed) => break None,
@@ -201,11 +218,31 @@ impl Runtime {
             let _ = sink.send(SessionEvent::Ended { session_id, error }).await;
         })
         .abort_handle();
-        Arc::new(Self {
+        let runtime = Arc::new(Self {
             shared,
             opened,
             reader: Arc::new(reader),
-        })
+        });
+        if runtime.shared.process.shadow.is_some() {
+            // Opening a session need not be followed by a turn. Don't let a
+            // preloaded thread block terminal login indefinitely.
+            let idle = Arc::downgrade(&runtime);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                if let Some(runtime) = idle.upgrade() {
+                    runtime.release_idle_shadow().await;
+                }
+            });
+        }
+        runtime
+    }
+
+    async fn release_idle_shadow(&self) {
+        let mut state = self.shared.state.lock().await;
+        if !state.closed && state.compacting.is_none() && state.turn.is_none() {
+            self.reader.abort();
+            self.shared.retire(&mut state).await;
+        }
     }
 }
 
@@ -355,6 +392,18 @@ fn set_terminal_reset(process: &Process, terminal: &mut TurnTerminal, failed_at:
 }
 
 impl RuntimeState {
+    async fn retire(&self, state: &mut State) {
+        if let Some(native) = &state.native_thread
+            && self.process.session.close_thread(native).await.is_err()
+        {
+            // Don't resume from a native thread whose close was not confirmed.
+            state.native_thread = None;
+        }
+        state.closed = true;
+        self.process.release(&self.id);
+        self.process.session.client().stop();
+    }
+
     /// Puts the reset on a turn its usage limit ended. A run's first request can be refused
     /// before Codex reports the account's limits, so a reset still unknown is asked for.
     fn with_reset(&self, event: ProviderEvent) -> Reset {
@@ -603,6 +652,12 @@ impl RuntimeState {
                 .await
                 .map_err(native_error)?
         };
+        if self.process.shadow.is_some()
+            && op == Operation::ResumeThread
+            && source["nativeThreadRef"]["nativeId"] != thread.id
+        {
+            return Err(failure("Codex resumed a different thread."));
+        }
         self.process.claim(thread.id.clone(), &self.id);
         state.native_thread = Some(thread.id.clone());
         let mut result = source.as_object().cloned().unwrap_or_default();
@@ -679,6 +734,7 @@ impl RuntimeState {
             return Err(failure("The Codex thread is already running."));
         }
         let context = turn_context(native, input)?;
+        self.process.check_turn().await?;
         let running = self.pin()?;
         let started = self
             .process
@@ -751,6 +807,7 @@ impl RuntimeState {
         let model = required(selection, "model")?.to_owned();
         let context = turn_context(&native, input)?;
         state.requests.cancel(&self.process.session).await;
+        self.process.check_turn().await?;
         let running = self.pin()?;
         let started = self
             .process

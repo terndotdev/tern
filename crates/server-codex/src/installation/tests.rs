@@ -168,3 +168,93 @@ async fn active_lease_and_custom_executable_prevent_removal() {
     ));
     assert!(!layout.directory.exists());
 }
+
+#[tokio::test]
+async fn shadow_checks_file_bytes_and_holds_the_release_across_processes() {
+    let temp = tempfile::tempdir().unwrap();
+    let install = Installation::new(temp.path(), target());
+    let (release, archive) = package(temp.path(), "0.166.0", "0.166.0");
+    let exe = install
+        .install_archive(&release, archive.clone())
+        .await
+        .unwrap();
+    let dir = install.directory.join(release.version());
+    let files = ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"];
+    let hashes = files.map(|name| {
+        let bytes = fs::read(dir.join(name)).unwrap();
+        (
+            bytes.len() as u64,
+            tern_server_wire::encoding::sha256_hex(&bytes),
+        )
+    });
+    let expected = hashes
+        .each_ref()
+        .map(|(size, digest)| (*size, digest.as_str()));
+    let verify = || ShadowRuntime::verify(&install.directory, &release, &expected);
+    assert!(ShadowRuntime::acquire(temp.path()).await.is_err());
+    let lease = verify().unwrap();
+    let installer = Installer::load(temp.path(), target()).await;
+    assert!(matches!(installer.remove(vec![]).await, Err(Error::InUse)));
+    assert_eq!(lease.command().unwrap(), exe.path);
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "installation::tests::independent_installation_lock",
+        ])
+        .current_dir(temp.path())
+        .env("TEST_SHADOW_RELEASE", "1")
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(10), child.output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+    assert!(matches!(
+        install.install_archive(&release, archive).await,
+        Err(Error::InUse)
+    ));
+    drop(lease);
+    assert!(shadow::maintenance(&install.directory).is_ok());
+    for name in files {
+        let path = dir.join(name);
+        let bytes = fs::read(&path).unwrap();
+        let held = verify().unwrap();
+        fs::write(&path, vec![0; bytes.len()]).unwrap();
+        assert!(verify_existing(&install.directory, &release).is_ok());
+        assert!(verify().is_err());
+        assert!(held.command().is_err());
+        fs::write(path, bytes).unwrap();
+    }
+}
+
+#[test]
+fn independent_installation_lock() {
+    if std::env::var_os("TEST_SHADOW_RELEASE").is_some() {
+        assert!(matches!(
+            shadow::maintenance(Path::new("tools/codex")),
+            Err(Error::InUse)
+        ));
+    }
+}
+
+/// Use a local test executable with the production layout and file checks.
+pub(crate) async fn shadow_fixture(base: &Path, script: &str) -> ShadowRuntime {
+    let install = Installation::new(base, target());
+    let (release, archive) = package(base, "0.166.0", "0.166.0");
+    let exe = install.install_archive(&release, archive).await.unwrap();
+    fs::write(exe.path, script).unwrap();
+    let dir = install.directory.join(release.version());
+    let files = ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"];
+    let hashes = files.map(|name| {
+        let bytes = fs::read(dir.join(name)).unwrap();
+        (
+            bytes.len() as u64,
+            tern_server_wire::encoding::sha256_hex(&bytes),
+        )
+    });
+    let expected = hashes
+        .each_ref()
+        .map(|(size, digest)| (*size, digest.as_str()));
+    ShadowRuntime::verify(&install.directory, &release, &expected).unwrap()
+}

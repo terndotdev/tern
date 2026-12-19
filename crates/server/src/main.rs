@@ -18,6 +18,7 @@ mod managed_codex_token;
 
 const USAGE: &str = "usage: tern-server [--listen <address:port>] --own <dir> [--exit-with-stdin]
                    [--no-dev-session] [--app-session]
+       tern-server codex-shadow-login --base-dir <absolute-dir> <instance-id>
        tern-server auth pairing create --base-dir <dir> [--json] [--label <label>] [--ttl <ttl>]
                    [--scope <scope>]... [--base-url <url>]
 
@@ -275,6 +276,34 @@ fn main() -> ExitCode {
         {
             return managed_codex_token::run(args);
         }
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "codex-shadow-login")
+    {
+        let args = std::env::args_os().skip(2).collect::<Vec<_>>();
+        if let [flag, base, id] = args.as_slice()
+            && flag == "--base-dir"
+            && let Some(id) = id.to_str()
+        {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            return with_runtime(runtime, |runtime| {
+                match runtime.block_on(tern_server_codex::provider::shadow::login(
+                    Path::new(base),
+                    id,
+                )) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(message) => {
+                        eprintln!("{message}");
+                        ExitCode::FAILURE
+                    }
+                }
+            });
+        }
+        eprintln!("usage: tern-server codex-shadow-login --base-dir <absolute-dir> <instance-id>");
+        return ExitCode::FAILURE;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(command) = args

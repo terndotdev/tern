@@ -14,6 +14,7 @@ mod hooks;
 mod install;
 mod managed;
 mod reset;
+mod shadow;
 mod text;
 
 pub use hooks::{AdapterHooks, adapter_hooks};
@@ -205,6 +206,7 @@ pub struct CodexInstance {
 }
 
 enum Kind {
+    Shadow,
     Existing(Arc<existing::Existing>),
     Managed(Arc<managed::Managed>),
 }
@@ -245,6 +247,9 @@ impl CodexInstance {
     pub fn prepare_existing(&self) -> BoxFuture<'static, Result<ExistingSpawn, String>> {
         match &self.kind {
             Kind::Existing(existing) => existing.launch(),
+            Kind::Shadow => {
+                Box::pin(async { Err("This account requires a verified session.".into()) })
+            }
             Kind::Managed(_) => Box::pin(async { Err("This Codex instance is managed.".into()) }),
         }
     }
@@ -254,7 +259,7 @@ impl CodexInstance {
     pub fn prepare_managed(&self, lease: &str) -> BoxFuture<'static, Result<ManagedSpawn, String>> {
         match &self.kind {
             Kind::Managed(managed) => managed.launch(lease.to_owned()),
-            Kind::Existing(_) => {
+            Kind::Existing(_) | Kind::Shadow => {
                 Box::pin(async { Err("This Codex instance is not managed.".into()) })
             }
         }
@@ -290,7 +295,7 @@ impl CodexInstance {
     pub fn consume_reset_credit(&self) -> BoxFuture<'static, Result<Value, String>> {
         match &self.kind {
             Kind::Existing(existing) => existing.consume_reset_credit(self.snapshot.clone()),
-            Kind::Managed(_) => {
+            Kind::Managed(_) | Kind::Shadow => {
                 Box::pin(async { Err("This provider does not bank reset credits.".to_owned()) })
             }
         }
@@ -300,6 +305,7 @@ impl CodexInstance {
     pub fn snapshot_for_cwd(&self, cwd: &str) -> BoxFuture<'static, Result<Value, String>> {
         let row = self.snapshot.get();
         match &self.kind {
+            Kind::Shadow => Box::pin(async move { Ok(row) }),
             Kind::Existing(existing) => existing.skills(row, cwd.to_owned()),
             Kind::Managed(managed) => managed.skills(row, cwd.to_owned()),
         }
@@ -317,6 +323,9 @@ impl CodexInstance {
             .unwrap_or_default();
         let selection = selection.clone();
         match &self.kind {
+            Kind::Shadow => {
+                Box::pin(async { Err("This account requires a verified session.".into()) })
+            }
             Kind::Existing(existing) => {
                 let resolved = &existing.resolved;
                 let launch_args = resolved.resolved_launch_args();
@@ -432,7 +441,7 @@ impl Instance for CodexInstance {
     fn auth(&self) -> Option<Arc<AuthFlow>> {
         match &self.kind {
             Kind::Managed(managed) => Some(managed.flow.clone()),
-            Kind::Existing(_) => None,
+            Kind::Existing(_) | Kind::Shadow => None,
         }
     }
 
@@ -442,7 +451,7 @@ impl Instance for CodexInstance {
                 let existing = existing.clone();
                 Box::pin(async move { existing.helper.invalidate_all().await })
             }
-            Kind::Managed(_) => Box::pin(async {}),
+            Kind::Managed(_) | Kind::Shadow => Box::pin(async {}),
         }
     }
 
@@ -456,6 +465,7 @@ impl Instance for CodexInstance {
                 managed.flow.close();
                 managed.revoke();
             }
+            Kind::Shadow => (),
         }
     }
 
@@ -479,12 +489,18 @@ impl Driver for CodexDriver {
     }
 
     fn check_config(&self, config: &Value) -> Result<(), String> {
+        if config == &json!({"setupMode":"shadow"}) {
+            return Ok(());
+        }
         Settings::decode(config).map(|_| ())
     }
 
     fn create(&self, input: CreateInput) -> BoxFuture<'static, Result<Arc<dyn Instance>, String>> {
         let shared = self.shared.clone();
         Box::pin(async move {
+            if input.config["setupMode"] == "shadow" {
+                return shadow::create(input);
+            }
             let initialized = shared.init(&input.host);
             let settings = Settings::decode(&input.config)?;
             let host = input.host.clone();
