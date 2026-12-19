@@ -192,6 +192,13 @@ pub struct Text {
     pub files_changed: fn(u64) -> String,
     /// How long ago a thread was active.
     pub ago: fn(Ago) -> String,
+    pub cli_automatic: &'static str,
+    pub cli_checking: &'static str,
+    pub cli_failed: fn(&str, &str) -> String,
+    pub cli_missing: &'static str,
+    pub cli_not_executable: &'static str,
+    pub choose_ellipsis: &'static str,
+    pub reset_to_automatic: &'static str,
 }
 
 static EN: Text = Text {
@@ -426,6 +433,13 @@ static EN: Text = Text {
         Ago::Hours(hours) => format!("{hours}h"),
         Ago::Days(days) => format!("{days}d"),
     },
+    cli_automatic: "Automatic",
+    cli_checking: "Checking…",
+    cli_failed: |path, error| format!("Cannot run {path}: {error}"),
+    cli_missing: "there is no file there",
+    cli_not_executable: "it is not a program",
+    choose_ellipsis: "Choose…",
+    reset_to_automatic: "Reset to Automatic",
 };
 
 static KO: Text = Text {
@@ -653,4 +667,11 @@ static KO: Text = Text {
         Ago::Hours(hours) => format!("{hours}시간"),
         Ago::Days(days) => format!("{days}일"),
     },
+    cli_automatic: "자동",
+    cli_checking: "확인하는 중…",
+    cli_failed: |path, error| format!("{path}을(를) 실행할 수 없어요: {error}"),
+    cli_missing: "그 위치에 파일이 없어요",
+    cli_not_executable: "실행할 수 있는 프로그램이 아니에요",
+    choose_ellipsis: "선택…",
+    reset_to_automatic: "자동으로 되돌리기",
 };

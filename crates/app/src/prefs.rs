@@ -1093,14 +1093,28 @@ pub fn install(prefs: Prefs, cx: &mut App) {
     cx.set_global(tern_notifications_view::prefs::Prefs {
         mode: prefs.notification_mode,
         in_app: prefs.in_app_notifications,
+        save_mode: |mode, cx| {
+            set_notification_mode(mode, cx);
+            crate::set_menus(cx);
+        },
+        save_in_app: set_in_app_notifications,
     });
     cx.set_global(tern_docker_view::prefs::Prefs {
         docker_cli: prefs.docker_cli.clone(),
         save_docker_cli: set_docker_cli,
     });
+    cx.set_global(tern_git_view::prefs::Prefs {
+        git_cli: prefs.git_cli.clone(),
+        save_git_cli: set_git_cli,
+    });
+    cx.set_global(tern_sidebar_view::prefs::Prefs {
+        sidebar: prefs.sidebar.clone(),
+        save_sidebar: |sidebar, cx| update(cx, |prefs| prefs.sidebar = sidebar),
+    });
     cx.set_global(tern_connections_view::prefs::Prefs {
         local_port: prefs.local_port,
         node_path: prefs.node_path.clone(),
+        save_node_path: set_node_path,
         dismissed_local: prefs.dismissed_local.clone(),
         save_local_dismissed: set_local_dismissed,
     });

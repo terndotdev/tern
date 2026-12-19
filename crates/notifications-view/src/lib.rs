@@ -1,6 +1,7 @@
 //! Notifications' views: desktop delivery, sounds and the Dock badge
-//! (`notify`), in-app alerts (`toast`), muted threads (`mutes`), and the
-//! settings and text they share (`prefs` and `text`).
+//! (`notify`), in-app alerts (`toast`), muted threads (`mutes`), the
+//! Notifications settings section's rows (`settings`), and the settings and
+//! text they share (`prefs` and `text`).
 
 #[cfg(target_os = "macos")]
 mod dock;
@@ -13,6 +14,7 @@ mod linux_activation;
 pub mod mutes;
 pub mod notify;
 pub mod prefs;
+pub mod settings;
 #[cfg(target_os = "macos")]
 mod sound;
 pub mod text;

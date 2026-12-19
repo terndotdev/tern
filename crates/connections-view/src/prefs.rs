@@ -12,6 +12,8 @@ pub struct Prefs {
     pub local_port: Option<u16>,
     /// The Node the user chose to run tern's server; `None` finds it.
     pub node_path: Option<String>,
+    /// Saves a change to `node_path`.
+    pub save_node_path: fn(Option<String>, &mut App),
     /// The origins of this Mac's server the user removed.
     pub dismissed_local: BTreeSet<String>,
     /// Saves whether the server at an origin is in `dismissed_local`.
@@ -27,4 +29,9 @@ pub fn get(cx: &App) -> Prefs {
 pub fn set_local_dismissed(origin: &str, dismissed: bool, cx: &mut App) {
     let save = cx.global::<Prefs>().save_local_dismissed;
     save(origin, dismissed, cx);
+}
+
+pub fn set_node_path(path: Option<String>, cx: &mut App) {
+    let save = cx.global::<Prefs>().save_node_path;
+    save(path, cx);
 }

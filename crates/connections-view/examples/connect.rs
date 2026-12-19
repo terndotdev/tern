@@ -71,6 +71,7 @@ fn main() {
             cx.set_global(Prefs {
                 local_port: None,
                 node_path: None,
+                save_node_path: |_, _| {},
                 dismissed_local: BTreeSet::new(),
                 save_local_dismissed: |_, _, _| {},
             });

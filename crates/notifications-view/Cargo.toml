@@ -1,6 +1,6 @@
 [package]
 name = "tern-notifications-view"
-description = "Notifications' views: desktop notifications, the Dock badge, muted threads and their text"
+description = "Notifications' views: desktop notifications, the Dock badge, muted threads, the Notifications settings section's rows, and their text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
