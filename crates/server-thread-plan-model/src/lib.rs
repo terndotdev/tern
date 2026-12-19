@@ -7,9 +7,10 @@
 //! links they read (`threads::pull_request_sync`, `threads::pull_request_watch`), the palette
 //! visit a thread open records (`threads::opens`), the domain event a run decides
 //! (`turns::domain`), what `thread.create` and a dispatch's queue and steering decide
-//! (`turns::intake`, `turns::steer`), what a model selection change plans (`turns::selection`),
-//! and the shapes of commands and of the schemas events are written in (`turns::commands`,
-//! `turns::schemas`).
+//! (`turns::intake`, `turns::steer`), what a steer into a running turn writes and what promoting
+//! a queued message to steer checks (`turns::steer`), what a model selection change plans
+//! (`turns::selection`), and the shapes of commands and of the schemas events are written in
+//! (`turns::commands`, `turns::schemas`).
 //!
 //! Split from `tern-server-thread-commands-model`, which re-exports each module where it was and
 //! holds the thread commands built on these. Nothing here runs a task, opens a database or
