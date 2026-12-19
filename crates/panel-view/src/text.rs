@@ -1,0 +1,51 @@
+//! The panel's text, in English and Korean. `docs/l10n.md` governs how it
+//! reads.
+
+use gpui_kit::App;
+
+/// The panel's text in the language the window shows.
+pub fn t(cx: &App) -> &'static Text {
+    tern_ui::text::pick(cx, &EN, &KO)
+}
+
+pub struct Text {
+    /// The launcher's title in the empty panel.
+    pub open_a_surface: &'static str,
+    /// The names of the surfaces the panel names itself.
+    pub surface_files: &'static str,
+    pub surface_diff: &'static str,
+    pub surface_pull_request: &'static str,
+    pub surface_emulator: &'static str,
+    /// Why a surface cannot open here.
+    pub surface_needs_thread: &'static str,
+    pub surface_needs_project: &'static str,
+    pub surface_needs_git: &'static str,
+    pub surface_needs_pull_request: &'static str,
+    pub surface_needs_this_mac: &'static str,
+}
+
+static EN: Text = Text {
+    open_a_surface: "Open a surface",
+    surface_files: "Files",
+    surface_diff: "Diff",
+    surface_pull_request: "Pull request",
+    surface_emulator: "Emulator",
+    surface_needs_thread: "Available from a thread.",
+    surface_needs_project: "Available when a project is open.",
+    surface_needs_git: "Available for Git repositories.",
+    surface_needs_pull_request: "No pull request on this branch yet.",
+    surface_needs_this_mac: "Available for a server on this Mac.",
+};
+
+static KO: Text = Text {
+    open_a_surface: "화면 열기",
+    surface_files: "파일",
+    surface_diff: "변경 사항",
+    surface_pull_request: "풀 리퀘스트",
+    surface_emulator: "에뮬레이터",
+    surface_needs_thread: "스레드에서 쓸 수 있어요.",
+    surface_needs_project: "프로젝트를 열면 쓸 수 있어요.",
+    surface_needs_git: "Git 저장소에서 쓸 수 있어요.",
+    surface_needs_pull_request: "이 브랜치에는 아직 풀 리퀘스트가 없어요.",
+    surface_needs_this_mac: "이 Mac에서 실행 중인 서버에서 쓸 수 있어요.",
+};

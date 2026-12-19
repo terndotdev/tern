@@ -1,0 +1,23 @@
+[package]
+name = "tern-panel-view"
+description = "The panel beside the conversation: its launcher, which shows in the empty panel and in the + menu after its tabs, and its text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md. The panel's logic, which tabs it
+# has and what the launcher offers, is `tern-core::panel`.
+[package.metadata.tern]
+layer = "feature"
+feature = "panel"
+part = "view"
+
+[dependencies]
+gpui-kit.workspace = true
+tern-core.workspace = true
+tern-l10n.workspace = true
+tern-ui.workspace = true
+
+[lints]
+workspace = true

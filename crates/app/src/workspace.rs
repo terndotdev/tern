@@ -471,8 +471,10 @@ impl Workspace {
         if panel_on_launch.is_some() {
             panel.tabs.toggle_collapsed();
         }
-        let panel_launcher = cx.new(|cx| launcher::Launcher::new(launcher::Style::Empty, cx));
-        let add_menu = cx.new(|cx| launcher::Launcher::new(launcher::Style::Menu, cx));
+        let panel_launcher =
+            cx.new(|cx| launcher::Launcher::new(launcher::Style::Empty, launcher::label, cx));
+        let add_menu =
+            cx.new(|cx| launcher::Launcher::new(launcher::Style::Menu, launcher::label, cx));
         let launcher_events = [&panel_launcher, &add_menu].map(|launcher| {
             cx.subscribe_in(
                 launcher,

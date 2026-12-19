@@ -51,6 +51,7 @@ tern-git = { path = "crates/git" }
 tern-git-view = { path = "crates/git-view" }
 tern-notifications = { path = "crates/notifications" }
 tern-notifications-view = { path = "crates/notifications-view" }
+tern-panel-view = { path = "crates/panel-view" }
 tern-preview = { path = "crates/preview" }
 tern-preview-view = { path = "crates/preview-view" }
 tern-protocol = { path = "crates/protocol" }
