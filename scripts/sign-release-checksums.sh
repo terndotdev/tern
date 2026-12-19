@@ -66,11 +66,6 @@ if [[ -z "${RELEASE_SIGNING_PRIVATE_KEY:-}" ]]; then
 fi
 private_key="$RELEASE_SIGNING_PRIVATE_KEY"
 unset RELEASE_SIGNING_PRIVATE_KEY
-for tool in gpg gpgconf; do
-	if ! command -v "$tool" >/dev/null; then
-		fail "$tool is not installed. Install GnuPG to sign the release checksums."
-	fi
-done
 if command -v sha256sum >/dev/null; then
 	sha256=(sha256sum)
 else
@@ -83,8 +78,9 @@ fi
 stage="$(cd "$stage" && pwd)"
 files=()
 while IFS= read -r -d '' path; do
+	# find runs inside the stage, so the name is checked there, not here.
 	name="${path#./}"
-	if [[ -L "$path" || ! -f "$path" ]]; then
+	if [[ -L "$stage/$name" || ! -f "$stage/$name" ]]; then
 		fail "$stage/$name is not a regular file; the release assets are plain files only."
 	fi
 	if [[ "$name" == "$sums" || "$name" == "$sums.sig" || "$name" == "$key_asset" ]]; then
@@ -96,6 +92,11 @@ if [[ ${#files[@]} -eq 0 ]]; then
 	fail "$stage holds no release assets to list in $sums."
 fi
 
+for tool in gpg gpgconf; do
+	if ! command -v "$tool" >/dev/null; then
+		fail "$tool is not installed. Install GnuPG to sign the release checksums."
+	fi
+done
 work="$(mktemp -d "${TMPDIR:-/tmp}/tern-checksums.XXXXXX")"
 cleanup() {
 	gpgconf --homedir "$work/signing" --kill all 2>/dev/null || true

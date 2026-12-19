@@ -436,7 +436,7 @@ class SigningSecrets(unittest.TestCase):
             path = Path(scratch) / "platforms.json"
             path.write_text(text)
             return subprocess.run(
-                [ROOT / "scripts" / script, *args],
+                [ROOT / "scripts" / script, *args], cwd=ROOT,
                 env={"PATH": os.defpath, "HOME": scratch, "TERN_RELEASE_PLATFORMS": str(path), **env},
                 capture_output=True, text=True, timeout=30,
             )
@@ -473,6 +473,22 @@ class SigningSecrets(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("missing RELEASE_SIGNING_PRIVATE_KEY", result.stderr)
             self.assertEqual(list(Path(stage).iterdir()), [])
+
+    def test_checksum_signing_checks_the_stage_from_any_folder(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            stage = Path(scratch) / "stage"
+            stage.mkdir()
+            (stage / "tern-macos-arm64.dmg").write_bytes(b"synthetic DMG")
+            # The script runs from the repository, as the workflow runs it, so
+            # a file is found in the stage only if it is checked there.
+            env = {"RELEASE_SIGNING_PRIVATE_KEY": "not a key"}
+            result = self.run_script("sign-release-checksums.sh", [stage, "macos"], env, table())
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn("not a regular file", result.stderr)
+            self.assertEqual([path.name for path in stage.iterdir()], ["tern-macos-arm64.dmg"])
+            (stage / "link").symlink_to(stage / "tern-macos-arm64.dmg")
+            result = self.run_script("sign-release-checksums.sh", [stage, "macos"], env, table())
+            self.assertIn("link is not a regular file", result.stderr)
 
 
 @unittest.skipUnless(HAS_GPG, "requires GnuPG")
