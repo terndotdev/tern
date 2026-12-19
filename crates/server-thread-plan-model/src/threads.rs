@@ -5,6 +5,7 @@
 //! links they read (`pull_request_sync`, `pull_request_watch`), and the palette visit a thread
 //! open records (`opens`).
 
+pub mod continuations;
 pub mod control;
 pub mod decide;
 pub mod opens;

@@ -10,7 +10,8 @@
 //! (`opens`) are `tern-server-thread-plan-model`'s, re-exported here where they were.
 
 pub use tern_server_thread_plan_model::threads::{
-    control, decide, opens, plan, pull_request_sync, pull_request_watch, watches, work,
+    continuations, control, decide, opens, plan, pull_request_sync, pull_request_watch, watches,
+    work,
 };
 
 pub mod agents;

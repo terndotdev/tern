@@ -16,21 +16,25 @@
 //! A delegated task's completion is not offered through an adapter in own mode: the server
 //! dispatches its wake itself (`threads::delegation::follow`), so an offer that carries one,
 //! which only another server could have made, is dropped.
+//!
+//! Which offers a thread takes and the message each becomes are decided in
+//! `tern-server-thread-plan-model`'s `threads::continuations`; this module reads the thread and
+//! runs the offers.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tern_server_provider::event::OfferGuard;
+use tern_server_threads_model::threads::continuations::{
+    self as model, Fate, offer_message, stored_notification,
+};
 use tern_server_wire::Answer;
 
 use super::command::{Command, Kind};
 use super::{Threads, thread};
 use crate::turns::ids;
 use crate::turns::intake::Message;
-
-/// `CONTINUATION_MESSAGE_TEXT`.
-const MESSAGE_TEXT: &str = "Background task completed.";
 
 /// A continuation an adapter offered (`ProviderContinuationRequest`).
 #[derive(Debug, Clone, PartialEq)]
@@ -46,25 +50,6 @@ pub(crate) struct Offer {
     delegated: bool,
     /// The offer's callbacks, which its adapter keeps.
     guard: OfferGuard,
-}
-
-/// A notification as upstream stores it: `OrchestrationV2NotificationSource` encodes a command
-/// and a subagent in their legacy shapes, which older clients read.
-fn stored_notification(notification: &Value) -> Value {
-    let mut notification = notification.clone();
-    let source = &mut notification["source"];
-    match source["kind"].as_str() {
-        Some("command") => *source = json!({ "kind": "background_command" }),
-        Some("subagent") => {
-            let mut legacy = json!({ "kind": "background_task", "work": "subagent" });
-            if let Some(child) = source.get("childThreadId") {
-                legacy["childThreadId"] = child.clone();
-            }
-            *source = legacy;
-        }
-        _ => {}
-    }
-    notification
 }
 
 impl Offer {
@@ -90,33 +75,22 @@ impl Offer {
 
     /// The `message.dispatch` the offer becomes.
     fn message(&self, message_id: String) -> Message {
+        let decided = offer_message(
+            self.detail.as_deref(),
+            self.delivery.as_deref(),
+            self.notification.as_ref(),
+        );
         Message {
             message_id,
-            text: self
-                .detail
-                .clone()
-                .unwrap_or_else(|| MESSAGE_TEXT.to_owned()),
+            text: decided.text,
             attachments: Vec::new(),
             created_by: "agent".to_owned(),
-            // Only buffered wakes come from the provider; Claude would drain an empty buffer
-            // instead of prompting the text.
-            creation_source: if self.delivery.as_deref() == Some("message_text") {
-                "server"
-            } else {
-                "provider"
-            }
-            .to_owned(),
+            creation_source: decided.creation_source.to_owned(),
             prepare: None,
             title_seed: None,
             queue: true,
             delivery_intent: None,
-            notification: Some(self.notification.clone().unwrap_or_else(|| {
-                json!({
-                    "source": { "kind": "background_task" },
-                    "outcome": "updated",
-                    "summary": "Background activity updated",
-                })
-            })),
+            notification: Some(decided.notification),
             delegated_completion: None,
             restart_continuation_of: None,
             manual_continuation_of: None,
@@ -139,7 +113,7 @@ impl Offer {
     /// The command that dispatches it as `message_id`.
     fn command(&self, message_id: String) -> Command {
         Command {
-            command_id: format!("provider-continuation:{message_id}"),
+            command_id: model::command_id(&message_id),
             thread_id: self.thread_id.clone(),
             kind: Kind::Message(Box::new(self.message(message_id))),
         }
@@ -243,22 +217,24 @@ impl Threads {
                 return;
             }
         };
-        if thread.archived() || thread.deleted() {
-            tracing::info!(
-                thread = offer.thread_id,
-                provider_thread = offer.provider_thread_id,
-                "a continuation's thread is archived"
-            );
-            offer.guard.0.clear_if_current();
-            return;
-        }
-        // The server dispatches delegated wakes itself (`threads::delegation::follow`).
-        if offer.delegated {
-            tracing::warn!(
-                thread = offer.thread_id,
-                "a delegated task's completion offer was dropped"
-            );
-            return;
+        match model::fate(&thread, offer.delegated) {
+            Fate::Clear => {
+                tracing::info!(
+                    thread = offer.thread_id,
+                    provider_thread = offer.provider_thread_id,
+                    "a continuation's thread is archived"
+                );
+                offer.guard.0.clear_if_current();
+                return;
+            }
+            Fate::Drop => {
+                tracing::warn!(
+                    thread = offer.thread_id,
+                    "a delegated task's completion offer was dropped"
+                );
+                return;
+            }
+            Fate::Dispatch => {}
         }
         // `projection.messages` is read with no message ids, so it is always empty.
         let message_id = offer
@@ -289,6 +265,8 @@ impl Threads {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     /// An adapter's callbacks that hold every offer current.
@@ -330,7 +308,7 @@ mod tests {
         let Kind::Message(message) = command.kind else {
             panic!("not a message");
         };
-        assert_eq!(message.text, MESSAGE_TEXT);
+        assert_eq!(message.text, model::MESSAGE_TEXT);
         assert_eq!(
             (
                 message.created_by.as_str(),

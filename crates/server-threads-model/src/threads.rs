@@ -9,8 +9,8 @@
 //! and the palette visit a thread open records (`opens`) are `tern-server-thread-plan-model`'s.
 
 pub use tern_server_thread_commands_model::threads::{
-    agents, control, decide, delegation, launch, limit_recovery, opens, plan, pull_request_sync,
-    pull_request_watch, respond, settlement, stop, watches, work, workspace,
+    agents, continuations, control, decide, delegation, launch, limit_recovery, opens, plan,
+    pull_request_sync, pull_request_watch, respond, settlement, stop, watches, work, workspace,
 };
 
 pub mod titles;
