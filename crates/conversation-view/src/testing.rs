@@ -1,18 +1,23 @@
 //! Steps as an agent takes them, the lines a turn opens with, a plan,
-//! answers, a turn's changes and approvals, with no thread behind them, for
-//! tests and the examples. Behind the `testing` feature.
+//! answers, a turn's changes, approvals, the user's messages and a
+//! question, with no thread behind them, for tests and the examples. Behind
+//! the `testing` feature.
 
 use std::collections::HashSet;
 
 use gpui_kit::SharedString;
 use tern_conversation::mcp::NoticeState;
 use tern_conversation::timeline::{Tone, WorkStatus};
+use tern_conversation::user_message::{Attribution, SteerMark};
 use tern_conversation::work_log::Action;
-use tern_protocol::ids::{ProviderThreadId, RunId, RuntimeRequestId, ThreadId};
+use tern_protocol::ids::{ProviderThreadId, RunId, RuntimeRequestId, ScheduledTaskId, ThreadId};
 use tern_protocol::mcp::McpSignInStartInput;
 use tern_protocol::thread::{
-    ApprovalDecision, ApprovalOption, McpStartupFailure, RuntimeRequestKind,
+    ApprovalDecision, ApprovalOption, McpStartupFailure, RuntimeRequestKind, UserInputOption,
+    UserInputQuestion,
 };
+
+use crate::question_banner::ActiveQuestion;
 
 use crate::steps::{
     CommandText, Group, GroupShape, Step, StepDetail, StepInput, StepRetry, StepSignIn,
@@ -390,4 +395,151 @@ pub fn approvals() -> Vec<Approval> {
             can_respond: false,
         },
     ]
+}
+
+/// A message of the user's, as its row takes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UserMessage {
+    pub id: SharedString,
+    pub text: SharedString,
+    pub attachments: Option<SharedString>,
+    pub rewind: Option<u64>,
+    pub time: Option<SharedString>,
+    pub scheduled_task: Option<ScheduledTaskId>,
+    pub attribution: Option<Attribution>,
+    pub sender: Option<(ThreadId, Option<SharedString>, bool)>,
+    pub steer: Option<SteerMark>,
+}
+
+/// The thread another agent's message in [`user_messages`] came from, and
+/// its title.
+pub const SENDER: (&str, &str) = ("sender", "Release notes");
+
+/// The scheduled task a prompt in [`user_messages`] came from, and its
+/// title.
+pub const TASK: (&str, &str) = ("task-deploy", "Deploy hook");
+
+/// A message of the user's that says `text`, sent by the user.
+fn user_message(id: &str, text: &str) -> UserMessage {
+    UserMessage {
+        id: id.to_owned().into(),
+        text: text.to_owned().into(),
+        attachments: None,
+        rewind: None,
+        time: Some(ANSWER_TIME.into()),
+        scheduled_task: None,
+        attribution: None,
+        sender: None,
+        steer: None,
+    }
+}
+
+/// Text long enough to fold, as a pasted log is.
+fn long_text() -> String {
+    (1..=16)
+        .map(|line| format!("Line {line} of a long message the user pasted into the composer."))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The user's messages: one that rewinds, one with a file mention and an
+/// attachment, a long one that folds, two steers, another agent's message,
+/// one from another agent on a linked server, a schedule's prompt, a short
+/// message the server sent and a long one that folds to a line.
+pub fn user_messages() -> Vec<UserMessage> {
+    let (sender, _) = SENDER;
+    let (task, _) = TASK;
+    vec![
+        UserMessage {
+            rewind: Some(1),
+            ..user_message("short", "Add a totals column to the report.")
+        },
+        UserMessage {
+            attachments: Some("notes.txt".into()),
+            ..user_message(
+                "mention",
+                "Look at [math.ts](./src/math.ts) before you change the totals.",
+            )
+        },
+        user_message("long", &long_text()),
+        UserMessage {
+            steer: Some(SteerMark {
+                promoted: false,
+                unread: false,
+            }),
+            ..user_message("steer", "Use the tax rate from the settings.")
+        },
+        UserMessage {
+            steer: Some(SteerMark {
+                promoted: false,
+                unread: true,
+            }),
+            ..user_message("steer-unread", "And round to two places.")
+        },
+        UserMessage {
+            attribution: Some(Attribution::Agent),
+            sender: Some((ThreadId(sender.to_owned()), None, false)),
+            ..user_message(
+                "agent",
+                "Please review the release notes draft and tell me what is missing.",
+            )
+        },
+        UserMessage {
+            attribution: Some(Attribution::Agent),
+            sender: Some((
+                ThreadId("remote".to_owned()),
+                Some("Remote build".into()),
+                true,
+            )),
+            ..user_message("linked", "Can you check the build on your machine?")
+        },
+        UserMessage {
+            attribution: Some(Attribution::Automation),
+            scheduled_task: Some(ScheduledTaskId(task.to_owned())),
+            ..user_message(
+                "automation",
+                "Run the deploy checks and report what failed.",
+            )
+        },
+        UserMessage {
+            attribution: Some(Attribution::Server),
+            ..user_message("server", "The server restarted the turn.")
+        },
+        UserMessage {
+            attribution: Some(Attribution::Server),
+            ..user_message("server-long", &long_text())
+        },
+    ]
+}
+
+/// The question a provider waits on: the second of two, with a choice of
+/// one of two options. With `multi`, it takes several.
+pub fn question(multi: bool) -> ActiveQuestion {
+    let option = |label: &str, description: &str| UserInputOption {
+        label: label.to_owned(),
+        description: description.to_owned(),
+        value: None,
+    };
+    ActiveQuestion {
+        request: RuntimeRequestId("request-question".to_owned()),
+        index: 1,
+        count: 2,
+        question: UserInputQuestion {
+            id: "schema".to_owned(),
+            header: "Schema".to_owned(),
+            question: "Should the report prefer strict schemas or UI flexibility?".to_owned(),
+            options: vec![
+                option(
+                    "Strict schemas (Recommended)",
+                    "Validate each row before it shows.",
+                ),
+                option("UI flexibility", "Show rows as they come."),
+            ],
+            multi_select: Some(multi),
+            allow_custom_answer: None,
+            initial_answer: None,
+            required: None,
+        },
+        can_respond: true,
+    }
 }
