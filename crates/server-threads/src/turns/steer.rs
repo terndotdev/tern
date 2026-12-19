@@ -12,14 +12,22 @@
 //!
 //! Own mode takes the steer only on the run's own model and provider thread; a steer that
 //! changes either needs the session restart or handoff it brings later.
+//!
+//! What a steer decides of the rows read here is in `tern-server-thread-plan-model`'s
+//! `turns::steer`: the run it goes into, the events and effect of a restart or an active steer,
+//! what promoting a queued message checks, parks and moves, and the steers a running turn
+//! delivers. This module keeps the reads, in their order and behind the checks they followed.
 
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 
 use super::ids;
 use super::intake::Message;
-use super::schemas::{self, RUN, ordered};
-use crate::threads::decide::{Effect, Event, Plan, Refusal};
+use crate::threads::decide::{Event, Plan, Refusal};
+use tern_server_threads_model::turns::steer::{
+    self as model, Restarted, Sent, Steered, Turn, promoted_message, promoted_run, promoted_shape,
+    queued_selection as selection_of, steered_session, waits_for_turn,
+};
 
 /// What a restart steer needs from intake.
 pub struct Restart<'a> {
@@ -51,10 +59,6 @@ fn record(
     Ok(stored.and_then(|text| serde_json::from_str(&text).ok()))
 }
 
-fn refused(what: &str) -> Refusal {
-    Refusal::NotApplied(what.to_owned())
-}
-
 pub use tern_server_threads_model::turns::steer::{
     Facts, Policy, attachments_need_restart, selection_change, steering_execution,
 };
@@ -79,15 +83,7 @@ fn queued_selection(
         Some(id) => crate::threads::control::message(transaction, thread_id, id)?,
         None => None,
     };
-    Ok(
-        if message
-            .is_some_and(|message| message.get("followsThreadSelection") == Some(&json!(true)))
-        {
-            thread.get("modelSelection").cloned().unwrap_or(Value::Null)
-        } else {
-            queued.get("modelSelection").cloned().unwrap_or(Value::Null)
-        },
-    )
+    Ok(selection_of(message.as_ref(), thread, queued))
 }
 
 fn reading(
@@ -107,11 +103,7 @@ fn reading(
     };
     let runs = control::runs(transaction, thread_id)?;
     let id = |run: &Map<String, Value>| run.get("id").and_then(Value::as_str).map(str::to_owned);
-    let target = match target_run_id {
-        Some(target) => runs.iter().find(|run| id(run).as_deref() == Some(target)),
-        None => runs.iter().find(|run| control::is_active(run)),
-    };
-    let Some(target) = target else {
+    let Some(target) = model::steered_run(&runs, target_run_id) else {
         return Ok(None);
     };
     let selection = match queued_run_id
@@ -181,12 +173,8 @@ impl super::Turns {
             .await
             .map(|capabilities| capabilities["turns"].clone())
             .map_err(|error| error.to_string());
-        // Only a turn running on a session is steered, and only on its own instance.
         let transition = match &read.session_capabilities {
-            Some(capabilities)
-                if read.current["instanceId"] == read.target["instanceId"]
-                    && !super::selection::selections_equal(&read.current, &read.target) =>
-            {
+            Some(capabilities) if model::plans_transition(&read.current, &read.target, true) => {
                 Some(
                     self.plan_selection_transition(
                         &read.instance,
@@ -217,32 +205,40 @@ pub fn selection_event(
     model_selection: &Value,
     now: &str,
 ) -> rusqlite::Result<Result<Event, Refusal>> {
-    let Some(Ok(mut thread)) = crate::threads::thread::read(transaction, thread_id)? else {
+    let Some(Ok(thread)) = crate::threads::thread::read(transaction, thread_id)? else {
         return Ok(Err(Refusal::Missing));
     };
-    thread.set("providerInstanceId", model_selection["instanceId"].clone());
-    thread.set("modelSelection", model_selection.clone());
-    thread.set("updatedAt", json!(now));
-    let Ok(payload) = thread.encode() else {
-        return Ok(Err(refused("a thread Rust cannot write exactly")));
-    };
-    Ok(Ok(Event {
-        kind: "thread.model-selection-updated",
-        thread_id: thread_id.to_owned(),
-        provider_instance_id: model_selection["instanceId"].as_str().map(str::to_owned),
-        occurred_at: now.to_owned(),
-        thread: Some(payload.clone()),
-        payload,
-        ..Event::default()
-    }))
+    Ok(model::selection_event(
+        thread,
+        thread_id,
+        model_selection,
+        now,
+    ))
+}
+
+/// The message as a steer records it, with its turn item's id.
+fn sent<'a>(message: &'a Message, item_id: &'a str) -> Sent<'a> {
+    Sent {
+        message_id: &message.message_id,
+        text: &message.text,
+        attachments: &message.attachments,
+        created_by: &message.created_by,
+        creation_source: &message.creation_source,
+        scheduled_task_id: message.scheduled_task_id.as_deref(),
+        delegated_completion: message.delegated_completion.as_ref(),
+        notification: message.notification.as_ref(),
+        sender_thread_id: message.sender_thread_id.as_deref(),
+        context: message.context.as_ref(),
+        item_id,
+    }
 }
 
 /// The restart's events and its `provider-turn.restart` effect, after `events` (the thread's
-/// first visit, when it had none).
+/// first visit, when it had none), or an active steer's when the provider takes it into its turn.
 pub fn restart(
     transaction: &Transaction<'_>,
     input: Restart<'_>,
-    mut events: Vec<Event>,
+    events: Vec<Event>,
 ) -> rusqlite::Result<Result<Plan, Refusal>> {
     let Restart {
         thread_id,
@@ -258,29 +254,18 @@ pub fn restart(
         now,
     } = input;
     let text = |key: &str| target.get(key).and_then(Value::as_str).unwrap_or_default();
-    let run_id = text("id").to_owned();
-    let root_node_id = text("rootNodeId").to_owned();
-    let attempt_id = text("activeAttemptId").to_owned();
-    let instance = text("providerInstanceId").to_owned();
-    let Some(provider_thread) = record(
+    let run_id = text("id");
+    let root_node_id = text("rootNodeId");
+    let attempt_id = text("activeAttemptId");
+    let provider_thread = record(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_provider_threads \
          WHERE provider_thread_id = ?1",
         &[text("providerThreadId")],
-    )?
-    else {
-        return Ok(Err(refused(
-            "a steer into a run without its provider thread",
-        )));
-    };
-    let Some(session_id) = provider_thread
-        .get("providerSessionId")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-    else {
-        return Ok(Err(refused(
-            "a steer into a run whose provider thread has no session",
-        )));
+    )?;
+    let (provider_thread, session_id) = match steered_session(provider_thread) {
+        Ok(steered) => steered,
+        Err(refusal) => return Ok(Err(refusal)),
     };
     let provider_turn: Option<String> = transaction
         .prepare_cached(
@@ -288,10 +273,12 @@ pub fn restart(
              WHERE thread_id = ?1 AND run_attempt_id = ?2 AND status = 'running' \
              ORDER BY ordinal DESC LIMIT 1",
         )?
-        .query_row([thread_id, attempt_id.as_str()], |row| row.get(0))
+        .query_row([thread_id, attempt_id], |row| row.get(0))
         .optional()?;
     let Some(provider_turn_id) = provider_turn else {
-        return Ok(Err(refused("a steer into a run without a running turn")));
+        return Ok(Err(Refusal::NotApplied(
+            "a steer into a run without a running turn".to_owned(),
+        )));
     };
     // `getNextTurnItemOrdinal`; the write gives it its place in the run's range.
     let item_ordinal: i64 = transaction
@@ -300,291 +287,59 @@ pub fn restart(
              WHERE thread_id = ?1",
         )?
         .query_row([thread_id], |row| row.get(0))?;
-    let provider_thread_id = provider_thread["id"].clone();
+    let item_id = ids::message_item(&message.message_id);
+    let steered = Steered {
+        thread_id,
+        command_id,
+        message: sent(message, &item_id),
+        target,
+        model_selection,
+        provider_thread_id: &provider_thread["id"],
+        session_id: &session_id,
+        provider_turn_id: &provider_turn_id,
+        item_ordinal,
+        intent,
+        now: &now,
+    };
     if policy == Policy::Active {
-        return active(
-            transaction,
-            Active {
-                thread_id,
-                command_id,
-                message,
-                run_id: &run_id,
-                root_node_id: &root_node_id,
-                instance: &instance,
-                provider_thread_id: &provider_thread_id,
-                session_id: &session_id,
-                provider_turn_id: &provider_turn_id,
-                item_ordinal,
-                model_selection,
-                intent,
-                now: &now,
-            },
-            events,
-        );
+        return active(transaction, steered, events);
     }
     let attempt_ordinal: i64 = transaction
         .prepare_cached(
             "SELECT COALESCE(MAX(attempt_ordinal), 0) + 1 \
              FROM orchestration_v2_projection_run_attempts WHERE run_id = ?1",
         )?
-        .query_row([run_id.as_str()], |row| row.get(0))?;
-    let next_attempt_id = ids::run_attempt(&run_id, attempt_ordinal);
-    let next_root_id = ids::root_node_attempt(&run_id, attempt_ordinal);
+        .query_row([run_id], |row| row.get(0))?;
     let current_attempt = record(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_run_attempts WHERE attempt_id = ?1",
-        &[&attempt_id],
+        &[attempt_id],
     )?;
     let current_root = record(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_nodes WHERE node_id = ?1",
-        &[&root_node_id],
+        &[root_node_id],
     )?;
-    let scope_id = ids::root_scope(thread_id);
-    let event = |kind: &'static str, node: &str, payload: Map<String, Value>| Event {
-        kind,
-        thread_id: thread_id.to_owned(),
-        run_id: Some(run_id.clone()),
-        node_id: Some(node.to_owned()),
-        provider_instance_id: Some(instance.clone()),
-        occurred_at: now.clone(),
-        payload,
-        ..Event::default()
-    };
-    let with = |record: &Map<String, Value>, changes: &[(&str, Value)]| {
-        let mut out = record.clone();
-        for (key, value) in changes {
-            out.insert((*key).to_owned(), value.clone());
-        }
-        out
-    };
-    if let Some(attempt) = &current_attempt {
-        events.push(event(
-            "run-attempt.updated",
-            &root_node_id,
-            with(
-                attempt,
-                &[("status", json!("superseded")), ("completedAt", json!(now))],
-            ),
-        ));
-    }
-    if let Some(node) = &current_root {
-        events.push(event(
-            "node.updated",
-            &root_node_id,
-            with(
-                node,
-                &[
-                    ("status", json!("interrupted")),
-                    ("completedAt", json!(now)),
-                ],
-            ),
-        ));
-    }
-    events.extend(selection_event);
-    events.push(event(
-        "run.updated",
-        &next_root_id,
-        schemas::with(
-            target,
-            &[
-                ("providerInstanceId", json!(instance)),
-                ("modelSelection", model_selection.clone()),
-                ("providerThreadId", provider_thread_id.clone()),
-                ("rootNodeId", json!(next_root_id)),
-                ("activeAttemptId", json!(next_attempt_id)),
-                ("userMessageId", json!(message.message_id)),
-                ("status", json!("starting")),
-                (
-                    "contextHandoffId",
-                    target
-                        .get("contextHandoffId")
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                ),
-            ],
-            RUN,
-        ),
-    ));
-    events.push(event(
-        "run-attempt.created",
-        &next_root_id,
-        ordered(&[
-            ("id", json!(next_attempt_id)),
-            ("runId", json!(run_id)),
-            ("attemptOrdinal", json!(attempt_ordinal)),
-            ("rootNodeId", json!(next_root_id)),
-            ("providerInstanceId", json!(instance)),
-            ("providerThreadId", provider_thread_id.clone()),
-            ("providerTurnId", Value::Null),
-            ("reason", json!("steering_restart")),
-            ("status", json!("pending")),
-            ("startedAt", Value::Null),
-            ("completedAt", Value::Null),
-        ]),
-    ));
-    events.push(event(
-        "node.updated",
-        &next_root_id,
-        ordered(&[
-            ("id", json!(next_root_id)),
-            ("threadId", json!(thread_id)),
-            ("runId", json!(run_id)),
-            ("parentNodeId", Value::Null),
-            ("rootNodeId", json!(next_root_id)),
-            ("kind", json!("root_turn")),
-            ("status", json!("pending")),
-            ("countsForRun", json!(true)),
-            ("providerThreadId", provider_thread_id.clone()),
-            ("providerTurnId", Value::Null),
-            ("nativeItemRef", Value::Null),
-            ("runtimeRequestId", Value::Null),
-            ("checkpointScopeId", json!(scope_id)),
-            ("startedAt", Value::Null),
-            ("completedAt", Value::Null),
-        ]),
-    ));
-    events.push(event(
-        "checkpoint-scope.created",
-        &next_root_id,
-        ordered(&[
-            ("id", json!(scope_id)),
-            ("threadId", json!(thread_id)),
-            ("runId", json!(run_id)),
-            ("nodeId", json!(next_root_id)),
-            ("parentScopeId", Value::Null),
-            ("providerThreadId", provider_thread_id.clone()),
-            ("kind", json!("root_run")),
-            ("ordinalWithinParent", json!(0)),
-            ("advancesAppRunCount", json!(true)),
-            ("cwd", json!(cwd)),
-            ("createdAt", json!(now)),
-        ]),
-    ));
-    let (stored, item) = steering_records(
-        thread_id,
-        &run_id,
-        &next_root_id,
-        &provider_thread_id,
-        Value::Null,
-        message,
-        intent,
-        item_ordinal,
-        model_switch,
-        &now,
+    let (next_attempt_id, next_root_id, scope_id) = (
+        ids::run_attempt(run_id, attempt_ordinal),
+        ids::root_node_attempt(run_id, attempt_ordinal),
+        ids::root_scope(thread_id),
     );
-    events.push(event("message.updated", &next_root_id, stored));
-    events.push(event("turn-item.updated", &next_root_id, item));
-    let effects = vec![Effect {
-        id: format!("effect:{command_id}:provider-turn.restart:{provider_turn_id}"),
-        request: json!({
-            "type": "provider-turn.restart",
-            "providerSessionId": session_id,
-            "providerThreadId": provider_thread_id,
-            "providerTurnId": provider_turn_id,
-            "interruptedAttemptId": attempt_id,
-            "runId": run_id,
-        }),
-    }];
-    Ok(Ok(Plan {
+    Ok(Ok(model::restart(
+        steered,
+        Restarted {
+            cwd,
+            model_switch,
+            selection_event,
+            attempt_ordinal,
+            next_attempt_id: &next_attempt_id,
+            next_root_id: &next_root_id,
+            scope_id: &scope_id,
+            current_attempt,
+            current_root,
+        },
         events,
-        effects,
-        ..Plan::default()
-    }))
-}
-
-/// `appendSteeringMessage`: the steer's message and its turn item, on `node_id` of the run.
-#[allow(clippy::too_many_arguments)]
-fn steering_records(
-    thread_id: &str,
-    run_id: &str,
-    node_id: &str,
-    provider_thread_id: &Value,
-    provider_turn_id: Value,
-    message: &Message,
-    intent: &str,
-    item_ordinal: i64,
-    model_switch: Value,
-    now: &str,
-) -> (Map<String, Value>, Map<String, Value>) {
-    let mut stored = ordered(&[
-        ("createdBy", json!(message.created_by)),
-        ("creationSource", json!(message.creation_source)),
-        ("id", json!(message.message_id)),
-        ("threadId", json!(thread_id)),
-        ("runId", json!(run_id)),
-        ("nodeId", json!(node_id)),
-        ("role", json!("user")),
-        ("text", json!(message.text)),
-        ("attachments", json!(message.attachments)),
-        ("streaming", json!(false)),
-        ("createdAt", json!(now)),
-        ("updatedAt", json!(now)),
-    ]);
-    if let Some(task) = &message.scheduled_task_id {
-        stored.shift_insert(2, "scheduledTaskId".into(), json!(task));
-    }
-    if let Some(completion) = &message.delegated_completion {
-        stored.insert("delegatedCompletion".into(), completion.clone());
-    }
-    if let Some(notification) = &message.notification {
-        stored.shift_insert(0, "notification".into(), notification.clone());
-    }
-    let mut item = ordered(&[
-        ("id", json!(ids::message_item(&message.message_id))),
-        ("threadId", json!(thread_id)),
-        ("runId", json!(run_id)),
-        ("nodeId", json!(node_id)),
-        ("providerThreadId", provider_thread_id.clone()),
-        ("providerTurnId", provider_turn_id),
-        ("nativeItemRef", Value::Null),
-        ("parentItemId", Value::Null),
-        ("ordinal", json!(item_ordinal)),
-        ("status", json!("completed")),
-        ("title", Value::Null),
-        ("startedAt", json!(now)),
-        ("completedAt", json!(now)),
-        ("updatedAt", json!(now)),
-        ("createdBy", json!(message.created_by)),
-        ("creationSource", json!(message.creation_source)),
-        ("type", json!("user_message")),
-        ("messageId", json!(message.message_id)),
-        ("inputIntent", json!(intent)),
-        ("text", json!(message.text)),
-        ("attachments", json!(message.attachments)),
-    ]);
-    if let Some(task) = &message.scheduled_task_id {
-        item.shift_insert(2, "scheduledTaskId".into(), json!(task));
-    }
-    let sender = message
-        .sender_thread_id
-        .as_ref()
-        .map(|sender| json!(sender));
-    super::intake::message_with_sender(&mut stored, sender.as_ref());
-    super::intake::item_with_sender(&mut item, sender.as_ref());
-    crate::composer_context::insert(&mut stored, message.context.as_ref());
-    crate::composer_context::insert(&mut item, message.context.as_ref());
-    if !model_switch.is_null() {
-        item.insert("modelSwitch".into(), model_switch);
-    }
-    (stored, item)
-}
-
-/// What an active steer needs, read by `restart` before it branches.
-struct Active<'a> {
-    thread_id: &'a str,
-    command_id: &'a str,
-    message: &'a Message,
-    run_id: &'a str,
-    root_node_id: &'a str,
-    instance: &'a str,
-    provider_thread_id: &'a Value,
-    session_id: &'a str,
-    provider_turn_id: &'a str,
-    item_ordinal: i64,
-    model_selection: &'a Value,
-    intent: &'a str,
-    now: &'a str,
+    )))
 }
 
 /// The `active_steering` branch of `dispatchSteerIntoRun`: the message joins the running turn's
@@ -592,77 +347,19 @@ struct Active<'a> {
 /// picker's selection, which the thread takes when it differs.
 fn active(
     transaction: &Transaction<'_>,
-    input: Active<'_>,
+    steered: Steered<'_>,
     mut events: Vec<Event>,
 ) -> rusqlite::Result<Result<Plan, Refusal>> {
-    let Active {
-        thread_id,
-        command_id,
-        message,
-        run_id,
-        root_node_id,
-        instance,
-        provider_thread_id,
-        session_id,
-        provider_turn_id,
-        item_ordinal,
-        model_selection,
-        intent,
-        now,
-    } = input;
-    let carries_selection = message.notification.is_none();
-    if carries_selection {
-        let Some(Ok(mut thread)) = crate::threads::thread::read(transaction, thread_id)? else {
+    let thread_id = steered.thread_id;
+    if model::carries_selection(&steered.message) {
+        let Some(Ok(thread)) = crate::threads::thread::read(transaction, thread_id)? else {
             return Ok(Err(Refusal::Missing));
         };
-        let current = thread.get("modelSelection").cloned().unwrap_or(Value::Null);
-        let instance_changed =
-            thread.provider_instance_id() != model_selection["instanceId"].as_str();
-        if instance_changed || !super::selection::selections_equal(&current, model_selection) {
-            thread.set("providerInstanceId", model_selection["instanceId"].clone());
-            thread.set("modelSelection", model_selection.clone());
-            thread.set("updatedAt", json!(now));
-            let Ok(payload) = thread.encode() else {
-                return Ok(Err(refused("a thread Rust cannot write exactly")));
-            };
-            events.push(Event {
-                kind: if instance_changed {
-                    "thread.provider-switched"
-                } else {
-                    "thread.model-selection-updated"
-                },
-                thread_id: thread_id.to_owned(),
-                provider_instance_id: model_selection["instanceId"].as_str().map(str::to_owned),
-                occurred_at: now.to_owned(),
-                thread: Some(payload.clone()),
-                payload,
-                ..Event::default()
-            });
+        match model::active_selection_event(thread, thread_id, steered.model_selection, steered.now)
+        {
+            Ok(event) => events.extend(event),
+            Err(refusal) => return Ok(Err(refusal)),
         }
-    }
-    let (stored, item) = steering_records(
-        thread_id,
-        run_id,
-        root_node_id,
-        provider_thread_id,
-        json!(provider_turn_id),
-        message,
-        intent,
-        item_ordinal,
-        Value::Null,
-        now,
-    );
-    for (kind, payload) in [("message.updated", stored), ("turn-item.updated", item)] {
-        events.push(Event {
-            kind,
-            thread_id: thread_id.to_owned(),
-            run_id: Some(run_id.to_owned()),
-            node_id: Some(root_node_id.to_owned()),
-            provider_instance_id: Some(instance.to_owned()),
-            occurred_at: now.to_owned(),
-            payload,
-            ..Event::default()
-        });
     }
     let last_ordinal: i64 = transaction
         .prepare_cached(
@@ -670,28 +367,7 @@ fn active(
              WHERE thread_id = ?1",
         )?
         .query_row([thread_id], |row| row.get(0))?;
-    let mut request = ordered(&[
-        ("type", json!("provider-turn.steer")),
-        ("providerSessionId", json!(session_id)),
-        ("providerThreadId", provider_thread_id.clone()),
-        ("providerTurnId", json!(provider_turn_id)),
-        ("messageId", json!(message.message_id)),
-    ]);
-    if carries_selection {
-        request.insert("modelSelection".into(), model_selection.clone());
-    }
-    request.insert(
-        "steerFollowUpAfterRunOrdinal".into(),
-        json!(last_ordinal.max(0)),
-    );
-    Ok(Ok(Plan {
-        events,
-        effects: vec![Effect {
-            id: format!("effect:{command_id}:provider-turn.steer:{provider_turn_id}"),
-            request: Value::Object(request),
-        }],
-        ..Plan::default()
-    }))
+    Ok(Ok(model::active(steered, events, last_ordinal)))
 }
 
 /// `dispatchQueuedMessagePromoteToSteer`: a queued message steers the running turn instead. The
@@ -706,7 +382,6 @@ pub fn promote(
     providers_now: i64,
 ) -> rusqlite::Result<Result<Plan, Refusal>> {
     use crate::threads::control;
-    let dispatch = |cause: String| Ok(Err(Refusal::Dispatch(cause)));
     let Some(thread) = record(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ?1",
@@ -715,139 +390,62 @@ pub fn promote(
     else {
         return Ok(Err(Refusal::Missing));
     };
-    if !thread.get("archivedAt").is_none_or(Value::is_null)
-        || !thread.get("deletedAt").is_none_or(Value::is_null)
-    {
-        return dispatch(format!("Thread {thread_id} is not active."));
+    if let Err(refusal) = model::promotable(&thread, thread_id) {
+        return Ok(Err(refusal));
     }
     let runs = control::runs(transaction, thread_id)?;
     let text = |run: &Map<String, Value>, key: &str| {
         run.get(key).and_then(Value::as_str).map(str::to_owned)
     };
-    let Some(queued) = runs
-        .iter()
-        .find(|run| text(run, "id").as_deref() == Some(queued_run_id))
-        .filter(|run| text(run, "status").as_deref() == Some("queued"))
-    else {
-        return dispatch(format!("Queued run {queued_run_id} is not queued."));
+    let queued = match promoted_run(&runs, queued_run_id) {
+        Ok(queued) => queued,
+        Err(refusal) => return Ok(Err(refusal)),
     };
     let queued_message = match text(queued, "userMessageId") {
         Some(id) => control::message(transaction, thread_id, &id)?,
         None => None,
     };
-    let has_execution = ["rootNodeId", "activeAttemptId"]
-        .iter()
-        .all(|key| text(queued, key).is_some());
-    let Some(queued_message) = queued_message.filter(|_| has_execution) else {
-        return dispatch(format!(
-            "Queued run {queued_run_id} is missing message or execution state."
-        ));
+    let queued_message = match promoted_message(queued_run_id, queued, queued_message) {
+        Ok(message) => message,
+        Err(refusal) => return Ok(Err(refusal)),
     };
-    if queued_message.contains_key("delegatedCompletion")
-        || queued_message.contains_key("notification")
-    {
-        return dispatch("Automatic completion deliveries cannot be promoted to Steer.".to_owned());
-    }
-    if queued_message.contains_key("scheduledTaskId") {
-        return Ok(Err(Refusal::NotApplied(
-            "a scheduled task's prompt promoted to steer".to_owned(),
-        )));
-    }
     let model_selection = queued_selection(transaction, thread_id, &thread, queued)?;
     let target = runs
         .iter()
         .find(|run| text(run, "id").as_deref() == Some(target_run_id));
-    let stored_text = |message: &Map<String, Value>| text(message, "text").unwrap_or_default();
-    let stored_attachments = |message: &Map<String, Value>| {
-        message
-            .get("attachments")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    };
     let target_message = match target.and_then(|target| text(target, "userMessageId")) {
         Some(id) => control::message(transaction, thread_id, &id)?,
         None => None,
     };
-    // Upstream stops the compaction and sends the message first.
-    if target_message.as_ref().is_some_and(|message| {
-        super::commands::is_compaction(&stored_text(message), &stored_attachments(message))
-    }) {
-        return Ok(Err(refused(
-            "skipping a compaction to send a queued message",
-        )));
-    }
-    if queued.get("freshContext") == Some(&json!(true)) {
-        return dispatch(
-            "A message that starts a fresh session can't steer the current turn.".to_owned(),
-        );
-    }
-    if queued.contains_key("outputSchema") {
-        return dispatch(
-            "A message that asks for a result can't steer the current turn.".to_owned(),
-        );
-    }
-    // A steered command replaces the turn's task, so promoting one only moves it first.
-    if super::commands::is_slash_command(
-        &stored_text(&queued_message),
-        &stored_attachments(&queued_message),
+    let now = crate::threads::thread::iso(providers_now);
+    match promoted_shape(
+        thread_id,
+        &runs,
+        queued,
+        &queued_message,
+        target_message.as_ref(),
+        &now,
     ) {
-        let now = crate::threads::thread::iso(providers_now);
-        return Ok(Ok(Plan {
-            events: move_first(thread_id, &runs, queued, &now),
-            ..Plan::default()
-        }));
+        Ok(Some(plan)) => return Ok(Ok(plan)),
+        Ok(None) => {}
+        Err(refusal) => return Ok(Err(refusal)),
     }
-    let status = target
-        .and_then(|target| text(target, "status"))
-        .unwrap_or_default();
-    let turn_running = match target {
-        Some(target) => turn_running(transaction, thread_id, target)?,
-        None => false,
+    let turn = Turn {
+        target,
+        target_run_id,
+        turn_running: match target {
+            Some(target) => turn_running(transaction, thread_id, target)?,
+            None => false,
+        },
+        stopped: stop_reached(transaction, thread_id, target_run_id)?,
     };
-    let stopped = stop_reached(transaction, thread_id, target_run_id)?;
-    // A steer for a turn that has not started waits for it, and is delivered once it runs.
-    if target.is_some()
-        && (matches!(status.as_str(), "preparing" | "starting")
-            || (status == "running" && !turn_running))
-        && !stopped
-    {
-        let Some(facts) = facts.filter(|facts| facts.run_id == target_run_id) else {
-            return Ok(Err(refused(
-                "a steer whose run changed while it was decided",
-            )));
-        };
-        let adapter_turns = match &facts.adapter_turns {
-            Ok(turns) => turns,
-            Err(error) => return dispatch(error.clone()),
-        };
-        if let Err(refusal) = steering_execution(adapter_turns, false) {
-            return Ok(Err(refusal));
-        }
-        let now = crate::threads::thread::iso(providers_now);
-        return Ok(Ok(Plan {
-            events: vec![park_event(thread_id, queued, target_run_id, &now)],
-            ..Plan::default()
-        }));
+    if waits_for_turn(&turn) {
+        return Ok(model::park(thread_id, queued, target_run_id, facts, &now));
     }
-    let Some(target) = target else {
-        return dispatch(format!("Target run {target_run_id} was not found."));
+    let target = match model::steered_target(&turn) {
+        Ok(target) => target,
+        Err(refusal) => return Ok(Err(refusal)),
     };
-    if status != "running" {
-        return dispatch(format!(
-            "Target run {target_run_id} is {status} and cannot be steered."
-        ));
-    }
-    if stopped {
-        return dispatch(format!(
-            "Target run {target_run_id} is stopping and cannot be steered."
-        ));
-    }
-    if !turn_running {
-        return dispatch(format!(
-            "No running provider turn found for active run {target_run_id}."
-        ));
-    }
     let attachments = queued_message
         .get("attachments")
         .and_then(Value::as_array)
@@ -874,7 +472,6 @@ pub fn promote(
             "a thread whose project is gone".to_owned(),
         )));
     };
-    let now = crate::threads::thread::iso(providers_now);
     let events = control::cancellation(transaction, thread_id, queued, &now)?;
     let model_switch = super::intake::model_switch_since(transaction, thread_id, &model_selection)?;
     let selection_event = if selection_changed {
@@ -968,70 +565,6 @@ pub fn stop_reached(
         .query_row([thread_id, run_id], |row| row.get(0))
 }
 
-/// The queued run, parked until `target_run_id`'s turn runs (`steerWhenReadyRunId`).
-pub fn park_event(
-    thread_id: &str,
-    queued: &Map<String, Value>,
-    target_run_id: &str,
-    now: &str,
-) -> Event {
-    let text = |key: &str| queued.get(key).and_then(Value::as_str).map(str::to_owned);
-    Event {
-        kind: "run.updated",
-        thread_id: thread_id.to_owned(),
-        run_id: text("id"),
-        node_id: text("rootNodeId"),
-        provider_instance_id: text("providerInstanceId"),
-        occurred_at: now.to_owned(),
-        payload: schemas::with(
-            queued,
-            &[("steerWhenReadyRunId", json!(target_run_id))],
-            RUN,
-        ),
-        ..Event::default()
-    }
-}
-
-/// The steers parked for the run whose attempt `attempt_id` is, in queue order.
-fn parked_for(
-    transaction: &Transaction<'_>,
-    thread_id: &str,
-    attempt_id: &str,
-) -> rusqlite::Result<Option<(String, Vec<String>)>> {
-    let runs = crate::threads::control::runs(transaction, thread_id)?;
-    let text = |run: &Map<String, Value>, key: &str| {
-        run.get(key).and_then(Value::as_str).map(str::to_owned)
-    };
-    let Some(run_id) = runs
-        .iter()
-        .find(|run| {
-            text(run, "activeAttemptId").as_deref() == Some(attempt_id)
-                && text(run, "status").as_deref() == Some("running")
-        })
-        .and_then(|run| text(run, "id"))
-    else {
-        return Ok(None);
-    };
-    let mut parked: Vec<&Map<String, Value>> = runs
-        .iter()
-        .filter(|run| {
-            text(run, "status").as_deref() == Some("queued")
-                && text(run, "steerWhenReadyRunId").as_deref() == Some(run_id.as_str())
-        })
-        .collect();
-    // A stable sort, as upstream's.
-    parked.sort_by_key(|run| {
-        run.get("queuePosition")
-            .and_then(Value::as_i64)
-            .or_else(|| run.get("ordinal").and_then(Value::as_i64))
-            .unwrap_or(0)
-    });
-    Ok(Some((
-        run_id,
-        parked.iter().filter_map(|run| text(run, "id")).collect(),
-    )))
-}
-
 impl super::Turns {
     /// `deliverDeferredSteers`: once a run's turn runs, the steers parked for it are promoted to
     /// steer it, one after another.
@@ -1046,7 +579,10 @@ impl super::Turns {
             let db = turns.db.clone();
             let (thread, attempt) = (thread_id.clone(), attempt_id.clone());
             let parked = tokio::task::spawn_blocking(move || {
-                db.read(|tx| parked_for(tx, &thread, &attempt))
+                db.read(|tx| {
+                    let runs = crate::threads::control::runs(tx, &thread)?;
+                    Ok::<_, rusqlite::Error>(model::parked_for(&runs, &attempt))
+                })
             })
             .await;
             let Ok(Ok(Some((run_id, parked)))) = parked else {
@@ -1067,54 +603,6 @@ impl super::Turns {
             }
         });
     }
-}
-
-/// The queued run first in the queue, and the others after it in their order
-/// (`stopRunForQueuedCommand` without a run to stop).
-fn move_first(
-    thread_id: &str,
-    runs: &[Map<String, Value>],
-    first: &Map<String, Value>,
-    now: &str,
-) -> Vec<Event> {
-    let position = |run: &Map<String, Value>| {
-        let ordinal = run.get("ordinal").and_then(Value::as_i64).unwrap_or(0);
-        (
-            run.get("queuePosition")
-                .and_then(Value::as_i64)
-                .unwrap_or(ordinal),
-            ordinal,
-        )
-    };
-    let update = |run: &Map<String, Value>, queue_position: i64| {
-        let text = |key: &str| run.get(key).and_then(Value::as_str).map(str::to_owned);
-        Event {
-            kind: "run.updated",
-            thread_id: thread_id.to_owned(),
-            run_id: text("id"),
-            node_id: text("rootNodeId"),
-            provider_instance_id: text("providerInstanceId"),
-            occurred_at: now.to_owned(),
-            payload: schemas::with(run, &[("queuePosition", json!(queue_position))], RUN),
-            ..Event::default()
-        }
-    };
-    let mut events = vec![update(first, 1)];
-    let mut others: Vec<&Map<String, Value>> = runs
-        .iter()
-        .filter(|run| {
-            run.get("status").and_then(Value::as_str) == Some("queued")
-                && run.get("id") != first.get("id")
-        })
-        .collect();
-    others.sort_by_key(|run| position(run));
-    for (index, run) in others.into_iter().enumerate() {
-        let queue_position = index as i64 + 2;
-        if run.get("queuePosition").and_then(Value::as_i64) != Some(queue_position) {
-            events.push(update(run, queue_position));
-        }
-    }
-    events
 }
 
 #[cfg(test)]

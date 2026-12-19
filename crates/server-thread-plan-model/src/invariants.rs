@@ -2,7 +2,8 @@
 //! inputs drawn from a fixed seed, so a failure names the input and runs again the same way. What
 //! a thread command decides is in `decide`, what the queue commands decide in `control`, the
 //! queue branch of a dispatch in `queue`, what `thread.create` and a dispatch's steering decide
-//! in `intake`, what the pull request watch and link commands decide and which queued wakes they
+//! in `intake`, what a steer into a running turn writes and what promoting a queued message to
+//! steer checks in `steer`, what the pull request watch and link commands decide and which queued wakes they
 //! leave current in `watches`, and what the pull request sync and watches decide of the links
 //! they read in `pull_request_sync` and `pull_request_watch`.
 
@@ -16,6 +17,7 @@ mod intake;
 mod pull_request_sync;
 mod pull_request_watch;
 mod queue;
+mod steer;
 mod watches;
 
 const CASES: usize = 1_000;

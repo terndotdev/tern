@@ -1,7 +1,7 @@
 //! The turn decisions thread commands build on: the domain event a run decides (`domain`), what
-//! a model selection change plans (`selection`), steering policy (`steer`), `thread.create` and
-//! `message.dispatch` decisions (`intake`), and the shapes of commands and schemas (`commands`,
-//! `schemas`).
+//! a model selection change plans (`selection`), steering policy and what a steer into a running
+//! turn writes (`steer`), `thread.create` and `message.dispatch` decisions (`intake`), and the
+//! shapes of commands and schemas (`commands`, `schemas`).
 
 pub mod commands;
 pub mod domain;

@@ -328,7 +328,7 @@ Stop on a run still preparing its workspace stays refused (PR 16). Upstream's se
 
 ### Steering in own mode
 
-PR 10d: a message that steers a running turn, and `queued-message.promote-to-steer` (`crates/server-threads/src/turns/steer.rs`), ported from `dispatchSteerIntoRun`'s `interrupt_restart` branch and `dispatchQueuedMessagePromoteToSteer`:
+PR 10d: a message that steers a running turn, and `queued-message.promote-to-steer` (`crates/server-threads/src/turns/steer.rs`, with what it decides of the rows it reads in `crates/server-thread-plan-model/src/turns/steer.rs`), ported from `dispatchSteerIntoRun`'s `interrupt_restart` branch and `dispatchQueuedMessagePromoteToSteer`:
 
 - **A provider without active steering** (the Replay agent and the other ACP agents) takes a steer by interrupting its turn and starting it again (`decideSteeringExecution`). The command supersedes the run's attempt and interrupts its root node. The run gets a new attempt (`steering_restart`) and root node, with the steer as its input. The message is recorded with `inputIntent: "steer"` (`promoted_queued_to_steer` for a promoted one), and the `provider-turn.restart` effect is queued.
 - **`provider-turn.restart`** interrupts the turn without asking for a runtime restart, waits for it to settle (`interruptAndAwaitTerminal`), and waits for the interrupted run's stream to let its session go idle. Then it starts the new attempt on the same session. What the interrupted turn ingests afterwards does not settle the run, since the run is no longer current.
