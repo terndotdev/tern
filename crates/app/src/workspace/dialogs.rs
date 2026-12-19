@@ -119,9 +119,23 @@ pub(super) fn remove_server_dialog(
             .ok_variant(ButtonVariant::Danger)
             .show_cancel(true)
             .on_ok(move |_, _, cx| {
-                // The workspace outlives its dialogs.
+                // The workspace outlives its dialogs. Removing the server on
+                // screen closes the panels, so it asks first about their
+                // edits not saved.
+                let key = key.clone();
                 let _ = workspace.update(cx, |this, cx| {
-                    tern_connections_view::connect::remove_server(this, &key, cx)
+                    let unsaved = if this.servers.is_active(&key) {
+                        this.unsaved_shown(cx)
+                    } else {
+                        Vec::new()
+                    };
+                    this.ask_unsaved(
+                        unsaved,
+                        move |this, cx| {
+                            tern_connections_view::connect::remove_server(this, &key, cx)
+                        },
+                        cx,
+                    );
                 });
                 true
             })

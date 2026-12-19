@@ -13,6 +13,7 @@ use tern_shortcuts_view::keybindings::{self, Command, Group, Overrides};
 
 use crate::prefs;
 use crate::*;
+use tern_conversation_view::file_panel;
 use tern_l10n::Locale;
 use tern_search_view::RevealPickedFile;
 use tern_sidebar_interface::{
@@ -95,6 +96,15 @@ macro_rules! primary_key {
 
 pub(crate) use primary_key;
 
+/// Saving goes by the key each desktop saves with: Command-S on macOS and
+/// Ctrl-S on Linux and Windows. [`primary_key!`] still gives Command on
+/// Windows, so this one names its own.
+const SAVE_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-s"
+} else {
+    "ctrl-s"
+};
+
 /// The primary modifier held during a mouse gesture.
 pub fn primary_modifier(modifiers: Modifiers) -> bool {
     if cfg!(target_os = "linux") {
@@ -106,7 +116,7 @@ pub fn primary_modifier(modifiers: Modifiers) -> bool {
 
 /// Every command tern binds, in the order the settings list them, with the
 /// shortcut tern gives it. The ids are upstream's where it has the command.
-pub static SHORTCUTS: [Shortcut; 77] = [
+pub static SHORTCUTS: [Shortcut; 78] = [
     shortcut!(
         General,
         "app.quit",
@@ -156,6 +166,17 @@ pub static SHORTCUTS: [Shortcut; 77] = [
         Some(tern_search_view::palette::FILE_PICKER_CONTEXT),
         RevealPickedFile,
         |locale l| tern_search_view::text::text(l).reveal_picked_file
+    ),
+    // Only where a file the panel shows has focus: upstream gives `mod+s`
+    // to `composer.stash`, which tern does not have, so the key stays free
+    // everywhere else.
+    shortcut!(
+        General,
+        "file.save",
+        Some(SAVE_KEY),
+        Some(file_panel::CONTEXT),
+        file_panel::SaveFile,
+        |locale l| tern_conversation_view::text::text(l).menu_save_changes
     ),
     shortcut!(
         General,

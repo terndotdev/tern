@@ -133,6 +133,7 @@ mod test_support;
 mod thread_panel;
 mod threads;
 mod title_bar;
+mod unsaved;
 mod usage;
 mod work_board;
 pub use title_bar::TRAFFIC_LIGHT_POSITION;
@@ -143,7 +144,7 @@ use menus::FileAction;
 
 /// The workspace's key context, for shortcuts a focused field should win.
 pub const CONTEXT: &str = "Workspace";
-pub use file_saves::{close_when_saved, finish_file_saves, quit_when_saved};
+pub use file_saves::{auto_save_changed, close_when_saved, finish_file_saves, quit_when_saved};
 pub use listings::install_listings;
 pub use mcp_sign_in::McpSignIns;
 pub(crate) use mcp_sign_in::{mcp_sign_in_request, sign_in_from_settings};
@@ -336,6 +337,10 @@ pub struct Workspace {
     /// The edits of files on their way to the server, by file.
     file_saves:
         std::collections::HashMap<tern_conversation::file_save::SaveTarget, file_saves::FileSave>,
+    /// How each file a tab shows was on disk when tern last read or wrote
+    /// it ([`file_saves::fingerprint`]), so a save with auto save off can
+    /// tell that it changed since.
+    file_disk: std::collections::HashMap<tern_conversation::file_save::SaveTarget, u64>,
     /// Restore the prior drawer only when its first existing terminal is available.
     restore_drawer_on_launch: bool,
     /// Set when the terminal on screen ended, so the next frame gives focus
@@ -637,6 +642,7 @@ impl Workspace {
             add_menu_open: false,
             _launcher_events: launcher_events,
             file_saves: Default::default(),
+            file_disk: Default::default(),
             restore_drawer_on_launch: saved_panels.terminal.mode
                 != prefs::panels::PanelMode::Collapsed,
             refocus_after_terminal: None,
@@ -925,10 +931,24 @@ impl Workspace {
 
     /// Starts following `endpoint`'s server beside the others, and makes it
     /// the active one.
+    /// Pairing again with the server on screen replaces its connection and
+    /// closes the panels, so it asks first about their edits not saved.
     fn connect(&mut self, endpoint: Endpoint, cx: &mut Context<Self>) {
-        if let Some(key) = self.follow(endpoint, cx) {
-            self.switch_to(&key, cx);
-        }
+        let again = self.servers.is_active(&ServerKey(endpoint.origin.clone()));
+        let unsaved = if again {
+            self.unsaved_shown(cx)
+        } else {
+            Vec::new()
+        };
+        self.ask_unsaved(
+            unsaved,
+            move |this, cx| {
+                if let Some(key) = this.follow(endpoint, cx) {
+                    this.switch_server(key, |_, _| {}, cx);
+                }
+            },
+            cx,
+        );
     }
 
     fn connection_error(&mut self, error: SharedString) {
@@ -1004,6 +1024,9 @@ impl Workspace {
             }
         });
         self.sidebar_epoch += 1;
+        // Edits still waiting for this server go through the new connection,
+        // as the one they had stops.
+        self.rebind_file_saves(&key, &backend);
         // A server it replaces stops as its backend and events drop.
         self.servers.insert(
             key.clone(),
@@ -1183,19 +1206,15 @@ impl Workspace {
 
     /// Opens a thread of any server, making its server the active one.
     pub(super) fn select_on(&mut self, thread: ServerThread, cx: &mut Context<Self>) {
-        if !self.servers.is_active(&thread.server) {
-            self.switch_to(&thread.server, cx);
-        }
-        self.select(Some(thread.id), cx);
+        let ServerThread { server, id } = thread;
+        self.switch_server(server, move |this, cx| this.select(Some(id), cx), cx);
     }
 
     /// Opens a new thread in a project of any server, making its server the
     /// active one, as upstream starts a thread where its project is.
     pub(super) fn new_thread_on(&mut self, project: ServerProject, cx: &mut Context<Self>) {
-        if !self.servers.is_active(&project.server) {
-            self.switch_to(&project.server, cx);
-        }
-        self.new_thread(project.id, cx);
+        let ServerProject { server, id } = project;
+        self.switch_server(server, move |this, cx| this.new_thread(id, cx), cx);
     }
 
     fn select(&mut self, thread: Option<ThreadId>, cx: &mut Context<Self>) {
@@ -1721,6 +1740,13 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &file_panel::OpenInEditor, _, cx| this.open_in_editor(cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &file_panel::SaveFile, _, cx| this.save_active_file(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &file_panel::OverwriteFile, _, cx| this.overwrite_file(cx)),
+            )
+            .on_action(cx.listener(|this, _: &file_panel::ReloadFile, _, cx| this.reload_file(cx)))
             .on_action(cx.listener(|this, _: &AddServer, window, cx| add_server(this, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.open_palette(window, cx)

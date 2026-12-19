@@ -927,9 +927,7 @@ impl Workspace {
                 ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.servers.is_active(&switch) {
-                    this.switch_to(&switch, cx);
-                }
+                this.switch_server(switch.clone(), |_, _| {}, cx);
             }))
             .into_any_element()
     }
