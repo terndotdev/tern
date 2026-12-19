@@ -17,6 +17,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod registration;
 #[cfg(test)]
 mod tests;
 
@@ -69,10 +70,10 @@ impl CodexShadowHome {
     /// pins the inode, not the name a subprocess will resolve. This assumes
     /// a trusted server OS account and trusted ancestors of its data root.
     pub fn revalidate(&self) -> Result<(), Value> {
-        self.check().map_err(|_| conflict())
+        self.check().map(|_| ()).map_err(|_| conflict())
     }
 
-    fn check(&self) -> io::Result<()> {
+    fn check(&self) -> io::Result<State> {
         if let Some(base) = &self.login_base {
             let parent = self
                 .settings
@@ -86,7 +87,8 @@ impl CodexShadowHome {
         require(binding.ready && self.path == state.path(binding))?;
         let (dir, marker) = state.verify(binding, &binding.generation.to_string())?;
         same(&dir, &self.directory)?;
-        same(&marker, &self.marker)
+        same(&marker, &self.marker)?;
+        Ok(state)
     }
 }
 
@@ -99,6 +101,10 @@ impl Settings {
 
     /// For probes and turns. Only opens a completed, active home. A missing
     /// or busy home must never cause a retry against the default account.
+    /// Opening the home does not verify a login. Call
+    /// [`CodexShadowHome::confirm_account`] with the current CLI identity
+    /// before publishing probe results or starting any turn, including on
+    /// reconnect. Keep the handle until the child has exited.
     pub fn open_codex_shadow_home(&self, id: &str) -> Result<CodexShadowHome, Value> {
         acquire(self.path(), id, false).map_err(|_| conflict())
     }
@@ -113,6 +119,7 @@ fn acquire(settings: &Path, id: &str, prepare: bool) -> io::Result<CodexShadowHo
         if !state.binding()?.ready {
             state.finish()?;
         }
+        state.registration()?;
     }
     let binding = state.binding()?;
     require(binding.ready)?;
@@ -302,10 +309,12 @@ impl State {
         dir.sync_all()?;
         homes.sync_all()?;
         b.identity = self.identity(&b, &homes, &dir, &marker(&dir)?)?;
+        self.issue_registration(&b)?;
         self.record(b)
     }
 
     fn finish(&mut self) -> io::Result<()> {
+        require(self.registration()?.is_none())?;
         let mut b = self.binding()?.clone();
         let homes = directory(&self.root, HOMES)?;
         let pending = format!(".pending-{}", b.generation);
