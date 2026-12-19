@@ -1,13 +1,23 @@
-use gpui_kit::{AnyWindowHandle, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Entity, Subscription, TestAppContext, VisualTestContext,
+};
+use tern_devices::mini_player::Source;
+use tern_devices_view::device_panel::{DevicePanel, PanelDevice};
 use tern_devices_view::mini_player::{Host as _, RELEASE_DELAY};
-use tern_protocol::ids::ThreadId;
-use tern_work_board::spot::Spot;
+use tern_protocol::device::DevicePlatform;
 
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, open_window};
 
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
+}
+
+/// The device the tests show.
+const PHONE: &str = "phone";
+
+fn phone() -> Source {
+    Source::Device(PHONE.into())
 }
 
 /// The separate window the workspace holds now.
@@ -26,66 +36,70 @@ fn settle(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-/// Opens the work board on thread `a` and moves it to a window of its own,
-/// returning that window.
-fn board_in_window(
-    workspace: &gpui_kit::Entity<Workspace>,
-    cx: &mut VisualTestContext,
-) -> AnyWindowHandle {
-    cx.update(|window, cx| {
+/// Opens a device in the panel, with no server behind it, and moves its
+/// screen to a window of its own, returning that window. An emulator, as a
+/// simulator's panel reads its frame from Xcode, which a test does without.
+fn phone_in_window(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> AnyWindowHandle {
+    cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            this.select(Some(ThreadId("a".into())), cx);
-            this.open_work_board(window, cx);
-            this.move_work_board(Some(Spot::Window), cx);
-            assert_eq!(this.work_board_spot(), Some(Spot::Window));
+            let shown = PanelDevice {
+                name: "Phone".into(),
+                id: PHONE.into(),
+                platform: DevicePlatform::Android,
+                host_id: String::new(),
+                host_kind: None,
+                host_diagnostics: None,
+            };
+            let panel = cx.new(|cx| DevicePanel::new(shown, None, cx));
+            this.device = Some((
+                PHONE.into(),
+                panel,
+                std::array::from_fn(|_| Subscription::new(|| {})),
+            ));
+            this.toggle_window(phone(), cx);
             separate(this).unwrap()
         })
     })
 }
 
 #[test]
-fn docking_the_board_back_lets_go_of_its_window_after_the_click() {
-    run("dock_back_in_scratch");
+fn closing_the_window_lets_go_of_it_after_the_click() {
+    run("close_in_scratch");
 }
 
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
-fn dock_back_in_scratch(cx: &mut TestAppContext) {
+fn close_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
-    let first = board_in_window(&workspace, cx);
+    let first = phone_in_window(&workspace, cx);
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            this.move_work_board(Some(Spot::Panel), cx);
-            // The board is in the panel at once, and only there.
-            assert_eq!(this.work_board_spot(), Some(Spot::Panel));
+            // The panel's button closes it, and tern forgets it at once.
+            this.toggle_window(phone(), cx);
             assert!(separate(this).is_none());
         })
     });
-    // The window it left goes after the click that docked it.
+    // The window goes after the click that closed it.
     assert!(is_open(first, cx));
     settle(cx);
     assert!(!is_open(first, cx));
-    cx.update(|_, cx| {
-        assert_eq!(workspace.read(cx).work_board_spot(), Some(Spot::Panel));
-    });
 }
 
 #[test]
-fn quick_moves_keep_the_window_opened_since() {
-    run("quick_moves_in_scratch");
+fn quick_toggles_keep_the_window_opened_since() {
+    run("quick_toggles_in_scratch");
 }
 
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
-fn quick_moves_in_scratch(cx: &mut TestAppContext) {
+fn quick_toggles_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
-    let first = board_in_window(&workspace, cx);
-    // Back to the panel and out again before the first window goes.
+    let first = phone_in_window(&workspace, cx);
+    // Closed and opened again before the first window goes.
     let second = cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            this.move_work_board(Some(Spot::Panel), cx);
-            this.move_work_board(Some(Spot::Window), cx);
-            assert_eq!(this.work_board_spot(), Some(Spot::Window));
+            this.toggle_window(phone(), cx);
+            this.toggle_window(phone(), cx);
             separate(this).unwrap()
         })
     });
@@ -96,22 +110,12 @@ fn quick_moves_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             assert_eq!(separate(this), Some(second));
-            assert_eq!(this.work_board_spot(), Some(Spot::Window));
-            // Window, card, then panel, with nothing left behind.
-            this.move_work_board(Some(Spot::Floating), cx);
-            assert_eq!(this.work_board_spot(), Some(Spot::Floating));
-            this.move_work_board(Some(Spot::Panel), cx);
-            assert_eq!(this.work_board_spot(), Some(Spot::Panel));
+            this.toggle_window(phone(), cx);
         })
     });
     settle(cx);
     assert!(!is_open(second, cx));
-    cx.update(|_, cx| {
-        let this = workspace.read(cx);
-        assert!(separate(this).is_none());
-        assert_eq!(this.work_board_spot(), Some(Spot::Panel));
-        assert!(this.floating.board.get(&()).is_none());
-    });
+    cx.update(|_, cx| assert!(separate(workspace.read(cx)).is_none()));
 }
 
 #[test]
@@ -123,21 +127,18 @@ fn closing_a_window_let_go_of_keeps_the_new_one() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn close_released_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
-    let first = board_in_window(&workspace, cx);
+    let first = phone_in_window(&workspace, cx);
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            this.move_work_board(Some(Spot::Panel), cx);
-            this.move_work_board(Some(Spot::Window), cx);
+            this.toggle_window(phone(), cx);
+            this.toggle_window(phone(), cx);
             let second = separate(this).unwrap();
             // The user closes the first window before tern removes it.
             this.window_closed(first, cx);
             assert_eq!(separate(this), Some(second));
-            assert_eq!(this.work_board_spot(), Some(Spot::Window));
-            // Closing the board's own window closes the board.
+            // Closing the screen's own window forgets it.
             this.window_closed(second, cx);
             assert!(separate(this).is_none());
-            assert_eq!(this.work_board_spot(), None);
-            assert!(this.work_board.is_none());
         })
     });
 }

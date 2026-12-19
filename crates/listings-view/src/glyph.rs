@@ -170,7 +170,7 @@ pub(crate) fn review(
     )
 }
 
-/// A linked thread's agent state, as the work board drew it: a 12px icon
+/// A linked thread's agent state: a 12px icon
 /// and a short word in the state's color. Working spins in `info`, needs
 /// input and a usage limit are `warning`, a failed run `danger`.
 pub(crate) fn agent(state: AgentState, text: &'static Text, cx: &App) -> AnyElement {

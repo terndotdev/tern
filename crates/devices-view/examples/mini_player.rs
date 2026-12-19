@@ -1,9 +1,8 @@
 //! The floating player over a stand-in conversation, without a server:
 //! `cargo run -p tern-devices-view --example mini_player`. A fake thread
 //! floats the running iPhone of a fake server, whose screen stays dark with
-//! no stream, and a stand-in for the work board floats beside it. Drag a
-//! card by its pill, resize it from its edges, and open it in a window of
-//! its own. Nothing here reaches a server.
+//! no stream. Drag the card by its pill, resize it from its edges, and open
+//! it in a window of its own. Nothing here reaches a server.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -21,53 +20,24 @@ const THREAD: &str = "example";
 
 /// A window that holds the player as the workspace does.
 struct Example {
-    floating: Floating<&'static str, (), Board>,
+    floating: Floating<&'static str, ()>,
     device: Option<(String, Entity<DevicePanel>)>,
-    board: Option<Entity<Board>>,
     /// Where the stand-in composer was last laid out.
     composer: Rc<Cell<Bounds<Pixels>>>,
-}
-
-/// A stand-in for the wide work board, which is another feature's.
-struct Board;
-
-impl Render for Board {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        v_flex()
-            .size_full()
-            .p_3()
-            .gap_2()
-            .bg(theme.background)
-            .text_sm()
-            .child(div().font_semibold().child("Stand-in board"))
-            .children(
-                ["Port the player", "Write its example", "Check the layers"].map(|row| {
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(theme.muted)
-                        .text_color(theme.muted_foreground)
-                        .child(row)
-                }),
-            )
-    }
 }
 
 impl Host for Example {
     type Thread = &'static str;
     type Server = ();
-    type Board = Board;
 
     #[cfg(target_os = "linux")]
     const LINUX_APP_ID: &'static str = "io.github.terndotdev.tern";
 
-    fn floating(&self) -> &Floating<&'static str, (), Board> {
+    fn floating(&self) -> &Floating<&'static str, ()> {
         &self.floating
     }
 
-    fn floating_mut(&mut self) -> &mut Floating<&'static str, (), Board> {
+    fn floating_mut(&mut self) -> &mut Floating<&'static str, ()> {
         &mut self.floating
     }
 
@@ -86,24 +56,12 @@ impl Host for Example {
         None
     }
 
-    fn board(&self) -> Option<&Entity<Board>> {
-        self.board.as_ref()
-    }
-
     fn panel_source(&self) -> Option<Source> {
         None
     }
 
     fn composer(&self, _: &App) -> Rc<Cell<Bounds<Pixels>>> {
         self.composer.clone()
-    }
-
-    fn board_title(_: &App) -> SharedString {
-        "Stand-in board".into()
-    }
-
-    fn board_close(_: &App) -> &'static str {
-        "Close Board"
     }
 
     /// There is no panel here, so going back to it puts the card away.
@@ -115,14 +73,7 @@ impl Host for Example {
         if self.in_window(source) {
             self.close_window(cx);
         }
-        match source {
-            Source::WorkBoard => {
-                self.floating.board.close(&());
-            }
-            _ => {
-                self.floating.players.close(&THREAD);
-            }
-        }
+        self.floating.players.close(&THREAD);
         cx.notify();
     }
 
@@ -154,7 +105,7 @@ impl Render for Example {
             .text_sm()
             .text_color(theme.muted_foreground)
             .child("A stand-in conversation the player floats over.")
-            .child("The cards keep clear of the composer below.")
+            .child("The card keeps clear of the composer below.")
             .child(div().flex_1())
             .child(
                 div()
@@ -210,10 +161,8 @@ fn main() {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
                 cx.new(|cx| {
-                    let (players, board) = tern_devices::testing::players(THREAD);
                     let mut floating = Floating::default();
-                    floating.players = players;
-                    floating.board = board;
+                    floating.players = tern_devices::testing::players(THREAD);
                     let device = state
                         .devices
                         .iter()
@@ -233,7 +182,6 @@ fn main() {
                     Example {
                         floating,
                         device,
-                        board: Some(cx.new(|_| Board)),
                         composer: Rc::default(),
                     }
                 })

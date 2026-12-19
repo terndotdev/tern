@@ -26,14 +26,11 @@ pub enum ToolTab {
     Device,
     /// The containers of the Docker engine on this Mac.
     Docker,
-    /// The work board: where the project's threads stand and its open
-    /// GitHub issues.
-    WorkBoard,
 }
 
 impl ToolTab {
     /// Every tool once.
-    pub const ALL: [ToolTab; 8] = [
+    pub const ALL: [ToolTab; 7] = [
         ToolTab::Explorer,
         ToolTab::Search,
         ToolTab::SourceControl,
@@ -41,7 +38,6 @@ impl ToolTab {
         ToolTab::PullRequest,
         ToolTab::Device,
         ToolTab::Docker,
-        ToolTab::WorkBoard,
     ];
 
     /// The name settings store.
@@ -54,7 +50,6 @@ impl ToolTab {
             ToolTab::PullRequest => "pull-request",
             ToolTab::Device => "device",
             ToolTab::Docker => "docker",
-            ToolTab::WorkBoard => "work-board",
         }
     }
 
@@ -617,33 +612,29 @@ mod tests {
     }
 
     #[test]
-    fn the_work_board_comes_back_after_the_open_tabs() {
+    fn a_closed_tool_comes_back_after_the_open_tabs() {
         let layout = ToolLayout::default();
         let mut tabs = tabs(&[file("a.rs")]);
-        assert!(tabs.open(tool(ToolTab::WorkBoard), &layout));
+        assert!(tabs.open(tool(ToolTab::Docker), &layout));
         assert!(tabs.open(tool(ToolTab::Device), &layout));
         assert_eq!(
             tabs.tabs(),
-            [
-                file("a.rs"),
-                tool(ToolTab::WorkBoard),
-                tool(ToolTab::Device)
-            ]
+            [file("a.rs"), tool(ToolTab::Docker), tool(ToolTab::Device)]
         );
-        // Popping the board out closes its tab, and the tab it sat beside
-        // shows.
-        tabs.activate(&tool(ToolTab::WorkBoard));
-        assert!(tabs.close(&tool(ToolTab::WorkBoard)));
+        // Closing it shows the tab it sat beside.
+        tabs.activate(&tool(ToolTab::Docker));
+        assert!(tabs.close(&tool(ToolTab::Docker)));
         assert_eq!(tabs.active(), Some(&tool(ToolTab::Device)));
-        // Docking it back opens it after the others.
-        assert!(tabs.open(tool(ToolTab::WorkBoard), &layout));
-        assert_eq!(tabs.tabs().last(), Some(&tool(ToolTab::WorkBoard)));
-        assert_eq!(tabs.active(), Some(&tool(ToolTab::WorkBoard)));
+        // Opening it again puts it after the others.
+        assert!(tabs.open(tool(ToolTab::Docker), &layout));
+        assert_eq!(tabs.tabs().last(), Some(&tool(ToolTab::Docker)));
+        assert_eq!(tabs.active(), Some(&tool(ToolTab::Docker)));
     }
 
     #[test]
     fn a_saved_layout_passes_over_names_it_does_not_know() {
-        let layout = ToolLayout::from_keys(["pull-request", "nothing", "device"]);
+        // "work-board" was the work board's, which tern no longer has.
+        let layout = ToolLayout::from_keys(["pull-request", "nothing", "work-board", "device"]);
         assert_eq!(
             layout.hidden().collect::<Vec<_>>(),
             [ToolTab::PullRequest, ToolTab::Device]

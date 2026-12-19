@@ -470,7 +470,6 @@ impl Workspace {
         }
         if head_changed {
             self.sidebar_epoch += 1;
-            self.sync_work_board(cx);
             self.notify_listing_branches(cx);
         }
         self.start_checkout_reads();

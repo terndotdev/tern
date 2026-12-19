@@ -306,6 +306,11 @@ impl AgentTools<'_> {
             _ => None,
         };
         let input = normalized.as_ref().unwrap_or(input);
+        if name == panel::TOOL
+            && let Some(gone) = panel::retired(input)
+        {
+            return Ok(tool_result(Err(gone.to_owned())));
+        }
         if !valid(schema, input) {
             return Err(invalid(
                 "The arguments do not match the tool schema.".to_owned(),

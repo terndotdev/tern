@@ -69,3 +69,15 @@ fn only_files_in_the_threads_folder_open() {
     }
     assert!(open("src").is_err_and(|why| why.contains("is a folder")));
 }
+
+#[test]
+fn the_work_board_tab_says_it_is_gone_and_where_its_lists_went() {
+    let gone = retired(&json!({ "tab": "work-board" })).expect("a plain answer");
+    assert!(gone.contains("no work board"));
+    assert!(gone.contains("Pull Requests and Issues pages"));
+    assert_eq!(retired(&json!({ "tab": "docker" })), None);
+    // The tool no longer offers it.
+    let tools: Vec<Value> =
+        serde_json::from_str(include_str!("../../fixtures/panel-tools.json")).unwrap();
+    assert!(!tools[0].to_string().contains("work-board"));
+}

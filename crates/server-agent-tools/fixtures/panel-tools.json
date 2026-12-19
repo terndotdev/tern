@@ -2,7 +2,7 @@
   {
     "name": "tern_panel_open",
     "title": "Open a right panel tab",
-    "description": "Open or bring forward a tab of the right panel (side panel, sidebar) beside this thread, for the user to look at. One tool for every `tab`:\n- `file`: show a workspace file by `path`, at `line`.\n- `explorer`: file explorer, the folder's files as a tree.\n- `search`: search text in files, find in project.\n- `source-control`: source control, git status, staging, commits, branches, stashes.\n- `changes`: diff of what this thread's runs changed.\n- `pull-request`: the thread's pull request (PR), its checks and reviews.\n- `device`: iOS simulator or Android emulator. `device_open` picks one.\n- `docker`: Docker containers.\n- `work-board`: work board of the project's threads and GitHub issues.\n- `terminal`: terminal (shell) tab.\n- `side-chat`: side chat forked from this thread.\n- `preview`: browser preview of a web page. `preview_open` has more options.\n- `mac-app`: Mac app window mirror, which the user picks.\nUse it when the user asks to open, show or see one of these instead of printing a link. It takes no keyboard focus. `visible:false` means the user is on another screen and sees the tab once they come to this thread. It returns no contents.",
+    "description": "Open or bring forward a tab of the right panel (side panel, sidebar) beside this thread, for the user to look at. One tool for every `tab`:\n- `file`: show a workspace file by `path`, at `line`.\n- `explorer`: file explorer, the folder's files as a tree.\n- `search`: search text in files, find in project.\n- `source-control`: source control, git status, staging, commits, branches, stashes.\n- `changes`: diff of what this thread's runs changed.\n- `pull-request`: the thread's pull request (PR), its checks and reviews.\n- `device`: iOS simulator or Android emulator. `device_open` picks one.\n- `docker`: Docker containers.\n- `terminal`: terminal (shell) tab.\n- `side-chat`: side chat forked from this thread.\n- `preview`: browser preview of a web page. `preview_open` has more options.\n- `mac-app`: Mac app window mirror, which the user picks.\nUse it when the user asks to open, show or see one of these instead of printing a link. It takes no keyboard focus. `visible:false` means the user is on another screen and sees the tab once they come to this thread. It returns no contents.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -17,7 +17,6 @@
             "pull-request",
             "device",
             "docker",
-            "work-board",
             "terminal",
             "side-chat",
             "preview",

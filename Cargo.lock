@@ -8304,8 +8304,6 @@ dependencies = [
  "tern-ui",
  "tern-usage",
  "tern-usage-view",
- "tern-work-board",
- "tern-work-board-view",
  "tokio",
  "url",
 ]

@@ -4,6 +4,8 @@ use tern_git::branches;
 
 use tern_connections_view::folder_browser;
 
+use tern_protocol::command::LaunchThread;
+
 use super::*;
 
 impl Workspace {
@@ -203,7 +205,6 @@ impl Workspace {
         self.leave_page();
         self.draft = Some(project);
         self.show_own_panel(cx);
-        self.issue_draft = None;
         // A draft has no terminals of its own.
         self.sync_panel_terminals();
         self.draft_overrides = new_thread::Overrides::default();
@@ -231,7 +232,7 @@ impl Workspace {
             // The launch needs a server, so there is a backend.
             Ok(launch) => {
                 if let Some(backend) = self.backend() {
-                    send_launch(backend, launch, images, cx)
+                    send_launch(backend, launch, images)
                 }
             }
             Err(reason) => self.thread_view.update(cx, |view, cx| {
@@ -241,8 +242,7 @@ impl Workspace {
     }
 
     /// The new thread the draft on screen starts with `text`, as `thread`
-    /// with its first message `message`, and the work board issue it was
-    /// started from; or why it cannot start.
+    /// with its first message `message`, or why it cannot start.
     pub(super) fn new_thread_launch(
         &self,
         text: &str,
@@ -250,7 +250,7 @@ impl Workspace {
         thread: ThreadId,
         message: MessageId,
         cx: &App,
-    ) -> Result<ThreadLaunch, String> {
+    ) -> Result<LaunchThread, String> {
         let (Some(project), Some(_)) = (self.draft.clone(), self.backend()) else {
             return Err(t(cx).not_connected.into());
         };
@@ -270,10 +270,7 @@ impl Workspace {
             .ok_or_else(|| t(cx).no_model_to_start_with.to_owned())?;
         launch.thread_id = thread;
         launch.initial_message.message_id = message;
-        Ok(ThreadLaunch {
-            launch,
-            issue: self.issue_draft.clone(),
-        })
+        Ok(launch)
     }
 
     /// Forks `thread` at the end of `run` and opens the new thread once the
@@ -460,24 +457,8 @@ impl Workspace {
     }
 }
 
-/// A new thread ready to start: what goes to the server, and the work
-/// board issue it was started from.
-pub(super) struct ThreadLaunch {
-    pub(super) launch: tern_protocol::command::LaunchThread,
-    pub(super) issue: Option<tern_work_board::issues::Started>,
-}
-
 /// Starts `launch` on `backend`'s server, with the files its first message
-/// carries, noting the work board issue it was started from.
-pub(super) fn send_launch(
-    backend: &Backend,
-    launch: ThreadLaunch,
-    images: Vec<Outgoing>,
-    cx: &mut App,
-) {
-    let ThreadLaunch { launch, issue } = launch;
-    if let Some(started) = issue {
-        prefs::note_started_thread(launch.thread_id.clone(), started, cx);
-    }
+/// carries.
+pub(super) fn send_launch(backend: &Backend, launch: LaunchThread, images: Vec<Outgoing>) {
     backend.launch(launch, images)
 }

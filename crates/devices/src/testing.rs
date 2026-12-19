@@ -5,21 +5,17 @@ use std::hash::Hash;
 
 use tern_protocol::device::DeviceServiceState;
 
-use crate::mini_player::{Players, Point, Source};
+use crate::mini_player::{Players, Source};
 
 /// The running iPhone of [`device_state`].
 pub const FLOATING_DEVICE: &str = "iphone-17-pro";
 
 /// The floating players of a session: `thread` floats
-/// [`FLOATING_DEVICE`] in the default place, and the work board's card sits
-/// at the area's top left, clear of it.
-pub fn players<K: Eq + Hash>(thread: K) -> (Players<K>, Players<()>) {
+/// [`FLOATING_DEVICE`] in the default place.
+pub fn players<K: Eq + Hash>(thread: K) -> Players<K> {
     let mut players = Players::default();
     players.open(thread, Source::Device(FLOATING_DEVICE.into()));
-    let mut board = Players::default();
-    board.open((), Source::WorkBoard);
-    board.move_to(&(), &Source::WorkBoard, Point { x: 12., y: 12. });
-    (players, board)
+    players
 }
 
 /// A server whose hub is ready on this machine, with iOS simulators and

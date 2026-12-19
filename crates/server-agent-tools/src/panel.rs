@@ -17,6 +17,10 @@ pub(crate) const TOOL: &str = "tern_panel_open";
 /// seconds.
 const TIMEOUT: Duration = Duration::from_secs(25);
 
+/// Why `work-board` opens nothing: tern removed the board, and what it
+/// showed is elsewhere, which no panel tab opens.
+const WORK_BOARD_GONE: &str = "There is no work board any more: tern removed it. The sidebar lists the threads, and the Pull Requests and Issues pages, which the user opens from the sidebar's footer, list the project's pull requests and issues with the agent state of the threads on them. No panel tab opens those pages; tell the user where to find them instead.";
+
 /// The inputs only one tab takes.
 const ONLY: [(&str, &str); 5] = [
     ("path", "file"),
@@ -72,6 +76,13 @@ impl AgentTools<'_> {
     }
 }
 
+/// Why `input` asks for a tab tern no longer has, which the tool's schema
+/// no longer lists: an agent that learned the old list still gets a plain
+/// answer rather than a schema error.
+pub(crate) fn retired(input: &Value) -> Option<&'static str> {
+    (text(input, "tab") == "work-board").then_some(WORK_BOARD_GONE)
+}
+
 /// `answer` with the tab it is about first.
 fn named(tab: &str, answer: Value) -> Value {
     let mut said = Map::from_iter([("tab".to_owned(), json!(tab))]);
@@ -99,7 +110,6 @@ fn asked(input: &Value) -> Result<Asked, String> {
         "pull-request" => PanelTarget::PullRequest,
         "device" => PanelTarget::Device,
         "docker" => PanelTarget::Docker,
-        "work-board" => PanelTarget::WorkBoard,
         "mac-app" => PanelTarget::MacApp,
         "side-chat" => PanelTarget::SideChat,
         "file" => PanelTarget::File {

@@ -1,7 +1,7 @@
 //! The floating player's ties to the workspace. The player, its card and
 //! a screen's separate window are `tern_devices_view::mini_player`; this
 //! holds what they read of the workspace and what floating a screen means
-//! for the panel's tabs, the work board and the threads' devices.
+//! for the panel's tabs and the threads' devices.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -11,8 +11,6 @@ use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::mini_player::{self, Source};
 use tern_devices_view::mini_player::Host;
 pub(super) use tern_devices_view::mini_player::PlayerDrag;
-use tern_work_board::spot::Spot;
-use tern_work_board_view::panel::WorkBoardPanel;
 
 use super::*;
 
@@ -20,13 +18,11 @@ use super::*;
 mod tests;
 
 /// The players of the threads and what draws them.
-pub(super) type Floating =
-    tern_devices_view::mini_player::Floating<ServerThread, ServerKey, WorkBoardPanel>;
+pub(super) type Floating = tern_devices_view::mini_player::Floating<ServerThread, ServerKey>;
 
 impl Host for Workspace {
     type Thread = ServerThread;
     type Server = ServerKey;
-    type Board = WorkBoardPanel;
 
     #[cfg(target_os = "linux")]
     const LINUX_APP_ID: &'static str = crate::LINUX_APP_ID;
@@ -58,10 +54,6 @@ impl Host for Workspace {
         self.mac_app.as_ref()
     }
 
-    fn board(&self) -> Option<&Entity<WorkBoardPanel>> {
-        self.work_board.as_ref().map(|(panel, _)| panel)
-    }
-
     fn panel_source(&self) -> Option<Source> {
         match self.panel.tabs.active()? {
             PanelTab::Tool(ToolTab::Device) => self
@@ -69,7 +61,6 @@ impl Host for Workspace {
                 .as_ref()
                 .map(|(device, _, _)| Source::Device(device.clone())),
             PanelTab::MacApp => Some(Source::MacApp),
-            PanelTab::Tool(ToolTab::WorkBoard) => Some(Source::WorkBoard),
             PanelTab::Tool(_)
             | PanelTab::File(_)
             | PanelTab::Files(_)
@@ -83,19 +74,7 @@ impl Host for Workspace {
         self.thread_view.read(cx).composer_cell()
     }
 
-    fn board_title(cx: &App) -> SharedString {
-        tern_work_board_view::text::t(cx).title.into()
-    }
-
-    fn board_close(cx: &App) -> &'static str {
-        tern_work_board_view::text::t(cx).close
-    }
-
-    fn player_to_panel(&mut self, source: &Source, cx: &mut Context<Self>) {
-        if source == &Source::WorkBoard {
-            self.move_work_board(Some(Spot::Panel), cx);
-            return;
-        }
+    fn player_to_panel(&mut self, _: &Source, cx: &mut Context<Self>) {
         let Some(thread) = self.thread_key() else {
             return;
         };
@@ -107,11 +86,7 @@ impl Host for Workspace {
         cx.notify();
     }
 
-    fn close_player(&mut self, source: &Source, cx: &mut Context<Self>) {
-        if source == &Source::WorkBoard {
-            self.move_work_board(None, cx);
-            return;
-        }
+    fn close_player(&mut self, _: &Source, cx: &mut Context<Self>) {
         let Some(thread) = self.thread_key() else {
             return;
         };
@@ -121,14 +96,8 @@ impl Host for Workspace {
         cx.notify();
     }
 
-    /// There is one such window at a time. The work board's is where the
-    /// board shows, so it moves there and back.
+    /// There is one such window at a time.
     fn toggle_window(&mut self, source: Source, cx: &mut Context<Self>) {
-        if source == Source::WorkBoard {
-            let to = (!self.in_window(&source)).then_some(Spot::Window);
-            self.move_work_board(to, cx);
-            return;
-        }
         if self.in_window(&source) {
             self.close_window(cx);
             return;
@@ -138,13 +107,12 @@ impl Host for Workspace {
 
     /// Forgets the separate window the user closed, unless tern let go of
     /// it already and shows the screen elsewhere, or in a window opened
-    /// since. The work board closed so shows nowhere, and goes.
+    /// since.
     fn window_closed(&mut self, closed: AnyWindowHandle, cx: &mut Context<Self>) {
         if !self.floating.forget_window(closed) {
             return;
         }
         self.sync_window_label(cx);
-        self.sync_work_board(cx);
         cx.notify();
     }
 }
@@ -155,17 +123,12 @@ impl Workspace {
         match source {
             Source::Device(_) => PanelTab::Tool(ToolTab::Device),
             Source::MacApp => PanelTab::MacApp,
-            Source::WorkBoard => PanelTab::Tool(ToolTab::WorkBoard),
         }
     }
 
     /// Floats `source` over the conversation and closes its tab, keeping
     /// what the tab drew, as upstream's device panel floats its device.
     pub(super) fn float(&mut self, source: Source, cx: &mut Context<Self>) {
-        if source == Source::WorkBoard {
-            self.move_work_board(Some(Spot::Floating), cx);
-            return;
-        }
         let Some(thread) = self.thread_key() else {
             return;
         };
@@ -243,7 +206,7 @@ impl Workspace {
             Source::Device(device) => {
                 &thread.server == server && !now.contains(&(thread.id.clone(), device.clone()))
             }
-            Source::MacApp | Source::WorkBoard => false,
+            Source::MacApp => false,
         });
         if prefs::get(cx).auto_float {
             // A device the user opened shows in the panel, where they asked.

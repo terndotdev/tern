@@ -44,7 +44,6 @@ async fn one_tool_opens_every_tab_of_the_panel() -> TestResult {
         "device",
         "simulator",
         "docker",
-        "work board",
         "terminal",
         "side chat",
         "preview",

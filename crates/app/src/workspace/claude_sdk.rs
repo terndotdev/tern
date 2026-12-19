@@ -5,7 +5,9 @@
 //! the user declines, or the install fails, it goes back to its composer
 //! with the reason.
 
-use super::threads::{self, ThreadLaunch};
+use tern_protocol::command::LaunchThread;
+
+use super::threads;
 use super::*;
 use tern_backend::SetupCall;
 use tern_protocol::provider_setup::{InstallPhase, SetupInput};
@@ -34,7 +36,7 @@ enum Held {
     /// The first message of a new thread, with what it starts as it was
     /// when sent: its project, settings and worktree, so a draft opened
     /// elsewhere meanwhile does not take it.
-    Launch(Box<ThreadLaunch>, Vec<Outgoing>),
+    Launch(Box<LaunchThread>, Vec<Outgoing>),
 }
 
 impl Workspace {
@@ -79,7 +81,7 @@ impl Workspace {
                     return false;
                 };
                 (
-                    instance_of(&launch.launch.model_selection),
+                    instance_of(&launch.model_selection),
                     message.clone(),
                     Held::Launch(Box::new(launch), images.clone()),
                 )
@@ -326,7 +328,7 @@ impl Workspace {
             Held::Launch(launch, images) => match self.servers.get(&wait.server) {
                 Some(server) => {
                     let backend = server.backend.clone();
-                    threads::send_launch(&backend, *launch, images, cx)
+                    threads::send_launch(&backend, *launch, images)
                 }
                 None => {
                     give_back_message(&wait.view, &wait.message, t(cx).not_connected.into(), cx)

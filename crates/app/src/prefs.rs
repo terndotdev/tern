@@ -26,7 +26,6 @@ use tern_l10n::Locale;
 use tern_listings::opening::OpenOn;
 use tern_notifications::mode::NotificationMode;
 use tern_preview::links::OpenLinksWith;
-use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::thread::McpStartupFailure;
 use tern_providers::accounts::order::DisplayOrders;
@@ -37,10 +36,6 @@ use tern_shortcuts_view::keybindings::Overrides;
 use tern_sidebar::{SidebarSettings, width};
 use tern_thread_panel::sections::SectionChoices;
 use tern_ui::text;
-use tern_work_board::issues::{Filter, Started};
-
-/// How many threads started from an issue tern keeps matched.
-pub const STARTED_KEPT: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prefs {
@@ -98,11 +93,6 @@ pub struct Prefs {
     pub collapsed_groups: BTreeSet<String>,
     /// How wide the sidebar is, in whole pixels.
     pub sidebar_width: u16,
-    /// Which issues the work board lists.
-    pub work_board_filter: Filter,
-    /// The threads started from an issue on the work board, oldest first,
-    /// at most [`STARTED_KEPT`].
-    pub work_board_started: Vec<(ThreadId, Started)>,
     /// Whether the device panel draws the device's frame around its screen.
     pub device_frame: bool,
     /// Whether a device floats over the conversation on its own: when the
@@ -180,8 +170,6 @@ impl Default for Prefs {
             sidebar: SidebarSettings::default(),
             collapsed_groups: BTreeSet::new(),
             sidebar_width: width::DEFAULT as u16,
-            work_board_filter: Filter::All,
-            work_board_started: Vec::new(),
             device_frame: true,
             auto_float: true,
             skills_in_slash_menu: true,
@@ -462,28 +450,6 @@ fn parse(text: &str) -> Prefs {
                 .and_then(serde_json::Value::as_f64)
                 .map(|width| width as f32),
         ) as u16,
-        work_board_filter: match value.get("workBoardIssues").and_then(|v| v.as_str()) {
-            Some("mine") => Filter::Mine,
-            _ => Filter::All,
-        },
-        work_board_started: value
-            .get("workBoardStarted")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| {
-                let thread = entry.get("thread")?.as_str()?;
-                let repository = entry.get("repository")?.as_str()?;
-                let number = entry.get("number")?.as_u64()?;
-                Some((
-                    ThreadId(thread.to_owned()),
-                    Started {
-                        repository: repository.to_owned(),
-                        number,
-                    },
-                ))
-            })
-            .collect(),
         device_frame: value
             .get("deviceFrame")
             .and_then(serde_json::Value::as_bool)
@@ -614,27 +580,6 @@ fn written(prefs: &Prefs) -> String {
             json!(prefs.usage_providers.hidden()),
         ),
         ("usageProviderOrder", json!(prefs.usage_providers.order())),
-        (
-            "workBoardIssues",
-            json!(match prefs.work_board_filter {
-                Filter::All => "all",
-                Filter::Mine => "mine",
-            }),
-        ),
-        (
-            "workBoardStarted",
-            json!(
-                prefs
-                    .work_board_started
-                    .iter()
-                    .map(|(thread, started)| json!({
-                        "thread": thread.0,
-                        "repository": started.repository,
-                        "number": started.number,
-                    }))
-                    .collect::<Vec<_>>()
-            ),
-        ),
         ("deviceFrame", json!(prefs.device_frame)),
         ("autoShowFloatingPreview", json!(prefs.auto_float)),
         ("showSkillsInSlashMenu", json!(prefs.skills_in_slash_menu)),
@@ -760,25 +705,6 @@ pub fn set_thread_panel_pinned(pinned: bool, cx: &mut App) {
 /// Changes the thread panel's sections, and keeps them for the next launch.
 pub fn update_thread_sections(cx: &mut App, change: impl FnOnce(&mut SectionChoices)) {
     update(cx, |prefs| change(&mut prefs.thread_sections));
-}
-
-/// Picks which issues the work board lists, and keeps it for the next
-/// launch.
-pub fn set_work_board_filter(filter: Filter, cx: &mut App) {
-    update(cx, |prefs| prefs.work_board_filter = filter);
-}
-
-/// Notes that `thread` was started from an issue on the work board, so the
-/// board matches them before the thread has a pull request. Only the
-/// [`STARTED_KEPT`] latest are kept.
-pub fn note_started_thread(thread: ThreadId, started: Started, cx: &mut App) {
-    update(cx, |prefs| {
-        let list = &mut prefs.work_board_started;
-        list.retain(|(kept, _)| kept != &thread);
-        list.push((thread, started));
-        let over = list.len().saturating_sub(STARTED_KEPT);
-        list.drain(..over);
-    });
 }
 
 /// Turns switching Claude accounts on a usage limit on or off, and keeps it
@@ -1430,14 +1356,6 @@ mod tests {
             claude_return_to_higher: true,
             collapsed_groups: ["folder:/work/tern".to_owned()].into(),
             sidebar_width: 320,
-            work_board_filter: Filter::Mine,
-            work_board_started: vec![(
-                ThreadId("thread-1".into()),
-                Started {
-                    repository: "example/tern".into(),
-                    number: 543,
-                },
-            )],
             device_frame: false,
             auto_float: false,
             skills_in_slash_menu: false,
@@ -1479,21 +1397,12 @@ mod tests {
     }
 
     #[test]
-    fn the_work_board_keeps_its_settings() {
-        let old = r#"{"workBoardIssues": "mine", "workBoardStarted": [{"thread": "thread-1", "repository": "example/tern", "number": 543}]}"#;
+    fn the_work_boards_settings_load_and_go_at_the_next_save() {
+        let old = r#"{"appearance": "dark", "workBoardIssues": "mine", "workBoardStarted": [{"thread": "thread-1", "repository": "example/tern", "number": 543}]}"#;
         let prefs = parse(old);
-        assert_eq!(prefs.work_board_filter, Filter::Mine);
-        assert_eq!(
-            prefs.work_board_started,
-            vec![(
-                ThreadId("thread-1".into()),
-                Started {
-                    repository: "example/tern".into(),
-                    number: 543,
-                },
-            )]
-        );
+        assert_eq!(prefs.appearance, Appearance::Dark);
         let text = written(&prefs);
+        assert!(!text.contains("workBoard"));
         assert_eq!(parse(&text), prefs);
     }
 
