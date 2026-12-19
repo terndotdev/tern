@@ -341,13 +341,15 @@ pub(super) fn project_menu(
                         prefs::update_sidebar(cx, |sidebar| sidebar.set_grouping_for(&folder, mode))
                     })
             };
-            let global =
-                (t.grouping_global)(crate::settings_page::grouping_label(sidebar.grouping, t));
+            let global = (t.grouping_global)(tern_sidebar_view::settings::grouping_label(
+                sidebar.grouping,
+                t,
+            ));
             Grouping::ALL.into_iter().fold(
                 menu.item(choice(global, None)).separator(),
                 |menu, mode| {
                     menu.item(choice(
-                        crate::settings_page::grouping_label(mode, t).to_owned(),
+                        tern_sidebar_view::settings::grouping_label(mode, t).to_owned(),
                         Some(mode),
                     ))
                 },

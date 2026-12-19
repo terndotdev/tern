@@ -14,9 +14,7 @@ mod shortcuts;
 mod source_control;
 mod themes;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -24,30 +22,31 @@ use gpui_kit::*;
 use tern_composer::dispatch::FollowUp;
 use tern_connections::servers::ServerProject;
 use tern_conversation::file_links::OpenWith;
-use tern_docker::{self as docker, Version};
-use tern_notifications::mode::NotificationMode;
 use tern_preview::links::OpenLinksWith;
 use tern_protocol::server::SettingsPatch;
-use tern_sidebar::row_layout::{Item as RowItem, Line};
-use tern_sidebar::settings::{Grouping, ProjectSort, ThreadSort};
 
 use crate::l10n::{Strings, t};
 use crate::prefs::{self, Appearance, ChatWidth, Language, Prefs, TextSize};
 use crate::workspace::{self, ServerSettingsShown};
 use search::Searchable;
 use tern_composer_view::text::t as composer_text;
+use tern_connections_view::node_setting::NodeSetting;
 use tern_devices_view::text::t as devices_text;
 use tern_devices_view::xcode::XcodeCheck;
+use tern_docker_view::cli_setting::DockerCliSetting;
 use tern_docker_view::text::t as docker_text;
+use tern_git_view::cli_setting::GitCliSetting;
 use tern_git_view::text::t as git_text;
-use tern_notifications_view::notify::{self, DesktopDelivery, NotificationPermission, Permission};
+use tern_notifications_view::notify::{DesktopDelivery, NotificationPermission};
+use tern_notifications_view::settings::Item as NotificationsItem;
 use tern_notifications_view::text::t as notifications_text;
 use tern_providers_view::host::{AccountsShown, ProvidersShown};
 use tern_providers_view::provider_settings::{AccountPageChanged, ProvidersView};
 use tern_providers_view::text::t as providers_text;
 use tern_scheduled_view::scheduled_tasks::ScheduledTasksView;
 use tern_scheduled_view::text::t as scheduled_text;
-use tern_sidebar_view::text::{Text as SidebarText, t as sidebar_text};
+use tern_sidebar_view::settings::Item as SidebarItem;
+use tern_sidebar_view::text::t as sidebar_text;
 use tern_ui::look::{self, Lucide, choices};
 
 /// The page's key context, where Esc goes back to the app.
@@ -83,21 +82,16 @@ enum Item {
     ContinueMarkdownLists,
     ChatDiagrams,
     TextSize,
-    WorkingShelf,
-    Grouping,
-    ProjectOrder,
-    ThreadOrder,
-    /// Which line of a thread card shows this item.
-    Row(RowItem),
-    /// Puts the thread card's items back as they were.
-    RowReset,
+    /// The Sidebar section's settings, which `tern-sidebar-view` draws.
+    Sidebar(SidebarItem),
     OpenFiles,
     /// Where web links open, where the panel has a browser tab.
     OpenLinks,
     /// Whether a file edited in the panel saves on its own.
     AutoSave,
-    Notifications,
-    InAppNotifications,
+    /// The Notifications section's settings, which
+    /// `tern-notifications-view` draws.
+    Notifications(NotificationsItem),
     DeviceFrame,
     AutoFloat,
     Xcode,
@@ -108,10 +102,13 @@ enum Item {
     FollowUp,
     AutoResumeLimited,
     SnoozeLimited,
+    /// The Git CLI path, which `tern-git-view` draws.
     GitCli,
+    /// The Docker CLI path, which `tern-docker-view` draws.
     DockerCli,
     SourceControl,
     NewThreads,
+    /// The Node path, which `tern-connections-view` draws.
     NodePath,
     /// The scheduled tasks, which the section draws itself.
     ScheduledTasks,
@@ -226,16 +223,7 @@ impl Section {
                 Item::CustomThemes,
             ],
             Section::Chat => vec![Item::ContinueMarkdownLists, Item::ChatDiagrams],
-            Section::Sidebar => [
-                Item::WorkingShelf,
-                Item::Grouping,
-                Item::ProjectOrder,
-                Item::ThreadOrder,
-            ]
-            .into_iter()
-            .chain(RowItem::PLACEABLE.map(Item::Row))
-            .chain([Item::RowReset])
-            .collect(),
+            Section::Sidebar => SidebarItem::all().map(Item::Sidebar).collect(),
             Section::Files => {
                 let mut items = vec![Item::OpenFiles];
                 // Only a platform with a browser tab has a choice to make.
@@ -245,7 +233,7 @@ impl Section {
                 items.push(Item::AutoSave);
                 items
             }
-            Section::Notifications => vec![Item::Notifications, Item::InAppNotifications],
+            Section::Notifications => NotificationsItem::ALL.map(Item::Notifications).to_vec(),
             Section::Devices => {
                 let mut items = vec![Item::DeviceFrame, Item::AutoFloat];
                 // Xcode, and the simulator frames tern reads from it, are
@@ -376,36 +364,7 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             t.setting_text_size_help,
             t.setting_text_size_keywords,
         ],
-        Item::WorkingShelf => [
-            sidebar_text(cx).setting_working_shelf,
-            sidebar_text(cx).setting_working_shelf_help,
-            sidebar_text(cx).setting_working_shelf_keywords,
-        ],
-        Item::Grouping => [
-            sidebar_text(cx).setting_grouping,
-            sidebar_text(cx).setting_grouping_help,
-            sidebar_text(cx).setting_grouping_keywords,
-        ],
-        Item::ProjectOrder => [
-            sidebar_text(cx).setting_project_order,
-            sidebar_text(cx).setting_project_order_help,
-            sidebar_text(cx).setting_project_order_keywords,
-        ],
-        Item::ThreadOrder => [
-            sidebar_text(cx).setting_thread_order,
-            sidebar_text(cx).setting_thread_order_help,
-            sidebar_text(cx).setting_thread_order_keywords,
-        ],
-        Item::Row(item) => [
-            row_item_label(item, sidebar_text(cx)),
-            sidebar_text(cx).setting_row_item_help,
-            sidebar_text(cx).setting_row_item_keywords,
-        ],
-        Item::RowReset => [
-            sidebar_text(cx).setting_row_reset,
-            sidebar_text(cx).setting_row_reset_help,
-            sidebar_text(cx).setting_row_item_keywords,
-        ],
+        Item::Sidebar(item) => item.texts(cx),
         Item::OpenFiles => [
             t.setting_open_files,
             t.setting_open_files_help,
@@ -421,16 +380,7 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             t.setting_auto_save_help,
             t.setting_auto_save_keywords,
         ],
-        Item::Notifications => [
-            notifications_text(cx).setting_notifications,
-            notifications_text(cx).setting_notifications_help,
-            notifications_text(cx).setting_notifications_keywords,
-        ],
-        Item::InAppNotifications => [
-            notifications_text(cx).setting_in_app,
-            notifications_text(cx).setting_in_app_help,
-            notifications_text(cx).setting_in_app_keywords,
-        ],
+        Item::Notifications(item) => item.texts(cx),
         Item::DeviceFrame => [
             d.setting_device_frame,
             d.setting_device_frame_help,
@@ -486,7 +436,10 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             docker_text(cx).setting_docker_cli_help,
             docker_text(cx).setting_docker_cli_keywords,
         ],
-        Item::NodePath => [t.setting_node, t.setting_node_help, t.setting_node_keywords],
+        Item::NodePath => {
+            let t = tern_connections_view::text::t(cx);
+            [t.setting_node, t.setting_node_help, t.setting_node_keywords]
+        }
         Item::SourceControl => {
             let t = source_control::text(cx);
             [t.title, t.help, t.keywords]
@@ -539,55 +492,6 @@ pub enum SettingsEvent {
     Close,
 }
 
-/// What checking Node found.
-enum NodeCheck {
-    Checking,
-    /// Its version, at its path.
-    Found(String, String),
-    Failed(String, tern_connections::node::NodeError),
-    /// Nothing chosen, and nothing found automatically.
-    NotFound,
-}
-
-/// Asks for the `git` CLI to run, and keeps the one chosen.
-pub fn choose_git_cli(cx: &mut App) {
-    let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some(git_text(cx).git_choose_prompt.into()),
-    });
-    cx.spawn(async move |cx| {
-        let Ok(Ok(Some(paths))) = paths.await else {
-            return;
-        };
-        if let Some(path) = paths.first() {
-            let path = path.to_string_lossy().into_owned();
-            cx.update(|cx| prefs::set_git_cli(Some(path), cx));
-        }
-    })
-    .detach();
-}
-
-/// What checking the `git` CLI found.
-enum GitCheck {
-    Checking,
-    /// Its path and version.
-    Found(String, String),
-    Failed(String, tern_core::cli::CheckError),
-    /// Nothing chosen, and nothing found automatically.
-    NotFound,
-}
-
-/// What checking the Docker CLI found.
-enum DockerCheck {
-    Checking,
-    Found(String, Version),
-    Failed(String, tern_core::cli::CheckError),
-    /// Nothing chosen, and nothing found automatically.
-    NotFound,
-}
-
 pub struct SettingsPage {
     focus_handle: FocusHandle,
     search: Entity<InputState>,
@@ -595,26 +499,11 @@ pub struct SettingsPage {
     xcode: Entity<InputState>,
     /// The section the user chose, shown while the search finds it.
     chosen: Section,
-    /// The Docker CLI path, as typed.
-    docker_path: Entity<InputState>,
-    /// The setting the Docker CLI was last checked for.
-    docker_checked: Option<Option<String>>,
-    docker_check: DockerCheck,
-    _docker_check_task: Option<Task<()>>,
-    /// The Node path, as typed.
-    node_path: Entity<InputState>,
-    /// The Node setting as last checked.
-    node_checked: Option<Option<String>>,
-    node_check: NodeCheck,
-    _node_check_task: Option<Task<()>>,
+    docker_cli: Entity<DockerCliSetting>,
+    node: Entity<NodeSetting>,
     /// The keyboard shortcuts section.
     shortcuts: Entity<tern_shortcuts_view::ShortcutsView>,
-    /// The `git` CLI path, as typed.
-    git_path: Entity<InputState>,
-    /// The setting the `git` CLI was last checked for.
-    git_checked: Option<Option<String>>,
-    git_check: GitCheck,
-    _git_check_task: Option<Task<()>>,
+    git_cli: Entity<GitCliSetting>,
     /// The scheduled tasks section.
     scheduled: Entity<ScheduledTasksView>,
     /// The providers section.
@@ -630,7 +519,7 @@ pub struct SettingsPage {
     /// Looks again now and then while the GitHub star card waits for this
     /// Mac's server.
     star_watch: Option<Task<()>>,
-    _changes: [Subscription; 14],
+    _changes: [Subscription; 11],
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -664,20 +553,8 @@ impl SettingsPage {
                     xcode.set_value(path, window, cx);
                 }
             });
-            let automatic = t.docker_cli_automatic;
-            this.docker_path
-                .update(cx, |input, cx| input.set_placeholder(automatic, window, cx));
-            this.check_docker(window, cx);
-            this.node_path.update(cx, |input, cx| {
-                input.set_placeholder(t.docker_cli_automatic, window, cx)
-            });
-            this.check_node(window, cx);
             this.shortcuts
                 .update(cx, |view, cx| view.relabel(window, cx));
-            this.git_path.update(cx, |input, cx| {
-                input.set_placeholder(t.docker_cli_automatic, window, cx)
-            });
-            this.check_git(window, cx);
             cx.notify();
         });
         let server = cx.observe_global::<ServerSettingsShown>(|_, cx| cx.notify());
@@ -706,42 +583,11 @@ impl SettingsPage {
         let checked =
             cx.observe_global::<tern_devices_view::xcode::XcodeStatus>(|_, cx| cx.notify());
         tern_devices_view::xcode::refresh(cx);
-        let docker_path = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t(cx).docker_cli_automatic)
-                .default_value(prefs::get(cx).docker_cli.unwrap_or_default())
-        });
-        // The typed path is kept once the user is done with it.
-        let docker_typing = cx.subscribe(&docker_path, |_, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                let value = input.read(cx).value().to_string();
-                prefs::set_docker_cli(Some(value), cx);
-            }
-        });
-        let node_path = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t(cx).docker_cli_automatic)
-                .default_value(prefs::get(cx).node_path.unwrap_or_default())
-        });
-        let node_typing = cx.subscribe(&node_path, |_, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                let value = input.read(cx).value().to_string();
-                prefs::set_node_path(Some(value), cx);
-            }
-        });
+        let docker_cli = cx.new(|cx| DockerCliSetting::new(window, cx));
+        let node = cx.new(|cx| NodeSetting::new(window, cx));
         let focus_handle = cx.focus_handle();
         let shortcuts = shortcuts::view(focus_handle.clone(), window, cx);
-        let git_path = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t(cx).docker_cli_automatic)
-                .default_value(prefs::get(cx).git_cli.unwrap_or_default())
-        });
-        let git_typing = cx.subscribe(&git_path, |_, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                let value = input.read(cx).value().to_string();
-                prefs::set_git_cli(Some(value), cx);
-            }
-        });
+        let git_cli = cx.new(|cx| GitCliSetting::new(window, cx));
         let scroll = ScrollHandle::new();
         let providers = cx.new(|cx| ProvidersView::new(window, cx));
         let account_page = cx.subscribe(&providers, |this, _, _: &AccountPageChanged, cx| {
@@ -749,24 +595,15 @@ impl SettingsPage {
                 .set_offset(point(px(0.), px(0.)));
             cx.notify();
         });
-        let mut page = Self {
+        Self {
             focus_handle,
             search,
             xcode,
             chosen: Section::Appearance,
-            docker_path,
-            docker_checked: None,
-            docker_check: DockerCheck::Checking,
-            _docker_check_task: None,
-            node_path,
-            node_checked: None,
-            node_check: NodeCheck::Checking,
-            _node_check_task: None,
+            docker_cli,
+            node,
             shortcuts,
-            git_path,
-            git_checked: None,
-            git_check: GitCheck::Checking,
-            _git_check_task: None,
+            git_cli,
             scheduled: cx.new(ScheduledTasksView::new),
             providers,
             mcp_servers: mcp_servers::view(cx),
@@ -782,9 +619,6 @@ impl SettingsPage {
                 server,
                 editing,
                 checked,
-                docker_typing,
-                node_typing,
-                git_typing,
                 asking,
                 delivery,
                 usage_providers,
@@ -792,238 +626,7 @@ impl SettingsPage {
                 accounts,
                 star,
             ],
-        };
-        page.check_docker(window, cx);
-        page.check_node(window, cx);
-        page.check_git(window, cx);
-        page
-    }
-
-    /// Checks the Node the setting names, or the one found automatically,
-    /// unless it was checked already.
-    fn check_node(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = prefs::get(cx).node_path;
-        if self.node_checked.as_ref() == Some(&chosen) {
-            return;
         }
-        self.node_checked = Some(chosen.clone());
-        let typed = self.node_path.read(cx).value().to_string();
-        if typed.trim() != chosen.as_deref().unwrap_or_default() {
-            let value = chosen.clone().unwrap_or_default();
-            self.node_path
-                .update(cx, |input, cx| input.set_value(value, window, cx));
-        }
-        self.node_check = NodeCheck::Checking;
-        let check = cx.background_spawn(async move {
-            let path = match chosen {
-                Some(chosen) => tern_connections::node::chosen_path(&chosen),
-                None => tern_connections::node::locate(None),
-            };
-            let Some(path) = path else {
-                return NodeCheck::NotFound;
-            };
-            let shown = path.to_string_lossy().into_owned();
-            match tern_connections::node::check(&path) {
-                Ok(version) => NodeCheck::Found(shown, version),
-                Err(error) => NodeCheck::Failed(shown, error),
-            }
-        });
-        self._node_check_task = Some(cx.spawn(async move |this, cx| {
-            let result = check.await;
-            let _ = this.update(cx, |this, cx| {
-                this.node_check = result;
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
-    fn render_node(&self, cx: &App) -> AnyElement {
-        let t = t(cx);
-        let theme = cx.theme();
-        let status: (SharedString, Hsla) = match &self.node_check {
-            NodeCheck::Checking => (t.docker_cli_checking.into(), theme.muted_foreground),
-            NodeCheck::Found(path, version) => {
-                ((t.node_found)(version, path).into(), theme.muted_foreground)
-            }
-            NodeCheck::Failed(path, error) => {
-                use tern_connections::node::NodeError;
-                let error = match error {
-                    NodeError::TooOld(version) => {
-                        return node_setting(
-                            t,
-                            &self.node_path,
-                            (t.node_too_old)(version, path).into(),
-                            theme.danger,
-                            cx,
-                        );
-                    }
-                    NodeError::Check(tern_core::cli::CheckError::Missing) => t.docker_cli_missing,
-                    NodeError::Check(tern_core::cli::CheckError::NotExecutable) => {
-                        t.docker_cli_not_executable
-                    }
-                    NodeError::Check(tern_core::cli::CheckError::Failed(error)) => error.as_str(),
-                };
-                ((t.docker_cli_failed)(path, error).into(), theme.danger)
-            }
-            NodeCheck::NotFound => (t.node_none.into(), theme.warning),
-        };
-        node_setting(t, &self.node_path, status.0, status.1, cx)
-    }
-
-    /// Checks the `git` CLI the setting names, or the one found
-    /// automatically, unless it was checked already. A path chosen from the
-    /// Source Control tab shows in the field.
-    fn check_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = prefs::get(cx).git_cli;
-        if self.git_checked.as_ref() == Some(&chosen) {
-            return;
-        }
-        self.git_checked = Some(chosen.clone());
-        let typed = self.git_path.read(cx).value().to_string();
-        if typed.trim() != chosen.as_deref().unwrap_or_default() {
-            let value = chosen.clone().unwrap_or_default();
-            self.git_path
-                .update(cx, |input, cx| input.set_value(value, window, cx));
-        }
-        self.git_check = GitCheck::Checking;
-        let check = cx.background_spawn(async move {
-            let path = match chosen {
-                Some(chosen) => tern_git::cli::chosen_path(&chosen),
-                None => tern_git::cli::locate(None),
-            };
-            let Some(path) = path else {
-                return GitCheck::NotFound;
-            };
-            let shown = path.to_string_lossy().into_owned();
-            match tern_git::cli::check(&path) {
-                Ok(version) => GitCheck::Found(shown, version),
-                Err(error) => GitCheck::Failed(shown, error),
-            }
-        });
-        self._git_check_task = Some(cx.spawn(async move |this, cx| {
-            let result = check.await;
-            let _ = this.update(cx, |this, cx| {
-                this.git_check = result;
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
-    fn render_git_cli(&self, cx: &App) -> AnyElement {
-        let t = t(cx);
-        let theme = cx.theme();
-        let status: (SharedString, Hsla) = match &self.git_check {
-            GitCheck::Checking => (t.docker_cli_checking.into(), theme.muted_foreground),
-            GitCheck::Found(path, version) => (
-                (git_text(cx).git_cli_found)(version, path).into(),
-                theme.muted_foreground,
-            ),
-            GitCheck::Failed(path, error) => {
-                let error = match error {
-                    tern_core::cli::CheckError::Missing => t.docker_cli_missing,
-                    tern_core::cli::CheckError::NotExecutable => t.docker_cli_not_executable,
-                    tern_core::cli::CheckError::Failed(error) => error.as_str(),
-                };
-                ((t.docker_cli_failed)(path, error).into(), theme.danger)
-            }
-            GitCheck::NotFound => (git_text(cx).git_cli_none.into(), theme.warning),
-        };
-        cli_path_setting(
-            CliPath {
-                id: "git-cli",
-                label: git_text(cx).setting_git_cli,
-                help: git_text(cx).setting_git_cli_help,
-                input: &self.git_path,
-                chosen: prefs::get(cx).git_cli.is_some(),
-                choose: choose_git_cli,
-                reset: |cx| prefs::set_git_cli(None, cx),
-                status,
-            },
-            cx,
-        )
-    }
-
-    /// Checks the Docker CLI the setting names, or the one found
-    /// automatically, unless it was checked already. A path set elsewhere,
-    /// such as from the Docker tab, shows in the field.
-    fn check_docker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = prefs::get(cx).docker_cli;
-        if self.docker_checked.as_ref() == Some(&chosen) {
-            return;
-        }
-        self.docker_checked = Some(chosen.clone());
-        let typed = self.docker_path.read(cx).value().to_string();
-        if typed.trim() != chosen.as_deref().unwrap_or_default() {
-            let value = chosen.clone().unwrap_or_default();
-            self.docker_path
-                .update(cx, |input, cx| input.set_value(value, window, cx));
-        }
-        self.docker_check = DockerCheck::Checking;
-        let check = cx.background_spawn(async move {
-            let path = match chosen {
-                Some(chosen) => {
-                    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-                    docker::binary_candidates(Some(&chosen), None, home.as_deref())
-                        .into_iter()
-                        .next()
-                }
-                None => tern_docker::cli::locate(None),
-            };
-            let Some(path) = path else {
-                return DockerCheck::NotFound;
-            };
-            let shown = path.to_string_lossy().into_owned();
-            match tern_docker::cli::check(&path) {
-                Ok(version) => DockerCheck::Found(shown, version),
-                Err(error) => DockerCheck::Failed(shown, error),
-            }
-        });
-        self._docker_check_task = Some(cx.spawn(async move |this, cx| {
-            let result = check.await;
-            let _ = this.update(cx, |this, cx| {
-                this.docker_check = result;
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
-    fn render_docker_cli(&self, cx: &App) -> AnyElement {
-        let t = t(cx);
-        let theme = cx.theme();
-        let chosen = prefs::get(cx).docker_cli.is_some();
-        let (status, color): (SharedString, Hsla) = match &self.docker_check {
-            DockerCheck::Checking => (t.docker_cli_checking.into(), theme.muted_foreground),
-            DockerCheck::Found(path, version) => (
-                (docker_text(cx).docker_cli_found)(&version.client, path, version.server.is_some())
-                    .into(),
-                theme.muted_foreground,
-            ),
-            DockerCheck::Failed(path, error) => {
-                let error = match error {
-                    tern_core::cli::CheckError::Missing => t.docker_cli_missing,
-                    tern_core::cli::CheckError::NotExecutable => t.docker_cli_not_executable,
-                    tern_core::cli::CheckError::Failed(error) => error.as_str(),
-                };
-                ((t.docker_cli_failed)(path, error).into(), theme.danger)
-            }
-            DockerCheck::NotFound => (docker_text(cx).docker_cli_none.into(), theme.warning),
-        };
-        cli_path_setting(
-            CliPath {
-                id: "docker-cli",
-                label: docker_text(cx).setting_docker_cli,
-                help: docker_text(cx).setting_docker_cli_help,
-                input: &self.docker_path,
-                chosen,
-                choose: tern_docker_view::docker_panel::choose_cli,
-                reset: |cx| prefs::set_docker_cli(None, cx),
-                status: (status, color),
-            },
-            cx,
-        )
     }
 
     /// Opens Claude Code's accounts from the thread's usage controls.
@@ -1366,7 +969,7 @@ impl SettingsPage {
                 },
                 cx,
             ),
-            Item::Language => picker(
+            Item::Language => look::picker(
                 "language",
                 // Each language goes by its own name, so it reads in any language.
                 vec![
@@ -1402,7 +1005,7 @@ impl SettingsPage {
                 .checked(prefs.chat_diagrams)
                 .on_change(|on, _, cx| prefs::set_chat_diagrams(*on, cx))
                 .into_any_element(),
-            Item::TextSize => picker(
+            Item::TextSize => look::picker(
                 "text-size",
                 TextSize::all()
                     .map(|size| {
@@ -1413,70 +1016,8 @@ impl SettingsPage {
                 prefs.text_size,
                 prefs::set_text_size,
             ),
-            Item::WorkingShelf => Switch::new("working-shelf")
-                .checked(prefs.sidebar.working_shelf)
-                .on_change(|on, _, cx| {
-                    let on = *on;
-                    prefs::update_sidebar(cx, |sidebar| sidebar.working_shelf = on)
-                })
-                .into_any_element(),
-            Item::Grouping => picker(
-                "grouping",
-                Grouping::ALL
-                    .map(|mode| (mode, grouping_label(mode, sidebar_text(cx)).into()))
-                    .to_vec(),
-                prefs.sidebar.grouping,
-                |mode, cx| prefs::update_sidebar(cx, |sidebar| sidebar.grouping = mode),
-            ),
-            Item::ProjectOrder => picker(
-                "project-order",
-                ProjectSort::ALL
-                    .map(|sort| {
-                        let label = match sort {
-                            ProjectSort::UpdatedAt => sidebar_text(cx).order_last_message,
-                            ProjectSort::CreatedAt => sidebar_text(cx).order_created,
-                        };
-                        (sort, label.into())
-                    })
-                    .to_vec(),
-                prefs.sidebar.project_sort,
-                |sort, cx| prefs::update_sidebar(cx, |sidebar| sidebar.project_sort = sort),
-            ),
-            Item::ThreadOrder => picker(
-                "thread-order",
-                ThreadSort::ALL
-                    .map(|sort| {
-                        let label = match sort {
-                            ThreadSort::UpdatedAt => sidebar_text(cx).order_last_message,
-                            ThreadSort::CreatedAt => sidebar_text(cx).order_created,
-                        };
-                        (sort, label.into())
-                    })
-                    .to_vec(),
-                prefs.sidebar.thread_sort,
-                |sort, cx| prefs::update_sidebar(cx, |sidebar| sidebar.thread_sort = sort),
-            ),
-            Item::Row(item) => {
-                let lines = Line::ALL
-                    .into_iter()
-                    // Every card needs its title.
-                    .filter(|line| !(item == RowItem::Title && *line == Line::Hidden))
-                    .map(|line| (line, line_label(line, sidebar_text(cx)).into()))
-                    .collect();
-                let current = prefs.sidebar.row_layout.line_of(item);
-                let id = SharedString::from(format!("row-item-{item:?}"));
-                line_picker(id, lines, current, item)
-            }
-            Item::RowReset => Button::new("row-reset")
-                .outline()
-                .small()
-                .label(sidebar_text(cx).row_reset)
-                .disabled(prefs.sidebar.row_layout == Default::default())
-                .on_click(|_, _, cx| {
-                    prefs::update_sidebar(cx, |sidebar| sidebar.row_layout.reset())
-                })
-                .into_any_element(),
-            Item::OpenFiles => picker(
+            Item::Sidebar(item) => return tern_sidebar_view::settings::row(item, cx),
+            Item::OpenFiles => look::picker(
                 "open-files",
                 vec![
                     (OpenWith::Tern, t.open_in_tern.into()),
@@ -1497,7 +1038,7 @@ impl SettingsPage {
                     crate::workspace::auto_save_changed(cx);
                 })
                 .into_any_element(),
-            Item::OpenLinks => picker(
+            Item::OpenLinks => look::picker(
                 "open-links",
                 vec![
                     (OpenLinksWith::Tern, t.open_in_tern.into()),
@@ -1525,65 +1066,7 @@ impl SettingsPage {
                 .on_change(|on, _, cx| prefs::set_auto_float(*on, cx))
                 .into_any_element(),
             Item::Xcode => return self.render_xcode(label, help, cx),
-            Item::Notifications => {
-                let n = notifications_text(cx);
-                let denied = notify::permission(cx) == Some(Permission::Denied);
-                let help = if denied {
-                    n.notifications_denied
-                } else if prefs.notification_mode.has_notifications()
-                    && notify::desktop_delivery(cx) == Some(DesktopDelivery::Unavailable)
-                {
-                    n.desktop_delivery_unavailable
-                } else {
-                    help
-                };
-                let control = picker(
-                    "notifications",
-                    NotificationMode::ALL
-                        .map(|mode| {
-                            let label = match mode {
-                                NotificationMode::Off => n.mode_off,
-                                NotificationMode::Notifications => n.mode_notifications,
-                                NotificationMode::Sound => n.mode_sound,
-                                NotificationMode::NotificationsAndSound => {
-                                    n.mode_notifications_and_sound
-                                }
-                            };
-                            let label = if !notify::SOUND_AVAILABLE
-                                && matches!(
-                                    mode,
-                                    NotificationMode::Sound
-                                        | NotificationMode::NotificationsAndSound
-                                ) {
-                                (n.sound_unavailable)(label).into()
-                            } else {
-                                label.into()
-                            };
-                            (mode, label)
-                        })
-                        .to_vec(),
-                    prefs.notification_mode,
-                    choose_notification_mode,
-                );
-                let control = h_flex()
-                    .gap_2()
-                    .when(denied, |this| {
-                        this.child(
-                            Button::new("notification-settings")
-                                .outline()
-                                .small()
-                                .label(n.open_system_settings)
-                                .on_click(|_, _, cx| notify::open_settings(cx)),
-                        )
-                    })
-                    .child(control)
-                    .into_any_element();
-                return row(label, Some(help), control, cx);
-            }
-            Item::InAppNotifications => Switch::new("in-app-notifications")
-                .checked(prefs.in_app_notifications)
-                .on_change(|on, _, cx| prefs::set_in_app_notifications(*on, cx))
-                .into_any_element(),
+            Item::Notifications(item) => return tern_notifications_view::settings::row(item, cx),
             Item::Suggestions => {
                 // Unknown until the server sends its settings.
                 let on = cx
@@ -1704,9 +1187,9 @@ impl SettingsPage {
                     cx,
                 );
             }
-            Item::GitCli => return self.render_git_cli(cx),
-            Item::DockerCli => return self.render_docker_cli(cx),
-            Item::NodePath => return self.render_node(cx),
+            Item::GitCli => return self.git_cli.clone().into_any_element(),
+            Item::DockerCli => return self.docker_cli.clone().into_any_element(),
+            Item::NodePath => return self.node.clone().into_any_element(),
             // The sections draw these themselves.
             Item::Shortcut(_)
             | Item::ScheduledTasks
@@ -1959,119 +1442,6 @@ impl Render for SettingsPage {
 /// The widest the settings column gets, as Orca's `max-w-[784px]`.
 const CONTENT_WIDTH: f32 = 784.;
 
-/// A setting that points tern at a tool: its path as typed, how to choose
-/// it or go back to finding it, and what checking it found.
-struct CliPath<'a> {
-    id: &'static str,
-    label: &'static str,
-    help: &'static str,
-    input: &'a Entity<InputState>,
-    /// Whether the user chose a path, which they can reset.
-    chosen: bool,
-    choose: fn(&mut App),
-    reset: fn(&mut App),
-    status: (SharedString, Hsla),
-}
-
-/// The Node setting, with what checking it found.
-fn node_setting(
-    t: &'static Strings,
-    input: &Entity<InputState>,
-    status: SharedString,
-    color: Hsla,
-    cx: &App,
-) -> AnyElement {
-    cli_path_setting(
-        CliPath {
-            id: "node",
-            label: t.setting_node,
-            help: t.setting_node_help,
-            input,
-            chosen: prefs::get(cx).node_path.is_some(),
-            choose: choose_node,
-            reset: |cx| prefs::set_node_path(None, cx),
-            status: (status, color),
-        },
-        cx,
-    )
-}
-
-/// Asks for the node command and keeps the one chosen.
-fn choose_node(cx: &mut App) {
-    let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some(t(cx).node_choose_prompt.into()),
-    });
-    cx.spawn(async move |cx| {
-        let Ok(Ok(Some(paths))) = paths.await else {
-            return;
-        };
-        if let Some(path) = paths.first() {
-            let path = path.to_string_lossy().into_owned();
-            cx.update(|cx| prefs::set_node_path(Some(path), cx));
-        }
-    })
-    .detach();
-}
-
-/// A tool's path setting: the label and help over a field, a picker and a
-/// reset, with what checking it found under them.
-fn cli_path_setting(setting: CliPath, cx: &App) -> AnyElement {
-    let t = t(cx);
-    let theme = cx.theme();
-    let CliPath {
-        id,
-        label,
-        help,
-        input,
-        chosen,
-        choose,
-        reset,
-        status: (status, color),
-    } = setting;
-    v_flex()
-        .w_full()
-        .gap_2()
-        .py_3()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            v_flex()
-                .gap_0p5()
-                .child(div().text_sm().font_medium().child(label))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(tern_ui::look::with_code(help, cx)),
-                ),
-        )
-        .child(
-            h_flex()
-                .gap_2()
-                .child(div().flex_1().min_w_0().child(Input::new(input).small()))
-                .child(
-                    Button::new(SharedString::from(format!("choose-{id}")))
-                        .outline()
-                        .small()
-                        .label(t.choose_ellipsis)
-                        .on_click(move |_, _, cx| choose(cx)),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("reset-{id}")))
-                        .ghost()
-                        .small()
-                        .label(t.reset_to_automatic)
-                        .disabled(!chosen)
-                        .on_click(move |_, _, cx| reset(cx)),
-                ),
-        )
-        .child(div().text_xs().text_color(color).child(status))
-        .into_any_element()
-}
-
 /// The height of the page's title row and of the Back row beside it, as
 /// Orca's `h-12`.
 const HEADER_HEIGHT: f32 = 48.;
@@ -2102,130 +1472,6 @@ fn follow_up_help(item: Item, help: &str, cx: &App) -> Option<String> {
     let shortcut = crate::keymap::symbols_for("composer.sendAlternate", cx)?;
     let shortcut_help = (composer_text(cx).setting_follow_up_shortcut_help)(&shortcut);
     Some(format!("{help} {shortcut_help}"))
-}
-
-/// What settings call a row layout's item.
-fn row_item_label(item: RowItem, t: &SidebarText) -> &'static str {
-    match item {
-        RowItem::Title => t.row_item_title,
-        RowItem::ProjectIcon => t.row_item_project_icon,
-        RowItem::ProjectName => t.row_item_project_name,
-        RowItem::Environment => t.row_item_environment,
-        RowItem::Branch => t.row_item_branch,
-        RowItem::PullRequest => t.row_item_pull_request,
-        RowItem::Agents => t.row_item_provider,
-        RowItem::Time => t.row_item_time,
-        RowItem::Spacer => "",
-    }
-}
-
-fn line_label(line: Line, t: &SidebarText) -> &'static str {
-    match line {
-        Line::Top => t.row_line_top,
-        Line::Middle => t.row_line_middle,
-        Line::Bottom => t.row_line_bottom,
-        Line::Hidden => t.row_line_hidden,
-    }
-}
-
-pub fn grouping_label(mode: Grouping, t: &SidebarText) -> &'static str {
-    match mode {
-        Grouping::Repository => t.grouping_repository,
-        Grouping::RepositoryPath => t.grouping_repository_path,
-        Grouping::Separate => t.grouping_separate,
-    }
-}
-
-/// A dropdown of the lines a row layout's `item` can go on.
-fn line_picker(
-    id: SharedString,
-    options: Vec<(Line, SharedString)>,
-    current: Line,
-    item: RowItem,
-) -> AnyElement {
-    let label = options
-        .iter()
-        .find(|(value, _)| *value == current)
-        .map(|(_, label)| label.clone())
-        .unwrap_or_default();
-    Button::new(id)
-        .outline()
-        .small()
-        .label(label)
-        .dropdown_caret(true)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            options.iter().fold(menu, |menu, (line, label)| {
-                let line = *line;
-                menu.item(
-                    PopupMenuItem::new(label.clone())
-                        .checked(line == current)
-                        .on_click(move |_, _, cx| {
-                            prefs::update_sidebar(cx, |sidebar| {
-                                sidebar.row_layout.move_item(item, line)
-                            })
-                        }),
-                )
-            })
-        })
-        .into_any_element()
-}
-
-/// Sets the notification mode the user picked. A mode that shows
-/// notifications first asks whether tern may, as upstream asks the browser,
-/// and stays as it was when the user declined, which the setting's help then
-/// says.
-fn choose_notification_mode(mode: NotificationMode, cx: &mut App) {
-    let asked = mode
-        .has_notifications()
-        .then(notify::request_permission)
-        .flatten();
-    let Some(answer) = asked else {
-        prefs::set_notification_mode(mode, cx);
-        crate::set_menus(cx);
-        return;
-    };
-    cx.spawn(async move |cx| {
-        let granted = answer.await.unwrap_or(false);
-        cx.update(|cx| {
-            if granted {
-                prefs::set_notification_mode(mode, cx);
-                crate::set_menus(cx);
-            }
-            notify::refresh_permission(cx);
-        });
-    })
-    .detach();
-}
-
-/// A dropdown of `options`, showing `current`, that calls `choose` with the
-/// one the user picks.
-fn picker<T: Copy + PartialEq + 'static>(
-    id: &'static str,
-    options: Vec<(T, SharedString)>,
-    current: T,
-    choose: fn(T, &mut App),
-) -> AnyElement {
-    let label = options
-        .iter()
-        .find(|(value, _)| *value == current)
-        .map(|(_, label)| label.clone())
-        .unwrap_or_default();
-    Button::new(id)
-        .outline()
-        .small()
-        .label(label)
-        .dropdown_caret(true)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            options.iter().fold(menu, |menu, (value, label)| {
-                let value = *value;
-                menu.item(
-                    PopupMenuItem::new(label.clone())
-                        .checked(value == current)
-                        .on_click(move |_, _, cx| choose(value, cx)),
-                )
-            })
-        })
-        .into_any_element()
 }
 
 fn is_search_slash(event: &KeyDownEvent) -> bool {

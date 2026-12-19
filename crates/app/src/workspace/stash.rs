@@ -364,6 +364,6 @@ impl stash_list::Host for Workspace {
     }
 
     fn choose_git_cli(cx: &mut App) {
-        crate::settings_page::choose_git_cli(cx);
+        tern_git_view::cli_setting::choose(cx);
     }
 }
