@@ -32,7 +32,7 @@ It works with Codex, Claude Code and Antigravity. If an agent is installed and s
 
 ## What you get
 
-- **Your subscriptions.** tern does not sell tokens. It runs the agents you are already signed in to.
+- **Your subscriptions.** There is nothing extra to pay for and no API key to enter. tern uses the subscriptions and sign-ins of the agents you already have.
 - **Every agent in one place.** Pick a different agent and model for each thread. Add several Claude accounts and, when one reaches its usage limit, switch to another and carry on in the same conversation.
 - **Git built in.** Each thread can work in its own worktree, so threads in the same repository never mix their changes. Review the changes file by file, commit, and open a pull request. The pull request and issue pages show at a glance whether the thread on each item is waiting for you or has failed.
 - **Your tools beside it.** Open a terminal, a browser in the right panel, and the iOS Simulator or Android Emulator screen without leaving the app. The iOS Simulator needs macOS.
