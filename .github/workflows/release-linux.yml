@@ -15,23 +15,22 @@ on:
         description: Stage signed Linux assets from a release tag
         type: boolean
         default: false
-      signing-fingerprint:
-        description: Independently pinned OpenPGP primary key fingerprint
-        type: string
-    secrets:
-      LINUX_SIGNING_PRIVATE_KEY:
-        description: Armored private signing key for an authorized release
-        required: false
     outputs:
-      artifact-id:
-        description: Signed linux-release artifact ID, empty for a build-only run
-        value: ${{ jobs.sign.outputs.artifact-id }}
+      handoff-id:
+        description: Tested package artifact ID, empty for a manual run
+        value: ${{ jobs.build.outputs.handoff-id }}
+      deb-sha256:
+        description: SHA-256 of the tested Ubuntu package
+        value: ${{ jobs.build.outputs.deb-sha256 }}
+      arch-sha256:
+        description: SHA-256 of the tested Arch package
+        value: ${{ jobs.build.outputs.arch-sha256 }}
 
 permissions:
   contents: read
 
 jobs:
-  packages:
+  build:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -46,7 +45,6 @@ jobs:
           SOURCE_SHA: ${{ inputs.ref }}
           VERSION: ${{ inputs.version }}
           UPLOAD: ${{ inputs.upload-artifacts }}
-          FINGERPRINT: ${{ inputs.signing-fingerprint }}
         run: |
           set -euo pipefail
           if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ || ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -56,10 +54,6 @@ jobs:
           if [[ "$UPLOAD" == true ]]; then
             if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != "refs/tags/v$VERSION" || "$GITHUB_SHA" != "$SOURCE_SHA" ]]; then
               echo 'Signed Linux artifacts require the matching release tag and commit.' >&2
-              exit 1
-            fi
-            if [[ ! "$FINGERPRINT" =~ ^[[:xdigit:]]{40}$ ]]; then
-              echo 'Expected the full OpenPGP primary key fingerprint.' >&2
               exit 1
             fi
           fi
@@ -120,77 +114,3 @@ jobs:
       - name: Remove the package build directory
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/linux-packages"
-
-  sign:
-    if: inputs.upload-artifacts
-    needs: packages
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    outputs:
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - name: Require the artifact ID from this run
-        env:
-          HANDOFF_ID: ${{ needs.packages.outputs.handoff-id }}
-        run: |
-          if [[ ! "$HANDOFF_ID" =~ ^[1-9][0-9]*$ ]]; then
-            echo 'The tested package handoff is missing.' >&2
-            exit 1
-          fi
-      - uses: actions/download-artifact@v8
-        with:
-          artifact-ids: ${{ needs.packages.outputs.handoff-id }}
-          path: ${{ runner.temp }}/linux-packages
-      - name: Verify the handoff against the tested bytes
-        env:
-          SOURCE_SHA: ${{ inputs.ref }}
-          VERSION: ${{ inputs.version }}
-          DEB_SHA256: ${{ needs.packages.outputs.deb-sha256 }}
-          ARCH_SHA256: ${{ needs.packages.outputs.arch-sha256 }}
-        run: |
-          set -euo pipefail
-          if [[ "$(git rev-parse HEAD)" != "$SOURCE_SHA" ]]; then
-            echo 'The signing checkout does not match the tested commit.' >&2
-            exit 1
-          fi
-          if [[ ! "$DEB_SHA256" =~ ^[0-9a-f]{64}$ || ! "$ARCH_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo 'The tested package digests are missing or invalid.' >&2
-            exit 1
-          fi
-          cd "$RUNNER_TEMP/linux-packages"
-          deb="deb/tern-desktop_${VERSION}_amd64.deb"
-          arch="arch/tern-desktop-${VERSION}-1-x86_64.pkg.tar.zst"
-          expected="$(printf '%s\n' "$deb" "$arch" | LC_ALL=C sort)"
-          actual="$(find . ! -type d -printf '%P\n' | LC_ALL=C sort)"
-          if [[ "$actual" != "$expected" ]]; then
-            echo 'The unsigned handoff contains unexpected files.' >&2
-            exit 1
-          fi
-          for package in "$deb" "$arch"; do
-            [[ -f "$package" && ! -L "$package" ]] || exit 1
-          done
-          printf '%s  %s\n%s  %s\n' "$DEB_SHA256" "$deb" "$ARCH_SHA256" "$arch" |
-            sha256sum --check --strict
-      - name: Sign the exact tested packages
-        env:
-          VERSION: ${{ inputs.version }}
-          FINGERPRINT: ${{ inputs.signing-fingerprint }}
-          LINUX_SIGNING_PRIVATE_KEY: ${{ secrets.LINUX_SIGNING_PRIVATE_KEY }}
-        run: |
-          ./scripts/sign-linux-release.sh "$RUNNER_TEMP/linux-packages" \
-            "$RUNNER_TEMP/linux-release" "$VERSION" "$FINGERPRINT"
-      - name: Upload the signed Linux release assets
-        id: upload
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux-release
-          path: ${{ runner.temp }}/linux-release/
-          if-no-files-found: error
-          overwrite: true
-      - name: Remove the package staging directory
-        if: always()
-        run: rm -rf -- "$RUNNER_TEMP/linux-packages" "$RUNNER_TEMP/linux-release"

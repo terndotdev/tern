@@ -33,7 +33,7 @@ jobs:
         env:
           # The platforms a release tag ships, each listed in
           # .github/release-platforms.json with its release-<id> job below.
-          READY_PLATFORMS: "macos"
+          READY_PLATFORMS: "macos linux"
         shell: python
         run: |
           import datetime
@@ -257,27 +257,105 @@ jobs:
           fi
           rm -rf -- "$RUNNER_TEMP/macos-handoff" "$RUNNER_TEMP/macos-signing" "$RUNNER_TEMP/macos-release"
 
-  # Linux still runs on manual runs only, as before #1135, until #729 moves it
-  # onto the release contract as release-linux.
-  linux-smoke:
+  build-linux:
     needs: validate
-    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/release-linux.yml
     with:
       ref: ${{ needs.validate.outputs.ref }}
       version: ${{ needs.validate.outputs.version }}
-      upload-artifacts: false
+      upload-artifacts: ${{ contains(fromJSON(needs.validate.outputs.platforms), 'linux') }}
+
+  release-linux:
+    needs: [validate, build-linux]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && contains(fromJSON(needs.validate.outputs.platforms), 'linux')
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Validate release inputs
+        env:
+          SOURCE_SHA: ${{ needs.validate.outputs.ref }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          HANDOFF_ID: ${{ needs.build-linux.outputs.handoff-id }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != "refs/tags/v$VERSION" || "$GITHUB_SHA" != "$SOURCE_SHA" ]]; then
+            echo 'Signed Linux artifacts require the matching release tag and commit.' >&2
+            exit 1
+          fi
+          if [[ ! "$HANDOFF_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo 'The tested package handoff is missing.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build-linux.outputs.handoff-id }}
+          path: ${{ runner.temp }}/linux-packages
+      - name: Verify the handoff against the tested bytes
+        env:
+          SOURCE_SHA: ${{ needs.validate.outputs.ref }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          DEB_SHA256: ${{ needs.build-linux.outputs.deb-sha256 }}
+          ARCH_SHA256: ${{ needs.build-linux.outputs.arch-sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ "$(git rev-parse HEAD)" != "$SOURCE_SHA" ]]; then
+            echo 'The signing checkout does not match the tested commit.' >&2
+            exit 1
+          fi
+          if [[ ! "$DEB_SHA256" =~ ^[0-9a-f]{64}$ || ! "$ARCH_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo 'The tested package digests are missing or invalid.' >&2
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/linux-packages"
+          deb="deb/tern-desktop_${VERSION}_amd64.deb"
+          arch="arch/tern-desktop-${VERSION}-1-x86_64.pkg.tar.zst"
+          expected="$(printf '%s\n' "$deb" "$arch" | LC_ALL=C sort)"
+          actual="$(find . ! -type d -printf '%P\n' | LC_ALL=C sort)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo 'The unsigned handoff contains unexpected files.' >&2
+            exit 1
+          fi
+          for package in "$deb" "$arch"; do
+            [[ -f "$package" && ! -L "$package" ]] || exit 1
+          done
+          printf '%s  %s\n%s  %s\n' "$DEB_SHA256" "$deb" "$ARCH_SHA256" "$arch" |
+            sha256sum --check --strict
+      - name: Sign the exact tested packages
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
+        run: |
+          ./scripts/sign-linux-release.sh "$RUNNER_TEMP/linux-packages" \
+            "$RUNNER_TEMP/linux-release" "$VERSION"
+      - name: Upload the signed Linux release assets
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-release
+          path: ${{ runner.temp }}/linux-release/
+          if-no-files-found: error
+          overwrite: true
+      - name: Remove the package staging directory
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/linux-packages" "$RUNNER_TEMP/linux-release"
 
   # Needs every release-<id> job. It reads which platforms ship, and their
   # files, from validate's outputs, which come from the platform table.
   draft:
-    needs: [validate, release-macos]
+    needs: [validate, release-macos, release-linux]
     # A disabled platform can skip signing. Every enabled signer must succeed.
     if: >-
       !cancelled() && !failure() && needs.validate.result == 'success' &&
       github.event_name == 'push' && github.ref_type == 'tag' &&
       needs.validate.outputs.platforms != '[]' &&
-      (!contains(fromJSON(needs.validate.outputs.platforms), 'macos') || needs.release-macos.result == 'success')
+      (!contains(fromJSON(needs.validate.outputs.platforms), 'macos') || needs.release-macos.result == 'success') &&
+      (!contains(fromJSON(needs.validate.outputs.platforms), 'linux') || needs.release-linux.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
