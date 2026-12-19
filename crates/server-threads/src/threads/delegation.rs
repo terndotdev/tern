@@ -14,9 +14,11 @@
 //! about a task (`commands`: acknowledging or disposing a delivery, the wake policy, the marker
 //! a cancel commits). Intake records follow-up tasks with the message (`followup`).
 //!
-//! The child's title, a task's progress and result, its delivery, the commands about a task, what
-//! a cancel stops, what follows a task and which task a follow-up continues are decided in
-//! `tern-server-threads-model`'s `threads::delegation` from the records read here.
+//! The run an agent delegates from, what a request writes or why it is refused, the child's
+//! title, a task's progress and result, its delivery, the commands about a task, what a cancel
+//! stops, what follows a task and which task a follow-up continues are decided in
+//! `tern-server-threads-model`'s `threads::delegation` from the records read here; this module
+//! reads them, decides the child's first message under a savepoint, and commits the result.
 
 use std::sync::Arc;
 
@@ -24,8 +26,8 @@ use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 
-use super::decide::{Event, Plan, Refusal};
-use super::thread::{self, Thread, iso};
+use super::decide::{Plan, Refusal};
+use super::thread::{self, Thread, Unreadable, iso};
 use super::{Threads, Undefined, commit, control, effects, insert_receipt, read_receipt, records};
 use crate::turns::{ids, intake};
 
@@ -36,70 +38,15 @@ pub(crate) mod completion;
 mod follow;
 pub(crate) mod followup;
 
-use tern_server_threads_model::threads::delegation::source_point_order;
+use tern_server_threads_model::threads::delegation::request::{
+    self as requested, Ids, ParentReads, Refused, Request, RequestReads,
+};
 pub use tern_server_threads_model::threads::delegation::subagent_thread_title;
 
 type Record = Map<String, Value>;
 
 /// The command type the receipt records.
 const COMMAND_TYPE: &str = "delegated_task.request";
-
-/// `delegated_task.request`, as the delegation tool sends it.
-#[derive(Debug, Clone)]
-struct Request {
-    command_id: String,
-    parent_thread_id: String,
-    parent_run_id: String,
-    parent_node_id: String,
-    task: String,
-    title: Option<String>,
-    model_selection: Value,
-    runtime_mode: String,
-    interaction_mode: String,
-    workspace_strategy: Option<Value>,
-    completion_wake: Option<String>,
-    created_by: String,
-    creation_source: String,
-}
-
-impl Request {
-    fn decode(input: &Value) -> Option<Self> {
-        let text = |key: &str| {
-            input[key]
-                .as_str()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-        };
-        let model_selection = input
-            .get("modelSelection")
-            .filter(|model| model["instanceId"].is_string() && model["model"].is_string())?;
-        Some(Self {
-            command_id: text("commandId")?,
-            parent_thread_id: text("parentThreadId")?,
-            parent_run_id: text("parentRunId")?,
-            parent_node_id: text("parentNodeId")?,
-            task: text("task")?,
-            title: text("title"),
-            model_selection: model_selection.clone(),
-            runtime_mode: text("runtimeMode")?,
-            interaction_mode: text("interactionMode")?,
-            workspace_strategy: input
-                .get("workspaceStrategy")
-                .filter(|strategy| strategy.is_object())
-                .cloned(),
-            completion_wake: text("completionWake"),
-            created_by: text("createdBy").unwrap_or_else(|| "agent".to_owned()),
-            creation_source: text("creationSource").unwrap_or_else(|| "mcp".to_owned()),
-        })
-    }
-
-    fn instance_id(&self) -> &str {
-        self.model_selection["instanceId"]
-            .as_str()
-            .unwrap_or_default()
-    }
-}
 
 /// A delegation the command wrote, or the one its receipt recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,424 +92,163 @@ fn record(
     Ok(stored.and_then(|stored| serde_json::from_str(&stored).ok()))
 }
 
-/// `backgroundSubagentOutlivesRun`: a native background subagent of the run's provider keeps
-/// working, and delegating, after the thread's latest run settled.
-fn background_outlives(
-    transaction: &Transaction<'_>,
-    thread: &Thread,
-    runs: &[Record],
-    run: &Record,
-) -> rusqlite::Result<bool> {
-    let latest = runs
-        .iter()
-        .filter(|run| text(run, "status") != Some("queued"))
-        .max_by_key(|run| run.get("ordinal").and_then(Value::as_i64).unwrap_or(0));
-    if thread.archived()
-        || runs.iter().any(control::is_active)
-        || latest.and_then(|latest| text(latest, "id")) != text(run, "id")
-    {
-        return Ok(false);
-    }
-    let instance = text(run, "providerInstanceId").unwrap_or_default();
-    transaction
-        .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_threads AS provider, \
-               json_each(provider.payload_json, '$.pendingBackgroundTasks') AS task \
-               WHERE provider.thread_id = ?1 \
-                 AND json_extract(task.value, '$.kind') = 'subagent' \
-                 AND json_extract(provider.payload_json, '$.providerInstanceId') = ?2) \
-             OR EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items \
-               WHERE thread_id = ?1 AND type = 'subagent' AND status IN ('pending', 'running', 'waiting') \
-                 AND json_extract(payload_json, '$.origin') <> 'app_owned' \
-                 AND json_extract(payload_json, '$.providerInstanceId') = ?2)",
-        )?
-        .query_row([thread.id(), instance], |row| row.get(0))
-}
-
-/// The run a thread's agent delegates from: its latest active run, or the latest run while a
-/// native background subagent outlives it.
-fn parent_run(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Result<Option<Record>> {
-    let Some(Ok(thread)) = thread::read(transaction, thread_id)? else {
-        return Ok(None);
-    };
-    let runs = control::runs(transaction, thread_id)?;
-    if let Some(active) = runs.iter().rev().find(|run| control::is_active(run)) {
-        return Ok(Some(active.clone()));
-    }
-    let latest = runs
-        .iter()
-        .filter(|run| text(run, "status") != Some("queued"))
-        .max_by_key(|run| run.get("ordinal").and_then(Value::as_i64).unwrap_or(0));
-    match latest {
-        Some(run) if background_outlives(transaction, &thread, &runs, run)? => {
-            Ok(Some(run.clone()))
-        }
-        _ => Ok(None),
-    }
-}
-
-/// What the decision writes: the plan under the parent's receipt, and the child's effects,
-/// which run on the child thread.
-struct Decision {
-    plan: Plan,
-    child_effects: Vec<super::decide::Effect>,
-    cancel_unsettled: Option<(&'static [&'static str], String)>,
-    child_run: Record,
-}
-
-/// `dispatchDelegatedTaskRequest`.
-fn decide(
-    transaction: &Transaction<'_>,
-    request: &Request,
-    providers: &dyn intake::Providers,
-    now: i64,
-) -> rusqlite::Result<Result<Decision, Refusal>> {
-    let parent_id = request.parent_thread_id.as_str();
-    let parent = match thread::read(transaction, parent_id)? {
-        None => return Ok(Err(Refusal::Missing)),
-        Some(Err(_)) => {
-            return Ok(Err(Refusal::NotApplied(
-                "a thread whose stored payload Rust cannot write back exactly".to_owned(),
-            )));
-        }
-        Some(Ok(thread)) => thread,
-    };
-    let runs = control::runs(transaction, parent_id)?;
-    let not_active = || {
-        Refusal::Dispatch(format!(
-            "Parent run {} is not active.",
-            request.parent_run_id
-        ))
-    };
-    let Some(run) = runs
-        .iter()
-        .find(|run| text(run, "id") == Some(request.parent_run_id.as_str()))
-    else {
-        return Ok(Err(not_active()));
-    };
-    if !control::is_active(run) && !background_outlives(transaction, &parent, &runs, run)? {
-        return Ok(Err(not_active()));
-    }
-    // `stopReachedRun`: Stop left its interrupt request on the run.
-    let stopping = transaction
-        .prepare_cached(
-            "SELECT 1 FROM orchestration_v2_projection_turn_items \
-             WHERE thread_id = ?1 AND run_id = ?2 AND type = 'run_interrupt_request'",
-        )?
-        .exists([parent_id, request.parent_run_id.as_str()])?;
-    if stopping {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Parent run {} is stopping.",
-            request.parent_run_id
-        ))));
-    }
-    let node = record(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_nodes \
-         WHERE thread_id = ?1 AND node_id = ?2",
-        [parent_id, request.parent_node_id.as_str()],
-    )?;
-    let root_node = run.get("rootNodeId").filter(|id| !id.is_null()).cloned();
-    if node.as_ref().and_then(|node| text(node, "runId")) != text(run, "id") || root_node.is_none()
-    {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Parent node {} is not part of active run {}.",
-            request.parent_node_id, request.parent_run_id
-        ))));
-    }
-    let instance = request.instance_id().to_owned();
-    let driver = match providers.driver(&instance) {
-        Ok(driver) => driver,
-        Err(cause) => return Ok(Err(Refusal::Dispatch(cause))),
-    };
-
+/// The ids `request` names, from its command id.
+fn request_ids(request: &Request) -> Ids {
     let command_id = request.command_id.as_str();
-    let task_id = ids::delegated_task_node(command_id);
-    let child_id = ids::delegated_task_thread(command_id);
-    let message_id = ids::delegated_task_message(command_id);
-    let item_id = ids::delegated_task_item(command_id);
-    let count: i64 = transaction
-        .prepare_cached(
-            "SELECT COUNT(*) FROM orchestration_v2_projection_subagents WHERE thread_id = ?1",
-        )?
-        .query_row([parent_id], |row| row.get(0))?;
-    let title = subagent_thread_title(
-        parent.text("title").unwrap_or_default(),
-        request.title.as_deref(),
-        &request.task,
-        count + 1,
-    );
-    let at = iso(now);
+    let child = ids::delegated_task_thread(command_id);
+    Ids {
+        task: ids::delegated_task_node(command_id),
+        message: ids::delegated_task_message(command_id),
+        item: ids::delegated_task_item(command_id),
+        transfer: ids::context_transfer("subagent_spawn", &request.parent_thread_id, &child),
+        child,
+    }
+}
 
-    // `makeSubagentChildThread`: the parent's thread, less what stays with it.
-    let mut child = parent.0.clone();
-    child.shift_remove("delegatedFrom");
-    child.shift_remove("historyOrigin");
-    let root = parent
-        .get("lineage")
-        .map_or(json!(parent_id), |lineage| lineage["rootThreadId"].clone());
-    for (key, value) in [
-        ("createdBy", json!(request.created_by)),
-        ("creationSource", json!(request.creation_source)),
-        ("id", json!(child_id)),
-        ("title", json!(title)),
-        ("titleRegeneration", Value::Null),
-        ("titleRenamed", json!(false)),
-        ("linkedPullRequest", Value::Null),
-        ("pullRequests", json!([])),
-        ("providerInstanceId", json!(instance)),
-        ("modelSelection", request.model_selection.clone()),
-        ("activeProviderThreadId", Value::Null),
-        (
-            "lineage",
-            json!({ "parentThreadId": parent_id, "relationshipToParent": "subagent", "rootThreadId": root }),
-        ),
-        ("forkedFrom", json!({ "type": "node", "nodeId": task_id })),
-        ("createdAt", json!(at)),
-        ("updatedAt", json!(at)),
-        ("archivedAt", Value::Null),
-        ("settledOverride", Value::Null),
-        ("settledAt", Value::Null),
-        ("snoozedUntil", Value::Null),
-        ("snoozedAt", Value::Null),
-        ("pinnedAt", Value::Null),
-        ("pinOrderKey", Value::Null),
-        ("autoSettleDisabledAt", Value::Null),
-        ("guestShare", Value::Null),
-        ("lastVisitedAt", Value::Null),
-        ("deletedAt", Value::Null),
-        ("runtimeMode", json!(request.runtime_mode)),
-        ("interactionMode", json!(request.interaction_mode)),
-    ] {
-        child.insert(key.into(), value);
-    }
-    if request.workspace_strategy.is_some() {
-        child.insert("branch".into(), Value::Null);
-        child.insert("worktreePath".into(), Value::Null);
-    }
-    let Ok(child_payload) = Thread(child).encode() else {
-        return Ok(Err(Refusal::NotApplied(
-            "a thread Rust cannot write exactly".to_owned(),
-        )));
-    };
+/// The parent thread and its runs, in the caller's transaction.
+struct Parent<'a, 'b>(&'a Transaction<'b>);
 
-    let mut task = Map::new();
-    for (key, value) in [
-        ("id", json!(task_id)),
-        ("threadId", json!(parent_id)),
-        ("runId", json!(request.parent_run_id)),
-        ("parentNodeId", json!(request.parent_node_id)),
-        ("origin", json!("app_owned")),
-        ("createdBy", json!(request.created_by)),
-        ("driver", json!(driver)),
-        ("providerInstanceId", json!(instance)),
-        ("providerThreadId", Value::Null),
-        ("childThreadId", json!(child_id)),
-        ("nativeTaskRef", Value::Null),
-        ("prompt", json!(request.task)),
-        ("title", json!(request.title)),
-        ("model", request.model_selection["model"].clone()),
-        ("modelSelection", request.model_selection.clone()),
-    ] {
-        task.insert(key.into(), value);
-    }
-    if let Some(wake) = &request.completion_wake {
-        task.insert("completionWake".into(), json!(wake));
-    }
-    for (key, value) in [
-        ("status", json!("running")),
-        ("result", Value::Null),
-        ("startedAt", json!(at)),
-        ("completedAt", Value::Null),
-        ("updatedAt", json!(at)),
-    ] {
-        task.insert(key.into(), value);
-    }
-    let node = crate::turns::schemas::ordered(&[
-        ("id", json!(task_id)),
-        ("threadId", json!(parent_id)),
-        ("runId", json!(request.parent_run_id)),
-        ("parentNodeId", json!(request.parent_node_id)),
-        ("rootNodeId", root_node.clone().unwrap_or_default()),
-        ("kind", json!("subagent")),
-        ("status", json!("running")),
-        ("countsForRun", json!(false)),
-        ("providerThreadId", Value::Null),
-        ("providerTurnId", Value::Null),
-        ("nativeItemRef", Value::Null),
-        ("runtimeRequestId", Value::Null),
-        ("checkpointScopeId", Value::Null),
-        ("startedAt", json!(at)),
-        ("completedAt", Value::Null),
-    ]);
-    let provider_turn = crate::turns::rollback::provider_turn_for_run(transaction, parent_id, run)?;
-    // `getNextTurnItemOrdinal`; the write gives it its place in the run's range.
-    let ordinal: i64 = transaction
-        .prepare_cached(
-            "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM orchestration_v2_projection_turn_items \
-             WHERE thread_id = ?1",
-        )?
-        .query_row([parent_id], |row| row.get(0))?;
-    let item = crate::turns::schemas::ordered(&[
-        ("id", json!(item_id)),
-        ("threadId", json!(parent_id)),
-        ("runId", json!(request.parent_run_id)),
-        ("nodeId", json!(task_id)),
-        (
-            "providerThreadId",
-            run.get("providerThreadId").cloned().unwrap_or_default(),
-        ),
-        (
-            "providerTurnId",
-            provider_turn
-                .as_ref()
-                .and_then(|turn| turn.get("id"))
-                .cloned()
-                .unwrap_or_default(),
-        ),
-        ("nativeItemRef", Value::Null),
-        ("parentItemId", Value::Null),
-        ("ordinal", json!(ordinal)),
-        ("status", json!("running")),
-        ("title", json!(request.title.as_deref().unwrap_or(&title))),
-        ("startedAt", json!(at)),
-        ("completedAt", Value::Null),
-        ("updatedAt", json!(at)),
-        ("type", json!("subagent")),
-        ("subagentId", json!(task_id)),
-        ("origin", json!("app_owned")),
-        ("driver", json!(driver)),
-        ("providerInstanceId", json!(instance)),
-        ("childThreadId", json!(child_id)),
-        ("prompt", json!(request.task)),
-        ("result", Value::Null),
-    ]);
-    let scoped = |kind: &'static str, thread_id: &str, payload: Record| Event {
-        kind,
-        thread_id: thread_id.to_owned(),
-        run_id: Some(request.parent_run_id.clone()),
-        node_id: Some(task_id.clone()),
-        driver: Some(driver.clone()),
-        provider_instance_id: Some(instance.clone()),
-        occurred_at: at.clone(),
-        payload,
-        ..Event::default()
-    };
-    let mut events = vec![
-        Event {
-            kind: "thread.created",
-            thread_id: child_id.clone(),
-            driver: Some(driver.clone()),
-            provider_instance_id: Some(instance.clone()),
-            occurred_at: at.clone(),
-            thread: Some(child_payload.clone()),
-            payload: child_payload.clone(),
-            ..Event::default()
-        },
-        scoped("node.updated", parent_id, node),
-        scoped("subagent.updated", parent_id, task),
-        scoped("turn-item.updated", parent_id, item),
-    ];
+impl ParentReads for Parent<'_, '_> {
+    type Error = rusqlite::Error;
 
-    // The child's first message, decided as any message against the thread the command creates,
-    // which the savepoint holds only while it is decided.
-    let mut dispatch = json!({
-        "type": "message.dispatch",
-        "createdBy": request.created_by,
-        "creationSource": request.creation_source,
-        "commandId": command_id,
-        "threadId": child_id,
-        "senderThreadId": parent_id,
-        "messageId": message_id,
-        "text": request.task,
-        "attachments": [],
-        "dispatchMode": { "type": "start_immediately" },
-    });
-    if let Some(strategy) = &request.workspace_strategy {
-        dispatch["dispatchMode"] = json!({ "type": "defer_start", "workspaceStrategy": strategy });
+    fn stored_thread(
+        &mut self,
+        thread_id: &str,
+    ) -> rusqlite::Result<Option<Result<Thread, Unreadable>>> {
+        thread::read(self.0, thread_id)
     }
-    let message = match dispatch.as_object().map(intake::decode_message) {
-        Some(Ok(message)) => message,
-        Some(Err(Some(what))) => return Ok(Err(Refusal::NotApplied(what))),
-        _ => {
-            return Ok(Err(Refusal::Dispatch(
-                "The delegated task's first message does not match its schema.".to_owned(),
-            )));
-        }
-    };
-    transaction.execute_batch("SAVEPOINT delegation")?;
-    let decided = thread::write(transaction, &child_payload).and_then(|()| {
-        intake::message(transaction, &child_id, command_id, &message, providers, now)
-    });
-    transaction.execute_batch("ROLLBACK TO delegation; RELEASE delegation")?;
-    let message_plan = match decided? {
-        Ok(plan) => plan,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    let Some(child_run) = message_plan
-        .events
-        .iter()
-        .find(|event| event.kind == "run.created" && event.thread_id == child_id)
-        .map(|event| event.payload.clone())
-    else {
-        return Ok(Err(Refusal::Dispatch(format!(
-            "Delegated child thread {child_id} did not create a run."
-        ))));
-    };
-    events.extend(message_plan.events);
 
-    let mut source_point = match crate::turns::switch::source_point(transaction, parent_id, run)? {
-        Value::Object(point) => point,
-        _ => Map::new(),
-    };
-    source_point.insert("turnItemId".into(), json!(item_id));
-    let source_point = source_point_order(source_point);
-    let transfer = crate::turns::schemas::ordered(&[
-        (
-            "id",
-            json!(ids::context_transfer(
-                "subagent_spawn",
-                parent_id,
-                &child_id
-            )),
-        ),
-        ("type", json!("subagent_spawn")),
-        ("sourceThreadId", json!(parent_id)),
-        ("targetThreadId", json!(child_id)),
-        ("sourcePoint", Value::Object(source_point)),
-        ("basePoint", Value::Null),
-        (
-            "sourceProviderInstanceId",
-            run.get("providerInstanceId").cloned().unwrap_or_default(),
-        ),
-        ("targetProviderInstanceId", json!(instance)),
-        ("targetRunId", child_run["id"].clone()),
-        ("status", json!("consumed")),
-        ("resolution", Value::Null),
-        ("createdBy", json!(request.created_by)),
-        ("error", Value::Null),
-        ("createdAt", json!(at)),
-        ("updatedAt", json!(at)),
-        ("consumedAt", json!(at)),
-    ]);
-    events.push(Event {
-        kind: "context-transfer.created",
-        thread_id: child_id.clone(),
-        run_id: text(&child_run, "id").map(str::to_owned),
-        provider_instance_id: Some(instance.clone()),
-        occurred_at: at.clone(),
-        payload: transfer,
-        ..Event::default()
-    });
-    Ok(Ok(Decision {
-        plan: Plan {
-            events,
-            ..Plan::default()
-        },
-        child_effects: message_plan.effects,
-        cancel_unsettled: message_plan.cancel_unsettled,
-        child_run,
-    }))
+    fn runs(&mut self, thread_id: &str) -> rusqlite::Result<Vec<Record>> {
+        control::runs(self.0, thread_id)
+    }
+
+    fn native_subagent(&mut self, thread_id: &str, instance_id: &str) -> rusqlite::Result<bool> {
+        self.0
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_threads AS provider, \
+                   json_each(provider.payload_json, '$.pendingBackgroundTasks') AS task \
+                   WHERE provider.thread_id = ?1 \
+                     AND json_extract(task.value, '$.kind') = 'subagent' \
+                     AND json_extract(provider.payload_json, '$.providerInstanceId') = ?2) \
+                 OR EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items \
+                   WHERE thread_id = ?1 AND type = 'subagent' AND status IN ('pending', 'running', 'waiting') \
+                     AND json_extract(payload_json, '$.origin') <> 'app_owned' \
+                     AND json_extract(payload_json, '$.providerInstanceId') = ?2)",
+            )?
+            .query_row([thread_id, instance_id], |row| row.get(0))
+    }
+}
+
+/// The records a request reads, in the caller's transaction, with the providers that name a
+/// driver and decide the child's first message.
+struct Store<'a, 'b> {
+    parent: Parent<'a, 'b>,
+    providers: &'a dyn intake::Providers,
+    command_id: &'a str,
+    now: i64,
+}
+
+impl ParentReads for Store<'_, '_> {
+    type Error = rusqlite::Error;
+
+    fn stored_thread(
+        &mut self,
+        thread_id: &str,
+    ) -> rusqlite::Result<Option<Result<Thread, Unreadable>>> {
+        self.parent.stored_thread(thread_id)
+    }
+
+    fn runs(&mut self, thread_id: &str) -> rusqlite::Result<Vec<Record>> {
+        self.parent.runs(thread_id)
+    }
+
+    fn native_subagent(&mut self, thread_id: &str, instance_id: &str) -> rusqlite::Result<bool> {
+        self.parent.native_subagent(thread_id, instance_id)
+    }
+}
+
+impl RequestReads for Store<'_, '_> {
+    fn stopping(&mut self, thread_id: &str, run_id: &str) -> rusqlite::Result<bool> {
+        self.parent
+            .0
+            .prepare_cached(
+                "SELECT 1 FROM orchestration_v2_projection_turn_items \
+                 WHERE thread_id = ?1 AND run_id = ?2 AND type = 'run_interrupt_request'",
+            )?
+            .exists([thread_id, run_id])
+    }
+
+    fn node(&mut self, thread_id: &str, node_id: &str) -> rusqlite::Result<Option<Record>> {
+        record(
+            self.parent.0,
+            "SELECT payload_json FROM orchestration_v2_projection_nodes \
+             WHERE thread_id = ?1 AND node_id = ?2",
+            [thread_id, node_id],
+        )
+    }
+
+    fn driver(&mut self, instance_id: &str) -> rusqlite::Result<Result<String, String>> {
+        Ok(self.providers.driver(instance_id))
+    }
+
+    fn task_count(&mut self, thread_id: &str) -> rusqlite::Result<i64> {
+        self.parent
+            .0
+            .prepare_cached(
+                "SELECT COUNT(*) FROM orchestration_v2_projection_subagents WHERE thread_id = ?1",
+            )?
+            .query_row([thread_id], |row| row.get(0))
+    }
+
+    fn provider_turn(&mut self, thread_id: &str, run: &Record) -> rusqlite::Result<Option<Record>> {
+        crate::turns::rollback::provider_turn_for_run(self.parent.0, thread_id, run)
+    }
+
+    fn next_item_ordinal(&mut self, thread_id: &str) -> rusqlite::Result<i64> {
+        self.parent
+            .0
+            .prepare_cached(
+                "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM orchestration_v2_projection_turn_items \
+                 WHERE thread_id = ?1",
+            )?
+            .query_row([thread_id], |row| row.get(0))
+    }
+
+    fn first_message(
+        &mut self,
+        child: &Record,
+        dispatch: &Value,
+    ) -> rusqlite::Result<Result<Plan, Refusal>> {
+        let message = match dispatch.as_object().map(intake::decode_message) {
+            Some(Ok(message)) => message,
+            Some(Err(Some(what))) => return Ok(Err(Refusal::NotApplied(what))),
+            _ => {
+                return Ok(Err(Refusal::Dispatch(
+                    "The delegated task's first message does not match its schema.".to_owned(),
+                )));
+            }
+        };
+        let child_id = text(child, "id").unwrap_or_default();
+        // The savepoint holds the child thread only while its message is decided.
+        let transaction = self.parent.0;
+        transaction.execute_batch("SAVEPOINT delegation")?;
+        let decided = thread::write(transaction, child).and_then(|()| {
+            intake::message(
+                transaction,
+                child_id,
+                self.command_id,
+                &message,
+                self.providers,
+                self.now,
+            )
+        });
+        transaction.execute_batch("ROLLBACK TO delegation; RELEASE delegation")?;
+        decided
+    }
+
+    fn source_point(&mut self, thread_id: &str, run: &Record) -> rusqlite::Result<Value> {
+        crate::turns::switch::source_point(self.parent.0, thread_id, run)
+    }
 }
 
 /// What a committed delegation leaves to do after its transaction.
@@ -582,28 +268,26 @@ fn write(
 ) -> rusqlite::Result<Result<(Committed, Undefined), DelegationError>> {
     let command_id = request.command_id.as_str();
     let parent_id = request.parent_thread_id.as_str();
+    let ids = request_ids(request);
     let delegated = |replayed| Delegated {
-        task_id: ids::delegated_task_node(command_id),
-        child_thread_id: ids::delegated_task_thread(command_id),
+        task_id: ids.task.clone(),
+        child_thread_id: ids.child.clone(),
         replayed,
     };
     if let Some(receipt) = read_receipt(transaction, command_id)? {
-        return Ok(if receipt.status == "accepted" {
-            Ok((
-                Committed {
-                    delegated: delegated(true),
-                    preparing: None,
-                },
-                Vec::new(),
-            ))
-        } else {
-            Err(DelegationError::Refused(format!(
-                "Command {command_id} was previously rejected: {}",
-                receipt
-                    .error
-                    .unwrap_or_else(|| "Previously rejected.".to_owned())
-            )))
-        });
+        return Ok(
+            requested::replay(command_id, receipt.status == "accepted", receipt.error)
+                .map(|()| {
+                    (
+                        Committed {
+                            delegated: delegated(true),
+                            preparing: None,
+                        },
+                        Vec::new(),
+                    )
+                })
+                .map_err(DelegationError::Refused),
+        );
     }
     let project_id = match thread::read(transaction, parent_id)? {
         Some(Ok(parent)) => parent.text("projectId").unwrap_or_default().to_owned(),
@@ -621,33 +305,33 @@ fn write(
         ))));
     }
     let now = Timestamp::now().as_millisecond();
-    let decision = match decide(transaction, request, providers, now)? {
+    let mut store = Store {
+        parent: Parent(transaction),
+        providers,
+        command_id,
+        now,
+    };
+    let decision = match requested::decide(&mut store, request, &ids, now)? {
         Ok(decision) => decision,
-        Err(Refusal::NotApplied(what)) => {
-            return Ok(Err(DelegationError::Refused(format!(
-                "tern-server does not apply {what} yet."
-            ))));
-        }
         Err(refusal) => {
-            let message = match refusal {
-                Refusal::Dispatch(cause) => cause,
-                Refusal::Failed { message, .. } | Refusal::Caused { message, .. } => message,
-                _ => format!("No orchestration projection exists for thread {parent_id}."),
-            };
-            let sequence = records::latest_sequence(transaction, parent_id)?;
-            insert_receipt(
-                transaction,
-                command_id,
-                parent_id,
-                COMMAND_TYPE,
-                &iso(now),
-                sequence,
-                Some(&message),
-            )?;
-            return Ok(Err(DelegationError::Refused(message)));
+            return Ok(Err(match requested::refusal_answer(refusal, parent_id) {
+                Refused::NotApplied(message) => DelegationError::Refused(message),
+                Refused::Rejected(message) => {
+                    let sequence = records::latest_sequence(transaction, parent_id)?;
+                    insert_receipt(
+                        transaction,
+                        command_id,
+                        parent_id,
+                        COMMAND_TYPE,
+                        &iso(now),
+                        sequence,
+                        Some(&message),
+                    )?;
+                    DelegationError::Refused(message)
+                }
+            }));
         }
     };
-    let child_id = ids::delegated_task_thread(command_id);
     let committed = commit(
         transaction,
         command_id,
@@ -655,14 +339,11 @@ fn write(
         COMMAND_TYPE,
         &decision.plan,
     )?;
-    effects::enqueue(transaction, command_id, &child_id, &decision.child_effects)?;
+    effects::enqueue(transaction, command_id, &ids.child, &decision.child_effects)?;
     if let Some((types, reason)) = &decision.cancel_unsettled {
-        effects::cancel_unsettled(transaction, &child_id, types, reason)?;
+        effects::cancel_unsettled(transaction, &ids.child, types, reason)?;
     }
-    let preparing = (text(&decision.child_run, "status") == Some("preparing"))
-        .then(|| text(&decision.child_run, "id").map(str::to_owned))
-        .flatten()
-        .map(|run| (run, project_id));
+    let preparing = requested::preparing(&decision.child_run).map(|run| (run, project_id));
     Ok(Ok((
         Committed {
             delegated: delegated(false),
@@ -685,7 +366,7 @@ impl Threads {
     /// background subagent outlives it), or `None` when it has none.
     pub fn delegation_parent_run(&self, thread_id: &str) -> Result<Option<Value>, String> {
         self.db
-            .read(|transaction| parent_run(transaction, thread_id))
+            .read(|transaction| requested::parent_run(&mut Parent(transaction), thread_id))
             .map(|run| run.map(Value::Object))
             .map_err(|error: rusqlite::Error| error.to_string())
     }
@@ -853,28 +534,12 @@ impl Threads {
                     if include_progress && completion::at(&task, "result").is_null() {
                         let unsettled = completion::at(&task, "cancelledRunId").is_null();
                         let progress = completion::task_progress(transaction, &child, unsettled)?;
-                        records["workState"] = json!(if progress.working {
-                            "working"
-                        } else if progress.result_available {
-                            "result_available"
-                        } else {
-                            "waiting_for_children"
-                        });
+                        records["workState"] = json!(requested::work_state(&progress));
                         if let Some(run) = progress.result_run {
                             records["resultRunId"] = completion::at(&run, "id").clone();
                         }
                     }
-                    let run_ids: std::collections::HashSet<_> = child.runs.iter()
-                        .filter_map(|run| text(run, "id")).collect();
-                    if let Some(nodes) = records["nodes"].as_array_mut() {
-                        nodes.retain(|node| node["runId"].as_str().is_some_and(|id| run_ids.contains(id)));
-                    }
-                    let node_ids: std::collections::HashSet<_> = records["nodes"]
-                        .as_array().into_iter().flatten()
-                        .filter_map(|node| node["id"].as_str().map(str::to_owned)).collect();
-                    if let Some(requests) = records["requests"].as_array_mut() {
-                        requests.retain(|request|request["nodeId"].as_str().is_none_or(|id| node_ids.contains(id)));
-                    }
+                    requested::scope_to_runs(&mut records, &child.runs);
                     records["runs"] = json!(child.runs);
                     records["userMessages"] = json!(child.messages);
                 } else {
