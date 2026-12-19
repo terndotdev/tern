@@ -17,7 +17,7 @@ Releases go out on Saturdays in Korea (KST). A release takes one button, the `re
 1. Open the milestone `1.YYYYMMDD.0`. Move what has not merged to the next Saturday's milestone.
 2. On the release day, run **Cut release** from Actions with `main` selected. It dates the version with today in KST, so a run the day before names the wrong day. It opens `chore(release): 1.YYYYMMDD.N` from `chore/release-1.YYYYMMDD.N` with auto-merge on, and the merge queue merges it once `check` and `codex-review` pass. The pull request needs no approving review: `main` requires none, and GitHub's extra approval for unattributed pull requests applies only to Copilot's and only where an approval is required. If Codex has not reviewed it within ten minutes of `check` passing, comment `@codex review` on it.
 3. When the queue lands it, **Tag release** creates the annotated tag `v1.YYYYMMDD.N` ("tern 1.YYYYMMDD.N") on the commit the queue squashed. The tag starts `release.yml`.
-4. `release.yml` validates the tag, builds and tests each enabled platform, and stages a prerelease draft ([CI](ci.md#release-workflow)). Approve the `release` environment when the run asks for it, so each platform's `sign` job can sign ([Signing in CI](#signing-in-ci)).
+4. `release.yml` validates the tag, builds and tests each enabled platform, and stages a prerelease draft ([CI](ci.md#release-workflow)). Approve the `release` environment when the run asks for it, so each platform's `release-<id>` job can sign ([Signing in CI](#signing-in-ci)).
 5. Review the draft's files and notes, then publish it as [CI](ci.md#release-workflow) describes. Close the milestone.
 
 A same-day fix merges first, then repeats steps 2 to 5: `scripts/bump-version.sh` counts `N` up when the version already has today's date.
@@ -74,7 +74,7 @@ Five years after it was created, new builds need a new certificate, and so a mem
 
 ## Platform contract
 
-Every platform ships through the same steps, so Windows later adds one table entry and one producer workflow and changes nothing else. #1135 moved macOS onto it; Linux moves with #729 and until then keeps the assets and manual runs it had.
+Each platform needs a table entry, a reusable build workflow and a pair of jobs in `release.yml`. #1135 moved macOS onto it; Linux moves with #729 and until then keeps the assets and manual runs it had.
 
 1. **One platform table.** `.github/release-platforms.json` lists each platform once:
    - `id`: `macos`, `linux`, later `windows`.
@@ -84,12 +84,12 @@ Every platform ships through the same steps, so Windows later adds one table ent
 
    Beside the platforms, `release-key` names the OpenPGP release key's public file (`tern-release.asc`) and pins its primary fingerprint, 40 capital hex digits. It pins `B79637B70295E3DE97E0E815729C56339AF5D111`, an ed25519 key that only signs, created on 2026-12-19. A table whose fingerprint is empty makes `validate` refuse a release tag.
 
-   `validate` checks `READY_PLATFORMS` against the table: an unknown or repeated platform, a platform whose assets lack `SHA256SUMS-<id>` and its `.sig`, a file name two platforms or the release key share, a producer that is not `release-<id>.yml` or does not exist, and a missing fingerprint are each refused. It hands the `draft` job each ready platform's file names at the release's version. GitHub needs `uses:` and `needs:` to be literal, so `release.yml` keeps one caller job per platform, `release-<id>`, each with the same `with:` block, and the draft job's `needs` lists them. Nothing else in `release.yml` names a platform, except `linux-smoke` until #729.
-2. **One producer interface.** Every `release-<id>.yml` takes the same inputs, `ref`, `version` and `upload-artifacts`, and returns the same output, `artifact-id`, the ID of an artifact named `<id>-release`. The caller passes no secrets. Only the producer's sign job reads them, from the `release` environment.
+   `validate` checks `READY_PLATFORMS` against the table: an unknown or repeated platform, a platform whose assets lack `SHA256SUMS-<id>` and its `.sig`, a file name two platforms or the release key share, a producer that is not `release-<id>.yml` or does not exist, and a missing fingerprint are each refused. It hands the `draft` job each ready platform's file names at the release's version. GitHub needs literal `uses:` and `needs:` entries. For each platform, add `build-<id>` and `release-<id>` in `release.yml` and include the signer in the draft job's dependencies and success condition.
+2. **One producer interface.** Each `build-<id>` calls `release-<id>.yml` with `ref`, `version` and `upload-artifacts` and no secrets. On a release tag the workflow returns `handoff-id` and the digests of the tested files. The signing job runs directly in `release.yml` because a rehearsal found that the called workflow could not read the environment secrets. It returns `artifact-id`, the ID of the signed `<id>-release` artifact.
 3. **The same stages, in this order.**
    1. `build`: builds once from `ref`, with `contents: read` and no secrets.
    2. `test`: tests the product as a person gets it, such as the bundle smoke test on macOS or the installed packages on Linux. A manual run stops here and uploads nothing. macOS runs build and test in one job, since the test needs the app on that runner.
-   3. `sign`: runs on a release tag only, in the `release` environment. It signs the tested bytes without rebuilding them, verifies its own output, writes the checksums and uploads `<id>-release`.
+   3. `release-<id>`: runs on a release tag only, in the `release` environment. It signs the tested bytes without rebuilding them, verifies its own output, writes the checksums and uploads `<id>-release`.
 4. **The same asset shape.** Each `<id>-release` artifact holds:
    - The packages, named `tern-<id>-<arch>.<ext>`, unless a package manager requires its own name, such as `.deb` and `.pkg.tar.zst`.
    - `install-<id>.sh` when the platform has a `curl` installer, `install-windows.ps1` on Windows.
@@ -97,7 +97,7 @@ Every platform ships through the same steps, so Windows later adds one table ent
    - Reserved for the in-app updater (#420): `latest-<id>.json`.
 
    No two platforms share a file name, so one draft holds all of them.
-5. **One platform-blind draft job.**
+5. **One draft job for all platforms.**
    - It downloads each ready platform's artifact by its returned ID.
    - It checks that the files match the table exactly, that every file matches `SHA256SUMS-<id>`, that the signature verifies against `tern-release.asc`, which must hold the pinned key alone, and that every platform carries the same `tern-release.asc`.
    - It then stages the draft as before, with the same retry, conflict and permission rules.
@@ -112,7 +112,7 @@ Releases are signed in GitHub Actions, never on a maintainer's Mac, so every rel
   - `MACOS_CERTIFICATE_P12` and `MACOS_CERTIFICATE_PASSWORD`: the Developer ID Application certificate with its private key, a `.p12` in base64, and its password.
   - `MACOS_NOTARY_KEY`, `MACOS_NOTARY_KEY_ID` and `MACOS_NOTARY_ISSUER`: until March 2027, the App Store Connect API key for `notarytool` (the `.p8` file's text), its key ID and its issuer ID.
   - `RELEASE_SIGNING_PRIVATE_KEY`: the armored OpenPGP release key, whose fingerprint `release-key` pins. Linux's `LINUX_SIGNING_PRIVATE_KEY` gives way to it with #729.
-- `release-macos.yml`'s `build` job builds and tests the bundle with `contents: read` and no secrets, and on a tag hands the tested app to `sign` with its digest. `sign` checks the digest, then runs:
+- `release-macos.yml`'s `build` job builds and tests the bundle with `contents: read` and no secrets, and on a tag hands the tested app to `release-macos` with its digest. `release-macos` checks the digest, then runs:
   - `scripts/sign-macos-release.sh`: imports the certificate into a temporary keychain it deletes afterwards, and a later `always()` step deletes it too if the job was stopped first. It signs `tern-server`, any native file under the Claude adapter's folder, then the app, with the hardened runtime and a secure timestamp, and checks each signature's certificate, chain, runtime flag and timestamp. Until the table's `notarize-until`, it notarizes the app, staples it and checks it with `spctl`. It then packs `tern-macos-arm64.dmg` with `scripts/bundle-macos-dmg.sh`, signs the image and, until that date, notarizes and staples it too.
   - `scripts/sign-release-checksums.sh`: writes `SHA256SUMS-macos`, its signature and `tern-release.asc`, and checks them against the exported key alone.
   - A missing secret, a failed notarization or a failed check fails the job with a message that names what is missing, and nothing is uploaded.
@@ -124,7 +124,7 @@ Releases are signed in GitHub Actions, never on a maintainer's Mac, so every rel
 On 2026-12-19:
 
 - No release has been tagged yet. The workspace version is `0.0.0`.
-- `READY_PLATFORMS` is `macos`. A tag run builds and smoke-tests the bundle, then the `sign` job signs, notarizes and packs `tern-macos-arm64.dmg` and stages it on a prerelease draft with `SHA256SUMS-macos`, its signature and `tern-release.asc` ([CI](ci.md#release-workflow)).
+- `READY_PLATFORMS` is `macos`. A tag run builds and smoke-tests the bundle, then `release-macos` signs, notarizes and packs `tern-macos-arm64.dmg`. The draft job stages it on a prerelease draft with `SHA256SUMS-macos`, its signature and `tern-release.asc` ([CI](ci.md#release-workflow)).
 - The signing credentials are in place. The Developer ID Application certificate and the App Store Connect API key exist. The OpenPGP release key exists, and `release-key` pins its fingerprint. The `release` environment holds the six secrets above ([Repository](repository.md#environments)).
 - What only the first signed tag shows is still to be confirmed on a clean Mac: the DMG downloaded in a browser opens without a Gatekeeper warning, `spctl` accepts it, and a Keychain item saved by the previous signed build stays readable after the update, with no new permission prompts.
 - The tag rulesets exist since 2026-12-19: `release tags` blocks updating and deleting `v1.*` tags, and `release tag creation` lets only a repository admin create one ([Repository](repository.md#rulesets)). The release app joins it as a bypass actor once it exists.

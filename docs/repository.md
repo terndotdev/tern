@@ -50,7 +50,7 @@ Branches and release tags are guarded by repository rulesets, not by classic bra
 
 ## Environments
 
-- `release` holds the secrets that sign a release ([Releases](release.md#signing-in-ci)). Only `v*` tags can deploy to it, and a run waits for a required reviewer, a maintainer, who may approve their own run. Only the platform workflows' `sign` jobs name it, so pull requests, the merge queue and manual runs never read its secrets.
+- `release` holds the secrets that sign a release ([Releases](release.md#signing-in-ci)). Only `v*` tags can deploy to it, and a run waits for a required reviewer, a maintainer, who may approve their own run. Only the `release-<id>` signing jobs in `release.yml` name it, so pull requests, the merge queue and manual runs never read its secrets.
 - Its secrets are `MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_KEY`, `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER` and `RELEASE_SIGNING_PRIVATE_KEY`. Each is also kept outside GitHub, since no Developer ID certificate can be created once the Apple Developer Program membership ends.
 
 - `release-cut` holds the release app's credentials ([Release app](#release-app)). Only `main` can deploy to it, and it has no required reviewer: running **Cut release** is the maintainer's decision, and **Tag release** must tag the release commit as soon as it lands. Only `cut-release.yml`'s `cut` job and `tag-release.yml`'s `tag` job name it.

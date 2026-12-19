@@ -159,17 +159,103 @@ jobs:
           if __name__ == "__main__":
               main()
 
-  # One caller job per platform, release-<id>, each with the same with: block
-  # (docs/release.md, "Platform contract"). GitHub needs uses: and needs: to
-  # be literal, so these jobs and the draft job's needs are the only places
-  # that name a platform.
-  release-macos:
+  build-macos:
     needs: validate
     uses: ./.github/workflows/release-macos.yml
     with:
       ref: ${{ needs.validate.outputs.ref }}
       version: ${{ needs.validate.outputs.version }}
       upload-artifacts: ${{ contains(fromJSON(needs.validate.outputs.platforms), 'macos') }}
+
+  # Only the signing job enters the protected environment. The reusable
+  # build hands it the tested archive by ID and digest.
+  release-macos:
+    needs: [validate, build-macos]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && contains(fromJSON(needs.validate.outputs.platforms), 'macos')
+    runs-on: macos-latest
+    timeout-minutes: 90
+    environment: release
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Validate release inputs
+        env:
+          SOURCE_SHA: ${{ needs.validate.outputs.ref }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          HANDOFF_ID: ${{ needs.build-macos.outputs.handoff-id }}
+          APP_SHA256: ${{ needs.build-macos.outputs.app-sha256 }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != "refs/tags/v$VERSION" || "$GITHUB_SHA" != "$SOURCE_SHA" ]]; then
+            echo 'A signed release needs the matching release tag and commit.' >&2
+            exit 1
+          fi
+          if [[ ! "$HANDOFF_ID" =~ ^[1-9][0-9]*$ || ! "$APP_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo 'The tested app handoff or its digest is missing.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build-macos.outputs.handoff-id }}
+          path: ${{ runner.temp }}/macos-handoff
+      - name: Unpack the tested app
+        env:
+          SOURCE_SHA: ${{ needs.validate.outputs.ref }}
+          APP_SHA256: ${{ needs.build-macos.outputs.app-sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ "$(git rev-parse HEAD)" != "$SOURCE_SHA" ]]; then
+            echo 'The signing checkout does not match the tested commit.' >&2
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/macos-handoff"
+          if [[ "$(find . -mindepth 1 -print)" != ./tern.app.zip || -L tern.app.zip ]]; then
+            echo 'The tested app handoff holds unexpected files.' >&2
+            exit 1
+          fi
+          echo "$APP_SHA256  tern.app.zip" | shasum -a 256 --check --strict
+          ditto -x -k tern.app.zip "$RUNNER_TEMP/macos-signing"
+          if [[ "$(cd "$RUNNER_TEMP/macos-signing" && find . -mindepth 1 -maxdepth 1 -print)" != ./tern.app ]]; then
+            echo 'The tested app handoff does not hold tern.app alone.' >&2
+            exit 1
+          fi
+      - name: Sign, notarize and pack the tested app
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          MACOS_SIGNING_KEYCHAIN: ${{ runner.temp }}/tern-release.keychain-db
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: |
+          ./scripts/sign-macos-release.sh "$RUNNER_TEMP/macos-signing/tern.app" "$VERSION" \
+            "$RUNNER_TEMP/macos-release"
+      - name: Write and sign the checksums
+        env:
+          RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
+        run: ./scripts/sign-release-checksums.sh "$RUNNER_TEMP/macos-release" macos
+      - name: Upload the signed macOS release assets
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-release
+          path: ${{ runner.temp }}/macos-release/
+          if-no-files-found: error
+          overwrite: true
+      # The script deletes its keychain itself; this covers a run cancelled
+      # or timed out before it could.
+      - name: Delete the signing keychain and directories
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/tern-release.keychain-db"
+          if [[ -e "$keychain" ]]; then
+            security delete-keychain "$keychain" || rm -f -- "$keychain"
+          fi
+          rm -rf -- "$RUNNER_TEMP/macos-handoff" "$RUNNER_TEMP/macos-signing" "$RUNNER_TEMP/macos-release"
 
   # Linux still runs on manual runs only, as before #1135, until #729 moves it
   # onto the release contract as release-linux.
@@ -186,7 +272,12 @@ jobs:
   # files, from validate's outputs, which come from the platform table.
   draft:
     needs: [validate, release-macos]
-    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.validate.outputs.platforms != '[]'
+    # A disabled platform can skip signing. Every enabled signer must succeed.
+    if: >-
+      !cancelled() && !failure() && needs.validate.result == 'success' &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.validate.outputs.platforms != '[]' &&
+      (!contains(fromJSON(needs.validate.outputs.platforms), 'macos') || needs.release-macos.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

@@ -171,8 +171,8 @@ class PlatformContract(unittest.TestCase):
         for entry in loaded["platforms"]:
             self.assertTrue((ROOT / ".github/workflows" / entry["producer"]).is_file(), entry["producer"])
 
-    def test_release_macos_job_passes_the_contract_inputs_and_no_secrets(self):
-        self.assertCountEqual(job_lines(WORKFLOW, "release-macos"), [
+    def test_build_macos_job_passes_the_contract_inputs_and_no_secrets(self):
+        self.assertCountEqual(job_lines(WORKFLOW, "build-macos"), [
             "    needs: validate",
             "    uses: ./.github/workflows/release-macos.yml",
             "    with:",
@@ -196,15 +196,45 @@ class PlatformContract(unittest.TestCase):
     def test_only_the_macos_sign_job_reads_secrets_on_a_tag(self):
         workflow = MACOS_WORKFLOW.read_text()
         header = workflow.split("\njobs:\n", 1)[0]
-        for name in ["ref:", "version:", "upload-artifacts:", "artifact-id:"]:
+        for name in ["ref:", "version:", "upload-artifacts:"]:
             self.assertIn(name, header)
+        for output in ["handoff-id", "app-sha256"]:
+            self.assertIn("value: ${{ jobs.build.outputs." + output + " }}", header)
         self.assertNotIn("secrets", header)
         self.assertNotIn("secrets.", "\n".join(job_lines(MACOS_WORKFLOW, "build")))
-        sign = job_lines(MACOS_WORKFLOW, "sign")
-        for line in ["    if: inputs.upload-artifacts", "    needs: build", "    environment: release",
-                     "          name: macos-release"]:
+        self.assertNotIn("environment:", workflow)
+        sign = job_lines(WORKFLOW, "release-macos")
+        for line in [
+            "    needs: [validate, build-macos]",
+            "    if: github.event_name == 'push' && github.ref_type == 'tag' && "
+            "contains(fromJSON(needs.validate.outputs.platforms), 'macos')",
+            "    environment: release",
+            "      artifact-id: ${{ steps.upload.outputs.artifact-id }}",
+            "          HANDOFF_ID: ${{ needs.build-macos.outputs.handoff-id }}",
+            "          APP_SHA256: ${{ needs.build-macos.outputs.app-sha256 }}",
+            "          RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}",
+            "          name: macos-release",
+        ]:
             self.assertIn(line, sign)
-        self.assertIn("value: ${{ jobs.sign.outputs.artifact-id }}", header)
+        self.assertEqual(WORKFLOW.read_text().count("environment: release"), 1)
+        self.assertNotIn("contents: write", "\n".join(sign))
+        self.assertIn("        if: always()", sign)
+        self.assertIn("          ref: ${{ needs.validate.outputs.ref }}", sign)
+        for job in ["validate", "draft", "linux-smoke"]:
+            body = "\n".join(job_lines(WORKFLOW, job))
+            self.assertNotIn("environment:", body)
+            self.assertNotIn("secrets.", body)
+
+    def test_draft_requires_success_from_each_enabled_signer(self):
+        draft = job_lines(WORKFLOW, "draft")
+        start = draft.index("    if: >-") + 1
+        self.assertEqual(draft[start:start + 4], [
+            "      !cancelled() && !failure() && needs.validate.result == 'success' &&",
+            "      github.event_name == 'push' && github.ref_type == 'tag' &&",
+            "      needs.validate.outputs.platforms != '[]' &&",
+            "      (!contains(fromJSON(needs.validate.outputs.platforms), 'macos') || "
+            "needs.release-macos.result == 'success')",
+        ])
 
 
 class TestedArtifacts(unittest.TestCase):
@@ -230,6 +260,8 @@ class TestedArtifacts(unittest.TestCase):
         for job in [
             {"result": "failure", "outputs": {}},
             {"result": "failure", "outputs": {"artifact-id": "123"}},
+            {"result": "cancelled", "outputs": {"artifact-id": "123"}},
+            {"result": "skipped", "outputs": {"artifact-id": "123"}},
             {"result": "cancelled", "outputs": {}},
             {"result": "success", "outputs": {"artifact-id": ""}},
             {"result": "success", "outputs": {"artifact-id": "0"}},
