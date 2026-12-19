@@ -4,7 +4,9 @@
 //! They are `tern_conversation_view::testing`'s: a message that rewinds,
 //! one with a file mention and an attachment, a long one that folds with
 //! Show full message, two steers, another agent's message, one from a linked
-//! server, a schedule's prompt and the server's messages, each with its
+//! server, a schedule's prompt and the server's messages, messages with
+//! their images (one, three with one that did not load, five, and two
+//! still loading) and one whose text holds chips, each with its
 //! actions and time while the pointer is on it and its menu on a right
 //! click, then the queue folded to its first two, with a message just sent
 //! under it, and a question, whose header folds it and whose options pick
@@ -33,6 +35,7 @@ use tern_conversation_view::question_banner::{self, ActiveQuestion};
 use tern_conversation_view::testing::{self, Queued, UserMessage};
 use tern_conversation_view::user_messages::{self, ScheduleLabels};
 use tern_conversation_view::{answers, older, queue, rewind_dialog};
+use tern_conversation_view::{chip_text, sent_images};
 use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId};
 use tern_ui::text;
 
@@ -78,7 +81,7 @@ impl Example {
             editing: None,
             menu: None,
             older: Older::Loading,
-            sent_images: SentImages::default(),
+            sent_images: testing::sent_images(),
             question: testing::question(false),
             folded: false,
             draft: None,
@@ -204,6 +207,16 @@ impl ImageHost for Example {
 
     fn sent_images(&self) -> &SentImages {
         &self.sent_images
+    }
+}
+
+impl chip_text::Host for Example {
+    fn open_attachment(&mut self, attachment: String, file_name: String, _: &mut Context<Self>) {
+        println!("Open {file_name}, the attachment {attachment}");
+    }
+
+    fn open_link(href: &str, _: &mut Window, _: &mut App) {
+        println!("Open the link {href}");
     }
 }
 
@@ -394,8 +407,32 @@ impl Render for Page {
                         attribution: message.attribution,
                         sender: &message.sender,
                         steer: message.steer,
-                        chips: None,
-                        images: None,
+                        chips: message.chips.as_ref().map(|chips| {
+                            Box::new(|cx: &App| {
+                                chip_text::chip_text_view(
+                                    &message.id,
+                                    chips,
+                                    &message.images,
+                                    &example.sent_images,
+                                    &view,
+                                    None,
+                                    cx,
+                                )
+                            }) as Box<dyn FnOnce(&App) -> AnyElement>
+                        }),
+                        images: (!message.images.is_empty()).then(|| {
+                            Box::new(|has_bubble, cx: &App| {
+                                sent_images::sent_images(
+                                    &message.id,
+                                    &message.images,
+                                    &example.sent_images,
+                                    has_bubble,
+                                    &view,
+                                    cx,
+                                )
+                            })
+                                as Box<dyn FnOnce(bool, &App) -> AnyElement>
+                        }),
                     },
                     &example.expanded,
                     &example.heights,
