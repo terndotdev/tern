@@ -36,9 +36,8 @@ Codex, Claude Code, Antigravity를 지원해요. 컴퓨터에 설치하고 로�
 - **에이전트를 한곳에서.** 스레드마다 다른 에이전트와 모델을 고를 수 있어요. Claude 계정을 여러 개 등록해 두면 사용 한도에 닿았을 때 다른 계정으로 바꿔 같은 대화를 이어 갈 수 있어요.
 - **Git이 기본.** 스레드마다 워크트리를 따로 만들 수 있어서 같은 저장소에서 작업해도 변경 사항이 섞이지 않아요. 변경 사항을 파일별로 확인하고 커밋한 뒤 풀 리퀘스트까지 열 수 있어요. 풀 리퀘스트와 이슈 화면에서는 각 항목을 맡은 스레드가 입력을 기다리는지 또는 실패했는지 바로 보여요.
 - **작업 도구가 옆에.** 내장 터미널, 오른쪽 패널의 브라우저, iOS 시뮬레이터와 Android 에뮬레이터 화면을 앱 안에서 바로 열 수 있어요. iOS 시뮬레이터는 macOS에서만 열려요.
-- **원격 작업.** 다른 컴퓨터에서 돌고 있는 tern 서버에 페어링 링크나 주소와 코드로 연결하면 그 컴퓨터의 프로젝트와 스레드를 다룰 수 있어요.
 - **빠르게.** Electron이 아닌 Rust와 [GPUI](https://gpui.rs)로 만들었어요. 서버도 Rust로 옮겨 내 컴퓨터에서 앱과 함께 돌아요.
-- **열린 소스.** 소스 코드는 [AGPL-3.0](LICENSE)으로 공개돼 있어요.
+- **오픈소스.** 소스 코드는 [AGPL-3.0](LICENSE)으로 공개돼 있어요.
 
 ## 설치
 
@@ -57,11 +56,11 @@ tern은 컴퓨터에 설치된 Codex, Claude Code, Antigravity를 실행하고 �
 
 ## 코드 지도
 
-데스크톱 앱은 Rust와 [GPUI](https://gpui.rs)로 만들었어요. [Rust 서버](docs/server.md)가 스레드, Git, 터미널을 관리하고 Codex와 ACP 에이전트를 실행해요. Claude Code는 [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk)를 사용하는 [Node.js 어댑터](bridge/)를 거쳐 실행해요.
+Rust와 [GPUI](https://gpui.rs)로 만들었어요. [Rust 서버](docs/server.md)가 스레드, Git, 터미널을 관리하고 Codex와 ACP 에이전트를 실행해요. Claude Code는 [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk)를 사용하는 [Node.js 어댑터](bridge/)를 거쳐 실행해요.
 
 [![tern 코드 지도](https://raw.githubusercontent.com/terndotdev/tern/crate-map/crate-map.svg)](https://raw.githubusercontent.com/terndotdev/tern/crate-map/crate-map.svg)
 
-왼쪽은 데스크톱 앱이고 오른쪽은 서버와 Claude 어댑터예요. 블록의 넓이는 코드 줄 수를 나타내요. 파일 안의 가는 선 하나가 코드 한 줄이에요. [크레이트별 역할과 의존성](docs/crates.md)을 보면서 지도를 읽을 수 있어요. CI가 `main`에 변경 사항이 합쳐질 때마다 [생성 스크립트](scripts/crate-map.py)로 지도를 다시 그려요.
+블록의 넓이는 코드 줄 수를 나타내요. 파일 안의 가는 선 하나가 코드 한 줄이에요. [크레이트별 역할과 의존성](docs/crates.md)을 보면서 지도를 읽을 수 있어요. CI가 `main`에 변경 사항이 합쳐질 때마다 [생성 스크립트](scripts/crate-map.py)로 지도를 다시 그려요.
 
 ## 피드백
 
