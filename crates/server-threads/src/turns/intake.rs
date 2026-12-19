@@ -27,8 +27,8 @@ pub use tern_server_threads_model::turns::intake::{
     Create, Limit, Undecoded, WORKSPACE_PREPARATION_INPUT, decode_create, model_selection,
 };
 pub(crate) use tern_server_threads_model::turns::intake::{
-    SUBAGENT_READ_ONLY, is_native_subagent, item_with_sender, message_with_sender,
-    notification_item, previous_work_started_at,
+    SUBAGENT_READ_ONLY, is_native_subagent, item_with_sender, notification_item,
+    previous_work_started_at,
 };
 
 /// The `delegatedCompletion` a wake stores, and its text: each task's result
