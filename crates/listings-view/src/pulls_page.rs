@@ -12,9 +12,11 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_listings::agent::{self, AgentState};
 use tern_listings::links;
+use tern_listings::opening;
 use tern_listings::pulls::{self, Group, Pulls, PullsQuery, Sort};
 use tern_listings::query;
 use tern_listings::read::{self, Body, Problem, Reads, ViewMode};
+use tern_protocol::ids::ProjectId;
 use tern_protocol::pull_request::PullRequestRef;
 use tern_protocol::pull_request_list::{
     ListProjectError, PULL_REQUESTS_DETAIL, PULL_REQUESTS_LIST, PULL_REQUESTS_LIST_STATS,
@@ -55,6 +57,9 @@ pub struct PullRequestsPage {
     detail: Option<(pulls::Key, Detail)>,
     _read: Option<Task<()>>,
     _stats: Option<Task<()>>,
+    /// The project the setting opened the page on, until the first answer
+    /// lands (`tern_listings::opening::widens`).
+    opened_on: Option<ProjectId>,
     detail_read: u64,
     _detail: Option<Task<()>>,
     _settle: Option<Task<()>>,
@@ -62,7 +67,9 @@ pub struct PullRequestsPage {
 }
 
 impl PullRequestsPage {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The page on `project`'s rows, or every project's for `None`, as
+    /// `tern_listings::opening::project` picks it.
+    pub fn new(project: Option<ProjectId>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(t(cx).search_pull_requests));
         let subscription = cx.subscribe(&search, |this, _, event, cx| {
@@ -73,7 +80,10 @@ impl PullRequestsPage {
         let mut page = Self {
             focus: cx.focus_handle(),
             search,
-            query: PullsQuery::default(),
+            query: PullsQuery {
+                project: project.clone(),
+                ..PullsQuery::default()
+            },
             pulls: Pulls::default(),
             reads: Reads::default(),
             problem: None,
@@ -82,6 +92,7 @@ impl PullRequestsPage {
             detail: None,
             _read: None,
             _stats: None,
+            opened_on: project,
             detail_read: 0,
             _detail: None,
             _settle: None,
@@ -169,6 +180,22 @@ impl PullRequestsPage {
         self.search_changed(cx);
     }
 
+    /// On the first answer to a page the setting opened on a project: when
+    /// no host reads that project (`hosts_projects` is zero), shows every
+    /// project instead and reads again. Whether it did.
+    fn widen(&mut self, hosts_projects: u64, cx: &mut Context<Self>) -> bool {
+        let opened_on = self.opened_on.take();
+        if !opening::widens(
+            opened_on.as_ref(),
+            self.query.project.as_ref(),
+            hosts_projects,
+        ) {
+            return false;
+        }
+        self.set_query(|query| query.project = None, cx);
+        true
+    }
+
     /// Reads the list: the first page, or the next one after what is shown.
     fn read(&mut self, more: bool, cx: &mut Context<Self>) {
         let cursors = more
@@ -185,6 +212,9 @@ impl PullRequestsPage {
             self.problem = None;
             self.errors.clear();
             let fake = tern_listings::testing::pull_requests_for(&self.query.input(cursors));
+            if !more && self.widen(fake.providers.iter().map(|h| h.project_count).sum(), cx) {
+                return;
+            }
             self.pulls.take(fake, more);
             self.retain_detail(cx);
             let asked = self.pulls.stats_wanted();
@@ -212,6 +242,12 @@ impl PullRequestsPage {
                 }
                 match answer {
                     Ok(Ok(mut result)) => {
+                        if !more
+                            && this
+                                .widen(result.providers.iter().map(|h| h.project_count).sum(), cx)
+                        {
+                            return;
+                        }
                         this.problem = None;
                         let errors = std::mem::take(&mut result.errors);
                         if !more {

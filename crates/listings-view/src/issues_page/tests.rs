@@ -50,7 +50,7 @@ fn the_issue_list_ends_in_the_same_load_more_footer(cx: &mut TestAppContext) {
             fake: false,
         });
     });
-    let (page, cx) = cx.add_window_view(IssuesPage::new);
+    let (page, cx) = cx.add_window_view(|window, cx| IssuesPage::new(None, window, cx));
     cx.run_until_parked();
     page.update(cx, |page, cx| {
         page.problem = None;
