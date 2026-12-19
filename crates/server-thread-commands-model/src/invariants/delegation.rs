@@ -5,7 +5,7 @@
 //! once its work is done, only a subagent names its parent, a delegate lets go only of its own
 //! live sessions, a wake's notice reads only its run's tasks, a child's title fits its cut without
 //! splitting a character, and only an event that may have ended a delegated thread's work sweeps
-//! it.
+//! it. What a request decides is in `request`.
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
@@ -28,6 +28,7 @@ use crate::threads::work::BoundSession;
 mod cancel;
 mod commands;
 mod follow;
+mod request;
 
 const TASKS: &[&str] = &["A", "B"];
 const RUN_STATUSES: &[&str] = &[

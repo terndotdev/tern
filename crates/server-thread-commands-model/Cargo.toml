@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-thread-commands-model"
-description = "tern-server's thread command decisions as pure functions, over tern-server-thread-plan-model, whose modules it re-exports where they were: what Stop and an answer to a runtime request decide, which threads settle on their own and when, whether a usage-limited thread is armed or resumed, what a delegated task's progress, result and delivery decide, what a thread launch and its workspace preparation decide of what they read and what the thread tools agents call decide of what they read, with no I/O"
+description = "tern-server's thread command decisions as pure functions, over tern-server-thread-plan-model, whose modules it re-exports where they were: what Stop and an answer to a runtime request decide, which threads settle on their own and when, whether a usage-limited thread is armed or resumed, what a delegated task's request, progress, result and delivery decide, what a thread launch and its workspace preparation decide of what they read and what the thread tools agents call decide of what they read, with no I/O"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

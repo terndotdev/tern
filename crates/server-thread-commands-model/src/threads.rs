@@ -1,7 +1,7 @@
 //! Thread decisions: what stopping and interrupting a thread's work decides (`stop`), what
 //! answering a runtime request decides (`respond`), what automatic settlement decides
 //! (`settlement`), what usage-limit recovery decides (`limit_recovery`), what a delegated task's
-//! progress, result and delivery decide (`delegation`), what a thread launch and its workspace
+//! request, progress, result and delivery decide (`delegation`), what a thread launch and its workspace
 //! preparation decide of what they read (`launch`, `workspace`), and what the thread tools
 //! agents call decide of what they read (`agents`). What a command decides (`plan`), what each
 //! thread command does (`decide`, `work`), the queue commands (`control`), the pull request
