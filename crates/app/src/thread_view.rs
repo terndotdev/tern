@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -58,9 +58,6 @@ use tern_conversation_view::{
     answers, approvals, message_menu, older, turns, user_messages, viewer,
 };
 
-/// The key context of the composer's text, which takes the alternate send
-/// shortcut before the text field does.
-const COMPOSER_CONTEXT: &str = "Composer";
 pub const COMPOSER_INPUT_CONTEXT: &str = "Composer > Input";
 
 mod attach;
@@ -958,7 +955,7 @@ impl Render for ThreadView {
         let width = column_width(cx);
         v_flex()
             .id("thread-view")
-            .group(attach::drop_group())
+            .group(tern_composer_view::attachments::drop_group())
             .relative()
             .size_full()
             .min_h_0()

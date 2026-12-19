@@ -3,15 +3,17 @@
 //!
 //! Ported in behavior from `ComposerCommandMenu` and `onSelectComposerItem`
 //! in `upstream/apps/web/src/components/chat/ChatComposer.tsx`. The menu is
-//! anchored to the composer card, as `docs/ui.md` places a popover.
+//! anchored to the composer card, as `docs/ui.md` places a popover, and
+//! `tern_composer_view::menu` draws it.
 
 use std::time::Duration;
 
 use gpui_kit::component::input::{Enter, Escape, IndentInline, InlineToken, MoveDown, MoveUp};
 use tern_composer::composer_menu::{self, CommandAction, CommandItem, Place, Trigger, TriggerKind};
 use tern_composer_view::catalog::CatalogSource;
+use tern_composer_view::menu::{self as menu_view, Host as _, Row as MenuRow};
 use tern_composer_view::text::t;
-use tern_core::file_picker::{self, FileMatch};
+use tern_core::file_picker;
 use tern_protocol::project::{ProjectEntry, SearchEntriesResult};
 
 use super::*;
@@ -38,12 +40,6 @@ pub(super) struct MenuState {
     answer: Option<(String, Result<Vec<ProjectEntry>, String>)>,
     _wait: Option<Task<()>>,
     scroll: ScrollHandle,
-}
-
-/// A row of the open menu.
-enum MenuRow {
-    File(FileMatch),
-    Command(CommandItem),
 }
 
 impl ThreadView {
@@ -273,6 +269,55 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// The menu above the composer card, while a trigger is open.
+    pub(super) fn render_mention_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let trigger = self.active_trigger(window, cx)?;
+        let rows = self.menu_rows(&trigger, cx);
+        let highlighted = self
+            .mention_menu
+            .highlighted
+            .min(rows.len().saturating_sub(1));
+        Some(menu_view::menu(
+            self,
+            &trigger,
+            rows,
+            highlighted,
+            &self.mention_menu.scroll,
+            cx,
+        ))
+    }
+
+    /// The key handlers the menu puts before the composer's own, so Up,
+    /// Down, Enter, Tab and Escape work the menu while it is open, and the
+    /// composer as always while it is not.
+    pub(super) fn menu_keys(&self, element: Div, cx: &mut Context<Self>) -> Div {
+        element
+            .capture_action(
+                cx.listener(|this, _: &MoveUp, window, cx| this.composer_arrow(false, window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &MoveDown, window, cx| this.composer_arrow(true, window, cx)),
+            )
+            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                if !action.shift && !action.secondary {
+                    this.menu_take(window, cx)
+                }
+            }))
+            .capture_action(
+                cx.listener(|this, _: &IndentInline, window, cx| this.menu_take(window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &Escape, window, cx| this.menu_dismiss(window, cx)),
+            )
+    }
+}
+
+/// What the menu asks of the thread view.
+impl menu_view::Host for ThreadView {
     /// What choosing `row` does: a file becomes a mention, shown as a chip
     /// and sent as a link; a command leaves its text, or acts at once.
     fn choose(
@@ -322,128 +367,6 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// The menu above the composer card, while a trigger is open.
-    pub(super) fn render_mention_menu(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let trigger = self.active_trigger(window, cx)?;
-        let rows = self.menu_rows(&trigger, cx);
-        let t = t(cx);
-        let highlighted = self
-            .mention_menu
-            .highlighted
-            .min(rows.len().saturating_sub(1));
-        let theme = cx.theme();
-        let empty = rows.is_empty().then(|| {
-            let text: SharedString = match trigger.kind {
-                TriggerKind::Command => t.no_matching_commands.into(),
-                TriggerKind::Skill => t.no_matching_skills.into(),
-                TriggerKind::Path => self.files_empty_text(&trigger, cx),
-            };
-            div()
-                .px_2()
-                .py_1p5()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        });
-        let items = rows.into_iter().enumerate().map(|(index, row)| {
-            let selected = index == highlighted;
-            let line = h_flex()
-                .id(("composer-menu-row", index))
-                .min_h(px(28.))
-                .gap_2()
-                .px_2()
-                .py_1()
-                .rounded(cx.theme().radius)
-                .text_sm()
-                .cursor_pointer()
-                .when(selected, |this| this.bg(cx.theme().accent))
-                .when(!selected, |this| {
-                    this.hover(|this| this.bg(look::hover_fill(cx)))
-                });
-            let line = match &row {
-                MenuRow::File(file) => line
-                    .child(
-                        Icon::new(Lucide::File)
-                            .size_3p5()
-                            .flex_none()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(div().flex_none().child(file.name.clone()))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(file.folder.clone()),
-                    ),
-                MenuRow::Command(item) => line
-                    .child(
-                        Icon::new(match item.action {
-                            CommandAction::Skill(_) => Lucide::Sparkles,
-                            _ => Lucide::SquareSlash,
-                        })
-                        .size_3p5()
-                        .flex_none()
-                        .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(div().flex_none().child(item.label.clone()))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(
-                                item.description
-                                    .clone()
-                                    .unwrap_or_else(|| t.provider_command.to_owned()),
-                            ),
-                    ),
-            };
-            let trigger = trigger.clone();
-            let row = std::cell::Cell::new(Some(row));
-            line.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(row) = row.take() {
-                        this.choose(trigger.clone(), row, window, cx);
-                    }
-                }))
-        });
-        let theme = cx.theme();
-        Some(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_full()
-                .mb_1()
-                .child(
-                    v_flex()
-                        .id("composer-menu")
-                        .occlude()
-                        .max_h(px(300.))
-                        .overflow_y_scroll()
-                        .track_scroll(&self.mention_menu.scroll)
-                        .p_1()
-                        .gap_0p5()
-                        .rounded(px(look::RADIUS_LG))
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.popover)
-                        .text_color(theme.popover_foreground)
-                        .shadow_md()
-                        .children(items)
-                        .children(empty),
-                )
-                .into_any_element(),
-        )
-    }
-
     /// Why the file list is empty.
     fn files_empty_text(&self, trigger: &Trigger, cx: &App) -> SharedString {
         let t = t(cx);
@@ -455,29 +378,5 @@ impl ThreadView {
             _ if query.is_empty() => t.no_files.into(),
             _ => t.no_matching_files.into(),
         }
-    }
-
-    /// The key handlers the menu puts before the composer's own, so Up,
-    /// Down, Enter, Tab and Escape work the menu while it is open, and the
-    /// composer as always while it is not.
-    pub(super) fn menu_keys(&self, element: Div, cx: &mut Context<Self>) -> Div {
-        element
-            .capture_action(
-                cx.listener(|this, _: &MoveUp, window, cx| this.composer_arrow(false, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &MoveDown, window, cx| this.composer_arrow(true, window, cx)),
-            )
-            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
-                if !action.shift && !action.secondary {
-                    this.menu_take(window, cx)
-                }
-            }))
-            .capture_action(
-                cx.listener(|this, _: &IndentInline, window, cx| this.menu_take(window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Escape, window, cx| this.menu_dismiss(window, cx)),
-            )
     }
 }
