@@ -137,9 +137,7 @@ impl Workspace {
             let list = cx.new(|_| DeviceList::new(set_up));
             let events = cx.subscribe(&list, |this, _, event, cx| match event {
                 DeviceListEvent::Opened(thread, device) => {
-                    this.user_devices
-                        .retain(|(opened, key)| !(opened == thread && key == device));
-                    this.user_devices.push((thread.clone(), device.clone()));
+                    this.user_devices.open(thread, device);
                     // The state with its session can come first, and float it.
                     this.unfloat_device(thread, &device.device_id);
                     // It may open after the user left the thread.
@@ -187,21 +185,14 @@ impl Workspace {
 
     /// Whether the user opened `device` on the thread on screen.
     pub(super) fn user_opened(&self, device: &str) -> bool {
-        self.selected.as_ref().is_some_and(|thread| {
-            self.user_devices
-                .iter()
-                .any(|(opened, key)| opened == thread && key.device_id == device)
-        })
+        self.selected
+            .as_ref()
+            .is_some_and(|thread| self.user_devices.opened(thread, device))
     }
 
     /// The device the user picked on the thread on screen, if any.
     fn picked_device(&self) -> Option<&DeviceKey> {
-        let thread = self.selected.as_ref()?;
-        self.user_devices
-            .iter()
-            .rev()
-            .find(|(opened, _)| opened == thread)
-            .map(|(_, key)| key)
+        self.user_devices.picked(self.selected.as_ref()?)
     }
 
     /// Shows the device the selected thread has open, following it as the
@@ -245,7 +236,7 @@ impl Workspace {
                 .unwrap_or_else(|| tern_devices_view::text::t(cx).device.into());
             let host_id = host_id.unwrap_or_default();
             let host_kind = state.host(&host_id).map(|host| host.kind);
-            let host_diagnostics = host_diagnostics(state, &host_id);
+            let host_diagnostics = devices::host_diagnostics(state, &host_id);
             let shown = PanelDevice {
                 name,
                 id: device.clone(),
@@ -328,8 +319,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(()) => {
                     // The device is off; closing the tab closes nothing more.
-                    this.user_devices
-                        .retain(|(opened, key)| !(opened == &thread && key.device_id == device));
+                    this.user_devices.forget(&thread, &device);
                     let tab = PanelTab::Tool(ToolTab::Device);
                     if this.selected.as_ref() == Some(&thread) {
                         this.let_go(&tab, cx);
@@ -357,13 +347,10 @@ impl Workspace {
         if let Some(backend) = self.backend() {
             device_server::watch(backend, None);
         }
-        let opened = self.selected.as_ref().and_then(|thread| {
-            let at = self
-                .user_devices
-                .iter()
-                .position(|(opened, key)| opened == thread && key.device_id == device)?;
-            Some(self.user_devices.remove(at))
-        });
+        let opened = self
+            .selected
+            .as_ref()
+            .and_then(|thread| self.user_devices.take(thread, &device));
         match opened {
             Some((thread, key)) => {
                 if let Some(backend) = self.backend() {
@@ -382,15 +369,6 @@ impl Workspace {
     }
 }
 
-/// What the server says of the host `host_id`, which the device's tools
-/// show, as upstream's `DevicePanel` finds it.
-fn host_diagnostics(state: &DeviceServiceState, host_id: &str) -> Option<String> {
-    devices::diagnostics(state)
-        .into_iter()
-        .find(|diagnostic| diagnostic.host_id == host_id)
-        .map(|diagnostic| diagnostic.detail)
-}
-
 impl Workspace {
     /// Tells the device panel what the server now says of its host.
     fn update_host_diagnostics(&mut self, cx: &mut Context<Self>) {
@@ -398,7 +376,7 @@ impl Workspace {
             return;
         };
         let host_id = panel.read(cx).host_id().to_owned();
-        let diagnostics = host_diagnostics(self.device_state(), &host_id);
+        let diagnostics = devices::host_diagnostics(self.device_state(), &host_id);
         panel.update(cx, |panel, cx| panel.set_host_diagnostics(diagnostics, cx));
     }
 }

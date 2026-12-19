@@ -3,6 +3,7 @@
 //! and answers. Only this Mac's server gets the window, since its agents and
 //! the window are on the same Mac.
 
+use tern_devices::mac_app::agent;
 use tern_devices::server::{self as device_server, MacAppEvent};
 use tern_devices_view::mac_app_panel::ShareWindow;
 use tern_protocol::mac_app::SharedWindow;
@@ -79,13 +80,10 @@ impl Workspace {
                     return;
                 };
                 let done = match &self.mac_app {
-                    Some(panel) => panel.update(cx, |panel, cx| {
-                        panel.agent_request(window_id, action, cx)
-                    }),
-                    None => Task::ready(Err(
-                        "The Mac app tab is closed, so no window is shared. Ask the user to open it and pick a window."
-                            .to_owned(),
-                    )),
+                    Some(panel) => {
+                        panel.update(cx, |panel, cx| panel.agent_request(window_id, action, cx))
+                    }
+                    None => Task::ready(Err(agent::TAB_CLOSED.to_owned())),
                 };
                 // An answer the server does not take, as after it gave up
                 // waiting, has already been told to the agent as a failure.

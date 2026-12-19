@@ -371,7 +371,7 @@ pub struct Workspace {
     device_setup: WeakEntity<tern_devices_view::device_setup::DeviceSetup>,
     /// The devices the user opened, by thread, the latest last. Closing one
     /// closes it on the server.
-    user_devices: Vec<(ThreadId, tern_devices::DeviceKey)>,
+    user_devices: tern_devices::user_devices::UserDevices,
     /// The screens the threads float over the conversation.
     floating: mini_player::Floating,
     /// The mirror of another Mac app's window, while its tab is open.
@@ -647,7 +647,7 @@ impl Workspace {
             no_rewind: Default::default(),
             device: None,
             device_setup: WeakEntity::new_invalid(),
-            user_devices: Vec::new(),
+            user_devices: Default::default(),
             floating: Default::default(),
             moving_from: None,
             _search_wait: None,

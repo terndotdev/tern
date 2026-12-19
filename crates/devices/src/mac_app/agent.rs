@@ -16,6 +16,10 @@ use super::windows::AppWindow;
 /// pointer travel rather than jump.
 const DRAG_MOVES: u32 = 8;
 
+/// What an agent is told when it acts on the window while the tab is closed.
+pub const TAB_CLOSED: &str =
+    "The Mac app tab is closed, so no window is shared. Ask the user to open it and pick a window.";
+
 /// What the tab shares with the server for `window`, with what macOS
 /// allows tern now.
 pub fn shared(window: &AppWindow, permissions: Permissions) -> SharedWindow {

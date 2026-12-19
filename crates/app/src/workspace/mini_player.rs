@@ -211,11 +211,9 @@ impl Workspace {
         if prefs::get(cx).auto_float {
             // A device the user opened shows in the panel, where they asked.
             let user_devices = &self.user_devices;
-            let opened = opened.into_iter().filter(|(thread, device)| {
-                !user_devices
-                    .iter()
-                    .any(|(opened, key)| opened == thread && &key.device_id == device)
-            });
+            let opened = opened
+                .into_iter()
+                .filter(|(thread, device)| !user_devices.opened(thread, device));
             for (thread, device) in opened {
                 players.open(
                     ServerThread::new(server.clone(), thread),
