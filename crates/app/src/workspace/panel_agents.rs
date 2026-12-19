@@ -16,7 +16,6 @@ use tern_protocol::preview_automation::{PanelOpened, PanelTarget};
 use tern_protocol::project::{
     READ_FILE, ReadFileError, ReadFileFailure, ReadFileInput, ReadFileResult,
 };
-use tern_work_board::spot::Spot;
 use tokio::sync::oneshot;
 
 use super::preview_agents::{GONE, NO_THREAD, OTHER_SERVER};
@@ -98,6 +97,10 @@ pub(super) async fn carry_out(
     serde_json::to_value(opened).map_err(|error| error.to_string())
 }
 
+/// What an agent hears when an older server asks for the work board, which
+/// tern removed.
+const WORK_BOARD_GONE: &str = "There is no work board any more: tern removed it. The sidebar lists the threads, and the Pull Requests and Issues pages, which the user opens from the sidebar's footer, list the project's pull requests and issues with the agent state of the threads on them.";
+
 impl Workspace {
     fn open_agents_panel(
         &mut self,
@@ -127,7 +130,8 @@ impl Workspace {
             PanelTarget::PullRequest => Surface::Tool(ToolTab::PullRequest),
             PanelTarget::Device => Surface::Tool(ToolTab::Device),
             PanelTarget::Docker => Surface::Tool(ToolTab::Docker),
-            PanelTarget::WorkBoard => Surface::Tool(ToolTab::WorkBoard),
+            // An older server may still ask for the board tern removed.
+            PanelTarget::WorkBoard => return Err(WORK_BOARD_GONE.to_owned()),
         };
         // Only what the user could open there themselves.
         launcher::offers(&self.place_of(&row), &prefs::get(cx).panel_tools)
@@ -175,13 +179,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let on_screen = self.is_on_screen(thread);
-        if tool == ToolTab::WorkBoard
-            && !on_screen
-            && matches!(self.work_board_spot(), Some(Spot::Floating | Spot::Window))
-        {
-            // It shows in one place at a time, and the user has it there.
-            return Err("The user has the work board open in a card or a window of its own already, beside another thread.".to_owned());
-        }
         self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, cx| match tool {
             ToolTab::Changes if on_screen => this.open_changes(None, cx),
             ToolTab::Changes => this.place_changes(cx),
@@ -190,8 +187,7 @@ impl Workspace {
             ToolTab::SourceControl if on_screen => this.open_source_control(cx),
             ToolTab::Device if on_screen => this.show_devices(cx),
             ToolTab::Device => this.place_devices(thread, cx),
-            ToolTab::WorkBoard if on_screen => this.open_work_board(window, cx),
-            ToolTab::SourceControl | ToolTab::WorkBoard => {
+            ToolTab::SourceControl => {
                 this.panel
                     .tabs
                     .open(PanelTab::Tool(tool), &prefs::get(cx).panel_tools);

@@ -160,6 +160,8 @@ pub enum PanelTarget {
     PullRequest,
     Device,
     Docker,
+    /// The work board's tab, which tern no longer has. Kept so an older
+    /// peer's request still reads; the app answers that it is gone.
     WorkBoard,
     MacApp,
     File {

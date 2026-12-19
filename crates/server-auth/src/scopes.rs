@@ -50,8 +50,8 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
         .find(|scope| !held.contains(scope))
 }
 
-/// The scope of a method tern serves that upstream has not: the work board's
-/// issues read as a pull request reference does, and the Mac app tab's window is
+/// The scope of a method tern serves that upstream has not: the issues an
+/// older app's work board asked for read as a pull request reference does, and the Mac app tab's window is
 /// read as a device's state is and driven as a device is opened. Checking a Claude account
 /// starts Claude Code in its folder, which may renew its sign-in. An app that shows agents'
 /// pages needs what upstream asks of one that operates a preview.

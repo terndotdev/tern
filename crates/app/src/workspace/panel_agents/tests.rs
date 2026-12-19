@@ -39,11 +39,10 @@ fn terminal(id: Option<&str>, fresh: bool) -> PanelTarget {
     }
 }
 
-const TOOLS: [(PanelTarget, ToolTab); 4] = [
+const TOOLS: [(PanelTarget, ToolTab); 3] = [
     (PanelTarget::Search, ToolTab::Search),
     (PanelTarget::SourceControl, ToolTab::SourceControl),
     (PanelTarget::Changes, ToolTab::Changes),
-    (PanelTarget::WorkBoard, ToolTab::WorkBoard),
 ];
 
 #[test]
@@ -154,6 +153,10 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
             // The test's server is on another machine.
             assert!(refused("a", PanelTarget::Docker).contains("another machine"));
             assert!(refused("gone", PanelTarget::Changes).contains("does not list this thread"));
+            // An older server still asks for the work board, which is gone.
+            let board = refused("a", PanelTarget::WorkBoard);
+            assert!(board.contains("removed it"), "{board}");
+            assert!(board.contains("Pull Requests and Issues pages"), "{board}");
             assert!(this.panel.tabs.is_empty());
         });
     });

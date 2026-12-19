@@ -1,6 +1,7 @@
-//! The open issues of a project's GitHub repository for the work board,
-//! with the pull requests that close each one. tern's own method,
-//! `workBoard.issues`; upstream has no work board.
+//! The open issues of a project's GitHub repository, with the pull
+//! requests that close each one. tern's own method, `workBoard.issues`,
+//! named for the work board tern had, which upstream never had. The app
+//! no longer reads it; it stays so an older app still gets its answer.
 
 use std::sync::Arc;
 

@@ -34,7 +34,7 @@ const VISUALS_SECTION: &str = r##"### Visuals and preview
 
 - Answer data with a trend or comparison with a chart and show any visual the user asks for here: pass an HTML file path or inline HTML to `html_preview`, then `html_render`. A screenshot on disk or a text description doesn't show it. Never start a server for it. Page tools write only on user request. Never use them to show results. Asked for an image to post, send or use elsewhere: a `.png` file and its path, never `html_render`.
 - Never use `preview_*` unasked to verify or show your own edit. Use them when the current request asks for browser work or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened with `tern_preview_close` before you reply, unless the user asked for it or uses it.
-- Asked to open or show something in the right panel (side panel), such as a file, the diff, the explorer, search, source control, the pull request, Docker, the work board, a terminal or a side chat: call `tern_panel_open`, not only a link. If it isn't loaded, find it with your tool search."##;
+- Asked to open or show something in the right panel (side panel), such as a file, the diff, the explorer, search, source control, the pull request, Docker, a terminal or a side chat: call `tern_panel_open`, not only a link. If it isn't loaded, find it with your tool search."##;
 
 /// `t3CodeOrchestrationSections(nativeSubagents)`: the orchestration guidance in sections, each
 /// below the 4,000 bytes Codex keeps of an entry.
