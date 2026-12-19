@@ -38,7 +38,7 @@ use crate::l10n;
 use crate::prefs::{self, ChatWidth, Prefs, TextSize};
 use crate::workspace::McpSignIns;
 use tern_conversation_view::text::{self as conversation_text, t};
-use tern_ui::look::{self, Lucide, Spinner};
+use tern_ui::look::{self, Lucide};
 use tern_ui::scroller::{Scroller, ScrollerState};
 use tern_ui::text;
 

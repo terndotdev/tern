@@ -2,7 +2,8 @@
 //! `cargo run -p tern-composer-view --example composer`. The buttons along
 //! the top put it in each of its states: attachments in each of theirs,
 //! images only, the `@` menu with files, the `/` menu with commands, a
-//! question waiting, and a run under way.
+//! question waiting, and a run under way. Cmd-V of copied files or an image
+//! attaches them, as the composer does.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -15,9 +16,9 @@ use gpui_kit::*;
 use tern_composer::composer_attachments::{ComposerAttachments, Staged};
 use tern_composer::composer_menu::{Trigger, TriggerKind};
 use tern_composer_view::card::{self, Composer, SendButton};
-use tern_composer_view::intake::Preview;
+use tern_composer_view::intake::{self, Preview, Source};
 use tern_composer_view::menu::{self, Row};
-use tern_composer_view::{attachments, links, testing};
+use tern_composer_view::{attachments, chips, links, testing};
 use tern_core::command::Attempt;
 use tern_ui::look::Lucide;
 use tern_ui::text;
@@ -134,6 +135,19 @@ impl attachments::Host for Example {
     }
 }
 
+impl intake::Host for Example {
+    /// Reads each of `sources` at once, as the example's are small.
+    fn attach(&mut self, sources: Vec<Source>, _: &mut Window, cx: &mut Context<Self>) {
+        for source in sources {
+            let name = source.name();
+            let id = self.attachments.begin(&name, false).id.clone();
+            let (result, preview) = intake::prepare(&name, source);
+            self.attachments.finish(&id, result, preview);
+        }
+        cx.notify();
+    }
+}
+
 impl menu::Host for Example {
     fn choose(&mut self, _: Trigger, row: Row, window: &mut Window, cx: &mut Context<Self>) {
         let text = match row {
@@ -237,6 +251,8 @@ impl Render for Example {
         let composer = Composer {
             text: Textarea::new(&self.field)
                 .appearance(false)
+                .token(chips::token_renderer(&self.attachments, locale))
+                .on_paste(intake::paste_handler(cx.weak_entity()))
                 .into_any_element(),
             field: self.field.clone(),
             link_hover: self.link_hover.clone(),

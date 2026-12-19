@@ -1,11 +1,14 @@
 //! Steps as an agent takes them, the lines a turn opens with, a plan,
-//! answers, a turn's changes, approvals, the user's messages, a question
-//! and a queue, with no thread behind them, for tests and the examples.
-//! Behind the `testing` feature.
+//! answers, a turn's changes, approvals, the user's messages with their
+//! images and chips, a question and a queue, with no thread behind them, for
+//! tests and the examples. Behind the `testing` feature.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::io::Cursor;
+use std::sync::Arc;
 
-use gpui_kit::SharedString;
+use gpui_kit::{Image, ImageFormat, SharedString};
 use tern_conversation::mcp::NoticeState;
 use tern_conversation::timeline::{Tone, WorkStatus};
 use tern_conversation::user_message::{Attribution, SteerMark};
@@ -18,7 +21,11 @@ use tern_protocol::thread::{
     UserInputQuestion,
 };
 
+use crate::chip_text::{ChipText, MessageChip};
+use crate::images::{SentImage, SentImageRef, SentImages};
+use crate::message_chips::chip_link;
 use crate::question_banner::ActiveQuestion;
+use crate::sent_images::ratio;
 
 use crate::steps::{
     CommandText, Group, GroupShape, Step, StepDetail, StepInput, StepRetry, StepSignIn,
@@ -410,6 +417,11 @@ pub struct UserMessage {
     pub attribution: Option<Attribution>,
     pub sender: Option<(ThreadId, Option<SharedString>, bool)>,
     pub steer: Option<SteerMark>,
+    /// The images it carries, above its bubble.
+    pub images: Vec<SentImageRef>,
+    /// Its text with its chips, for a message whose context links show as
+    /// chips.
+    pub chips: Option<ChipText>,
 }
 
 /// The thread another agent's message in [`user_messages`] came from, and
@@ -432,7 +444,100 @@ fn user_message(id: &str, text: &str) -> UserMessage {
         attribution: None,
         sender: None,
         steer: None,
+        images: Vec::new(),
+        chips: None,
     }
+}
+
+/// The images `message` carries, named in turn.
+fn images(message: &str, count: usize) -> Vec<SentImageRef> {
+    let names = ["screenshot.png", "diagram.png", "photo.png"];
+    (0..count)
+        .map(|index| SentImageRef {
+            id: format!("{message}-{index}").into(),
+            name: names[index % names.len()].into(),
+        })
+        .collect()
+}
+
+/// A message's text with an image's chip, a file's, a thread's (the thread
+/// of [`SENDER`]) and a file mention's.
+fn chip_text() -> ChipText {
+    let (sender, title) = SENDER;
+    let chips = [
+        MessageChip::Image {
+            attachment: "chips-0".into(),
+            name: "screenshot.png".into(),
+            size: "12 KB".into(),
+        },
+        MessageChip::File {
+            attachment: "chips-file".into(),
+            file_name: "notes.md".into(),
+            name: "notes.md".into(),
+            size: "1 KB".into(),
+        },
+        MessageChip::Thread {
+            thread: ThreadId(sender.to_owned()),
+            title: title.into(),
+        },
+        MessageChip::Mention {
+            name: "totals.rs".into(),
+        },
+    ];
+    let source = format!(
+        "Compare {} with {}, as {} did, and check {} please.",
+        chip_link(0, "screenshot.png"),
+        chip_link(1, "notes.md"),
+        chip_link(2, title),
+        chip_link(3, "totals.rs"),
+    );
+    ChipText::new(source.into(), chips.into())
+}
+
+/// A gradient in the hue of `blue`, `width` by `height`, as a PNG.
+fn gradient(width: u32, height: u32, blue: u8) -> Vec<u8> {
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([(x * 255 / width) as u8, (y * 255 / height) as u8, blue])
+    });
+    let mut png = Vec::new();
+    // Encoding in memory does not fail; should it, the empty image shows
+    // as one that did not load.
+    if image
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .is_err()
+    {
+        png.clear();
+    }
+    png
+}
+
+/// The images of [`user_messages`] as fetched: each loaded, but for the
+/// second of three, which did not load, and the two still loading.
+pub fn sent_images() -> SentImages {
+    let mut fetched = HashMap::new();
+    let loaded = [
+        ("images-one", 1),
+        ("images-three", 3),
+        ("images-five", 5),
+        ("chips", 1),
+    ];
+    for (message, count) in loaded {
+        for (index, image) in images(message, count).into_iter().enumerate() {
+            let (width, height) = if index % 2 == 0 { (96, 64) } else { (64, 96) };
+            let png = gradient(width, height, 40 + 40 * index as u8);
+            let state = if message == "images-three" && index == 1 {
+                SentImage::Failed
+            } else {
+                let ratio = ratio(&png);
+                SentImage::Ready(Arc::new(Image::from_bytes(ImageFormat::Png, png)), ratio)
+            };
+            fetched.insert(image.id, state);
+        }
+    }
+    for image in images("images-loading", 2) {
+        fetched.insert(image.id, SentImage::Loading);
+    }
+    SentImages::new(RefCell::new(fetched))
 }
 
 /// Text long enough to fold, as a pasted log is.
@@ -446,7 +551,9 @@ fn long_text() -> String {
 /// The user's messages: one that rewinds, one with a file mention and an
 /// attachment, a long one that folds, two steers, another agent's message,
 /// one from another agent on a linked server, a schedule's prompt, a short
-/// message the server sent and a long one that folds to a line.
+/// message the server sent and a long one that folds to a line, then one
+/// with an image, three with one that did not load, five with no text, two
+/// still loading, and one whose text holds chips.
 pub fn user_messages() -> Vec<UserMessage> {
     let (sender, _) = SENDER;
     let (task, _) = TASK;
@@ -509,6 +616,27 @@ pub fn user_messages() -> Vec<UserMessage> {
         UserMessage {
             attribution: Some(Attribution::Server),
             ..user_message("server-long", &long_text())
+        },
+        UserMessage {
+            images: images("images-one", 1),
+            ..user_message("images-one", "Here is the screenshot of the report.")
+        },
+        UserMessage {
+            images: images("images-three", 3),
+            ..user_message("images-three", "Three shots from the run.")
+        },
+        UserMessage {
+            images: images("images-five", 5),
+            ..user_message("images-five", "")
+        },
+        UserMessage {
+            images: images("images-loading", 2),
+            ..user_message("images-loading", "Two more on the way.")
+        },
+        UserMessage {
+            images: images("chips", 1),
+            chips: Some(chip_text()),
+            ..user_message("chips", "Compare screenshot.png with notes.md.")
         },
     ]
 }

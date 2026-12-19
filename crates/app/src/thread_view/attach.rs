@@ -3,38 +3,27 @@
 //! the + button, Cmd-V of an image or of copied files, and dropping files on
 //! the conversation. What comes in shows as a thumbnail in the card and, among
 //! words, as a chip in the text; `tern_composer_view::attachments` draws the
-//! thumbnails. A sent message shows its images as thumbnails that open in the
-//! viewer.
+//! thumbnails, and `tern_composer_view::chips` the chips. A sent message's
+//! images are fetched here and drawn by `tern_conversation_view::sent_images`.
 
-use std::collections::HashMap;
-use std::io::Cursor;
 use std::ops::Range;
 
-use gpui_kit::component::input::{InlineToken, InlineTokenContext};
-use gpui_kit::component::tooltip::Tooltip;
-use tern_composer::attachments::{self, AttachError};
+use gpui_kit::component::input::InlineToken;
+use tern_composer::attachments::AttachError;
 use tern_composer::composer_attachments::{
     self, ComposerAttachments, Finished, Staged, State, chip_links,
 };
 use tern_composer_view::attachments as attachments_view;
-use tern_composer_view::chips::{ChipView, attachment_chip, mention_chip};
 pub(super) use tern_composer_view::intake::Preview;
-use tern_composer_view::intake::{Source, clipboard_sources, file_sources, prepare, preview};
+use tern_composer_view::intake::{self, Source, file_sources, prepare, preview};
 use tern_composer_view::text::t;
 pub(super) use tern_conversation_view::images::{SentImage, SentImageRef, SentImages};
+use tern_conversation_view::sent_images::ratio;
 use tern_protocol::attachments::Attachment;
 
 use super::*;
 
 pub(super) type Attachments = ComposerAttachments<Preview>;
-
-/// How tall a message's lone image shows, and a two-image collage,
-/// upstream's `h-48`.
-const SENT_TALL: f32 = 192.;
-/// How wide a collage of a message's images is, upstream's `w-80`.
-const SENT_WIDE: f32 = 320.;
-/// The corners of a message's images, upstream's `rounded-2xl`.
-const SENT_RADIUS: f32 = 16.;
 
 impl ThreadView {
     /// Whether there is a thread or a new thread to attach to.
@@ -122,27 +111,6 @@ impl ThreadView {
             });
         })
         .detach();
-    }
-
-    /// What Cmd-V in the composer does with `item`: copied files and image
-    /// data are attached, after the paste, and anything else pastes as text.
-    pub(super) fn paste_handler(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&ClipboardItem, &mut Window, &mut App) -> bool + 'static {
-        let view = cx.weak_entity();
-        move |item, window, cx| {
-            let sources = clipboard_sources(item);
-            if sources.is_empty() {
-                return false;
-            }
-            let view = view.clone();
-            // The composer is busy with the paste, and attaching edits it.
-            window.defer(cx, move |window, cx| {
-                let _ = view.update(cx, |this, cx| this.attach(sources, window, cx));
-            });
-            true
-        }
     }
 
     /// Attaches the files dropped on the conversation or the composer.
@@ -276,39 +244,6 @@ impl ThreadView {
         }
     }
 
-    /// Draws a token of the composer: an attachment's chip, or a file
-    /// mention.
-    pub(super) fn token_renderer(
-        &self,
-    ) -> impl Fn(&InlineTokenContext, &mut Window, &mut App) -> AnyElement + 'static {
-        let chips: Rc<HashMap<String, ChipView>> = Rc::new(
-            self.attachments
-                .items()
-                .iter()
-                .map(|staged| {
-                    let view = ChipView {
-                        name: staged.name.clone().into(),
-                        size: staged
-                            .size_bytes()
-                            .map(|bytes| attachments::format_size(bytes, self.locale).into()),
-                        preview: staged.preview.clone(),
-                        kind: staged.kind,
-                        preparing: staged.state == State::Preparing,
-                    };
-                    (staged.context_id(), view)
-                })
-                .collect(),
-        );
-        move |token, window, cx| {
-            if tern_protocol::context_links::contains(token.token().text()) {
-                attachment_chip(token, chips.get(token.token().id().as_ref()), cx)
-                    .into_any_element()
-            } else {
-                mention_chip(token, window, cx).into_any_element()
-            }
-        }
-    }
-
     /// Asks for the images of the rows and the queue that are not fetched
     /// yet, and reads the images steps opened.
     pub(super) fn load_sent_images(&mut self, cx: &mut Context<Self>) {
@@ -373,6 +308,13 @@ impl ThreadView {
     }
 }
 
+/// What a paste in the composer asks of the thread view.
+impl intake::Host for ThreadView {
+    fn attach(&mut self, sources: Vec<Source>, window: &mut Window, cx: &mut Context<Self>) {
+        ThreadView::attach(self, sources, window, cx)
+    }
+}
+
 /// What the attachment strip asks of the thread view.
 impl attachments_view::Host for ThreadView {
     type Gallery = images::Items;
@@ -414,191 +356,4 @@ impl attachments_view::Host for ThreadView {
         }
         cx.notify();
     }
-}
-
-/// The width over the height of the image in `bytes`, or 1 when unknown.
-pub(super) fn ratio(bytes: &[u8]) -> f32 {
-    image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|reader| reader.into_dimensions().ok())
-        .filter(|(_, height)| *height > 0)
-        .map(|(width, height)| width as f32 / height as f32)
-        .unwrap_or(1.)
-}
-
-/// Which corners of a cell are the shape's, rounded: top left, top right,
-/// bottom left and bottom right.
-type Corners = [Option<Pixels>; 4];
-
-/// `element` with `corners` rounded.
-fn round<E: Styled + gpui_kit::prelude::FluentBuilder>(element: E, corners: Corners) -> E {
-    let [top_left, top_right, bottom_left, bottom_right] = corners;
-    element
-        .when_some(top_left, |this, radius| this.rounded_tl(radius))
-        .when_some(top_right, |this, radius| this.rounded_tr(radius))
-        .when_some(bottom_left, |this, radius| this.rounded_bl(radius))
-        .when_some(bottom_right, |this, radius| this.rounded_br(radius))
-}
-
-/// One sent image, filling its cell: the image, a spinner while it
-/// loads, or a mark when it could not. GPUI clips to a rectangle, so the
-/// cell and its image round the shape's corners themselves.
-fn sent_cell(
-    id: SharedString,
-    image: &SentImageRef,
-    state: SentImage,
-    corners: Corners,
-    open: Option<(&images::Items, usize, &WeakEntity<ThreadView>)>,
-    cx: &App,
-) -> Stateful<Div> {
-    let theme = cx.theme();
-    let cell = div()
-        .id(id)
-        .relative()
-        .overflow_hidden()
-        .bg(theme.background)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(theme.muted_foreground);
-    let cell = round(cell, corners);
-    match state {
-        SentImage::Ready(preview, _) => {
-            let tooltip = image.name.clone();
-            let picture = round(
-                img(preview.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Cover),
-                corners,
-            );
-            let cell = cell
-                .child(picture)
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx));
-            match open {
-                Some((items, index, view)) => images::viewable(cell, items, index, view),
-                None => cell,
-            }
-        }
-        SentImage::Loading => cell.child(Spinner::new().small().color(theme.muted_foreground)),
-        SentImage::Failed => cell.child(Icon::new(Lucide::ImageOff).size_4()),
-    }
-}
-
-/// The images a sent message carries, above its bubble, as upstream's
-/// standalone media: a lone image 192px tall in its own shape, and several
-/// as a collage in one rounded shape split by hairlines. Each is as tall
-/// while it loads as once it shows, so the row keeps its height. With text
-/// under them, the corner by the bubble tightens as upstream's does.
-pub(super) fn sent_images(
-    row: &SharedString,
-    refs: &[SentImageRef],
-    cache: &SentImages,
-    above_text: bool,
-    view: &WeakEntity<ThreadView>,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    let cache = cache.borrow();
-    let state = |image: &SentImageRef| cache.get(&image.id).cloned().unwrap_or(SentImage::Loading);
-    // The viewer steps through the message's images, less those that did
-    // not load, as upstream's.
-    let viewable: Vec<usize> = (0..refs.len())
-        .filter(|&index| !matches!(state(&refs[index]), SentImage::Failed))
-        .collect();
-    let gallery: images::Items = viewable
-        .iter()
-        .map(|&index| images::ViewerItem::sent(&refs[index].id, &refs[index].name))
-        .collect();
-    let r = Some(px(SENT_RADIUS));
-    let tight = Some(px(if above_text { 6. } else { SENT_RADIUS }));
-    let cell = |index: usize, corners: Corners| {
-        let image = &refs[index];
-        let open = viewable
-            .iter()
-            .position(|&shown| shown == index)
-            .map(|at| (&gallery, at, view));
-        sent_cell(
-            SharedString::from(format!("sent-image-{row}-{index}")),
-            image,
-            state(image),
-            corners,
-            open,
-            cx,
-        )
-    };
-    let shape = |element: Div| {
-        element
-            .flex_none()
-            .rounded(px(SENT_RADIUS))
-            .when(above_text, |this| this.rounded_br(px(6.)))
-            .border_1()
-            .border_color(theme.border)
-    };
-    if refs.len() == 1 {
-        let width = match state(&refs[0]) {
-            SentImage::Ready(_, ratio) => {
-                (SENT_TALL * ratio).clamp(SENT_TALL / 2., SENT_WIDE * 1.5)
-            }
-            _ => SENT_WIDE * 0.8,
-        };
-        return shape(div().w(px(width)).h(px(SENT_TALL)))
-            .child(cell(0, [r, r, r, tight]).size_full())
-            .into_any_element();
-    }
-    // The hairlines are the collage's fill showing between its cells.
-    let collage = shape(v_flex().w(px(SENT_WIDE)).gap_px().bg(theme.border));
-    let half = SENT_TALL / 2.;
-    let collage = match refs.len() {
-        2 => collage.child(
-            h_flex()
-                .h(px(SENT_TALL))
-                .gap_px()
-                .child(cell(0, [r, None, r, None]).flex_1().h_full())
-                .child(cell(1, [None, r, None, tight]).flex_1().h_full()),
-        ),
-        3 => collage.child(
-            h_flex()
-                .h(px(SENT_TALL))
-                .gap_px()
-                .child(
-                    cell(0, [r, None, r, None])
-                        .flex_basis(px(0.))
-                        .flex_grow(3.)
-                        .h_full(),
-                )
-                .child(
-                    v_flex()
-                        .flex_basis(px(0.))
-                        .flex_grow(2.)
-                        .h_full()
-                        .gap_px()
-                        .child(cell(1, [None, r, None, None]).flex_1().w_full())
-                        .child(cell(2, [None, None, None, tight]).flex_1().w_full()),
-                ),
-        ),
-        count => collage.children((0..count).step_by(2).map(|first| {
-            let top = first == 0;
-            let bottom = first + 2 >= count;
-            let pair = first + 1 < count;
-            let at = |on: bool, radius: Option<Pixels>| if on { radius } else { None };
-            let left = [
-                at(top, r),
-                at(top && !pair, r),
-                at(bottom, r),
-                at(bottom && !pair, tight),
-            ];
-            let row = h_flex()
-                .h(px(half))
-                .gap_px()
-                .child(cell(first, left).flex_1().h_full());
-            if pair {
-                let right = [None, at(top, r), None, at(bottom, tight)];
-                row.child(cell(first + 1, right).flex_1().h_full())
-            } else {
-                row
-            }
-        })),
-    };
-    collage.into_any_element()
 }

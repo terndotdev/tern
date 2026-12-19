@@ -1,14 +1,19 @@
 //! The chips in the composer's text: an attachment's, as upstream's
-//! `ImageChipButton` and `FileChip`, and a file mention's, and the text with
-//! its chips in place.
+//! `ImageChipButton` and `FileChip`, and a file mention's, what draws them in
+//! the text field, and the text with its chips in place.
+
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_kit::component::input::{InlineToken, InlineTokenContext, InputContent, InputToken};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_composer::composer_attachments::Kind;
+use tern_composer::attachments::format_size;
+use tern_composer::composer_attachments::{ComposerAttachments, Kind, State};
 use tern_composer::composer_menu;
 use tern_core::label_text::composed;
+use tern_l10n::Locale;
 use tern_ui::look::{Lucide, Spinner};
 
 use crate::intake::Preview;
@@ -118,4 +123,37 @@ pub fn mention_chip(
     _: &mut App,
 ) -> impl IntoElement + use<> {
     InputToken::new(token).icon(Icon::new(Lucide::File))
+}
+
+/// Draws a token of the composer's text: the chip of one of `attachments`,
+/// with its size in `locale`, or a file mention.
+pub fn token_renderer(
+    attachments: &ComposerAttachments<Preview>,
+    locale: Locale,
+) -> impl Fn(&InlineTokenContext, &mut Window, &mut App) -> AnyElement + 'static {
+    let chips: Rc<HashMap<String, ChipView>> = Rc::new(
+        attachments
+            .items()
+            .iter()
+            .map(|staged| {
+                let view = ChipView {
+                    name: staged.name.clone().into(),
+                    size: staged
+                        .size_bytes()
+                        .map(|bytes| format_size(bytes, locale).into()),
+                    preview: staged.preview.clone(),
+                    kind: staged.kind,
+                    preparing: staged.state == State::Preparing,
+                };
+                (staged.context_id(), view)
+            })
+            .collect(),
+    );
+    move |token, window, cx| {
+        if tern_protocol::context_links::contains(token.token().text()) {
+            attachment_chip(token, chips.get(token.token().id().as_ref()), cx).into_any_element()
+        } else {
+            mention_chip(token, window, cx).into_any_element()
+        }
+    }
 }

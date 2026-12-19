@@ -1,12 +1,13 @@
 //! What the composer holds, with no thread behind it, for tests and the
-//! examples: attachments in each of their states, and the rows of the `@`
-//! and `/` menu. Behind the `testing` feature.
+//! examples: attachments in each of their states, attachments with their
+//! chips in the text, and the rows of the `@` and `/` menu. Behind the
+//! `testing` feature.
 
 use std::io::Cursor;
 
 use tern_composer::attachments::{self, AttachError};
 use tern_composer::composer_attachments::ComposerAttachments;
-use tern_composer::composer_menu::{CommandAction, CommandItem};
+use tern_composer::composer_menu::{CommandAction, CommandItem, file_link};
 use tern_core::file_picker::FileMatch;
 
 use crate::intake::{self, Preview};
@@ -69,6 +70,35 @@ pub fn images() -> ComposerAttachments<Preview> {
     take_in(&mut staged, "diagram.png", gradient(48, 64, 90));
     take_in(&mut staged, "photo.png", gradient(64, 64, 30));
     staged
+}
+
+/// An image ready, an image still being read and a file ready, each with
+/// its chip, and a text that holds a file mention and their chips.
+pub fn chipped() -> (ComposerAttachments<Preview>, String) {
+    let mut staged = ComposerAttachments::default();
+    let mut chips = Vec::new();
+    let files = [
+        ("shot.png", Some(gradient(32, 32, 160))),
+        ("slow.png", None),
+        ("notes.md", Some(b"# Notes\n".repeat(1_600))),
+    ];
+    for (name, bytes) in files {
+        let item = staged.begin(name, true);
+        let id = item.id.clone();
+        chips.push(item.chip());
+        if let Some(bytes) = bytes {
+            let preview = intake::preview(&bytes);
+            staged.finish(&id, attachments::attach(name, bytes), preview);
+        }
+    }
+    let text = format!(
+        "Look at {} and {}, then {} and {}.",
+        file_link("src/main.rs"),
+        chips[0],
+        chips[1],
+        chips[2],
+    );
+    (staged, text)
 }
 
 /// The files the `@` menu lists for an empty query.

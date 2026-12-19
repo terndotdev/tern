@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use tern_conversation::markdown::composed_link_labels;
 use tern_conversation::tool_output::ToolInput;
+use tern_conversation_view::{chip_text, sent_images};
 use tern_core::label_text::composed;
 
 use super::*;
@@ -1145,7 +1146,7 @@ fn render_row(
                         steer: *steer,
                         chips: chips.as_ref().map(|chips| {
                             Box::new(move |cx: &App| {
-                                chips::chip_text_view(
+                                chip_text::chip_text_view(
                                     id,
                                     chips,
                                     sent,
@@ -1158,7 +1159,7 @@ fn render_row(
                         }),
                         images: (!sent.is_empty()).then(|| {
                             Box::new(move |has_bubble, cx: &App| {
-                                attach::sent_images(id, sent, images, has_bubble, view, cx)
+                                sent_images::sent_images(id, sent, images, has_bubble, view, cx)
                             })
                                 as Box<dyn FnOnce(bool, &App) -> AnyElement>
                         }),

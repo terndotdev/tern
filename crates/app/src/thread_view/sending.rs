@@ -91,7 +91,7 @@ impl ThreadView {
                     let shown = match &item.preview {
                         Some(preview) => attach::SentImage::Ready(
                             preview.clone(),
-                            attach::ratio(preview.bytes()),
+                            tern_conversation_view::sent_images::ratio(preview.bytes()),
                         ),
                         None => attach::SentImage::Loading,
                     };
