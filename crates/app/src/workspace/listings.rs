@@ -2,6 +2,7 @@
 //! the conversation as the archive does, from the sidebar's footer, the Go
 //! menu and the command palette.
 
+use tern_listings::opening;
 use tern_listings_view::host::{Host, ListProject};
 use tern_listings_view::issues_page::IssuesPage;
 use tern_listings_view::pulls_page::PullRequestsPage;
@@ -77,13 +78,35 @@ impl Workspace {
             self.focus_before_listing = window.focused(cx);
         }
         self.error = None;
+        let project = self.opening_project(cx);
         let page = match kind {
-            ListingKind::Pulls => Listing::Pulls(cx.new(|cx| PullRequestsPage::new(window, cx))),
-            ListingKind::Issues => Listing::Issues(cx.new(|cx| IssuesPage::new(window, cx))),
+            ListingKind::Pulls => {
+                Listing::Pulls(cx.new(|cx| PullRequestsPage::new(project, window, cx)))
+            }
+            ListingKind::Issues => {
+                Listing::Issues(cx.new(|cx| IssuesPage::new(project, window, cx)))
+            }
         };
         page.focus(window, cx);
         self.listing = Some(page);
         cx.notify();
+    }
+
+    /// The project a page opens on, as the setting picks it: the open
+    /// thread's, else the one a new thread would start in, else the first,
+    /// or every project.
+    fn opening_project(&self, cx: &App) -> Option<ProjectId> {
+        let listed: Vec<ProjectId> = self
+            .list_projects()
+            .into_iter()
+            .map(|project| project.id)
+            .collect();
+        opening::project(
+            prefs::get(cx).listings_open_on,
+            self.selected_thread().map(|thread| &thread.project_id),
+            self.draft.as_ref(),
+            &listed,
+        )
     }
 
     /// Opens a page, or goes back from it to the view it replaced.

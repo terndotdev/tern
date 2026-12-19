@@ -222,6 +222,7 @@ pub struct Strings {
     // The Integrations and Local server sections.
     pub section_integrations: &'static str,
     pub section_integrations_help: &'static str,
+    pub section_source_control_help: &'static str,
     pub section_local_server: &'static str,
     pub section_local_server_help: &'static str,
     pub setting_auto_resume_limited: &'static str,
@@ -453,6 +454,7 @@ pub static EN: Strings = Strings {
     restore_drawer: "Restore Terminal Drawer Size",
     section_integrations: "Integrations",
     section_integrations_help: "Tools tern runs, such as Git and Docker",
+    section_source_control_help: "Choose how the Pull Requests and Issues pages open. Manage GitHub credentials and how tern writes commits and pull requests on this server.",
     section_local_server: "Local server",
     section_local_server_help: "The server tern runs on this Mac",
     setting_auto_resume_limited: "Resume after usage limits",
@@ -681,6 +683,7 @@ pub static KO: Strings = Strings {
     restore_drawer: "터미널 창 크기 복원",
     section_integrations: "연동",
     section_integrations_help: "Git, Docker 같은 외부 도구",
+    section_source_control_help: "풀 리퀘스트와 이슈 페이지를 여는 방식을 정해요. 이 서버에서 GitHub에 연결하고 커밋 메시지와 풀 리퀘스트의 작성 방식을 설정해요.",
     section_local_server: "로컬 서버",
     section_local_server_help: "tern이 이 Mac에서 실행하는 서버",
     setting_auto_resume_limited: "사용량 한도 후 재개",
