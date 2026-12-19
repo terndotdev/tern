@@ -107,6 +107,13 @@ pub struct Text {
     pub approved: &'static str,
     pub changes_requested: &'static str,
     pub review_required: &'static str,
+    /// A linked thread's agent, on a row: it runs, waits on the user, hit a
+    /// usage limit, or its run failed. "Agent failed" so it is not read as
+    /// the checks' failure beside it.
+    pub agent_working: &'static str,
+    pub agent_needs_input: &'static str,
+    pub agent_usage_limit: &'static str,
+    pub agent_failed: &'static str,
     pub files_changed: fn(u64) -> String,
     pub comment_count: fn(u64) -> String,
     pub more_comments: fn(u64) -> String,
@@ -281,6 +288,10 @@ static EN: Text = Text {
     approved: "Approved",
     changes_requested: "Changes requested",
     review_required: "Review required",
+    agent_working: "Working",
+    agent_needs_input: "Needs input",
+    agent_usage_limit: "Usage limit hit",
+    agent_failed: "Agent failed",
     files_changed: |count| {
         if count == 1 {
             "1 file".to_owned()
@@ -402,6 +413,10 @@ static KO: Text = Text {
     approved: "승인됨",
     changes_requested: "변경 요청됨",
     review_required: "리뷰 필요",
+    agent_working: "작업 중",
+    agent_needs_input: "입력 필요",
+    agent_usage_limit: "한도 도달",
+    agent_failed: "에이전트 실패",
     files_changed: |count| format!("파일 {count}개"),
     comment_count: |count| format!("댓글 {count}개"),
     more_comments: |count| format!("이전 댓글 {count}개는 GitHub에 있어요"),

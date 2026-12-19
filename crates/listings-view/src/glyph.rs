@@ -1,14 +1,17 @@
 //! How a row marks where a pull request or an issue stands, as upstream's
 //! `PullRequestStateGlyph`, `PullRequestConflictGlyph` and `IssueStateGlyph`:
-//! GitHub's icons in the state's color.
+//! GitHub's icons in the state's color. A linked thread's agent state is
+//! tern's own mark beside them.
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_listings::agent::AgentState;
 use tern_protocol::issue_list::IssueStateCategory;
 use tern_protocol::pull_request::{ChecksState, PullRequestState, ReviewDecision};
 use tern_protocol::pull_request_list::Mergeability;
 use tern_ui::github_state::{GithubState, github_state};
+use tern_ui::look::Spinner;
 
 use crate::text::Text;
 
@@ -165,4 +168,44 @@ pub(crate) fn review(
             .child(word)
             .into_any_element(),
     )
+}
+
+/// A linked thread's agent state, as the work board drew it: a 12px icon
+/// and a short word in the state's color. Working spins in `info`, needs
+/// input and a usage limit are `warning`, a failed run `danger`.
+pub(crate) fn agent(state: AgentState, text: &'static Text, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (word, color) = match state {
+        AgentState::NeedsInput => (text.agent_needs_input, theme.warning),
+        AgentState::Failed => (text.agent_failed, theme.danger),
+        AgentState::UsageLimit => (text.agent_usage_limit, theme.warning),
+        AgentState::Working => (text.agent_working, theme.info),
+    };
+    let icon = |path: &'static str| {
+        Icon::empty()
+            .path(path)
+            .size_3()
+            .text_color(color)
+            .into_any_element()
+    };
+    let glyph = match state {
+        AgentState::NeedsInput => icon("icons/message-circle-question-mark.svg"),
+        AgentState::Failed => icon("icons/circle-alert.svg"),
+        AgentState::UsageLimit => icon("icons/gauge.svg"),
+        AgentState::Working => Spinner::new()
+            .with_size(px(12.))
+            .color(color)
+            .into_any_element(),
+    };
+    h_flex()
+        .flex_none()
+        // Set apart from the review's word after it, which can share its
+        // color.
+        .mr_1()
+        .gap_1()
+        .text_size(px(11.))
+        .text_color(color)
+        .child(glyph)
+        .child(word)
+        .into_any_element()
 }

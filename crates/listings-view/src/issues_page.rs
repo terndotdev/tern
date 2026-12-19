@@ -3,19 +3,21 @@
 //! field and menus over the list, the rows by project, and a click opens a
 //! row's detail beside the list.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_listings::agent::{self, AgentState};
 use tern_listings::issues::{self, Issues, IssuesQuery};
+use tern_listings::links;
 use tern_listings::query;
 use tern_listings::read::{self, Body, Problem, Reads, ViewMode};
 use tern_protocol::issue_list::{
-    ISSUES_DETAIL, ISSUES_LIST, IssueDetail, IssueInvolvement, IssueListEntry, IssueListResult,
-    IssueListSort, IssueListState,
+    ISSUES_DETAIL, ISSUES_LIST, IssueDetail, IssueInvolvement, IssueLinkedPullRequest,
+    IssueListEntry, IssueListResult, IssueListSort, IssueListState,
 };
 use tern_protocol::pull_request_list::ListProjectError;
 
@@ -49,6 +51,9 @@ pub struct IssuesPage {
     errors: Vec<ListProjectError>,
     selected: Option<issues::Key>,
     detail: Option<(issues::Key, Detail)>,
+    /// The pull requests that close each issue whose detail was read, which
+    /// the list does not carry, so a row finds the threads on them too.
+    closing: HashMap<issues::Key, Vec<IssueLinkedPullRequest>>,
     _read: Option<Task<()>>,
     detail_read: u64,
     _detail: Option<Task<()>>,
@@ -74,6 +79,7 @@ impl IssuesPage {
             errors: Vec::new(),
             selected: None,
             detail: None,
+            closing: HashMap::new(),
             _read: None,
             detail_read: 0,
             _detail: None,
@@ -227,6 +233,7 @@ impl IssuesPage {
                 || Detail::Failed(t(cx).offline.to_owned()),
                 |d| Detail::Loaded(Box::new(d)),
             );
+            self.remember_closing(&key, &detail);
             self.detail = Some((key, detail));
             cx.notify();
             return;
@@ -251,11 +258,21 @@ impl IssuesPage {
                     }
                     Err(_) => Detail::Failed(t(cx).offline.to_owned()),
                 };
+                this.remember_closing(&key, &detail);
                 this.detail = Some((key, detail));
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    /// Keeps the pull requests a read detail says close its issue, so the
+    /// row finds the threads on them after the detail closes.
+    fn remember_closing(&mut self, key: &issues::Key, detail: &Detail) {
+        if let Detail::Loaded(detail) = detail {
+            self.closing
+                .insert(key.clone(), detail.linked_pull_requests.clone());
+        }
     }
 
     fn retain_detail(&mut self, cx: &mut Context<Self>) {
@@ -531,13 +548,19 @@ impl IssuesPage {
                 cx,
             ));
         }
+        let threads = host::threads(cx);
         for (title, rows) in groups {
             let mut section = v_flex().gap_0p5();
             if let Some(title) = title {
                 section = section.child(common::group_heading(title, rows.len(), cx));
             }
             for row in rows {
-                section = section.child(self.render_row(&row, cx));
+                let closing = self
+                    .closing
+                    .get(&issues::key(&row))
+                    .map_or(&[][..], Vec::as_slice);
+                let agent = agent::pressing(links::issue_threads(&row, closing, &threads));
+                section = section.child(self.render_row(&row, agent, cx));
             }
             list = list.child(section);
         }
@@ -628,9 +651,15 @@ impl IssuesPage {
     }
 
     /// A row as upstream's `IssueRow`: the state glyph, then the number and
-    /// title, over the author, the project, the milestone, the labels, the
-    /// assignees, the comments and the age.
-    fn render_row(&self, entry: &IssueListEntry, cx: &mut Context<Self>) -> AnyElement {
+    /// title with the agent state of a linked thread, over the author, the
+    /// project, the milestone, the labels, the assignees, the comments and the
+    /// age.
+    fn render_row(
+        &self,
+        entry: &IssueListEntry,
+        agent: Option<AgentState>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let text = t(cx);
         let theme = cx.theme();
         let key = issues::key(entry);
@@ -664,7 +693,8 @@ impl IssuesPage {
                                     .truncate()
                                     .text_sm()
                                     .child(entry.title.clone()),
-                            ),
+                            )
+                            .children(agent.map(|state| glyph::agent(state, text, cx))),
                     )
                     .child(
                         h_flex()
