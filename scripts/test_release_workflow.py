@@ -16,6 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/release.yml"
 MACOS_WORKFLOW = ROOT / ".github/workflows/release-macos.yml"
+CUT_WORKFLOW = ROOT / ".github/workflows/cut-release.yml"
 TABLE = ROOT / ".github/release-platforms.json"
 VERSION = "1.20261212.0"
 TAG = f"v{VERSION}"
@@ -25,14 +26,14 @@ MACOS_ASSETS = ["SHA256SUMS-macos", "SHA256SUMS-macos.sig", "tern-macos-arm64.dm
 HAS_GPG = all(shutil.which(tool) for tool in ("gpg", "gpgconf"))
 
 
-def workflow_step(name):
-    step = WORKFLOW.read_text().split(f"      - name: {name}\n", 1)[1]
+def workflow_step(name, workflow=WORKFLOW):
+    step = workflow.read_text().split(f"      - name: {name}\n", 1)[1]
     lines = []
     for line in step.split("        run: |\n", 1)[1].splitlines():
         if line and not line.startswith("          "):
             break
         lines.append(line)
-    code = compile(textwrap.dedent("\n".join(lines)), str(WORKFLOW), "exec")
+    code = compile(textwrap.dedent("\n".join(lines)), str(workflow), "exec")
     namespace = {"__name__": "release_test"}
     exec(code, namespace)
     return namespace
@@ -578,6 +579,7 @@ class SignedChecksums(unittest.TestCase):
 
 
 TODAY = "20261219"
+HEAD = "c" * 40
 
 
 class BumpVersion(unittest.TestCase):
@@ -627,6 +629,137 @@ class BumpVersion(unittest.TestCase):
 
     def test_next_day_starts_again_at_zero(self):
         self.assertEqual(self.bump(f"1.{TODAY}.3", today="20261220"), "1.20261220.0\n")
+
+
+class CutRelease(unittest.TestCase):
+    """cut-release.yml: when it refuses to start and what it opens."""
+
+    check = workflow_step("Check that main has a release to cut", CUT_WORKFLOW)
+    refusal = staticmethod(check["refusal"])
+    code = workflow_step("Open the release pull request", CUT_WORKFLOW)
+    release_names = staticmethod(code["release_names"])
+    pull_body = staticmethod(code["pull_body"])
+    Stop = code["Stop"]
+    head = {"sha": HEAD, "title": "feat(app): something new (#1200)"}
+
+    def test_main_with_new_work_and_no_release_open_can_cut(self):
+        pulls = [{"number": 7, "title": "feat(app): next", "branch": "feat/next", "url": "u7"},
+                 {"number": 8, "title": "chore(release): sign macOS releases", "branch": "chore/sign", "url": "u8"}]
+        self.assertIsNone(self.refusal("refs/heads/main", self.head, pulls, {"v1.20261212.0": "d" * 40}))
+
+    def test_refusals_say_why_and_what_to_do(self):
+        for ref, head, pulls, tags, reason in [
+            ("refs/heads/feat/x", self.head, [], {}, "only on main"),
+            ("refs/heads/main", self.head,
+             [{"number": 9, "title": "chore(release): 1.20261219.0", "branch": "chore/release-1.20261219.0",
+               "url": "u9"}], {}, "#9 is already open"),
+            ("refs/heads/main", self.head,
+             [{"number": 10, "title": "Renamed", "branch": "chore/release-1.20261219.0", "url": "u10"}], {},
+             "#10 is already open"),
+            ("refs/heads/main", self.head, [], {"v1.20261212.0": HEAD}, "already released as v1.20261212.0"),
+            ("refs/heads/main", {"sha": HEAD, "title": "chore(release): 1.20261219.0 (#1201)"}, [], {},
+             "release commit for 1.20261219.0"),
+        ]:
+            with self.subTest(reason=reason):
+                why = self.refusal(ref, head, pulls, tags)
+                self.assertIsNotNone(why)
+                self.assertIn(reason, why[0])
+                self.assertTrue(why[1])
+
+    def test_names_follow_the_version_and_its_milestone(self):
+        self.assertEqual(self.release_names("1.20261219.0"),
+                         ("chore/release-1.20261219.0", "chore(release): 1.20261219.0", "1.20261219.0"))
+        # A same-day fix ships from the day's .0 milestone (CONTRIBUTING.md, "Issues").
+        self.assertEqual(self.release_names("1.20261219.2")[2], "1.20261219.0")
+        for version in ["0.0.0", "1.2026121.0", "1.20261219.01", "1.20261219.0 "]:
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                self.release_names(version)
+
+    def test_body_links_the_milestone_and_mentions_nobody(self):
+        milestone = {"title": "1.20261219.0", "html_url": "https://example.invalid/milestone/3"}
+        body = self.pull_body("1.20261219.0", milestone, "https://example.invalid/run")
+        self.assertIn("[1.20261219.0](https://example.invalid/milestone/3)", body)
+        self.assertIn("2026-12-19", body)
+        self.assertIn("`v1.20261219.0`", body)
+        self.assertNotIn("No milestone", body)
+        self.assertIn("No milestone is named `1.20261219.0`", self.pull_body("1.20261219.1", None, "r"))
+        self.assertNotIn("@", body)
+
+    def cut(self, gh, version="1.20261219.0"):
+        with tempfile.TemporaryDirectory() as scratch, patch("subprocess.run") as run:
+            cwd = os.getcwd()
+            os.chdir(scratch)
+            try:
+                Path("Cargo.toml").write_text('version = "1.20261219.0"\n')
+                Path("Cargo.lock").write_text("lock\n")
+                url = self.code["cut"](gh, version, HEAD, "https://example.invalid/run")
+            finally:
+                os.chdir(cwd)
+            return url, [call.args[0] for call in run.call_args_list]
+
+    def test_cut_branches_commits_opens_and_queues_in_that_order(self):
+        gh = FakeCutGitHub()
+        url, commands = self.cut(gh)
+        self.assertEqual(url, "https://example.invalid/pull/12")
+        self.assertEqual([call[0] for call in gh.writes], ["ref", "commit", "pull"])
+        ref, commit, pull = (call[1] for call in gh.writes)
+        self.assertEqual(ref, {"ref": "refs/heads/chore/release-1.20261219.0", "sha": HEAD})
+        change = commit["variables"]["input"]
+        self.assertEqual(change["expectedHeadOid"], HEAD)
+        self.assertEqual(change["message"]["headline"], "chore(release): 1.20261219.0")
+        self.assertEqual([f["path"] for f in change["fileChanges"]["additions"]], ["Cargo.toml", "Cargo.lock"])
+        self.assertEqual(pull["title"], "chore(release): 1.20261219.0")
+        self.assertEqual((pull["head"], pull["base"]), ("chore/release-1.20261219.0", "main"))
+        self.assertIn("(https://example.invalid/milestone/3)", pull["body"])
+        self.assertEqual(commands, [["gh", "pr", "merge", "12", "--repo", "example/stand-ins", "--auto", "--squash"]])
+
+    def test_existing_tag_or_branch_stops_before_anything_is_created(self):
+        for existing, reason in [("tags/v1.20261219.0", "tag v1.20261219.0 already exists"),
+                                 ("heads/chore/release-1.20261219.0", "branch chore/release-1.20261219.0 already")]:
+            gh = FakeCutGitHub(existing={existing})
+            with self.subTest(existing=existing), self.assertRaises(self.Stop) as stop:
+                self.cut(gh)
+            self.assertIn(reason, stop.exception.reason)
+            self.assertEqual(gh.writes, [])
+
+    def test_a_failed_stage_says_what_it_left_and_what_to_do(self):
+        for failing, left, next_step in [
+            ("ref", "Nothing was created", "Run Cut release again"),
+            ("commit", "exists without the version commit", "Delete `chore/release-1.20261219.0`"),
+            ("pull", "holds the version commit", "by hand"),
+        ]:
+            gh = FakeCutGitHub(failing=failing)
+            with self.subTest(failing=failing), self.assertRaises(self.Stop) as stop:
+                self.cut(gh)
+            self.assertIn(left, stop.exception.reason)
+            self.assertIn(next_step, stop.exception.next_step)
+
+
+class FakeCutGitHub:
+    repo = "example/stand-ins"
+
+    def __init__(self, existing=(), failing=None):
+        self.existing = set(existing)
+        self.failing = failing
+        self.writes = []
+
+    def api(self, endpoint, *args, body=None, missing=False):
+        ref = endpoint.removeprefix(f"repos/{self.repo}/git/ref/")
+        if ref != endpoint:
+            assert missing
+            return {"object": {"sha": "e" * 40}} if ref in self.existing else None
+        if endpoint.startswith(f"repos/{self.repo}/milestones"):
+            return [[{"title": "1.20261212.0", "html_url": "https://example.invalid/milestone/2"},
+                     {"title": "1.20261219.0", "html_url": "https://example.invalid/milestone/3"}]]
+        kind = {f"repos/{self.repo}/git/refs": "ref", "graphql": "commit", f"repos/{self.repo}/pulls": "pull"}[endpoint]
+        if kind == self.failing:
+            raise RuntimeError(f"HTTP 422 for {kind}")
+        self.writes.append((kind, body))
+        if kind == "commit":
+            return {"data": {"createCommitOnBranch": {"commit": {"oid": "f" * 40}}}}
+        if kind == "pull":
+            return {"number": 12, "html_url": "https://example.invalid/pull/12"}
+        return {}
 
 
 if __name__ == "__main__":
