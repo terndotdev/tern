@@ -1,6 +1,6 @@
 # Releases
 
-How tern ships: the branch model, the steps of a release, and how the macOS app is signed before and after the Apple Developer Program membership ends in March 2027. [CI](ci.md#release-workflow) says what `release.yml` checks on each run; this page is the process around it. Linux packages and how people verify them are in [Linux preview packages](linux-release.md).
+How tern ships: the branch model, the steps of a release, and how the macOS app is signed before and after the Apple Developer Program membership ends in March 2027. [CI](ci.md#release-workflow) says what `release.yml` checks on each run; this page is the process around it. Linux packages and how people verify them are in [Linux packages](linux-release.md).
 
 ## Branches and tags
 
@@ -12,13 +12,13 @@ How tern ships: the branch model, the steps of a release, and how the macOS app 
 
 ## Cutting a release
 
-Releases go out on Saturdays in Korea (KST). A release takes one button, the `release` environment's approval and a review of the draft; the workflows do the rest ([CI](ci.md#cut-release-and-tag-release)).
+Releases go out on Saturdays in Korea (KST). A release takes one button and the `release` environment's approval; the workflows do the rest ([CI](ci.md#cut-release-and-tag-release)).
 
 1. Open the milestone `1.YYYYMMDD.0`. Move what has not merged to the next Saturday's milestone.
 2. On the release day, run **Cut release** from Actions with `main` selected. It dates the version with today in KST, so a run the day before names the wrong day. It opens `chore(release): 1.YYYYMMDD.N` from `chore/release-1.YYYYMMDD.N` with auto-merge on, and the merge queue merges it once `check` and `codex-review` pass. The pull request needs no approving review: `main` requires none, and GitHub's extra approval for unattributed pull requests applies only to Copilot's and only where an approval is required. If Codex has not reviewed it within ten minutes of `check` passing, comment `@codex review` on it.
 3. When the queue lands it, **Tag release** creates the annotated tag `v1.YYYYMMDD.N` ("tern 1.YYYYMMDD.N") on the commit the queue squashed. The tag starts `release.yml`.
-4. `release.yml` validates the tag, builds and tests each enabled platform, and stages a prerelease draft ([CI](ci.md#release-workflow)). Approve the `release` environment when the run asks for it, so each platform's `release-<id>` job can sign ([Signing in CI](#signing-in-ci)).
-5. Review the draft's files and notes, then publish it as [CI](ci.md#release-workflow) describes. Close the milestone.
+4. `release.yml` validates the tag and builds and tests each enabled platform. Approve the `release` environment when the run asks for it, so each platform's `release-<id>` job can sign ([Signing in CI](#signing-in-ci)).
+5. Once both platforms are signed, the workflow publishes the release as the latest one ([CI](ci.md#release-workflow)). Close the milestone.
 
 A same-day fix merges first, then repeats steps 2 to 5: `scripts/bump-version.sh` counts `N` up when the version already has today's date.
 
@@ -84,7 +84,7 @@ Each platform needs a table entry, a reusable build workflow and a pair of jobs 
 
    Beside the platforms, `release-key` names the OpenPGP release key's public file (`tern-release.asc`) and pins its primary fingerprint, 40 capital hex digits. It pins `B79637B70295E3DE97E0E815729C56339AF5D111`, an ed25519 key that only signs, created on 2026-12-19. A table whose fingerprint is empty makes `validate` refuse a release tag.
 
-   `validate` checks `READY_PLATFORMS` against the table: an unknown or repeated platform, a platform whose assets lack `SHA256SUMS-<id>` and its `.sig`, a file name two platforms or the release key share, a producer that is not `release-<id>.yml` or does not exist, and a missing fingerprint are each refused. It hands the `draft` job each ready platform's file names at the release's version. GitHub needs literal `uses:` and `needs:` entries. For each platform, add `build-<id>` and `release-<id>` in `release.yml` and include the signer in the draft job's dependencies and success condition.
+   `validate` checks `READY_PLATFORMS` against the table: an unknown or repeated platform, a platform whose assets lack `SHA256SUMS-<id>` and its `.sig`, a file name two platforms or the release key share, a producer that is not `release-<id>.yml` or does not exist, and a missing fingerprint are each refused. It hands the `publish` job each ready platform's file names at the release's version. GitHub needs literal `uses:` and `needs:` entries. For each platform, add `build-<id>` and `release-<id>` in `release.yml` and include the signer in the publish job's dependencies and success condition.
 2. **One producer interface.** Each `build-<id>` calls `release-<id>.yml` with `ref`, `version` and `upload-artifacts` and no secrets. On a release tag the workflow returns `handoff-id` and the digests of the tested files. The signing job runs directly in `release.yml` because a rehearsal found that the called workflow could not read the environment secrets. It returns `artifact-id`, the ID of the signed `<id>-release` artifact.
 3. **The same stages, in this order.**
    1. `build`: builds once from `ref`, with `contents: read` and no secrets.
@@ -93,14 +93,14 @@ Each platform needs a table entry, a reusable build workflow and a pair of jobs 
 4. **The same asset shape.** Each `<id>-release` artifact holds:
    - The packages, named `tern-<id>-<arch>.<ext>`, unless a package manager requires its own name, such as `.deb` and `.pkg.tar.zst`.
    - `install-<id>.sh` when the platform has a `curl` installer, `install-windows.ps1` on Windows.
-   - `SHA256SUMS-<id>`, covering every other file in the artifact, and `SHA256SUMS-<id>.sig`, signed with the one OpenPGP release key every platform uses. `scripts/sign-release-checksums.sh` writes both, and the key's public half as `tern-release.asc`, which every artifact carries and the draft ships once. A platform's own code signature, such as Developer ID or Authenticode, comes on top of this and does not replace it.
+   - `SHA256SUMS-<id>`, covering every other file in the artifact, and `SHA256SUMS-<id>.sig`, signed with the one OpenPGP release key every platform uses. `scripts/sign-release-checksums.sh` writes both, and the key's public half as `tern-release.asc`, which every artifact carries and the release ships once. A platform's own code signature, such as Developer ID or Authenticode, comes on top of this and does not replace it.
    - Reserved for the in-app updater (#420): `latest-<id>.json`.
 
    Only the shared public key has the same file name across platforms, so one draft holds all of them.
-5. **One draft job for all platforms.**
+5. **One publish job for all platforms.**
    - It downloads each ready platform's artifact by its returned ID.
    - It checks that the files match the table exactly, that every file matches `SHA256SUMS-<id>`, that the signature verifies against `tern-release.asc`, which must hold the pinned key alone, and that every platform carries the same `tern-release.asc`.
-   - It then stages the draft as before, with the same retry, conflict and permission rules.
+   - It then uploads the files to a draft and publishes it, with the retry, conflict and permission rules [CI](ci.md#release-workflow) lists.
 6. **Tests.** `scripts/test_release_workflow.py` refuses an unknown platform, two platforms with the same file name, a file missing from `SHA256SUMS-<id>`, a tampered file, a bad signature and a sign stage without its secrets. The checks that need GnuPG run where it is installed, as in CI's `lint` job.
 
 ## Signing in CI
@@ -125,7 +125,7 @@ Releases are signed in GitHub Actions, never on a maintainer's Mac, so every rel
 On 2026-12-19:
 
 - No release has been tagged yet. The workspace version is `0.0.0`.
-- `READY_PLATFORMS` is `macos linux`. A matching tag stages the signed DMG, the Linux preview packages and installer, each platform's signed checksums and one copy of `tern-release.asc` on a prerelease draft ([CI](ci.md#release-workflow)).
+- `READY_PLATFORMS` is `macos linux`. A matching tag publishes the signed DMG, the Linux packages and installer, each platform's signed checksums and one copy of `tern-release.asc` as the latest release ([CI](ci.md#release-workflow)).
 - The signing credentials are in place. The Developer ID Application certificate and the App Store Connect API key exist. The OpenPGP release key exists, and `release-key` pins its fingerprint. The `release` environment holds the six secrets above ([Repository](repository.md#environments)).
 - What only the first signed tag shows is still to be confirmed on a clean Mac: the DMG downloaded in a browser opens without a Gatekeeper warning, `spctl` accepts it, and a Keychain item saved by the previous signed build stays readable after the update, with no new permission prompts.
 - The tag rulesets exist since 2026-12-19: `release tags` blocks updating and deleting `v1.*` tags, and `release tag creation` lets only a repository admin create one ([Repository](repository.md#rulesets)). The release app joins it as a bypass actor once it exists.

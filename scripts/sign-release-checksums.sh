@@ -4,7 +4,7 @@
 # half as the table's release key asset (tern-release.asc), writes
 # SHA256SUMS-<platform> over every other file in <stage>, signs it into
 # SHA256SUMS-<platform>.sig with the release key, and checks both against the
-# exported key alone, as release.yml's draft job and a person do.
+# exported key alone, as release.yml's publish job and a person do.
 #
 # The private key comes from RELEASE_SIGNING_PRIVATE_KEY, armored, as the
 # `release` environment gives it. Its primary fingerprint must be the one the

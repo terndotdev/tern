@@ -133,7 +133,7 @@ jobs:
               if event == "push":
                   payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
                   if payload.get("created") is not True or payload.get("deleted") or payload.get("forced"):
-                      raise ValueError("Only the creation of a release tag can stage a draft")
+                      raise ValueError("Only the creation of a release tag can publish a release")
                   if git("rev-parse", "--verify", f"{ref}^{{commit}}") != commit:
                       raise ValueError("The release tag no longer points to the event commit")
               version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
@@ -347,7 +347,7 @@ jobs:
 
   # Needs every release-<id> job. It reads which platforms ship, and their
   # files, from validate's outputs, which come from the platform table.
-  draft:
+  publish:
     needs: [validate, release-macos, release-linux]
     # A disabled platform can skip signing. Every enabled signer must succeed.
     if: >-
@@ -387,7 +387,7 @@ jobs:
         with:
           artifact-ids: ${{ steps.artifacts.outputs.ids }}
           path: ${{ runner.temp }}/release-assets
-      - name: Stage a draft release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
@@ -545,7 +545,9 @@ jobs:
           def asset_matches(asset, digest, size):
               return asset["state"] == "uploaded" and asset.get("digest") == digest and asset["size"] == size
 
-          def stage(gh, tag, commit, files):
+          def stage(gh, tag, commit, files, latest):
+              """Uploads the files to a draft and publishes it. latest is False for a release without the macOS
+              image, which goes out as a prerelease so releases/latest/download/tern-macos-arm64.dmg keeps working."""
               releases = f"{gh.repo}/releases"
               gh.verify_tag(tag, commit)
               listed = gh.list(releases)
@@ -556,11 +558,18 @@ jobs:
                   release = matches[0]
               else:
                   gh.verify_tag(tag, commit)
-                  # A retry finds the draft above and keeps the notes the maintainer may have edited.
+                  # The files go up to a draft, so nobody downloads a release that is still missing some.
+                  # A retry finds the draft above and keeps its notes.
                   notes = release_notes(gh, tag, commit, previous_release(listed, tag))
                   release = gh.api(releases, "--method", "POST", "-f", f"tag_name={tag}",
                                    "-f", f"target_commitish={commit}", "-f", f"name={tag}",
-                                   "-f", f"body={notes}", "-F", "draft=true", "-F", "prerelease=true")
+                                   "-f", f"body={notes}", "-F", "draft=true", "-F", f"prerelease={str(not latest).lower()}")
+              if release["tag_name"] == tag and release["draft"] is False:
+                  # A retry after the release went out: nothing to do if it holds every file.
+                  release_id = int(release["id"])
+                  require_files(gh.list(f"{releases}/{release_id}/assets"), files)
+                  print(f"{tag} is already published with every file")
+                  return
               require_draft(release, tag)
               release_id = int(release["id"])
               existing = {}
@@ -585,7 +594,30 @@ jobs:
                   if asset["name"] != name or not asset_matches(asset, digest, size):
                       raise ValueError(f"GitHub returned an unexpected digest or size for {name}")
                   print(f"Staged: {name}")
-              print(f"Draft {tag} is ready for maintainer review")
+              publish(gh, releases, release_id, tag, commit, files, latest)
+
+          def require_files(assets, files):
+              """Checks that a release holds every file to ship, each uploaded with its tested digest and size."""
+              staged = {}
+              for asset in assets:
+                  if asset["name"] in files:
+                      if asset["name"] in staged:
+                          raise ValueError(f"Conflicting release asset: {asset['name']}")
+                      staged[asset["name"]] = asset
+              for name, (_, digest, size) in files.items():
+                  if name not in staged or not asset_matches(staged[name], digest, size):
+                      raise ValueError(f"The release lacks {name}, or holds another copy of it")
+
+          def publish(gh, releases, release_id, tag, commit, files, latest):
+              """Publishes the draft, once the tag and every file have been checked again."""
+              gh.verify_tag(tag, commit)
+              require_draft(gh.api(f"{releases}/{release_id}"), tag)
+              require_files(gh.list(f"{releases}/{release_id}/assets"), files)
+              release = gh.api(f"{releases}/{release_id}", "--method", "PATCH", "-F", "draft=false",
+                               "-F", f"prerelease={str(not latest).lower()}", "-f", f"make_latest={str(latest).lower()}")
+              if release["tag_name"] != tag or release["draft"] is not False:
+                  raise ValueError(f"GitHub did not publish {tag}")
+              print(f"Published {tag} as {'the latest release' if latest else 'a prerelease'}")
 
           def main():
               tag = os.environ["RELEASE_TAG"]
@@ -594,10 +626,10 @@ jobs:
               if (os.environ["GITHUB_EVENT_NAME"] != "push" or os.environ["GITHUB_REF"] != f"refs/tags/{tag}"
                   or tag != f"v{version}" or not re.fullmatch(r"v1\.[0-9]{8}\.(0|[1-9][0-9]*)", tag)
                   or not re.fullmatch(r"[0-9a-f]{40}", commit)):
-                  raise ValueError("Only a validated release tag can stage a draft")
-              files = local_assets(Path(os.environ["ASSET_ROOT"]), json.loads(os.environ["RELEASE_PLATFORMS"]),
-                                   json.loads(os.environ["RELEASE_ASSETS"]))
-              stage(GitHub(os.environ["GITHUB_REPOSITORY"]), tag, commit, files)
+                  raise ValueError("Only a validated release tag can be published")
+              platforms = json.loads(os.environ["RELEASE_PLATFORMS"])
+              files = local_assets(Path(os.environ["ASSET_ROOT"]), platforms, json.loads(os.environ["RELEASE_ASSETS"]))
+              stage(GitHub(os.environ["GITHUB_REPOSITORY"]), tag, commit, files, latest="macos" in platforms)
 
           if __name__ == "__main__":
               main()

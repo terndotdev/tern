@@ -70,5 +70,5 @@ A GitHub App, `terndotdev release` (app ID 6297514; `tern release` was taken), c
 ## GitHub Actions
 
 - The built-in token is read-only by default, and it cannot approve pull requests. A workflow asks for more in its own `permissions`, and only the jobs that need it get it ([CI](ci.md)).
-- Every action is allowed. Workflows refer to actions by major version tag, and Dependabot keeps them current. The release workflow pins `actions/download-artifact` by commit, since its draft job holds write access, and the Cut release and Tag release workflows pin `actions/create-github-app-token` by commit, since it holds the release app's private key.
+- Every action is allowed. Workflows refer to actions by major version tag, and Dependabot keeps them current. The release workflow pins `actions/download-artifact` by commit, since its publish job holds write access, and the Cut release and Tag release workflows pin `actions/create-github-app-token` by commit, since it holds the release app's private key.
 - Dependabot opens security updates and grouped monthly version updates for cargo and GitHub Actions (`.github/dependabot.yml`).

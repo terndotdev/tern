@@ -187,7 +187,7 @@ class PlatformContract(unittest.TestCase):
             "      version: ${{ needs.validate.outputs.version }}",
             "      upload-artifacts: ${{ contains(fromJSON(needs.validate.outputs.platforms), 'macos') }}",
         ])
-        self.assertIn("    needs: [validate, release-macos, release-linux]", job_lines(WORKFLOW, "draft"))
+        self.assertIn("    needs: [validate, release-macos, release-linux]", job_lines(WORKFLOW, "publish"))
 
     def test_build_linux_job_uses_validated_inputs_and_no_secrets(self):
         self.assertIn('          READY_PLATFORMS: "macos linux"', job_lines(WORKFLOW, "validate"))
@@ -255,15 +255,15 @@ class PlatformContract(unittest.TestCase):
         self.assertNotIn("contents: write", "\n".join(sign))
         self.assertIn("        if: always()", sign)
         self.assertIn("          ref: ${{ needs.validate.outputs.ref }}", sign)
-        for job in ["validate", "draft", "build-linux"]:
+        for job in ["validate", "publish", "build-linux"]:
             body = "\n".join(job_lines(WORKFLOW, job))
             self.assertNotIn("environment:", body)
             self.assertNotIn("secrets.", body)
 
-    def test_draft_requires_success_from_each_enabled_signer(self):
-        draft = job_lines(WORKFLOW, "draft")
-        start = draft.index("    if: >-") + 1
-        self.assertEqual(draft[start:start + 5], [
+    def test_publish_requires_success_from_each_enabled_signer(self):
+        publish = job_lines(WORKFLOW, "publish")
+        start = publish.index("    if: >-") + 1
+        self.assertEqual(publish[start:start + 5], [
             "      !cancelled() && !failure() && needs.validate.result == 'success' &&",
             "      github.event_name == 'push' && github.ref_type == 'tag' &&",
             "      needs.validate.outputs.platforms != '[]' &&",
@@ -322,6 +322,8 @@ class FakeGitHub:
         self.uploads = []
         self.tag_commit = COMMIT
         self.notes_asked = []
+        self.published = []
+        self.fail_publish = False
 
     def verify_tag(self, tag, commit):
         if tag != TAG or commit != self.tag_commit:
@@ -337,9 +339,10 @@ class FakeGitHub:
     def api(self, endpoint, *args):
         if endpoint == f"{self.repo}/releases":
             assert not any(item["tag_name"] == TAG for item in self.releases)
-            assert "draft=true" in args and "prerelease=true" in args
-            body = next(arg.removeprefix("body=") for arg in args if arg.startswith("body="))
-            release = {"id": 1, "tag_name": TAG, "draft": True, "prerelease": True, "body": body}
+            fields = dict(arg.split("=", 1) for arg in args if "=" in arg)
+            assert fields["draft"] == "true" and fields["prerelease"] in ("true", "false")
+            release = {"id": 1, "tag_name": TAG, "draft": True, "prerelease": fields["prerelease"] == "true",
+                       "body": fields["body"]}
             self.releases.append(release)
             return release
         if endpoint == f"{self.repo}/releases/generate-notes":
@@ -347,7 +350,17 @@ class FakeGitHub:
             self.notes_asked.append(fields)
             return {"name": fields["tag_name"], "body": f"Changes since {fields['previous_tag_name']}"}
         if endpoint == f"{self.repo}/releases/1":
-            return next(item for item in self.releases if item["id"] == 1)
+            release = next(item for item in self.releases if item["id"] == 1)
+            if "PATCH" in args:
+                if self.fail_publish:
+                    raise subprocess.CalledProcessError(1, "gh")
+                fields = dict(arg.split("=", 1) for arg in args if "=" in arg)
+                assert fields["draft"] == "false" and fields["make_latest"] in ("true", "false"), fields
+                assert fields["prerelease"] == str(fields["make_latest"] == "false").lower(), fields
+                self.published.append(TAG)
+                release.update(draft=False, prerelease=fields["prerelease"] == "true",
+                               latest=fields["make_latest"] == "true")
+            return release
         upload_url = f"https://uploads.github.com/{self.repo}/releases/1/assets?name="
         if endpoint.startswith(upload_url):
             name = endpoint.removeprefix(upload_url)
@@ -374,7 +387,7 @@ def write_platform(directory, platform, files, key=b"stand-in key"):
 class DraftRelease(unittest.TestCase):
     """The draft checks each artifact against the table and its checksums before staging it."""
 
-    code = workflow_step("Stage a draft release")
+    code = workflow_step("Publish the release")
     stage = staticmethod(code["stage"])
 
     def setUp(self):
@@ -397,7 +410,43 @@ class DraftRelease(unittest.TestCase):
 
     def stage_macos(self):
         with patch("builtins.print"):
-            self.stage(self.gh, TAG, COMMIT, self.local_assets())
+            self.stage(self.gh, TAG, COMMIT, self.local_assets(), True)
+
+    def stage_macos_unpublished(self):
+        """A run that uploads every file and then fails to publish, leaving the draft for a retry."""
+        self.gh.fail_publish = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.stage_macos()
+        self.gh.fail_publish = False
+        self.assertTrue(self.gh.releases[0]["draft"])
+
+    def test_publishes_the_latest_release_once_every_file_is_up(self):
+        self.stage_macos()
+        release = self.gh.releases[0]
+        self.assertEqual(self.gh.published, [TAG])
+        self.assertFalse(release["draft"])
+        self.assertFalse(release["prerelease"])
+        self.assertTrue(release["latest"])
+        self.assertCountEqual(self.gh.uploads, [*MACOS_ASSETS, "tern-release.asc"])
+
+    def test_a_release_without_the_macos_image_stays_a_prerelease(self):
+        with patch("builtins.print"):
+            self.stage(self.gh, TAG, COMMIT, self.local_assets(), False)
+        release = self.gh.releases[0]
+        self.assertEqual(self.gh.published, [TAG])
+        self.assertTrue(release["prerelease"])
+        self.assertFalse(release["latest"])
+
+    def test_a_draft_missing_a_file_is_not_published(self):
+        upload = self.gh.api
+        def drop_dmg(endpoint, *args):
+            asset = upload(endpoint, *args)
+            if asset.get("name") == self.dmg.name:
+                self.gh.assets.remove(asset)
+            return asset
+        with patch.object(self.gh, "api", drop_dmg), self.assertRaisesRegex(ValueError, "lacks tern-macos-arm64.dmg"):
+            self.stage_macos()
+        self.assertEqual(self.gh.published, [])
 
     def test_stages_the_table_files_and_the_release_key(self):
         self.assertEqual(sorted(self.local_assets()), sorted([*MACOS_ASSETS, "tern-release.asc"]))
@@ -462,7 +511,7 @@ class DraftRelease(unittest.TestCase):
             self.local_assets()
 
     def test_retry_keeps_notes_and_unrelated_assets_and_skips_matching_content(self):
-        self.stage_macos()
+        self.stage_macos_unpublished()
         draft = self.gh.releases[0]
         draft["body"] = "Maintainer notes"
         self.gh.assets.append({"name": "manual-notes.txt"})
@@ -471,7 +520,7 @@ class DraftRelease(unittest.TestCase):
         self.stage_macos()
 
         self.assertEqual(self.gh.releases, [draft])
-        self.assertTrue(draft["prerelease"])
+        self.assertEqual(self.gh.published, [TAG])
         self.assertEqual(draft["body"], "Maintainer notes")
         self.assertEqual(self.gh.uploads, uploaded)
         self.assertCountEqual([asset["name"] for asset in self.gh.assets],
@@ -500,19 +549,26 @@ class DraftRelease(unittest.TestCase):
         draft = next(item for item in self.gh.releases if item["tag_name"] == TAG)
         self.assertEqual(draft["body"], "Changes since v1.20261205.1")
 
-    def test_published_release_and_changed_tag_are_refused_before_upload(self):
+    def test_retry_after_publishing_changes_nothing_and_refuses_a_missing_file(self):
         self.stage_macos()
         uploaded = list(self.gh.uploads)
-        self.gh.releases[0]["draft"] = False
-        with self.assertRaisesRegex(ValueError, "must still be a draft"):
+        self.stage_macos()
+        self.assertEqual((self.gh.uploads, self.gh.published), (uploaded, [TAG]))
+        self.gh.assets = [asset for asset in self.gh.assets if asset["name"] != self.dmg.name]
+        with self.assertRaisesRegex(ValueError, "lacks tern-macos-arm64.dmg"):
             self.stage_macos()
+        self.assertEqual((self.gh.uploads, self.gh.published), (uploaded, [TAG]))
+
+    def test_changed_tag_is_refused_before_upload_and_publish(self):
+        self.stage_macos_unpublished()
+        uploaded = list(self.gh.uploads)
         self.gh.tag_commit = "b" * 40
         with self.assertRaisesRegex(ValueError, "no longer points to the tested commit"):
             self.stage_macos()
-        self.assertEqual(self.gh.uploads, uploaded)
+        self.assertEqual((self.gh.uploads, self.gh.published), (uploaded, []))
 
     def test_conflict_and_incomplete_asset_stop_retry(self):
-        self.stage_macos()
+        self.stage_macos_unpublished()
         uploaded = list(self.gh.uploads)
         dmg = next(asset for asset in self.gh.assets if asset["name"] == self.dmg.name)
         dmg["state"] = "starter"
@@ -661,7 +717,7 @@ class SignedChecksums(unittest.TestCase):
         (self.stage / "tern-macos-arm64.dmg").write_bytes(b"synthetic DMG")
 
     def local_assets(self):
-        return workflow_step("Stage a draft release")["local_assets"](self.stage, ["macos"], self.release)
+        return workflow_step("Publish the release")["local_assets"](self.stage, ["macos"], self.release)
 
     def test_both_signed_artifacts_stage_once_with_the_tested_package_digests(self):
         root = self.stage.parent
@@ -685,15 +741,16 @@ class SignedChecksums(unittest.TestCase):
 
         outputs = ReleaseSource.release_inputs("push", f"refs/tags/{TAG}", COMMIT, VERSION,
                                               "macos linux", self.platforms.read_text())
-        draft = workflow_step("Stage a draft release")
+        draft = workflow_step("Publish the release")
         files = draft["local_assets"](root, json.loads(outputs["platforms"]), json.loads(outputs["assets"]))
         gh = FakeGitHub()
         with patch("builtins.print"):
-            draft["stage"](gh, TAG, COMMIT, files)
-            gh.releases[0]["body"] = "Linux preview"
-            draft["stage"](gh, TAG, COMMIT, files)
+            draft["stage"](gh, TAG, COMMIT, files, True)
+            gh.releases[0]["body"] = "Edited notes"
+            draft["stage"](gh, TAG, COMMIT, files, True)
         self.assertEqual(len(gh.releases), 1)
-        self.assertEqual(gh.releases[0]["body"], "Linux preview")
+        self.assertEqual(gh.releases[0]["body"], "Edited notes")
+        self.assertEqual(gh.published, [TAG])
         self.assertCountEqual(gh.uploads, [*MACOS_ASSETS, *LINUX_ASSETS, "tern-release.asc"])
         self.assertEqual({a["name"]: a["digest"] for a in gh.assets if a["name"] in tested}, tested)
 
