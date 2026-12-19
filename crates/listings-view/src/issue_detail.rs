@@ -164,9 +164,9 @@ pub(crate) fn today() -> Date {
         .date()
 }
 
-/// An issue's milestone: the calendar-clock icon the work board heads a
-/// milestone with, then its title in full. It is plain text, never a pill,
-/// so it does not read as one more label, and it never shrinks.
+/// An issue's milestone: a calendar-clock icon, then its title in full. It
+/// is plain text, never a pill, so it does not read as one more label, and
+/// it never shrinks.
 pub(crate) fn milestone_tag(mark: &MilestoneMark, cx: &App) -> Div {
     h_flex()
         .flex_none()

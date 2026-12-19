@@ -62,7 +62,7 @@ fn branch_names(branch: &str, number: &str) -> bool {
 
 /// The threads working on `entry`: those with a pull request that closes
 /// it, and those of its project whose title names `#number` or whose branch
-/// has the number as a part, as the work board matches them. Archived ones
+/// has the number as a part. Archived ones
 /// are left out. The thread changed last comes first.
 pub fn issue_threads<'a>(
     entry: &IssueListEntry,

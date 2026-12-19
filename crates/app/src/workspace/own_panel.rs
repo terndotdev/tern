@@ -17,9 +17,8 @@ use super::*;
 mod tests;
 
 /// What one thread's panel holds. What a tab shows goes with it, except the
-/// Docker engine, the mirrored Mac app window and the work board, which are
-/// one for the whole window, and the device, which follows the thread from
-/// the server.
+/// Docker engine and the mirrored Mac app window, which are one for the
+/// whole window, and the device, which follows the thread from the server.
 #[derive(Default)]
 pub(super) struct ThreadPanel {
     pub(super) tabs: Tabs,
@@ -245,14 +244,6 @@ impl Workspace {
             self.panel.tabs.toggle_collapsed();
         }
         self.let_go_of_unused(cx);
-    }
-
-    /// Closes `tab` in the panels put away, when what it shows is the whole
-    /// window's and goes or moves elsewhere.
-    pub(super) fn close_tab_put_away(&mut self, tab: &PanelTab) {
-        for panel in self.panels.away_mut() {
-            panel.tabs.close(tab);
-        }
     }
 
     /// Lets go of what no panel shows any more: the Docker tab's CLI, the

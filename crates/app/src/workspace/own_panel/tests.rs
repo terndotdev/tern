@@ -2,7 +2,7 @@ use gpui_kit::TestAppContext;
 use tern_backend::Event;
 use tern_connections::servers::ServerKey;
 use tern_conversation::file_save::SaveTarget;
-use tern_core::panel::{PanelTab, ToolTab};
+use tern_core::panel::PanelTab;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::project::ReadFileResult;
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
@@ -189,36 +189,6 @@ fn gone_in_scratch(cx: &mut TestAppContext) {
             assert!(this.panel.tabs.is_empty());
             this.new_thread(ProjectId("project".into()), cx);
             assert!(this.panel.tabs.is_empty());
-        });
-    });
-}
-
-#[test]
-fn a_tool_of_the_whole_window_stays_while_a_thread_has_it() {
-    run("shared_in_scratch");
-}
-
-#[gpui_kit::test]
-#[ignore = "runs in the subprocess with a scratch home"]
-fn shared_in_scratch(cx: &mut TestAppContext) {
-    let (workspace, cx) = open_window(cx);
-    cx.update(|window, cx| {
-        workspace.update(cx, |this, cx| {
-            let board = PanelTab::Tool(ToolTab::WorkBoard);
-            select(this, "a", cx);
-            this.open_work_board(window, cx);
-            select(this, "b", cx);
-            this.sync_work_board(cx);
-            assert!(this.work_board.is_none());
-            select(this, "a", cx);
-            this.make_shown_work_board(window, cx);
-            assert!(this.work_board.is_some());
-            // Floated from another thread, it shows nowhere else.
-            select(this, "b", cx);
-            this.open_work_board(window, cx);
-            this.float(tern_devices::mini_player::Source::WorkBoard, cx);
-            select(this, "a", cx);
-            assert!(!this.panel.tabs.contains(&board));
         });
     });
 }

@@ -135,7 +135,6 @@ mod threads;
 mod title_bar;
 mod unsaved;
 mod usage;
-mod work_board;
 pub use title_bar::TRAFFIC_LIGHT_POSITION;
 
 use dialogs::*;
@@ -394,22 +393,6 @@ pub struct Workspace {
     /// Looks for a sign-in or sign-out with the Claude Code CLI.
     _claude_sign_in: Task<()>,
     _google_sign_in: Task<()>,
-    /// The wide work board, while it shows in the panel, over the
-    /// conversation or in a window of its own.
-    work_board: Option<(
-        Entity<tern_work_board_view::panel::WorkBoardPanel>,
-        Subscription,
-    )>,
-    /// The open GitHub issues of the project on screen, which the work
-    /// board lists, and when to read them again.
-    work_issues: tern_work_board::read::Reads<work_board::IssuesKey>,
-    /// Looks every second whether the issues are due a read.
-    _work_issues: Task<()>,
-    /// The read of the issues under way.
-    _work_issues_read: Option<Task<()>>,
-    /// The issue the new thread on screen was started from on the work
-    /// board, noted when its first message starts it.
-    issue_draft: Option<tern_work_board::issues::Started>,
     /// The Claude accounts tern keeps.
     claude: accounts::ClaudeAccounts,
     /// Messages to Claude Code waiting for its server's Claude Agent SDK.
@@ -669,11 +652,6 @@ impl Workspace {
             visit_query: None,
             _claude_sign_in: limits::watch_claude_sign_in(cx),
             _google_sign_in: limits::watch_google_sign_in(cx),
-            work_issues: Default::default(),
-            _work_issues: work_board::watch_work_issues(cx),
-            _work_issues_read: None,
-            work_board: None,
-            issue_draft: None,
             claude: Default::default(),
             _clock: cx.spawn(async move |this, cx| {
                 let mut ticks = 0u32;
@@ -1226,7 +1204,6 @@ impl Workspace {
             return;
         }
         self.draft = None;
-        self.issue_draft = None;
         self.selected = thread.clone();
         self.show_own_panel(cx);
         self.opened_subagent_title = None;
@@ -1623,10 +1600,6 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The wide work board follows the thread list and the issues, and
-        // goes once it shows nowhere.
-        self.make_shown_work_board(window, cx);
-        self.sync_work_board(cx);
         let show_workspace = self.settings.is_none() && !self.page_shows();
         self.remember_panel_visibility(cx);
         if show_workspace {

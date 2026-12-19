@@ -210,7 +210,9 @@ impl Workspace {
             PanelTab::MacApp => {
                 // One window is mirrored for every thread, so its tab
                 // closes in the others too.
-                self.close_tab_put_away(tab);
+                for panel in self.panels.away_mut() {
+                    panel.tabs.close(tab);
+                }
                 self.mac_app = None;
                 // Agents lose the window with the tab.
                 self.share_mac_app(None, cx);
@@ -227,13 +229,9 @@ impl Workspace {
             PanelTab::Tool(ToolTab::Explorer) => {}
             // Source Control draws from the workspace's Git state.
             PanelTab::Tool(ToolTab::SourceControl) => {}
-            // The board goes below, once its tab is gone, unless it shows
-            // elsewhere.
-            PanelTab::Tool(ToolTab::WorkBoard) => {}
         }
         self.panel.tabs.close(tab);
         self.let_go_of_unused(cx);
-        self.sync_work_board(cx);
         cx.notify();
     }
 
@@ -428,9 +426,6 @@ impl Workspace {
                 self.mac_app.as_ref()?.clone().into_any_element()
             }
             PanelTab::Tool(ToolTab::Docker) => self.docker.clone()?.into_any_element(),
-            PanelTab::Tool(ToolTab::WorkBoard) => {
-                self.work_board.as_ref()?.0.clone().into_any_element()
-            }
             PanelTab::Preview(_) => self.preview(&active)?.into_any_element(),
             PanelTab::SideChat(side) => self.render_side_chat(side, cx),
             PanelTab::Tool(ToolTab::Search) => self
@@ -529,7 +524,6 @@ impl Workspace {
             this_mac: self.on_this_mac(),
             mac_apps: cfg!(target_os = "macos"),
             browser: tern_preview_view::host::SUPPORTED,
-            project: self.project_here().is_some(),
         }
     }
 
@@ -543,7 +537,6 @@ impl Workspace {
                 .and_then(|folder| self.folder_git_status(folder))
                 .map(|status| status.is_repo),
             pull_request: self.pull_request_of(thread).is_some(),
-            project: true,
             ..self.launcher_place()
         }
     }
@@ -679,7 +672,6 @@ impl Workspace {
             ToolTab::Device => self.open_devices(window, cx),
             ToolTab::Docker => self.toggle_docker(cx),
             ToolTab::Explorer => self.open_files_tab(window, cx),
-            ToolTab::WorkBoard => self.open_work_board(window, cx),
         }
         cx.notify();
     }
@@ -755,10 +747,6 @@ impl Workspace {
             PanelTab::Files(_) | PanelTab::Tool(ToolTab::Explorer) => (
                 Icon::new(tern_ui::look::Lucide::Files),
                 tern_explorer_view::text::t(cx).files.into(),
-            ),
-            PanelTab::Tool(ToolTab::WorkBoard) => (
-                Icon::new(tern_ui::look::Lucide::ListTodo),
-                tern_work_board_view::text::t(cx).title.into(),
             ),
             PanelTab::Tool(ToolTab::Device) => (
                 gpui_kit::assets::IconName::Smartphone.into(),

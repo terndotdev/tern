@@ -2,7 +2,7 @@
 //! then the project, the machine, the branch and worktree, the agent and
 //! the model, the terminals at work and the latest failure, and under a
 //! divider the pull requests. `tern_sidebar::hover_card` decides what it
-//! lists. The sidebar's rows and the work board's thread rows both show it.
+//! lists. The sidebar's rows show it.
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -76,7 +76,7 @@ pub fn branch_context(thread: &ThreadShell, checkout: Checkout<'_>, cx: &App) ->
     })
 }
 
-/// The card of a thread, which the work board adds its own section to.
+/// The card of a thread.
 pub fn thread_hover_card(hover: ThreadHover<'_>, cx: &App) -> HoverCard {
     let ThreadHover {
         thread,
