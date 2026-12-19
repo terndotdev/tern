@@ -663,6 +663,21 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             })
             .await;
         }
+        tern_protocol::provider_setup::CODEX_SHADOW_SUPPORT
+        | tern_protocol::provider_setup::CODEX_CREATE_SHADOW => {
+            let method = tag.to_owned();
+            start_unary(socket, id, |socket, id| async move {
+                let answer = providers::shadow::call(
+                    &socket.own,
+                    &socket.caller,
+                    &method,
+                    payload.as_deref(),
+                )
+                .await;
+                socket.finish_answer(&id, answer).await;
+            })
+            .await;
+        }
         "server.refreshProviders"
         | "server.reportClientActivity"
         | "server.checkClaudeAccount"

@@ -170,3 +170,34 @@ async fn refuses_what_upstream_refuses() -> TestResult {
     assert_eq!(exit["_tag"], "Success");
     Ok(())
 }
+
+#[tokio::test]
+async fn shadow_rpcs_require_management_and_never_create_an_installation() -> TestResult {
+    use tern_protocol::provider_setup::{CODEX_CREATE_SHADOW, CODEX_SHADOW_SUPPORT};
+    let dir = tempfile::tempdir()?;
+    let own = Own::open(dir.path(), dir.path())?;
+    let port = serve_on_loopback(own.clone()).await?.port();
+    let mut writer = open(&own, port, &["settings:write".into()]).await?;
+    let mut manager = open(&own, port, &["providers:manage".into()]).await?;
+    let input =
+        json!({"displayName":"Work","idempotencyKey":"00000000-0000-4000-8000-000000000001"});
+    let before = own.settings.current();
+    for (tag, payload) in [
+        (CODEX_SHADOW_SUPPORT, json!({})),
+        (CODEX_CREATE_SHADOW, input.clone()),
+    ] {
+        let denied = call(&mut writer, 1, tag, &payload).await?;
+        assert_eq!(
+            denied["cause"][0]["error"]["requiredPermission"],
+            "providers:manage"
+        );
+    }
+    let support = call(&mut manager, 2, CODEX_SHADOW_SUPPORT, &json!({})).await?;
+    assert_eq!(support["value"], json!({"supported":false}));
+    let denied = call(&mut manager, 3, CODEX_CREATE_SHADOW, &input).await?;
+    assert_eq!(denied["_tag"], "Failure");
+    assert_eq!(own.settings.current(), before);
+    assert!(!dir.path().join("tools/codex").exists());
+    assert!(!dir.path().join("userdata/codex-shadows").exists());
+    Ok(())
+}

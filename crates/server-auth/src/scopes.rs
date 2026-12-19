@@ -64,7 +64,10 @@ fn own(tag: &str) -> Option<&'static str> {
         "previewAutomation.subscribeRequests"
         | "previewAutomation.report"
         | "previewAutomation.respond" => Some(PREVIEW_OPERATE),
-        "server.checkClaudeAccount" | "provider.auth.selectAccount" => Some(PROVIDERS_MANAGE),
+        "server.checkClaudeAccount"
+        | "provider.auth.selectAccount"
+        | "provider.codex.shadowSupport"
+        | "provider.codex.createShadow" => Some(PROVIDERS_MANAGE),
         _ => None,
     }
 }
@@ -290,6 +293,22 @@ mod tests {
 
     fn held(scopes: &[&str]) -> Vec<String> {
         scopes.iter().map(|&scope| scope.to_owned()).collect()
+    }
+
+    #[test]
+    fn shadow_support_and_creation_require_provider_management() {
+        for tag in [
+            "provider.codex.shadowSupport",
+            "provider.codex.createShadow",
+        ] {
+            for granted in [&[][..], &[SETTINGS_WRITE], &[ORCHESTRATION_READ]] {
+                assert_eq!(
+                    missing(tag, None, &held(granted)),
+                    Some(PROVIDERS_MANAGE.into())
+                );
+            }
+            assert_eq!(missing(tag, None, &held(&[PROVIDERS_MANAGE])), None);
+        }
     }
 
     #[test]
