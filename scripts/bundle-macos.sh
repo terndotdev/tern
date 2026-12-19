@@ -77,14 +77,17 @@ PLIST
 # asks again. TERN_SIGN_IDENTITY picks the certificate (its name or SHA-1);
 # otherwise the first Apple Development certificate is used, and without one
 # the bundle gets an ad-hoc signature, which Apple Silicon needs to run it.
+# Every build is signed with the hardened runtime, which notarization needs,
+# so what runs here and in the release tests is what the release signs again
+# with the Developer ID certificate (scripts/sign-macos-release.sh).
 identity="${TERN_SIGN_IDENTITY:-}"
 if [[ -z "$identity" ]]; then
 	identity="$(security find-identity -v -p codesigning 2>/dev/null |
 		sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Apple Development: .*"$/\1/p' | head -n 1)"
 fi
 # Nested code is signed before the bundle that seals it.
-codesign --force --sign "${identity:--}" "$app/Contents/MacOS/tern-server"
-codesign --force --sign "${identity:--}" "$app"
+codesign --force --options runtime --sign "${identity:--}" "$app/Contents/MacOS/tern-server"
+codesign --force --options runtime --sign "${identity:--}" "$app"
 
 if [[ "${1:-}" == "--install" ]]; then
 	rm -rf /Applications/tern.app
