@@ -48,6 +48,11 @@ Branches and release tags are guarded by repository rulesets, not by classic bra
 - `check` is the one status that stands for every CI job, so jobs can change without changing the ruleset ([CI](ci.md)).
 - A release tag is the release milestone's version `1.YYYYMMDD.N` with a `v` in front, such as `v1.20261219.0` ([Versions and releases](../CLAUDE.md#versions-and-releases)). Both tag rulesets match `v1.*`, and `release.yml` refuses a tag that is not exactly that form.
 
+## Environments
+
+- `release` holds the secrets that sign a release ([Releases](release.md#signing-in-ci)). Only `v*` tags can deploy to it, and a run waits for a required reviewer, a maintainer, who may approve their own run. Only the platform workflows' `sign` jobs name it, so pull requests, the merge queue and manual runs never read its secrets.
+- Its secrets are `MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_KEY`, `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER` and `RELEASE_SIGNING_PRIVATE_KEY`. Each is also kept outside GitHub, since no Developer ID certificate can be created once the Apple Developer Program membership ends.
+
 ## GitHub Actions
 
 - The built-in token is read-only by default, and it cannot approve pull requests. A workflow asks for more in its own `permissions`, and only the jobs that need it get it ([CI](ci.md)).

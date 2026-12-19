@@ -65,7 +65,7 @@ Every platform ships through the same steps, so Windows later adds one table ent
    - `assets`: the exact file names the platform ships, with `{version}` where the version appears.
    - `signer`: what the sign stage needs that is not secret. For macOS: the name the certificate starts with (`Developer ID Application: `), the root its chain ends at (`Apple Root CA`) and `notarize-until`, the day notarization stops (`2027-03-01`).
 
-   Beside the platforms, `release-key` names the OpenPGP release key's public file (`tern-release.asc`) and pins its primary fingerprint, 40 capital hex digits. It is empty until the maintainer creates the key, and a release tag is refused until it is set.
+   Beside the platforms, `release-key` names the OpenPGP release key's public file (`tern-release.asc`) and pins its primary fingerprint, 40 capital hex digits. It pins `B79637B70295E3DE97E0E815729C56339AF5D111`, an ed25519 key that only signs, created on 2026-12-19. A table whose fingerprint is empty makes `validate` refuse a release tag.
 
    `validate` checks `READY_PLATFORMS` against the table: an unknown or repeated platform, a platform whose assets lack `SHA256SUMS-<id>` and its `.sig`, a file name two platforms or the release key share, a producer that is not `release-<id>.yml` or does not exist, and a missing fingerprint are each refused. It hands the `draft` job each ready platform's file names at the release's version. GitHub needs `uses:` and `needs:` to be literal, so `release.yml` keeps one caller job per platform, `release-<id>`, each with the same `with:` block, and the draft job's `needs` lists them. Nothing else in `release.yml` names a platform, except `linux-smoke` until #729.
 2. **One producer interface.** Every `release-<id>.yml` takes the same inputs, `ref`, `version` and `upload-artifacts`, and returns the same output, `artifact-id`, the ID of an artifact named `<id>-release`. The caller passes no secrets. Only the producer's sign job reads them, from the `release` environment.
@@ -108,11 +108,8 @@ On 2026-12-19:
 
 - No release has been tagged yet. The workspace version is `0.0.0`.
 - `READY_PLATFORMS` is `macos`. A tag run builds and smoke-tests the bundle, then the `sign` job signs, notarizes and packs `tern-macos-arm64.dmg` and stages it on a prerelease draft with `SHA256SUMS-macos`, its signature and `tern-release.asc` ([CI](ci.md#release-workflow)).
-- Until the maintainer has done the following, `validate` refuses a release tag, or the `sign` job fails and names what is missing, so nothing is staged:
-  - Create the Developer ID Application certificate, export it with its private key as a `.p12`, and back it and its password up outside GitHub. No certificate can be created once the membership ends.
-  - Create the App Store Connect API key for `notarytool` (Users and Access, Integrations, Team Keys, with the Developer role).
-  - Create the OpenPGP release key, back it up outside GitHub, and pin its fingerprint in `release-key` of `.github/release-platforms.json`.
-  - Create the `release` environment, with deployments only from `v*` tags, a required reviewer and the six secrets above, and update [Repository](repository.md) in the same pull request as the environment change.
+- The signing credentials are in place. The Developer ID Application certificate and the App Store Connect API key exist. The OpenPGP release key exists, and `release-key` pins its fingerprint. The `release` environment holds the six secrets above ([Repository](repository.md#environments)).
+- What only the first signed tag shows is still to be confirmed on a clean Mac: the DMG downloaded in a browser opens without a Gatekeeper warning, `spctl` accepts it, and a Keychain item saved by the previous signed build stays readable after the update, with no new permission prompts.
 - The tag rulesets exist since 2026-12-19: `release tags` blocks updating and deleting `v1.*` tags, and `release tag creation` lets only a repository admin create one ([Repository](repository.md#rulesets)).
 - The README's macOS install section says what people see on first launch of an image that is not notarized ([macOS에 설치하기](../README.md#macos에-설치하기)). Update it once a notarized release is out.
 - Tag runs do not build Linux packages (#729, #664).
