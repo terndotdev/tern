@@ -10,16 +10,16 @@
 //! anything is written.
 
 use rusqlite::{OptionalExtension, Transaction};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use super::ids;
 use crate::threads::control;
 use crate::threads::decide::{Effect, Event, Plan, Refusal};
 use crate::threads::thread::{self, Thread, iso};
 use tern_server_threads_model::turns::intake::{
-    ACTORS, FRESH_CONTEXT_DETACH_REASON, QueueFacts, QueueMessage, Queued, QueuedIds, RunSelection,
-    SOURCES, ShownMessage, Steer, SteerFacts, SteerMessage, UsageLimitFacts, literal,
-    reserved_provider_thread, title_set_before_first_message, trimmed,
+    self as model, ACTORS, FRESH_CONTEXT_DETACH_REASON, QueueFacts, QueueMessage, Queued,
+    QueuedIds, RunSelection, SOURCES, ShownMessage, Steer, SteerFacts, SteerMessage,
+    UsageLimitFacts, literal, reserved_provider_thread, trimmed,
 };
 use tern_server_threads_model::turns::{admit, begin};
 
@@ -250,10 +250,7 @@ fn turn_started_modes(
         )?
         .query_row([attempt_id], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
-    Ok(match modes {
-        Some((Some(runtime), Some(interaction))) => (runtime, interaction),
-        _ => ("full-access".to_owned(), "default".to_owned()),
-    })
+    Ok(model::started_modes(modes))
 }
 
 /// Whether a queued run carries a message the same agent sent: any queued run when `any`, else
@@ -618,13 +615,10 @@ fn usage_limit_continuation(
             "a thread whose shell Rust does not read yet",
         ))));
     };
-    let shell_last_error_class = shells
-        .threads
-        .iter()
-        .chain(&shells.archived_threads)
-        .find(|shell| shell["id"].as_str() == Some(thread_id))
-        .and_then(|shell| shell["lastErrorClass"].as_str())
-        .map(str::to_owned);
+    let shell_last_error_class = model::shell_last_error_class(
+        shells.threads.iter().chain(&shells.archived_threads),
+        thread_id,
+    );
     let has_pending_request: bool = transaction
         .prepare_cached(
             "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests \
@@ -711,18 +705,11 @@ fn retry_position(
         .into_iter()
         .flatten()
         .collect::<std::collections::HashSet<_>>();
-    Ok(admit::queue_position(queued.iter().filter_map(
-        |(run, _)| {
-            (run.get("ordinal")
-                .and_then(Value::as_i64)
-                .is_some_and(|n| n <= after)
-                || run
-                    .get("userMessageId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| earlier.contains(id)))
-            .then_some(*run)
-        },
-    )))
+    Ok(admit::retry_position(
+        queued.iter().map(|(run, _)| *run),
+        after,
+        &earlier,
+    ))
 }
 
 pub(crate) fn decide_message(
@@ -746,9 +733,9 @@ pub(crate) fn decide_message(
     let declined = retry.as_ref().is_some_and(|r| r.declined);
     if let Some(retry) = &retry
         && retry.declined
-        && (thread.archived()
-            || thread.deleted()
-            || super::steer::stop_reached(transaction, thread_id, retry.source)?)
+        && model::declined_retry_dropped(&thread, || {
+            super::steer::stop_reached(transaction, thread_id, retry.source)
+        })?
     {
         return Ok(Ok(Plan::default()));
     }
@@ -761,10 +748,11 @@ pub(crate) fn decide_message(
     }
     // A Resume starts at once from the run that ran last, while it can still go on.
     if let Some(source) = &message.manual_continuation_of
-        && (message.queue
-            || message.explicit_steer.is_some()
-            || message.prepare.is_some()
-            || !super::manual::resumable(transaction, thread_id, &thread, source)?)
+        && (!model::resumes_at_once(
+            message.queue,
+            message.explicit_steer.is_some(),
+            message.prepare.is_some(),
+        ) || !super::manual::resumable(transaction, thread_id, &thread, source)?)
     {
         return Ok(Err(Refusal::Dispatch(super::manual::REFUSED.to_owned())));
     }
@@ -789,25 +777,16 @@ pub(crate) fn decide_message(
     let side_chat = lineage.side_chat;
     let runs = control::runs(transaction, thread_id)?;
     let active_run = runs.iter().find(|run| control::is_active(run));
+    let sender = sender(message);
     // `continuedTaskId`: a child may queue work for itself during its turn, or
     // resume the run interrupted by a restart. Neither creates a follow-up.
-    let source = if let Some(source) = message.restart_continuation_of.as_deref() {
-        runs.iter().find(|run| run["id"] == source)
-    } else if message.sender_thread_id.as_deref() == Some(thread_id)
-        && message.created_by == "agent"
-        && message.creation_source == "mcp"
-        && message.explicit_queue
-        && message.queue
-        && message.limit.is_some()
-        && message.scheduled_task_id.is_none()
-        && message.explicit_steer.is_none()
-    {
-        active_run
-    } else {
-        None
-    };
-    let needs_owner =
-        lineage.delegated_child && !runs.is_empty() && message.delegated_completion.is_none();
+    let source = admit::continued_run(
+        &runs,
+        message.restart_continuation_of.as_deref(),
+        sender.queues_for_itself(thread_id, message.queue, message.limit.is_some()),
+        active_run,
+    );
+    let needs_owner = lineage.needs_owner(!runs.is_empty(), message.delegated_completion.is_some());
     let ownership = if needs_owner {
         crate::threads::delegation::followup::owner(transaction, &thread, message, &runs, source)?
     } else {
@@ -848,7 +827,6 @@ pub(crate) fn decide_message(
     };
     let ordinal_of =
         |run: &Map<String, Value>| run.get("ordinal").and_then(Value::as_i64).unwrap_or(0);
-    let sender = sender(message);
     let fresh = message.fresh_context;
     // `resolveMessageDispatch`: a message to a thread with a run under way queues behind it,
     // unless its delivery intent steers the run's turn.
@@ -885,16 +863,12 @@ pub(crate) fn decide_message(
         park_on,
         selection_changed,
     } = join;
-    let queue_behind = if steer_target.is_some() {
-        None
-    } else {
-        active_run.or_else(|| {
-            retry
-                .as_ref()
-                .filter(|r| r.declined)
-                .and_then(|r| runs.iter().find(|run| run["id"] == r.source))
-        })
-    };
+    let queue_behind = admit::queue_behind(
+        steer_target.is_some(),
+        &runs,
+        active_run,
+        retry.as_ref().filter(|r| r.declined).map(|r| r.source),
+    );
     // Own mode hands context over only between a thread's own provider threads. A merge from a
     // fork that was applied or superseded no longer counts, as upstream reads only pending ones.
     let pending_merge = transaction
@@ -928,7 +902,7 @@ pub(crate) fn decide_message(
     let mut pending_fork = super::fork::pending_transfer(transaction, thread_id)?;
     // A fresh session drops a fork's pending context; a scheduled fresh run is a side
     // conversation and must not.
-    let superseded_fork = if fresh && message.scheduled_task_id.is_none() {
+    let superseded_fork = if model::supersedes_fork(fresh, message.scheduled_task_id.is_some()) {
         pending_fork.take()
     } else {
         None
@@ -950,27 +924,19 @@ pub(crate) fn decide_message(
         };
         queued_messages.push((run, stored));
     }
-    let model_selection = retry
-        .as_ref()
-        .and_then(|r| r.selection)
-        .or_else(|| thread.get("modelSelection"))
-        .cloned()
-        .unwrap_or(Value::Null);
+    let model_selection =
+        model::dispatch_selection(retry.as_ref().and_then(|r| r.selection), &thread);
     let Some(instance) = model_selection["instanceId"].as_str().map(str::to_owned) else {
         return Ok(Err(not_applied("a thread without a model selection")));
     };
     // `queueTailModelSelection`: a queued message runs on the model the queue ends with, which
     // one that follows the thread, such as an automatic message, does not change.
-    if queue_behind.is_some()
-        && park_on.is_none()
-        && queued_messages.iter().any(|(run, stored)| {
-            !control::follows_thread_selection(stored)
-                && !super::selection::selections_equal(
-                    run.get("modelSelection").unwrap_or(&Value::Null),
-                    &model_selection,
-                )
-        })
-    {
+    if model::queue_tail_refused(
+        queue_behind.is_some(),
+        park_on.is_some(),
+        queued_messages.iter().map(|(run, stored)| (*run, stored)),
+        &model_selection,
+    ) {
         return Ok(Err(not_applied(
             "a message queued behind a run on another model",
         )));
@@ -981,9 +947,7 @@ pub(crate) fn decide_message(
         Err(what) => return Ok(Err(not_applied(what))),
     };
     // `goalDriverFor`: these drivers track a goal the command sets or ends.
-    if super::commands::is_goal(text, &message.attachments)
-        && matches!(driver.as_str(), "codex" | "claudeAgent" | "antigravity")
-    {
+    if model::goal_refused(text, &message.attachments, &driver) {
         return Ok(Err(not_applied(
             "a /goal command to a provider that tracks goals",
         )));
@@ -1035,9 +999,11 @@ pub(crate) fn decide_message(
     }
     // A message wakes a settled thread, and one someone sent ends its snooze; background wakes
     // and scheduled runs continue work the user snoozed.
-    let automatic_wake = message.notification.is_some()
-        || message.delegated_completion.is_some()
-        || message.scheduled_task_id.is_some();
+    let automatic_wake = admit::automatic_wake(
+        message.notification.is_some(),
+        message.delegated_completion.is_some(),
+        message.scheduled_task_id.is_some(),
+    );
     let mut events =
         match admit::visit_and_wake(&mut thread, thread_id, !maintenance, automatic_wake, now) {
             Ok(events) => events,
@@ -1091,19 +1057,14 @@ pub(crate) fn decide_message(
     // A thread seeded with its first message gets its title generated, unless it was named
     // before on purpose; so does one whose messages so far were only `/compact` or `/logout`,
     // unless someone named it.
-    let seeds = match &message.title_seed {
-        Some(seed) => {
-            message_count(transaction, thread_id)? == 0
-                && !title_set_before_first_message(&thread, seed)
-        }
-        None => false,
-    };
-    if !maintenance
-        && (seeds
-            || (message.created_by == "user"
-                && thread.get("titleRenamed") != Some(&json!(true))
-                && only_maintenance_history(transaction, thread_id)?))
-    {
+    if model::retitles(
+        &thread,
+        message.title_seed.as_deref(),
+        maintenance,
+        &message.created_by,
+        || message_count(transaction, thread_id),
+        || only_maintenance_history(transaction, thread_id),
+    )? {
         match admit::retitle(
             &mut thread,
             thread_id,
@@ -1188,40 +1149,24 @@ pub(crate) fn decide_message(
         let mut plan = queue(transaction, &queued, active, events, effects)?;
         if let Ok(plan) = &mut plan
             && let Some(retry) = &retry
-            && let Some(stored) = plan.events.iter_mut().find(|e| {
-                e.kind == "message.updated"
-                    && e.payload.get("id") == Some(&json!(message.message_id))
-            })
         {
-            if retry.selection.is_some() {
-                stored.payload.shift_remove("followsThreadSelection");
-            }
-            if let Some(notification) = &message.notification {
-                stored
-                    .payload
-                    .insert("notification".into(), notification.clone());
-            }
+            model::restore_retried(
+                &mut plan.events,
+                &message.message_id,
+                retry.selection.is_some(),
+                message.notification.as_ref(),
+            );
         }
         if let Ok(plan) = &mut plan
             && let Some(position) = insertion
         {
-            for (run, _) in &queued_messages {
-                let current = run
-                    .get("queuePosition")
-                    .and_then(Value::as_i64)
-                    .unwrap_or_else(|| ordinal_of(run));
-                if current >= position {
-                    let mut shifted = (*run).clone();
-                    shifted.insert("queuePosition".into(), json!(current + 1));
-                    if released > 0 && admit::held(run) {
-                        shifted.insert("queueHeld".into(), json!(false));
-                    }
-                    plan.events
-                        .push(crate::threads::delegation::completion::run_event(
-                            thread_id, shifted, &now,
-                        ));
-                }
-            }
+            plan.events.extend(admit::shifted_behind(
+                thread_id,
+                queued_messages.iter().map(|(run, _)| *run),
+                position,
+                released > 0,
+                &now,
+            ));
         }
         if let Ok(plan) = &mut plan
             && let Some(owner) = &ownership
@@ -1383,10 +1328,13 @@ pub(crate) fn decide_message(
         }
         _ => None,
     };
-    let wakes = message.restart_continuation_of.is_some()
-        || message.notification.is_some()
-        || message.delegated_completion.is_some()
-        || (sender.agent_sent() && delegated_to_sender(transaction, thread_id, message)?);
+    let wakes = admit::wakes(
+        message.restart_continuation_of.is_some(),
+        message.notification.is_some(),
+        message.delegated_completion.is_some(),
+        &sender,
+        || delegated_to_sender(transaction, thread_id, message),
+    )?;
     let wake_notice = match &delegated_completion {
         Some((completion, _)) => crate::threads::delegation::completion::wake_notification(
             transaction,
@@ -1626,20 +1574,15 @@ fn only_maintenance_history(
         "SELECT json_extract(payload_json, '$.text'), json_extract(payload_json, '$.attachments') \
          FROM orchestration_v2_projection_messages WHERE thread_id = ?1 AND role = 'user'",
     )?;
-    let mut rows = statement.query([thread_id])?;
-    let mut any = false;
-    while let Some(row) = rows.next()? {
+    let rows = statement.query_map([thread_id], |row| {
         let text: Option<String> = row.get(0)?;
         let attachments: Option<String> = row.get(1)?;
         let attachments: Vec<Value> = attachments
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        if !super::commands::is_maintenance(text.as_deref().unwrap_or_default(), &attachments) {
-            return Ok(false);
-        }
-        any = true;
-    }
-    Ok(any)
+        Ok((text, attachments))
+    })?;
+    model::only_maintenance(rows)
 }
 
 /// `getMessageCount`.

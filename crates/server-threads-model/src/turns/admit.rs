@@ -1,7 +1,9 @@
 //! What `message.dispatch` checks and records on its way to a run, ported from `Orchestrator.ts`'s
 //! `dispatchMessage`: whether the thread takes the message (`standing`, `Lineage::admits`), a
 //! delegated wake's delivery (`completion_sender`, `open_delivery`, `completion`), how the message
-//! joins a run under way (`explicit`, `steering`, `join`), the provider thread it reuses
+//! joins a run under way (`explicit`, `steering`, `join`), the run it continues or queues behind
+//! (`continued_run`, `queue_behind`), whether it wakes the thread (`automatic_wake`, `wakes`),
+//! where a retried steer queues again (`retry_position`, `shifted_behind`), the provider thread it reuses
 //! (`reused`, `decoded`), what it records on the thread (`visit_and_wake`, `selection_event`,
 //! `retitle`), the held queue a person's message releases (`releases`), the handoffs prepared for
 //! it (`PreparedSwitch`, `PreparedFork`, `PreparedImport` and the checks that match them), and the
@@ -60,6 +62,12 @@ impl Lineage {
             return Err(not_applied_yet("a message to a child thread (PR 13)"));
         }
         Ok(())
+    }
+
+    /// Whether a message to a delegated child must come from the task's owner: one to a child
+    /// that has run, other than a delegated completion's wake.
+    pub fn needs_owner(&self, has_runs: bool, delegated_completion: bool) -> bool {
+        self.delegated_child && has_runs && !delegated_completion
     }
 }
 
@@ -200,6 +208,77 @@ impl Sender<'_> {
             && matches!(self.creation_source, "web" | "mobile")
             && !self.scheduled
     }
+
+    /// Whether a child's agent queues work for itself during its turn (`continuedTaskId`): an
+    /// explicit queue to its own thread (`thread_id`) through the tools, for the agent it runs
+    /// (`limited`), neither scheduled nor steering. It continues the run under way and starts no
+    /// follow-up.
+    pub fn queues_for_itself(&self, thread_id: &str, queue: bool, limited: bool) -> bool {
+        self.sender_thread_id == Some(thread_id)
+            && self.created_by == "agent"
+            && self.creation_source == "mcp"
+            && self.explicit_queue
+            && queue
+            && limited
+            && !self.scheduled
+            && !self.explicit_steer
+    }
+}
+
+/// The run a message continues (`continuedTaskId`): the one a restart cut short
+/// (`restart_continuation_of`), else the run under way when an agent queues for itself; neither
+/// creates a follow-up.
+pub fn continued_run<'a>(
+    runs: &'a [Map<String, Value>],
+    restart_continuation_of: Option<&str>,
+    queues_for_itself: bool,
+    active_run: Option<&'a Map<String, Value>>,
+) -> Option<&'a Map<String, Value>> {
+    if let Some(source) = restart_continuation_of {
+        runs.iter().find(|run| run["id"] == source)
+    } else if queues_for_itself {
+        active_run
+    } else {
+        None
+    }
+}
+
+/// Whether a message is an automatic wake, which continues work the user snoozed: a
+/// notification, a delegated completion or a scheduled run.
+pub fn automatic_wake(notification: bool, delegated_completion: bool, scheduled: bool) -> bool {
+    notification || delegated_completion || scheduled
+}
+
+/// Whether the run a message starts wakes the thread: a restart's continuation, an automatic
+/// message's notice, a delegated completion, or an agent's message from a child this thread
+/// delegated a task to. `delegated_to_sender` is asked only for an agent's message when nothing
+/// before it decided.
+pub fn wakes<E>(
+    restart_continuation: bool,
+    notification: bool,
+    delegated_completion: bool,
+    sender: &Sender<'_>,
+    delegated_to_sender: impl FnOnce() -> Result<bool, E>,
+) -> Result<bool, E> {
+    Ok(restart_continuation
+        || notification
+        || delegated_completion
+        || (sender.agent_sent() && delegated_to_sender()?))
+}
+
+/// The run a message queues behind: none when it steers one, else the run under way, else, for
+/// a retry of a steer the provider declined, the run it came from (`declined_source`).
+pub fn queue_behind<'a>(
+    steers: bool,
+    runs: &'a [Map<String, Value>],
+    active_run: Option<&'a Map<String, Value>>,
+    declined_source: Option<&str>,
+) -> Option<&'a Map<String, Value>> {
+    if steers {
+        return None;
+    }
+    active_run
+        .or_else(|| declined_source.and_then(|source| runs.iter().find(|run| run["id"] == source)))
 }
 
 fn text<'a>(run: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -485,6 +564,57 @@ pub fn queue_position<'a>(queued: impl IntoIterator<Item = &'a Map<String, Value
         })
         .fold(0, i64::max)
         + 1
+}
+
+/// Where a retried steer queues again: ahead of the queued runs after it, so earlier steers stay
+/// ahead even when their retries took newer ordinals. A queued run counts as earlier when its
+/// ordinal is at most `after` or its message was shown before the retried one (`earlier`).
+pub fn retry_position<'a>(
+    queued: impl IntoIterator<Item = &'a Map<String, Value>>,
+    after: i64,
+    earlier: &std::collections::HashSet<String>,
+) -> i64 {
+    queue_position(queued.into_iter().filter(|run| {
+        run.get("ordinal")
+            .and_then(Value::as_i64)
+            .is_some_and(|ordinal| ordinal <= after)
+            || run
+                .get("userMessageId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| earlier.contains(id))
+    }))
+}
+
+/// The queued runs a retried steer inserted at `position` moves back, each one place, with the
+/// event that moves it; a held one is released too when the message released the queue
+/// (`released`).
+pub fn shifted_behind<'a>(
+    thread_id: &str,
+    queued: impl IntoIterator<Item = &'a Map<String, Value>>,
+    position: i64,
+    released: bool,
+    now: &str,
+) -> Vec<Event> {
+    queued
+        .into_iter()
+        .filter_map(|run| {
+            let current = run
+                .get("queuePosition")
+                .and_then(Value::as_i64)
+                .unwrap_or_else(|| run.get("ordinal").and_then(Value::as_i64).unwrap_or(0));
+            if current < position {
+                return None;
+            }
+            let mut shifted = run.clone();
+            shifted.insert("queuePosition".into(), json!(current + 1));
+            if released && held(run) {
+                shifted.insert("queueHeld".into(), json!(false));
+            }
+            Some(crate::threads::delegation::run_event(
+                thread_id, shifted, now,
+            ))
+        })
+        .collect()
 }
 
 /// What may not wait: a provider switch for a message that queues behind a run (`behind`) or

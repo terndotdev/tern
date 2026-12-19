@@ -757,3 +757,209 @@ fn invariant_a_switch_or_fresh_session_releases_each_live_session_once_never_the
         }
     }
 }
+
+fn drawn_sender<'a>(draw: &mut Draw) -> Sender<'a> {
+    Sender {
+        created_by: draw.pick(&["agent", "user", "system"]),
+        creation_source: draw.pick(&["mcp", "web", "mobile", "server"]),
+        sender_thread_id: *draw.pick(&[None, Some(ID), Some("t2")]),
+        explicit_queue: draw.below(2) == 0,
+        scheduled: draw.below(3) == 0,
+        explicit_steer: draw.below(3) == 0,
+        fresh_context: draw.below(3) == 0,
+    }
+}
+
+fn drawn_runs(draw: &mut Draw) -> Vec<Map<String, Value>> {
+    (0..draw.below(5))
+        .map(|n| {
+            let mut run = map(json!({
+                "id": format!("r{n}"),
+                "ordinal": n + 1,
+                "status": *draw.pick(STATUSES),
+                "userMessageId": format!("m{n}"),
+            }));
+            if draw.below(2) == 0 {
+                run.insert("queuePosition".into(), json!(draw.below(6)));
+            }
+            if draw.below(3) == 0 {
+                run.insert("queueHeld".into(), json!(true));
+            }
+            run
+        })
+        .collect()
+}
+
+#[test]
+fn invariant_a_message_continues_a_restarted_run_or_its_agents_own_turn_and_nothing_else() {
+    use crate::turns::admit::continued_run;
+    let mut draw = Draw::new(0xAD31_0101);
+    for case in 0..CASES {
+        let mut sender = drawn_sender(&mut draw);
+        // Half the time an agent's explicit queue to its own thread, whose other parts decide.
+        if draw.below(2) == 0 {
+            (sender.created_by, sender.creation_source) = ("agent", "mcp");
+            (sender.sender_thread_id, sender.explicit_queue) = (Some(ID), true);
+        }
+        let (queue, limited) = (draw.below(2) == 0, draw.below(2) == 0);
+        let itself = sender.queues_for_itself(ID, queue, limited);
+        assert_eq!(
+            itself,
+            sender.agent_sent()
+                && sender.sender_thread_id == Some(ID)
+                && sender.explicit_queue
+                && queue
+                && limited
+                && !sender.scheduled
+                && !sender.explicit_steer,
+            "case {case}: {sender:?}"
+        );
+        let runs = drawn_runs(&mut draw);
+        let active = runs.iter().find(|run| run["status"] == "running");
+        let restart = maybe(&mut draw, |draw| format!("r{}", draw.below(6)));
+        let continued = continued_run(&runs, restart.as_deref(), itself, active);
+        match &restart {
+            Some(source) => assert_eq!(
+                continued.map(|run| &run["id"]),
+                runs.iter()
+                    .find(|run| run["id"] == source.as_str())
+                    .map(|run| &run["id"]),
+                "case {case}: a restart continues only the run it names"
+            ),
+            None if itself => assert_eq!(continued, active, "case {case}"),
+            None => assert_eq!(continued, None, "case {case}"),
+        }
+    }
+}
+
+#[test]
+fn invariant_only_an_ordinary_message_to_a_delegated_child_that_ran_needs_its_owner() {
+    let mut draw = Draw::new(0xAD31_0102);
+    for case in 0..CASES {
+        let thread = family_thread(&mut draw);
+        let Ok(lineage) = standing(&thread, draw.below(2) == 0) else {
+            continue;
+        };
+        let (has_runs, completion) = (draw.below(2) == 0, draw.below(2) == 0);
+        assert_eq!(
+            lineage.needs_owner(has_runs, completion),
+            lineage.delegated_child && has_runs && !completion,
+            "case {case}: {lineage:?}"
+        );
+    }
+}
+
+#[test]
+fn invariant_a_run_wakes_its_thread_asking_about_the_sender_only_for_an_agents_message() {
+    use crate::turns::admit::{automatic_wake, wakes};
+    let mut draw = Draw::new(0xAD31_0103);
+    for case in 0..CASES {
+        let sender = drawn_sender(&mut draw);
+        let (restart, notification, completion, scheduled) = (
+            draw.below(4) == 0,
+            draw.below(4) == 0,
+            draw.below(4) == 0,
+            draw.below(4) == 0,
+        );
+        assert_eq!(
+            automatic_wake(notification, completion, scheduled),
+            notification || completion || scheduled,
+            "case {case}"
+        );
+        let delegated = draw.below(2) == 0;
+        let mut asked = false;
+        let woken = wakes::<()>(restart, notification, completion, &sender, || {
+            asked = true;
+            Ok(delegated)
+        })
+        .unwrap();
+        let decided_before = restart || notification || completion;
+        assert_eq!(
+            woken,
+            decided_before || (sender.agent_sent() && delegated),
+            "case {case}"
+        );
+        assert_eq!(
+            asked,
+            !decided_before && sender.agent_sent(),
+            "case {case}: the delegation is read only when it decides"
+        );
+    }
+}
+
+#[test]
+fn invariant_a_message_queues_behind_the_active_run_or_a_declined_retrys_source_unless_it_steers() {
+    use crate::turns::admit::queue_behind;
+    let mut draw = Draw::new(0xAD31_0104);
+    for case in 0..CASES {
+        let runs = drawn_runs(&mut draw);
+        let active = runs.iter().find(|run| run["status"] == "running");
+        let steers = draw.below(3) == 0;
+        let declined = maybe(&mut draw, |draw| format!("r{}", draw.below(6)));
+        let behind = queue_behind(steers, &runs, active, declined.as_deref());
+        let expected = if steers {
+            None
+        } else {
+            active.or_else(|| {
+                declined
+                    .as_deref()
+                    .and_then(|source| runs.iter().find(|run| run["id"] == source))
+            })
+        };
+        assert_eq!(behind, expected, "case {case}");
+    }
+}
+
+#[test]
+fn invariant_a_retried_steer_queues_after_earlier_runs_and_moves_later_ones_back_one_place() {
+    use crate::turns::admit::{retry_position, shifted_behind};
+    let mut draw = Draw::new(0xAD31_0105);
+    for case in 0..CASES {
+        let queued = drawn_runs(&mut draw);
+        let after = draw.below(6) as i64;
+        let earlier: std::collections::HashSet<String> = (0..draw.below(3))
+            .map(|_| format!("m{}", draw.below(5)))
+            .collect();
+        let position = retry_position(&queued, after, &earlier);
+        let place = |run: &Map<String, Value>| {
+            run.get("queuePosition")
+                .and_then(Value::as_i64)
+                .unwrap_or_else(|| run["ordinal"].as_i64().unwrap_or(0))
+        };
+        let before: Vec<&Map<String, Value>> = queued
+            .iter()
+            .filter(|run| {
+                run["ordinal"]
+                    .as_i64()
+                    .is_some_and(|ordinal| ordinal <= after)
+                    || earlier.contains(run["userMessageId"].as_str().unwrap_or_default())
+            })
+            .collect();
+        assert_eq!(
+            position,
+            before.iter().map(|run| place(run)).max().unwrap_or(0) + 1,
+            "case {case}"
+        );
+        assert!(
+            before.iter().all(|run| place(run) < position),
+            "case {case}"
+        );
+
+        let released = draw.below(2) == 0;
+        let events = shifted_behind(ID, &queued, position, released, &iso(BASE));
+        let moved: Vec<&Map<String, Value>> =
+            queued.iter().filter(|run| place(run) >= position).collect();
+        assert_eq!(events.len(), moved.len(), "case {case}");
+        for (event, run) in events.iter().zip(moved) {
+            assert_eq!(event.kind, "run.updated", "case {case}");
+            assert_eq!(event.payload["id"], run["id"], "case {case}");
+            assert_eq!(
+                event.payload["queuePosition"],
+                json!(place(run) + 1),
+                "case {case}"
+            );
+            let held_after = event.payload.get("queueHeld") == Some(&json!(true));
+            assert_eq!(held_after, held(run) && !released, "case {case}");
+        }
+    }
+}
