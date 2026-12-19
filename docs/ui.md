@@ -331,7 +331,7 @@ As upstream's `UsagePage` (`tern-usage-view`). The sidebar footer's chart button
 
 ### Thread panel
 
-Upstream's thread details panel (`ThreadDetailsPanel.tsx`): the thread's session in one card, so it is not spread over a status bar, the composer and the top bar. It has upstream's content and behavior with a look of its own, as the user asked. tern has no bar along the bottom of the window. The card, its sections' headings and the task list are `tern-thread-panel-view`'s `card` and `tasks`, and the context section `tern-conversation-view`'s `context_usage`.
+Upstream's thread details panel (`ThreadDetailsPanel.tsx`): the thread's session in one card, so it is not spread over a status bar, the composer and the top bar. It has upstream's content and behavior with a look of its own, as the user asked. tern has no bar along the bottom of the window. The card, its sections' headings and the task list are `tern-thread-panel-view`'s `card` and `tasks`, the work space and Git sections `tern-git-view`'s `thread_panel`, the automations section `tern-scheduled-view`'s `thread_panel`, and the context section `tern-conversation-view`'s `context_usage`.
 
 - **Opening:** the top bar's square-menu button (upstream's `PanelLayoutControls` toggle) and Cmd-Shift-B (`threadPanel.toggle`) open it as a popover under the button, anchored at its right edge. Esc or a click elsewhere closes it. It shows for a thread or a new one, not on the settings page or the archive.
 - **Leaving:** an unpinned popover closes 100ms after the pointer leaves both the button and card, the pointer leaves the window, or the window loses focus. Moving back onto the button or card cancels the delay. An open menu or a focused text field inside the card holds it open.

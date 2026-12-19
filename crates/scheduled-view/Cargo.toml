@@ -1,6 +1,6 @@
 [package]
 name = "tern-scheduled-view"
-description = "Scheduled tasks views: the settings section and the form that creates and edits a task"
+description = "Scheduled tasks views: the settings section, the form that creates and edits a task, and the thread panel's automations section"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,7 @@
-//! Fakes of a thread's changes, of a folder's stashes and branches and of a
-//! server's source control settings, for tests and examples that run without a
-//! server or a repository. Behind the `testing` feature.
+//! Fakes of a thread's changes, of a folder's stashes, branches and status,
+//! of a thread's pull request and of a server's source control settings, for
+//! tests and examples that run without a server or a repository. Behind the
+//! `testing` feature.
 //!
 //! The patches were recorded with `git diff` in a scratch repository,
 //! between three commits that stand for the checkpoints before a thread's
@@ -10,8 +11,9 @@ use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 use tern_protocol::diff::TurnDiff;
 use tern_protocol::ids::RunId;
+use tern_protocol::pull_request::ThreadPullRequestLink;
 use tern_protocol::server::{ServerProvider, ServerSettings};
-use tern_protocol::vcs::VcsRef;
+use tern_protocol::vcs::{VcsRef, VcsStatus};
 
 use crate::branches::{self, Refs};
 use crate::changes::TurnChanges;
@@ -168,4 +170,52 @@ pub fn writer_providers() -> Vec<ServerProvider> {
         },
     ]))
     .unwrap_or_default()
+}
+
+/// A folder's status: the branch `feat/greeting`, two commits ahead of its
+/// upstream, with three files changed, or with none when `changed` is
+/// false. With no upstream, the branch is not on its remote yet.
+pub fn status(upstream: bool, changed: bool) -> VcsStatus {
+    let files: Vec<_> = ["src/main.rs", "src/greeting.rs", "README.md"]
+        .into_iter()
+        .filter(|_| changed)
+        .map(|path| json!({ "path": path }))
+        .collect();
+    serde_json::from_value(json!({
+        "isRepo": true,
+        "hasPrimaryRemote": true,
+        "isDefaultRef": false,
+        "refName": "feat/greeting",
+        "hasWorkingTreeChanges": changed,
+        "workingTree": {
+            "files": files,
+            "insertions": if changed { 24 } else { 0 },
+            "deletions": if changed { 7 } else { 0 },
+        },
+        "hasUpstream": upstream,
+        "aheadCount": 2,
+        "behindCount": 0,
+    }))
+    .unwrap_or_default()
+}
+
+/// The open pull request of a thread, as the server last read it.
+pub fn pull_request() -> Option<ThreadPullRequestLink> {
+    serde_json::from_value(json!({
+        "host": "github.com",
+        "repository": "acme/greeter",
+        "number": 42,
+        "url": "https://github.com/acme/greeter/pull/42",
+        "source": "thread",
+        "linkedAt": "2026-12-01T12:00:00.000Z",
+        "snapshot": {
+            "state": "open",
+            "title": "Greet the user by name",
+            "headBranch": "feat/greeting",
+            "baseBranch": "main",
+            "isDraft": false,
+            "updatedAt": "2026-12-01T12:00:00.000Z",
+        },
+    }))
+    .ok()
 }
