@@ -87,7 +87,7 @@ A push to `main` runs every job in `ci.yml` but **macos**: the merge queue alrea
 
 | The change touches | Jobs |
 | --- | --- |
-| `docs/`, Markdown files (the issue and pull request templates too), `LICENSE`, `.github/dependabot.yml`, `.gitignore`, `scripts/bundle-macos.sh` | none; `check` passes at once |
+| `docs/`, Markdown files (the issue and pull request templates too), the README's images in `.github/readme/`, `LICENSE`, `.github/dependabot.yml`, `.gitignore`, `scripts/bundle-macos.sh` | none; `check` passes at once |
 | `crates/server`, `crates/server-*` | lint, server, macos, bridge |
 | any other crate | lint, client-clippy, client-test, macos |
 | `bridge/` | bridge, server |
