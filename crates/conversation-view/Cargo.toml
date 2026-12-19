@@ -14,8 +14,8 @@ part = "view"
 
 [features]
 # Steps as an agent takes them, the lines a turn opens with, a plan,
-# answers, a turn's changes, approvals, the user's messages and a question,
-# with no thread behind them, for tests and the examples.
+# answers, a turn's changes, approvals, the user's messages, a question and
+# a queue, with no thread behind them, for tests and the examples.
 testing = []
 
 [dependencies]
