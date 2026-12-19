@@ -4,11 +4,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::message::{Message, MessageContent, MessageFooter};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -33,8 +31,8 @@ use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId, Tur
 use tern_protocol::mcp::McpSignInStartInput;
 use tern_protocol::thread::McpStartupFailure;
 use tern_protocol::thread::{
-    ApprovalDecision, CommandOutputFrame, PromptSuggestion, RuntimeRequestKind, ThreadHistoryPage,
-    ThreadStreamItem, TurnItem, UserInputQuestion,
+    ApprovalDecision, CommandOutputFrame, PromptSuggestion, ThreadHistoryPage, ThreadStreamItem,
+    TurnItem, UserInputQuestion,
 };
 
 use crate::l10n;
@@ -50,12 +48,13 @@ pub use rows::debug_mcp::{
     PROVIDER_THREAD as DEBUG_MCP_PROVIDER_THREAD, skills as debug_mcp_skills,
 };
 pub use tern_composer_view::catalog::{CatalogSource, CommandCatalog};
+use tern_conversation_view::changes as changes_card;
 use tern_conversation_view::find_marks::RowMarks;
 use tern_conversation_view::images;
 use tern_conversation_view::steps::{
     self, CommandText, Group, GroupShape, Need, Step, StepDetail, StepInput, StepRetry, StepSignIn,
 };
-use tern_conversation_view::{answers, turns, viewer};
+use tern_conversation_view::{answers, approvals, message_actions, turns, viewer};
 
 /// The key context of the composer's text, which takes the alternate send
 /// shortcut before the text field does.

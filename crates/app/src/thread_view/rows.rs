@@ -991,6 +991,45 @@ impl answers::Host for ThreadView {
     fn chat_diagrams(cx: &App) -> bool {
         prefs::get(cx).chat_diagrams
     }
+
+    fn fork(&mut self, thread: ThreadId, run: RunId, cx: &mut Context<Self>) {
+        cx.emit(ThreadViewEvent::Fork(thread, run));
+    }
+
+    fn link_clicked(href: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App) {
+        if menus::is_right_click(event) {
+            menus::note_link(href, cx)
+        } else {
+            crate::workspace::open_link(href, window, cx)
+        }
+    }
+}
+
+/// What the card of a turn's changes asks of the thread view.
+impl changes_card::Host for ThreadView {
+    fn show_changes(&mut self, turn_count: u64, cx: &mut Context<Self>) {
+        cx.emit(ThreadViewEvent::ShowChanges(turn_count));
+    }
+
+    fn counts(additions: u64, deletions: u64, cx: &App) -> AnyElement {
+        tern_git_view::changes_panel::counts(additions, deletions, cx).into_any_element()
+    }
+}
+
+/// What the approvals ask of the thread view.
+impl approvals::Host for ThreadView {
+    fn responding(&self, request: &RuntimeRequestId) -> bool {
+        self.responding.contains(request)
+    }
+
+    fn respond(
+        &mut self,
+        request: RuntimeRequestId,
+        decision: ApprovalDecision,
+        cx: &mut Context<Self>,
+    ) {
+        ThreadView::respond(self, request, decision, cx);
+    }
 }
 
 /// What the turn lines ask of the thread view.
@@ -1061,36 +1100,19 @@ fn render_row(
             steer,
             closing,
         } => {
-            let message = Message::new().id(id.clone());
             let target = menus::MessageTarget {
                 author: *author,
                 text: text.clone(),
                 fork: fork.clone(),
                 rewind: *rewind,
             };
-            let theme = cx.theme();
-            let copy = (!*streaming && !text.is_empty()).then(|| {
-                tern_ui::copy_feedback::CopyButton::new(
-                    SharedString::from(format!("copy-{id}")),
-                    t(cx).copy_tooltip,
-                    text.clone(),
-                )
-            });
-            // The actions and the time show while the pointer is on the
-            // message, as upstream's do. They keep their room, so the row's
-            // height does not change. With an id, the row repaints itself
-            // when the pointer comes or goes, without waiting for anything
-            // else to repaint it.
-            let actions = h_flex()
-                .id(SharedString::from(format!("actions-{id}")))
-                .invisible()
-                .group_hover(MESSAGE_GROUP, |style| style.visible());
-            let time = time
-                .clone()
-                .map(|time| div().px_1().text_color(theme.muted_foreground).child(time));
             let message = match author {
                 // The user's words are shown as typed, not read as Markdown.
                 Author::User => {
+                    let theme = cx.theme();
+                    let copy = message_actions::copy_button(id, text, *streaming, cx);
+                    let actions = message_actions::actions(id);
+                    let time = message_actions::time(time.clone(), cx);
                     let rewind = rewind.map(|turn_count| {
                         let (view, text) = (view.clone(), text.clone());
                         look::icon_button(
@@ -1349,79 +1371,20 @@ fn render_row(
                         })
                         .into_any_element()
                 }
-                Author::Assistant => {
-                    let fork = fork.clone().map(|(thread, run)| {
-                        let view = view.clone();
-                        look::icon_button(
-                            SharedString::from(format!("fork-{id}")),
-                            Lucide::GitFork,
-                            t(cx).fork_tooltip,
-                        )
-                        .on_click(move |_, _, cx| {
-                            let (thread, run) = (thread.clone(), run.clone());
-                            // The view outlives its list, so the update only fails while it closes.
-                            let _ = view
-                                .update(cx, |_, cx| cx.emit(ThreadViewEvent::Fork(thread, run)));
-                        })
-                    });
-                    message
-                        .content(
-                            MessageContent::new().bubble(
-                                Bubble::new().with_variant(BubbleVariant::Ghost).child(
-                                    // The answer's text sits a step under the
-                                    // foreground, as upstream's.
-                                    answers::markdown(
-                                        id.clone(),
-                                        text.clone(),
-                                        cx.theme().foreground.opacity(0.9),
-                                        *streaming,
-                                        view,
-                                        marks,
-                                        cx,
-                                    )
-                                    .on_link_click(|href, event, window, cx| {
-                                        if menus::is_right_click(event) {
-                                            menus::note_link(href, cx)
-                                        } else {
-                                            crate::workspace::open_link(href, window, cx)
-                                        }
-                                    })
-                                    .motion(answers::stream_fade(*streaming)),
-                                ),
-                            ),
-                        )
-                        // Only the answer that closes its response shows its
-                        // actions, as upstream's `showAssistantMeta`, and an
-                        // answer with nothing under it has no footer to keep
-                        // room for.
-                        .when(*closing || unfinished.is_some(), |this| {
-                            this.footer(
-                                MessageFooter::new()
-                                    .font_normal()
-                                    .children(unfinished.map(|status| {
-                                        h_flex()
-                                            .gap_1()
-                                            .px_1p5()
-                                            .h_5()
-                                            .rounded_full()
-                                            .bg(theme.warning.opacity(0.1))
-                                            .text_color(theme.warning)
-                                            .child(Icon::new(Lucide::CircleAlert).size_3())
-                                            .child(status)
-                                    }))
-                                    .when(*closing, |this| {
-                                        this.child(
-                                            actions
-                                                .gap_2()
-                                                .children(copy)
-                                                .children(fork)
-                                                .children(time),
-                                        )
-                                    }),
-                            )
-                        })
-                        .into_any_element()
-                }
+                Author::Assistant => answers::answer(
+                    answers::Answer {
+                        id,
+                        text,
+                        streaming: *streaming,
+                        fork,
+                        unfinished: *unfinished,
+                        time,
+                        closing: *closing,
+                    },
+                    view,
+                    marks,
+                    cx,
+                ),
             };
             menus::with_menu(message, id, target, view)
         }
@@ -1432,41 +1395,7 @@ fn render_row(
             files,
             additions,
             deletions,
-        } => {
-            let (view, turn_count) = (view.clone(), *turn_count);
-            let theme = cx.theme();
-            h_flex()
-                .child(
-                    h_flex()
-                        .id(id.clone())
-                        .gap_1p5()
-                        .h_7()
-                        .px_2p5()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .cursor_pointer()
-                        .hover(|style| style.bg(look::hover_fill(cx)).text_color(theme.foreground))
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(t(cx).show_changes_tooltip)
-                                .build(window, cx)
-                        })
-                        .child(Icon::new(Lucide::FileText).size_3p5())
-                        .child((t(cx).files_changed)(*files))
-                        .child(tern_git_view::changes_panel::counts(
-                            *additions, *deletions, cx,
-                        ))
-                        .on_click(move |_, _, cx| {
-                            // The view outlives its list, so the update only fails while it closes.
-                            let _ = view.update(cx, |_, cx| {
-                                cx.emit(ThreadViewEvent::ShowChanges(turn_count))
-                            });
-                        }),
-                )
-                .into_any_element()
-        }
+        } => changes_card::card(id, *turn_count, *files, *additions, *deletions, view, cx),
         Row::Work(group) => steps::render_group(index, group, expanded, view, cx),
         Row::Approval {
             request,
@@ -1477,7 +1406,7 @@ fn render_row(
             options,
             can_respond,
             ..
-        } => requests::approval_row(
+        } => approvals::approval_row(
             index,
             request,
             *kind,
@@ -1495,9 +1424,6 @@ fn render_row(
         Row::Working { since } => turns::working_line(since.as_ref(), view, cx),
     }
 }
-
-/// The hover group of a message, whose actions show while it is pointed at.
-pub(super) const MESSAGE_GROUP: &str = "message";
 
 /// An answer's Markdown as its row shows it, which find reads too, so their
 /// positions agree: context links as their labels, and the labels of its

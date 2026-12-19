@@ -1,11 +1,18 @@
 //! The conversation's views that stand apart from the thread view: the
-//! images it shows and their menu, the chips in a sent message's text, the image viewer, code blocks, Mermaid diagrams, the marks find leaves in the text, the file
-//! panel, the notice that a file could not open, the MCP servers settings
-//! section, the steps the agent took, the lines a turn opens with, the
-//! Markdown of answers and plans, the thread panel's context section, and the conversation's text. The thread view itself, with its rows, approvals and questions,
-//! stays in the app, where it meets the composer (see `docs/crates.md`).
+//! images it shows and their menu, the chips in a sent message's text, the
+//! image viewer, code blocks, Mermaid diagrams, the marks find leaves in the
+//! text, the file panel, the notice that a file could not open, the MCP
+//! servers settings section, the steps the agent took, the lines a turn
+//! opens with, the Markdown of answers and plans, an answer's row and what
+//! shows under a message, the card of what a turn changed, the approvals the
+//! provider waits on, the thread panel's context section, and the
+//! conversation's text. The thread view itself, with its rows, the user's
+//! messages and the questions, stays in the app, where it meets the composer
+//! (see `docs/crates.md`).
 
 pub mod answers;
+pub mod approvals;
+pub mod changes;
 pub mod code_block;
 pub mod context_usage;
 mod desktop;
@@ -15,6 +22,7 @@ pub mod images;
 pub mod markdown_style;
 pub mod mcp_servers;
 pub mod mermaid;
+pub mod message_actions;
 pub mod message_chips;
 pub mod notice;
 pub mod steps;

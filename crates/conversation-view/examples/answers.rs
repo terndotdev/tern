@@ -1,30 +1,42 @@
-//! The lines a turn opens with, a plan and an answer, with no thread:
+//! The lines a turn opens with, a plan, answers, a turn's changes and
+//! approvals, with no thread:
 //! `cargo run -p tern-conversation-view --example answers`.
 //!
 //! They are `tern_conversation_view::testing`'s: a folded turn and an open
 //! one, whose lines open and close on a click, the line of the turn under
 //! way, which Stop and Keep Working switch between counting and stopping,
-//! the plan, and the answer with its table, code and diagram. A code
-//! block's Run prints its command, as there is no terminal to run it in.
+//! the plan, the answer with its table, code and diagram, an answer that
+//! closes its response with copy, fork and its time under it while the
+//! pointer is on it, an answer that stopped, the card of what a turn
+//! changed, and approvals, whose buttons wait once pressed. A code block's
+//! Run, a fork, a link, the card and an approval's answer print what they
+//! would do, as there is no thread to do it in.
+
+use std::collections::HashSet;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
-use tern_conversation_view::answers;
 use tern_conversation_view::images::{ImageHost, Items, SentImages};
-use tern_conversation_view::testing::{self, TurnLine};
-use tern_conversation_view::turns;
+use tern_conversation_view::message_actions::MESSAGE_GROUP;
+use tern_conversation_view::testing::{self, Approval, TurnLine};
+use tern_conversation_view::{answers, approvals, changes, turns};
+use tern_protocol::ids::{RunId, RuntimeRequestId, ThreadId};
+use tern_protocol::thread::ApprovalDecision;
 use tern_ui::text;
 
-/// What the lines and the answer ask of: the turns and whether the run is
-/// being stopped. The window's content reads it while it draws, so it is an
-/// entity of its own, as the thread view is to its list.
+/// What the lines, the answers, the card and the approvals ask of: the
+/// turns, whether the run is being stopped and the answers on their way.
+/// The window's content reads it while it draws, so it is an entity of its
+/// own, as the thread view is to its list.
 struct Example {
     turns: Vec<TurnLine>,
     since: SharedString,
     stopping: bool,
     sent: SentImages,
+    approvals: Vec<Approval>,
+    responding: HashSet<RuntimeRequestId>,
 }
 
 impl Example {
@@ -34,11 +46,13 @@ impl Example {
             since: testing::working_since(),
             stopping: false,
             sent: SentImages::default(),
+            approvals: testing::approvals(),
+            responding: HashSet::new(),
         }
     }
 }
 
-/// The example's answer shows no images, so there is no viewer to open.
+/// The example's answers show no images, so there is no viewer to open.
 impl ImageHost for Example {
     fn open_viewer(&mut self, _: Items, _: usize, _: &mut Window, _: &mut Context<Self>) {}
 
@@ -76,6 +90,14 @@ impl answers::Host for Example {
     fn chat_diagrams(_: &App) -> bool {
         true
     }
+
+    fn fork(&mut self, thread: ThreadId, run: RunId, _: &mut Context<Self>) {
+        println!("Fork {} from {}", thread.as_str(), run.as_str());
+    }
+
+    fn link_clicked(href: &SharedString, _: &ClickEvent, _: &mut Window, _: &mut App) {
+        println!("Open {href}");
+    }
 }
 
 impl turns::Host for Example {
@@ -93,7 +115,50 @@ impl turns::Host for Example {
     }
 }
 
-/// The window's content: the lines, Stop, the plan and the answer.
+impl changes::Host for Example {
+    fn show_changes(&mut self, turn_count: u64, _: &mut Context<Self>) {
+        println!("Show what turn {turn_count} changed");
+    }
+
+    /// The counts as plain numbers, as the Changes tab is another
+    /// feature's.
+    fn counts(additions: u64, deletions: u64, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        h_flex()
+            .gap_1()
+            .child(
+                div()
+                    .text_color(theme.success)
+                    .child(format!("+{additions}")),
+            )
+            .child(
+                div()
+                    .text_color(theme.danger)
+                    .child(format!("−{deletions}")),
+            )
+            .into_any_element()
+    }
+}
+
+impl approvals::Host for Example {
+    fn responding(&self, request: &RuntimeRequestId) -> bool {
+        self.responding.contains(request)
+    }
+
+    fn respond(
+        &mut self,
+        request: RuntimeRequestId,
+        decision: ApprovalDecision,
+        cx: &mut Context<Self>,
+    ) {
+        println!("Answer {} with {decision:?}", request.as_str());
+        self.responding.insert(request);
+        cx.notify();
+    }
+}
+
+/// The window's content: the lines, Stop, the plan, the answers, the card
+/// and the approvals.
 struct Page {
     host: Entity<Example>,
     _observe: Subscription,
@@ -123,6 +188,12 @@ impl Page {
     }
 }
 
+/// An answer's row, in the hover group its actions show in, as the thread
+/// view's message menu puts it.
+fn in_message_group(id: &'static str, row: AnyElement) -> Stateful<Div> {
+    div().id(id).group(MESSAGE_GROUP).w_full().child(row)
+}
+
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.host.downgrade();
@@ -148,6 +219,66 @@ impl Render for Page {
                     cx.notify();
                 })
             });
+        let fork = Some(testing::fork());
+        let time = Some(SharedString::from(testing::ANSWER_TIME));
+        let closing = answers::answer(
+            answers::Answer {
+                id: &"closing".into(),
+                text: &testing::CLOSING_ANSWER.into(),
+                streaming: false,
+                fork: &fork,
+                unfinished: None,
+                time: &time,
+                closing: true,
+            },
+            &view,
+            None,
+            cx,
+        );
+        let (stopped_text, stopped_status) = testing::UNFINISHED_ANSWER;
+        let stopped = answers::answer(
+            answers::Answer {
+                id: &"stopped".into(),
+                text: &stopped_text.into(),
+                streaming: false,
+                fork: &None,
+                unfinished: Some(stopped_status),
+                time: &time,
+                closing: true,
+            },
+            &view,
+            None,
+            cx,
+        );
+        let turn = testing::CHANGES;
+        let card = changes::card(
+            &"changes".into(),
+            turn.turn_count,
+            turn.files,
+            turn.additions,
+            turn.deletions,
+            &view,
+            cx,
+        );
+        let approvals = example
+            .approvals
+            .iter()
+            .enumerate()
+            .map(|(index, approval)| {
+                approvals::approval_row(
+                    index,
+                    &approval.request,
+                    approval.kind,
+                    approval.prompt.as_ref(),
+                    approval.server,
+                    approval.reason.as_ref(),
+                    &approval.options,
+                    approval.can_respond,
+                    &view,
+                    cx,
+                )
+            })
+            .collect::<Vec<_>>();
         v_flex()
             .id("answers")
             .size_full()
@@ -178,6 +309,10 @@ impl Render for Page {
                 )
                 .motion(answers::stream_fade(false)),
             )
+            .child(in_message_group("closing-group", closing))
+            .child(card)
+            .child(in_message_group("stopped-group", stopped))
+            .children(approvals)
     }
 }
 
