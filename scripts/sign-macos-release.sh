@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Signs a tested tern.app for a release without rebuilding it, and packs the
 # disk image people install from (docs/release.md, "Signing in CI"):
-# - imports the certificate into a temporary keychain it deletes afterwards;
+# - imports the certificate into a temporary keychain it deletes afterwards,
+#   and puts that keychain on the keychain search list only while it signs;
 # - signs the nested code first, then the app, with the hardened runtime and a
 #   secure timestamp, and checks each signature: the certificate the platform
 #   table names, its chain up to the table's anchor, the runtime flag and the
@@ -121,7 +122,17 @@ fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/tern-sign.XXXXXX")"
 keychain="${MACOS_SIGNING_KEYCHAIN:-$work/signing.keychain-db}"
 created=""
+listed=""
+before=()
 cleanup() {
+	# The search list goes back first, so deleting the keychain cannot leave it
+	# changed.
+	if [[ -n "$listed" ]]; then
+		if ! security list-keychains -d user -s ${before[@]+"${before[@]}"} ||
+			[[ "$(search_list)" != "$(printf '%s\n' ${before[@]+"${before[@]}"})" ]]; then
+			echo "Could not put the keychain search list back as it was: $(tr '\n' ' ' <<<"$(printf '%s\n' ${before[@]+"${before[@]}"})")" >&2
+		fi
+	fi
 	if [[ -n "$created" ]] && ! security delete-keychain "$keychain"; then
 		echo "Could not delete the signing keychain $keychain; delete it with: security delete-keychain '$keychain'" >&2
 	fi
@@ -138,23 +149,23 @@ if [[ -e "$keychain" ]]; then
 	fail "$keychain already exists. Delete it or name a new keychain in MACOS_SIGNING_KEYCHAIN."
 fi
 password="$(openssl rand -hex 32)"
-before="$(search_list)"
+while IFS= read -r path; do
+	if [[ -n "$path" ]]; then
+		before+=("$path")
+	fi
+done < <(search_list)
 security create-keychain -p "$password" "$keychain"
 created=1
-# codesign finds the identity with --keychain, so the keychain stays off the
-# search list. Put the list back if creating the keychain added to it.
-if [[ "$(search_list)" != "$before" ]]; then
-	listed=()
-	while IFS= read -r path; do
-		listed+=("$path")
-	done <<<"$before"
-	security list-keychains -d user -s "${listed[@]}"
-	if [[ "$(search_list)" != "$before" ]]; then
-		fail 'Creating the signing keychain changed the keychain search list, and it could not be put back.'
-	fi
-fi
 security set-keychain-settings -lut 7200 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
+# codesign looks the identity up through the keychain search list even when
+# --keychain names the keychain, and answers "no identity found" for one off
+# the list. So the keychain goes first on the list while the script signs, and
+# cleanup puts the list back as it was.
+listed=1
+if ! security list-keychains -d user -s "$keychain" ${before[@]+"${before[@]}"}; then
+	fail 'Could not add the signing keychain to the keychain search list, which codesign needs to find the identity.'
+fi
 
 if ! python3 -c '
 import base64, os, sys
