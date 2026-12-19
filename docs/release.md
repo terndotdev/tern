@@ -8,15 +8,35 @@ How tern ships: the branch model, the steps of a release, and how the macOS app 
 - A release is the tag `v1.YYYYMMDD.N` on the commit that set that version ([Versions and releases](../CLAUDE.md#versions-and-releases)).
 - A fix after a release ships from `main`: the same day as the next `N`, otherwise in the next Saturday's release. Work on `main` that must not reach people yet stays behind an opt-in ([Git](git.md#size)), so a fix never needs a branch that leaves it out.
 - Between releases, builds from `main` carry the last release's version. They are not releases.
-- A release tag is never moved or deleted once pushed: the `release tags` ruleset blocks both, for admins too, and only a repository admin can create one ([Repository](repository.md#rulesets)). A release that went wrong is followed by a new one with the next `N`.
+- A release tag is never moved or deleted once pushed: the `release tags` ruleset blocks both, for admins too, and only a repository admin and the release app can create one ([Repository](repository.md#rulesets)). A release that went wrong is followed by a new one with the next `N`.
 
 ## Cutting a release
 
-Releases go out on Saturdays in Korea (KST).
+Releases go out on Saturdays in Korea (KST). A release takes one button, the `release` environment's approval and a review of the draft; the workflows do the rest ([CI](ci.md#cut-release-and-tag-release)).
 
 1. Open the milestone `1.YYYYMMDD.0`. Move what has not merged to the next Saturday's milestone.
-2. On the release day, run `./scripts/bump-version.sh` on a `chore/release-1.YYYYMMDD.N` branch. It dates the version with today in KST, so a bump made the day before names the wrong day. Open `chore(release): 1.YYYYMMDD.N` and merge it through the queue like any other pull request.
-3. Tag the commit the queue squashed for that pull request and push the tag:
+2. On the release day, run **Cut release** from Actions with `main` selected. It dates the version with today in KST, so a run the day before names the wrong day. It opens `chore(release): 1.YYYYMMDD.N` from `chore/release-1.YYYYMMDD.N` with auto-merge on, and the merge queue merges it once `check` and `codex-review` pass. The pull request needs no approving review: `main` requires none, and GitHub's extra approval for unattributed pull requests applies only to Copilot's and only where an approval is required. If Codex has not reviewed it within ten minutes of `check` passing, comment `@codex review` on it.
+3. When the queue lands it, **Tag release** creates the annotated tag `v1.YYYYMMDD.N` ("tern 1.YYYYMMDD.N") on the commit the queue squashed. The tag starts `release.yml`.
+4. `release.yml` validates the tag, builds and tests each enabled platform, and stages a prerelease draft ([CI](ci.md#release-workflow)). Approve the `release` environment when the run asks for it, so each platform's `sign` job can sign ([Signing in CI](#signing-in-ci)).
+5. Review the draft's files and notes, then publish it as [CI](ci.md#release-workflow) describes. Close the milestone.
+
+A same-day fix merges first, then repeats steps 2 to 5: `scripts/bump-version.sh` counts `N` up when the version already has today's date.
+
+Cut release refuses to start, and its run summary says what to do, when:
+
+- it runs on a branch other than `main`;
+- a release pull request, titled `chore(release): 1.YYYYMMDD.N` or from a `chore/release-1.*` branch, is already open: let it merge, or close it and delete its branch;
+- `main`'s head already carries a `v*` tag, so nothing new would ship;
+- `main`'s head is a release commit Tag release has not tagged yet: wait for that run, or read its summary.
+
+A run that stops later names the step in its summary, what it left behind, such as a branch with no pull request, and what to do next.
+
+### By hand
+
+When the release app is unavailable, a run stops at "Create the release app's token". Do its steps by hand, then go on from step 4:
+
+1. On the release day, run `./scripts/bump-version.sh` on a `chore/release-1.YYYYMMDD.N` branch from `main`. Open `chore(release): 1.YYYYMMDD.N` and merge it through the queue like any other pull request.
+2. Tag the commit the queue squashed for that pull request and push the tag. Only a repository admin can ([Repository](repository.md#rulesets)).
 
    ```sh
    git fetch origin
@@ -24,10 +44,7 @@ Releases go out on Saturdays in Korea (KST).
    git push origin v1.YYYYMMDD.N
    ```
 
-4. `release.yml` validates the tag, builds and tests each enabled platform, and stages a prerelease draft ([CI](ci.md#release-workflow)). Approve the `release` environment when the run asks for it, so each platform's `sign` job can sign ([Signing in CI](#signing-in-ci)).
-5. Review the draft's files and notes, then publish it as [CI](ci.md#release-workflow) describes. Close the milestone.
-
-A same-day fix merges first, then repeats steps 2 to 5: the script counts `N` up when the version already has today's date.
+Tag release also runs for a pull request opened by hand. When it stops at the app's token, tag by hand as above.
 
 ## macOS signing
 
@@ -100,7 +117,7 @@ Releases are signed in GitHub Actions, never on a maintainer's Mac, so every rel
   - `scripts/sign-release-checksums.sh`: writes `SHA256SUMS-macos`, its signature and `tern-release.asc`, and checks them against the exported key alone.
   - A missing secret, a failed notarization or a failed check fails the job with a message that names what is missing, and nothing is uploaded.
 - Pull requests, the merge queue and manual runs never enter the `release` environment and keep signing ad hoc.
-- The `release tags` ruleset blocks updating and deleting `v1.*` tags, so a tag stays on the commit that was tested and signed, and `release tag creation` lets only a repository admin create one ([Repository](repository.md#rulesets)).
+- The `release tags` ruleset blocks updating and deleting `v1.*` tags, so a tag stays on the commit that was tested and signed, and `release tag creation` lets only a repository admin and the release app create one ([Repository](repository.md#rulesets)).
 
 ## Where things stand
 
@@ -110,7 +127,8 @@ On 2026-12-19:
 - `READY_PLATFORMS` is `macos`. A tag run builds and smoke-tests the bundle, then the `sign` job signs, notarizes and packs `tern-macos-arm64.dmg` and stages it on a prerelease draft with `SHA256SUMS-macos`, its signature and `tern-release.asc` ([CI](ci.md#release-workflow)).
 - The signing credentials are in place. The Developer ID Application certificate and the App Store Connect API key exist. The OpenPGP release key exists, and `release-key` pins its fingerprint. The `release` environment holds the six secrets above ([Repository](repository.md#environments)).
 - What only the first signed tag shows is still to be confirmed on a clean Mac: the DMG downloaded in a browser opens without a Gatekeeper warning, `spctl` accepts it, and a Keychain item saved by the previous signed build stays readable after the update, with no new permission prompts.
-- The tag rulesets exist since 2026-12-19: `release tags` blocks updating and deleting `v1.*` tags, and `release tag creation` lets only a repository admin create one ([Repository](repository.md#rulesets)).
+- The tag rulesets exist since 2026-12-19: `release tags` blocks updating and deleting `v1.*` tags, and `release tag creation` lets only a repository admin create one ([Repository](repository.md#rulesets)). The release app joins it as a bypass actor once it exists.
+- Cut release and Tag release are in place (#1143). They need the release app and the `release-cut` environment, which a maintainer sets up ([Repository](repository.md#release-app)). Until then a run stops at the app's token, and releases are cut [by hand](#by-hand). The first run confirms that the app can turn on auto-merge, that Codex reviews the app's pull request, and that the app's tag starts `release.yml`.
 - The README's macOS install section says what people see on first launch of an image that is not notarized ([macOS에 설치하기](../README.md#macos에-설치하기)). Update it once a notarized release is out.
 - Tag runs do not build Linux packages (#729, #664).
 - The `curl` installer and in-app updater are #420. They add `tern-macos-arm64.zip`, `install-macos.sh` and `latest-macos.json` to the `macos` entry.

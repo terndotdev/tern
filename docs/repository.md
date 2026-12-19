@@ -33,7 +33,7 @@ The repository allows squash merges only. A squash takes the pull request's titl
 
 ## Rulesets
 
-Branches and release tags are guarded by repository rulesets, not by classic branch protection. No branch ruleset has a bypass actor, so an admin is held to them too, and `gh pr merge --admin` does not go around them. The one bypass is on `release tag creation`: a repository admin can create a release tag, and nobody else can. Once created, a release tag cannot be moved or deleted by anyone, admins included.
+Branches and release tags are guarded by repository rulesets, not by classic branch protection. No branch ruleset has a bypass actor, so an admin is held to them too, and `gh pr merge --admin` does not go around them. The one bypass is on `release tag creation`: a repository admin and the [release app](#release-app) can create a release tag, and nobody else can. Once created, a release tag cannot be moved or deleted by anyone, admins included.
 
 | Ruleset | Applies to | Rules |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ Branches and release tags are guarded by repository rulesets, not by classic bra
 | `branch names` | every branch but the ones listed | Blocks creating a branch, so only `main`, `feat/**`, `fix/**`, `refactor/**`, `chore/**`, `dependabot/**`, `crate-map` and the merge queue's `gh-readonly-queue/main/**` can be created. |
 | `linear history` | `feat/**`, `fix/**`, `refactor/**`, `chore/**` | No merge commits. Bring a branch up to date with a rebase, not a merge. |
 | `release tags` | tags `v1.*` | No update and no deletion, with no bypass, so a release tag stays on the commit that was tested and signed ([Releases](release.md#branches-and-tags)). |
-| `release tag creation` | tags `v1.*` | Blocks creating a tag, except for a repository admin, who bypasses it always. |
+| `release tag creation` | tags `v1.*` | Blocks creating a tag, except for a repository admin and the release app, which bypass it always. |
 
 - The queue writes its entries on `gh-readonly-queue/main/**`. Removing that from `branch names` makes the queue drop every pull request at once ([CI](ci.md#the-merge-queue)).
 - `crate-map` holds the README's crate map, which `.github/workflows/crate-map.yml` redraws after each push to `main`.
@@ -53,8 +53,21 @@ Branches and release tags are guarded by repository rulesets, not by classic bra
 - `release` holds the secrets that sign a release ([Releases](release.md#signing-in-ci)). Only `v*` tags can deploy to it, and a run waits for a required reviewer, a maintainer, who may approve their own run. Only the platform workflows' `sign` jobs name it, so pull requests, the merge queue and manual runs never read its secrets.
 - Its secrets are `MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_KEY`, `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER` and `RELEASE_SIGNING_PRIVATE_KEY`. Each is also kept outside GitHub, since no Developer ID certificate can be created once the Apple Developer Program membership ends.
 
+- `release-cut` holds the release app's credentials ([Release app](#release-app)). Only `main` can deploy to it, and it has no required reviewer: running **Cut release** is the maintainer's decision, and **Tag release** must tag the release commit as soon as it lands. Only `cut-release.yml`'s `cut` job and `tag-release.yml`'s `tag` job name it.
+- Its secrets are `RELEASE_APP_CLIENT_ID`, the app's client ID, and `RELEASE_APP_PRIVATE_KEY`, a private key generated for the app, in PEM. They are not repository secrets and not in `release`, so a signing job never holds them and a release job never holds the signing keys.
+
+## Release app
+
+A GitHub App, `tern release`, cuts releases for **Cut release** and **Tag release** ([Releases](release.md#cutting-a-release)). It exists because GitHub starts no workflow for what the built-in token does: a pull request the token opened would never run `check`, and a tag it pushed would never start `release.yml`.
+
+- It is owned by `terndotdev` and installed on `tern` only. It has no webhook and no user authorization.
+- Repository permissions: Contents read and write, to create the release branch, its commit and the tag; Pull requests read and write, to open the release pull request and turn on its auto-merge. Nothing else. Metadata read comes with every app.
+- Its client ID and private key are the `release-cut` environment's secrets ([Environments](#environments)). Each run creates a token for this repository alone, which expires within the hour.
+- It is the second bypass actor of `release tag creation`, so it can create a release tag. `release tags` gives it no bypass, so it can never move or delete one.
+- It never pushes to `main`. The release pull request merges through the queue like any other.
+
 ## GitHub Actions
 
 - The built-in token is read-only by default, and it cannot approve pull requests. A workflow asks for more in its own `permissions`, and only the jobs that need it get it ([CI](ci.md)).
-- Every action is allowed. Workflows refer to actions by major version tag, and Dependabot keeps them current. The release workflow pins `actions/download-artifact` by commit, since its draft job holds write access.
+- Every action is allowed. Workflows refer to actions by major version tag, and Dependabot keeps them current. The release workflow pins `actions/download-artifact` by commit, since its draft job holds write access, and the Cut release and Tag release workflows pin `actions/create-github-app-token` by commit, since it holds the release app's private key.
 - Dependabot opens security updates and grouped monthly version updates for cargo and GitHub Actions (`.github/dependabot.yml`).
