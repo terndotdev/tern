@@ -196,3 +196,38 @@ async fn a_refresh_finds_a_cli_installed_where_the_login_shell_now_looks() {
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     registry.close();
 }
+
+/// Anthropic's installer puts Claude Code in `~/.local/bin`, which the login shell may leave off
+/// `PATH`.
+#[tokio::test]
+async fn a_refresh_finds_a_cli_installed_off_path_without_a_new_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let installed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let found = installed.clone();
+    let mut driver = FakeDriver::new("fake", move |id, _| {
+        let mut row = ready("fake", id, "t");
+        row["installed"] = json!(found.load(Ordering::SeqCst));
+        row
+    });
+    driver.installed_off_path = installed.clone();
+    let driver = Arc::new(driver);
+    let registry = Registry::new(host(dir.path(), &json!({})).unwrap(), vec![driver.clone()]);
+    registry.start().await;
+    until(&registry, |list| {
+        row(list, "fake").is_some_and(|row| row["checkedAt"] == "t")
+    })
+    .await;
+    let list = registry.refresh_instance("fake").await;
+    assert_eq!(row(&list, "fake").unwrap()["installed"], false);
+    assert_eq!(driver.created.load(Ordering::SeqCst), 1);
+
+    installed.store(true, Ordering::SeqCst);
+    let list = registry.refresh_instance("fake").await;
+    assert_eq!(row(&list, "fake").unwrap()["installed"], true);
+    assert_eq!(driver.created.load(Ordering::SeqCst), 2);
+
+    // Found, so it is not built again.
+    registry.refresh_instance("fake").await;
+    assert_eq!(driver.created.load(Ordering::SeqCst), 2);
+    registry.close();
+}

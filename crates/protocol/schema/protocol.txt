@@ -2136,7 +2136,11 @@ type server::EnvironmentCapabilities (read) = {
 type server::EnvironmentDescriptor (read) = {
   environmentId: string
   label?: string | null
+  platform?: server::EnvironmentPlatform | null
   capabilities?: server::EnvironmentCapabilities
+}
+type server::EnvironmentPlatform (read) = {
+  os: string
 }
 type server::FavoriteChange (written) = {
   provider: string
@@ -2257,6 +2261,7 @@ type server::ServerProvider (read) = {
   enabled: bool
   installed: bool
   version?: string | null
+  binaryPath?: string | null
   status: server::ProviderStatus
   auth?: server::ProviderAuth | null
   message?: string | null

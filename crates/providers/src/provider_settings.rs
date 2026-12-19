@@ -266,6 +266,20 @@ pub fn binary_path(saved: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The binary a sign-in runs: the path the user saved, else the one the
+/// server says it runs, which is a full path when the server found it off
+/// `PATH`, as Anthropic's installer leaves Claude Code.
+pub fn run_binary(saved: Option<&Value>, provider: Option<&ServerProvider>) -> Option<String> {
+    binary_path(saved).or_else(|| {
+        provider?
+            .binary_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+    })
+}
+
 /// The saved instance, or a new one of `driver`, with its config.
 fn instance_with(saved: Option<&Value>, driver: &str) -> (Map<String, Value>, Map<String, Value>) {
     let instance = match saved {
@@ -1021,6 +1035,28 @@ fn claude_sdk(can_install: bool, install: Option<&InstallState>) -> Install {
             .flatten()
             .filter(|message| !message.trim().is_empty()),
     }
+}
+
+/// Whether Claude Code's card leaves out the Claude Agent SDK's row: once the
+/// SDK is installed, with nothing under way and nothing the server said, there
+/// is nothing left to do there.
+pub fn claude_sdk_settled(install: &Install) -> bool {
+    matches!(
+        install.line,
+        InstallLine::UsingLocal(_) | InstallLine::Managed(_)
+    ) && install.message.is_none()
+        && install
+            .actions
+            .iter()
+            .all(|action| *action == InstallAction::Remove)
+}
+
+/// Whether Claude Code's card offers the SDK's removal beside its refresh, as
+/// Google's card offers its own: the row that would offer it is out of the
+/// card, and the server can remove its copy. One the server found beside its
+/// adapter is not its to remove.
+pub fn claude_sdk_removal_in_header(install: &Install) -> bool {
+    claude_sdk_settled(install) && install.actions.contains(&InstallAction::Remove)
 }
 
 /// Whether a turn on a provider can go for want of the Claude Agent SDK.
@@ -2166,11 +2202,14 @@ mod tests {
         let row = install(Service::Claude, &claude, Some(&missing), false, true);
         assert_eq!(row.line, InstallLine::NotInstalled);
         assert_eq!(row.actions, vec![InstallAction::Install]);
+        assert!(!claude_sdk_settled(&row));
+        assert!(!claude_sdk_removal_in_header(&row));
         // A failed install offers itself again, with the server's words.
         let failed = installing(json!({ "phase": "failed", "message": "No network." }));
         let row = install(Service::Claude, &claude, Some(&failed), false, true);
         assert_eq!(row.actions, vec![InstallAction::RetryInstall]);
         assert_eq!(row.message.as_deref(), Some("No network."));
+        assert!(!claude_sdk_settled(&row));
         // The server's own copy can be removed, never updated: the server pins it.
         let installed = installing(json!({
             "phase": "succeeded", "version": "0.3.321", "installedVersion": "0.3.321", "canRemove": true,
@@ -2178,6 +2217,25 @@ mod tests {
         let row = install(Service::Claude, &claude, Some(&installed), false, true);
         assert_eq!(row.line, InstallLine::Managed(Some("v0.3.321".into())));
         assert_eq!(row.actions, vec![InstallAction::Remove]);
+        // Installed, the card leaves the row out, and its removal moves beside
+        // the card's refresh.
+        assert!(claude_sdk_settled(&row));
+        assert!(claude_sdk_removal_in_header(&row));
+        // A removal that failed brings the row back, with the server's words
+        // and the row's own remove button.
+        let unremoved = installing(json!({
+            "phase": "succeeded", "installedVersion": "0.3.321", "canRemove": true,
+            "message": "Could not remove it.",
+        }));
+        let row = install(Service::Claude, &claude, Some(&unremoved), false, true);
+        assert!(!claude_sdk_settled(&row));
+        assert!(!claude_sdk_removal_in_header(&row));
+        // Unless the server has something to say, such as a failed removal.
+        let unsaid = installing(json!({
+            "phase": "succeeded", "installedVersion": "0.3.321", "message": "Could not remove it.",
+        }));
+        let row = install(Service::Claude, &claude, Some(&unsaid), false, true);
+        assert!(!claude_sdk_settled(&row));
         // One the server found beside its adapter is used as it is.
         let local = installing(
             json!({ "installedVersion": "0.3.321", "source": "local", "canRemove": true }),
@@ -2185,6 +2243,12 @@ mod tests {
         let row = install(Service::Claude, &claude, Some(&local), false, true);
         assert_eq!(row.line, InstallLine::UsingLocal(Some("v0.3.321".into())));
         assert!(row.actions.is_empty());
+        assert!(claude_sdk_settled(&row));
+        assert!(!claude_sdk_removal_in_header(&row));
+        // An install under way shows.
+        let downloading = installing(json!({ "phase": "downloading", "downloadedBytes": 10 }));
+        let row = install(Service::Claude, &claude, Some(&downloading), false, true);
+        assert!(!claude_sdk_settled(&row));
         // A server that does not install it shows no row.
         let older = provider("claudeAgent", "claudeAgent", json!({ "status": "ready" }));
         assert!(!shows_runtime(
@@ -2386,6 +2450,27 @@ mod tests {
             "Switch to s•••@example.com"
         );
         assert_eq!(mask_email_in("Switch to Work", None), "Switch to Work");
+    }
+
+    #[test]
+    fn a_sign_in_runs_the_saved_path_else_the_one_the_server_found() {
+        let found = provider(
+            "claudeAgent",
+            "claudeAgent",
+            json!({ "binaryPath": "/Users/me/.local/bin/claude" }),
+        );
+        let saved = json!({ "config": { "binaryPath": " /opt/claude " } });
+        assert_eq!(
+            run_binary(Some(&saved), Some(&found)).as_deref(),
+            Some("/opt/claude")
+        );
+        assert_eq!(
+            run_binary(None, Some(&found)).as_deref(),
+            Some("/Users/me/.local/bin/claude")
+        );
+        let older = provider("claudeAgent", "claudeAgent", json!({}));
+        assert_eq!(run_binary(None, Some(&older)), None);
+        assert_eq!(run_binary(None, None), None);
     }
 
     #[test]

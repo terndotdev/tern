@@ -12,6 +12,7 @@
 mod account_dialog_tests;
 pub mod accounts;
 mod add_account;
+mod claude_install;
 mod navigation;
 mod order;
 mod registrations;
@@ -145,6 +146,7 @@ impl ProvidersView {
             }),
         );
         subscriptions.push(cx.observe_global::<host::AccountsShown>(|_, cx| cx.notify()));
+        subscriptions.push(cx.observe_global::<host::ClaudeInstallShown>(|_, cx| cx.notify()));
         // Placeholders in the language the user picks.
         subscriptions.push(cx.observe_global_in::<Prefs>(window, |this, window, cx| {
             let automatic = t(cx).automatic;
@@ -774,6 +776,25 @@ impl ProvidersView {
             && !(service == Service::Google
                 && google_mode == GoogleMode::Existing
                 && !provider.is_some_and(settings::signs_in_through_server));
+        // With the Claude Agent SDK's row out of the card, its removal sits by
+        // the refresh, as Google's does.
+        let sdk_removal = provider
+            .filter(|provider| {
+                service == Service::Claude
+                    && primary
+                    && settings::shows_runtime(
+                        service,
+                        settings::codex_mode(saved),
+                        google_mode,
+                        provider,
+                    )
+            })
+            .is_some_and(|provider| {
+                let custom = settings::binary_path(saved).is_some();
+                let install =
+                    settings::install(service, provider, setup.install.as_ref(), custom, enabled);
+                settings::claude_sdk_removal_in_header(&install)
+            });
         let switch_saved = saved.cloned();
         let switch_id = id.clone();
         let switch_driver = driver.clone();
@@ -878,6 +899,28 @@ impl ProvidersView {
                             }
                         }),
                     )
+                    .when(sdk_removal, |this| {
+                        let id = id.clone();
+                        this.child(
+                            look::icon_button(
+                                SharedString::from(format!("remove-sdk-{id}")),
+                                Lucide::Trash,
+                                pt.claude_sdk_remove,
+                            )
+                            .disabled(busy)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.install_action(
+                                        service,
+                                        id.clone(),
+                                        InstallAction::Remove,
+                                        window,
+                                        cx,
+                                    )
+                                },
+                            )),
+                        )
+                    })
                     .when(service == Service::Google && primary, |this| {
                         let id = id.clone();
                         let server = AccountServer::new(state, Some(&id));
@@ -948,7 +991,7 @@ impl ProvidersView {
                 rows.push(self.google_mode_row(&id, saved, google_mode, busy, cx));
             }
             if settings::shows_runtime(service, codex_mode, google_mode, provider) {
-                rows.push(
+                rows.extend(
                     self.runtime_row(service, &id, provider, &setup, saved, enabled, busy, cx),
                 );
             }
@@ -1253,7 +1296,7 @@ impl ProvidersView {
         enabled: bool,
         busy: bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let pt = pt(cx);
         let custom = settings::binary_path(saved).is_some();
         let install = settings::install(service, provider, setup.install.as_ref(), custom, enabled);
@@ -1261,6 +1304,9 @@ impl ProvidersView {
         // Claude Code's row is the Claude Agent SDK, which the server
         // installs for its adapter; Claude Code itself is the user's own.
         let sdk = service == Service::Claude;
+        if sdk && settings::claude_sdk_settled(&install) {
+            return None;
+        }
         let line: SharedString = if old_server {
             pt.old_server.into()
         } else {
@@ -1389,7 +1435,7 @@ impl ProvidersView {
         } else {
             (pt.runtime, pt.runtime_help)
         };
-        row(
+        Some(row(
             label,
             v_flex()
                 .gap_0p5()
@@ -1399,7 +1445,7 @@ impl ProvidersView {
             controls.into_any_element(),
             (!notes.is_empty()).then(|| v_flex().gap_1p5().children(notes).into_any_element()),
             cx,
-        )
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1422,6 +1468,16 @@ impl ProvidersView {
         let busy = busy || (service == Service::Claude && host::claude_add_shown(cx).is_some());
         let state = shown(cx);
         let saved_binary = state.as_ref().and_then(|state| saved_path(state, service));
+        if let Some(state) = state.as_ref().filter(|_| {
+            service == Service::Claude
+                && tern_providers::claude_install::offered(
+                    provider,
+                    enabled,
+                    saved_binary.as_deref(),
+                )
+        }) {
+            return claude_install::account_row(state, cx);
+        }
         let registrations = state.as_ref().and_then(|state| {
             let auth = setup.auth.as_ref()?;
             let accounts = auth.accounts.as_deref()?;
@@ -1489,10 +1545,8 @@ impl ProvidersView {
                     settings::login_command(service, saved_binary.as_deref()).unwrap_or_default();
                 help_text(&(pt.sign_in_with_cli)(&command), cx)
             }
-            AccountLine::NeedsClaudeCode if saved_binary.is_some() => {
-                help_text(pt.claude_cli_fix_path, cx)
-            }
-            AccountLine::NeedsClaudeCode => help_text(pt.claude_cli_install, cx),
+            // Without a path the user set, the install's row shows instead.
+            AccountLine::NeedsClaudeCode => help_text(pt.claude_cli_fix_path, cx),
             AccountLine::Unknown => help_text(pt.sign_in_unknown, cx),
             AccountLine::ExternalSetup => help_text(pt.external_setup, cx),
         };
@@ -1622,7 +1676,7 @@ impl ProvidersView {
             );
         }
         row(
-            pt.account,
+            pt.sign_in_status,
             line,
             controls.into_any_element(),
             (!extra.is_empty()).then(|| v_flex().gap_2().children(extra).into_any_element()),

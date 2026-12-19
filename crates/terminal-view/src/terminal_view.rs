@@ -111,6 +111,9 @@ fn to_hsla([r, g, b]: [u8; 3]) -> Hsla {
 pub enum TerminalEvent {
     /// The shell ended, so its tab goes.
     Exited,
+    /// A command started in the shell, or the last one ended, as the server
+    /// sees the shell's processes.
+    CommandRunning(bool),
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -162,6 +165,8 @@ pub struct TerminalView {
     /// A command typed once the shell first shows, as upstream's sign-in
     /// terminal types the login command.
     typed_on_start: Option<String>,
+    /// Whether the server last said a command runs in the shell.
+    command_running: bool,
     /// Find in the screen and the history, while its bar is open.
     find: Option<Find>,
 }
@@ -205,6 +210,7 @@ impl TerminalView {
             scroll_rest: 0.,
             provider_instance: None,
             typed_on_start: None,
+            command_running: false,
             find: None,
         }
     }
@@ -307,9 +313,18 @@ impl TerminalView {
             AttachEvent::Exited { .. } | AttachEvent::Closed => cx.emit(TerminalEvent::Exited),
             AttachEvent::Error { message } => self.status = Status::Failed(message.into()),
             AttachEvent::Cleared => self.emulator.reset(),
-            AttachEvent::Activity { cols, rows, .. } => {
+            AttachEvent::Activity {
+                has_running_subprocess,
+                cols,
+                rows,
+                ..
+            } => {
                 // The PTY takes the smallest size of everyone who has it open.
                 self.follow_pty_size(cols, rows);
+                if self.command_running != has_running_subprocess {
+                    self.command_running = has_running_subprocess;
+                    cx.emit(TerminalEvent::CommandRunning(has_running_subprocess));
+                }
             }
             AttachEvent::Other => return,
         }

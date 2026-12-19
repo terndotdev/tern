@@ -2,6 +2,8 @@
 //! Claude Code runs with (`createClaudeAdapterV2`: `mergeClaudeProcessEnvironment`, then
 //! `makeClaudeEnvironment`, in `provider/Drivers/ClaudeHome.ts`).
 
+pub mod binary;
+
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
@@ -39,7 +41,8 @@ const ENTRYPOINT: &str = "tern";
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub enabled: bool,
-    /// `binaryPath` with a leading `~` expanded.
+    /// `binaryPath` with a leading `~` expanded, or the `claude` [`binary::lookup`] found when
+    /// the user set none.
     pub binary_path: String,
     pub home_path: String,
     pub launch_args: String,
@@ -91,7 +94,15 @@ pub fn resolve(
     let binary = trimmed("binaryPath");
     let settings = Settings {
         enabled: config["enabled"].as_bool().unwrap_or(true),
-        binary_path: node::expand_home(if binary.is_empty() { "claude" } else { &binary }, &home),
+        binary_path: if binary::is_default(&binary) {
+            binary::lookup(
+                host.get("PATH").map(String::as_str),
+                native_home(host),
+                binary::runnable,
+            )
+        } else {
+            node::expand_home(&binary, &home)
+        },
         home_path: trimmed("homePath"),
         launch_args: text("launchArgs"),
         auto_compact_window: trimmed("autoCompactWindow"),
@@ -120,6 +131,14 @@ pub fn resolve(
         claude_home,
         custom_home,
     })
+}
+
+/// The home folder Anthropic's installer puts `claude` under: `HOME`, else on Windows
+/// `USERPROFILE`.
+pub fn native_home(host: &HashMap<String, String>) -> &str {
+    host.get("HOME")
+        .or_else(|| host.get("USERPROFILE").filter(|_| cfg!(windows)))
+        .map_or("", String::as_str)
 }
 
 /// `mergeClaudeProcessEnvironment`: the host's environment without what ties a `claude` to a
@@ -277,6 +296,30 @@ mod tests {
         // A leftover setting that kept an instance on the bridge's adapter is ignored.
         let bridged = json!({ "driver": "claudeAgent", "config": { "adapter": "bridge" } });
         assert!(resolve("claude-old", &bridged, &host(home)).is_some());
+    }
+
+    #[test]
+    fn claude_from_the_installer_is_found_off_path_but_a_set_path_stays() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().to_str().unwrap();
+        let native = binary::native_install(home).unwrap();
+        std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+        std::fs::write(&native, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&native, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let found = |binary: &str| {
+            let entry = json!({ "driver": "claudeAgent", "config": { "binaryPath": binary } });
+            resolve("claudeAgent", &entry, &host(home))
+                .unwrap()
+                .settings
+                .binary_path
+        };
+        assert_eq!(found(""), native.display().to_string());
+        assert_eq!(found("claude"), native.display().to_string());
+        assert_eq!(found("/missing/claude"), "/missing/claude");
     }
 
     #[test]

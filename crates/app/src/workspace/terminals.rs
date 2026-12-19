@@ -485,6 +485,7 @@ impl Workspace {
                     this.refocus_after_terminal = Some(Refocus::Panel);
                 }
             }
+            TerminalEvent::CommandRunning(_) => {}
         });
         server
             .terminals
@@ -503,7 +504,10 @@ impl Workspace {
         event: AttachEvent,
         cx: &mut Context<Self>,
     ) {
-        if let Some(view) = self.claude_add_terminal(from, &thread, &terminal) {
+        if let Some(view) = self
+            .claude_add_terminal(from, &thread, &terminal)
+            .or_else(|| self.claude_install_terminal(from, &thread, &terminal))
+        {
             view.update(cx, |view, cx| view.receive(event, cx));
             return;
         }

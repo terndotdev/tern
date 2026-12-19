@@ -645,6 +645,7 @@ mod tests {
         config.environment = Some(EnvironmentDescriptor {
             environment_id: "scratch".into(),
             label: None,
+            platform: None,
             capabilities: EnvironmentCapabilities {
                 new_thread_defaults: true,
                 ..EnvironmentCapabilities::default()

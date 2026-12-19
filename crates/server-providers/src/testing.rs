@@ -5,7 +5,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
@@ -41,6 +41,8 @@ pub struct FakeDriver {
     pub auth: Option<(String, Arc<dyn Authenticator>)>,
     /// The config an instance must have, when the driver checks it.
     pub config: Option<ConfigCheck>,
+    /// What every instance's [`Instance::cli_installed_since`] says.
+    pub installed_off_path: Arc<AtomicBool>,
 }
 
 impl FakeDriver {
@@ -63,6 +65,7 @@ impl FakeDriver {
             model_refreshes: Arc::default(),
             auth: None,
             config: None,
+            installed_off_path: Arc::default(),
         }
     }
 
@@ -154,6 +157,7 @@ struct FakeInstance {
     snapshot: Arc<ManagedSnapshot>,
     auth: Option<Arc<AuthFlow>>,
     models: Arc<AtomicUsize>,
+    installed_off_path: Arc<AtomicBool>,
 }
 
 impl Instance for FakeInstance {
@@ -168,6 +172,10 @@ impl Instance for FakeInstance {
     fn refresh_models(&self) -> Option<BoxFuture<'static, Result<(), String>>> {
         self.models.fetch_add(1, Ordering::SeqCst);
         Some(Box::pin(async { Ok(()) }))
+    }
+
+    fn cli_installed_since(&self) -> bool {
+        self.installed_off_path.load(Ordering::SeqCst)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -207,12 +215,14 @@ impl Driver for FakeDriver {
             AuthFlow::new(&input.instance_id, binding, authenticator.clone())
         });
         let models = self.model_refreshes.clone();
+        let installed_off_path = self.installed_off_path.clone();
         let snapshot = ManagedSnapshot::new(&input.instance_id, check, input.host);
         Box::pin(async move {
             Ok(Arc::new(FakeInstance {
                 snapshot,
                 auth,
                 models,
+                installed_off_path,
             }) as Arc<dyn Instance>)
         })
     }

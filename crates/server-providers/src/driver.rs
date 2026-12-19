@@ -94,6 +94,11 @@ pub trait Instance: Send + Sync + 'static {
     fn auth(&self) -> Option<Arc<AuthFlow>> {
         None
     }
+    /// Whether its CLI, which it did not find when it was built, is now somewhere the driver
+    /// looks besides `PATH`, so building it again finds it.
+    fn cli_installed_since(&self) -> bool {
+        false
+    }
     /// Stops what the instance runs; called once it leaves the registry.
     fn close(&self) {}
     /// The instance as its driver's own type, for what only that driver serves.

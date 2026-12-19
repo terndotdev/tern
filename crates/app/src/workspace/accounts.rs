@@ -838,19 +838,19 @@ impl Workspace {
         .detach();
     }
 
-    /// The Claude Code binary the user set for the default instance on the
-    /// first server on this Mac, or `claude` on their `PATH`.
+    /// The Claude Code binary of the default instance on the first server on
+    /// this Mac: the one the user set, else the one the server found, else
+    /// `claude` on their `PATH`.
     fn claude_binary(&self) -> String {
         self.servers
             .iter()
             .filter(|(key, _)| local_server::is_loopback(key.origin()))
             .find_map(|(_, server)| server.config.as_ref())
             .and_then(|config| {
-                provider_settings::binary_path(
-                    config
-                        .settings
-                        .provider_instances
-                        .get(Service::Claude.default_instance()),
+                let instance = Service::Claude.default_instance();
+                provider_settings::run_binary(
+                    config.settings.provider_instances.get(instance),
+                    provider_settings::provider(&config.providers, instance),
                 )
             })
             .unwrap_or_else(|| "claude".to_owned())
@@ -906,7 +906,13 @@ impl Workspace {
             let config = server.config.as_ref();
             let instance = Service::Claude.default_instance();
             let saved = config.and_then(|config| config.settings.provider_instances.get(instance));
-            let binary = provider_settings::binary_path(saved);
+            let found = provider_settings::provider(
+                config
+                    .map(|config| config.providers.as_slice())
+                    .unwrap_or_default(),
+                instance,
+            );
+            let binary = provider_settings::run_binary(saved, found);
             let login = provider_settings::login_command(Service::Claude, binary.as_deref())?;
             let path = profiles::profile_path(folder).ok()?;
             let command = folders::in_folder(&path, &login);
@@ -924,6 +930,7 @@ impl Workspace {
             });
             let events = cx.subscribe(&view, |this, _, event, cx| match event {
                 TerminalEvent::Exited => this.add_terminal_exited(cx),
+                TerminalEvent::CommandRunning(_) => {}
             });
             Some((
                 AddTerminal {

@@ -123,7 +123,8 @@ pub struct ProviderStrings {
     pub unavailable_detail: &'static str,
     pub not_installed_detail: &'static str,
     pub old_server: &'static str,
-    pub account: &'static str,
+    /// The row that says who a provider is signed in to.
+    pub sign_in_status: &'static str,
     pub codex_workspace_unavailable: &'static str,
     pub codex_identity_unverified: &'static str,
     pub codex_changed: &'static str,
@@ -182,7 +183,12 @@ pub struct ProviderStrings {
     pub claude_cli_missing: &'static str,
     /// With the path the user set.
     pub claude_cli_missing_at: fn(&str) -> String,
-    pub claude_cli_install: &'static str,
+    pub claude_code_install_consent: fn(Option<&str>) -> String,
+    pub copy_install_command: &'static str,
+    pub claude_code_installing: &'static str,
+    pub claude_code_looking: &'static str,
+    pub claude_code_not_found: &'static str,
+    pub check_again: &'static str,
     pub claude_cli_fix_path: &'static str,
     pub claude_sdk: &'static str,
     pub claude_sdk_help: &'static str,
@@ -332,7 +338,7 @@ static EN: Text = Text {
         unavailable_detail: "It failed its startup checks.",
         not_installed_detail: "The server did not find its CLI on PATH.",
         old_server: "Update the server to set this provider up here.",
-        account: "Account",
+        sign_in_status: "Sign-in status",
         codex_workspace_unavailable: "Could not access this ChatGPT workspace. Check its sharing permission and try again.",
         codex_identity_unverified: "Could not verify this ChatGPT account and workspace. Sign in again.",
         codex_changed: "The ChatGPT connection changed. Choose the account again.",
@@ -397,16 +403,29 @@ static EN: Text = Text {
         remove_runtime: "Remove Downloaded Runtime",
         remove_runtime_title: "Remove the downloaded runtime?",
         remove_runtime_body: "Sign-ins and thread history are kept.",
-        claude_cli_missing: "Claude Code was not found. The Claude Agent SDK does not include it. Install it on the server's computer, then refresh, or set its path below.",
+        claude_cli_missing: "Claude Code was not found. The Claude Agent SDK does not include it. Install it below, or set its path.",
         claude_cli_missing_at: |path| {
             format!(
                 "Claude Code was not found at `{path}`. Correct the path below, or clear it to look on PATH."
             )
         },
-        claude_cli_install: "Claude Code signs in, so install it first. With Homebrew, run `brew install --cask claude-code`.",
+        claude_code_install_consent: |server| {
+            let place = match server {
+                Some(server) => format!("{server}'s computer"),
+                None => "this computer".to_owned(),
+            };
+            format!(
+                "Claude Code signs in, so install it first. Installing opens a terminal on {place} and runs Anthropic's official installer from claude.ai."
+            )
+        },
+        copy_install_command: "Copy Command",
+        claude_code_installing: "Installing Claude Code in the terminal below. When it finishes, tern looks for it again.",
+        claude_code_looking: "Looking for Claude Code…",
+        claude_code_not_found: "The installer ended, but Claude Code was still not found. Check the terminal for what went wrong, then try again. Or install it yourself: with Homebrew, run `brew install --cask claude-code`.",
+        check_again: "Check Again",
         claude_cli_fix_path: "Claude Code signs in, so correct its path first.",
         claude_sdk: "Claude Agent SDK",
-        claude_sdk_help: "Anthropic's SDK that tern runs Claude Code with. The server installs it when you need it. Install Claude Code separately.",
+        claude_sdk_help: "Anthropic's SDK that tern runs Claude Code with. The server installs it when you need it. It does not include Claude Code.",
         claude_sdk_checking: "Checking the SDK…",
         claude_sdk_local: |version| match version {
             Some(version) => format!("Uses the SDK in the Claude adapter's folder. {version}"),
@@ -614,7 +633,7 @@ static KO: Text = Text {
         unavailable_detail: "시작 점검을 통과하지 못했어요.",
         not_installed_detail: "서버가 PATH에서 CLI를 찾지 못했어요.",
         old_server: "여기서 설정하려면 서버를 업데이트하세요.",
-        account: "계정",
+        sign_in_status: "로그인 상태",
         codex_workspace_unavailable: "ChatGPT 워크스페이스에 접근할 수 없어요. 공유 권한을 확인한 뒤 다시 시도하세요.",
         codex_identity_unverified: "ChatGPT 계정과 워크스페이스를 확인할 수 없어요. 다시 로그인하세요.",
         codex_changed: "ChatGPT 연결이 바뀌었어요. 계정을 다시 선택하세요.",
@@ -679,16 +698,29 @@ static KO: Text = Text {
         remove_runtime: "다운받은 런타임 삭제",
         remove_runtime_title: "다운받은 런타임을 삭제할까요?",
         remove_runtime_body: "로그인과 스레드 기록은 남아요.",
-        claude_cli_missing: "Claude Code를 찾지 못했어요. Claude Agent SDK에는 들어 있지 않아요. 서버 컴퓨터에 설치한 뒤 새로고침하거나 아래에서 경로를 정하세요.",
+        claude_cli_missing: "Claude Code를 찾지 못했어요. Claude Agent SDK에는 들어 있지 않아요. 아래에서 설치하거나 경로를 정하세요.",
         claude_cli_missing_at: |path| {
             format!(
                 "`{path}`에서 Claude Code를 찾지 못했어요. 아래에서 경로를 고치거나, 경로를 지워 PATH에서 찾게 하세요."
             )
         },
-        claude_cli_install: "로그인하려면 먼저 Claude Code를 설치하세요. Homebrew에서는 `brew install --cask claude-code`를 실행하세요.",
+        claude_code_install_consent: |server| {
+            let place = match server {
+                Some(server) => format!("{server} 서버 컴퓨터"),
+                None => "이 컴퓨터".to_owned(),
+            };
+            format!(
+                "로그인하려면 먼저 Claude Code를 설치하세요. 설치하면 {place}에서 터미널을 열고 claude.ai의 Anthropic 공식 설치 프로그램을 실행해요."
+            )
+        },
+        copy_install_command: "명령어 복사",
+        claude_code_installing: "아래 터미널에서 Claude Code를 설치하는 중이에요. 끝나면 tern이 다시 찾아요.",
+        claude_code_looking: "Claude Code를 찾는 중…",
+        claude_code_not_found: "설치 프로그램은 끝났지만 Claude Code를 아직 찾지 못했어요. 터미널에서 무엇이 잘못됐는지 확인한 뒤 다시 시도하세요. 직접 설치해도 돼요. Homebrew에서는 `brew install --cask claude-code`를 실행하세요.",
+        check_again: "다시 확인",
         claude_cli_fix_path: "로그인하려면 먼저 Claude Code 경로를 고치세요.",
         claude_sdk: "Claude Agent SDK",
-        claude_sdk_help: "tern이 Claude Code를 실행할 때 쓰는 Anthropic의 SDK예요. 필요할 때 서버가 설치해요. Claude Code는 따로 설치하세요.",
+        claude_sdk_help: "tern이 Claude Code를 실행할 때 쓰는 Anthropic의 SDK예요. 필요할 때 서버가 설치해요. Claude Code는 들어 있지 않아요.",
         claude_sdk_checking: "SDK를 확인하는 중…",
         claude_sdk_local: |version| match version {
             Some(version) => format!("Claude 어댑터 폴더에 있는 SDK를 써요. {version}"),
@@ -720,8 +752,8 @@ static KO: Text = Text {
         claude_sdk_unreachable: "npm 레지스트리에서 Claude Agent SDK를 다운받지 못했어요. 네트워크 연결과 프록시 설정을 확인한 뒤 다시 시도하세요.",
         claude_sdk_checksum: "다운받은 파일이 tern이 확인하는 체크섬과 달라서 설치하지 않았어요. 다시 시도하세요. 계속 그러면 네트워크에서 파일이 바뀌고 있는 거예요.",
         claude_sdk_disk_full: "Claude Agent SDK를 설치할 디스크 공간이 부족해요. 공간을 비운 뒤 다시 시도하세요.",
-        claude_sdk_remove: "SDK 삭제",
-        claude_sdk_remove_title: "Claude Agent SDK를 삭제할까요?",
+        claude_sdk_remove: "SDK 제거",
+        claude_sdk_remove_title: "Claude Agent SDK를 제거할까요?",
         claude_sdk_remove_body: "다시 설치할 때까지 Claude Code를 실행할 수 없어요. 로그인과 스레드 기록은 남아요.",
         claude_sdk_install_title: "Claude Agent SDK를 설치할까요?",
         claude_sdk_install_then_send: "Claude Code를 실행하려면 필요해요. 설치가 끝나면 메시지를 보내요.",
@@ -830,7 +862,11 @@ static KO: Text = Text {
 /// The Claude accounts tern keeps, in the settings, the thread panel and a
 /// usage limit notice.
 pub struct AccountStrings {
+    /// The accounts' name in settings search, where Claude's card is not
+    /// around it.
     pub section: &'static str,
+    /// The accounts' row in Claude Code's card.
+    pub row: &'static str,
     pub section_help: &'static str,
     pub keywords: &'static str,
     pub auto_switch: &'static str,
@@ -915,6 +951,7 @@ pub struct AccountStrings {
 
 static EN_ACCOUNTS: AccountStrings = AccountStrings {
     section: "Claude accounts",
+    row: "Accounts",
     section_help: "Keep several Claude accounts, each signed in with Claude Code in a folder of its own, and switch Claude on this Mac between them. Sessions carry on in the account you switch to.",
     keywords: "claude account accounts switch sign in login limit usage",
     auto_switch: "Switch accounts automatically",
@@ -1020,6 +1057,7 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
 
 static KO_ACCOUNTS: AccountStrings = AccountStrings {
     section: "Claude 계정",
+    row: "계정",
     section_help: "Claude 계정마다 Claude Code로 로그인한 폴더를 따로 두고 이 Mac의 Claude가 쓸 계정을 바꿔요. 세션은 바꾼 계정에서 이어져요.",
     keywords: "계정 전환 로그인 한도 사용량 claude account switch",
     auto_switch: "계정 자동 전환",
