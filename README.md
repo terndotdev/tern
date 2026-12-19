@@ -36,12 +36,11 @@ Codex, Claude Code, Antigravity를 지원해요. 컴퓨터에 설치하고 로�
 
 | 플랫폼 | 설치 방법 |
 | --- | --- |
-| macOS (Apple Silicon) | [tern-macos-arm64.dmg](https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg)를 열고 `tern.app`을 `Applications`로 끌어다 놓기 |
-| macOS (Intel) | [소스에서 빌드](#소스에서-빌드하기) |
+| macOS | [tern-macos-arm64.dmg](https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg)를 열고 `tern.app`을 `Applications`로 끌어다 놓기 |
 | Linux | [소스에서 빌드](#소스에서-빌드하기) (Ubuntu, Arch Linux 패키지 준비 중) |
 | Windows | 아직 지원하지 않아요 |
 
-macOS 앱은 Apple의 공증을 받아서 받은 뒤 바로 열려요. 새 버전이 나오면 같은 방법으로 받아 기존 앱을 대치하세요.
+macOS는 Apple Silicon Mac을 지원해요. 앱은 Apple의 공증을 받아서 받은 뒤 바로 열려요. 새 버전이 나오면 같은 방법으로 받아 기존 앱을 대치하세요.
 
 ### 에이전트 로그인
 
