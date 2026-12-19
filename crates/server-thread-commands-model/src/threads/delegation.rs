@@ -30,14 +30,16 @@
 //!   `delegated_task` answers of a task's child records; the child thread's title and the order a
 //!   transfer's source point is written in.
 //! - **Follow** (`sweeps`, and `follow`): whether an event may have ended a delegated thread's
-//!   work, which events end a wake or touch a child's task, what a restart left of a wake, whether
-//!   a wake is due, which run read a result, and which children Stop reaches.
+//!   work, which events end a wake or touch a child's task or sweep every thread at once, what a
+//!   restart left of a wake, which runs have a wake to offer and whether one is due, which run
+//!   read a result, and which children Stop reaches.
 //! - **Commands** (`commands`, `cancel`, `followup`): what acknowledging, disposing and a wake
-//!   policy decide, what a cancel stops and marks, and which task a message to a child continues
-//!   and what recording it writes.
+//!   policy decide, whether the calling session still owns its thread, which task a cancel ends,
+//!   whether a retry replays it, what it stops and under which commands, and what it marks, and
+//!   which task a message to a child continues and what recording it writes.
 //!
 //! `tern-server-threads` reads the records through `Reads`, `ResultReads`, `FinalizeReads`,
-//! `FollowReads`, `CommandReads`, `FollowUpReads` and `RequestReads`, decides the child's first
+//! `FollowReads`, `CommandReads`, `FollowUpReads`, `OwnerReads` and `RequestReads`, decides the child's first
 //! message against the thread the request creates, allocates the wake's message id, cancels a
 //! queued wake run, and commits what comes back.
 

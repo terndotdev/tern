@@ -1,8 +1,10 @@
 //! Invariants for what follows delegated tasks (`threads::delegation::follow`): a wake is
 //! offered only while its cohort can still take it and was never dispatched, a restart finishes
 //! only a wake whose run ended and offers one never dispatched, the run that read a result is the
-//! latest under way on its instance, only a run's end or a child's own work syncs a child, and
-//! Stop reaches each child of a thread's tasks once, reading only what it needs.
+//! latest under way on its instance, only a run's end or a child's own work syncs a child, only a
+//! thread that settles or leaves the list sweeps every thread at once, a thread offers a wake for
+//! each run whose cohort reserved one, in order, and Stop reaches each child of a thread's tasks
+//! once, reading only what it needs.
 
 use serde_json::{Value, json};
 use tern_server_projection_model::thread::Thread;
@@ -12,7 +14,8 @@ use super::commands::Store;
 use super::{record, text, thread};
 use crate::threads::delegation::Record;
 use crate::threads::delegation::follow::{
-    Due, Recovery, observed_run, offer_due, recover_wake, stopped_children, syncs_child, wake_ended,
+    Due, Recovery, observed_run, offer_due, offered_runs, recover_wake, settles_soon,
+    stopped_children, syncs_child, wake_ended,
 };
 
 const ENDED: &[&str] = &[
@@ -287,6 +290,62 @@ fn invariant_only_a_runs_end_or_a_childs_own_work_syncs_a_child() {
                 "{kind} {status:?}"
             );
         }
+    }
+}
+
+#[test]
+fn invariant_only_a_thread_that_settles_or_leaves_the_list_sweeps_every_thread_at_once() {
+    const LEAVES: &[&str] = &["thread.settled", "thread.archived", "thread.deleted"];
+    for kind in [
+        "run.updated",
+        "provider-thread.updated",
+        "subagent.updated",
+        "provider-session.updated",
+        "provider-session.detached",
+        "run.background-work-cancelled",
+        "thread.settled",
+        "thread.archived",
+        "thread.deleted",
+        "thread.unarchived",
+        "thread.created",
+    ] {
+        assert_eq!(settles_soon(kind), LEAVES.contains(&kind), "{kind}");
+    }
+}
+
+#[test]
+fn invariant_a_thread_offers_a_wake_for_each_run_that_reserved_one_in_order() {
+    let mut draw = Draw::new(0x5EED_2815);
+    for case in 0..CASES {
+        let runs: Vec<Record> = (0..draw.below(5))
+            .map(|index| {
+                let mut run = record(json!({
+                    "id": format!("r{index}"),
+                    "delegatedCompletion": match draw.below(5) {
+                        0 => Value::Null,
+                        1 => json!({ "disposition": "open" }),
+                        2 => json!({ "disposition": "open", "delivery": null }),
+                        3 => json!({ "disposition": "open", "delivery": "wake" }),
+                        _ => json!({
+                            "disposition": *draw.pick(&["open", "stopped", "disposed"]),
+                            "delivery": { "messageId": "wake" },
+                        }),
+                    },
+                }));
+                if draw.below(8) == 0 {
+                    run.remove("id");
+                }
+                run
+            })
+            .collect();
+        let reserved: Vec<&str> = runs
+            .iter()
+            .filter(|run| run["delegatedCompletion"]["delivery"].is_object())
+            .filter_map(|run| text(run, "id"))
+            .collect();
+        // Every reserved delivery is offered, whatever its cohort's disposition: `offer_due`
+        // decides whether it still can be.
+        assert_eq!(offered_runs(&runs), reserved, "case {case}");
     }
 }
 

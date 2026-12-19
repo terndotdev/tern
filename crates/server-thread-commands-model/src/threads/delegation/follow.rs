@@ -1,8 +1,10 @@
 //! What keeps delegated tasks moving once their commands committed decides from the records it
-//! reads: which events end a wake or touch a child's task (`wake_ended`, `syncs_child`), what a
-//! restart left of a cohort's wake (`recover_wake`), whether a cohort's wake is due to be
-//! dispatched (`offer_due`), which run read a task's result (`observed_run`), and which children
-//! of a thread's tasks Stop reaches (`stopped_children`, `childNeedsStop`).
+//! reads: which events end a wake or touch a child's task (`wake_ended`, `syncs_child`), which
+//! run the settlement sweep at once (`settles_soon`), what a restart left of a cohort's wake
+//! (`recover_wake`), which of a thread's runs have a wake to offer (`offered_runs`), whether a
+//! cohort's wake is due to be dispatched (`offer_due`), which run read a task's result
+//! (`observed_run`), and which children of a thread's tasks Stop reaches (`stopped_children`,
+//! `childNeedsStop`).
 //!
 //! The records are read through `FollowReads`, each only when the decision reaches it.
 
@@ -32,6 +34,16 @@ pub fn syncs_child(kind: &str, child: bool, ended: bool, status: Option<&str>) -
         && (ended
             || status == Some("waiting")
             || matches!(kind, "provider-thread.updated" | "subagent.updated"))
+}
+
+/// Whether an event runs the settlement sweep at once: a thread that settles, or leaves the list
+/// (archived or deleted), may free a delegated child whose own events are all in, so upstream
+/// sweeps every thread then.
+pub fn settles_soon(kind: &str) -> bool {
+    matches!(
+        kind,
+        "thread.settled" | "thread.archived" | "thread.deleted"
+    )
 }
 
 /// What a restart left of the wake a cohort reserved.
@@ -76,6 +88,15 @@ pub fn recover_wake<R: FollowReads>(
         },
         None => Recovery::Offer,
     })
+}
+
+/// `offerDelegatedCompletionDeliveries`: the runs of `runs`, the thread's by ordinal, whose
+/// cohort reserved a delivery, in that order. A run that names no id is offered nothing.
+pub fn offered_runs(runs: &[Record]) -> Vec<&str> {
+    runs.iter()
+        .filter(|run| at(run, "delegatedCompletion")["delivery"].is_object())
+        .filter_map(|run| text(run, "id"))
+        .collect()
 }
 
 /// The wake `offerDelegatedCompletionDelivery` dispatches for a cohort.
