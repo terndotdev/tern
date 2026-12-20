@@ -25,6 +25,7 @@ use tokio::sync::broadcast;
 
 use super::{secrets, settings_secrets};
 
+mod custom_skills;
 mod mcp_servers;
 mod model_options;
 pub mod new_thread_defaults;
@@ -52,6 +53,7 @@ const APPLIED: &[&str] = &[
     "sourceControlWritingStyle",
     "sourceControlWriterModelSelection",
     "mcpServers",
+    "customSkills",
     "defaultModelSelection",
     "fallbackModelSelection",
     "defaultRuntimeMode",
@@ -428,6 +430,11 @@ impl Settings {
             let servers = mcp_servers::servers(&current["mcpServers"], patch)
                 .map_err(|cause| invalid(&cause))?;
             self.set(&mut file, "mcpServers", servers);
+        }
+        if let Some(patch) = patch.get("customSkills") {
+            let skills = custom_skills::skills(&current["customSkills"], patch)
+                .map_err(|cause| invalid(&cause))?;
+            self.set(&mut file, "customSkills", skills);
         }
 
         if let Some(enabled) = patch.get("promptSuggestionsEnabled") {

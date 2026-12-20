@@ -114,8 +114,13 @@ const program = Effect.gen(function* () {
   if (JSON.stringify(encode(ServerSettings, shown)) !== JSON.stringify(stored)) {
     throw new Error("the defaults read differently once redacted; record both");
   }
-  // Branches are named for the app, which is tern here.
-  write("settings-defaults.json", { ...(stored as object), branchNamePrefix: "tern" });
+  // Branches are named for the app, which is tern here, and the skills the user writes in tern
+  // are tern's own.
+  write("settings-defaults.json", {
+    ...(stored as object),
+    branchNamePrefix: "tern",
+    customSkills: {},
+  });
 
   const keybindings = yield* Keybindings.Keybindings;
   const state = yield* keybindings.loadConfigState;
