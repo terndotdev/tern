@@ -94,7 +94,9 @@ pub trait WebView {
     /// Takes a picture of what shows of the page.
     fn picture(&mut self, detail: Detail, answer: Answer<Screenshot>);
     /// Reads the pixels of `part` of the page, in points from its top left, as
-    /// many as the screen has for it.
+    /// many as the screen has for it. Past where the web view lays the page
+    /// out there is nothing drawn to read, so the still holds less then, and
+    /// says so in [`Still::part`].
     fn still(&mut self, part: Frame, answer: Answer<Still>);
     /// Answers once what the page drew so far shows on screen. A web view
     /// whose page tern draws itself shows it at once.
@@ -114,11 +116,14 @@ pub trait WebView {
 pub type Answer<T> = tokio::sync::oneshot::Sender<Result<T, String>>;
 
 /// The pixels of a part of a page: rows of blue, green, red and alpha bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Still {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+    /// The part of the page they hold, in points from its top left: the part
+    /// asked for, cut to where the web view lays the page out.
+    pub part: Frame,
 }
 
 /// How many pixels a picture has.

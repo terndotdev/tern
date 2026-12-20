@@ -320,6 +320,13 @@ impl ThreadView {
                         self.keep_picture(page, picture.clone(), cx)
                     }
                     (Some((page, _)), None) => {
+                        // A picture of it from before, at another size, no
+                        // longer stands in for it: it gets a web view.
+                        if let Some(at) =
+                            (self.pages.pictures.iter()).position(|(id, _)| *id == page)
+                        {
+                            self.pages.pictures.remove(at).1.release(cx);
+                        }
                         self.pages.unpictured.insert(page);
                     }
                     (None, picture) => {
@@ -799,8 +806,8 @@ impl ThreadView {
 
     /// Notes how wide the row draws its page, and has the view drawn again
     /// when that changed, so the painter lays its pages out as wide. Gives the
-    /// width to `then` too.
-    fn measure<F: Fn(Pixels, &mut Window, &mut App) + 'static>(
+    /// page's place to `then` too.
+    fn measure<F: Fn(gpui_kit::Size<Pixels>, &mut Window, &mut App) + 'static>(
         &self,
         this: &WeakEntity<Self>,
         then: F,
@@ -816,7 +823,7 @@ impl ThreadView {
                         let _ = this.update(cx, |_, cx| cx.notify());
                     });
                 }
-                then(now, window, cx);
+                then(bounds.size, window, cx);
             },
             |_, _, _, _| {},
         )
@@ -825,8 +832,8 @@ impl ThreadView {
     }
 
     /// A page's picture, which scrolls as the rest of the conversation does,
-    /// until the pointer rests on it or clicks it. One of another width than
-    /// the row's is drawn again.
+    /// until the pointer rests on it or clicks it. One of another width or
+    /// height than the row's is drawn again, and shows nothing until then.
     fn render_picture(
         &self,
         attachment: &SharedString,
@@ -838,8 +845,8 @@ impl ThreadView {
         let (fits, page) = (picture.clone(), attachment.clone());
         let redraw = {
             let painter = this.clone();
-            self.measure(&this, move |width, window, cx| {
-                if fits.fits_width(width) {
+            self.measure(&this, move |place, window, cx| {
+                if fits.fits_size(place) {
                     return;
                 }
                 let (this, page) = (painter.clone(), page.clone());

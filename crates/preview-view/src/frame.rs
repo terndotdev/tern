@@ -14,14 +14,15 @@ pub mod viewer;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme as Look, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_preview::automation::{World, parse};
-use tern_preview::host::{Edit, HostEvent, WebView};
-use tern_preview::page::{self, LIVE, News, Theme};
+use tern_preview::host::{Edit, Frame, HostEvent, Still, WebView};
+use tern_preview::page::{self, LIVE, News, ROOM, Room, Theme};
 use tern_ui::look::{self, Lucide};
 use tokio::sync::{mpsc, oneshot};
 
@@ -40,10 +41,15 @@ const TALLEST: f32 = 20_000.;
 const TALLEST: f32 = crate::host::linux::MAX_SIZE as f32;
 /// How long a page that was drawn waits for its web view to say it shows
 /// before it shows anyway.
-const PRESENTED: std::time::Duration = std::time::Duration::from_millis(200);
+const PRESENTED: Duration = Duration::from_millis(200);
 /// The tallest page pictured whole, in CSS pixels: a taller one would take
 /// more memory than its picture is worth, so it keeps its web view.
 const PICTURED: f32 = 4_000.;
+/// How long a picture asked for waits, for the page to be laid out and drawn
+/// whole, before it is given up.
+const PICTURING: Duration = Duration::from_secs(3);
+/// How long it waits to try again after a still that did not hold the page.
+const AGAIN: Duration = Duration::from_millis(100);
 
 /// What a frame tells what holds it.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,21 +111,22 @@ impl Picture {
         self.theme == theme(cx)
     }
 
-    /// Whether it shows the page as wide as `width`.
-    pub fn fits_width(&self, width: Pixels) -> bool {
-        (self.place.size.width - width).abs() < px(0.5)
+    /// Whether it shows the page in a place of `size`: as wide as the page
+    /// was laid out, and as tall as the page was.
+    pub fn fits_size(&self, size: Size<Pixels>) -> bool {
+        fits(self.place.size, size)
     }
 
-    /// Draws it in the page's place, while the place is as wide as the page
-    /// was.
+    /// Draws it in the page's place, while the place is as large as the page
+    /// was: a picture of the page at another height would leave the place
+    /// blank below it, or run past it.
     pub fn element(&self) -> impl IntoElement + use<> {
         let (place, image) = (self.place, self.image.clone());
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                let place = place + bounds.origin;
-                if (place.size.width - bounds.size.width).abs() < px(0.5) {
-                    paint(place, image, window);
+                if fits(place.size, bounds.size) {
+                    paint(place + bounds.origin, image, window);
                 }
             },
         )
@@ -170,9 +177,12 @@ pub struct PageFrame {
     paints: bool,
     /// Where the page was laid out last.
     placed: Option<Bounds<Pixels>>,
-    /// Takes a picture of the whole page, or waits to be laid out for it.
+    /// Takes a picture of the whole page, or waits to try again.
     picturing: Option<Task<()>>,
+    /// Whether a picture waits for the page to be laid out as tall as it is.
     wants_picture: bool,
+    /// Since when a picture was asked for, until it is given.
+    picture_asked: Option<Instant>,
     listening: Option<Task<()>>,
     _events: Task<()>,
     _theme: Subscription,
@@ -223,6 +233,7 @@ impl PageFrame {
             placed: None,
             picturing: None,
             wants_picture: false,
+            picture_asked: None,
             listening: None,
             _events: follow,
             _theme: cx.observe_global::<Look>(Self::follow_theme),
@@ -254,6 +265,7 @@ impl PageFrame {
         self.listening = None;
         self.picturing = None;
         self.wants_picture = false;
+        self.picture_asked = None;
         self.load(cx);
     }
 
@@ -277,47 +289,118 @@ impl PageFrame {
         matches!(self.state, State::Shown)
     }
 
-    /// Pictures the whole page as it shows now, once it is laid out, and
-    /// tells with [`FrameEvent::Pictured`].
+    /// Pictures the whole page as it shows now, once it is laid out as tall
+    /// as it is, and tells with [`FrameEvent::Pictured`]: nothing when the
+    /// page is too tall to picture whole, or no still held all of it within
+    /// [`PICTURING`].
     pub fn take_picture(&mut self, cx: &mut Context<Self>) {
-        let Some(bounds) = self.placed else {
-            self.wants_picture = true;
+        self.picture_asked.get_or_insert_with(Instant::now);
+        self.wants_picture = true;
+        self.picturing = None;
+        self.try_picture(cx);
+    }
+
+    fn try_picture(&mut self, cx: &mut Context<Self>) {
+        let tall = self.tall();
+        // A web view laid out shorter than the page holds only its top: wait
+        // for the page's place to be as tall as the page.
+        let Some(bounds) = self
+            .placed
+            .filter(|bounds| (bounds.size.height - px(tall * self.zoom)).abs() < px(0.5))
+        else {
             return;
         };
         self.wants_picture = false;
-        let height = self.height * self.zoom;
-        if self.height > PICTURED || bounds.size.width <= px(0.) {
-            cx.emit(FrameEvent::Pictured(None));
+        if tall > PICTURED || bounds.size.width <= px(0.) {
+            self.pictured(None, cx);
             return;
         }
-        let place = Bounds::new(point(px(0.), px(0.)), size(bounds.size.width, px(height)));
-        let (answer, answered) = oneshot::channel();
-        self.view.borrow_mut().still(
-            tern_preview::host::Frame {
-                x: 0.,
-                y: 0.,
-                width: f32::from(bounds.size.width) / self.zoom,
-                height: self.height,
-            },
-            answer,
+        let place = Bounds::new(
+            point(px(0.), px(0.)),
+            size(bounds.size.width, px(tall * self.zoom)),
         );
+        let still = self.still(Frame {
+            x: 0.,
+            y: 0.,
+            width: f32::from(bounds.size.width) / self.zoom,
+            height: tall,
+        });
         let theme = self.theme.clone();
         self.picturing = Some(cx.spawn(async move |this, cx| {
-            let image = answered
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .and_then(cover::image);
+            let image = still.await;
             let _ = this.update(cx, |this, cx| {
                 this.picturing = None;
-                let picture = image.map(|image| Picture {
-                    place,
-                    image,
-                    theme,
-                });
-                cx.emit(FrameEvent::Pictured(picture));
+                match image {
+                    // Still the page's height and width once it came.
+                    Some(image)
+                        if this.tall() == tall
+                            && this
+                                .placed
+                                .is_some_and(|placed| fits(placed.size, place.size)) =>
+                    {
+                        let picture = Picture {
+                            place,
+                            image,
+                            theme,
+                        };
+                        this.pictured(Some(picture), cx);
+                    }
+                    _ => this.picture_again(cx),
+                }
             });
         }));
+    }
+
+    /// Tries again a moment later for a picture that did not hold the whole
+    /// page, until [`PICTURING`] is up.
+    fn picture_again(&mut self, cx: &mut Context<Self>) {
+        if self
+            .picture_asked
+            .is_none_or(|asked| asked.elapsed() >= PICTURING)
+        {
+            self.pictured(None, cx);
+            return;
+        }
+        self.picturing = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AGAIN).await;
+            let _ = this.update(cx, |this, cx| {
+                this.picturing = None;
+                this.wants_picture = true;
+                this.try_picture(cx);
+            });
+        }));
+    }
+
+    fn pictured(&mut self, picture: Option<Picture>, cx: &mut Context<Self>) {
+        (self.picture_asked, self.wants_picture) = (None, false);
+        cx.emit(FrameEvent::Pictured(picture));
+    }
+
+    /// Reads `part` of the page, as [`holds`] makes sure it holds that part
+    /// of the page drawn at its height now: nothing when it does not.
+    fn still(&self, part: Frame) -> impl Future<Output = Option<Arc<RenderImage>>> + use<> {
+        let (said, room) = oneshot::channel();
+        let (answer, answered) = oneshot::channel();
+        {
+            let mut view = self.view.borrow_mut();
+            // Asked one right after the other, so the page answers how it was
+            // laid out as the still was taken.
+            view.evaluate(ROOM, World::Tern, said);
+            view.still(part, answer);
+        }
+        let tall = self.tall();
+        async move {
+            let room = parse::<Room>(&room.await.ok()?.ok()?).ok()?;
+            let still = answered.await.ok()?.ok()?;
+            holds(part, &still, &room, tall)
+                .then(|| cover::image(still))
+                .flatten()
+        }
+    }
+
+    /// How tall the page is drawn, in CSS pixels.
+    fn tall(&self) -> f32 {
+        self.height.clamp(SHORTEST, TALLEST)
     }
 
     /// Shows `picture`, of this page as another web view drew it, in its
@@ -332,8 +415,10 @@ impl PageFrame {
     /// last one held only the part of the page around the view.
     pub fn picture(&self) -> Option<Picture> {
         let (place, image) = self.cover.last()?;
-        let whole =
-            place.origin.y <= px(0.) && place.size.height >= px(self.height * self.zoom) - px(0.5);
+        // Its place is the part a still held, which is all of the page only
+        // where it starts at the top and is as tall as the page is now.
+        let whole = place.origin.y.abs() < px(0.5)
+            && (place.size.height - px(self.tall() * self.zoom)).abs() < px(0.5);
         if !whole {
             return None;
         }
@@ -389,8 +474,7 @@ impl PageFrame {
         // One that paints has nothing to picture.
         if self.paints {
             self.picturing = None;
-            self.wants_picture = false;
-            cx.emit(FrameEvent::Pictured(None));
+            self.pictured(None, cx);
         }
         if let Some(picture) = self.stand_in.take() {
             picture.release(cx);
@@ -533,8 +617,13 @@ impl PageFrame {
         });
         self.view.borrow_mut().set_viewport(size, self.zoom.into());
         self.placed = Some(bounds);
-        if self.wants_picture {
-            self.take_picture(cx);
+        // Once the frame is drawn, so the web view is where it was laid out.
+        if self.wants_picture && self.picturing.is_none() {
+            cx.defer_in(window, |this, _, cx| {
+                if this.wants_picture && this.picturing.is_none() {
+                    this.try_picture(cx);
+                }
+            });
         }
         if self.page.is_some() && matches!(self.state, State::Shown) {
             self.follow_move(bounds, shows, window, cx);
@@ -564,10 +653,7 @@ fn theme(cx: &App) -> Theme {
 impl Render for PageFrame {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.theme();
-        let frame = div()
-            .relative()
-            .w_full()
-            .h(px(self.height.clamp(SHORTEST, TALLEST) * self.zoom));
+        let frame = div().relative().w_full().h(px(self.tall() * self.zoom));
         if let State::Failed(why) = &self.state {
             let reload = Button::new("page-reload")
                 .small()
@@ -652,7 +738,115 @@ impl Render for PageFrame {
     }
 }
 
+/// Whether a picture laid out at `place` is as large as `size`.
+fn fits(place: Size<Pixels>, size: Size<Pixels>) -> bool {
+    (place.width - size.width).abs() < px(0.5) && (place.height - size.height).abs() < px(0.5)
+}
+
+/// Whether a still asked for `part` of a page `tall` CSS pixels tall holds
+/// that part as the page is drawn: the web view gave all of it, had the page
+/// laid out over all of it as it was taken (`room`), at that height, with its
+/// images in. A still taken before the web view caught up with the page's
+/// height holds the page down to where the web view ended, and is blank
+/// below.
+fn holds(part: Frame, still: &Still, room: &Room, tall: f32) -> bool {
+    // The page measures itself in whole pixels, rounded up from where it
+    // lays itself out, in fractions of one.
+    const NEAR: f32 = 1.;
+    let near = |a: f32, b: f32| (a - b).abs() <= NEAR;
+    let given = still.part;
+    near(given.x, part.x)
+        && near(given.y, part.y)
+        && near(given.width, part.width)
+        && near(given.height, part.height)
+        && part.x + part.width <= room.width + NEAR
+        && part.y + part.height <= room.height + NEAR
+        && near(room.page.clamp(SHORTEST, TALLEST), tall)
+        && room.drawn
+}
+
 fn paint(place: Bounds<Pixels>, image: Arc<RenderImage>, window: &mut Window) {
     // A picture that cannot be drawn leaves the page itself.
     let _ = window.paint_image(place, place, Corners::default(), image, 0, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fits, holds};
+    use gpui_kit::{px, size};
+    use tern_preview::host::{Frame, Still};
+    use tern_preview::page::Room;
+
+    const WHOLE: Frame = Frame {
+        x: 0.,
+        y: 0.,
+        width: 700.,
+        height: 1_221.,
+    };
+
+    fn still(part: Frame) -> Still {
+        Still {
+            width: 1,
+            height: 1,
+            pixels: vec![0; 4],
+            part,
+        }
+    }
+
+    fn room(height: f32, page: f32) -> Room {
+        Room {
+            width: 700.,
+            height,
+            page,
+            drawn: true,
+        }
+    }
+
+    #[test]
+    fn a_still_holds_the_page_once_the_web_view_lays_it_out_whole() {
+        // Laid out as tall as the page, which measures a fraction over.
+        assert!(holds(WHOLE, &still(WHOLE), &room(1_221., 1_222.), 1_221.));
+    }
+
+    #[test]
+    fn a_still_taken_before_the_web_view_caught_up_holds_no_page() {
+        // The page said it is 1,221 pixels tall while its web view was still
+        // laid out at the 400 its row was given: WebKit drew only the top.
+        assert!(!holds(WHOLE, &still(WHOLE), &room(400., 1_221.), 1_221.));
+        // The web view itself gave only the part it laid out.
+        let top = Frame {
+            height: 80.,
+            ..WHOLE
+        };
+        assert!(!holds(WHOLE, &still(top), &room(1_221., 1_221.), 1_221.));
+    }
+
+    #[test]
+    fn a_still_of_a_page_of_another_height_or_with_images_to_come_holds_no_page() {
+        // The page is taller now than the frame was told.
+        assert!(!holds(WHOLE, &still(WHOLE), &room(1_221., 1_800.), 1_221.));
+        let loading = Room {
+            drawn: false,
+            ..room(1_221., 1_221.)
+        };
+        assert!(!holds(WHOLE, &still(WHOLE), &loading, 1_221.));
+    }
+
+    #[test]
+    fn a_short_page_is_held_at_the_least_a_page_is_given() {
+        let part = Frame {
+            height: 80.,
+            ..WHOLE
+        };
+        assert!(holds(part, &still(part), &room(80., 25.), 80.));
+    }
+
+    #[test]
+    fn a_picture_draws_only_in_a_place_as_large_as_the_page_was() {
+        let picture = size(px(700.), px(1_221.));
+        assert!(fits(picture, size(px(700.), px(1_221.))));
+        // A row given another height, or another width.
+        assert!(!fits(picture, size(px(700.), px(400.))));
+        assert!(!fits(picture, size(px(640.), px(1_221.))));
+    }
 }

@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use tern_preview::host::{Frame, Still};
-use tokio::sync::oneshot;
 
 use super::PageFrame;
 
@@ -28,7 +27,8 @@ pub(super) struct Cover {
     taking: Option<Task<()>>,
     /// Where in the frame the picture goes, the picture, and when it was
     /// taken: the last one, kept once the page keeps still, so the page can
-    /// stand in for itself when it gets a web view again.
+    /// stand in for itself when it gets a web view again. It holds all of
+    /// its place, as the page was drawn.
     picture: Option<(Bounds<Pixels>, Arc<RenderImage>, Instant)>,
     /// Whether the picture is drawn over the page, while it moves.
     shown: bool,
@@ -110,19 +110,10 @@ impl PageFrame {
         let Some(place) = part(bounds, shows) else {
             return;
         };
-        let (answer, answered) = oneshot::channel();
-        self.view.borrow_mut().still(
-            Frame {
-                x: 0.,
-                y: f32::from(place.origin.y) / self.zoom,
-                width: f32::from(place.size.width) / self.zoom,
-                height: f32::from(place.size.height) / self.zoom,
-            },
-            answer,
-        );
+        let still = self.still(self.points(place));
         self.cover.taking = Some(cx.spawn_in(window, async move |this, cx| {
-            // Without a picture the page moves by itself.
-            let still = answered.await.ok().and_then(Result::ok).and_then(image);
+            // Without a picture that holds its part, the page moves by itself.
+            let still = still.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.cover.taking = None;
                 if let Some(still) = still {
@@ -148,18 +139,9 @@ impl PageFrame {
         let Some(place) = part(bounds, shows) else {
             return;
         };
-        let (answer, answered) = oneshot::channel();
-        self.view.borrow_mut().still(
-            Frame {
-                x: 0.,
-                y: f32::from(place.origin.y) / self.zoom,
-                width: f32::from(place.size.width) / self.zoom,
-                height: f32::from(place.size.height) / self.zoom,
-            },
-            answer,
-        );
+        let still = self.still(self.points(place));
         self.cover.taking = Some(cx.spawn_in(window, async move |this, cx| {
-            let still = answered.await.ok().and_then(Result::ok).and_then(image);
+            let still = still.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.cover.taking = None;
                 if let Some(still) = still {
@@ -171,6 +153,18 @@ impl PageFrame {
                 }
             });
         }));
+    }
+}
+
+impl PageFrame {
+    /// `place` in the frame, in the page's points.
+    fn points(&self, place: Bounds<Pixels>) -> Frame {
+        Frame {
+            x: 0.,
+            y: f32::from(place.origin.y) / self.zoom,
+            width: f32::from(place.size.width) / self.zoom,
+            height: f32::from(place.size.height) / self.zoom,
+        }
     }
 }
 
