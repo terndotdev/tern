@@ -398,8 +398,8 @@ pub static EN: Strings = Strings {
         "viewer file manager browser app"
     },
     setting_open_links: "Open links",
-    setting_open_links_help: "Where web links in the conversation open. In tern, they open in a browser tab in the panel.",
-    setting_open_links_keywords: "web url http https link browser default preview panel tab",
+    setting_open_links_help: "Where web links in the conversation open. In tern, they open in a browser tab in the panel. Shift-click a link to open just that link the other way.",
+    setting_open_links_keywords: "web url http https link browser default preview panel tab shift",
     setting_auto_save: "Auto save",
     setting_auto_save_help: "Saves a file you edit in the panel once you stop typing. When off, ‘Save Changes’ saves it, and closing it asks first.",
     setting_auto_save_keywords: "autosave save file edit editor unsaved changes",
@@ -614,8 +614,8 @@ pub static KO: Strings = Strings {
         "뷰어 파일 관리자 브라우저 앱"
     },
     setting_open_links: "링크 열기",
-    setting_open_links_help: "대화 속 웹 링크를 누르면 열 곳을 정해요. tern에서 열면 패널의 브라우저 탭에 열려요.",
-    setting_open_links_keywords: "웹 URL 주소 링크 브라우저 기본 브라우저 미리 보기 패널 탭 web url link browser",
+    setting_open_links_help: "대화 속 웹 링크를 누르면 열 곳을 정해요. tern에서 열면 패널의 브라우저 탭에 열려요. Shift 키를 누른 채 링크를 클릭하면 그 링크만 반대쪽에서 열려요.",
+    setting_open_links_keywords: "웹 URL 주소 링크 브라우저 기본 브라우저 미리 보기 패널 탭 web url link browser shift",
     setting_auto_save: "자동 저장",
     setting_auto_save_help: "패널에서 편집한 파일을 입력이 멈추면 저장해요. 끄면 ‘변경 사항 저장’으로 직접 저장하고 저장하지 않은 파일은 닫기 전에 물어봐요.",
     setting_auto_save_keywords: "자동저장 저장 파일 편집 편집기 변경 사항 autosave save",
