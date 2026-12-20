@@ -5,9 +5,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use nix::sys::signal::{Signal, kill};
-use nix::unistd::Pid;
-
 use crate::util::{CommandFailure, LockExt, output_within};
 
 use super::{PS_TIMEOUT, PortDiscovery, StopLocalServerError};
@@ -92,12 +89,34 @@ pub fn stoppable_process_group(
     Some(group)
 }
 
-fn signal_group(group: i32, signal: Signal) -> Result<bool, StopLocalServerError> {
-    match kill(Pid::from_raw(-group), signal) {
+/// How a server's group is asked to stop, then made to.
+#[derive(Clone, Copy)]
+enum Stop {
+    Ask,
+    Force,
+}
+
+/// Signals every process in `group`: SIGTERM to ask, SIGKILL to force.
+/// Whether the group was still there.
+#[cfg(unix)]
+fn signal_group(group: i32, stop: Stop) -> Result<bool, StopLocalServerError> {
+    use nix::sys::signal::{Signal, kill};
+    let signal = match stop {
+        Stop::Ask => Signal::SIGTERM,
+        Stop::Force => Signal::SIGKILL,
+    };
+    match kill(nix::unistd::Pid::from_raw(-group), signal) {
         Ok(()) => Ok(true),
         Err(nix::errno::Errno::ESRCH) => Ok(false),
         Err(err) => Err(StopLocalServerError::SignalFailed(err.to_string())),
     }
+}
+
+/// Windows has no process groups to signal; [`PortDiscovery::stop_server`]
+/// says so before it gets here (#1219).
+#[cfg(windows)]
+fn signal_group(_group: i32, _stop: Stop) -> Result<bool, StopLocalServerError> {
+    Err(StopLocalServerError::Unsupported)
 }
 
 impl PortDiscovery {
@@ -106,6 +125,9 @@ impl PortDiscovery {
         pid: u32,
         port: u16,
     ) -> Result<(), StopLocalServerError> {
+        if cfg!(windows) {
+            return Err(StopLocalServerError::Unsupported);
+        }
         {
             let _guard = self.scan_lock.lock().await;
             self.socket_owners
@@ -137,7 +159,7 @@ impl PortDiscovery {
             .map(|row| row.pid)
             .collect();
 
-        if !signal_group(group, Signal::SIGTERM)? {
+        if !signal_group(group, Stop::Ask)? {
             if self.retain_count.load(Ordering::SeqCst) > 0 {
                 self.poll_tick().await;
             }
@@ -158,7 +180,7 @@ impl PortDiscovery {
                 }
             }
         }
-        let _ = signal_group(group, Signal::SIGKILL)?;
+        let _ = signal_group(group, Stop::Force)?;
         if self.retain_count.load(Ordering::SeqCst) > 0 {
             self.poll_tick().await;
         }

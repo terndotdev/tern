@@ -1,8 +1,13 @@
 //! Own mode's secrets: files in `userdata/secrets`, as upstream's `ServerSecretStore` keeps
 //! them. Each is `<name>.bin`, mode 0600, in a folder of mode 0700, and is published with a
 //! link from a temporary file so a concurrent reader never sees one half written.
+//!
+//! Windows has no file modes: a file takes its folder's access list, which in the user's
+//! profile (`%LOCALAPPDATA%`, where tern keeps the state) lets in only the user, SYSTEM and
+//! administrators. A list of the user's own, for a base folder elsewhere, comes with #1219.
 
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -17,7 +22,9 @@ fn path(secrets_dir: &Path, name: &str) -> PathBuf {
 
 fn prepare(secrets_dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(secrets_dir)?;
-    std::fs::set_permissions(secrets_dir, std::fs::Permissions::from_mode(0o700))
+    #[cfg(unix)]
+    std::fs::set_permissions(secrets_dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
 }
 
 fn read_secret(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -35,7 +42,11 @@ fn read_secret(path: &Path) -> io::Result<Option<Vec<u8>>> {
 /// Random bytes from the system.
 pub fn random(bytes: usize) -> io::Result<Vec<u8>> {
     let mut buffer = vec![0_u8; bytes];
+    #[cfg(unix)]
     std::fs::File::open("/dev/urandom")?.read_exact(&mut buffer)?;
+    #[cfg(windows)]
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut buffer)
+        .map_err(|_| io::Error::other("Windows gave no random bytes for a new secret."))?;
     Ok(buffer)
 }
 
@@ -58,13 +69,14 @@ fn publish(
     prepare(secrets_dir)?;
     let target = path(secrets_dir, name);
     let temp = secrets_dir.join(format!("{name}.bin.{}.tmp", uuid::Uuid::new_v4()));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&temp)?;
     let published = (|| {
         file.write_all(value)?;
+        #[cfg(unix)]
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         file.sync_all()?;
         drop(file);
@@ -152,6 +164,7 @@ fn failed_publication_preserves_the_saved_secret() {
         Some(b"fake-first".to_vec())
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    #[cfg(unix)]
     assert_eq!(
         std::fs::metadata(path(dir.path(), "sample"))
             .unwrap()

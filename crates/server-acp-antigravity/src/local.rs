@@ -152,7 +152,31 @@ pub fn resolve_command_path(
 
 /// `isExecutableFile` off Windows: a file (links followed) this process may run
 /// (`access(X_OK)`).
+#[cfg(unix)]
 fn is_executable_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
         && nix::unistd::access(path, nix::unistd::AccessFlags::X_OK).is_ok()
+}
+
+/// `isExecutableFile` on Windows: a file whose extension `PATHEXT` lists.
+#[cfg(windows)]
+fn is_executable_file(path: &Path) -> bool {
+    let pathext = std::env::var("PATHEXT").unwrap_or_default();
+    let list = if pathext.trim().is_empty() {
+        ".COM;.EXE;.BAT;.CMD"
+    } else {
+        &pathext
+    };
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                list.split(';').any(|known| {
+                    known
+                        .trim()
+                        .strip_prefix('.')
+                        .is_some_and(|known| known.eq_ignore_ascii_case(ext))
+                })
+            })
 }

@@ -5,11 +5,15 @@ mod allocator_setting;
 mod antigravity_switch;
 mod bridge;
 mod claude_pipe;
+// A fake Codex behind a shell script; Codex on Windows comes with #1219.
+#[cfg(unix)]
 mod codex_app_server;
 mod codex_shadow_switch;
 mod common;
 mod common_socket;
 mod delegation_recovery;
+// Signals, process groups and a shell stand in for the app.
+#[cfg(unix)]
 mod exit;
 mod local_google;
 mod managed_codex_token;
@@ -23,6 +27,8 @@ mod own_documents;
 mod own_git_actions;
 mod own_legacy_import;
 mod own_mac_app;
+// The projects' fixture links a folder, which Windows makes only with Developer Mode.
+#[cfg(unix)]
 mod own_projects;
 mod own_scopes;
 mod own_scratch;

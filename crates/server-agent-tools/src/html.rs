@@ -11,7 +11,6 @@ mod scan;
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -234,8 +233,10 @@ impl Files {
         }
         let (file, metadata) = open(&real).ok_or_else(unreadable)?;
         // Any file could have an .html name through a second link to it.
-        if metadata.nlink() != 1 {
-            return Err(unreadable());
+        match platform::single_name(&metadata) {
+            Ok(true) => {}
+            Ok(false) => return Err(unreadable()),
+            Err(why) => return Err(format!("{path}: {why}")),
         }
         let mut bytes = Vec::new();
         file.take(MAX_PAGE + 1)
@@ -304,16 +305,62 @@ impl Files {
 /// The regular file at `real`, not one a link put there since, and without
 /// waiting on a pipe.
 fn open(real: &Path) -> Option<(std::fs::File, std::fs::Metadata)> {
-    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(flags.bits() as i32)
-        .open(real)
-        .ok()?;
+    let file = platform::open_no_follow(real).ok()?;
     let metadata = file.metadata().ok()?;
     // A folder on the way may have become a link as well.
     let still = std::fs::canonicalize(real).is_ok_and(|now| now == real);
     (metadata.is_file() && still).then_some((file, metadata))
+}
+
+#[cfg(unix)]
+mod platform {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::path::Path;
+
+    /// Opens a file without following a link at its last name or waiting on a pipe.
+    pub(super) fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags.bits() as i32)
+            .open(path)
+    }
+
+    /// Whether the file has one name only.
+    pub(super) fn single_name(metadata: &std::fs::Metadata) -> Result<bool, &'static str> {
+        Ok(metadata.nlink() == 1)
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::Path;
+
+    /// Opens a link itself instead of what it points to.
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    /// Opens a file without following a link at its last name: the link
+    /// itself is opened and refused. Windows has no FIFOs among files.
+    pub(super) fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        if file.metadata()?.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{} is a link", path.display()),
+            ));
+        }
+        Ok(file)
+    }
+
+    /// Windows counts a file's names only through an API stable Rust does
+    /// not have yet, so it cannot tell (#1219).
+    pub(super) fn single_name(_metadata: &std::fs::Metadata) -> Result<bool, &'static str> {
+        Err("Reading a page from a file is not available on Windows yet. Pass html instead.")
+    }
 }
 
 /// Checks `html` and puts the images it names by path in it.
@@ -411,6 +458,8 @@ mod tests {
         }
     }
 
+    // Making a link on Windows needs Developer Mode or administrator rights.
+    #[cfg(unix)]
     #[test]
     fn a_page_gets_only_the_images_its_thread_may_read() {
         let place = place();
@@ -445,6 +494,8 @@ mod tests {
         }
     }
 
+    // Reading a page from a file is refused on Windows (`platform` above).
+    #[cfg(unix)]
     #[test]
     fn a_page_is_read_only_from_a_file_that_is_one() {
         let place = place();

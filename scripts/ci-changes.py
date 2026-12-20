@@ -26,7 +26,7 @@ import re
 import subprocess
 import sys
 
-JOBS = ("lint", "server", "client", "macos", "bridge")
+JOBS = ("lint", "server", "client", "macos", "windows", "bridge")
 
 # The first rule a path matches says which jobs it needs. Patterns are fnmatch's,
 # where `*` also matches `/`.
@@ -37,9 +37,12 @@ RULES = [
         (),
     ),
     # tern-server and its areas: no GPUI, but the smoke run starts it.
-    (("crates/server/*", "crates/server-*"), ("lint", "server", "macos", "bridge")),
+    (("crates/server/*", "crates/server-*"), ("lint", "server", "macos", "windows", "bridge")),
     # The client's crates.
-    (("crates/*",), ("lint", "client", "macos")),
+    (("crates/*",), ("lint", "client", "macos", "windows")),
+    # The tests windows-test leaves out, and the filter it makes of them,
+    # whose own tests lint runs.
+    (("scripts/windows-test-skips.txt", "scripts/windows-test-filter.py"), ("lint", "windows")),
     # The Claude adapter, which tern-server's tests that need Node run from source.
     (("bridge/*",), ("bridge", "server")),
     # Its pack and the checks on it.

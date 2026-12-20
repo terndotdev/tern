@@ -9,7 +9,6 @@
 
 use std::fmt;
 use std::fs::OpenOptions;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -65,12 +64,24 @@ pub fn acquire(state_dir: &Path) -> Result<OwnerLock, LockError> {
     let path = state_dir.join(FILE_NAME);
     let io = |error| LockError::Io(path.clone(), error);
     std::fs::create_dir_all(state_dir).map_err(io)?;
-    OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o644)
-        .open(&path)
-        .map_err(io)?;
+    let mut options = OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0x1 | 0x2);
+    let pinned = options.open(&path).map_err(io)?;
+    // Unix drops every record lock a process holds on a file when any of its
+    // descriptors for the file closes, SQLite's ownership lock too, so this
+    // one closes before SQLite opens the file, and the inode is compared
+    // afterwards instead. Windows keeps it open without FILE_SHARE_DELETE
+    // until the lock is taken, so nothing can remove, rename or replace the
+    // file meanwhile.
+    #[cfg(unix)]
+    drop(pinned);
+    #[cfg(windows)]
+    let _pinned = pinned;
+    #[cfg(unix)]
     let before = std::fs::metadata(&path).map_err(io)?;
     let connection =
         Connection::open(&path).map_err(|error| LockError::Sqlite(path.clone(), error))?;
@@ -85,9 +96,13 @@ pub fn acquire(state_dir: &Path) -> Result<OwnerLock, LockError> {
             _ => LockError::Sqlite(path, error),
         });
     }
-    let after = std::fs::metadata(&path).map_err(io)?;
-    if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
-        return Err(LockError::Replaced(path));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let after = std::fs::metadata(&path).map_err(io)?;
+        if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+            return Err(LockError::Replaced(path));
+        }
     }
     Ok(OwnerLock {
         _connection: std::sync::Mutex::new(connection),
@@ -106,6 +121,32 @@ mod tests {
         assert!(matches!(acquire(&state), Err(LockError::Owned(_))));
         drop(first);
         assert!(acquire(&state).is_ok());
+    }
+
+    // POSIX record locks belong to a process, so only a second process shows
+    // whether the owner's lock holds.
+    #[test]
+    fn another_process_cannot_take_an_owned_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let _owner = acquire(dir.path()).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "own::lock::tests::a_second_process_is_refused"])
+            .env("TERN_LOCK_TEST_DIR", dir.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
+    }
+
+    /// The second process of the test above; alone it checks nothing.
+    #[test]
+    fn a_second_process_is_refused() {
+        if let Some(dir) = std::env::var_os("TERN_LOCK_TEST_DIR") {
+            assert!(matches!(acquire(Path::new(&dir)), Err(LockError::Owned(_))));
+        }
     }
 
     #[test]

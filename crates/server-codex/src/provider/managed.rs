@@ -44,6 +44,9 @@ const STRIPPED: [&str; 4] = [
     "OPENAI_BASE_URL",
 ];
 
+// Only the Unix token broker reads a grant back (`platform` below), as
+// `Endpoint::path` notes.
+#[cfg_attr(not(unix), allow(dead_code))]
 struct Entry {
     selector: String,
     binding: Binding,
@@ -53,6 +56,7 @@ struct Entry {
     _held: Mutex<Option<Box<dyn Send>>>,
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 struct Grants {
     live: Mutex<HashMap<u64, Arc<Entry>>>,
     next: AtomicU64,
@@ -108,6 +112,7 @@ impl Grants {
         }
     }
 
+    #[cfg(unix)]
     async fn access(&self, request: managed_token::Request) -> Result<Token, managed_token::Error> {
         let grant = self
             .live

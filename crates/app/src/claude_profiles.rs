@@ -11,7 +11,6 @@
 //! Everything here blocks, so it runs off the UI thread.
 
 use std::fs;
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -66,6 +65,45 @@ pub fn identity_read(config: &Path) -> Result<Option<Identity>, AccountError> {
     Ok(logic::identity(&text))
 }
 
+#[cfg(unix)]
+mod platform {
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::DirBuilderExt as _;
+    use std::path::Path;
+
+    /// A folder only the user can enter: mode 0700.
+    pub(super) fn private_dir() -> DirBuilder {
+        let mut builder = DirBuilder::new();
+        builder.mode(0o700);
+        builder
+    }
+
+    pub(super) fn link(source: &Path, target: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(source, target)
+    }
+}
+
+// Windows lets only Developer Mode or an administrator make a link, so an
+// account folder cannot share the default one's content there yet (#1219).
+// A folder takes its parent's access list, which in the user's profile lets
+// in only the user, SYSTEM and administrators.
+#[cfg(windows)]
+mod platform {
+    use std::fs::DirBuilder;
+    use std::path::Path;
+
+    pub(super) fn private_dir() -> DirBuilder {
+        DirBuilder::new()
+    }
+
+    pub(super) fn link(_source: &Path, _target: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "More than one Claude account is not available on Windows yet.",
+        ))
+    }
+}
+
 /// Links what a folder shares from `default_home` into `folder` that it
 /// does not have yet. An entry the folder has of its own, as one Claude
 /// Code made before the link, is left as it is. Run when a folder is made
@@ -83,12 +121,9 @@ pub fn share(folder: &Path, default_home: &Path) -> Result<(), AccountError> {
             Share::Content => {}
             // Made in the default home first, so both folders write the
             // same sessions from the start.
-            Share::Sessions => fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&source)?,
+            Share::Sessions => platform::private_dir().recursive(true).create(&source)?,
         }
-        std::os::unix::fs::symlink(&source, &target)?;
+        platform::link(&source, &target)?;
     }
     Ok(())
 }
@@ -98,15 +133,12 @@ pub fn share(folder: &Path, default_home: &Path) -> Result<(), AccountError> {
 pub fn make_folder(default_home: &Path) -> Result<String, AccountError> {
     let profiles =
         profiles_dir().ok_or_else(|| AccountError::Failed("HOME is not set".to_owned()))?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&profiles)?;
+    platform::private_dir().recursive(true).create(&profiles)?;
     let mut name = folders::new_folder(Timestamp::now());
     let mut tries = 0;
     let folder = loop {
         let folder = profiles.join(&name);
-        match fs::DirBuilder::new().mode(0o700).create(&folder) {
+        match platform::private_dir().create(&folder) {
             Ok(()) => break folder,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && tries < 5 => {
                 tries += 1;
@@ -213,6 +245,8 @@ pub fn discard_folder(name: &str, binary: &str) -> Result<(), AccountError> {
 mod tests {
     use super::*;
 
+    // Windows makes no links yet (`platform` above).
+    #[cfg(unix)]
     #[test]
     fn a_folder_shares_content_and_sessions_and_keeps_its_own() {
         let scratch = tempfile::tempdir().unwrap();

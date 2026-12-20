@@ -4,12 +4,12 @@
 
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 use bytes::Bytes;
 use http_body_util::BodyExt;
 
 use super::media;
+use super::platform;
 use tern_server_files::{ServerPaths, node};
 
 /// Node's JavaScript `fs.realpath`: links resolved one name at a time, every other name kept as
@@ -73,44 +73,39 @@ pub struct Opened {
     info: Metadata,
 }
 
-fn nanos(seconds: i64, nanoseconds: i64) -> i128 {
-    i128::from(seconds) * 1_000_000_000 + i128::from(nanoseconds)
-}
-
 impl Opened {
     pub fn device(&self) -> String {
-        self.info.dev().to_string()
+        platform::identity(&self.info).0.to_string()
     }
 
     pub fn inode(&self) -> String {
-        self.info.ino().to_string()
+        platform::identity(&self.info).1.to_string()
     }
 
     pub fn size(&self) -> u64 {
-        self.info.size()
+        self.info.len()
     }
 
     /// `mediaFileRevision`: identity, size and nanosecond times.
     pub fn revision(&self) -> String {
+        let (device, inode) = platform::identity(&self.info);
         format!(
-            "{}:{}:{}:{}:{}",
-            self.info.dev(),
-            self.info.ino(),
-            self.info.size(),
-            nanos(self.info.mtime(), self.info.mtime_nsec()),
-            nanos(self.info.ctime(), self.info.ctime_nsec())
+            "{device}:{inode}:{}:{}:{}",
+            self.info.len(),
+            platform::modified_ns(&self.info),
+            platform::changed_ns(&self.info)
         )
     }
 
     /// The modification time in whole milliseconds, as `mtimeMs` of Node's bigint stats.
     pub fn modified_ms(&self) -> i128 {
-        nanos(self.info.mtime(), self.info.mtime_nsec()).div_euclid(1_000_000)
+        platform::modified_ns(&self.info).div_euclid(1_000_000)
     }
 
     /// `readMediaFileHeader` and `readImageDimensions`.
     pub fn header_dimensions(&self) -> Option<(u32, u32)> {
         let mut header = vec![0_u8; media::DIMENSIONS_HEADER_BYTES];
-        let read = std::os::unix::fs::FileExt::read_at(&self.file, &mut header, 0).ok()?;
+        let read = platform::read_at(&self.file, &mut header, 0).ok()?;
         media::image_dimensions(&header[..read])
     }
 
@@ -122,25 +117,25 @@ impl Opened {
 /// `openMediaFile`: the regular file at `path`, opened without following a link and without
 /// blocking on a FIFO, when it is still the file `path` names (and the one `identity` names).
 pub fn open_media(path: &str, identity: Option<&(String, String)>) -> io::Result<Option<Opened>> {
+    if cfg!(windows) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            platform::MEDIA_NOT_ON_WINDOWS,
+        ));
+    }
     let same_identity = |metadata: &Metadata| {
-        identity.is_none_or(|(device, inode)| {
-            metadata.dev().to_string() == *device && metadata.ino().to_string() == *inode
-        })
+        let (dev, ino) = platform::identity(metadata);
+        identity
+            .is_none_or(|(device, inode)| dev.to_string() == *device && ino.to_string() == *inode)
     };
     let before = std::fs::symlink_metadata(path)?;
-    if !before.is_file() || before.ino() == 0 || !same_identity(&before) {
+    if !before.is_file() || platform::identity(&before).1 == 0 || !same_identity(&before) {
         return Ok(None);
     }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(
-            rustix::fs::OFlags::NOFOLLOW.bits() as i32 | rustix::fs::OFlags::NONBLOCK.bits() as i32,
-        )
-        .open(path)?;
+    let file = platform::open_media(path)?;
     let info = file.metadata()?;
     if !info.is_file()
-        || info.dev() != before.dev()
-        || info.ino() != before.ino()
+        || platform::identity(&info) != platform::identity(&before)
         || !same_identity(&info)
     {
         return Ok(None);
@@ -149,7 +144,7 @@ pub fn open_media(path: &str, identity: Option<&(String, String)>) -> io::Result
         return Ok(None);
     }
     let after = std::fs::symlink_metadata(path)?;
-    if !after.is_file() || info.dev() != after.dev() || info.ino() != after.ino() {
+    if !after.is_file() || platform::identity(&info) != platform::identity(&after) {
         return Ok(None);
     }
     Ok(Some(Opened { file, info }))
@@ -191,16 +186,14 @@ fn publish(part_path: &str, final_path: &str) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
         Err(_) => {}
     }
-    let mut target = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o644)
-        .open(final_path)
-    {
-        Ok(target) => target,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(error) => return Err(error),
-    };
+    let mut target =
+        match platform::new_shared_file(std::fs::OpenOptions::new().write(true).create_new(true))
+            .open(final_path)
+        {
+            Ok(target) => target,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(error) => return Err(error),
+        };
     io::copy(&mut File::open(part_path)?, &mut target)?;
     Ok(true)
 }
@@ -250,6 +243,8 @@ where
 mod tests {
     use super::*;
 
+    // Links need Developer Mode on Windows, and media files are refused there.
+    #[cfg(unix)]
     #[test]
     fn real_paths_resolve_links_and_keep_names_as_written() {
         let dir = tempfile::tempdir().unwrap();
@@ -269,6 +264,8 @@ mod tests {
         assert!(js_real_path(&format!("{root}/missing/a.png")).is_err());
     }
 
+    // Links need Developer Mode on Windows, and media files are refused there.
+    #[cfg(unix)]
     #[test]
     fn a_link_is_not_opened_as_media() {
         let dir = tempfile::tempdir().unwrap();

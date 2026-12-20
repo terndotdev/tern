@@ -2,7 +2,6 @@
 //! links to user files, and no checkout is ever written through one of those links.
 
 use std::io;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use crate::checkpoints::folders::{ProjectTrackedFolder, TaskFolderRecord};
@@ -198,6 +197,21 @@ fn link_folder(source: &Path, target: &Path, tracked: &[PathBuf]) -> io::Result<
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn symlink(path: PathBuf, link: PathBuf) -> io::Result<()> {
+    std::os::unix::fs::symlink(path, link)
+}
+
+/// Windows lets only Developer Mode or an administrator make a link, so a
+/// task folder that links a project's files cannot be made there yet (#1219).
+#[cfg(windows)]
+fn symlink(_path: PathBuf, _link: PathBuf) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Task folders that link a project's files are not available on Windows yet.",
+    ))
 }
 
 pub(super) async fn remove_scaffolding(task: &TaskFolderRecord) -> Result<()> {

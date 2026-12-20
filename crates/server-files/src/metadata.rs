@@ -78,12 +78,7 @@ fn metadata_for(requested: &str, home: &str, server: &ServerPaths) -> Value {
 
 /// Reads the first 512 bytes without blocking on a FIFO.
 fn header_mime_type_of(path: &str) -> Option<&'static str> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-        .open(path)
-        .ok()?;
+    let mut file = crate::platform::open_for_reading(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }

@@ -17,7 +17,6 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -33,7 +32,7 @@ use tern_server_provider::failure::{
 };
 
 use super::AppDataDir;
-use super::paths::{EntryKind, managed_path, profile_root};
+use super::paths::{EntryKind, file_identity, managed_path, profile_root};
 
 /// `CORTEX_STEP_TYPE_ERROR_MESSAGE` in the native trajectory.
 const ERROR_STEP_TYPE: f64 = 17.0;
@@ -629,7 +628,7 @@ impl PromptOutcomeCheck for OutcomeCheck {
         let same_file = after.as_ref().is_some_and(|after| {
             before
                 .identity
-                .is_none_or(|identity| identity == (after.info.dev(), after.info.ino()))
+                .is_none_or(|identity| Some(identity) == file_identity(&after.info))
         });
         let step = match after.filter(|_| same_file) {
             Some(after) => read_steps(&after.path, |database| {
@@ -697,7 +696,7 @@ pub(crate) fn watch_prompt_outcome(
                 .is_ok();
                 (!present).then_some((root, None, Some(-1.0)))
             }
-            Some(database) => Some((root, Some((database.info.dev(), database.info.ino())), None)),
+            Some(database) => Some((root, file_identity(&database.info), None)),
         }
     })();
     let Some((root, identity, start_index)) = before else {

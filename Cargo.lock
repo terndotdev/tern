@@ -9278,6 +9278,7 @@ dependencies = [
  "jiff",
  "notify 9.0.0-rc.4",
  "regex",
+ "ring",
  "rusqlite",
  "rustix",
  "serde",

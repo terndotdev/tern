@@ -79,7 +79,7 @@ class MergeGroup(unittest.TestCase):
         self.assertEqual(sorted(paths), ["crates/server-vcs/src/lib.rs", "docs/ci.md"])
         self.assertEqual(
             ci_changes.jobs_for_paths(paths),
-            {"lint", "server", "macos", "bridge"},
+            {"lint", "server", "macos", "windows", "bridge"},
         )
 
 
@@ -166,6 +166,25 @@ class Rules(unittest.TestCase):
         self.assertEqual(ci_changes.jobs_for("scripts/seed-target.py"), {"lint"})
         self.assertEqual(ci_changes.jobs_for("scripts/measure-loop.py"), {"lint"})
         self.assertEqual(ci_changes.jobs_for(".claude/settings.json"), {"lint"})
+
+    def test_every_crate_builds_and_tests_on_windows(self):
+        for path in (
+            "crates/app/src/main.rs",
+            "crates/connections/src/front.rs",
+            "crates/server/src/main.rs",
+            "crates/server-store/src/secrets.rs",
+        ):
+            self.assertIn("windows", ci_changes.jobs_for(path))
+
+    def test_the_workspace_and_ci_run_windows_and_the_rest_need_it_not(self):
+        for path in ("Cargo.lock", "rust-toolchain.toml", ".github/workflows/ci.yml"):
+            self.assertIn("windows", ci_changes.jobs_for(path))
+        for path in ("docs/ci.md", "bridge/src/claude/main.ts", "scripts/verify", "README.md"):
+            self.assertNotIn("windows", ci_changes.jobs_for(path))
+
+    def test_the_tests_windows_leaves_out_run_windows_and_lint(self):
+        for path in ("scripts/windows-test-skips.txt", "scripts/windows-test-filter.py"):
+            self.assertEqual(ci_changes.jobs_for(path), {"lint", "windows"})
 
     def test_the_readme_images_need_no_job(self):
         self.assertEqual(ci_changes.jobs_for(".github/readme/hero-dark.webp"), set())

@@ -219,36 +219,8 @@ fn errno(error: &io::Error) -> (&'static str, &'static str) {
     let Some(raw) = error.raw_os_error() else {
         return ("UNKNOWN", "unknown error");
     };
-    let errno = rustix::io::Errno::from_raw_os_error(raw);
-    use rustix::io::Errno as E;
-    match errno {
-        E::ACCESS => ("EACCES", "permission denied"),
-        E::PERM => ("EPERM", "operation not permitted"),
-        E::NOENT => ("ENOENT", "no such file or directory"),
-        E::NOTDIR => ("ENOTDIR", "not a directory"),
-        E::ISDIR => ("EISDIR", "illegal operation on a directory"),
-        E::LOOP => ("ELOOP", "too many symbolic links encountered"),
-        E::NAMETOOLONG => ("ENAMETOOLONG", "name too long"),
-        E::IO => ("EIO", "i/o error"),
-        E::MFILE => ("EMFILE", "too many open files"),
-        E::NFILE => ("ENFILE", "file table overflow"),
-        E::BUSY => ("EBUSY", "resource busy or locked"),
-        E::INVAL => ("EINVAL", "invalid argument"),
-        E::TIMEDOUT => ("ETIMEDOUT", "connection timed out"),
-        E::AGAIN => ("EAGAIN", "resource temporarily unavailable"),
-        E::NXIO => ("ENXIO", "no such device or address"),
-        E::NODEV => ("ENODEV", "no such device"),
-        E::BADF => ("EBADF", "bad file descriptor"),
-        E::EXIST => ("EEXIST", "file already exists"),
-        E::ROFS => ("EROFS", "read-only file system"),
-        E::NOMEM => ("ENOMEM", "not enough memory"),
-        E::FBIG => ("EFBIG", "file too large"),
-        E::OVERFLOW => ("EOVERFLOW", "value too large for defined data type"),
-        E::NOSPC => ("ENOSPC", "no space left on device"),
-        E::CANCELED => ("ECANCELED", "operation canceled"),
-        E::NOTCONN => ("ENOTCONN", "socket is not connected"),
-        _ => ("UNKNOWN", "unknown error"),
-    }
+    let name = crate::platform::error_name(raw);
+    (name, crate::platform::error_description(name))
 }
 
 /// `String.prototype.length`: the UTF-16 code units in `text`.
@@ -301,7 +273,8 @@ mod tests {
 
     #[test]
     fn fs_errors_read_as_node_writes_them() {
-        let error = io::Error::from_raw_os_error(rustix::io::Errno::NOENT.raw_os_error());
+        let error = std::fs::read_dir(std::env::temp_dir().join("tern-no-such-folder").join("x"))
+            .unwrap_err();
         assert_eq!(
             fs_error_message(&error, "scandir", Some("/x")),
             "ENOENT: no such file or directory, scandir '/x'"

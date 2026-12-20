@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+#[cfg(unix)]
 use nix::sys::signal::Signal;
 
 use super::shell::shell_args;

@@ -12,7 +12,6 @@
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{BufRead as _, BufReader, Read, Write as _};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -189,10 +188,10 @@ impl Front {
             .envs(launch.env.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Its own group, so a Ctrl-C meant for tern in a terminal leaves
-            // it to tern to stop.
-            .process_group(0);
+            .stderr(Stdio::piped());
+        // Its own group, so a Ctrl-C meant for tern in a terminal leaves it
+        // to tern to stop.
+        platform::own_group(&mut command);
         let mut child = spawn(&mut command).map_err(|error| error.to_string())?;
         let log = open_log(log);
         copy_output(child.stderr.take(), log.clone());
@@ -272,9 +271,7 @@ impl Front {
         let deadline = Instant::now() + STOP_GRACE;
         while !self.exited.load(Ordering::SeqCst) {
             if Instant::now() >= deadline {
-                let mut kill = Command::new("/bin/kill");
-                kill.args(["-KILL", &self.pid.to_string()]);
-                let _ = crate::node::run(kill, Duration::from_secs(5));
+                let _ = crate::node::run(platform::kill(self.pid), Duration::from_secs(5));
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -351,20 +348,61 @@ fn copy_output(pipe: Option<impl Read + Send + 'static>, log: Log) {
 }
 
 /// Spawns `command`, again for a moment while its file is still open for
-/// writing elsewhere (`ETXTBSY`), as when it was just replaced, or a process
-/// forked meanwhile still holds it.
+/// writing elsewhere, as when it was just replaced, or a process forked
+/// meanwhile still holds it.
 fn spawn(command: &mut Command) -> std::io::Result<std::process::Child> {
-    /// `ETXTBSY`.
-    const TEXT_FILE_BUSY: i32 = 26;
     let mut tries = 0;
     loop {
         match command.spawn() {
-            Err(error) if error.raw_os_error() == Some(TEXT_FILE_BUSY) && tries < 10 => {
+            Err(error) if error.raw_os_error() == Some(platform::FILE_BUSY) && tries < 10 => {
                 tries += 1;
                 std::thread::sleep(Duration::from_millis(20));
             }
             spawned => return spawned,
         }
+    }
+}
+
+#[cfg(unix)]
+mod platform {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Command;
+
+    /// `ETXTBSY`: the executable is open for writing.
+    pub(super) const FILE_BUSY: i32 = 26;
+
+    /// A process group of its own.
+    pub(super) fn own_group(command: &mut Command) {
+        command.process_group(0);
+    }
+
+    /// Ends the server at once.
+    pub(super) fn kill(pid: u32) -> Command {
+        let mut kill = Command::new("/bin/kill");
+        kill.args(["-KILL", &pid.to_string()]);
+        kill
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::os::windows::process::CommandExt as _;
+    use std::process::Command;
+
+    /// `ERROR_SHARING_VIOLATION`: the executable is open for writing.
+    pub(super) const FILE_BUSY: i32 = 32;
+
+    /// `CREATE_NEW_PROCESS_GROUP`, which keeps the console's Ctrl-C from it.
+    pub(super) fn own_group(command: &mut Command) {
+        command.creation_flags(0x0000_0200);
+    }
+
+    /// Ends the server at once, as `kill -KILL` does: its own processes are
+    /// left to it, as on Unix.
+    pub(super) fn kill(pid: u32) -> Command {
+        let mut kill = Command::new("taskkill");
+        kill.args(["/PID", &pid.to_string(), "/F"]);
+        kill
     }
 }
 
@@ -458,6 +496,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn own() -> Own {
         Own {
             base_dir: "/tern".into(),
@@ -468,7 +507,8 @@ mod tests {
 
     /// A stand-in for the server: runs `script`, which prints what the server
     /// would, and stops when its standard input closes, as
-    /// `--exit-with-stdin` does.
+    /// `--exit-with-stdin` does. It is a shell script, so the tests that run
+    /// it run on Unix.
     ///
     /// The tests run in parallel threads, and a thread that spawns a process
     /// forks a copy of every descriptor this process holds. Were the stand-in
@@ -477,6 +517,7 @@ mod tests {
     /// with `ETXTBSY`. So the script is written to a file that is never run,
     /// and `cp` makes the stand-in in a process of its own, killed if it
     /// stalls: once it exits, no process holds the stand-in open for writing.
+    #[cfg(unix)]
     fn stand_in(name: &str, script: &str) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = std::env::temp_dir().join(format!("tern-front-{name}-{}", std::process::id()));
@@ -497,6 +538,7 @@ mod tests {
         (binary, dir.join("tern-server.log"))
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_server_prints_its_session_before_it_listens_and_the_log_never_holds_it() {
         let (binary, log) = stand_in(
@@ -537,6 +579,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(binary.parent().unwrap());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_server_that_exits_on_its_own_is_reported() {
         let (binary, log) = stand_in(
@@ -554,6 +597,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(binary.parent().unwrap());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_server_that_never_listens_or_gives_no_session_fails_to_start() {
         let (binary, log) = stand_in("fails", "echo 'cannot listen' >&2; exit 1");

@@ -43,6 +43,7 @@ jobs:
       server: ${{ steps.jobs.outputs.server }}
       client: ${{ steps.jobs.outputs.client }}
       macos: ${{ steps.jobs.outputs.macos }}
+      windows: ${{ steps.jobs.outputs.windows }}
       bridge: ${{ steps.jobs.outputs.bridge }}
       pull-head: ${{ steps.queue.outputs.pull-head }}
     steps:
@@ -152,6 +153,47 @@ jobs:
     if: needs.changes.outputs.macos == 'true' && github.event_name != 'push'
     uses: ./.github/workflows/macos.yml
 
+  # The whole workspace on Windows 11 x86_64 (#1167), in two jobs that run
+  # side by side as the client's do: clippy with -D warnings, which compiles
+  # every cfg(windows) block, and every test. Windows checks out text with
+  # CRLF line ends unless told not to, and the fixtures and the formatter
+  # read bytes, so it is told not to. Its runners are not scarce, so a push to
+  # main runs it as well and saves its cache.
+  windows-clippy:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    runs-on: windows-latest
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  windows-test:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    runs-on: windows-latest
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # The tests that do not pass on Windows yet are listed, with why and
+      # the slice of #1167 that makes them pass, in
+      # scripts/windows-test-skips.txt.
+      - run: cargo nextest run --workspace --locked --no-fail-fast -E "$(python scripts/windows-test-filter.py)"
+        shell: bash
+        env:
+          TERN_KEYCHAIN: "off"
+
   # tern's Claude adapter (bridge/), with its pinned packages and no
   # upstream: it type checks and its tests pass, it packs with exactly the
   # files it should and no Claude Agent SDK and answers its handshake with and
@@ -195,7 +237,7 @@ jobs:
   # reports "cancelled". The read-only classifier needs the exact GitHub
   # annotation, so an ordinary cancellation cannot request another runner.
   macos-recovery:
-    needs: [changes, lint, server, client-clippy, client-test, macos, bridge]
+    needs: [changes, lint, server, client-clippy, client-test, macos, windows-clippy, windows-test, bridge]
     if: >-
       !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' &&
       needs.changes.result == 'success' && needs.changes.outputs.pull-head != '' &&
@@ -204,6 +246,8 @@ jobs:
       contains(fromJSON('["success","skipped"]'), needs.server.result) &&
       contains(fromJSON('["success","skipped"]'), needs.client-clippy.result) &&
       contains(fromJSON('["success","skipped"]'), needs.client-test.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.windows-clippy.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.windows-test.result) &&
       contains(fromJSON('["success","skipped"]'), needs.bridge.result)
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -237,7 +281,7 @@ jobs:
   # The one required status: every job the change needs passed, and the
   # ones it does not need were skipped.
   check:
-    needs: [changes, lint, server, client-clippy, client-test, macos, bridge, macos-recovery, macos-retry]
+    needs: [changes, lint, server, client-clippy, client-test, macos, windows-clippy, windows-test, bridge, macos-recovery, macos-retry]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}

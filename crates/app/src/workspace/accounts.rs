@@ -407,7 +407,10 @@ async fn check_claude_account(
     Ok(limits)
 }
 
+// The tests switch between account folders, which share through links, with
+// a fake `claude` that is a shell script; Windows has neither yet (#1219).
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;
 
 /// The Claude providers of `config` that sent limits.

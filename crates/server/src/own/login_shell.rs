@@ -7,10 +7,13 @@
 //!
 //! Own mode cannot change its own environment (`std::env::set_var` is unsafe), so the result is
 //! kept here and merged where an agent's environment is made.
+//!
+//! Windows has no login shell to ask: every program, one started from the Start menu too, gets
+//! the user's whole environment, so own mode keeps its own as it is there, as upstream's
+//! `fixPath` does nothing on Windows.
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{PoisonError, RwLock};
@@ -45,8 +48,10 @@ pub fn hydrate() {
         return;
     }
     let mut environment: HashMap<String, String> = std::env::vars().collect();
-    hydrate_home(&mut environment);
-    hydrate_path(&mut environment, read_login_shell, read_launchctl_path);
+    if cfg!(unix) {
+        hydrate_home(&mut environment);
+        hydrate_path(&mut environment, read_login_shell, read_launchctl_path);
+    }
     keep(environment);
 }
 
@@ -57,6 +62,9 @@ pub async fn reread() {
     let Some(before) = current() else {
         return;
     };
+    if cfg!(windows) {
+        return;
+    }
     let read = tokio::task::spawn_blocking(move || {
         let mut environment: HashMap<String, String> = std::env::vars().collect();
         hydrate_home(&mut environment);
@@ -106,17 +114,11 @@ fn hydrate_home(environment: &mut HashMap<String, String>) {
     {
         return;
     }
-    if let Some(home) = account().map(|user| user.dir.display().to_string())
+    if let Some(home) = platform::account_home()
         && !home.is_empty()
     {
         environment.insert("HOME".into(), home);
     }
-}
-
-fn account() -> Option<nix::unistd::User> {
-    nix::unistd::User::from_uid(nix::unistd::getuid())
-        .ok()
-        .flatten()
 }
 
 /// `hydratePosixPath`: the first login shell that answers, else (on macOS) launchd's `PATH`,
@@ -126,7 +128,7 @@ fn hydrate_path(
     read_shell: impl Fn(&str, &HashMap<String, String>) -> Result<HashMap<String, String>, String>,
     read_launchctl: impl Fn() -> Option<String>,
 ) -> bool {
-    let user_shell = account().map(|user| user.shell.display().to_string());
+    let user_shell = platform::account_shell();
     let mut shell_environment = HashMap::new();
     for shell in shell_candidates(environment.get("SHELL").map(String::as_str), user_shell) {
         match read_shell(&shell, environment) {
@@ -315,9 +317,15 @@ pub(super) fn variables(names: &[&str]) -> HashMap<String, String> {
         return HashMap::new();
     }
     let environment = process_environment();
+    if cfg!(windows) {
+        return names
+            .iter()
+            .filter_map(|name| Some(((*name).to_owned(), environment.get(*name)?.clone())))
+            .collect();
+    }
     let candidates = shell_candidates(
         environment.get("SHELL").map(String::as_str),
-        account().map(|user| user.shell.display().to_string()),
+        platform::account_shell(),
     );
     candidates
         .first()
@@ -360,16 +368,15 @@ fn run_bounded(
     mut command: Command,
     timeout: Duration,
 ) -> Result<(std::process::ExitStatus, Vec<u8>), String> {
-    let mut child = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let group = nix::unistd::Pid::from_raw(child.id() as i32);
+        .stderr(Stdio::null());
+    platform::own_group(&mut command);
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let group = child.id();
     let stop = |child: &mut std::process::Child| {
-        let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+        platform::kill_group(group);
         let _ = child.kill();
         let _ = child.wait();
     };
@@ -405,8 +412,88 @@ fn run_bounded(
         Ok(read) => Ok((status, read)),
         Err(_) => {
             // A process the program started still holds its output open.
-            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+            platform::kill_group(group);
             Err(timed_out())
+        }
+    }
+}
+
+#[cfg(unix)]
+mod platform {
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    fn account() -> Option<nix::unistd::User> {
+        nix::unistd::User::from_uid(nix::unistd::getuid())
+            .ok()
+            .flatten()
+    }
+
+    /// The user's home folder, from their account.
+    pub(super) fn account_home() -> Option<String> {
+        account().map(|user| user.dir.display().to_string())
+    }
+
+    /// The user's login shell, from their account.
+    pub(super) fn account_shell() -> Option<String> {
+        account().map(|user| user.shell.display().to_string())
+    }
+
+    /// A process group of its own, which the group's id names.
+    pub(super) fn own_group(command: &mut Command) {
+        command.process_group(0);
+    }
+
+    /// SIGKILL to the group `group` leads.
+    pub(super) fn kill_group(group: u32) {
+        let group = nix::unistd::Pid::from_raw(group as i32);
+        let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+    }
+}
+
+// Nothing here runs on Windows, which reads no login shell (see the top);
+// what does stays able to run there.
+#[cfg(windows)]
+mod platform {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    pub(super) fn account_home() -> Option<String> {
+        None
+    }
+
+    pub(super) fn account_shell() -> Option<String> {
+        None
+    }
+
+    /// `CREATE_NEW_PROCESS_GROUP`, which keeps the console's Ctrl-C from it.
+    pub(super) fn own_group(command: &mut Command) {
+        command.creation_flags(0x0000_0200);
+    }
+
+    /// How long `taskkill` may take before tern stops waiting for it.
+    const TASKKILL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// Ends the process `group` names and what it started, waiting for
+    /// `taskkill` at most `TASKKILL_WAIT` and ending one that stalls.
+    pub(super) fn kill_group(group: u32) {
+        let Ok(mut taskkill) = Command::new("taskkill")
+            .args(["/PID", &group.to_string(), "/T", "/F"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            return;
+        };
+        let deadline = std::time::Instant::now() + TASKKILL_WAIT;
+        while matches!(taskkill.try_wait(), Ok(None)) {
+            if std::time::Instant::now() >= deadline {
+                let _ = taskkill.kill();
+                let _ = taskkill.wait();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 }
@@ -499,6 +586,8 @@ mod tests {
         assert_eq!(shell_candidates(None, None), vec![fallback.to_owned()]);
     }
 
+    // Windows reads no login shell; these run one.
+    #[cfg(unix)]
     /// The regression of the switch to the Rust adapter: tern started from Finder runs with
     /// launchd's `PATH`, and the user's agy lives where only their shell profile looks.
     #[test]
@@ -532,6 +621,8 @@ mod tests {
         assert_eq!(hydrated.resolve_executable().unwrap(), agy);
     }
 
+    // Windows reads no login shell; these run one.
+    #[cfg(unix)]
     #[test]
     fn a_real_login_shell_is_read() {
         // A scratch home, so the developer's own profile never runs.
@@ -548,6 +639,8 @@ mod tests {
         assert!(!read.contains_key("ANDROID_SDK_ROOT"));
     }
 
+    // Windows reads no login shell; these run one.
+    #[cfg(unix)]
     #[test]
     fn a_program_that_leaves_its_output_open_is_not_waited_for() {
         let mut command = Command::new("/bin/sh");

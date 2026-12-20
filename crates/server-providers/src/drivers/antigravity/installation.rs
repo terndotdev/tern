@@ -533,5 +533,8 @@ fn fixed_regex_recognizes_only_complete_cli_basenames() {
     assert!(is_agy(&[Path::new("tool"), Path::new("agy")]));
 }
 
+// A fake `agy` shell script and links stand in for an installation, which
+// Windows finds with #1219.
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;

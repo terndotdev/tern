@@ -1,8 +1,8 @@
 //! Ported from upstream's `AntigravityChildWork.test.ts`: which detached children are still at
 //! work, whether a reply is pending, and which model a session ran.
 
+use super::symlink;
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use serde_json::{Value, json};

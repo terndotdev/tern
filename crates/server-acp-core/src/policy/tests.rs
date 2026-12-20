@@ -1,6 +1,9 @@
 //! The client policy against upstream's `clientPolicy.test.ts` cases.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
@@ -10,9 +13,12 @@ use super::*;
 
 use AcpPermissionDisposition::{Allow, Ask, Deny};
 
-/// A folder removed when dropped.
+/// A folder removed when dropped, for the tests with links, which only Unix
+/// lets any user make: Windows needs Developer Mode or administrator rights.
+#[cfg(unix)]
 struct TempDir(PathBuf);
 
+#[cfg(unix)]
 impl TempDir {
     fn new(prefix: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -35,12 +41,14 @@ impl TempDir {
     }
 }
 
+#[cfg(unix)]
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
+#[cfg(unix)]
 fn symlink(target: &str, link: &str) {
     std::os::unix::fs::symlink(target, link).expect("symlink");
 }
@@ -341,6 +349,7 @@ fn allows_reads_under_on_request_approval() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn follows_links_before_checking_containment() {
     let workspace = TempDir::new("tern-acp-permission-workspace-");
@@ -367,6 +376,7 @@ fn follows_links_before_checking_containment() {
     assert_eq!(edit(&auto, &outside.join("new-file.ts")), Ask);
 }
 
+#[cfg(unix)]
 #[test]
 fn checks_a_path_exactly_as_the_agent_sent_it() {
     let workspace = TempDir::new("tern-acp-permission-workspace-");
@@ -389,6 +399,7 @@ fn checks_a_path_exactly_as_the_agent_sent_it() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn allows_existing_and_new_files_beneath_canonical_roots() {
     let workspace = TempDir::new("tern-acp-permission-workspace-");

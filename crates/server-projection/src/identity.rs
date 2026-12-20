@@ -108,12 +108,20 @@ pub fn root(tools: &Tools, cwd: &str) -> Option<Root> {
 /// Upstream's check that an explicit `--git-dir` can work: Effect's
 /// `exists` (an `access` call where only `ENOENT` means no), then a symlink
 /// that `readLink` reads even when its target is missing.
+#[cfg(unix)]
 fn has_entry(target: &str) -> bool {
     match rustix::fs::access(target, rustix::fs::Access::EXISTS) {
         Ok(()) => true,
         Err(rustix::io::Errno::NOENT) => std::fs::read_link(target).is_ok(),
         Err(_) => true,
     }
+}
+
+/// The same check on Windows: anything at `target`, a link to nothing
+/// included, unless the system says nothing is there.
+#[cfg(windows)]
+fn has_entry(target: &str) -> bool {
+    !matches!(std::fs::symlink_metadata(target), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// `resolveRepositoryIdentityFromCacheKey`, then the provider refine.
@@ -264,6 +272,8 @@ mod tests {
         assert!(pick_primary_remote(&control, "").is_err());
     }
 
+    // The stand-in ssh is a shell script.
+    #[cfg(unix)]
     fn ssh_tools(dir: &std::path::Path, script: &str) -> Tools {
         use std::os::unix::fs::PermissionsExt;
         let ssh = dir.join("ssh");
@@ -276,6 +286,8 @@ mod tests {
         }
     }
 
+    // The stand-in ssh is a shell script.
+    #[cfg(unix)]
     #[test]
     fn ssh_aliases_resolve_to_public_forges_only() {
         let dir = tempfile::tempdir().unwrap();

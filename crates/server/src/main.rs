@@ -7,7 +7,6 @@ use std::process::ExitCode;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use nix::sys::signal::SigSet;
 use tern_server::own;
 use tern_server_acp_antigravity::profile::{BROWSER_HELPER_SUBCOMMAND, run_browser_helper};
 use tokio::net::TcpListener;
@@ -201,6 +200,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
 }
 
 /// How often the server checks that the app that started it still runs.
+#[cfg(unix)]
 const PARENT_CHECK: Duration = Duration::from_millis(500);
 /// How long tasks have to end once the server stops.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
@@ -224,6 +224,12 @@ fn exit_with_parent() {
         tracing::info!("standard input closed; stopping");
         stop();
     });
+    watch_parent(stop);
+}
+
+/// Stops once its parent is no longer the app that started it.
+#[cfg(unix)]
+fn watch_parent(stop: fn() -> !) {
     let parent = std::os::unix::process::parent_id();
     std::thread::spawn(move || {
         while std::os::unix::process::parent_id() == parent {
@@ -233,6 +239,11 @@ fn exit_with_parent() {
         stop();
     });
 }
+
+/// Windows has no parent id in std, so standard input closing is what stops
+/// it there; a Job Object that ends with the app replaces this (#1219).
+#[cfg(windows)]
+fn watch_parent(_stop: fn() -> !) {}
 
 /// The runtime file own mode wrote, which it removes when it stops.
 static RUNTIME_FILE: OnceLock<PathBuf> = OnceLock::new();
@@ -266,7 +277,8 @@ fn main() -> ExitCode {
     // A parent may start it with signals blocked, as a GPUI background
     // thread has them, and every thread inherits the mask. SIGTERM would then
     // wait forever, and Ctrl-C and child exits would never arrive.
-    let _ = SigSet::empty().thread_set_mask();
+    #[cfg(unix)]
+    let _ = nix::sys::signal::SigSet::empty().thread_set_mask();
     #[cfg(unix)]
     {
         let mut args = std::env::args_os().skip(1);
@@ -488,11 +500,13 @@ fn create_pairing(pairing: &Pairing) -> ExitCode {
 
 /// Ctrl-C and SIGTERM, caught from when it is made: a signal that comes before the server waits
 /// for it still stops it cleanly, rather than with the default action.
+#[cfg(unix)]
 struct ShutdownSignals {
     interrupt: Option<tokio::signal::unix::Signal>,
     terminate: Option<tokio::signal::unix::Signal>,
 }
 
+#[cfg(unix)]
 impl ShutdownSignals {
     fn catch() -> Self {
         use tokio::signal::unix::{SignalKind, signal};
@@ -515,6 +529,48 @@ impl ShutdownSignals {
         tokio::select! {
             () = next(self.interrupt.as_mut()) => {}
             () = next(self.terminate.as_mut()) => {}
+        }
+    }
+}
+
+/// Ctrl-C and the console closing, Windows's counterparts of Ctrl-C and
+/// SIGTERM, caught from when it is made.
+#[cfg(windows)]
+struct ShutdownSignals {
+    interrupt: Option<tokio::signal::windows::CtrlC>,
+    close: Option<tokio::signal::windows::CtrlClose>,
+}
+
+#[cfg(windows)]
+impl ShutdownSignals {
+    fn catch() -> Self {
+        Self {
+            interrupt: tokio::signal::windows::ctrl_c().ok(),
+            close: tokio::signal::windows::ctrl_close().ok(),
+        }
+    }
+
+    /// Waits for Ctrl-C or the console closing.
+    async fn wait(mut self) {
+        let interrupt = async {
+            match self.interrupt.as_mut() {
+                Some(signal) => {
+                    signal.recv().await;
+                }
+                None => std::future::pending().await,
+            }
+        };
+        let close = async {
+            match self.close.as_mut() {
+                Some(signal) => {
+                    signal.recv().await;
+                }
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = interrupt => {}
+            () = close => {}
         }
     }
 }

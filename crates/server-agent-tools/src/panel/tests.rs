@@ -26,6 +26,8 @@ fn each_tab_takes_only_its_own_inputs() {
     );
 }
 
+// Making a link on Windows needs Developer Mode or administrator rights.
+#[cfg(unix)]
 #[test]
 fn only_files_in_the_threads_folder_open() {
     let base = tempfile::tempdir().unwrap();

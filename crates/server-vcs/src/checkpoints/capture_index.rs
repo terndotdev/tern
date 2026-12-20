@@ -140,6 +140,7 @@ pub fn git_bool(value: Option<&str>) -> bool {
 }
 
 /// Preserves a file's mtime/atime in whole seconds, matching Node's `utimes`.
+#[cfg(unix)]
 pub fn set_file_times_secs(path: &str, secs: i64) -> std::io::Result<()> {
     let ts = rustix::fs::Timespec {
         tv_sec: secs,
@@ -156,6 +157,21 @@ pub fn set_file_times_secs(path: &str, secs: i64) -> std::io::Result<()> {
         rustix::fs::AtFlags::empty(),
     )
     .map_err(std::io::Error::from)
+}
+
+/// Preserves a file's mtime/atime in whole seconds, matching Node's `utimes`.
+#[cfg(windows)]
+pub fn set_file_times_secs(path: &str, secs: i64) -> std::io::Result<()> {
+    let at = if secs >= 0 {
+        UNIX_EPOCH + std::time::Duration::from_secs(secs.unsigned_abs())
+    } else {
+        UNIX_EPOCH - std::time::Duration::from_secs(secs.unsigned_abs())
+    };
+    let times = std::fs::FileTimes::new().set_accessed(at).set_modified(at);
+    std::fs::File::options()
+        .write(true)
+        .open(path)?
+        .set_times(times)
 }
 
 pub fn file_mtime_millis(path: &str) -> Option<u128> {

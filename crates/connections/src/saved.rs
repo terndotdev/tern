@@ -10,7 +10,6 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -301,11 +300,8 @@ pub fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> 
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
+        let mut file =
+            private(fs::OpenOptions::new().write(true).create_new(true)).open(&temporary)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         fs::rename(&temporary, path)
@@ -314,6 +310,21 @@ pub fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> 
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+/// A new file only the user can read: mode 0600.
+#[cfg(unix)]
+fn private(options: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    options.mode(0o600)
+}
+
+/// Windows has no file modes: a new file takes its folder's access list,
+/// which in the user's profile lets in only the user, SYSTEM and
+/// administrators.
+#[cfg(windows)]
+fn private(options: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
+    options
 }
 
 /// What `server.json` holds: each server by its origin, with a token only

@@ -15,6 +15,7 @@ mod files;
 pub mod http;
 pub mod media;
 pub mod names;
+mod platform;
 mod signer;
 
 use std::path::Path;

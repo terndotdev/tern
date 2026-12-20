@@ -1,10 +1,13 @@
 //! Ported from upstream's `AntigravityEditLocation.test.ts` and `AntigravityProtocol.test.ts`.
+//!
+//! The tests that set file modes run on Unix. Links are made on every OS ([`symlink`]).
 
 mod activity;
 mod auth;
 mod child_work;
 mod client_files;
 mod edit_location;
+#[cfg(unix)]
 mod local;
 mod native_kit;
 mod prompt;
@@ -25,6 +28,29 @@ use tern_server_acp_core::model::{
 };
 
 use crate::normalize_antigravity_session_update;
+
+/// Makes a link at `link` to `target`. Windows tells a folder's link from a
+/// file's, and lets only Developer Mode or an administrator make one, as CI's
+/// runners are.
+fn symlink(
+    target: impl AsRef<std::path::Path>,
+    link: impl AsRef<std::path::Path>,
+) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        let link = link.as_ref();
+        let resolved = link.parent().unwrap_or(link).join(target.as_ref());
+        if resolved.is_dir() {
+            std::os::windows::fs::symlink_dir(target, link)
+        } else {
+            std::os::windows::fs::symlink_file(target, link)
+        }
+    }
+}
 
 /// A tool call state written as upstream's tests write one.
 fn state(value: Value) -> AcpToolCallState {

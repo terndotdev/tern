@@ -1,5 +1,6 @@
 use std::io::{BufRead, BufReader, Write as _};
 use std::net::TcpListener;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use sha2::{Digest, Sha512};
@@ -139,6 +140,8 @@ async fn finished(installer: &ManagedInstaller) -> Value {
     .expect("the install ends")
 }
 
+// File modes are Unix's; the installer on Windows comes with #1219.
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
@@ -187,6 +190,8 @@ fn a_release_must_come_from_googles_layout_for_this_platform() {
     assert!(parse_release(&manifest("1.5.12", &url), freebsd, &base).is_none());
 }
 
+// File modes are Unix's; the installer on Windows comes with #1219.
+#[cfg(unix)]
 #[tokio::test]
 async fn an_install_checks_the_download_publishes_it_read_only_and_drops_the_old_release() {
     let host = ReleaseHost::start();

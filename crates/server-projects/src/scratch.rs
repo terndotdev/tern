@@ -265,7 +265,9 @@ impl Projects {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::collections::BTreeMap;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
 
@@ -273,6 +275,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(unix)]
     /// Every entry under `root`: its kind, its bytes or link, its mode and when it changed.
     fn snapshot(root: &Path) -> BTreeMap<PathBuf, String> {
         let mut entries = BTreeMap::new();
@@ -296,6 +299,7 @@ mod tests {
         entries
     }
 
+    #[cfg(unix)]
     fn thread_payload(id: &str, project: &str, folder: &Path, deleted: bool) -> String {
         let deleted_at = deleted.then_some("2026-12-01T00:00:00.000Z");
         json!({
@@ -313,6 +317,7 @@ mod tests {
         .to_string()
     }
 
+    #[cfg(unix)]
     fn insert_thread(projects: &Projects, id: &str, project: &str, folder: &Path, deleted: bool) {
         let payload = thread_payload(id, project, folder, deleted);
         let deleted_at = deleted.then_some("2026-12-01T00:00:00.000Z");
@@ -354,6 +359,7 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(unix)]
     fn thread(projects: &Projects, id: &str) -> Value {
         let payload: String = projects
             .db
@@ -369,6 +375,8 @@ mod tests {
         serde_json::from_str(&payload).unwrap()
     }
 
+    // The copy keeps a link and an execute bit, which Windows makes only with Developer Mode or lacks.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_copied_no_project_moves_into_this_base_and_leaves_the_other_untouched() {
         let (dir, projects) = crate::tests::projects();
