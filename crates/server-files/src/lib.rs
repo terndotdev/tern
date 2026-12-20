@@ -20,6 +20,7 @@ pub mod json;
 pub mod listing;
 pub mod metadata;
 pub mod node;
+mod platform;
 pub mod project_file;
 pub mod read_file;
 pub mod refs;
@@ -176,13 +177,12 @@ fn real_path_or_resolved(path: &str) -> String {
 /// A folder's children in the order Node's `readdir` gives them: libuv's
 /// `scandir` sorts names byte by byte.
 pub fn read_dir(path: &str) -> std::io::Result<Vec<std::fs::DirEntry>> {
-    use std::os::unix::ffi::OsStrExt;
     let mut children: Vec<std::fs::DirEntry> =
         std::fs::read_dir(path)?.filter_map(Result::ok).collect();
     children.sort_by(|left, right| {
         left.file_name()
-            .as_bytes()
-            .cmp(right.file_name().as_bytes())
+            .as_encoded_bytes()
+            .cmp(right.file_name().as_encoded_bytes())
     });
     Ok(children)
 }

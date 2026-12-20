@@ -1,8 +1,8 @@
 //! Ported from upstream's `AntigravityChildWork.test.ts`: which children a subagent call
 //! launched, and what their transcripts read as.
 
+use super::symlink;
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use serde_json::json;

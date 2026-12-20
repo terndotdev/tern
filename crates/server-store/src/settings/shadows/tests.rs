@@ -1,6 +1,8 @@
 use crate::settings::Settings;
 use serde_json::json;
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, symlink};
 use tempfile::tempdir;
 use uuid::Uuid;
@@ -19,14 +21,18 @@ async fn ordinary_mutations_cannot_claim_a_shadow() {
     assert!(!settings.path().exists());
 }
 
+#[cfg(unix)]
 fn key() -> String {
     Uuid::new_v4().to_string()
 }
 
+#[cfg(unix)]
 fn remove(id: &str) -> serde_json::Value {
     json!({"providerInstanceMutation":{"operation":"remove","instanceId":id}})
 }
 
+// Shadows rest on Unix owners and modes; Windows refuses them (below).
+#[cfg(unix)]
 #[tokio::test]
 async fn concurrent_creates_and_retries_publish_one_row_across_restarts() {
     let root = tempdir().unwrap();
@@ -91,6 +97,8 @@ async fn concurrent_creates_and_retries_publish_one_row_across_restarts() {
     );
 }
 
+// Shadows rest on Unix owners and modes; Windows refuses them (below).
+#[cfg(unix)]
 #[tokio::test]
 async fn normal_settings_never_persist_or_reassign_virtual_rows() {
     let root = tempdir().unwrap();
@@ -135,6 +143,8 @@ async fn normal_settings_never_persist_or_reassign_virtual_rows() {
     assert_eq!(settings.current(), saved);
 }
 
+// Shadows rest on Unix owners and modes; Windows refuses them (below).
+#[cfg(unix)]
 #[tokio::test]
 async fn deletion_retires_both_identifiers_and_never_touches_a_home() {
     let root = tempdir().unwrap();
@@ -173,6 +183,8 @@ async fn deletion_retires_both_identifiers_and_never_touches_a_home() {
     assert!(!path.exists());
 }
 
+// Shadows rest on Unix owners and modes; Windows refuses them (below).
+#[cfg(unix)]
 #[tokio::test]
 async fn damaged_or_missing_records_never_restore_a_direct_instance() {
     for damage in ["missing", "damaged", "link", "orphan"] {
@@ -219,6 +231,8 @@ async fn damaged_or_missing_records_never_restore_a_direct_instance() {
     }
 }
 
+// Shadows rest on Unix owners and modes; Windows refuses them (below).
+#[cfg(unix)]
 #[tokio::test]
 async fn invalid_requests_and_interrupted_initialization_do_not_publish() {
     let root = tempdir().unwrap();
@@ -247,6 +261,8 @@ async fn invalid_requests_and_interrupted_initialization_do_not_publish() {
     );
 }
 
+// Shadows rest on Unix owners and modes; Windows refuses them (below).
+#[cfg(unix)]
 #[tokio::test]
 async fn total_loss_never_recovers_an_old_id_from_the_retry_key() {
     let root = tempdir().unwrap();
@@ -265,6 +281,8 @@ async fn total_loss_never_recovers_an_old_id_from_the_retry_key() {
     assert!(reopened.update(&remove(&id)).await.is_err());
 }
 
+// Shadows rest on Unix owners and modes; Windows refuses them (below).
+#[cfg(unix)]
 #[tokio::test]
 async fn failed_commit_does_not_publish_or_retire_an_instance() {
     let root = tempdir().unwrap();
@@ -293,6 +311,8 @@ async fn failed_commit_does_not_publish_or_retire_an_instance() {
     );
 }
 
+// Shadows rest on Unix owners and modes; Windows refuses them (below).
+#[cfg(unix)]
 #[tokio::test]
 async fn unknown_ledger_fields_fail_closed_without_overwriting_settings_or_reservations() {
     let root = tempdir().unwrap();
@@ -329,4 +349,20 @@ async fn unknown_ledger_fields_fail_closed_without_overwriting_settings_or_reser
     assert_eq!(disk["unknownPreference"], 42);
     assert_eq!(disk["providerInstances"], direct);
     assert_eq!(fs::read_to_string(ledger).unwrap(), data);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_refuses_a_shadow_and_lists_none() {
+    let root = tempdir().unwrap();
+    let settings = Settings::open(root.path().join("settings.json"));
+    let key = Uuid::new_v4().to_string();
+    assert!(settings.create_codex_shadow("Work", &key).await.is_err());
+    assert!(
+        settings
+            .open_codex_shadow_home("codex_shadow_00000000-0000-4000-8000-000000000001")
+            .is_err()
+    );
+    assert!(!root.path().join("codex-shadows").exists());
+    assert!(!settings.path().exists());
 }

@@ -13,7 +13,6 @@
 //! whole, so a full disk or a failed write leaves the file as it was.
 
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
@@ -151,12 +150,12 @@ fn write_checked(
     // Only a regular file is replaced: a folder, a socket or a FIFO is not
     // swapped for one.
     if let Some(metadata) = existing.as_ref().filter(|metadata| !metadata.is_file()) {
-        let errno = if metadata.is_dir() {
-            rustix::io::Errno::ISDIR
+        let code = if metadata.is_dir() {
+            platform::IS_DIRECTORY
         } else {
-            rustix::io::Errno::INVAL
+            platform::INVALID
         };
-        let error = std::io::Error::from_raw_os_error(errno.raw_os_error());
+        let error = std::io::Error::from_raw_os_error(code);
         return Err(operation_error(
             Operation::WriteFile,
             &real_target,
@@ -205,10 +204,7 @@ fn replace(
     contents: &[u8],
     existing: Option<&std::fs::Metadata>,
 ) -> Result<(), (&'static str, String, std::io::Error)> {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+    let mut file = platform::no_follow(std::fs::OpenOptions::new().write(true).create_new(true))
         .open(temporary)
         .map_err(|error| ("open", temporary.to_owned(), error))?;
     let written = file
@@ -348,16 +344,60 @@ fn in_git_folder(path: &str) -> Result<bool, (String, std::io::Error)> {
 /// with no writer does not hold up the save, and a link is not followed.
 fn starts_with_bom(path: &str) -> bool {
     use std::io::Read as _;
-    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-    let Ok(mut file) = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(flags.bits() as i32)
-        .open(path)
+    let Ok(mut file) =
+        platform::no_follow_nor_wait(std::fs::OpenOptions::new().read(true)).open(path)
     else {
         return false;
     };
     let mut start = [0u8; 3];
     file.read_exact(&mut start).is_ok() && start == [0xef, 0xbb, 0xbf]
+}
+
+#[cfg(unix)]
+mod platform {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    /// `EISDIR`.
+    pub(super) const IS_DIRECTORY: i32 = rustix::io::Errno::ISDIR.raw_os_error();
+    /// `EINVAL`.
+    pub(super) const INVALID: i32 = rustix::io::Errno::INVAL.raw_os_error();
+
+    /// A link at the last name is refused, not followed (`O_NOFOLLOW`).
+    pub(super) fn no_follow(options: &mut OpenOptions) -> &mut OpenOptions {
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+    }
+
+    /// As [`no_follow`], and a FIFO with no writer does not hold the open up.
+    pub(super) fn no_follow_nor_wait(options: &mut OpenOptions) -> &mut OpenOptions {
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        options.custom_flags(flags.bits() as i32)
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    /// `ERROR_DIRECTORY_NOT_SUPPORTED`, which reads as `EISDIR`.
+    pub(super) const IS_DIRECTORY: i32 = 336;
+    /// `ERROR_INVALID_PARAMETER`, which reads as `EINVAL`.
+    pub(super) const INVALID: i32 = 87;
+    /// Opens a link itself instead of what it points to.
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    /// A new file is made only where nothing is, a link included, so the
+    /// link is never followed.
+    pub(super) fn no_follow(options: &mut OpenOptions) -> &mut OpenOptions {
+        options
+    }
+
+    /// A link is opened itself, so reading it gives nothing of its target;
+    /// Windows has no FIFOs among files to wait on.
+    pub(super) fn no_follow_nor_wait(options: &mut OpenOptions) -> &mut OpenOptions {
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+    }
 }
 
 /// The `ProjectWriteFileError` upstream answers with.
@@ -619,6 +659,8 @@ mod tests {
         );
     }
 
+    // File modes are Unix's; Windows keeps an access list instead.
+    #[cfg(unix)]
     #[test]
     fn a_failed_write_leaves_the_file_and_keeps_its_permissions() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -661,7 +703,11 @@ mod tests {
             })
             .count();
         assert_eq!(leftovers, 0);
-        // A folder is not replaced by a file.
+    }
+
+    #[test]
+    fn a_folder_is_not_replaced_by_a_file() {
+        let folder = folder();
         std::fs::create_dir(format!("{}/dir", folder.root)).unwrap();
         let written = write(
             &input(&folder.root, "dir", "x"),
@@ -673,6 +719,8 @@ mod tests {
         assert!(std::path::Path::new(&format!("{}/dir", folder.root)).is_dir());
     }
 
+    // Making a link on Windows needs Developer Mode or administrator rights.
+    #[cfg(unix)]
     #[test]
     fn a_link_out_of_the_folder_is_not_followed() {
         let folder = folder();

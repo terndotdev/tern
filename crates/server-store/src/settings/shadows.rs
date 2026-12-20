@@ -8,9 +8,18 @@ use serde_json::{Map, Value, json};
 use tern_server_wire::encoding::sha256_hex;
 use uuid::Uuid;
 
+// The ledger and the homes rest on Unix file ownership, modes and
+// descriptor-relative opens. Windows has no such checks in tern yet, so its
+// build keeps the rows' format and refuses to create or open a shadow (#1219).
+#[cfg(unix)]
 mod home;
-pub use home::CodexShadowHome;
+#[cfg(unix)]
 mod ledger;
+#[cfg(windows)]
+mod unsupported;
+pub use home::CodexShadowHome;
+#[cfg(windows)]
+use unsupported::{home, ledger};
 #[cfg(test)]
 mod tests;
 

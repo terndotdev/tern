@@ -83,7 +83,10 @@ mod request_hook_tests;
 #[cfg(test)]
 mod steer_tests;
 
+// A fake `agy` shell script stands in for Antigravity, which Windows runs
+// with #1219.
 #[cfg(test)]
+#[cfg(unix)]
 mod antigravity_tests;
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};

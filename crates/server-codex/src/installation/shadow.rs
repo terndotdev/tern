@@ -5,7 +5,6 @@ use super::{Active, Error, Installation, Release, Target, blocking, read_record,
 use ring::digest::{Context, SHA256};
 use std::fs::{self, File};
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 const FILES: [&str; 3] = ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"];
@@ -88,8 +87,25 @@ pub(super) fn maintenance(directory: &Path) -> Result<File, Error> {
 #[derive(PartialEq)]
 struct Stamp(u64, u64, i64, i64, u64);
 
+/// A file's identity and its last change: device, inode and change time.
+#[cfg(unix)]
 fn stamp(m: &fs::Metadata) -> Stamp {
+    use std::os::unix::fs::MetadataExt;
     Stamp(m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), m.len())
+}
+
+/// Windows has no inode in std: attributes, creation and last write stand in.
+/// Nothing reaches it while [`trusted`] refuses every file on Windows.
+#[cfg(windows)]
+fn stamp(m: &fs::Metadata) -> Stamp {
+    use std::os::windows::fs::MetadataExt;
+    Stamp(
+        u64::from(m.file_attributes()),
+        m.creation_time(),
+        m.last_write_time() as i64,
+        0,
+        m.len(),
+    )
 }
 
 /// A verified installation held against activation and removal until the
@@ -103,6 +119,9 @@ pub struct ShadowRuntime {
 impl ShadowRuntime {
     /// Resolve the server-owned pinned release without probing a user CLI.
     pub async fn acquire(base: &Path) -> Result<Self, Error> {
+        if cfg!(windows) {
+            return Err(Error::ShadowsNotOnWindows);
+        }
         let target = Target::current().ok_or(Error::Manifest)?;
         let release = Release::pinned(target);
         let manifest = pinned(&release)?;
@@ -190,7 +209,18 @@ impl ShadowRuntime {
     }
 }
 
+/// Windows has no file owner or mode to check in std, so no file there is
+/// trusted to run a shadow yet (#1219).
+#[cfg(windows)]
+fn trusted(_path: &Path, _dir: bool) -> Result<Stamp, Error> {
+    Err(Error::ShadowsNotOnWindows)
+}
+
+/// Owned by this user, writable by no one else, and a folder or a file that
+/// runs with a single link, as `dir` says.
+#[cfg(unix)]
 fn trusted(path: &Path, dir: bool) -> Result<Stamp, Error> {
+    use std::os::unix::fs::MetadataExt;
     let m = path.symlink_metadata()?;
     if m.uid() != rustix::process::geteuid().as_raw()
         || m.mode() & 0o022 != 0

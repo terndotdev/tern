@@ -23,6 +23,9 @@ use super::session::{SessionKey, SessionStatus};
 
 const MAX_RETAINED_INACTIVE_SESSIONS: usize = 128;
 
+/// What a terminal says when it cannot start on Windows yet.
+const TERMINALS_NOT_ON_WINDOWS: &str = "Terminals are not available on Windows yet.";
+
 /// Kills the PTY's process without waiting, escalating to SIGKILL if it lingers.
 fn kill_in_background(pty: &PtyHandle, key: &SessionKey) {
     let exited = pty.exited_receiver();
@@ -69,7 +72,13 @@ impl TerminalManager {
             .and_then(|e| e.get("TERN_TERMINAL_SHELL"))
             .map(String::as_str)
             .or_else(|| self.base_env.get("TERN_TERMINAL_SHELL").map(String::as_str));
-        let candidates = resolve_shell_candidates(shell_override, &self.base_env);
+        // A terminal on Windows needs ConPTY and a PowerShell default, which
+        // come with #1219; until then it fails to start and says why.
+        let candidates = if cfg!(windows) {
+            Vec::new()
+        } else {
+            resolve_shell_candidates(shell_override, &self.base_env)
+        };
         let home = home_directory(&self.base_env);
         let spawn_env = create_spawn_env(
             &self.base_env,
@@ -87,7 +96,8 @@ impl TerminalManager {
 
         let cwd_path = Path::new(cwd);
         let mut spawned: Option<(Arc<PtyHandle>, mpsc::UnboundedReceiver<PtyEvent>, String)> = None;
-        let mut last_error: Option<String> = None;
+        let mut last_error: Option<String> =
+            cfg!(windows).then(|| TERMINALS_NOT_ON_WINDOWS.to_owned());
         for candidate in &candidates {
             let Some(executable) =
                 probe_shell_executable(candidate, cwd_path, path_env.as_deref()).await

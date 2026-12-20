@@ -279,7 +279,9 @@ fn drain_valid_utf8(pending: &mut Vec<u8>) -> String {
     out
 }
 
+// The tests run `/bin/sh` in the PTY; Windows gets ConPTY with #1219.
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 

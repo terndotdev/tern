@@ -233,7 +233,9 @@ pub(super) fn acp_canonical_path_for_containment(path: &str) -> Option<String> {
     }
 }
 
+// Making a symlink on Windows needs Developer Mode or administrator rights.
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::acp_canonical_path_for_containment;
 

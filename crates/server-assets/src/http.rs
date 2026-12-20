@@ -475,9 +475,7 @@ fn file_response(
                 }
             }
             // `HttpServerResponse.file`: a strong validator from the size and the time.
-            use std::os::unix::fs::MetadataExt;
-            let modified =
-                i128::from(metadata.mtime()) * 1000 + i128::from(metadata.mtime_nsec()) / 1_000_000;
+            let modified = crate::platform::modified_ns(&metadata).div_euclid(1_000_000);
             headers.push(("etag", format!("\"{size:x}-{modified:x}\"")));
             headers.push(("last-modified", utc_string(modified)));
             headers.push(("content-length", length.to_string()));

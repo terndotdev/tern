@@ -103,6 +103,7 @@ fn run_git(mut command: Command, dir: &Path, args: &[&str]) -> std::io::Result<(
 /// The login shell a scratch server's terminals and `PATH` probe run: the Mac's zsh, or bash
 /// where there is none, as on CI's Linux runners, where a missing shell would leave a terminal's
 /// first output to timing.
+#[cfg(unix)]
 pub fn login_shell() -> &'static str {
     if Path::new("/bin/zsh").exists() {
         "/bin/zsh"

@@ -1,8 +1,8 @@
 //! Ported from upstream's `AntigravityTurnOutcome.test.ts`, with the usage limits tern reads
 //! besides, and a user's own agy that has no log yet.
 
+use super::symlink;
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

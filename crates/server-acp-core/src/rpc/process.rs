@@ -168,22 +168,85 @@ impl AgentProcess {
             .and_then(|status| *status.ok()?)
     }
 
-    /// Stops the process: SIGTERM, then SIGKILL if it still runs after a second.
+    /// Stops the process: asks it to end, then ends it if it still runs
+    /// after a second.
     pub async fn kill(&self) {
         if self.exit.borrow().is_some() {
             return;
         }
         let Some(pid) = self.pid else { return };
-        signal(pid, nix::sys::signal::Signal::SIGTERM);
+        platform::ask_to_end(pid).await;
         if self.exit_status(FORCE_KILL_AFTER).await.is_none() {
-            signal(pid, nix::sys::signal::Signal::SIGKILL);
+            platform::end(pid).await;
         }
     }
 }
 
-fn signal(pid: u32, signal: nix::sys::signal::Signal) {
-    let Ok(pid) = i32::try_from(pid) else { return };
-    let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), signal);
+#[cfg(unix)]
+mod platform {
+    use nix::sys::signal::Signal;
+
+    /// SIGTERM.
+    pub(super) async fn ask_to_end(pid: u32) {
+        signal(pid, Signal::SIGTERM);
+    }
+
+    /// SIGKILL.
+    pub(super) async fn end(pid: u32) {
+        signal(pid, Signal::SIGKILL);
+    }
+
+    fn signal(pid: u32, signal: Signal) {
+        let Ok(pid) = i32::try_from(pid) else { return };
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), signal);
+    }
+
+    /// A signal's name as Node reports it (`SIGTERM`).
+    pub(super) fn signal_name(signal: i32) -> String {
+        Signal::try_from(signal)
+            .map(|signal| signal.as_str().to_owned())
+            .unwrap_or_else(|_| signal.to_string())
+    }
+}
+
+// Windows has no signals a console program can catch, so both steps end the
+// process and what it started with `taskkill /T /F`. Job Objects replace this
+// with #1219.
+#[cfg(windows)]
+mod platform {
+    pub(super) async fn ask_to_end(pid: u32) {
+        end(pid).await;
+    }
+
+    /// How long `taskkill` may take before tern stops waiting for it.
+    const TASKKILL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// Runs `taskkill`, waiting at most `TASKKILL_WAIT`: one that stalls is
+    /// ended and reaped when its future is dropped, so closing an agent never
+    /// hangs on it.
+    pub(super) async fn end(pid: u32) {
+        let run = tokio::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status();
+        match tokio::time::timeout(TASKKILL_WAIT, run).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(pid, %error, "could not run taskkill to stop an agent process");
+            }
+            Err(_) => {
+                tracing::warn!(pid, "taskkill did not stop an agent process in time");
+            }
+        }
+    }
+
+    /// Windows reports no signals, so a number is all there is to show.
+    pub(super) fn signal_name(signal: i32) -> String {
+        signal.to_string()
+    }
 }
 
 async fn watch_exit(mut child: Child, exit: watch::Sender<Option<ExitStatus>>) {
@@ -203,7 +266,5 @@ async fn watch_exit(mut child: Child, exit: watch::Sender<Option<ExitStatus>>) {
 
 /// A signal's name as Node reports it (`SIGTERM`).
 pub fn signal_name(signal: i32) -> String {
-    nix::sys::signal::Signal::try_from(signal)
-        .map(|signal| signal.as_str().to_owned())
-        .unwrap_or_else(|_| signal.to_string())
+    platform::signal_name(signal)
 }

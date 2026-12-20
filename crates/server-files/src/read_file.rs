@@ -273,12 +273,7 @@ fn read(input: &Input<'_>, home: &str, server: &ServerPaths) -> Option<Result<Va
     };
     // A non-blocking open keeps a FIFO from hanging before stat rejects it.
     let mut file = {
-        use std::os::unix::fs::OpenOptionsExt;
-        match std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-            .open(&real)
-        {
+        match crate::platform::open_for_reading(&real) {
             Ok(file) => file,
             Err(error) if input.allow_missing && is_enoent(&error) => return Some(Ok(absent())),
             Err(error) => {

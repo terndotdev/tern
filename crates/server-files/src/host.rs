@@ -298,10 +298,7 @@ fn disk_rank(free: f64, total: f64) -> u8 {
 
 fn statfs(state: &HostState, directory: &str) -> Result<Option<Volume>, &'static str> {
     statfs_with(state, directory, STATFS_TIMEOUT, |path| {
-        rustix::fs::statfs(path).ok().map(|stats| Volume {
-            free: stats.f_bavail as f64 * stats.f_bsize as f64,
-            total: stats.f_blocks as f64 * stats.f_bsize as f64,
-        })
+        crate::platform::volume_space(path).map(|(free, total)| Volume { free, total })
     })
 }
 

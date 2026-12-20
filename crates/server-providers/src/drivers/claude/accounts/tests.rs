@@ -104,7 +104,7 @@ async fn a_folder_that_holds_no_account_is_refused() {
     let stranger = home.join("stranger").display().to_string();
     std::fs::write(format!("{profiles}/file"), "").unwrap();
 
-    let mut refused = vec![
+    let refused = vec![
         "/".to_owned(),
         "kept".to_owned(),
         stranger.clone(),
@@ -115,10 +115,12 @@ async fn a_folder_that_holds_no_account_is_refused() {
         profiles.clone(),
     ];
     #[cfg(unix)]
-    {
+    let refused = {
+        let mut refused = refused;
         std::os::unix::fs::symlink(&stranger, format!("{profiles}/link")).unwrap();
         refused.push(format!("{profiles}/link"));
-    }
+        refused
+    };
     for path in refused {
         assert!(
             claude.claude().check_account(Some(&path)).await.is_err(),

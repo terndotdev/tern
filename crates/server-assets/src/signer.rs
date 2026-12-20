@@ -53,8 +53,6 @@ impl Signer {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     #[test]
@@ -66,10 +64,14 @@ mod tests {
         assert!(again.verify("payload", &signature).unwrap());
         assert!(!again.verify("payload2", &signature).unwrap());
         assert!(!again.verify("payload", "%%").unwrap());
-        let mode = std::fs::metadata(state.path().join("secrets/asset-access-signing-key.bin"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(state.path().join("secrets/asset-access-signing-key.bin"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 }

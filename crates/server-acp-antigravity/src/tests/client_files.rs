@@ -69,13 +69,13 @@ fn serves_reads_inside_the_session_and_attachments_folders_only() {
     }
     assert!(content(&outside_file, json!({})).is_err());
     let link = workspace.join("linked-secret.txt");
-    std::os::unix::fs::symlink(&outside_file, &link).unwrap();
+    super::symlink(&outside_file, &link).unwrap();
     assert!(
         content(&link, json!({})).is_err(),
         "a read through an escaping link is denied"
     );
     let inside_link = workspace.join("inside-link.ts");
-    std::os::unix::fs::symlink(&inside, &inside_link).unwrap();
+    super::symlink(&inside, &inside_link).unwrap();
     assert_eq!(content(&inside_link, json!({})), Ok(json!("inside")));
     assert_eq!(
         content(Path::new("src/inside.ts"), json!({})),
