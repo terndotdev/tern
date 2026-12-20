@@ -1,4 +1,4 @@
-//! `delegated_task.request` in own mode: a task an agent hands to a child agent through the
+//! `delegated_task.request` in own mode: a task an agent hands to a subagent through the
 //! `delegate_task` tool (`docs/server-orchestration.md`, "Agent tools in own mode").
 //!
 //! Ported from `dispatchDelegatedTaskRequest` in `Orchestrator.ts` and
