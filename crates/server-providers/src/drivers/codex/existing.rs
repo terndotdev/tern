@@ -88,7 +88,7 @@ impl Existing {
                 cwd: self.cwd.clone(),
                 environment,
                 guard: None,
-                skill_roots: custom_skills::codex_roots(&self.host.state_dir),
+                skill_roots: custom_skills::extra_roots(&self.host.state_dir),
             },
             Discovery {
                 timeout: self.timeout(),

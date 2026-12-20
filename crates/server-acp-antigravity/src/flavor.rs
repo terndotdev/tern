@@ -30,6 +30,7 @@ use tern_server_acp_core::rpc::AcpError;
 use tern_server_acp_core::runtime::{
     AcpRuntime, CancelBehavior, Options, ResumeMethod, RuntimeEvent, StartResult,
 };
+use tern_server_provider::custom_skills;
 use tern_server_provider::instructions::PULL_REQUEST_LINKING_INSTRUCTIONS;
 
 use super::auth::{
@@ -76,6 +77,8 @@ pub(crate) struct Antigravity {
     attachments_dir: String,
     /// `clientInfo.version`: the server's version, as upstream sends its own.
     client_version: String,
+    /// [`AntigravityFlavorDriver::custom_skills_root`](super::driver::AntigravityFlavorDriver).
+    custom_skills_root: Option<PathBuf>,
     clock: turn_outcome::Clock,
 }
 
@@ -95,8 +98,15 @@ impl Antigravity {
             managed_lease: Arc::default(),
             attachments_dir,
             client_version,
+            custom_skills_root: None,
             clock: turn_outcome::system_clock(),
         }
+    }
+
+    /// The flavor handing its sessions the skills in `root`.
+    pub(crate) fn with_custom_skills(mut self, root: Option<PathBuf>) -> Self {
+        self.custom_skills_root = root;
+        self
     }
 
     /// `profileDirectory`: the user's `GEMINI_HOME`, or the managed profile once known (before
@@ -400,15 +410,24 @@ impl Flavor for Antigravity {
 
     fn make_runtime(
         &self,
-        options: Options,
+        mut options: Options,
     ) -> BoxFuture<'static, Result<FlavorRuntime, AcpError>> {
+        // Only while it holds a skill: an additional directory shows in the agent's prompt.
+        if let Some(root) = self
+            .custom_skills_root
+            .as_ref()
+            .filter(|root| custom_skills::has_skills(root))
+        {
+            options
+                .additional_directories
+                .push(root.display().to_string());
+        }
         if self.instance.mode == SetupMode::Managed {
             return self.managed_runtime(options);
         }
         let instance = self.instance.clone();
         let client_version = self.client_version.clone();
         Box::pin(async move {
-            let mut options = options;
             let command = tokio::task::spawn_blocking(move || instance.resolve_executable())
                 .await
                 .map_err(|_| AcpError::transport("The agy executable could not be resolved."))??;

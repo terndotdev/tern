@@ -1,5 +1,5 @@
 //! `customSkills` patches, tern's own: each entry replaces one skill whole and `null` removes it,
-//! by the Agent Skills rules Claude Code and Codex read, since a name is also a folder.
+//! by the Agent Skills rules agents read, since a name is also a folder.
 
 use serde_json::{Value, json};
 

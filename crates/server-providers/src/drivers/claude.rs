@@ -89,6 +89,7 @@ impl Driver for ClaudeDriver {
             snapshot_omits_display_name: false,
             has_default_instance: true,
             enabled_by_default: true,
+            receives_custom_skills: true,
         }
     }
 

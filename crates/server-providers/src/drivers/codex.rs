@@ -486,6 +486,7 @@ impl Driver for CodexDriver {
             snapshot_omits_display_name: false,
             has_default_instance: true,
             enabled_by_default: true,
+            receives_custom_skills: true,
         }
     }
 
@@ -581,7 +582,7 @@ impl Driver for CodexDriver {
                 helper: Helper::new(
                     cwd.clone(),
                     host.server_version.clone(),
-                    custom_skills::codex_roots(&host.state_dir),
+                    custom_skills::extra_roots(&host.state_dir),
                 ),
                 host: host.clone(),
                 cwd,

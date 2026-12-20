@@ -231,3 +231,33 @@ async fn a_refresh_finds_a_cli_installed_off_path_without_a_new_path() {
     assert_eq!(driver.created.load(Ordering::SeqCst), 2);
     registry.close();
 }
+
+#[tokio::test]
+async fn only_a_driver_that_receives_the_custom_skills_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = json!({ "providerInstances": {
+        "reader": { "driver": "reader" }, "other": { "driver": "other" },
+    } });
+    let mut reader = FakeDriver::new("reader", |id, _| ready("reader", id, "t"));
+    reader.metadata.receives_custom_skills = true;
+    let other = FakeDriver::new("other", |id, _| ready("other", id, "t"));
+    let registry = Registry::new(
+        host(dir.path(), &settings).unwrap(),
+        vec![Arc::new(reader), Arc::new(other)],
+    );
+    registry.start().await;
+    let list = until(&registry, |list| {
+        ["reader", "other"]
+            .iter()
+            .all(|id| row(list, id).is_some_and(|row| row["status"] == "ready"))
+    })
+    .await;
+    assert_eq!(row(&list, "reader").unwrap()["receivesCustomSkills"], true);
+    assert!(
+        row(&list, "other")
+            .unwrap()
+            .get("receivesCustomSkills")
+            .is_none()
+    );
+    registry.close();
+}

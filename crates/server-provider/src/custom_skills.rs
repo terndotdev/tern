@@ -1,11 +1,12 @@
 //! The skills the user writes in tern (`customSkills` in the server settings, tern's own) on disk
 //! where the agents read them, and what a folder of skills holds.
 //!
-//! The server keeps them in `<userdata>/skills/.claude/skills/<name>/SKILL.md`, a folder only
-//! tern writes. Claude Code takes `<userdata>/skills` as an additional directory and reads the
-//! `.claude/skills` in it; Codex takes the inner folder as an extra skill root
-//! (`skills/extraRoots/set`). So every Claude account and every Codex home gets them, and neither
-//! agent's own config folder is written.
+//! The server keeps them in `<userdata>/skills`, a folder only tern writes, with the same
+//! `<name>/SKILL.md` folders in both places an agent looks for skills in a folder it is handed:
+//! `.claude/skills` and `.agents/skills`. A driver hands the agent `<userdata>/skills` as an
+//! additional directory, or the inner folder as an extra skill root, whichever the agent takes,
+//! so no agent's own config folder is written. Which drivers do is
+//! `Metadata::receives_custom_skills` in `tern-server-providers`.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -17,26 +18,32 @@ use serde_json::{Value, json};
 /// The folder in the server's `userdata` that holds the skills.
 pub const FOLDER: &str = "skills";
 
-/// Where the server keeps the skills, in its `userdata` folder `state_dir`: the folder Claude
+/// Where the server keeps the skills, in its `userdata` folder `state_dir`: the folder an agent
 /// takes as an additional directory.
 pub fn root(state_dir: &Path) -> PathBuf {
     state_dir.join(FOLDER)
 }
 
-/// The folder in `root` with a folder per skill: where Claude finds them in an additional
-/// directory, and the skill root Codex takes.
+/// The folder in `root` with a folder per skill that an agent reading `.claude/skills` finds in
+/// an additional directory, and the extra skill root an agent that takes one gets.
 pub fn skills_dir(root: &Path) -> PathBuf {
     root.join(".claude").join("skills")
 }
 
-/// The skill roots a Codex app-server gets beside its own, for the server's `userdata` folder
-/// `state_dir`.
-pub fn codex_roots(state_dir: &Path) -> Vec<PathBuf> {
+/// The same skills where an agent reading `.agents/skills` finds them in an additional
+/// directory.
+pub fn agents_skills_dir(root: &Path) -> PathBuf {
+    root.join(".agents").join("skills")
+}
+
+/// The skill roots an agent that takes extra roots gets beside its own, for the server's
+/// `userdata` folder `state_dir`.
+pub fn extra_roots(state_dir: &Path) -> Vec<PathBuf> {
     vec![skills_dir(&root(state_dir))]
 }
 
-/// Whether `root` holds a skill, so Claude is handed the folder only when it has one: an
-/// additional directory shows in Claude's system prompt.
+/// Whether `root` holds a skill, so an agent is handed the folder only when it has one: an
+/// additional directory shows in the agent's prompt.
 pub fn has_skills(root: &Path) -> bool {
     fs::read_dir(skills_dir(root)).is_ok_and(|mut entries| entries.next().is_some())
 }
@@ -58,10 +65,10 @@ pub fn skill_md(name: &str, description: &str, instructions: &str) -> String {
     format!("---\nname: {name}\ndescription: {description}\n---\n\n{instructions}\n")
 }
 
-/// Writes `skills`, the settings' `customSkills`, to `root`: each skill's `SKILL.md`, rewritten
-/// only when it changed, and the folders of skills no longer there removed. The folder is kept
-/// even with no skill, so an agent watching it sees the next one. An entry that does not read as
-/// a skill is skipped.
+/// Writes `skills`, the settings' `customSkills`, to both folders of `root`: each skill's
+/// `SKILL.md`, rewritten only when it changed, and the folders of skills no longer there removed.
+/// The folders are kept even with no skill, so an agent watching one sees the next. An entry that
+/// does not read as a skill is skipped.
 pub fn write(root: &Path, skills: &Value) -> io::Result<()> {
     let wanted: Vec<(&str, String)> = skills
         .as_object()
@@ -74,9 +81,16 @@ pub fn write(root: &Path, skills: &Value) -> io::Result<()> {
             Some((name.as_str(), skill_md(name, description, instructions)))
         })
         .collect();
-    let folder = skills_dir(root);
-    fs::create_dir_all(&folder)?;
-    for entry in fs::read_dir(&folder)? {
+    for folder in [skills_dir(root), agents_skills_dir(root)] {
+        write_folder(&folder, &wanted)?;
+    }
+    Ok(())
+}
+
+/// Makes `folder` hold exactly the `wanted` skills, each a `<name>/SKILL.md` with its text.
+fn write_folder(folder: &Path, wanted: &[(&str, String)]) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    for entry in fs::read_dir(folder)? {
         let entry = entry?;
         let name = entry.file_name();
         if wanted.iter().any(|(wanted, _)| OsStr::new(wanted) == name) {
@@ -89,7 +103,7 @@ pub fn write(root: &Path, skills: &Value) -> io::Result<()> {
             fs::remove_file(&path)?;
         }
     }
-    for (name, text) in &wanted {
+    for (name, text) in wanted {
         let dir = folder.join(name);
         fs::create_dir_all(&dir)?;
         let file = dir.join("SKILL.md");
@@ -253,6 +267,9 @@ mod tests {
         assert_eq!(names, ["deploy", "review"]);
         assert_eq!(listed[1]["description"], "Reviews a change.");
         assert!(has_skills(&root));
+        let mirrored = read(&agents_skills_dir(&root), "user");
+        assert_eq!(mirrored.len(), 2);
+        assert_eq!(mirrored[1]["description"], "Reviews a change.");
 
         // A rename is the old name removed and the new one added.
         let renamed = json!({
@@ -265,10 +282,12 @@ mod tests {
             .filter_map(|s| s["name"].as_str().map(str::to_owned))
             .collect();
         assert_eq!(names, ["check", "deploy"]);
+        assert!(!agents_skills_dir(&root).join("review").exists());
 
-        // With none left the folder stays, empty, for an agent that watches it.
+        // With none left the folders stay, empty, for an agent that watches one.
         write(&root, &json!({})).unwrap();
         assert!(skills_dir(&root).is_dir());
+        assert!(agents_skills_dir(&root).is_dir());
         assert!(!has_skills(&root));
     }
 

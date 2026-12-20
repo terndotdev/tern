@@ -74,6 +74,7 @@ fn driver(host: Arc<dyn AntigravityHost>) -> AntigravityFlavorDriver {
         host,
         attachments_dir: "/attachments".into(),
         server_version: "1.2.3".into(),
+        custom_skills_root: None,
     }
 }
 
@@ -873,4 +874,39 @@ async fn an_agent_that_speaks_acp_v2_fails_to_open_with_why() {
         std::fs::read_to_string(&starts).unwrap(),
         "started\nstarted\n"
     );
+}
+
+/// The skills written in tern reach agy as an additional directory, and only while the folder
+/// holds one, since the folder shows in the agent's prompt.
+#[tokio::test]
+async fn the_custom_skills_folder_goes_to_a_session_only_while_it_holds_a_skill() {
+    let dir = agy_folder();
+    let root = dir.path().join("skills");
+    let review = json!({ "review": { "description": "Reviews.", "instructions": "Read it." } });
+    for (skills, handed) in [(json!({}), false), (review, true)] {
+        tern_server_provider::custom_skills::write(&root, &skills).unwrap();
+        let mut driver = driver(Arc::new(NoAntigravityHost));
+        driver.custom_skills_root = Some(root.clone());
+        let (_, flavor) = driver
+            .instance(
+                "agy",
+                &entry(dir.path(), "existing"),
+                &server_environment(dir.path()),
+            )
+            .unwrap();
+        let mut opening = Opening::start(open_input(dir.path()), flavor, host());
+        let request = opening.agent.expect("initialize").await.unwrap();
+        let answer = json!({ "protocolVersion": 1, "agentCapabilities": {} });
+        opening.agent.answer(&request, answer).await.unwrap();
+        let request = opening.agent.next().await.unwrap();
+        assert_eq!(request["method"], "session/new");
+        let folder = json!(root.display().to_string());
+        let directories = request["params"]["additionalDirectories"]
+            .as_array()
+            .cloned();
+        assert_eq!(
+            directories.is_some_and(|directories| directories.contains(&folder)),
+            handed
+        );
+    }
 }

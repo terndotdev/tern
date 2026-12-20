@@ -61,7 +61,7 @@ pub(super) fn registry(
             prepare_managed: hooks.prepare_managed,
             release_managed: hooks.release_managed,
             publish_account: hooks.publish_account,
-            skill_roots: custom_skills::codex_roots(&own.state_dir()),
+            skill_roots: custom_skills::extra_roots(&own.state_dir()),
         },
         sink,
     );
@@ -145,6 +145,7 @@ fn acp_host(own: &Arc<Own>, environment: &HostEnvironment, started: &Started) ->
             host: started.antigravity.sessions(),
             attachments_dir: own.assets.attachments_dir().into(),
             server_version: crate::store::baseline::SERVER_VERSION.to_owned(),
+            custom_skills_root: Some(custom_skills::root(&own.state_dir())),
         })],
     }
 }

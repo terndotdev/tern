@@ -1,6 +1,6 @@
 //! The skills the user writes in tern (`customSkills`), kept on disk as the settings say
-//! (`tern_server_provider::custom_skills`), and the agents that read them checked again once they
-//! change, so their lists show what a new thread gets.
+//! (`tern_server_provider::custom_skills`), and the instances of the drivers that receive them
+//! checked again once they change, so their lists show what a new thread gets.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
@@ -11,12 +11,8 @@ use tern_server_providers::Registry;
 
 use crate::own::{Settings, spawn_boxed};
 
-/// The drivers that read tern's skills. Antigravity reads skills only from the user's own
-/// `~/.gemini`, which tern does not write.
-pub(crate) const READERS: [&str; 2] = [tern_server_claude::adapter::instance::DRIVER, "codex"];
-
 /// Writes the skills now, then again each time the settings change them, and checks the
-/// instances of [`READERS`] again after a change.
+/// instances of the drivers that receive them again after a change.
 pub(super) fn follow(settings: &Arc<Settings>, root: PathBuf, registry: Weak<Registry>) {
     let mut changes = settings.subscribe();
     let mut written = settings.current()["customSkills"].clone();
@@ -54,7 +50,8 @@ async fn write(root: PathBuf, skills: Value) {
     }
 }
 
-/// Checks each live instance of [`READERS`] again, so its list of skills is current.
+/// Checks each live instance of a driver that receives the skills again, so its list of skills
+/// is current.
 async fn recheck(registry: &Arc<Registry>) {
     let checks = registry
         .live()
@@ -62,7 +59,8 @@ async fn recheck(registry: &Arc<Registry>) {
         .filter(|(_, entry, _)| {
             entry["driver"]
                 .as_str()
-                .is_some_and(|driver| READERS.contains(&driver))
+                .and_then(|kind| registry.driver(kind))
+                .is_some_and(|driver| driver.metadata().receives_custom_skills)
         })
         .map(|(id, _, _)| {
             let registry = registry.clone();
