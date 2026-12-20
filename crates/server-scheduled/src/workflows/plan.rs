@@ -9,9 +9,14 @@
 //! and the outputs of the steps it depends on, each checked against the type it declares before
 //! the step starts. Steps run one after another; independent branches come later (#1178).
 //!
+//! An ask step puts a question to a person and goes on by the choice they make. Its transition
+//! names a step or an end for every choice, and one more for a question that ends unanswered,
+//! withdrawn or expired, so not answering never takes a path a choice takes.
+//!
 //! [`Plan::validate`] refuses a plan before any run starts from it: an unsupported format,
-//! duplicate ids, a reference to a step that does not exist, a cycle, a step no path reaches, or a
-//! step that reads a step that may not have run before it.
+//! duplicate ids, a reference to a step that does not exist, a cycle, a step no path reaches, a
+//! step that reads a step that may not have run before it, or a question whose choices its
+//! transition does not each lead from.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -46,6 +51,8 @@ pub struct PlanStep {
     /// Whether the step may run again after a failure without a person deciding: only an internal
     /// step that does the same thing however many times it runs.
     pub retryable: bool,
+    /// The question an ask step puts to a person; `None` for every other kind.
+    pub ask: Option<Ask>,
     pub next: Transition,
 }
 
@@ -59,8 +66,17 @@ impl PlanStep {
             inputs: Vec::new(),
             after: Vec::new(),
             retryable: false,
+            ask: None,
             next: Transition::To(Target::End(End::new(Ending::Completed))),
         }
+    }
+
+    /// A step that asks a person `ask`. Its transition goes on by their choice
+    /// ([`Transition::choices`]).
+    pub fn ask(id: &str, ask: Ask) -> Self {
+        let mut step = Self::new(id, StepKind::Ask, "ask");
+        step.ask = Some(ask);
+        step
     }
 
     pub fn input(mut self, name: &str, kind: InputKind, from: Source) -> Self {
@@ -84,6 +100,75 @@ impl PlanStep {
 
     pub fn then(mut self, next: Transition) -> Self {
         self.next = next;
+        self
+    }
+}
+
+/// A question a person answers before the run goes on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    /// What the person decides, in a line. Read when the question is asked, so it can name what
+    /// the steps before it found; it must be text.
+    pub title: Source,
+    /// What the person should know before deciding, when the title does not say it all.
+    pub text: Option<Source>,
+    pub choices: Vec<Choice>,
+    /// The steps whose threads and results bear on the decision, for the person to read before
+    /// answering. The question runs after each of them.
+    pub references: Vec<String>,
+}
+
+impl Ask {
+    pub fn new(title: Source, choices: Vec<Choice>) -> Self {
+        Self {
+            title,
+            text: None,
+            choices,
+            references: Vec::new(),
+        }
+    }
+
+    pub fn text(mut self, text: Source) -> Self {
+        self.text = Some(text);
+        self
+    }
+
+    pub fn reference(mut self, step: &str) -> Self {
+        self.references.push(step.to_owned());
+        self
+    }
+
+    pub fn choice(&self, value: &str) -> Option<&Choice> {
+        self.choices.iter().find(|choice| choice.value == value)
+    }
+}
+
+/// One of the answers a person can give, by name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    /// What the person picks, and what the ask step's output holds at `/choice`.
+    pub value: String,
+    pub description: Option<String>,
+    /// Picking it needs a reason, which the answer must give.
+    pub require_reason: bool,
+}
+
+impl Choice {
+    pub fn new(value: &str) -> Self {
+        Self {
+            value: value.to_owned(),
+            description: None,
+            require_reason: false,
+        }
+    }
+
+    pub fn description(mut self, description: &str) -> Self {
+        self.description = Some(description.to_owned());
+        self
+    }
+
+    pub fn require_reason(mut self) -> Self {
+        self.require_reason = true;
         self
     }
 }
@@ -199,6 +284,19 @@ pub enum Transition {
 }
 
 impl Transition {
+    /// Where an ask step goes for each choice, and where it goes when its question ends
+    /// unanswered, because it was withdrawn or expired.
+    pub fn choices(cases: Vec<(&str, Target)>, unanswered: Target) -> Self {
+        Self::Branch {
+            on: "/choice".to_owned(),
+            cases: cases
+                .into_iter()
+                .map(|(choice, target)| (Value::String(choice.to_owned()), target))
+                .collect(),
+            otherwise: unanswered,
+        }
+    }
+
     /// The next step after this one, given the step's output.
     pub fn target(&self, output: &Value) -> &Target {
         match self {
@@ -320,6 +418,17 @@ pub enum PlanError {
     /// `path` goes back to its own start.
     Cycle(Vec<String>),
     Unreachable(String),
+    /// An ask step without its question, or a question on a step of another kind.
+    QuestionKind(String),
+    NoChoices(String),
+    /// A choice with no name, or with the name of another choice.
+    BadChoice {
+        step: String,
+        choice: String,
+    },
+    /// The ask step's transition does not branch on `/choice` with exactly one case for each of
+    /// its choices.
+    ChoicesUnmapped(String),
     /// `step` reads `read`, which it does not list among the steps it runs after.
     Undeclared {
         step: String,
@@ -364,6 +473,20 @@ impl fmt::Display for PlanError {
             }
             Self::Cycle(path) => write!(f, "the steps {} go round in a cycle", path.join(" → ")),
             Self::Unreachable(step) => write!(f, "no path from the start reaches step {step}"),
+            Self::QuestionKind(step) => write!(
+                f,
+                "step {step} must be an ask step to carry a question, and an ask step needs one"
+            ),
+            Self::NoChoices(step) => write!(f, "the question of step {step} offers no choices"),
+            Self::BadChoice { step, choice } => write!(
+                f,
+                "the question of step {step} has the choice {choice:?} without a name of its own"
+            ),
+            Self::ChoicesUnmapped(step) => write!(
+                f,
+                "step {step} must go on by its question's choice, with one case for each choice \
+                 and another for a question left unanswered"
+            ),
             Self::Undeclared { step, read } => {
                 write!(f, "step {step} reads step {read} without running after it")
             }
@@ -422,7 +545,20 @@ impl Plan {
         known: &impl Fn(String, &str) -> Result<(), PlanError>,
     ) -> Result<(), PlanError> {
         let id = &step.id;
-        if !matches!(step.kind, StepKind::Step | StepKind::Agent) {
+        // What the step reads is checked, and was produced by a step it runs after.
+        let reads = |what: &str, source: &Source| {
+            check_source(what, source, known)?;
+            match source {
+                Source::Output { step: read, .. } if !step.after.contains(read) => {
+                    Err(PlanError::Undeclared {
+                        step: id.clone(),
+                        read: read.clone(),
+                    })
+                }
+                _ => Ok(()),
+            }
+        };
+        if !matches!(step.kind, StepKind::Step | StepKind::Agent | StepKind::Ask) {
             return Err(PlanError::UnsupportedKind {
                 step: id.clone(),
                 kind: step.kind,
@@ -442,16 +578,13 @@ impl Plan {
                     input: input.name.clone(),
                 });
             }
-            let what = format!("step {id}'s input {}", input.name);
-            check_source(&what, &input.from, known)?;
-            if let Source::Output { step: read, .. } = &input.from
-                && !step.after.contains(read)
-            {
-                return Err(PlanError::Undeclared {
-                    step: id.clone(),
-                    read: read.clone(),
-                });
-            }
+            reads(&format!("step {id}'s input {}", input.name), &input.from)?;
+        }
+        if (step.kind == StepKind::Ask) != step.ask.is_some() {
+            return Err(PlanError::QuestionKind(id.clone()));
+        }
+        if let Some(ask) = &step.ask {
+            check_ask(step, ask, &reads, known)?;
         }
         if let Transition::Branch { on, .. } = &step.next {
             check_pointer(&format!("step {id}'s branch"), on)?;
@@ -555,6 +688,54 @@ impl Plan {
         }
         Ok(())
     }
+}
+
+/// A question's sources and references, its choices, and that each choice leads on.
+fn check_ask(
+    step: &PlanStep,
+    ask: &Ask,
+    reads: &impl Fn(&str, &Source) -> Result<(), PlanError>,
+    known: &impl Fn(String, &str) -> Result<(), PlanError>,
+) -> Result<(), PlanError> {
+    let id = &step.id;
+    reads(&format!("step {id}'s question title"), &ask.title)?;
+    if let Some(text) = &ask.text {
+        reads(&format!("step {id}'s question text"), text)?;
+    }
+    for reference in &ask.references {
+        known(format!("step {id}'s question"), reference)?;
+        if !step.after.contains(reference) {
+            return Err(PlanError::Undeclared {
+                step: id.clone(),
+                read: reference.clone(),
+            });
+        }
+    }
+    if ask.choices.is_empty() {
+        return Err(PlanError::NoChoices(id.clone()));
+    }
+    let mut values = HashSet::new();
+    for choice in &ask.choices {
+        if choice.value.trim().is_empty() || !values.insert(choice.value.as_str()) {
+            return Err(PlanError::BadChoice {
+                step: id.clone(),
+                choice: choice.value.clone(),
+            });
+        }
+    }
+    let Transition::Branch { on, cases, .. } = &step.next else {
+        return Err(PlanError::ChoicesUnmapped(id.clone()));
+    };
+    let mut mapped = HashSet::new();
+    let each_once = cases.iter().all(|(value, _)| {
+        value
+            .as_str()
+            .is_some_and(|value| values.contains(value) && mapped.insert(value))
+    });
+    if on != "/choice" || !each_once || mapped.len() != values.len() {
+        return Err(PlanError::ChoicesUnmapped(id.clone()));
+    }
+    Ok(())
 }
 
 fn check_source(
@@ -776,9 +957,9 @@ mod tests {
             agent_retried.validate(),
             Err(PlanError::RetriedOutsideServer("a".into()))
         );
-        let asks = plan(vec![PlanStep::new("a", StepKind::Ask, "decide")]);
+        let sleeps = plan(vec![PlanStep::new("a", StepKind::Sleep, "nap")]);
         assert!(matches!(
-            asks.validate(),
+            sleeps.validate(),
             Err(PlanError::UnsupportedKind { .. })
         ));
 
@@ -832,6 +1013,147 @@ mod tests {
             plan(steps).validate(),
             Err(PlanError::MayNotHaveRun { .. })
         ));
+    }
+
+    /// Draft, then ask whether to ship it, with `next` as the question's transition.
+    fn approval(ask: Ask, next: Transition) -> Plan {
+        plan(vec![
+            step("draft").then(to("decide")),
+            PlanStep::ask("decide", ask).after("draft").then(next),
+            step("publish"),
+        ])
+    }
+
+    fn ship_or_not() -> Ask {
+        Ask::new(
+            Source::Value(json!("Ship it?")),
+            vec![Choice::new("ship"), Choice::new("hold").require_reason()],
+        )
+        .text(Source::output("draft", "/text"))
+        .reference("draft")
+    }
+
+    fn unanswered() -> Target {
+        Target::End(End::new(Ending::Skipped))
+    }
+
+    #[test]
+    fn a_question_leads_on_from_every_choice_and_from_no_answer() {
+        let each = || {
+            Transition::choices(
+                vec![
+                    ("ship", Target::step("publish")),
+                    ("hold", Target::End(End::new(Ending::Stopped))),
+                ],
+                unanswered(),
+            )
+        };
+        let valid = approval(ship_or_not(), each());
+        assert_eq!(valid.validate(), Ok(()));
+        let decide = valid.step("decide").unwrap();
+        assert_eq!(
+            decide.next.target(&json!({ "choice": "ship" })),
+            &Target::step("publish")
+        );
+        // Withdrawn or expired, an outcome has no choice, so it never takes a choice's path.
+        assert_eq!(
+            decide.next.target(&json!({ "outcome": "withdrawn" })),
+            &unanswered()
+        );
+
+        let unmapped = |next| approval(ship_or_not(), next).validate();
+        let missing = Transition::choices(vec![("ship", Target::step("publish"))], unanswered());
+        let extra = Transition::choices(
+            vec![
+                ("ship", Target::step("publish")),
+                ("hold", unanswered()),
+                ("merge", Target::step("publish")),
+            ],
+            unanswered(),
+        );
+        let twice = Transition::choices(
+            vec![
+                ("ship", Target::step("publish")),
+                ("ship", unanswered()),
+                ("hold", unanswered()),
+            ],
+            unanswered(),
+        );
+        let elsewhere = Transition::Branch {
+            on: "/outcome".into(),
+            cases: vec![
+                (json!("ship"), Target::step("publish")),
+                (json!("hold"), unanswered()),
+            ],
+            otherwise: unanswered(),
+        };
+        for next in [missing, extra, twice, elsewhere, to("publish")] {
+            assert_eq!(
+                unmapped(next),
+                Err(PlanError::ChoicesUnmapped("decide".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn questions_a_run_cannot_put_are_refused() {
+        let check = |ask: Ask| {
+            let cases = ask
+                .choices
+                .iter()
+                .map(|choice| (choice.value.clone(), unanswered()))
+                .collect::<Vec<_>>();
+            let next = Transition::choices(
+                cases
+                    .iter()
+                    .map(|(value, target)| (value.as_str(), target.clone()))
+                    .collect(),
+                Target::step("publish"),
+            );
+            approval(ask, next).validate()
+        };
+        let mut none = ship_or_not();
+        none.choices.clear();
+        assert_eq!(check(none), Err(PlanError::NoChoices("decide".into())));
+        let mut twice = ship_or_not();
+        twice.choices.push(Choice::new("ship"));
+        assert!(matches!(check(twice), Err(PlanError::BadChoice { .. })));
+        let mut blank = ship_or_not();
+        blank.choices.push(Choice::new(" "));
+        assert!(matches!(check(blank), Err(PlanError::BadChoice { .. })));
+
+        // What a question reads or refers to comes from steps it runs after.
+        let read = |ask: Ask| {
+            plan(vec![
+                step("draft").then(to("other")),
+                step("other").then(to("decide")),
+                PlanStep::ask("decide", ask)
+                    .after("draft")
+                    .then(Transition::choices(
+                        vec![("ship", unanswered()), ("hold", unanswered())],
+                        unanswered(),
+                    )),
+            ])
+            .validate()
+        };
+        let undeclared = Err(PlanError::Undeclared {
+            step: "decide".into(),
+            read: "other".into(),
+        });
+        assert_eq!(read(ship_or_not().reference("other")), undeclared);
+        assert_eq!(
+            read(ship_or_not().text(Source::output("other", ""))),
+            undeclared
+        );
+
+        let bare = plan(vec![PlanStep::new("a", StepKind::Ask, "ask")]);
+        assert_eq!(bare.validate(), Err(PlanError::QuestionKind("a".into())));
+        let mut not_ask = step("a");
+        not_ask.ask = Some(ship_or_not());
+        assert_eq!(
+            plan(vec![not_ask]).validate(),
+            Err(PlanError::QuestionKind("a".into()))
+        );
     }
 
     #[test]
