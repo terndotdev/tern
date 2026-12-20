@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 
-use super::{AgentGroups, AgentRow, Elapsed, PreviousAgents, Subagent, SubagentOrigin};
+use super::{
+    AgentGroups, AgentRow, Elapsed, PreviousAgents, ServerProvider, Subagent, SubagentOrigin,
+};
 use tern_protocol::{ids::ThreadId, shell::ThreadShell};
 
 fn projected(id: &str, child: &str, status: &str) -> Subagent {
@@ -134,4 +136,64 @@ fn native_stop_names_the_exact_task_and_app_owned_stop_names_the_child() {
     let command = serde_json::to_value(stop(&record).unwrap()).unwrap();
     assert_eq!(command["type"], "thread.stop");
     assert_eq!(command["threadId"], "child");
+}
+
+#[test]
+fn a_row_takes_its_instances_driver_else_its_records() {
+    let parent = ThreadId("parent".into());
+    let providers: Vec<ServerProvider> = serde_json::from_value(json!([
+        { "instanceId": "work", "driver": "codex", "enabled": true, "installed": true,
+          "status": "ready", "checkedAt": "2026-12-11T00:00:00Z", "models": [] },
+        { "instanceId": "home", "driver": "claudeAgent", "enabled": true, "installed": true,
+          "status": "ready", "checkedAt": "2026-12-11T00:00:00Z", "models": [] },
+    ]))
+    .unwrap();
+    // Its record names the instance, which outranks its thread's.
+    let mut named = projected("named", "named", "running");
+    named.provider_instance_id = Some("work".into());
+    // An instance the server no longer lists leaves the record's driver.
+    let mut gone = projected("gone", "gone", "running");
+    gone.provider_instance_id = Some("gone".into());
+    gone.driver = "antigravity".into();
+    // An app-owned child runs on the model its thread picked.
+    let mut owned = projected("owned", "owned", "running");
+    owned.origin = SubagentOrigin::AppOwned;
+    owned.provider_instance_id = Some("work".into());
+    let shells = [
+        shell(
+            "named",
+            "running",
+            "subagent",
+            json!({ "providerInstanceId": "home" }),
+        ),
+        shell(
+            "owned",
+            "running",
+            "subagent",
+            json!({ "modelSelection": { "instanceId": "home", "model": "fixture-model" } }),
+        ),
+        shell(
+            "shell-only",
+            "running",
+            "subagent",
+            json!({ "providerInstanceId": "work" }),
+        ),
+    ];
+    let records = [named, gone, owned];
+    let groups = AgentGroups::collect(&parent, &records, &shells);
+    let mut drivers: Vec<_> = groups
+        .active
+        .iter()
+        .map(|row| (row.child.0.as_str(), row.driver(&providers)))
+        .collect();
+    drivers.sort();
+    assert_eq!(
+        drivers,
+        [
+            ("gone", Some("antigravity")),
+            ("named", Some("codex")),
+            ("owned", Some("claudeAgent")),
+            ("shell-only", Some("codex")),
+        ]
+    );
 }

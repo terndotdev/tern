@@ -125,22 +125,60 @@ pub fn instance(thread: &ThreadShell) -> Option<&str> {
     })
 }
 
+/// The provider `providers` lists as instance `id`.
+pub fn listed<'a>(id: &str, providers: &'a [ServerProvider]) -> Option<&'a ServerProvider> {
+    providers.iter().find(|provider| provider.instance_id == id)
+}
+
+/// The provider that runs `thread`, when the server lists its instance.
+pub fn provider<'a>(
+    thread: &ThreadShell,
+    providers: &'a [ServerProvider],
+) -> Option<&'a ServerProvider> {
+    listed(instance(thread)?, providers)
+}
+
+/// The driver that runs `thread`, such as `codex`, whose logo marks it;
+/// `None` when the server does not list its instance.
+pub fn driver<'a>(thread: &ThreadShell, providers: &'a [ServerProvider]) -> Option<&'a str> {
+    provider(thread, providers)?.driver.as_deref()
+}
+
+/// An agent that ran a thread before the one that runs it now.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HandedOff<'a> {
+    /// Its name in the server's providers, or its id for one the server no
+    /// longer lists.
+    pub name: String,
+    /// Its driver, `None` for an instance the server no longer lists.
+    pub driver: Option<&'a str>,
+}
+
 /// The agents that ran `thread` before the one that runs it now, oldest
-/// first, by their names in `providers`, or their ids for one the server
-/// no longer lists.
-pub fn handed_off_from(thread: &ThreadShell, providers: &[ServerProvider]) -> Vec<String> {
+/// first.
+pub fn handoffs<'a>(thread: &ThreadShell, providers: &'a [ServerProvider]) -> Vec<HandedOff<'a>> {
     let current = instance(thread);
     thread
         .provider_instance_history
         .iter()
         .filter(|id| Some(id.as_str()) != current)
         .map(|id| {
-            providers
-                .iter()
-                .find(|provider| &provider.instance_id == id)
-                .and_then(|provider| provider.display_name.clone())
-                .unwrap_or_else(|| id.clone())
+            let provider = listed(id, providers);
+            HandedOff {
+                name: provider
+                    .and_then(|provider| provider.display_name.clone())
+                    .unwrap_or_else(|| id.clone()),
+                driver: provider.and_then(|provider| provider.driver.as_deref()),
+            }
         })
+        .collect()
+}
+
+/// The names of [`handoffs`], as a card lists them.
+pub fn handed_off_from(thread: &ThreadShell, providers: &[ServerProvider]) -> Vec<String> {
+    handoffs(thread, providers)
+        .into_iter()
+        .map(|agent| agent.name)
         .collect()
 }
 
@@ -309,7 +347,8 @@ mod tests {
     }
 
     #[test]
-    fn earlier_agents_leave_out_the_one_running_now_and_name_the_rest() {
+    fn earlier_agents_leave_out_the_one_running_now_and_name_and_mark_the_rest() {
+        let unlisted = thread(json!({ "providerInstanceId": "gone" }));
         let providers = [
             provider("codex", "codex", "Codex", true),
             provider("claude", "claudeAgent", "Claude", true),
@@ -319,6 +358,13 @@ mod tests {
             "providerInstanceHistory": ["codex", "gone", "claude"],
         }));
         assert_eq!(handed_off_from(&thread, &providers), ["Codex", "gone"]);
+        let drivers: Vec<_> = handoffs(&thread, &providers)
+            .into_iter()
+            .map(|agent| agent.driver)
+            .collect();
+        assert_eq!(drivers, [Some("codex"), None]);
+        assert_eq!(driver(&thread, &providers), Some("claudeAgent"));
+        assert_eq!(driver(&unlisted, &providers), None);
     }
 
     #[test]

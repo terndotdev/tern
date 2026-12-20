@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use tern_protocol::server::ServerProvider;
 use tern_protocol::shell::{RelationshipToParent, ShellThreadStatus};
 use tern_protocol::thread::{Subagent, SubagentOrigin, SubagentStatus};
 use tern_sidebar::status::Elapsed;
@@ -69,6 +70,28 @@ impl AgentRow<'_> {
             (None, Some(shell)) => shell_status(shell.status),
             (None, None) => SubagentStatus::Unknown,
         }
+    }
+
+    /// The driver that runs the subagent, whose logo marks its row, as
+    /// upstream's lineage rows pick it: the driver of the provider instance
+    /// that runs it, else the one its record names.
+    fn driver<'b>(&'b self, providers: &'b [ServerProvider]) -> Option<&'b str> {
+        let record = self.record;
+        // An app-owned child runs as its own thread, on the model it picked.
+        let picked = self
+            .shell
+            .filter(|_| record.is_some_and(|record| record.origin == SubagentOrigin::AppOwned))
+            .and_then(|shell| shell.model_selection.0.get("instanceId")?.as_str());
+        let instance = picked
+            .or_else(|| record?.provider_instance_id.as_deref())
+            .or_else(|| tern_sidebar::hover_card::instance(self.shell?));
+        instance
+            .and_then(|id| {
+                tern_sidebar::hover_card::listed(id, providers)?
+                    .driver
+                    .as_deref()
+            })
+            .or_else(|| record.map(|record| record.driver.as_str()))
     }
 
     fn title(&self, locale: Locale) -> SharedString {
@@ -259,14 +282,9 @@ impl Workspace {
         let parent = self.selected.as_ref()?;
         let view = self.thread_view.read(cx);
         let groups = AgentGroups::collect(parent, view.subagents(), &self.shell().threads);
-        let providers = self
-            .servers
-            .active()
-            .and_then(|server| server.config.as_ref())
-            .map(|config| config.providers.as_slice())
-            .unwrap_or_default();
+        let providers = self.agent_providers();
         let handoffs = self.selected_thread().map_or_else(Vec::new, |thread| {
-            tern_sidebar::hover_card::handed_off_from(thread, providers)
+            tern_sidebar::hover_card::handoffs(thread, providers)
         });
         let total = groups.active.len() + groups.previous.len() + handoffs.len();
         if total == 0 {
@@ -296,10 +314,19 @@ impl Workspace {
             .children(
                 handoffs
                     .into_iter()
-                    .map(|name| row(Icon::new(Lucide::Bot), SharedString::from(name), cx)),
+                    .map(|agent| agent_row(agent.driver, SharedString::from(agent.name), cx)),
             )
             .into_any_element();
         Some((body, summary))
+    }
+
+    /// The providers of the active server, which name the agents' drivers.
+    fn agent_providers(&self) -> &[ServerProvider] {
+        self.servers
+            .active()
+            .and_then(|server| server.config.as_ref())
+            .map(|config| config.providers.as_slice())
+            .unwrap_or_default()
     }
 
     fn render_previous_agents(
@@ -410,7 +437,7 @@ impl Workspace {
                     this.send(command.clone(), cx);
                 }))
         });
-        let line = row(Icon::new(Lucide::Bot), title.clone(), cx)
+        let line = agent_row(agent.driver(self.agent_providers()), title.clone(), cx)
             .id(id.clone())
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
@@ -455,6 +482,18 @@ impl Workspace {
         )
         .into_any_element()
     }
+}
+
+/// A row that a provider's logo leads, at the 16px of the panel's icons, so
+/// it lines up with the rows an icon leads.
+fn agent_row(driver: Option<&str>, label: impl IntoElement, cx: &App) -> Div {
+    let mark = h_flex()
+        .flex_none()
+        .size_4()
+        .justify_center()
+        .child(tern_providers_view::usage::provider_icon(driver, 16., cx))
+        .into_any_element();
+    tern_ui::look::thread_panel_row(mark, label, cx)
 }
 
 fn localized(locale: Locale, en: &'static str, ko: &'static str) -> &'static str {
