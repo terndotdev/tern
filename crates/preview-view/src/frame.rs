@@ -111,21 +111,22 @@ impl Picture {
         self.theme == theme(cx)
     }
 
-    /// Whether it shows the page as wide as `width`.
-    pub fn fits_width(&self, width: Pixels) -> bool {
-        (self.place.size.width - width).abs() < px(0.5)
+    /// Whether it shows the page in a place of `size`: as wide as the page
+    /// was laid out, and as tall as the page was.
+    pub fn fits_size(&self, size: Size<Pixels>) -> bool {
+        fits(self.place.size, size)
     }
 
-    /// Draws it in the page's place, while the place is as wide as the page
-    /// was.
+    /// Draws it in the page's place, while the place is as large as the page
+    /// was: a picture of the page at another height would leave the place
+    /// blank below it, or run past it.
     pub fn element(&self) -> impl IntoElement + use<> {
         let (place, image) = (self.place, self.image.clone());
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                let place = place + bounds.origin;
-                if (place.size.width - bounds.size.width).abs() < px(0.5) {
-                    paint(place, image, window);
+                if fits(place.size, bounds.size) {
+                    paint(place + bounds.origin, image, window);
                 }
             },
         )
