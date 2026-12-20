@@ -36,7 +36,7 @@ pub use tern_server_projects::folders;
 mod http;
 pub use tern_server_projection::legacy;
 use tern_server_provider::instance_environment::HostEnvironment;
-pub use tern_server_store::lock;
+pub mod lock;
 use tern_server_store::maintenance;
 pub mod mcp;
 pub use tern_server_projects as projects;
