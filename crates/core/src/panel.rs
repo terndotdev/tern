@@ -80,6 +80,11 @@ pub enum PanelTab {
     Terminal(String),
     /// A side chat beside the thread on screen, by its thread.
     SideChat(tern_protocol::ids::ThreadId),
+    /// A subagent of the thread on screen, by its own thread, which shows
+    /// beside its parent as a side chat does. It goes with its parent's
+    /// panel, so it leaves while another thread shows and comes back with
+    /// its parent.
+    Subagent(tern_protocol::ids::ThreadId),
 }
 
 impl PanelTab {
@@ -88,6 +93,15 @@ impl PanelTab {
         match self {
             PanelTab::Tool(tool) => Some(*tool),
             PanelTab::Files(_) => Some(ToolTab::Explorer),
+            _ => None,
+        }
+    }
+
+    /// The thread the tab shows a conversation of, beside the one on
+    /// screen: a side chat's or a subagent's.
+    pub fn thread(&self) -> Option<&tern_protocol::ids::ThreadId> {
+        match self {
+            PanelTab::SideChat(thread) | PanelTab::Subagent(thread) => Some(thread),
             _ => None,
         }
     }
@@ -283,6 +297,27 @@ impl Tabs {
         self.shown = shown && !self.open.is_empty();
     }
 
+    /// The thread the conversation beside the one on screen shows, of the
+    /// tabs that show one, given `current`, the one it shows now. The tab
+    /// that shows picks it. Behind another tab it stays on `current` while
+    /// that one's tab is open, so going back to it finds it as it was, and
+    /// takes the first such tab otherwise.
+    pub fn beside(
+        &self,
+        current: Option<&tern_protocol::ids::ThreadId>,
+    ) -> Option<tern_protocol::ids::ThreadId> {
+        if let Some(thread) = self.current().and_then(PanelTab::thread) {
+            return Some(thread.clone());
+        }
+        let mut threads = self.open.iter().filter_map(PanelTab::thread);
+        if let Some(current) = current
+            && threads.clone().any(|thread| thread == current)
+        {
+            return Some(current.clone());
+        }
+        threads.next().cloned()
+    }
+
     fn position(&self, tab: &PanelTab) -> Option<usize> {
         self.open.iter().position(|open| open == tab)
     }
@@ -327,6 +362,53 @@ mod tests {
 
     fn ids(list: &[&str]) -> Vec<String> {
         list.iter().map(|id| id.to_string()).collect()
+    }
+
+    fn thread(id: &str) -> tern_protocol::ids::ThreadId {
+        tern_protocol::ids::ThreadId(id.into())
+    }
+
+    fn subagent(id: &str) -> PanelTab {
+        PanelTab::Subagent(thread(id))
+    }
+
+    #[test]
+    fn selecting_a_subagent_again_shows_its_open_tab() {
+        let layout = ToolLayout::default();
+        let mut tabs = tabs(&[subagent("one"), file("a.rs"), subagent("two")]);
+        assert!(!tabs.open(subagent("one"), &layout));
+        assert_eq!(
+            tabs.tabs(),
+            [subagent("one"), file("a.rs"), subagent("two")]
+        );
+        assert_eq!(tabs.active(), Some(&subagent("one")));
+        // A side chat of the same thread is another tab.
+        assert!(tabs.open(PanelTab::SideChat(thread("one")), &layout));
+        assert_eq!(tabs.tabs().len(), 4);
+    }
+
+    #[test]
+    fn the_conversation_beside_shows_the_thread_of_the_tab_that_shows() {
+        let tabs = tabs(&[
+            subagent("one"),
+            PanelTab::SideChat(thread("side")),
+            file("a.rs"),
+        ]);
+        // Behind a file, it stays on the thread it showed while its tab is open.
+        assert_eq!(tabs.beside(Some(&thread("side"))), Some(thread("side")));
+        assert_eq!(tabs.beside(Some(&thread("one"))), Some(thread("one")));
+        // One whose tab closed gives way to the first tab of a thread.
+        assert_eq!(tabs.beside(Some(&thread("gone"))), Some(thread("one")));
+        assert_eq!(tabs.beside(None), Some(thread("one")));
+        // The tab that shows picks it.
+        let mut shown = tabs.clone();
+        shown.activate(&subagent("one"));
+        assert_eq!(shown.beside(Some(&thread("side"))), Some(thread("one")));
+        // Put away, it keeps the thread of the tab it comes back on.
+        shown.toggle_collapsed();
+        assert_eq!(shown.beside(Some(&thread("side"))), Some(thread("one")));
+        assert_eq!(Tabs::default().beside(Some(&thread("one"))), None);
+        assert_eq!(self::tabs(&[file("a.rs")]).beside(None), None);
     }
 
     #[test]

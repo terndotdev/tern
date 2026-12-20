@@ -37,7 +37,8 @@ impl Workspace {
             | PanelTab::MacApp
             | PanelTab::Preview(_)
             | PanelTab::Terminal(_)
-            | PanelTab::SideChat(_) => None,
+            | PanelTab::SideChat(_)
+            | PanelTab::Subagent(_) => None,
         }
     }
 
@@ -197,6 +198,8 @@ impl Workspace {
                 self.close_side_chat(side, cx);
                 return;
             }
+            // The conversation beside moves to the tab that shows next.
+            PanelTab::Subagent(_) => {}
             PanelTab::File(path) => {
                 // Its last edits are written as it closes.
                 if let Some(file) = self.panel.files.remove(path) {
@@ -234,6 +237,7 @@ impl Workspace {
         }
         self.panel.tabs.close(tab);
         self.let_go_of_unused(cx);
+        self.sync_beside_view(cx);
         cx.notify();
     }
 
@@ -430,6 +434,7 @@ impl Workspace {
             PanelTab::Tool(ToolTab::Docker) => self.docker.clone()?.into_any_element(),
             PanelTab::Preview(_) => self.preview(&active)?.into_any_element(),
             PanelTab::SideChat(side) => self.render_side_chat(side, cx),
+            PanelTab::Subagent(child) => self.render_subagent_tab(child, cx),
             PanelTab::Tool(ToolTab::Search) => self
                 .panel
                 .project_search
@@ -584,6 +589,7 @@ impl tabs::Host for Workspace {
 
     fn activate_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
         self.panel.tabs.activate(tab);
+        self.sync_beside_view(cx);
         cx.notify();
     }
 
@@ -600,6 +606,14 @@ impl tabs::Host for Workspace {
     }
 
     fn tab_face(&self, tab: &PanelTab, cx: &App) -> Face {
+        let subagent = match tab {
+            PanelTab::Subagent(child) => Some(self.subagent_summary(child, cx)),
+            _ => None,
+        };
+        let status = subagent
+            .as_ref()
+            .and_then(|summary| summary.status)
+            .map(Into::into);
         let label: SharedString = match tab {
             PanelTab::File(path) => self
                 .panel
@@ -619,6 +633,7 @@ impl tabs::Host for Workspace {
                 |panel| panel.read(cx).title(cx),
             ),
             PanelTab::SideChat(side) => self.side_chat_title(side, cx),
+            PanelTab::Subagent(_) => subagent.map(|summary| summary.title).unwrap_or_default(),
             PanelTab::Tool(ToolTab::Changes) => git_text(cx).changes.into(),
             PanelTab::Tool(ToolTab::PullRequest) => git_text(cx).pull_request.into(),
             PanelTab::Tool(ToolTab::Docker) => tern_docker_view::text::t(cx).docker.into(),
@@ -662,6 +677,7 @@ impl tabs::Host for Workspace {
             label,
             pending,
             path,
+            status,
         }
     }
 

@@ -259,7 +259,55 @@ impl<'a> AgentGroups<'a> {
     }
 }
 
+/// What a subagent's tab says of it, as its row in the Agents section does.
+pub(in crate::workspace) struct SubagentSummary {
+    pub(in crate::workspace) title: SharedString,
+    /// Its status, none for one the thread on screen does not list.
+    pub(in crate::workspace) status: Option<&'static str>,
+    pub(in crate::workspace) failed: bool,
+    /// The driver whose logo marks it.
+    pub(in crate::workspace) driver: Option<String>,
+    /// The command that stops it, while it runs and can be stopped.
+    pub(in crate::workspace) stop: Option<Command>,
+}
+
 impl Workspace {
+    /// What the Agents section says of `child`, a subagent of the thread on
+    /// screen. One it no longer lists, such as one deleted, keeps the title
+    /// the shell gives it.
+    pub(in crate::workspace) fn subagent_summary(
+        &self,
+        child: &ThreadId,
+        cx: &App,
+    ) -> SubagentSummary {
+        let shells = &self.shell().threads;
+        let groups = match (&self.draft, &self.selected) {
+            (None, Some(parent)) => {
+                AgentGroups::collect(parent, self.thread_view.read(cx).subagents(), shells)
+            }
+            _ => AgentGroups::default(),
+        };
+        let listed = groups
+            .active
+            .iter()
+            .chain(&groups.previous)
+            .find(|row| row.child == child);
+        let unlisted = AgentRow {
+            child,
+            shell: shells.iter().find(|row| &row.id == child),
+            record: None,
+        };
+        let row = listed.unwrap_or(&unlisted);
+        let status = listed.map(|row| status_label(row.status(), self.locale));
+        SubagentSummary {
+            title: row.title(self.locale),
+            status,
+            failed: listed.is_some_and(|row| row.status() == SubagentStatus::Failed),
+            driver: row.driver(self.agent_providers()).map(str::to_owned),
+            stop: listed.and_then(AgentRow::stop_command),
+        }
+    }
+
     pub(in crate::workspace) fn thread_panel_agent_clock(&self, cx: &App) -> bool {
         self.thread_panel_shows()
             && self.draft.is_none()
@@ -421,17 +469,12 @@ impl Workspace {
         };
         let child = agent.child.clone();
         let id = ElementId::Name(format!("thread-panel-agent-{}", child.0).into());
-        let open_title = title.clone();
         let stop = agent.stop_command().map(|command| {
             Button::new("stop-subagent")
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(Lucide::Square).size_3().text_color(danger))
-                .tooltip(localized(
-                    self.locale,
-                    "Stop subagent",
-                    "하위 에이전트 중지",
-                ))
+                .tooltip(stop_subagent_label(self.locale))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.send(command.clone(), cx);
@@ -449,12 +492,7 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.close_thread_popover(cx);
                 this.focus_handle.focus(window, cx);
-                let parent = this.listed_parent();
-                this.select(Some(child.clone()), cx);
-                if this.selected_thread().is_none() {
-                    this.panel.opened_from = parent;
-                }
-                this.opened_subagent_title = Some(open_title.clone());
+                this.open_subagent_tab(child.clone(), cx);
             }));
         hover_card_on_left(
             line,
@@ -482,6 +520,11 @@ impl Workspace {
         )
         .into_any_element()
     }
+}
+
+/// The tooltip of a subagent's Stop button.
+pub(in crate::workspace) fn stop_subagent_label(locale: Locale) -> &'static str {
+    localized(locale, "Stop subagent", "하위 에이전트 중지")
 }
 
 /// A row that a provider's logo leads, at the 16px of the panel's icons, so

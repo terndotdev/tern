@@ -127,6 +127,7 @@ mod settings;
 mod side_chat;
 mod sidebar;
 mod stash;
+mod subagent_tabs;
 mod terminals;
 #[cfg(test)]
 mod test_support;
@@ -1623,6 +1624,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let show_workspace = self.settings.is_none() && !self.page_shows();
         self.remember_panel_visibility(cx);
+        self.follow_beside_tab(cx);
         if show_workspace {
             self.restore_terminal_drawer();
             if let Some(place) = self.refocus_after_terminal.take() {

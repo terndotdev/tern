@@ -111,7 +111,8 @@ impl Workspace {
 
     /// Follows the shell and the thread on screen: a side chat on its way
     /// opens once listed, the tab shows the side chat of the thread on
-    /// screen and no other, and the side chat's conversation follows it.
+    /// screen and no other, and the conversation beside the thread follows
+    /// the tabs.
     pub(super) fn sync_side_chats(&mut self, cx: &mut Context<Self>) {
         let shell = active_shell(&self.servers);
         if let Some((started, replaced)) = self.side_chats.take_started(&shell.threads) {
@@ -150,29 +151,13 @@ impl Workspace {
         self.panel.tabs.close_where(
             |tab| matches!(tab, PanelTab::SideChat(side) if Some(side) != shown.as_ref()),
         );
-        if let Some(side) = &shown {
-            let tab = PanelTab::SideChat(side.clone());
+        if let Some(side) = shown {
+            let tab = PanelTab::SideChat(side);
             if !self.panel.tabs.contains(&tab) {
                 self.panel.tabs.open(tab, &prefs::get(cx).panel_tools);
             }
         }
-        let row = shown
-            .as_ref()
-            .and_then(|side| shell.threads.iter().find(|row| &row.id == side))
-            .cloned();
-        let folder = self.thread_folder();
-        let opened = self.side_view.update(cx, |view, cx| {
-            let opened = view.open_thread() != shown.as_ref();
-            if opened {
-                view.open(shown.clone(), cx);
-            }
-            view.set_folder(folder, cx);
-            view.set_shell_thread(row, cx);
-            opened
-        });
-        if opened && let Some(backend) = self.backend() {
-            backend.open_side_thread(shown);
-        }
+        self.sync_beside_view(cx);
     }
 
     /// Closes the side chat `side`'s tab, and throws it away if it never

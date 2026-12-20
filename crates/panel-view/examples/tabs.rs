@@ -123,11 +123,13 @@ impl tabs::Host for Example {
             PanelTab::Tool(tool) => (label(Surface::Tool(*tool), cx).to_owned(), false, None),
             PanelTab::MacApp => (label(Surface::MacApp, cx).to_owned(), false, None),
             PanelTab::SideChat(_) => ("Side chat".to_owned(), false, None),
+            PanelTab::Subagent(_) => ("Inspect the tests".to_owned(), false, None),
         };
         Face {
             label: label.into(),
             pending,
             path: path.map(Into::into),
+            status: matches!(tab, PanelTab::Subagent(_)).then(|| "Running".into()),
         }
     }
 
