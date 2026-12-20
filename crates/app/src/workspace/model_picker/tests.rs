@@ -81,6 +81,7 @@ fn account_switch_in_scratch(cx: &mut TestAppContext) {
     });
     let host = WorkspaceModelPickerHost {
         workspace: workspace.downgrade(),
+        pane: super::Pane::Main,
     };
     cx.update(|_, cx| host.pick_model(&work, cx));
     assert!(sent().is_empty());

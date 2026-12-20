@@ -289,6 +289,11 @@ pub struct Workspace {
     _undo_expiry: Option<Task<()>>,
     /// The composer's model picker.
     model_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
+    /// The model picker of the conversation beside the thread.
+    side_model_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
+    /// The subagent the conversation beside the thread shows, whose model
+    /// and modes its composer's controls change.
+    beside_subagent: Option<ThreadId>,
     /// The composer's permissions picker, which a shortcut opens.
     mode_picker_focus: FocusHandle,
     /// The picker open now, if any.
@@ -453,21 +458,22 @@ impl Workspace {
             view.set_composer_controls(std::rc::Rc::new(move |cx: &mut App| {
                 workspace
                     .update(cx, |this, cx| ComposerParts {
-                        mode: this.render_mode_control(cx),
-                        model: this.render_model_control(cx),
-                        notice: this.render_provider_notice(cx),
+                        mode: this.render_mode_control(Pane::Main, cx),
+                        model: this.render_model_control(Pane::Main, cx),
+                        notice: this.render_provider_notice(Pane::Main, cx),
                     })
                     .unwrap_or_default()
             }));
             view.set_command_catalog(std::rc::Rc::new(move |cx: &mut App| {
                 catalog_workspace
                     .upgrade()
-                    .map(|workspace| workspace.read(cx).command_catalog())
+                    .map(|workspace| workspace.read(cx).command_catalog(Pane::Main))
                     .unwrap_or_default()
             }));
         });
         let git = git::DraftGit::new(window, cx);
-        let model_picker = model_picker::new(window, cx);
+        let model_picker = model_picker::new(Pane::Main, window, cx);
+        let side_model_picker = model_picker::new(Pane::Beside, window, cx);
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let saved_panels = prefs::get(cx).panels;
@@ -510,12 +516,24 @@ impl Workspace {
             view.set_side_pane();
             view
         });
-        let side_catalog_workspace = cx.weak_entity();
+        let (side_catalog_workspace, side_controls_workspace) =
+            (cx.weak_entity(), cx.weak_entity());
         side_view.update(cx, |view, _| {
+            // A subagent's composer has the mode and model controls of its
+            // own thread. A side chat's keeps what it forked with.
+            view.set_composer_controls(std::rc::Rc::new(move |cx: &mut App| {
+                side_controls_workspace
+                    .update(cx, |this, cx| ComposerParts {
+                        mode: this.render_mode_control(Pane::Beside, cx),
+                        model: this.render_model_control(Pane::Beside, cx),
+                        notice: this.render_provider_notice(Pane::Beside, cx),
+                    })
+                    .unwrap_or_default()
+            }));
             view.set_command_catalog(std::rc::Rc::new(move |cx: &mut App| {
                 side_catalog_workspace
                     .upgrade()
-                    .map(|workspace| workspace.read(cx).command_catalog())
+                    .map(|workspace| workspace.read(cx).command_catalog(Pane::Beside))
                     .unwrap_or_default()
             }));
         });
@@ -589,6 +607,8 @@ impl Workspace {
             undos: Undos::default(),
             _undo_expiry: None,
             model_picker,
+            side_model_picker,
+            beside_subagent: None,
             mode_picker_focus: cx.focus_handle(),
             open_picker: None,
             focus_before_picker: None,
@@ -914,8 +934,9 @@ impl Workspace {
             window,
             cx,
         );
-        self.model_picker
-            .update(cx, |picker, cx| picker.relocalize(locale, window, cx));
+        for picker in [&self.model_picker, &self.side_model_picker] {
+            picker.update(cx, |picker, cx| picker.relocalize(locale, window, cx));
+        }
         self.thread_view
             .update(cx, |view, cx| view.relocalize(locale, window, cx));
         cx.notify();
@@ -2130,8 +2151,16 @@ enum Picker {
     Workspace,
 }
 
-/// What the main view's pickers change.
-#[derive(Debug, Clone)]
+/// Which conversation a composer's controls are for: the main view's, or
+/// the one beside it in the panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Main,
+    Beside,
+}
+
+/// What a composer's pickers change.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
     Thread(ThreadId),
     /// The new thread about to start in this project.

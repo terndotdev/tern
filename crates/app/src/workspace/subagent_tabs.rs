@@ -54,6 +54,11 @@ impl Workspace {
     pub(super) fn sync_beside_view(&mut self, cx: &mut Context<Self>) {
         let current = self.side_view.read(cx).open_thread().cloned();
         let beside = self.panel.tabs.beside(current.as_ref());
+        self.beside_subagent = beside.clone().filter(|thread| {
+            self.panel
+                .tabs
+                .contains(&PanelTab::Subagent(thread.clone()))
+        });
         let shell = active_shell(&self.servers);
         let row = beside
             .as_ref()

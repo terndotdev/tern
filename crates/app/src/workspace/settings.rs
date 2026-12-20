@@ -103,10 +103,20 @@ impl Workspace {
     /// The target of the pickers: the new thread on screen, else the
     /// selected thread.
     pub(super) fn settings_target(&self) -> Option<Target> {
-        match (self.draft.clone(), self.selected.clone()) {
-            (Some(project), _) => Some(Target::Draft(project)),
-            (None, Some(thread)) => Some(Target::Thread(thread)),
-            (None, None) => None,
+        self.settings_target_in(Pane::Main)
+    }
+
+    /// What the controls of `pane`'s composer change: for the main view the
+    /// thread or new thread it shows, and beside it the subagent the panel
+    /// shows, if it shows one.
+    pub(super) fn settings_target_in(&self, pane: Pane) -> Option<Target> {
+        match pane {
+            Pane::Main => match (self.draft.clone(), self.selected.clone()) {
+                (Some(project), _) => Some(Target::Draft(project)),
+                (None, Some(thread)) => Some(Target::Thread(thread)),
+                (None, None) => None,
+            },
+            Pane::Beside => self.beside_subagent.clone().map(Target::Thread),
         }
     }
 
@@ -149,8 +159,8 @@ impl Workspace {
 
     /// The runtime mode of the thread or new thread on screen, and the
     /// modes its provider supports.
-    fn runtime_settings(&self) -> Option<(Target, String, Vec<modes::RuntimeMode>)> {
-        let target = self.settings_target()?;
+    fn runtime_settings(&self, pane: Pane) -> Option<(Target, String, Vec<modes::RuntimeMode>)> {
+        let target = self.settings_target_in(pane)?;
         let (model, runtime, _) = self.current_settings(&target)?;
         let current = self.models.iter().find(|choice| choice.is(&model));
         let runtime_modes =
@@ -162,10 +172,11 @@ impl Workspace {
     /// current one checked.
     fn mode_menu(
         &self,
+        pane: Pane,
         workspace: WeakEntity<Self>,
         locale: Locale,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-        let settings = self.runtime_settings();
+        let settings = self.runtime_settings(pane);
         move |menu, _, _| {
             let Some((target, runtime, runtime_modes)) = settings.clone() else {
                 return menu;
@@ -187,29 +198,45 @@ impl Workspace {
 
     /// The permission mode control in the composer: a shield that says how
     /// much the agent may do alone, opening the runtime mode menu.
-    pub(crate) fn render_mode_control(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.settings_target()?;
+    pub(super) fn render_mode_control(
+        &self,
+        pane: Pane,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.settings_target_in(pane)?;
         let locale = text::locale(cx);
-        let runtime = self.runtime_settings().map(|(_, runtime, _)| runtime);
+        let runtime = self.runtime_settings(pane).map(|(_, runtime, _)| runtime);
         let label =
             modes::runtime_mode_label(runtime.as_deref().unwrap_or_default(), locale).to_owned();
         let opened = cx.weak_entity();
         let control = look::icon_button("mode-picker", mode_icon(runtime.as_deref()), label)
-            .disabled(runtime.is_none())
-            .track_focus(&self.mode_picker_focus)
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, self.mode_menu(opened.clone(), locale))
-            .on_open_change(picker_opened(&opened, Picker::Mode));
-        Some(control.into_any_element())
+            .disabled(runtime.is_none());
+        // The shortcut opens the main view's.
+        let control = match pane {
+            Pane::Main => control
+                .track_focus(&self.mode_picker_focus)
+                .dropdown_menu_with_anchor(
+                    Anchor::BottomLeft,
+                    self.mode_menu(pane, opened.clone(), locale),
+                )
+                .on_open_change(picker_opened(&opened, Picker::Mode))
+                .into_any_element(),
+            Pane::Beside => control
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, self.mode_menu(pane, opened, locale))
+                .into_any_element(),
+        };
+        Some(control)
     }
 
     /// The permission mode in the model picker's bar: its mark, its name and
     /// a chevron, opening the same menu as the composer's shield.
     pub(super) fn render_mode_menu_button(
         &self,
+        pane: Pane,
         workspace: &WeakEntity<Self>,
         cx: &App,
     ) -> Option<AnyElement> {
-        let (_, runtime, _) = self.runtime_settings()?;
+        let (_, runtime, _) = self.runtime_settings(pane)?;
         let locale = text::locale(cx);
         let t = t(cx);
         let label = modes::runtime_mode_label(&runtime, locale).to_owned();
@@ -229,15 +256,20 @@ impl Workspace {
             )
             .dropdown_menu_with_anchor(
                 Anchor::BottomRight,
-                self.mode_menu(workspace.clone(), locale),
+                self.mode_menu(pane, workspace.clone(), locale),
             );
         Some(button.into_any_element())
     }
 
     /// The commands and skills of the provider the composer sends to, for
     /// its `/` menu.
-    pub(crate) fn command_catalog(&self) -> CommandCatalog {
-        let provider = self.settings_target().and_then(|target| {
+    /// Beside the thread, a side chat has the thread's provider, and a
+    /// subagent its own.
+    pub(super) fn command_catalog(&self, pane: Pane) -> CommandCatalog {
+        let target = self
+            .settings_target_in(pane)
+            .or_else(|| self.settings_target());
+        let provider = target.and_then(|target| {
             let (selection, _, _) = self.current_settings(&target)?;
             let instance = selection.0.get("instanceId")?.as_str()?.to_owned();
             let config = self.servers.active()?.config.as_ref()?;
@@ -267,8 +299,12 @@ impl Workspace {
     ///
     /// Ported from `ProviderStatusBanner` in
     /// `upstream/apps/web/src/components/chat/ProviderStatusBanner.tsx`.
-    pub(crate) fn render_provider_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let target = self.settings_target()?;
+    pub(super) fn render_provider_notice(
+        &self,
+        pane: Pane,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let target = self.settings_target_in(pane)?;
         let selection = self
             .current_settings(&target)
             .map(|(selection, _, _)| selection);
