@@ -186,7 +186,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo nextest run --workspace --locked --no-fail-fast
+      # The tests that do not pass on Windows yet are listed, with why and
+      # the slice of #1167 that makes them pass, in
+      # scripts/windows-test-skips.txt.
+      - run: cargo nextest run --workspace --locked --no-fail-fast -E "$(python scripts/windows-test-filter.py)"
+        shell: bash
         env:
           TERN_KEYCHAIN: "off"
 

@@ -182,6 +182,10 @@ class Rules(unittest.TestCase):
         for path in ("docs/ci.md", "bridge/src/claude/main.ts", "scripts/verify", "README.md"):
             self.assertNotIn("windows", ci_changes.jobs_for(path))
 
+    def test_the_tests_windows_leaves_out_run_windows_and_lint(self):
+        for path in ("scripts/windows-test-skips.txt", "scripts/windows-test-filter.py"):
+            self.assertEqual(ci_changes.jobs_for(path), {"lint", "windows"})
+
     def test_the_readme_images_need_no_job(self):
         self.assertEqual(ci_changes.jobs_for(".github/readme/hero-dark.webp"), set())
 
