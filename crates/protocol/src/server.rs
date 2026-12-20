@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mcp::McpServerConfig;
 use crate::shell::ModelSelection;
+use crate::skills::CustomSkill;
 use crate::source_control::{SourceControlHosts, WriterModel, WritingStyle};
 use crate::usage::{UsageModelPrices, UsageModelPricesPatch};
 use crate::usage_limits::{self, UsageLimits};
@@ -85,6 +86,12 @@ impl ServerConfig {
             .as_ref()
             .is_some_and(|environment| environment.capabilities.project_thread_defaults)
     }
+
+    pub fn supports_custom_skills(&self) -> bool {
+        self.environment
+            .as_ref()
+            .is_some_and(|environment| environment.capabilities.custom_skills)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -129,6 +136,10 @@ pub struct EnvironmentCapabilities {
     pub usage_price_overrides: bool,
     #[serde(default)]
     pub usage_model_aliases: bool,
+    /// Whether it keeps the skills the user writes in tern (`customSkills`
+    /// in its settings) and hands them to its agents.
+    #[serde(default)]
+    pub custom_skills: bool,
 }
 
 /// The server's settings. Only the ones tern shows are here.
@@ -179,6 +190,10 @@ pub struct ServerSettings {
     /// The MCP servers added to every agent session, by name.
     #[serde(default, deserialize_with = "crate::mcp::mcp_servers")]
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
+    /// The skills the user wrote in tern, by name, which the server hands to
+    /// every agent that reads skills (tern's own).
+    #[serde(default, deserialize_with = "crate::skills::custom_skills")]
+    pub custom_skills: BTreeMap<String, CustomSkill>,
     #[serde(flatten)]
     pub new_thread_defaults: NewThreadDefaults,
     #[serde(flatten)]
@@ -324,6 +339,9 @@ pub struct SettingsPatch {
     /// Each entry replaces one MCP server whole, and `None` removes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<BTreeMap<String, Option<McpServerConfig>>>,
+    /// Each entry replaces one skill whole, and `None` removes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_skills: Option<BTreeMap<String, Option<CustomSkill>>>,
     #[serde(flatten)]
     pub new_thread_defaults: NewThreadDefaultsPatch,
     #[serde(flatten)]

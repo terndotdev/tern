@@ -2132,6 +2132,7 @@ type server::EnvironmentCapabilities (read) = {
   projectThreadDefaults?: bool
   usagePriceOverrides?: bool
   usageModelAliases?: bool
+  customSkills?: bool
 }
 type server::EnvironmentDescriptor (read) = {
   environmentId: string
@@ -2292,6 +2293,7 @@ type server::ServerSettings (read) = {
   sourceControlWriterModelSelection?: source_control::WriterModel | null (read by `setting`)
   textGenerationModelSelection?: source_control::WriterModel | null (read by `setting`)
   mcpServers?: map<string, mcp::McpServerConfig> (read by `mcp_servers`)
+  customSkills?: map<string, skills::CustomSkill> (read by `custom_skills`)
   ...: server::NewThreadDefaults
   ...: usage::UsageModelPrices
 }
@@ -2303,6 +2305,7 @@ type server::SettingsPatch (written) = {
   setModelFavorites?: array<server::FavoriteChange>
   setModelOptions?: array<shell::ModelSelection>
   mcpServers?: map<string, mcp::McpServerConfig | null>
+  customSkills?: map<string, skills::CustomSkill | null>
   ...: server::NewThreadDefaultsPatch
   ...: usage::UsageModelPricesPatch
 }
@@ -2501,6 +2504,10 @@ type shell::TitleRegenerationStatus (read) = one of {
   "unchanged"
   "failed"
   "unknown" and any other
+}
+type skills::CustomSkill (read and written) = {
+  description: string
+  instructions: string
 }
 type source_control::CliAccount (read) = {
   host: string
