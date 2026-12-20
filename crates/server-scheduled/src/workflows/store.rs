@@ -31,7 +31,7 @@ const CHECKPOINT_FORMAT: u64 = 1;
 
 /// How much of a step's result is kept for display, in UTF-16 units as upstream counts them.
 const STEP_RESULT_KEPT: usize = 8_000;
-const DETAIL_KEPT: usize = 2_000;
+pub(super) const DETAIL_KEPT: usize = 2_000;
 const TITLE_KEPT: usize = 200;
 
 const SUMMARY_COLUMNS: &str = "run_id, workflow, version, engine_tag, idempotency_key, title, \
@@ -156,7 +156,7 @@ macro_rules! from_sql {
 from_sql!(RunStatus, StepKind, StepStatus);
 
 /// A JSON column.
-struct Json(Value);
+pub(super) struct Json(pub(super) Value);
 
 impl FromSql for Json {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
@@ -167,7 +167,7 @@ impl FromSql for Json {
 }
 
 /// A count the tables keep as an integer.
-fn count(row: &Row<'_>, index: usize) -> rusqlite::Result<u32> {
+pub(super) fn count(row: &Row<'_>, index: usize) -> rusqlite::Result<u32> {
     let value: i64 = row.get(index)?;
     u32::try_from(value).map_err(|_| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -179,7 +179,7 @@ fn count(row: &Row<'_>, index: usize) -> rusqlite::Result<u32> {
 }
 
 /// `text` cut to `units` UTF-16 units, as upstream cuts it, never inside a character.
-fn cut(text: &str, units: usize) -> &str {
+pub(super) fn cut(text: &str, units: usize) -> &str {
     let mut used = 0;
     for (index, character) in text.char_indices() {
         used += character.len_utf16();
@@ -271,7 +271,7 @@ fn read_step(row: &Row<'_>) -> rusqlite::Result<Step> {
 }
 
 /// The run's status while it has not ended.
-fn live(transaction: &Transaction<'_>, run_id: &str) -> Result<RunStatus, StoreError> {
+pub(super) fn live(transaction: &Transaction<'_>, run_id: &str) -> Result<RunStatus, StoreError> {
     let status: Option<RunStatus> = transaction
         .prepare_cached("SELECT status FROM workflow_runs WHERE run_id = ?1")?
         .query_row([run_id], |row| row.get(0))
@@ -287,7 +287,7 @@ fn live(transaction: &Transaction<'_>, run_id: &str) -> Result<RunStatus, StoreE
 }
 
 /// Checks that `attempt` is the step's running one, in a run that has not ended.
-fn running_attempt(
+pub(super) fn running_attempt(
     transaction: &Transaction<'_>,
     run_id: &str,
     step: &str,
@@ -336,6 +336,81 @@ fn display_result(output: &Value) -> String {
     }
 }
 
+/// Starts the step's next attempt in `transaction` and returns its number; see
+/// [`WorkflowStore::step_started`].
+pub(super) fn start_step(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    step: &str,
+    kind: StepKind,
+    at: &str,
+) -> Result<u32, StoreError> {
+    live(transaction, run_id)?;
+    let status: Option<StepStatus> = transaction
+        .prepare_cached("SELECT status FROM workflow_steps WHERE run_id = ?1 AND name = ?2")?
+        .query_row([run_id, step], |row| row.get(0))
+        .optional()?;
+    if status == Some(StepStatus::Completed) {
+        return Err(StoreError::StepCompleted {
+            run_id: run_id.to_owned(),
+            step: step.to_owned(),
+        });
+    }
+    // The thread stays, so a retry goes on in the thread the step already had.
+    Ok(transaction
+        .prepare_cached(
+            "INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at) \
+             VALUES (?1, ?2, ?3, 'running', 1, ?4) \
+             ON CONFLICT (run_id, name) DO UPDATE \
+             SET status = 'running', attempts = attempts + 1, \
+                 detail = NULL, ended_at = NULL, started_at = excluded.started_at \
+             RETURNING attempts",
+        )?
+        .query_row(params![run_id, step, kind.as_str(), at], |row| {
+            count(row, 0)
+        })?)
+}
+
+/// Completes the step's running attempt in `transaction`, which has checked it is the running
+/// one; see [`WorkflowStore::step_completed`].
+pub(super) fn complete_step(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    step: &str,
+    output: &Value,
+    said: Option<&str>,
+    at: &str,
+) -> Result<(), StoreError> {
+    let checkpoint = json!({ "format": CHECKPOINT_FORMAT, "output": output }).to_string();
+    let said = said
+        .map(str::trim)
+        .filter(|said| !said.is_empty())
+        .map(kept);
+    transaction
+        .prepare_cached(
+            "UPDATE workflow_steps SET status = 'completed', detail = NULL, \
+             ended_at = ?3, result_json = ?4, said = ?5, tern_checkpoint_json = ?6 \
+             WHERE run_id = ?1 AND name = ?2",
+        )?
+        .execute(params![
+            run_id,
+            step,
+            at,
+            display_result(output),
+            said,
+            checkpoint
+        ])?;
+    // A step that finished is progress, so the next pause is the first in a row again; not
+    // while paused, when a step beside the one that failed is no progress past it.
+    transaction
+        .prepare_cached(
+            "UPDATE workflow_runs SET pauses = 0, updated_at = ?2 \
+             WHERE run_id = ?1 AND status != 'paused'",
+        )?
+        .execute(params![run_id, at])?;
+    Ok(())
+}
+
 /// The workflow records of one database.
 pub struct WorkflowStore {
     db: Arc<Database>,
@@ -357,8 +432,12 @@ impl WorkflowStore {
         self.clock.now()
     }
 
-    fn stamp(&self) -> String {
+    pub(super) fn stamp(&self) -> String {
         iso(self.clock.now())
+    }
+
+    pub(super) fn db(&self) -> &Database {
+        &self.db
     }
 
     /// Runs `work` on a blocking thread, off the async runtime's workers, since every operation
@@ -367,6 +446,18 @@ impl WorkflowStore {
         self: &Arc<Self>,
         work: impl FnOnce(&Self) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || work(&store))
+            .await
+            .map_err(|error| StoreError::Interrupted(error.to_string()))?
+    }
+
+    /// [`blocking`](Self::blocking), for an operation with failures of its own besides the
+    /// store's.
+    pub async fn blocking_with<T: Send + 'static, E: From<StoreError> + Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&Self) -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E> {
         let store = self.clone();
         tokio::task::spawn_blocking(move || work(&store))
             .await
@@ -511,34 +602,8 @@ impl WorkflowStore {
         kind: StepKind,
     ) -> Result<u32, StoreError> {
         let at = self.stamp();
-        self.db.write(|transaction| {
-            live(transaction, run_id)?;
-            let status: Option<StepStatus> = transaction
-                .prepare_cached(
-                    "SELECT status FROM workflow_steps WHERE run_id = ?1 AND name = ?2",
-                )?
-                .query_row([run_id, step], |row| row.get(0))
-                .optional()?;
-            if status == Some(StepStatus::Completed) {
-                return Err(StoreError::StepCompleted {
-                    run_id: run_id.to_owned(),
-                    step: step.to_owned(),
-                });
-            }
-            // The thread stays, so a retry goes on in the thread the step already had.
-            Ok(transaction
-                .prepare_cached(
-                    "INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at) \
-                     VALUES (?1, ?2, ?3, 'running', 1, ?4) \
-                     ON CONFLICT (run_id, name) DO UPDATE \
-                     SET status = 'running', attempts = attempts + 1, \
-                         detail = NULL, ended_at = NULL, started_at = excluded.started_at \
-                     RETURNING attempts",
-                )?
-                .query_row(params![run_id, step, kind.as_str(), at], |row| {
-                    count(row, 0)
-                })?)
-        })
+        self.db
+            .write(|transaction| start_step(transaction, run_id, step, kind, &at))
     }
 
     /// Records the thread and turn an agent step's attempt works in.
@@ -578,36 +643,9 @@ impl WorkflowStore {
         said: Option<&str>,
     ) -> Result<(), StoreError> {
         let at = self.stamp();
-        let checkpoint = json!({ "format": CHECKPOINT_FORMAT, "output": output }).to_string();
-        let said = said
-            .map(str::trim)
-            .filter(|said| !said.is_empty())
-            .map(kept);
         self.db.write(|transaction| {
             running_attempt(transaction, run_id, step, attempt)?;
-            transaction
-                .prepare_cached(
-                    "UPDATE workflow_steps SET status = 'completed', detail = NULL, \
-                     ended_at = ?3, result_json = ?4, said = ?5, tern_checkpoint_json = ?6 \
-                     WHERE run_id = ?1 AND name = ?2",
-                )?
-                .execute(params![
-                    run_id,
-                    step,
-                    at,
-                    display_result(output),
-                    said,
-                    checkpoint
-                ])?;
-            // A step that finished is progress, so the next pause is the first in a row again;
-            // not while paused, when a step beside the one that failed is no progress past it.
-            transaction
-                .prepare_cached(
-                    "UPDATE workflow_runs SET pauses = 0, updated_at = ?2 \
-                     WHERE run_id = ?1 AND status != 'paused'",
-                )?
-                .execute(params![run_id, at])?;
-            Ok(())
+            complete_step(transaction, run_id, step, output, said, &at)
         })
     }
 
