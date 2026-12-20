@@ -11,9 +11,12 @@
 //! What it leaves out: webhook tasks, which are listed (rows from T3 Code) but refused on save and
 //! never run, since their route, relay and deliveries are not ported; and managed policies, which
 //! own mode has none of.
+//!
+//! Workflows, runs of several steps built from tern's templates, are in [`workflows`].
 
 pub mod agent;
 pub mod schedule;
+pub mod workflows;
 
 use std::collections::HashSet;
 use std::path::PathBuf;

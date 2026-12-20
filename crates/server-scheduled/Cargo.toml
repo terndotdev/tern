@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-scheduled"
-description = "tern-server's scheduled tasks: subscribe, upsert, setEnabled, delete and runNow, and the runner that starts due tasks"
+description = "tern-server's scheduled tasks: subscribe, upsert, setEnabled, delete and runNow, and the runner that starts due tasks; and the records of workflow runs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -24,6 +24,9 @@ tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true
