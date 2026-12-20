@@ -1,0 +1,1233 @@
+//! The workflow records: runs, their steps and each completed step's checkpoint, ported from
+//! upstream's `workflows/WorkflowStore.ts` for tern's executor.
+//!
+//! Every operation runs in one transaction, so a run and its steps never disagree, and blocks on
+//! the database: call it through [`WorkflowStore::blocking`] from async code. Writes take the
+//! database's one writer, so two at once happen one after the other, and each checks what it
+//! changes as it finds it: a step is completed only by its latest attempt, and a run that has
+//! ended refuses every change.
+
+use std::fmt;
+use std::sync::Arc;
+
+use jiff::Timestamp;
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
+use rusqlite::{OptionalExtension, Row, Transaction, params};
+use serde_json::{Value, json};
+
+use super::{
+    Activity, Checkpoint, NewRun, Outcome, Run, RunStatus, RunSummary, Step, StepKind, StepStatus,
+    StepThread, Subject,
+};
+use crate::schedule::iso;
+use tern_server_store::db::Database;
+
+/// The engine tag tern's executor records on its runs.
+pub const ENGINE: &str = "tern";
+
+/// The checkpoint format this version writes and reads, kept beside each output so a later
+/// format can tell the two apart.
+const CHECKPOINT_FORMAT: u64 = 1;
+
+/// How much of a step's result is kept for display, in UTF-16 units as upstream counts them.
+const STEP_RESULT_KEPT: usize = 8_000;
+const DETAIL_KEPT: usize = 2_000;
+const TITLE_KEPT: usize = 200;
+
+const SUMMARY_COLUMNS: &str = "run_id, workflow, version, engine_tag, idempotency_key, title, \
+     subject_json, status, detail, result_json, pauses, started_at, updated_at, ended_at";
+
+/// Why an operation changed nothing.
+#[derive(Debug)]
+pub enum StoreError {
+    /// The database failed, and the transaction was rolled back.
+    Sqlite(rusqlite::Error),
+    /// No run has this id.
+    NoRun(String),
+    NoStep {
+        run_id: String,
+        step: String,
+    },
+    /// The run has ended, so nothing of it changes again.
+    Ended {
+        run_id: String,
+        status: RunStatus,
+    },
+    /// The run has not ended, so it is still needed.
+    Unfinished(String),
+    /// The step completed, and a completed step is not run again.
+    StepCompleted {
+        run_id: String,
+        step: String,
+    },
+    /// The attempt is no longer the step's running one: a later attempt took over, or it ended.
+    StaleAttempt {
+        run_id: String,
+        step: String,
+        attempt: u32,
+    },
+    /// A row holds something this version of tern did not write.
+    Unreadable(String),
+    /// The blocking task the operation ran on stopped before it finished.
+    Interrupted(String),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sqlite(error) => write!(
+                f,
+                "The workflow records could not be read or saved, so nothing changed: {error}. \
+                 Try again, and restart tern if it keeps happening."
+            ),
+            Self::NoRun(run_id) => write!(f, "There is no workflow run {run_id}."),
+            Self::NoStep { run_id, step } => {
+                write!(f, "Workflow run {run_id} has no step named {step}.")
+            }
+            Self::Ended { run_id, status } => write!(
+                f,
+                "Workflow run {run_id} has already ended as {}, so it cannot change. \
+                 Start a new run to do it again.",
+                status.as_str()
+            ),
+            Self::Unfinished(run_id) => write!(
+                f,
+                "Workflow run {run_id} has not ended. Cancel it before deleting it."
+            ),
+            Self::StepCompleted { run_id, step } => write!(
+                f,
+                "Step {step} of workflow run {run_id} has already completed, \
+                 so it is not run again."
+            ),
+            Self::StaleAttempt {
+                run_id,
+                step,
+                attempt,
+            } => write!(
+                f,
+                "Attempt {attempt} of step {step} in workflow run {run_id} is no longer running, \
+                 so its result was not recorded."
+            ),
+            Self::Unreadable(what) => write!(
+                f,
+                "A workflow record could not be read: {what}. It may have been written by a \
+                 newer version of tern; update tern to read it."
+            ),
+            Self::Interrupted(why) => write!(
+                f,
+                "The workflow records were not updated because the server stopped the \
+                 operation: {why}. Try again."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        match error {
+            rusqlite::Error::FromSqlConversionFailure(_, _, cause) => {
+                Self::Unreadable(cause.to_string())
+            }
+            error => Self::Sqlite(error),
+        }
+    }
+}
+
+/// Why a column does not hold what this module reads from it.
+fn unreadable(what: String) -> FromSqlError {
+    FromSqlError::Other(what.into())
+}
+
+macro_rules! from_sql {
+    ($($name:ident),+) => {
+        $(impl FromSql for $name {
+            fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+                let text = value.as_str()?;
+                Self::parse(text).ok_or_else(|| {
+                    unreadable(format!("{text:?} is not a {}", stringify!($name)))
+                })
+            }
+        })+
+    };
+}
+
+from_sql!(RunStatus, StepKind, StepStatus);
+
+/// A JSON column.
+struct Json(Value);
+
+impl FromSql for Json {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        serde_json::from_str(value.as_str()?)
+            .map(Self)
+            .map_err(|error| unreadable(format!("stored JSON does not parse: {error}")))
+    }
+}
+
+/// A count the tables keep as an integer.
+fn count(row: &Row<'_>, index: usize) -> rusqlite::Result<u32> {
+    let value: i64 = row.get(index)?;
+    u32::try_from(value).map_err(|_| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Integer,
+            format!("{value} is not a count").into(),
+        )
+    })
+}
+
+/// `text` cut to `units` UTF-16 units, as upstream cuts it, never inside a character.
+fn cut(text: &str, units: usize) -> &str {
+    let mut used = 0;
+    for (index, character) in text.char_indices() {
+        used += character.len_utf16();
+        if used > units {
+            return &text[..index];
+        }
+    }
+    text
+}
+
+fn subject_json(subject: &Subject) -> String {
+    json!({
+        "kind": subject.kind,
+        "key": subject.key,
+        "address": subject.address,
+        "title": cut(&subject.title, TITLE_KEPT),
+        "url": subject.url,
+    })
+    .to_string()
+}
+
+/// A `subject_json` as [`subject_json`] writes it.
+impl FromSql for Subject {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let Json(mut value) = Json::column_result(value)?;
+        let text = |key: &str| value[key].as_str().map(str::to_owned);
+        let invalid = || unreadable("a run's subject lacks its kind, key or title".to_owned());
+        Ok(Self {
+            kind: text("kind").ok_or_else(invalid)?,
+            key: text("key").ok_or_else(invalid)?,
+            title: text("title").ok_or_else(invalid)?,
+            url: text("url"),
+            address: value["address"].take(),
+        })
+    }
+}
+
+fn read_summary(row: &Row<'_>) -> rusqlite::Result<RunSummary> {
+    Ok(RunSummary {
+        id: row.get(0)?,
+        workflow: row.get(1)?,
+        version: count(row, 2)?,
+        engine: row.get(3)?,
+        idempotency_key: row.get(4)?,
+        title: row.get(5)?,
+        subject: row.get(6)?,
+        status: row.get(7)?,
+        detail: row.get(8)?,
+        result: row.get::<_, Option<Json>>(9)?.map(|Json(value)| value),
+        pauses: count(row, 10)?,
+        started_at: row.get(11)?,
+        updated_at: row.get(12)?,
+        ended_at: row.get(13)?,
+    })
+}
+
+fn read_run(row: &Row<'_>) -> rusqlite::Result<Run> {
+    Ok(Run {
+        summary: read_summary(row)?,
+        // A run started before inputs were kept has none to recover.
+        input: row
+            .get::<_, Option<Json>>(14)?
+            .map_or(Value::Null, |Json(value)| value),
+    })
+}
+
+fn read_step(row: &Row<'_>) -> rusqlite::Result<Step> {
+    let thread_id: Option<String> = row.get(5)?;
+    Ok(Step {
+        name: row.get(0)?,
+        kind: row.get(1)?,
+        status: row.get(2)?,
+        attempts: count(row, 3)?,
+        detail: row.get(4)?,
+        thread: match thread_id {
+            Some(thread_id) => Some(StepThread {
+                thread_id,
+                environment_id: row.get(6)?,
+                turn_id: row.get(7)?,
+            }),
+            None => None,
+        },
+        result: row.get::<_, Option<Json>>(8)?.map(|Json(value)| value),
+        said: row.get(9)?,
+        started_at: row.get(10)?,
+        ended_at: row.get(11)?,
+    })
+}
+
+/// The run's status while it has not ended.
+fn live(transaction: &Transaction<'_>, run_id: &str) -> Result<RunStatus, StoreError> {
+    let status: Option<RunStatus> = transaction
+        .prepare_cached("SELECT status FROM workflow_runs WHERE run_id = ?1")?
+        .query_row([run_id], |row| row.get(0))
+        .optional()?;
+    match status {
+        None => Err(StoreError::NoRun(run_id.to_owned())),
+        Some(status) if status.has_ended() => Err(StoreError::Ended {
+            run_id: run_id.to_owned(),
+            status,
+        }),
+        Some(status) => Ok(status),
+    }
+}
+
+/// Checks that `attempt` is the step's running one, in a run that has not ended.
+fn running_attempt(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    step: &str,
+    attempt: u32,
+) -> Result<(), StoreError> {
+    live(transaction, run_id)?;
+    let found: Option<(StepStatus, u32)> = transaction
+        .prepare_cached(
+            "SELECT status, attempts FROM workflow_steps WHERE run_id = ?1 AND name = ?2",
+        )?
+        .query_row([run_id, step], |row| Ok((row.get(0)?, count(row, 1)?)))
+        .optional()?;
+    match found {
+        None => Err(StoreError::NoStep {
+            run_id: run_id.to_owned(),
+            step: step.to_owned(),
+        }),
+        Some((StepStatus::Running, current)) if current == attempt => Ok(()),
+        Some(_) => Err(StoreError::StaleAttempt {
+            run_id: run_id.to_owned(),
+            step: step.to_owned(),
+            attempt,
+        }),
+    }
+}
+
+/// `text` as a page keeps it: whole when it fits, otherwise its start and an ellipsis.
+fn kept(text: &str) -> String {
+    let start = cut(text, STEP_RESULT_KEPT);
+    if start.len() == text.len() {
+        text.to_owned()
+    } else {
+        format!("{start}…")
+    }
+}
+
+/// What a step produced, as a page shows it: a value too long to show is kept as the start of
+/// its JSON text.
+fn display_result(output: &Value) -> String {
+    let full = output.to_string();
+    let shown = kept(&full);
+    if shown.len() == full.len() {
+        full
+    } else {
+        Value::String(shown).to_string()
+    }
+}
+
+fn now() -> String {
+    iso(Timestamp::now())
+}
+
+/// The workflow records of one database.
+pub struct WorkflowStore {
+    db: Arc<Database>,
+}
+
+impl WorkflowStore {
+    pub fn new(db: Arc<Database>) -> Arc<Self> {
+        Arc::new(Self { db })
+    }
+
+    /// Runs `work` on a blocking thread, off the async runtime's workers, since every operation
+    /// here waits on the database.
+    pub async fn blocking<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&Self) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || work(&store))
+            .await
+            .map_err(|error| StoreError::Interrupted(error.to_string()))?
+    }
+
+    /// Starts a run, or returns the one already started under the workflow and key, whatever it
+    /// was started with and however it ended. `true` when this call started it.
+    pub fn start(&self, run: &NewRun) -> Result<(Run, bool), StoreError> {
+        let at = now();
+        let title = if run.title.trim().is_empty() {
+            format!("{} {}", run.workflow, run.idempotency_key)
+        } else {
+            run.title.clone()
+        };
+        let subject = run.subject.as_ref();
+        self.db.write(|transaction| {
+            let started = transaction
+                .prepare_cached(
+                    "INSERT INTO workflow_runs (run_id, workflow, version, engine_tag, \
+                     idempotency_key, title, status, input_json, subject_kind, subject_key, \
+                     subject_url, subject_json, started_at, updated_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9, ?10, ?11, ?12, ?12) \
+                     ON CONFLICT (workflow, idempotency_key) DO NOTHING",
+                )?
+                .execute(params![
+                    uuid::Uuid::new_v4().to_string(),
+                    run.workflow,
+                    run.version,
+                    ENGINE,
+                    run.idempotency_key,
+                    cut(&title, TITLE_KEPT),
+                    run.input.to_string(),
+                    subject.map(|subject| &subject.kind),
+                    subject.map(|subject| &subject.key),
+                    subject.and_then(|subject| subject.url.as_ref()),
+                    subject.map(subject_json),
+                    at,
+                ])?
+                == 1;
+            let kept = transaction
+                .prepare_cached(&format!(
+                    "SELECT {SUMMARY_COLUMNS}, input_json FROM workflow_runs \
+                     WHERE workflow = ?1 AND idempotency_key = ?2"
+                ))?
+                .query_row([&run.workflow, &run.idempotency_key], read_run)?;
+            Ok((kept, started))
+        })
+    }
+
+    pub fn run(&self, run_id: &str) -> Result<Option<Run>, StoreError> {
+        self.db.snapshot(|transaction| {
+            Ok(transaction
+                .prepare_cached(&format!(
+                    "SELECT {SUMMARY_COLUMNS}, input_json FROM workflow_runs WHERE run_id = ?1"
+                ))?
+                .query_row([run_id], read_run)
+                .optional()?)
+        })
+    }
+
+    /// Runs newest first, of one status or of every one, up to `limit`.
+    pub fn runs(
+        &self,
+        status: Option<RunStatus>,
+        limit: usize,
+    ) -> Result<Vec<RunSummary>, StoreError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.db.snapshot(|transaction| {
+            Ok(transaction
+                .prepare_cached(&format!(
+                    "SELECT {SUMMARY_COLUMNS} FROM workflow_runs \
+                     WHERE ?1 IS NULL OR status = ?1 \
+                     ORDER BY started_at DESC, rowid DESC LIMIT ?2"
+                ))?
+                .query_map(params![status.map(RunStatus::as_str), limit], read_summary)?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Every run that has not ended, oldest first, with what it was started with: what a
+    /// server that starts again resumes.
+    pub fn unfinished(&self) -> Result<Vec<Run>, StoreError> {
+        self.db.snapshot(|transaction| {
+            Ok(transaction
+                .prepare_cached(&format!(
+                    "SELECT {SUMMARY_COLUMNS}, input_json FROM workflow_runs \
+                     WHERE ended_at IS NULL ORDER BY started_at, rowid"
+                ))?
+                .query_map([], read_run)?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// The run's steps in the order they were last started.
+    pub fn steps(&self, run_id: &str) -> Result<Vec<Step>, StoreError> {
+        self.db.snapshot(|transaction| {
+            Ok(transaction
+                .prepare_cached(
+                    "SELECT name, kind, status, attempts, detail, thread_id, environment_id, \
+                     turn_id, result_json, said, started_at, ended_at \
+                     FROM workflow_steps WHERE run_id = ?1 ORDER BY started_at, rowid",
+                )?
+                .query_map([run_id], read_step)?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// The checkpoints of the run's completed steps, by step, in the order they were started.
+    pub fn checkpoints(&self, run_id: &str) -> Result<Vec<(String, Checkpoint)>, StoreError> {
+        let rows: Vec<(String, Json)> = self.db.snapshot(|transaction| {
+            transaction
+                .prepare_cached(
+                    "SELECT name, tern_checkpoint_json FROM workflow_steps \
+                     WHERE run_id = ?1 AND status = 'completed' \
+                       AND tern_checkpoint_json IS NOT NULL \
+                     ORDER BY started_at, rowid",
+                )?
+                .query_map([run_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()
+        })?;
+        rows.into_iter()
+            .map(|(step, Json(mut kept))| {
+                if kept["format"].as_u64() != Some(CHECKPOINT_FORMAT) {
+                    return Err(StoreError::Unreadable(format!(
+                        "step {step} of workflow run {run_id} has a checkpoint in format {}",
+                        kept["format"]
+                    )));
+                }
+                let output = kept["output"].take();
+                Ok((step, Checkpoint { output }))
+            })
+            .collect()
+    }
+
+    /// Starts the step's next attempt and returns its number. A step that failed, or that was
+    /// running when the server stopped, starts again; one that completed does not.
+    pub fn step_started(
+        &self,
+        run_id: &str,
+        step: &str,
+        kind: StepKind,
+    ) -> Result<u32, StoreError> {
+        let at = now();
+        self.db.write(|transaction| {
+            live(transaction, run_id)?;
+            let status: Option<StepStatus> = transaction
+                .prepare_cached(
+                    "SELECT status FROM workflow_steps WHERE run_id = ?1 AND name = ?2",
+                )?
+                .query_row([run_id, step], |row| row.get(0))
+                .optional()?;
+            if status == Some(StepStatus::Completed) {
+                return Err(StoreError::StepCompleted {
+                    run_id: run_id.to_owned(),
+                    step: step.to_owned(),
+                });
+            }
+            // The thread stays, so a retry goes on in the thread the step already had.
+            Ok(transaction
+                .prepare_cached(
+                    "INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at) \
+                     VALUES (?1, ?2, ?3, 'running', 1, ?4) \
+                     ON CONFLICT (run_id, name) DO UPDATE \
+                     SET status = 'running', attempts = attempts + 1, \
+                         detail = NULL, ended_at = NULL, started_at = excluded.started_at \
+                     RETURNING attempts",
+                )?
+                .query_row(params![run_id, step, kind.as_str(), at], |row| {
+                    count(row, 0)
+                })?)
+        })
+    }
+
+    /// Records the thread and turn an agent step's attempt works in.
+    pub fn step_thread(
+        &self,
+        run_id: &str,
+        step: &str,
+        attempt: u32,
+        thread: &StepThread,
+    ) -> Result<(), StoreError> {
+        self.db.write(|transaction| {
+            running_attempt(transaction, run_id, step, attempt)?;
+            transaction
+                .prepare_cached(
+                    "UPDATE workflow_steps SET thread_id = ?3, environment_id = ?4, turn_id = ?5 \
+                     WHERE run_id = ?1 AND name = ?2",
+                )?
+                .execute(params![
+                    run_id,
+                    step,
+                    thread.thread_id,
+                    thread.environment_id,
+                    thread.turn_id
+                ])?;
+            Ok(())
+        })
+    }
+
+    /// Completes the step's attempt with its whole output, kept as its checkpoint and, cut to
+    /// what a page shows, as its result. `said` is what an agent said in closing.
+    pub fn step_completed(
+        &self,
+        run_id: &str,
+        step: &str,
+        attempt: u32,
+        output: &Value,
+        said: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let at = now();
+        let checkpoint = json!({ "format": CHECKPOINT_FORMAT, "output": output }).to_string();
+        let said = said
+            .map(str::trim)
+            .filter(|said| !said.is_empty())
+            .map(kept);
+        self.db.write(|transaction| {
+            running_attempt(transaction, run_id, step, attempt)?;
+            transaction
+                .prepare_cached(
+                    "UPDATE workflow_steps SET status = 'completed', detail = NULL, \
+                     ended_at = ?3, result_json = ?4, said = ?5, tern_checkpoint_json = ?6 \
+                     WHERE run_id = ?1 AND name = ?2",
+                )?
+                .execute(params![
+                    run_id,
+                    step,
+                    at,
+                    display_result(output),
+                    said,
+                    checkpoint
+                ])?;
+            // A step that finished is progress, so the next pause is the first in a row again;
+            // not while paused, when a step beside the one that failed is no progress past it.
+            transaction
+                .prepare_cached(
+                    "UPDATE workflow_runs SET pauses = 0, updated_at = ?2 \
+                     WHERE run_id = ?1 AND status != 'paused'",
+                )?
+                .execute(params![run_id, at])?;
+            Ok(())
+        })
+    }
+
+    /// Records that the step's attempt failed, and why.
+    pub fn step_failed(
+        &self,
+        run_id: &str,
+        step: &str,
+        attempt: u32,
+        detail: &str,
+    ) -> Result<(), StoreError> {
+        let at = now();
+        self.db.write(|transaction| {
+            running_attempt(transaction, run_id, step, attempt)?;
+            transaction
+                .prepare_cached(
+                    "UPDATE workflow_steps SET status = 'failed', detail = ?3, ended_at = ?4 \
+                     WHERE run_id = ?1 AND name = ?2",
+                )?
+                .execute(params![run_id, step, cut(detail, DETAIL_KEPT), at])?;
+            Ok(())
+        })
+    }
+
+    /// Says what the run is doing. `false` while it is paused, which only
+    /// [`run_resumed`](Self::run_resumed) ends.
+    pub fn run_status(
+        &self,
+        run_id: &str,
+        activity: Activity,
+        detail: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let at = now();
+        self.db.write(|transaction| {
+            if live(transaction, run_id)? == RunStatus::Paused {
+                return Ok(false);
+            }
+            transaction
+                .prepare_cached(
+                    "UPDATE workflow_runs SET status = ?2, detail = ?3, updated_at = ?4 \
+                     WHERE run_id = ?1",
+                )?
+                .execute(params![
+                    run_id,
+                    activity.as_str(),
+                    detail.map(|detail| cut(detail, DETAIL_KEPT)),
+                    at
+                ])?;
+            Ok(true)
+        })
+    }
+
+    /// Pauses the run and says why. `false` when it already was.
+    pub fn run_paused(&self, run_id: &str, detail: &str) -> Result<bool, StoreError> {
+        let at = now();
+        self.db.write(|transaction| {
+            if live(transaction, run_id)? == RunStatus::Paused {
+                return Ok(false);
+            }
+            transaction
+                .prepare_cached(
+                    "UPDATE workflow_runs SET status = 'paused', detail = ?2, \
+                     pauses = pauses + 1, updated_at = ?3 WHERE run_id = ?1",
+                )?
+                .execute(params![run_id, cut(detail, DETAIL_KEPT), at])?;
+            Ok(true)
+        })
+    }
+
+    /// A paused run is running again. `false` when it was not paused.
+    pub fn run_resumed(&self, run_id: &str) -> Result<bool, StoreError> {
+        let at = now();
+        self.db.write(|transaction| {
+            if live(transaction, run_id)? != RunStatus::Paused {
+                return Ok(false);
+            }
+            transaction
+                .prepare_cached(
+                    "UPDATE workflow_runs SET status = 'running', detail = NULL, updated_at = ?2 \
+                     WHERE run_id = ?1",
+                )?
+                .execute(params![run_id, at])?;
+            Ok(true)
+        })
+    }
+
+    /// Ends the run, after which nothing of it changes. Its steps still running fail with the
+    /// outcome as their detail, its waits close and its places in pools go to the next in line.
+    /// Returns the threads of the steps it stopped, whose turns the caller still has to stop.
+    pub fn run_ended(
+        &self,
+        run_id: &str,
+        outcome: Outcome,
+        detail: Option<&str>,
+        result: &Value,
+    ) -> Result<Vec<StepThread>, StoreError> {
+        let at = now();
+        self.db.write(|transaction| {
+            live(transaction, run_id)?;
+            transaction
+                .prepare_cached(
+                    "UPDATE workflow_runs SET status = ?2, detail = ?3, result_json = ?4, \
+                     pauses = 0, updated_at = ?5, ended_at = ?5 WHERE run_id = ?1",
+                )?
+                .execute(params![
+                    run_id,
+                    outcome.as_str(),
+                    detail.map(|detail| cut(detail, DETAIL_KEPT)),
+                    result.to_string(),
+                    at
+                ])?;
+            let stopped = transaction
+                .prepare_cached(
+                    "UPDATE workflow_steps SET status = 'failed', detail = ?2, ended_at = ?3 \
+                     WHERE run_id = ?1 AND status = 'running' \
+                     RETURNING thread_id, environment_id, turn_id",
+                )?
+                .query_map(params![run_id, outcome.as_str(), at], |row| {
+                    Ok((row.get::<_, Option<String>>(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for table in ["workflow_waits", "workflow_pool_places"] {
+                transaction.execute(&format!("DELETE FROM {table} WHERE run_id = ?1"), [run_id])?;
+            }
+            Ok(stopped
+                .into_iter()
+                .filter_map(|(thread_id, environment_id, turn_id)| {
+                    Some(StepThread {
+                        thread_id: thread_id?,
+                        environment_id,
+                        turn_id,
+                    })
+                })
+                .collect())
+        })
+    }
+
+    /// Deletes a run that has ended, with everything kept for it.
+    pub fn delete_run(&self, run_id: &str) -> Result<(), StoreError> {
+        self.db.write(|transaction| {
+            match live(transaction, run_id) {
+                Err(StoreError::Ended { .. }) => {}
+                Ok(_) => return Err(StoreError::Unfinished(run_id.to_owned())),
+                Err(error) => return Err(error),
+            }
+            for table in [
+                "workflow_steps",
+                "workflow_waits",
+                "workflow_marks",
+                "workflow_run_references",
+                "workflow_pool_places",
+                "workflow_runs",
+            ] {
+                transaction.execute(&format!("DELETE FROM {table} WHERE run_id = ?1"), [run_id])?;
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open(dir: &tempfile::TempDir) -> Arc<WorkflowStore> {
+        WorkflowStore::new(Arc::new(Database::open(dir.path()).unwrap()))
+    }
+
+    fn second_opinion(key: &str, question: &str) -> NewRun {
+        NewRun {
+            workflow: "second-opinion".to_owned(),
+            version: 1,
+            idempotency_key: key.to_owned(),
+            title: format!("Ask about {question}"),
+            input: json!({ "question": question }),
+            subject: Some(Subject {
+                kind: "thread".to_owned(),
+                key: "thread-1".to_owned(),
+                address: json!({ "threadId": "thread-1" }),
+                title: "Design notes".to_owned(),
+                url: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_second_start_under_the_same_key_returns_the_first_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let (first, created) = store.start(&second_opinion("k", "caching")).unwrap();
+        assert!(created);
+        let mut again = second_opinion("k", "something else");
+        again.version = 2;
+        let (second, created) = store.start(&again).unwrap();
+        assert!(!created);
+        assert_eq!(second, first);
+        assert_eq!(first.summary.title, "Ask about caching");
+        assert_eq!(first.summary.version, 1);
+        assert_eq!(first.input, json!({ "question": "caching" }));
+        assert_eq!(first.summary.subject.unwrap().title, "Design notes");
+
+        // The key is the workflow's own: another workflow starts its own run under it.
+        let mut other = second_opinion("k", "caching");
+        other.workflow = "implement-and-review".to_owned();
+        let (other, created) = store.start(&other).unwrap();
+        assert!(created);
+        assert_ne!(other.summary.id, second.summary.id);
+
+        // A run that has ended is still the one its key started: starting again reopens nothing.
+        let id = first.summary.id.clone();
+        store
+            .run_ended(&id, Outcome::Completed, None, &json!(null))
+            .unwrap();
+        let (ended, created) = store.start(&second_opinion("k", "caching")).unwrap();
+        assert!(!created);
+        assert_eq!(ended.summary.status, RunStatus::Completed);
+    }
+
+    #[test]
+    fn concurrent_starts_under_one_key_make_one_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let started: Vec<(Run, bool)> = std::thread::scope(|scope| {
+            let starts: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| store.start(&second_opinion("k", "caching")).unwrap()))
+                .collect();
+            starts
+                .into_iter()
+                .map(|start| start.join().unwrap())
+                .collect()
+        });
+        assert_eq!(started.iter().filter(|(_, created)| *created).count(), 1);
+        assert!(started.iter().all(|(run, _)| run == &started[0].0));
+        assert_eq!(store.runs(None, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_the_running_attempt_of_a_step_records_its_outcome() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = store
+            .start(&second_opinion("k", "caching"))
+            .unwrap()
+            .0
+            .summary
+            .id;
+
+        // Two starts at once are two attempts, never the same one twice.
+        let mut attempts: Vec<u32> = std::thread::scope(|scope| {
+            let starts: Vec<_> = (0..2)
+                .map(|_| scope.spawn(|| store.step_started(&id, "answer", StepKind::Agent)))
+                .collect();
+            starts
+                .into_iter()
+                .map(|start| start.join().unwrap().unwrap())
+                .collect()
+        });
+        attempts.sort_unstable();
+        assert_eq!(attempts, [1, 2]);
+
+        // The first attempt was superseded, so what it reports is not recorded.
+        assert!(matches!(
+            store.step_completed(&id, "answer", 1, &json!("late"), None),
+            Err(StoreError::StaleAttempt { attempt: 1, .. })
+        ));
+        let thread = StepThread {
+            thread_id: "thread-2".to_owned(),
+            environment_id: None,
+            turn_id: Some("turn-2".to_owned()),
+        };
+        store.step_thread(&id, "answer", 2, &thread).unwrap();
+
+        // Of two outcomes reported at once for the running attempt, only one is recorded.
+        let outcomes: Vec<bool> = std::thread::scope(|scope| {
+            let done = scope.spawn(|| store.step_completed(&id, "answer", 2, &json!("yes"), None));
+            let failed = scope.spawn(|| store.step_failed(&id, "answer", 2, "timed out"));
+            [done, failed]
+                .map(|outcome| outcome.join().unwrap().is_ok())
+                .to_vec()
+        });
+        assert_eq!(outcomes.iter().filter(|recorded| **recorded).count(), 1);
+        let step = store.steps(&id).unwrap().remove(0);
+        assert_eq!(step.attempts, 2);
+        assert_eq!(step.thread, Some(thread));
+        let recorded_completion = outcomes[0];
+        assert_eq!(
+            step.status,
+            if recorded_completion {
+                StepStatus::Completed
+            } else {
+                StepStatus::Failed
+            }
+        );
+        assert_eq!(
+            store.checkpoints(&id).unwrap().len(),
+            usize::from(recorded_completion)
+        );
+
+        // A completed step is never run again; a failed one is retried in its thread.
+        let retried = store.step_started(&id, "answer", StepKind::Agent);
+        if recorded_completion {
+            assert!(matches!(retried, Err(StoreError::StepCompleted { .. })));
+        } else {
+            assert_eq!(retried.unwrap(), 3);
+            let step = store.steps(&id).unwrap().remove(0);
+            assert_eq!((step.status, step.detail), (StepStatus::Running, None));
+            assert_eq!(step.thread.unwrap().thread_id, "thread-2");
+        }
+    }
+
+    #[test]
+    fn a_failed_write_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = store
+            .start(&second_opinion("k", "caching"))
+            .unwrap()
+            .0
+            .summary
+            .id;
+        let attempt = store.step_started(&id, "answer", StepKind::Agent).unwrap();
+        store.run_paused(&id, "The provider failed.").unwrap();
+        store.run_resumed(&id).unwrap();
+        // The run's half of each write below fails after the step's half has been made.
+        store
+            .db
+            .write(|tx| {
+                tx.execute_batch(
+                    "INSERT INTO workflow_waits (run_id, name, workflow, token, schema_json, \
+                     opened_at) VALUES ('{id}', 'decide', 'second-opinion', 't', '{}', 'now'); \
+                     CREATE TRIGGER refuse_runs BEFORE UPDATE ON workflow_runs \
+                     BEGIN SELECT RAISE(ABORT, 'refused'); END; \
+                     CREATE TRIGGER refuse_waits BEFORE DELETE ON workflow_waits \
+                     BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+                        .replace("{id}", &id)
+                        .as_str(),
+                )
+            })
+            .unwrap();
+
+        let completed = store.step_completed(&id, "answer", attempt, &json!("yes"), None);
+        assert!(matches!(completed, Err(StoreError::Sqlite(_))));
+        let step = store.steps(&id).unwrap().remove(0);
+        assert_eq!((step.status, step.result), (StepStatus::Running, None));
+        assert!(store.checkpoints(&id).unwrap().is_empty());
+        assert_eq!(store.run(&id).unwrap().unwrap().summary.pauses, 1);
+
+        store
+            .db
+            .write(|tx| tx.execute_batch("DROP TRIGGER refuse_runs"))
+            .unwrap();
+        let ended = store.run_ended(&id, Outcome::Cancelled, None, &json!(null));
+        assert!(matches!(ended, Err(StoreError::Sqlite(_))));
+        let run = store.run(&id).unwrap().unwrap();
+        assert_eq!(
+            (run.summary.status, run.summary.ended_at),
+            (RunStatus::Running, None)
+        );
+        assert_eq!(store.steps(&id).unwrap()[0].status, StepStatus::Running);
+    }
+
+    #[test]
+    fn a_restarted_server_resumes_from_the_checkpoints_it_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let long_answer = "a".repeat(STEP_RESULT_KEPT + 100);
+        let (id, ended_id) = {
+            let store = open(&dir);
+            let id = store
+                .start(&second_opinion("k", "caching"))
+                .unwrap()
+                .0
+                .summary
+                .id;
+            let first = store.step_started(&id, "first", StepKind::Agent).unwrap();
+            store
+                .step_completed(
+                    &id,
+                    "first",
+                    first,
+                    &json!({ "answer": long_answer }),
+                    Some(" Done. "),
+                )
+                .unwrap();
+            let second = store.step_started(&id, "second", StepKind::Agent).unwrap();
+            let thread = StepThread {
+                thread_id: "thread-2".to_owned(),
+                environment_id: None,
+                turn_id: Some("turn-1".to_owned()),
+            };
+            store.step_thread(&id, "second", second, &thread).unwrap();
+            store
+                .run_status(&id, Activity::Waiting, Some("agent second"))
+                .unwrap();
+            let ended = store
+                .start(&second_opinion("other", "ended"))
+                .unwrap()
+                .0
+                .summary
+                .id;
+            store
+                .run_ended(&ended, Outcome::Completed, None, &json!("done"))
+                .unwrap();
+            (id, ended)
+        };
+
+        let store = open(&dir);
+        let unfinished = store.unfinished().unwrap();
+        assert_eq!(unfinished.len(), 1);
+        let run = &unfinished[0];
+        assert_eq!(run.summary.id, id);
+        assert_ne!(run.summary.id, ended_id);
+        assert_eq!(
+            (
+                run.summary.version,
+                run.summary.engine.as_str(),
+                run.summary.status
+            ),
+            (1, ENGINE, RunStatus::Waiting)
+        );
+        assert_eq!(run.input, json!({ "question": "caching" }));
+
+        // The checkpoint holds the whole output; the result a page shows is cut.
+        let checkpoints = store.checkpoints(&id).unwrap();
+        assert_eq!(
+            checkpoints,
+            [(
+                "first".to_owned(),
+                Checkpoint {
+                    output: json!({ "answer": long_answer })
+                }
+            )]
+        );
+        let steps = store.steps(&id).unwrap();
+        let shown = steps[0].result.as_ref().unwrap().as_str().unwrap();
+        assert!(shown.ends_with('…'));
+        assert_eq!(shown.chars().count(), STEP_RESULT_KEPT + 1);
+        assert_eq!(steps[0].said.as_deref(), Some("Done."));
+
+        // The step a restart cut short is still running, with the thread it was in.
+        assert_eq!(steps[1].name, "second");
+        assert_eq!(steps[1].status, StepStatus::Running);
+        assert_eq!(
+            steps[1].thread.as_ref().unwrap().turn_id.as_deref(),
+            Some("turn-1")
+        );
+        assert_eq!(
+            store.step_started(&id, "second", StepKind::Agent).unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn an_ended_run_refuses_every_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = store
+            .start(&second_opinion("k", "caching"))
+            .unwrap()
+            .0
+            .summary
+            .id;
+        let attempt = store.step_started(&id, "answer", StepKind::Agent).unwrap();
+        let thread = StepThread {
+            thread_id: "thread-1".to_owned(),
+            environment_id: Some("vps".to_owned()),
+            turn_id: Some("turn-1".to_owned()),
+        };
+        store.step_thread(&id, "answer", attempt, &thread).unwrap();
+        let other = store.step_started(&id, "compare", StepKind::Step).unwrap();
+        store
+            .step_completed(&id, "compare", other, &json!("same"), None)
+            .unwrap();
+
+        // Ending stops the step still running and gives back its turn to stop.
+        let stopped = store
+            .run_ended(
+                &id,
+                Outcome::Cancelled,
+                Some("Cancelled by you."),
+                &json!(null),
+            )
+            .unwrap();
+        assert_eq!(stopped, [thread]);
+        let ended = store.run(&id).unwrap().unwrap();
+        let steps = store.steps(&id).unwrap();
+
+        fn ended_error<T>(result: Result<T, StoreError>) -> bool {
+            matches!(
+                result,
+                Err(StoreError::Ended {
+                    status: RunStatus::Cancelled,
+                    ..
+                })
+            )
+        }
+        assert!(ended_error(store.step_started(
+            &id,
+            "answer",
+            StepKind::Agent
+        )));
+        assert!(ended_error(store.step_started(&id, "new", StepKind::Step)));
+        assert!(ended_error(store.step_thread(
+            &id,
+            "answer",
+            attempt,
+            &stopped[0]
+        )));
+        assert!(ended_error(store.step_completed(
+            &id,
+            "answer",
+            attempt,
+            &json!(1),
+            None
+        )));
+        assert!(ended_error(
+            store.step_failed(&id, "answer", attempt, "late")
+        ));
+        assert!(ended_error(store.run_status(&id, Activity::Running, None)));
+        assert!(ended_error(store.run_paused(&id, "late")));
+        assert!(ended_error(store.run_resumed(&id)));
+        assert!(ended_error(store.run_ended(
+            &id,
+            Outcome::Completed,
+            None,
+            &json!(1)
+        )));
+
+        assert_eq!(store.run(&id).unwrap().unwrap(), ended);
+        assert_eq!(store.steps(&id).unwrap(), steps);
+        assert_eq!(ended.summary.detail.as_deref(), Some("Cancelled by you."));
+        assert_eq!(
+            steps
+                .iter()
+                .map(|step| (step.status, step.detail.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                (StepStatus::Failed, Some("cancelled")),
+                (StepStatus::Completed, None)
+            ]
+        );
+        assert!(store.unfinished().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_paused_run_keeps_its_pause_until_it_is_resumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = store
+            .start(&second_opinion("k", "caching"))
+            .unwrap()
+            .0
+            .summary
+            .id;
+        let attempt = store.step_started(&id, "answer", StepKind::Agent).unwrap();
+        assert!(store.run_paused(&id, "The provider failed.").unwrap());
+        assert!(!store.run_paused(&id, "Again.").unwrap());
+        // A step beside the one that failed is no progress past it.
+        store
+            .step_completed(&id, "answer", attempt, &json!("yes"), None)
+            .unwrap();
+        assert!(!store.run_status(&id, Activity::Running, None).unwrap());
+        let paused = store.run(&id).unwrap().unwrap().summary;
+        assert_eq!(
+            (paused.status, paused.pauses, paused.detail.as_deref()),
+            (RunStatus::Paused, 1, Some("The provider failed."))
+        );
+
+        assert!(store.run_resumed(&id).unwrap());
+        assert!(!store.run_resumed(&id).unwrap());
+        let next = store.step_started(&id, "compare", StepKind::Step).unwrap();
+        store
+            .step_completed(&id, "compare", next, &json!("same"), None)
+            .unwrap();
+        let resumed = store.run(&id).unwrap().unwrap().summary;
+        assert_eq!((resumed.status, resumed.pauses), (RunStatus::Running, 0));
+    }
+
+    #[test]
+    fn only_an_ended_run_can_be_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = store
+            .start(&second_opinion("k", "caching"))
+            .unwrap()
+            .0
+            .summary
+            .id;
+        let attempt = store.step_started(&id, "answer", StepKind::Agent).unwrap();
+        assert!(matches!(
+            store.delete_run(&id),
+            Err(StoreError::Unfinished(_))
+        ));
+        store
+            .step_completed(&id, "answer", attempt, &json!("yes"), None)
+            .unwrap();
+        store
+            .run_ended(&id, Outcome::Completed, None, &json!("yes"))
+            .unwrap();
+        store.delete_run(&id).unwrap();
+        assert_eq!(store.run(&id).unwrap(), None);
+        assert!(store.steps(&id).unwrap().is_empty());
+        assert!(matches!(store.delete_run(&id), Err(StoreError::NoRun(_))));
+        // The key is free again once its run is gone.
+        assert!(store.start(&second_opinion("k", "caching")).unwrap().1);
+    }
+
+    #[test]
+    fn a_checkpoint_in_a_newer_format_is_not_read_as_this_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let id = store
+            .start(&second_opinion("k", "caching"))
+            .unwrap()
+            .0
+            .summary
+            .id;
+        let attempt = store.step_started(&id, "answer", StepKind::Agent).unwrap();
+        store
+            .step_completed(&id, "answer", attempt, &json!("yes"), None)
+            .unwrap();
+        store
+            .db
+            .write(|tx| {
+                tx.execute(
+                    "UPDATE workflow_steps SET tern_checkpoint_json = '{\"format\":2}'",
+                    [],
+                )
+            })
+            .unwrap();
+        assert!(matches!(
+            store.checkpoints(&id),
+            Err(StoreError::Unreadable(_))
+        ));
+    }
+}
