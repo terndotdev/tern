@@ -70,10 +70,34 @@ impl From<library::Error> for Error {
 }
 
 enum Panel {
-    Library,
+    /// The theme list. `deleting` is the custom theme whose row asks to
+    /// confirm its deletion, as it was when the user pressed Delete.
+    Library {
+        deleting: Option<CustomTheme>,
+    },
     Import(Entity<TextareaState>),
     Edit(Box<Draft>),
-    Delete(CustomTheme),
+}
+
+impl Panel {
+    const LIBRARY: Self = Self::Library { deleting: None };
+
+    /// Whether `theme`'s row asks to confirm its deletion. A theme that
+    /// changed since the user pressed Delete no longer asks, so a
+    /// confirmation always deletes the theme the row shows.
+    fn confirms_delete(&self, theme: &CustomTheme) -> bool {
+        matches!(self, Self::Library { deleting: Some(deleting) } if deleting == theme)
+    }
+
+    /// Whether the section shows something Escape closes: another panel, or
+    /// a row of `library` asking to confirm a deletion.
+    fn dismissable(&self, library: &Library) -> bool {
+        match self {
+            Self::Library { deleting: None } => false,
+            Self::Library { .. } => library.themes().any(|theme| self.confirms_delete(theme)),
+            Self::Import(_) | Self::Edit(_) => true,
+        }
+    }
 }
 
 /// The Color themes section, which the settings page shows under
@@ -98,7 +122,7 @@ impl ThemesView {
                 cx.on_release(move |_, cx| releasing.clear_preview(owner, cx)),
             ],
             app,
-            panel: Panel::Library,
+            panel: Panel::LIBRARY,
             error: None,
             reading: None,
             import_change: None,
@@ -110,14 +134,24 @@ impl ThemesView {
         self.error = None;
         self.reading = None;
         self.import_change = None;
-        if matches!(self.panel, Panel::Library) {
-            cx.notify();
-            return false;
+        let dismissed = self.panel.dismissable(&self.app.library(cx));
+        let editing = !matches!(self.panel, Panel::Library { .. });
+        self.panel = Panel::LIBRARY;
+        if editing {
+            self.app.clear_preview(cx.entity_id(), cx);
         }
-        self.panel = Panel::Library;
-        self.app.clear_preview(cx.entity_id(), cx);
         cx.notify();
-        true
+        dismissed
+    }
+
+    /// Asks `theme`'s row to confirm its deletion, in place of any other
+    /// row's.
+    fn confirm_delete(&mut self, theme: CustomTheme, cx: &mut Context<Self>) {
+        self.error = None;
+        self.panel = Panel::Library {
+            deleting: Some(theme),
+        };
+        cx.notify();
     }
 
     fn draft(&mut self) -> Option<&mut Draft> {
@@ -137,6 +171,11 @@ impl ThemesView {
     ) {
         if self.app.preview_in_use(cx.entity_id(), cx) {
             self.error = Some(Error::EditingElsewhere);
+            // The user turned to another theme, so a row that asked to
+            // confirm a deletion stops asking.
+            if let Panel::Library { deleting } = &mut self.panel {
+                *deleting = None;
+            }
         } else {
             let draft = Draft::new(theme, original, mode, window, cx);
             self.panel = Panel::Edit(Box::new(draft));
@@ -276,7 +315,69 @@ fn read_theme(path: &Path) -> Result<CustomTheme, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, MAX_THEME_BYTES, PaletteError, read_theme};
+    use gpui_kit::component::ThemeMode;
+    use tern_ui::theme::custom::CustomTheme;
+
+    use super::library::Library;
+    use super::{Error, MAX_THEME_BYTES, PaletteError, Panel, read_theme};
+
+    /// Three custom themes, with Cove, the second, chosen for dark.
+    fn three_themes() -> (Library, [CustomTheme; 3]) {
+        let mut library = Library::default();
+        for name in ["Bay", "Cove", "Dune"] {
+            let theme = CustomTheme::new(ThemeMode::Dark).named(name).unwrap();
+            library.save_theme(theme, None, ThemeMode::Dark).unwrap();
+        }
+        library.select(ThemeMode::Dark, Some("Cove")).unwrap();
+        let themes = library.themes().cloned().collect::<Vec<_>>();
+        (library, themes.try_into().unwrap())
+    }
+
+    #[test]
+    fn only_the_row_pressed_asks_to_confirm_and_escape_cancels_it() {
+        let (library, [bay, cove, dune]) = three_themes();
+        let asking = |panel: &Panel| [&bay, &cove, &dune].map(|theme| panel.confirms_delete(theme));
+
+        assert_eq!(asking(&Panel::LIBRARY), [false; 3]);
+        assert!(!Panel::LIBRARY.dismissable(&library));
+
+        let confirming = Panel::Library {
+            deleting: Some(cove.clone()),
+        };
+        assert_eq!(asking(&confirming), [false, true, false]);
+        assert!(confirming.dismissable(&library));
+
+        let confirming = Panel::Library {
+            deleting: Some(dune.clone()),
+        };
+        assert_eq!(asking(&confirming), [false, false, true]);
+    }
+
+    #[test]
+    fn a_theme_that_changed_or_went_no_longer_asks() {
+        let (mut library, [_, cove, _]) = three_themes();
+        let confirming = Panel::Library {
+            deleting: Some(cove.clone()),
+        };
+        let mut edited = cove.clone();
+        edited.set_palette(ThemeMode::Light, Default::default());
+        library
+            .save_theme(edited.clone(), Some(&cove), ThemeMode::Dark)
+            .unwrap();
+        assert!(!confirming.confirms_delete(&edited));
+        assert!(!confirming.dismissable(&library));
+
+        let (mut library, [_, cove, _]) = three_themes();
+        library.delete(&cove).unwrap();
+        assert_eq!(library.themes().count(), 2);
+        assert_eq!(library.selected(ThemeMode::Dark), None);
+        assert!(
+            !Panel::Library {
+                deleting: Some(cove)
+            }
+            .dismissable(&library)
+        );
+    }
 
     #[test]
     fn reads_only_supported_theme_files_within_the_size_limit() {
