@@ -106,7 +106,7 @@ impl AgentRow<'_> {
             _ => title,
         };
         if title.is_empty() {
-            localized(locale, "Subagent", "하위 에이전트").into()
+            localized(locale, "Subagent", "서브에이전트").into()
         } else {
             title.to_owned().into()
         }
@@ -524,7 +524,7 @@ impl Workspace {
 
 /// The tooltip of a subagent's Stop button.
 pub(in crate::workspace) fn stop_subagent_label(locale: Locale) -> &'static str {
-    localized(locale, "Stop subagent", "하위 에이전트 중지")
+    localized(locale, "Stop subagent", "서브에이전트 중지")
 }
 
 /// A row that a provider's logo leads, at the 16px of the panel's icons, so
