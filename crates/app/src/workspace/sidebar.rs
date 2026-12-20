@@ -524,10 +524,7 @@ impl Workspace {
         let providers = owner
             .and_then(|owner| owner.config.as_ref())
             .map_or(&[][..], |config| config.providers.as_slice());
-        let instance = hover_facts::instance(thread);
-        let provider = providers
-            .iter()
-            .find(|provider| Some(provider.instance_id.as_str()) == instance);
+        let provider = hover_facts::provider(thread, providers);
         let agent = provider.and_then(|provider| {
             let driver = provider.driver.as_deref()?;
             let slug = thread
@@ -1122,22 +1119,10 @@ impl Workspace {
             .find(|(key, _)| key == server)
             .map(|(_, name)| name)
             .unwrap_or_default();
-        let driver = {
-            let instance = thread.provider_instance_id.as_deref().or_else(|| {
-                thread
-                    .model_selection
-                    .0
-                    .get("instanceId")
-                    .and_then(|id| id.as_str())
-            });
-            owner.config.as_ref().and_then(|config| {
-                config
-                    .providers
-                    .iter()
-                    .find(|provider| Some(provider.instance_id.as_str()) == instance)
-                    .and_then(|provider| provider.driver.clone())
-            })
-        };
+        let driver = owner
+            .config
+            .as_ref()
+            .and_then(|config| hover_facts::driver(thread, &config.providers));
         let selected = active_server
             && if self.picked.is_empty() {
                 self.selected.as_ref() == Some(&thread.id)
@@ -1152,7 +1137,7 @@ impl Workspace {
                 branch: branch_label(thread, self.checkout_for(thread, active_server), cx),
                 project,
                 machine,
-                agent: &|cx| tern_providers_view::usage::provider_icon(driver.as_deref(), 12., cx),
+                agent: &|cx| tern_providers_view::usage::provider_icon(driver, 12., cx),
                 settings: &prefs.sidebar,
                 grouped,
                 working,
