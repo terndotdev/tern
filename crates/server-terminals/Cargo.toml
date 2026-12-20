@@ -18,7 +18,6 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 jiff.workspace = true
-nix = { version = "0.32", default-features = false, features = ["signal"] }
 portable-pty = "0.9"
 regex = "1"
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
@@ -38,6 +37,9 @@ webpki-roots = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["signal"] }
 
 [lints]
 workspace = true

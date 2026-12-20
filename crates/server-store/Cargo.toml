@@ -18,7 +18,6 @@ notify = "=9.0.0-rc.4"
 regex = "1"
 # The database; bundled SQLite has FTS5, which message search uses.
 rusqlite = { version = "0.43", features = ["bundled"] }
-rustix = { version = "1", features = ["fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 tern-protocol.workspace = true
@@ -27,6 +26,13 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
 url.workspace = true
 uuid = { workspace = true, features = ["serde"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+# Random bytes for new secrets, where Unix reads /dev/urandom.
+[target.'cfg(windows)'.dependencies]
+ring = "0.17"
 
 [dev-dependencies]
 tempfile = "3"

@@ -22,6 +22,8 @@ tern-l10n.workspace = true
 tern-preview.workspace = true
 tern-protocol.workspace = true
 tern-ui.workspace = true
+# The picture that covers the page while the panel moves, on every OS.
+image.workspace = true
 tokio.workspace = true
 url.workspace = true
 
@@ -34,7 +36,6 @@ tern-preview = { workspace = true, features = ["testing"] }
 # WebKit.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
-image.workspace = true
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "NSAppearance", "NSBitmapImageRep", "NSEvent", "NSGraphicsContext", "NSImage", "NSImageRep", "NSResponder", "NSView", "NSWindow"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "objc2"] }
@@ -43,7 +44,6 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { package = "gtk4", version = "0.10", features = ["v4_10"] }
-image.workspace = true
 mime_guess = "2"
 rustix = { version = "1", features = ["fs"] }
 smithay = { version = "0.7", default-features = false, features = ["wayland_frontend"] }

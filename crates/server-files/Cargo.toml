@@ -26,12 +26,18 @@ jiff.workspace = true
 notify = "=9.0.0-rc.4"
 rayon = "1"
 regex = "1"
-rustix = { version = "1", features = ["fs", "process"] }
 serde_json.workspace = true
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
 unicode-properties.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+# A volume's free space, where Unix asks statfs.
+[target.'cfg(windows)'.dependencies]
+sysinfo = { version = "0.40", default-features = false, features = ["disk", "system"] }
 
 [dev-dependencies]
 tempfile = "3"
