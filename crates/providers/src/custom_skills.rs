@@ -1,9 +1,10 @@
 //! The skills the user writes in tern (`customSkills` in a server's settings): a skill as the
-//! settings' form edits it, the settings patch that saves it, and which agents get it.
+//! settings' form edits it, the settings patch that saves it, and the skills each agent lists
+//! with them.
 //!
 //! The rules are the server's (`crates/server-store/src/settings/custom_skills.rs`), the Agent
-//! Skills ones Claude Code and Codex read `SKILL.md` by, checked here so the form says what is
-//! wrong before the server refuses it.
+//! Skills ones agents read `SKILL.md` by, checked here so the form says what is wrong before the
+//! server refuses it.
 
 use std::collections::BTreeMap;
 
@@ -17,11 +18,37 @@ pub const DESCRIPTION_MAX: usize = 1024;
 /// The longest instructions, in characters.
 pub const INSTRUCTIONS_MAX: usize = 100_000;
 
-/// Whether a provider of `driver` gets the skills: the server hands its folder to every Claude
-/// session as an additional directory and to every Codex app-server as a skill root.
-/// Antigravity reads skills only from the user's own `~/.gemini`, which tern does not write.
-pub fn reaches(driver: Option<&str>) -> bool {
-    matches!(driver, Some("claudeAgent" | "codex"))
+/// Whether the server hands `provider` the skills written in tern, as its snapshot says.
+pub fn receives(provider: &ServerProvider) -> bool {
+    provider.receives_custom_skills == Some(true)
+}
+
+/// The names of the skills `provider` has, in order and each once: the ones it lists, and the
+/// ones written in tern, `saved`, when it receives them, which it may not list yet (an agent
+/// that lists only when signed in, or only per folder).
+pub fn listed<'a>(
+    provider: &'a ServerProvider,
+    saved: &'a BTreeMap<String, CustomSkill>,
+) -> Vec<&'a str> {
+    let own = provider.skills.iter().map(|skill| skill.name.as_str());
+    let tern = receives(provider)
+        .then(|| saved.keys().map(String::as_str))
+        .into_iter()
+        .flatten();
+    let mut names: Vec<&str> = own.chain(tern).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// Whether `provider` lists skills only per folder it opened, none for the machine.
+pub fn lists_per_folder(provider: &ServerProvider) -> bool {
+    provider.skills.is_empty()
+        && provider
+            .workspace_snapshots
+            .iter()
+            .flatten()
+            .any(|folder| !folder.skills.is_empty())
 }
 
 /// What keeps a draft from being saved.
@@ -119,7 +146,7 @@ impl Draft {
 }
 
 /// 1 to 64 lowercase letters, digits and hyphens, with no hyphen at either end or two in a row:
-/// a name Claude Code and Codex read, and a folder name on every system.
+/// a name the agents read, and a folder name on every system.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= NAME_MAX
@@ -261,10 +288,25 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_and_codex_get_the_skills() {
-        assert!(reaches(Some("claudeAgent")));
-        assert!(reaches(Some("codex")));
-        assert!(!reaches(Some("antigravity")));
-        assert!(!reaches(None));
+    fn an_agent_that_receives_the_skills_lists_them_with_its_own_once() {
+        let saved = BTreeMap::from([
+            ("review".to_owned(), skill("x")),
+            ("notes".to_owned(), skill("y")),
+        ]);
+        let mut codex = provider("Codex", "codex", true, &["review", "deploy"]);
+        assert_eq!(listed(&codex, &saved), ["deploy", "review"]);
+        codex.receives_custom_skills = Some(true);
+        assert_eq!(listed(&codex, &saved), ["deploy", "notes", "review"]);
+    }
+
+    #[test]
+    fn an_agent_with_skills_only_in_its_folders_lists_them_per_folder() {
+        let mut agent = provider("Antigravity", "antigravity", true, &[]);
+        assert!(!lists_per_folder(&agent));
+        agent.workspace_snapshots = serde_json::from_value(json!([
+            {"cwd": "/work", "skills": [{"name": "deploy", "enabled": true}]},
+        ]))
+        .unwrap();
+        assert!(lists_per_folder(&agent));
     }
 }

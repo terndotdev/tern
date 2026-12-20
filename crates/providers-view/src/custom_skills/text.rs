@@ -35,6 +35,7 @@ pub struct Text {
     pub does_not_reach: &'static str,
     pub turned_off: &'static str,
     pub no_skills: &'static str,
+    pub per_folder: &'static str,
     pub skill_count: fn(usize) -> String,
     pub new_title: &'static str,
     pub edit_title: &'static str,
@@ -61,8 +62,8 @@ pub struct Text {
 
 const EN: Text = Text {
     title: "Skills",
-    help: "Skills you write here reach Claude and Codex on this server. Each agent's own skills are listed below.",
-    keywords: "skill skills SKILL.md custom instructions prompt agent agents claude codex antigravity slash command",
+    help: "Skills made here go to every agent on this server that reads skills. What each agent found, and whether it receives these, is listed below.",
+    keywords: "skill skills SKILL.md custom instructions prompt agent agents slash command",
     connect: "Connect to a server to manage its skills.",
     unsupported: "This server does not keep skills written in tern. Update tern on that computer.",
     add: "Add skill",
@@ -74,18 +75,19 @@ const EN: Text = Text {
     delete_title: "Delete this skill?",
     delete_body: |name| {
         format!(
-            "New sessions of Claude and Codex will stop getting \"{name}\". Sessions already running may keep it until they restart."
+            "New agent sessions will stop getting \"{name}\". Sessions already running may keep it until they restart."
         )
     },
     cancel: "Cancel",
     save_failed: |error| format!("Could not save the skills: {error}"),
     agents_title: "Agents' Skills",
-    agents_help: "The skills each agent on this server finds, its own and the ones above.",
+    agents_help: "The skills each agent on this server has. An agent that receives the skills above lists them too.",
     agents_none: "The server has not listed its agents yet.",
     reaches: "Gets the skills above",
-    does_not_reach: "Does not read the skills above",
+    does_not_reach: "Does not receive the skills above",
     turned_off: "Turned off",
-    no_skills: "No skills found",
+    no_skills: "No skills reported yet",
+    per_folder: "Finds skills in each project folder",
     skill_count: |count| match count {
         1 => "1 skill".to_owned(),
         _ => format!("{count} skills"),
@@ -115,8 +117,8 @@ const EN: Text = Text {
 
 const KO: Text = Text {
     title: "스킬",
-    help: "여기서 만든 스킬은 이 서버의 Claude와 Codex가 사용해요. 에이전트마다 찾은 스킬은 아래에 보여요.",
-    keywords: "skill skills SKILL.md 스킬 지침 명령 프롬프트 에이전트 claude codex antigravity 슬래시",
+    help: "여기서 만든 스킬은 이 서버에서 스킬을 읽는 에이전트가 모두 사용해요. 에이전트마다 찾은 스킬과 받는 상태는 아래에 보여요.",
+    keywords: "skill skills SKILL.md 스킬 지침 명령 프롬프트 에이전트 슬래시",
     connect: "서버에 연결하면 스킬을 관리할 수 있어요.",
     unsupported: "이 서버는 tern에서 만든 스킬을 지원하지 않아요. 그 컴퓨터의 tern을 업데이트하세요.",
     add: "스킬 추가",
@@ -128,18 +130,19 @@ const KO: Text = Text {
     delete_title: "스킬을 삭제할까요?",
     delete_body: |name| {
         format!(
-            "새로 시작하는 Claude와 Codex 세션은 \"{name}\" 스킬을 더 이상 사용하지 않아요. 이미 실행 중인 세션은 다시 시작할 때까지 쓸 수 있어요."
+            "새로 시작하는 에이전트 세션은 \"{name}\" 스킬을 더 이상 사용하지 않아요. 이미 실행 중인 세션은 다시 시작할 때까지 쓸 수 있어요."
         )
     },
     cancel: "취소",
     save_failed: |error| format!("스킬을 저장하지 못했어요: {error}"),
     agents_title: "에이전트의 스킬",
-    agents_help: "이 서버의 에이전트가 찾은 스킬이에요. 에이전트 자신의 스킬과 위에서 만든 스킬이 함께 보여요.",
+    agents_help: "이 서버의 에이전트가 가진 스킬이에요. 위 스킬을 받는 에이전트에는 그 스킬도 함께 보여요.",
     agents_none: "서버가 아직 에이전트 목록을 보내지 않았어요.",
     reaches: "위 스킬 사용 가능",
-    does_not_reach: "위 스킬을 읽지 않음",
+    does_not_reach: "위 스킬을 받지 않음",
     turned_off: "꺼짐",
-    no_skills: "찾은 스킬 없음",
+    no_skills: "아직 알려 준 스킬 없음",
+    per_folder: "프로젝트 폴더마다 스킬을 찾음",
     skill_count: |count| format!("스킬 {count}개"),
     new_title: "스킬 추가",
     edit_title: "스킬 편집",

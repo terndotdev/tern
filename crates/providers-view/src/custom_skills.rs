@@ -17,7 +17,7 @@ use gpui_kit::*;
 use tern_core::RpcError;
 use tern_protocol::server::{ServerProvider, ServerSettings};
 use tern_protocol::skills::CustomSkill;
-use tern_providers::custom_skills::reaches;
+use tern_providers::custom_skills::{listed, lists_per_folder, receives};
 use tern_ui::look::{self, Lucide};
 use tokio::sync::oneshot;
 
@@ -242,7 +242,7 @@ impl Render for SkillsView {
                 .child(error)
         });
         let placeholder = |element: Div| div().w_full().h(px(240.)).child(element);
-        let body = match saved.filter(|_| connected) {
+        let body = match saved.clone().filter(|_| connected) {
             None => placeholder(look::empty_state(Lucide::BookOpen, t.connect, None, cx))
                 .into_any_element(),
             Some(_) if !supported => {
@@ -274,13 +274,13 @@ impl Render for SkillsView {
             .child(h_flex().w_full().justify_end().py_2().child(add))
             .children(error)
             .child(body)
-            .children(connected.then(|| agents(cx)))
+            .children(saved.filter(|_| connected).map(|saved| agents(&saved, cx)))
     }
 }
 
 /// The skills each of the server's agents finds, and whether it gets the
-/// ones written in tern.
-fn agents(cx: &App) -> AnyElement {
+/// ones written in tern, `saved`.
+fn agents(saved: &BTreeMap<String, CustomSkill>, cx: &App) -> AnyElement {
     let t = text(cx);
     let theme = cx.theme();
     let rows: Vec<AnyElement> = match providers(cx) {
@@ -295,7 +295,7 @@ fn agents(cx: &App) -> AnyElement {
         Some(providers) => providers
             .iter()
             .filter(|provider| provider.availability.as_deref() != Some("unavailable"))
-            .map(|provider| agent_row(provider, cx))
+            .map(|provider| agent_row(provider, saved, cx))
             .collect(),
     };
     v_flex()
@@ -321,8 +321,12 @@ fn agents(cx: &App) -> AnyElement {
 }
 
 /// One agent: its name, whether it gets the skills written in tern, and the
-/// names of the skills it finds.
-fn agent_row(provider: &ServerProvider, cx: &App) -> AnyElement {
+/// names of the skills it has, those among them.
+fn agent_row(
+    provider: &ServerProvider,
+    saved: &BTreeMap<String, CustomSkill>,
+    cx: &App,
+) -> AnyElement {
     let t = text(cx);
     let theme = cx.theme();
     let name = provider
@@ -331,20 +335,18 @@ fn agent_row(provider: &ServerProvider, cx: &App) -> AnyElement {
         .unwrap_or_else(|| provider.instance_id.clone());
     let (status, color) = if !provider.enabled {
         (t.turned_off, theme.muted_foreground)
-    } else if reaches(provider.driver.as_deref()) {
+    } else if receives(provider) {
         (t.reaches, theme.success)
     } else {
         (t.does_not_reach, theme.muted_foreground)
     };
-    let skills: Vec<&str> = provider
-        .skills
-        .iter()
-        .map(|skill| skill.name.as_str())
-        .collect();
-    let count = if skills.is_empty() {
-        t.no_skills.to_owned()
-    } else {
+    let skills = listed(provider, saved);
+    let count = if !skills.is_empty() {
         (t.skill_count)(skills.len())
+    } else if lists_per_folder(provider) {
+        t.per_folder.to_owned()
+    } else {
+        t.no_skills.to_owned()
     };
     h_flex()
         .w_full()
