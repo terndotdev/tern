@@ -1,0 +1,74 @@
+//! The skills a Claude instance lists (`discoverClaudeSkills`, for the roots tern reads): the
+//! user's own in the instance's config folder, then the ones the user writes in tern, which every
+//! Claude session gets as an additional directory.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use serde_json::Value;
+use tern_server_provider::custom_skills;
+
+/// The skills of the config folder `claude_home` and of tern's folder in the server's `userdata`
+/// folder `state_dir`, by name. Where both have a name, the config folder's is the one listed, as
+/// Claude reads its user skills first.
+pub(super) fn discover(claude_home: &str, state_dir: &Path) -> Vec<Value> {
+    let own = custom_skills::read(&Path::new(claude_home).join("skills"), "user");
+    let tern = custom_skills::read(
+        &custom_skills::skills_dir(&custom_skills::root(state_dir)),
+        "user",
+    );
+    let mut names = HashSet::new();
+    let mut skills: Vec<Value> = own
+        .into_iter()
+        .chain(tern)
+        .filter(|skill| names.insert(skill["name"].as_str().unwrap_or_default().to_owned()))
+        .collect();
+    skills.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
+    skills
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_config_folders_skill_wins_over_terns_of_the_same_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join(".claude");
+        let state = dir.path().join("userdata");
+        for name in ["review", "notes"] {
+            let folder = home.join("skills").join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("SKILL.md"),
+                format!("---\ndescription: own {name}\n---\n"),
+            )
+            .unwrap();
+        }
+        let ours = json!({"description": "tern's", "instructions": "x"});
+        custom_skills::write(
+            &custom_skills::root(&state),
+            &json!({"review": ours, "ship": ours}),
+        )
+        .unwrap();
+        let skills = discover(&home.display().to_string(), &state);
+        let listed: Vec<(&str, &str)> = skills
+            .iter()
+            .map(|skill| {
+                (
+                    skill["name"].as_str().unwrap(),
+                    skill["description"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("notes", "own notes"),
+                ("review", "own review"),
+                ("ship", "tern's")
+            ]
+        );
+    }
+}

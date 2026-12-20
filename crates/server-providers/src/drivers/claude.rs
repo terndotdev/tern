@@ -19,6 +19,7 @@ pub mod accounts;
 pub(crate) mod models;
 mod probe;
 pub mod sdk;
+mod skills;
 mod status;
 mod usage;
 mod version;
@@ -465,6 +466,7 @@ impl Shared {
             slash_commands: probe::dedupe_slash_commands(
                 std::iter::once(probe::compact()).chain(commands.into_iter().flatten()),
             ),
+            skills: skills::discover(&self.settings.claude_home, &self.host.state_dir),
         };
         let capabilities = match found {
             Ok(capabilities) => capabilities,
