@@ -10,6 +10,11 @@ pub struct Subagent {
     pub child_thread_id: Option<ThreadId>,
     pub run_id: Option<RunId>,
     pub origin: SubagentOrigin,
+    /// Who started it: `user` for one the user started from the panel,
+    /// else its agent. A record from a server that does not say is an
+    /// agent's.
+    #[serde(default)]
+    pub created_by: Option<String>,
     pub driver: String,
     /// The provider instance that runs it, which names its logo before
     /// `driver` does.
@@ -26,6 +31,13 @@ pub struct Subagent {
     pub result: Option<String>,
     #[serde(default)]
     pub result_omitted: bool,
+}
+
+impl Subagent {
+    /// Whether the user started it, rather than an agent.
+    pub fn started_by_user(&self) -> bool {
+        self.created_by.as_deref() == Some("user")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

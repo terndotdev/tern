@@ -271,6 +271,17 @@ type command::Command (written) = one of tagged by "type" {
     runId: ids::RunId
     subagentId: ids::NodeId
   }
+  "subagent.start" {
+    commandId: ids::CommandId
+    parentThreadId: ids::ThreadId
+    modelSelection: shell::ModelSelection
+    runtimeMode: string
+    interactionMode: string
+    text: string
+    title?: string
+    createdBy: command::CreatedBy
+    creationSource: command::CreationSource
+  }
   "thread.fork" {
     commandId: ids::CommandId
     createdBy: command::CreatedBy
@@ -3147,6 +3158,7 @@ type thread::subagents::Subagent (read) = {
   childThreadId?: ids::ThreadId | null
   runId?: ids::RunId | null
   origin: thread::subagents::SubagentOrigin
+  createdBy?: string | null
   driver: string
   providerInstanceId?: string | null
   nativeTaskRef?: thread::subagents::NativeTaskRef | null
