@@ -30,6 +30,15 @@ impl OpenLinksWith {
         Self::ALL.into_iter().find(|choice| choice.key() == key)
     }
 
+    /// The other choice, which a shift-click opens a link with, for that
+    /// click only.
+    pub fn other(self) -> Self {
+        match self {
+            OpenLinksWith::Tern => OpenLinksWith::Browser,
+            OpenLinksWith::Browser => OpenLinksWith::Tern,
+        }
+    }
+
     /// What a browser tab opens for `href` under this choice, or `None` when
     /// the system opens it: by choice, because this platform has no browser
     /// tab (`tab_supported` off), or because `href` is not a web page, such
@@ -67,6 +76,31 @@ mod tests {
         assert_eq!(OpenLinksWith::Browser.tab_for(page, true), None);
         // Without a browser tab the system's browser opens it.
         assert_eq!(OpenLinksWith::Tern.tab_for(page, false), None);
+    }
+
+    #[test]
+    fn the_other_choice_opens_a_web_page_the_other_way() {
+        let page = "https://example.com/docs";
+        assert_eq!(OpenLinksWith::Tern.other(), OpenLinksWith::Browser);
+        assert_eq!(OpenLinksWith::Browser.other(), OpenLinksWith::Tern);
+        // Shift-click with tern chosen goes to the system's browser.
+        assert_eq!(OpenLinksWith::Tern.other().tab_for(page, true), None);
+        // Shift-click with the browser chosen opens a tab.
+        assert_eq!(
+            OpenLinksWith::Browser.other().tab_for(page, true),
+            Some(Target::Web(page.to_owned()))
+        );
+        // Without a browser tab both go to the system's browser.
+        for choice in OpenLinksWith::ALL {
+            assert_eq!(choice.other().tab_for(page, false), None, "{choice:?}");
+        }
+        // A link that is not a web page goes to the system either way.
+        assert_eq!(
+            OpenLinksWith::Browser
+                .other()
+                .tab_for("mailto:someone@example.com", true),
+            None
+        );
     }
 
     #[test]
