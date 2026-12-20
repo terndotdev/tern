@@ -175,6 +175,7 @@ impl Environment {
                 "projectThreadDefaults": true,
                 "usagePriceOverrides": true,
                 "usageModelAliases": true,
+                "customSkills": true,
                 "inlineMessageContext": true,
                 "threadSettlement": true,
                 "threadSnooze": true,

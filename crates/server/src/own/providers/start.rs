@@ -14,6 +14,7 @@ use tern_server_claude::pipe::{
 };
 use tern_server_codex::provider::chatgpt::MODELS_URL;
 use tern_server_codex::provider::oauth::Endpoints;
+use tern_server_provider::custom_skills;
 use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_providers::auth::{AuthService, Sessions, SessionsError};
 use tern_server_providers::background::Background;
@@ -112,6 +113,11 @@ impl Providers {
             }),
         ];
         let registry = Registry::new(host.clone(), drivers);
+        super::skills::follow(
+            &own.settings,
+            custom_skills::root(&state_dir),
+            Arc::downgrade(&registry),
+        );
         // One installer per driver and server: each reads its installation's state once.
         let antigravity_installer = antigravity.installer(host.clone());
         // The Claude Agent SDK, which tern does not ship, installs from npm when the person asks.

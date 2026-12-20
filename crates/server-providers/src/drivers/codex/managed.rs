@@ -14,6 +14,7 @@ use tern_server_codex::provider::probe::{self, Discovery, Launch};
 use tern_server_codex::provider::settings::{HomeLayout, Mode, Settings};
 use tern_server_codex::provider::status::{self, CheckInput, Identity};
 use tern_server_codex::provider::{launch, models};
+use tern_server_provider::custom_skills;
 
 use super::{Initialized, Shared};
 use crate::auth::AuthFlow;
@@ -349,6 +350,7 @@ impl Managed {
                 environment,
                 // The token grant lasts as long as the probe's process.
                 guard: Some(Box::new(prepared.grant)),
+                skill_roots: custom_skills::codex_roots(&self.initialized.host.state_dir),
             },
             Discovery {
                 timeout,
@@ -474,6 +476,7 @@ impl Managed {
                     cwd: this.shared.services.cwd.clone(),
                     environment: launch::probe_environment(&prepared.environment),
                     guard: Some(Box::new(prepared.grant)),
+                    skill_roots: custom_skills::codex_roots(&this.initialized.host.state_dir),
                 },
                 &this.initialized.host.server_version,
             )

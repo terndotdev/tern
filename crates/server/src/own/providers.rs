@@ -16,6 +16,7 @@
 //! empty and the setup methods say so.
 
 pub(super) mod shadow;
+pub(crate) mod skills;
 mod start;
 
 use std::sync::{Arc, Mutex, OnceLock, Weak};

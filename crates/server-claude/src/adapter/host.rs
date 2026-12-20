@@ -57,6 +57,13 @@ pub trait ClaudeHost: Send + Sync {
     /// `serverConfig.attachmentsDir`.
     fn attachments_dir(&self) -> PathBuf;
 
+    /// The folder of the skills the user writes in tern
+    /// (`tern_server_provider::custom_skills::root`), which a session takes as an additional
+    /// directory while it holds one. `None` where there is none.
+    fn custom_skills_root(&self) -> Option<PathBuf> {
+        None
+    }
+
     /// `resolveAttachmentPath`: a saved attachment's file, or `None` when its id does not
     /// resolve inside the attachments folder.
     fn resolve_attachment_path(&self, attachment: &Value) -> Option<String>;

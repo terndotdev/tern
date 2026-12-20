@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use tern_server_provider::AdapterError;
 use tern_server_provider::adapter_error::{self, Cause, Tagged};
+use tern_server_provider::custom_skills;
 use tern_server_provider::event::ProviderEvent;
 use tern_server_provider::ids;
 use tern_server_provider::model_options::ModelSelection;
@@ -630,6 +631,13 @@ impl Session {
         .map(SdkSettings::Object);
         let instance_settings = self.instance().settings.query();
         let attachments_dir = self.host.attachments_dir().display().to_string();
+        // Handed over only while it holds a skill: Claude lists its additional directories in
+        // the system prompt.
+        let custom_skills_dir = self
+            .host
+            .custom_skills_root()
+            .filter(|root| custom_skills::has_skills(root))
+            .map(|root| root.display().to_string());
         let default_selection;
         let model_selection = match selection {
             Some(selection) => selection,
@@ -656,6 +664,7 @@ impl Session {
                 .get("workspace")
                 .filter(|value| !value.is_null()),
             attachments_dir: Some(&attachments_dir),
+            custom_skills_dir: custom_skills_dir.as_deref(),
             settings: Some(&instance_settings),
             prompt_suggestions: false,
             sdk_settings,

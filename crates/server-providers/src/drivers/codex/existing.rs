@@ -11,6 +11,7 @@ use tern_server_codex::provider::helper::{Helper, Identity as HelperIdentity};
 use tern_server_codex::provider::launch::{self, Existing as Resolved};
 use tern_server_codex::provider::probe::{self, Discovery, Launch};
 use tern_server_codex::provider::status::{self, CheckInput, Identity};
+use tern_server_provider::custom_skills;
 
 use super::{catalog, reset};
 use crate::driver::Host;
@@ -87,6 +88,7 @@ impl Existing {
                 cwd: self.cwd.clone(),
                 environment,
                 guard: None,
+                skill_roots: custom_skills::codex_roots(&self.host.state_dir),
             },
             Discovery {
                 timeout: self.timeout(),
@@ -192,6 +194,7 @@ impl Existing {
                 cwd: self.cwd.clone(),
                 environment,
                 guard: None,
+                skill_roots: Vec::new(),
             },
             &self.host.server_version,
         )

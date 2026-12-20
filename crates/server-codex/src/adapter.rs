@@ -53,6 +53,8 @@ pub struct CodexHost {
     pub prepare_managed: PrepareManaged,
     pub release_managed: ReleaseManaged,
     pub publish_account: PublishAccount,
+    /// The skill folders each app-server gets beside its own (`crate::skill_roots`).
+    pub skill_roots: Vec<std::path::PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -361,6 +363,7 @@ impl Adapter {
         )
         .await
         .map_err(native_error)?;
+        crate::skill_roots::hand(opened.0.client(), &self.host.skill_roots).await;
         let process = self.connect(id, opened, managed, binding, zone, None)?;
         processes.insert(id.to_owned(), Arc::downgrade(&process));
         Ok(process)
@@ -380,6 +383,7 @@ impl Adapter {
             .verify(opened.0.client(), false)
             .await
             .map_err(|_| failure(shadow::FAILED))?;
+        crate::skill_roots::hand(opened.0.client(), &self.host.skill_roots).await;
         self.connect(
             id,
             opened,

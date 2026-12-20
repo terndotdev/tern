@@ -76,6 +76,8 @@ pub struct Launch {
     pub environment: HashMap<String, String>,
     /// Held until the process stops, such as a managed instance's token grant.
     pub guard: Option<Box<dyn Send>>,
+    /// The skill folders it gets beside its own (`crate::skill_roots`), so its list has them.
+    pub skill_roots: Vec<PathBuf>,
 }
 
 /// Why a probe failed.
@@ -220,6 +222,7 @@ pub async fn open(launch: Launch, version: &str) -> Result<Opened, ProbeError> {
         .notify("initialized", Value::Null)
         .await
         .map_err(|error| ProbeError::Failed(error_message(&error)))?;
+    crate::skill_roots::hand(opened.client(), &launch.skill_roots).await;
     Ok(opened)
 }
 

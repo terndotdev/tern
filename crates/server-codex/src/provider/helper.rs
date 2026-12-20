@@ -42,6 +42,8 @@ struct Warm {
 pub struct Helper {
     cwd: PathBuf,
     version: String,
+    /// The skill folders its app-server gets beside its own (`crate::skill_roots`).
+    skill_roots: Vec<PathBuf>,
     warm: Arc<tokio::sync::Mutex<Option<Warm>>>,
     stamps: AtomicU64,
 }
@@ -58,10 +60,11 @@ pub struct UsageReading {
 type Use<T> = Box<dyn Fn(Arc<Opened>) -> BoxFuture<'static, Result<T, crate::Error>> + Send + Sync>;
 
 impl Helper {
-    pub fn new(cwd: PathBuf, version: String) -> Self {
+    pub fn new(cwd: PathBuf, version: String, skill_roots: Vec<PathBuf>) -> Self {
         Self {
             cwd,
             version,
+            skill_roots,
             warm: Arc::default(),
             stamps: AtomicU64::new(0),
         }
@@ -101,6 +104,7 @@ impl Helper {
                             cwd: self.cwd.clone(),
                             environment: identity.environment.clone(),
                             guard: None,
+                            skill_roots: self.skill_roots.clone(),
                         },
                         &self.version,
                     )
