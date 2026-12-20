@@ -33,6 +33,22 @@ pub const LOOK: &str = include_str!("page/look.js");
 /// the last call, once there is some. It runs in tern's own world.
 pub const LIVE: &str = include_str!("page/live.js");
 
+/// The body of a function that answers the [`Room`] of a page as it is drawn
+/// now. It runs in tern's own world.
+pub const ROOM: &str = include_str!("page/room.js");
+
+/// What [`ROOM`] saw of a page.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct Room {
+    /// How wide and tall its web view lays it out, in CSS pixels.
+    pub width: f32,
+    pub height: f32,
+    /// How tall the page is, in CSS pixels, measured as [`News::Height`] is.
+    pub page: f32,
+    /// Whether every image of the page is loaded, or failed to.
+    pub drawn: bool,
+}
+
 /// What happens in a page the reader sees.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]

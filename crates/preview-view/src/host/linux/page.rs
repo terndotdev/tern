@@ -165,10 +165,18 @@ impl Surface {
         {
             pixels.extend_from_slice(scanline.get(left as usize * 4..right as usize * 4)?);
         }
+        // What is past the page as drawn is cut off, and the still says so.
+        let point = |pixels: u32| pixels as f32 / scale;
         Some(Still {
             width: right - left,
             height: bottom - top,
             pixels,
+            part: Frame {
+                x: point(left),
+                y: point(top),
+                width: point(right - left),
+                height: point(bottom - top),
+            },
         })
     }
 

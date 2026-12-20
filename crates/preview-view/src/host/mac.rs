@@ -742,6 +742,18 @@ impl WebView for MacWebView {
     }
 
     fn still(&mut self, part: Frame, answer: Answer<Still>) {
+        // Past where the page is laid out WebKit draws nothing: the web view
+        // measures itself in the page's points.
+        let laid = self.view.frame().size;
+        let part = Frame {
+            width: part.width.min(laid.width as f32 - part.x),
+            height: part.height.min(laid.height as f32 - part.y),
+            ..part
+        };
+        if part.is_empty() {
+            let _ = answer.send(Err("The page is not laid out there.".to_owned()));
+            return;
+        }
         // SAFETY: WKSnapshotConfiguration's initializer and properties, on the
         // main thread.
         let configuration = unsafe {
@@ -763,7 +775,7 @@ impl WebView for MacWebView {
             let image = unsafe { image.as_ref() };
             let _ = answer.send(
                 image
-                    .and_then(pixels)
+                    .and_then(|image| pixels(image, part))
                     .ok_or_else(|| "The page gave no picture.".to_owned()),
             );
         });
@@ -882,8 +894,9 @@ fn png(image: &NSImage) -> Option<Screenshot> {
     })
 }
 
-/// The pixels of `image`, in the order GPUI's images have them.
-fn pixels(image: &NSImage) -> Option<Still> {
+/// The pixels of `image`, of `part` of the page, in the order GPUI's images
+/// have them.
+fn pixels(image: &NSImage, part: Frame) -> Option<Still> {
     // SAFETY: an NSImage method that takes no rect, context or hints.
     let image =
         unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
@@ -913,6 +926,7 @@ fn pixels(image: &NSImage) -> Option<Still> {
         width: u32::try_from(width).ok()?,
         height: u32::try_from(height).ok()?,
         pixels,
+        part,
     })
 }
 
