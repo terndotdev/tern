@@ -17,10 +17,9 @@ use super::{Error, Panel, ThemesView, library, text};
 impl Render for ThemesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = match &self.panel {
-            Panel::Library => self.library(cx),
+            Panel::Library { .. } => self.library(cx),
             Panel::Import(input) => self.import_panel(input, cx),
             Panel::Edit(draft) => self.editor(draft, cx),
-            Panel::Delete(theme) => self.delete_panel(theme, cx),
         };
         v_flex()
             .w_full()
@@ -113,6 +112,7 @@ impl ThemesView {
         });
         let custom_name = custom.map(|theme| theme.name.clone());
         let id = |action: &str| SharedString::from(format!("theme-{idx}-{action}"));
+        let confirming = custom.is_some_and(|theme| self.panel.confirms_delete(theme));
         let active = cx.theme().mode;
         let header = h_flex()
             .gap_2()
@@ -154,7 +154,20 @@ impl ThemesView {
                                 }
                             })),
                     )
-                    .when_some(custom.cloned(), |row, custom| {
+                    .when_some(custom.filter(|_| confirming), |row, custom| {
+                        let deleting = custom.clone();
+                        row.child(self.cancel_button(cx)).child(
+                            action(id("confirm-delete"), t.delete)
+                                .danger()
+                                .accessibility_label(format!("{}: {name}", t.delete))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let result =
+                                        this.change(|library| library.delete(&deleting), cx);
+                                    this.finish(result, cx);
+                                })),
+                        )
+                    })
+                    .when_some(custom.filter(|_| !confirming).cloned(), |row, custom| {
                         let deleting = custom.clone();
                         let mode = library::editor_mode(&custom, active);
                         row.child(action(id("edit"), t.edit).ghost().on_click(cx.listener(
@@ -170,11 +183,7 @@ impl ThemesView {
                         )))
                         .child(
                             action(id("delete"), t.delete).ghost().on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.error = None;
-                                    this.panel = Panel::Delete(deleting.clone());
-                                    cx.notify();
-                                },
+                                move |this, _, _, cx| this.confirm_delete(deleting.clone(), cx),
                             )),
                         )
                     }),
@@ -186,6 +195,7 @@ impl ThemesView {
             .border_1()
             .border_color(cx.theme().border)
             .child(header)
+            .when(confirming, |entry| entry.child(hint(t.delete_help, cx)))
             .child(
                 h_flex()
                     .gap_2()
@@ -436,30 +446,6 @@ impl ThemesView {
                                 this.import(result, window, cx);
                             })),
                     ),
-            )
-    }
-
-    fn delete_panel(&self, theme: &CustomTheme, cx: &mut Context<Self>) -> Div {
-        let t = text(cx);
-        let deleting = theme.clone();
-        v_flex()
-            .gap_3()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(Icon::new(Lucide::Trash).size_4())
-                    .child(div().text_sm().font_semibold().child(theme.name.clone())),
-            )
-            .child(hint(t.delete_help, cx))
-            .child(
-                h_flex().gap_2().child(self.cancel_button(cx)).child(
-                    action("confirm-delete-theme", t.delete)
-                        .danger()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let result = this.change(|library| library.delete(&deleting), cx);
-                            this.finish(result, cx);
-                        })),
-                ),
             )
     }
 
