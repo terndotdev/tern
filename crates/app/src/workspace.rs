@@ -258,6 +258,12 @@ pub struct Workspace {
     /// Holds focus after a press on a file the panel shows, so Cmd-F finds
     /// in it.
     file_focus: FocusHandle,
+    /// Holds focus in the panel when nothing in its tab does, so the
+    /// panel's shortcuts, such as closing its tab, still reach it.
+    panel_focus: FocusHandle,
+    /// A press of the shortcut that closes the panel's tab, waiting for
+    /// the key event that says whether the key repeats.
+    close_tab_press: tern_core::panel::close_key::Press,
     /// Filters the thread list by title.
     search: Entity<InputState>,
     _search_changes: Subscription,
@@ -588,6 +594,8 @@ impl Workspace {
             focus_handle,
             sidebar_focus: cx.focus_handle(),
             file_focus: cx.focus_handle(),
+            panel_focus: cx.focus_handle(),
+            close_tab_press: Default::default(),
             search,
             _search_changes: search_changes,
             visits: VisitTracker::default(),
@@ -1685,6 +1693,16 @@ impl Render for Workspace {
         v_flex()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
+            // Before anything in the panel sees the key, as it is the
+            // shortcut's.
+            .capture_key_down(
+                cx.listener(|this, event, window, cx| this.close_tab_key_down(event, window, cx)),
+            )
+            .on_action(cx.listener(
+                |this, _: &tern_panel_view::tabs::ClosePanelTab, window, cx| {
+                    this.press_close_tab(window, cx)
+                },
+            ))
             .child(tern_ui::hover_card::window_exit_listener(cx.listener(
                 |this, _, window, cx| this.schedule_thread_popover_dismissal(window, cx),
             )))

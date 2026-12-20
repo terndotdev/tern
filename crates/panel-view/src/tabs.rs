@@ -23,6 +23,20 @@ use tern_ui::look::{self, Lucide};
 use crate::launcher::Launcher;
 use crate::text::t;
 
+/// The key context of the panel with its tabs, which every tab sits in, so
+/// the panel's shortcuts work wherever its focus is. A terminal's own,
+/// deeper in, keeps the keys it binds.
+pub const CONTEXT: &str = "RightPanel";
+
+gpui_kit::actions!(
+    panel,
+    [
+        /// Closes the tab that shows, as upstream's `rightPanel.close`
+        /// does, and puts the panel away once the last one closes.
+        ClosePanelTab
+    ]
+);
+
 /// What a tab shows of itself besides its icon, which the strip picks by
 /// its kind.
 pub struct Face {
@@ -58,6 +72,10 @@ pub trait Host: Sized + 'static {
     fn set_add_menu_open(&mut self, open: bool);
     /// The buttons after the strip that move the panel and change its size.
     fn layout_buttons(&self, cx: &mut Context<Self>) -> AnyElement;
+    /// Holds focus in the panel when nothing in its tab does, as after a
+    /// press on the tab or once the tab that had it closed, so the panel's
+    /// shortcuts still reach it.
+    fn panel_focus(&self) -> &FocusHandle;
 }
 
 /// Where the panel's tab strip is scrolled to, and what it last brought
@@ -114,7 +132,8 @@ impl TabScroll {
 
 /// The panel with its header row over `content`: the strip and the layout
 /// buttons. With `in_title_bar` the title bar holds them instead, over the
-/// panel, as upstream's right panel tab bar sits in the top bar's row.
+/// panel, as upstream's right panel tab bar sits in the top bar's row. The
+/// panel is in [`CONTEXT`].
 pub fn with_header<H: Host>(
     host: &H,
     content: AnyElement,
@@ -122,6 +141,8 @@ pub fn with_header<H: Host>(
     cx: &mut Context<H>,
 ) -> AnyElement {
     v_flex()
+        .key_context(CONTEXT)
+        .track_focus(host.panel_focus())
         .size_full()
         .when(!in_title_bar, |this| {
             this.child(

@@ -1,6 +1,7 @@
 //! The panel beside the conversation: a tab per tool, such as the device,
 //! and per item opened there, such as a file.
 
+use tern_core::panel::close_key::{self, AfterClose};
 use tern_core::panel::launcher::{self, Offer, Place, Surface};
 use tern_core::panel::{PanelTab, Tabs, ToolTab};
 use tern_explorer_view::files_tab;
@@ -12,6 +13,9 @@ use super::*;
 
 #[cfg(test)]
 struct PanelResize;
+
+#[cfg(test)]
+mod close_tab_tests;
 
 /// What shows under the pointer while the panel's edge is dragged: nothing,
 /// as the edge itself moves.
@@ -129,6 +133,59 @@ impl Workspace {
             return;
         }
         self.let_go(tab, cx);
+    }
+
+    /// The shortcut that closes the panel's tab fired, with focus in the
+    /// panel. The key event that sent it comes next and says whether the
+    /// key repeats ([`close_key::Press`]). With no tab open, as in the
+    /// launcher, the key goes on, as upstream's does.
+    pub(super) fn press_close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.propagate();
+        if self.panel.tabs.active().is_none() {
+            return;
+        }
+        self.close_tab_press.press();
+        // Dispatched without a key event, it closes as its turn ends.
+        cx.defer_in(window, |this, window, cx| {
+            if this.close_tab_press.settle() {
+                this.close_shown_tab(window, cx);
+            }
+        });
+    }
+
+    /// Takes the key event of a press of the shortcut that closes the
+    /// panel's tab, and closes the tab unless the key repeats, so a held
+    /// key closes one tab.
+    pub(super) fn close_tab_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(closes) = self.close_tab_press.key_down(event.is_held) else {
+            return;
+        };
+        cx.stop_propagation();
+        if closes {
+            self.close_shown_tab(window, cx);
+        }
+    }
+
+    /// Closes the tab that shows, as its close button does. Once the last
+    /// one closes, the panel is put away and the keys go to the
+    /// conversation. Otherwise the panel keeps focus for the next press.
+    /// A tab that asks first leaves both as they are.
+    fn close_shown_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.panel.tabs.active().cloned() else {
+            return;
+        };
+        self.close_panel_tab(&tab, cx);
+        match close_key::after_close(&self.panel.tabs, &tab) {
+            AfterClose::PutAway => self.focus_after_collapse(window, cx),
+            AfterClose::NextTab => window.focus(&self.panel_focus, cx),
+            AfterClose::StillOpen => {}
+        }
+        cx.notify();
     }
 
     /// Closes a tab and lets go of what it shows. A device closed here
@@ -536,6 +593,10 @@ impl tabs::Host for Workspace {
 
     fn tab_scroll(&self) -> &TabScroll {
         &self.panel.scroll
+    }
+
+    fn panel_focus(&self) -> &FocusHandle {
+        &self.panel_focus
     }
 
     fn tab_face(&self, tab: &PanelTab, cx: &App) -> Face {

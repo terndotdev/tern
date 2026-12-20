@@ -149,6 +149,41 @@ fn close_in_scratch(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn the_close_tab_shortcut_asks_first_and_cancel_keeps_the_panel() {
+    run("close_shortcut_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn close_shortcut_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.update(|_, cx| crate::keymap::apply(cx));
+    edit(&workspace, "edited", cx);
+    cx.update(|window, cx| {
+        let focus = workspace.read(cx).file_focus.clone();
+        window.focus(&focus, cx);
+    });
+    draw(cx);
+    let shown =
+        |cx: &mut VisualTestContext| workspace.read_with(cx, |this, _| this.panel.tabs.is_shown());
+
+    // Cancel keeps the tab, its edits and the panel.
+    cx.simulate_keystrokes(crate::keymap::primary_key!("w"));
+    draw(cx);
+    click("dialog-cancel", cx);
+    assert!(tab_open(&workspace, cx));
+    assert!(shown(cx));
+    assert_eq!(state(&workspace, cx), (Some("edited".into()), false));
+
+    // Don't Save closes the last tab, which puts the panel away.
+    cx.simulate_keystrokes(crate::keymap::primary_key!("w"));
+    draw(cx);
+    click("unsaved-discard", cx);
+    assert!(!tab_open(&workspace, cx));
+    assert!(!shown(cx));
+}
+
+#[test]
 fn the_save_shortcut_and_turning_auto_save_on_write_the_edits() {
     run("save_in_scratch");
 }

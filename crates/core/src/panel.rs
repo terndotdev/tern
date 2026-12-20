@@ -6,6 +6,7 @@
 //! something opened from the conversation, such as a file, and comes and
 //! goes. The tabs of both stay in the order they opened.
 
+pub mod close_key;
 pub mod launcher;
 pub mod owners;
 
