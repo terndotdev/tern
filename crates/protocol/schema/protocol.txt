@@ -2268,6 +2268,7 @@ type server::ServerProvider (read) = {
   message?: string | null
   availability?: string | null
   supportsTextGeneration?: bool | null
+  receivesCustomSkills?: bool | null
   usageLimits?: usage_limits::UsageLimits | null (read by `lenient`)
   models: array<server::ProviderModel>
   setup?: server::ProviderSetup | null

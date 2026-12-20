@@ -404,6 +404,10 @@ pub struct ServerProvider {
     pub availability: Option<String>,
     #[serde(default)]
     pub supports_text_generation: Option<bool>,
+    /// `Some(true)` when the server hands the provider the skills written in
+    /// its settings (`customSkills`). Only tern's server says it.
+    #[serde(default)]
+    pub receives_custom_skills: Option<bool>,
     /// How much of its plan is used, for providers that report it.
     #[serde(default, deserialize_with = "usage_limits::lenient")]
     pub usage_limits: Option<UsageLimits>,
