@@ -13,7 +13,22 @@
 
 pub mod store;
 
+use jiff::Timestamp;
 use serde_json::Value;
+
+/// Where the workflows read the time, so tests can move it.
+pub trait Clock: Send + Sync + 'static {
+    fn now(&self) -> Timestamp;
+}
+
+/// The system's clock.
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
+    }
+}
 
 /// A closed set of names as the tables spell them, with the conversions both ways.
 macro_rules! names {
@@ -109,6 +124,9 @@ names! {
         Running => "running",
         Completed => "completed",
         Failed => "failed",
+        /// It acted outside the server, which lost sight of it before learning how it ended, so
+        /// a person checks what it did before it is run again.
+        Interrupted => "interrupted",
     }
 }
 
@@ -157,6 +175,8 @@ pub struct RunSummary {
     pub result: Option<Value>,
     /// How many times in a row a failing step has paused it.
     pub pauses: u32,
+    /// Paused until a person resumes it, rather than resumed by itself after a rest.
+    pub held: bool,
     pub started_at: String,
     pub updated_at: String,
     pub ended_at: Option<String>,
