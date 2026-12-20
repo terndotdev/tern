@@ -1195,17 +1195,23 @@ pub fn probe(path: &Path) -> PathKind {
     match std::fs::metadata(path) {
         Err(_) => PathKind::Missing,
         Ok(metadata) if metadata.is_dir() => PathKind::Folder,
-        Ok(metadata) => {
-            #[cfg(unix)]
-            let executable = {
-                use std::os::unix::fs::PermissionsExt as _;
-                metadata.permissions().mode() & 0o111 != 0
-            };
-            #[cfg(not(unix))]
-            let executable = true;
-            PathKind::File { executable }
-        }
+        Ok(metadata) => PathKind::File {
+            executable: runs(path, &metadata),
+        },
     }
+}
+
+/// Whether a file at `path` runs: an execute bit is set.
+#[cfg(unix)]
+fn runs(_path: &Path, metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    metadata.permissions().mode() & 0o111 != 0
+}
+
+/// Whether a file at `path` runs: Windows runs a file by its extension.
+#[cfg(windows)]
+fn runs(path: &Path, _metadata: &std::fs::Metadata) -> bool {
+    tern_core::cli::runs_by_extension(path, std::env::var_os("PATHEXT").as_deref())
 }
 
 /// A message of the server's that tern words itself, in the user's

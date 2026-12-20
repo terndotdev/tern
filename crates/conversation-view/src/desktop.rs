@@ -172,7 +172,9 @@ pub(crate) async fn open_image(_: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+// The tests check the macOS and Linux launchers; Windows has none yet (#1220).
 #[cfg(test)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod tests {
     use super::*;
 
