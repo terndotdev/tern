@@ -307,7 +307,7 @@ fn icon(tab: &PanelTab, shows_file: bool) -> Icon {
         PanelTab::Terminal(_) => Icon::new(Lucide::SquareTerminal),
         PanelTab::Preview(_) => Icon::new(Lucide::Globe),
         PanelTab::SideChat(_) => Icon::new(Lucide::MessagesSquare),
-        PanelTab::Subagent(_) => Icon::new(Lucide::Bot),
+        PanelTab::Subagent(_) | PanelTab::NewSubagent => Icon::new(Lucide::Bot),
         PanelTab::Tool(ToolTab::Changes) => IconName::FileText.into(),
         PanelTab::Tool(ToolTab::PullRequest) => Icon::empty().path("icons/git-pull-request.svg"),
         PanelTab::Tool(ToolTab::Docker) => Icon::new(gpui_kit::assets::IconName::Container),

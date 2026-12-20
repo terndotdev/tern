@@ -775,7 +775,7 @@ impl AgentTools<'_> {
         if task.is_empty() {
             return Err(failure(
                 "invalid_request",
-                "Pass task: the work for the child agent.",
+                "Pass task: the work for the subagent.",
             ));
         }
         let target = match &input["target"] {
@@ -1152,7 +1152,7 @@ impl AgentTools<'_> {
 fn task_prompt(role: Option<&str>, task: &str) -> String {
     match role {
         None | Some("general") => task.to_owned(),
-        Some(role) => format!("Act as the {role} sub-agent for this task.\n\n{task}"),
+        Some(role) => format!("Act as the {role} subagent for this task.\n\n{task}"),
     }
 }
 

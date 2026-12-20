@@ -179,6 +179,7 @@ fn request(draw: &mut Draw) -> Request {
         completion_wake: (draw.below(2) == 0).then(|| "always".to_owned()),
         created_by: "agent".into(),
         creation_source: "mcp".into(),
+        started: false,
     }
 }
 

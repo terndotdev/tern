@@ -179,6 +179,23 @@ pub enum Command {
         run_id: RunId,
         subagent_id: NodeId,
     },
+    /// Starts a subagent of a thread as the user does, not its agent: a
+    /// child thread on the model and modes given, which takes `text` as its
+    /// first message. Its end wakes no agent of the parent. The server names
+    /// the child thread after the command ([`started_subagent_thread`]).
+    #[serde(rename = "subagent.start", rename_all = "camelCase")]
+    SubagentStart {
+        command_id: CommandId,
+        parent_thread_id: ThreadId,
+        model_selection: ModelSelection,
+        runtime_mode: String,
+        interaction_mode: String,
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        created_by: CreatedBy,
+        creation_source: CreationSource,
+    },
     /// Starts a new thread that carries the source thread's conversation up
     /// to a point.
     #[serde(rename = "thread.fork", rename_all = "camelCase")]
@@ -329,6 +346,20 @@ pub enum UserInputAnswer {
     One(String),
     /// For a question that takes several choices. Empty means "none of these".
     Many(Vec<String>),
+}
+
+/// The thread a `subagent.start` with `command` makes, as the server names
+/// a delegated task's thread: its prefix, then the command id. tern's
+/// command ids are UUIDs, which need no escaping.
+pub fn started_subagent_thread(command: &CommandId) -> ThreadId {
+    ThreadId(format!("thread:delegated-task:{}", command.0))
+}
+
+/// The first message of the subagent a `subagent.start` with `command`
+/// makes, as the server names a delegated task's: so the message shows at
+/// once and the server's copy takes its place.
+pub fn started_subagent_message(command: &CommandId) -> MessageId {
+    MessageId(format!("message:delegated-task:{}", command.0))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

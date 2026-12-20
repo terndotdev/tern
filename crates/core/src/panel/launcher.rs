@@ -16,6 +16,9 @@ pub enum Surface {
     Browser,
     /// A new terminal of the thread as a panel tab, upstream's "Terminal".
     Terminal,
+    /// A new subagent of the thread, which the user starts. tern's own;
+    /// upstream's subagents come only from the agent.
+    Subagent,
     Tool(ToolTab),
     /// A window of another Mac app, mirrored. tern's own; upstream has none.
     MacApp,
@@ -24,9 +27,10 @@ pub enum Surface {
 impl Surface {
     /// Every surface, in the order the launcher lists them: upstream's
     /// order, with tern's own tools beside their nearest upstream item.
-    pub const ORDER: [Surface; 10] = [
+    pub const ORDER: [Surface; 11] = [
         Surface::Browser,
         Surface::Terminal,
+        Surface::Subagent,
         Surface::Tool(ToolTab::Search),
         Surface::Tool(ToolTab::Explorer),
         Surface::Tool(ToolTab::Changes),
@@ -43,6 +47,8 @@ impl Surface {
         match self {
             Surface::Browser => 'B',
             Surface::Terminal => 'T',
+            // U for subagent; S is upstream's side chat.
+            Surface::Subagent => 'U',
             Surface::Tool(ToolTab::Search) => 'E',
             Surface::Tool(ToolTab::Changes) => 'D',
             Surface::Tool(ToolTab::SourceControl) => 'G',
@@ -71,6 +77,8 @@ pub enum Unavailable {
     NoPullRequest,
     /// The server runs on another machine, which the local CLI cannot see.
     NotThisMac,
+    /// The thread on screen is a side chat, which starts no subagents.
+    SideChat,
 }
 
 /// What the screen the user is on has, which decides what can open.
@@ -78,6 +86,8 @@ pub enum Unavailable {
 pub struct Place {
     /// A thread of a server is on screen, not a draft.
     pub thread: bool,
+    /// That thread is a side chat.
+    pub side_chat: bool,
     /// The screen has a folder: the thread's worktree or project folder.
     pub folder: bool,
     /// Whether that folder is a Git repository, once it was read. Unread
@@ -117,7 +127,7 @@ pub fn offers(place: &Place, layout: &ToolLayout) -> Vec<Offer> {
             Surface::Tool(tool) => !layout.is_hidden(*tool),
             Surface::MacApp => place.mac_apps,
             Surface::Browser => place.browser,
-            Surface::Terminal => true,
+            Surface::Terminal | Surface::Subagent => true,
         })
         .map(|surface| Offer {
             surface,
@@ -147,6 +157,9 @@ fn unavailable(surface: Surface, place: &Place) -> Option<Unavailable> {
         // has none.
         Surface::Terminal if !place.thread => Some(Unavailable::NoThread),
         Surface::Terminal => (!place.folder).then_some(Unavailable::NoProject),
+        // A subagent starts from a thread the server lists, beside it.
+        Surface::Subagent if !place.thread => Some(Unavailable::NoThread),
+        Surface::Subagent => place.side_chat.then_some(Unavailable::SideChat),
         Surface::Tool(ToolTab::Docker) => (!place.this_mac).then_some(Unavailable::NotThisMac),
         // Another app on this Mac, whatever the screen shows.
         Surface::MacApp => None,
@@ -234,6 +247,7 @@ mod tests {
     fn everywhere() -> Place {
         Place {
             thread: true,
+            side_chat: false,
             folder: true,
             git_repo: Some(true),
             pull_request: true,
@@ -264,6 +278,7 @@ mod tests {
             reasons(Place::default()),
             [
                 (Surface::Terminal, Some(Unavailable::NoThread)),
+                (Surface::Subagent, Some(Unavailable::NoThread)),
                 (tool(ToolTab::Search), Some(Unavailable::NoProject)),
                 (tool(ToolTab::Explorer), Some(Unavailable::NoProject)),
                 (tool(ToolTab::Changes), Some(Unavailable::NoThread)),
@@ -399,6 +414,37 @@ mod tests {
             ..everywhere()
         };
         assert_eq!(terminal(no_folder), Some(Some(Unavailable::NoProject)));
+    }
+
+    #[test]
+    fn a_subagent_starts_from_a_thread_that_is_not_a_side_chat() {
+        let subagent = |place: Place| {
+            reasons(place)
+                .into_iter()
+                .find(|(surface, _)| *surface == Surface::Subagent)
+                .map(|(_, reason)| reason)
+        };
+        // Any thread starts one, with or without a folder.
+        assert_eq!(subagent(everywhere()), Some(None));
+        let no_folder = Place {
+            folder: false,
+            ..everywhere()
+        };
+        assert_eq!(subagent(no_folder), Some(None));
+        let side_chat = Place {
+            side_chat: true,
+            ..everywhere()
+        };
+        assert_eq!(subagent(side_chat), Some(Some(Unavailable::SideChat)));
+        let draft = Place {
+            thread: false,
+            ..everywhere()
+        };
+        assert_eq!(subagent(draft), Some(Some(Unavailable::NoThread)));
+        assert_eq!(
+            for_key(&offers(&everywhere(), &ToolLayout::default()), "u", false),
+            Some(Surface::Subagent)
+        );
     }
 
     #[test]

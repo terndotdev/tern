@@ -1,0 +1,207 @@
+use gpui_kit::{Context, TestAppContext};
+use serde_json::json;
+use tern_backend::{Backend, Event};
+use tern_core::panel::PanelTab;
+use tern_core::panel::launcher::{Surface, Unavailable};
+use tern_protocol::command::{
+    Command, CreatedBy, started_subagent_message, started_subagent_thread,
+};
+use tern_protocol::ids::{CommandId, ThreadId};
+
+use crate::workspace::test_support::{self, SERVER, open_window};
+use crate::workspace::{Pane, ServerKey, Target, Workspace};
+
+fn run(test: &str) {
+    test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
+}
+
+fn id(id: &str) -> ThreadId {
+    ThreadId(id.into())
+}
+
+/// Gives the window's server a provider with two models, and records what
+/// it is sent.
+fn with_models(
+    this: &mut Workspace,
+    cx: &mut Context<Workspace>,
+) -> impl FnMut() -> Vec<Command> + use<> {
+    let server = ServerKey(SERVER.into());
+    let (backend, sent) = Backend::record_dispatches();
+    this.servers.get_mut(&server).unwrap().backend = backend;
+    let model = |slug: &str| json!({ "slug": slug, "name": slug });
+    let config = json!({ "providers": [{
+        "instanceId": "codex", "displayName": "Codex", "driver": "codex",
+        "enabled": true, "installed": true, "status": "ready",
+        "models": [model("fake-model"), model("other-model")]
+    }, {
+        "instanceId": "claude", "displayName": "Claude", "driver": "claudeAgent",
+        "enabled": true, "installed": true, "status": "ready",
+        "models": [model("claude-model")]
+    }] });
+    this.receive(
+        &server,
+        Event::Config(serde_json::from_value(config).unwrap()),
+        cx,
+    );
+    sent
+}
+
+/// Lists `child`, a subagent of `parent`, as the shell would.
+fn list(this: &mut Workspace, child: &ThreadId, parent: &str) {
+    let mut row = test_support::thread(&child.0);
+    row.lineage = serde_json::from_value(
+        json!({ "parentThreadId": parent, "relationshipToParent": "subagent" }),
+    )
+    .unwrap();
+    this.servers
+        .get_mut(&ServerKey(SERVER.into()))
+        .unwrap()
+        .shell
+        .threads
+        .push(row);
+}
+
+fn subagent_offer(this: &Workspace, cx: &Context<Workspace>) -> Option<Option<Unavailable>> {
+    this.launcher_offers(cx)
+        .into_iter()
+        .find(|offer| offer.surface == Surface::Subagent)
+        .map(|offer| offer.unavailable)
+}
+
+#[test]
+fn a_subagent_the_user_starts_opens_beside_its_thread() {
+    run("start_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn start_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut sent = with_models(this, cx);
+            this.select(Some(id("a")), cx);
+            assert_eq!(subagent_offer(this, cx), Some(None));
+
+            this.open_surface(Surface::Subagent, window, cx);
+            assert_eq!(this.panel.tabs.tabs(), [PanelTab::NewSubagent]);
+            assert_eq!(
+                this.side_view.read(cx).subagent_draft_parent(),
+                Some(&id("a"))
+            );
+            // Its composer picks what the subagent starts on, not the thread's.
+            assert_eq!(
+                this.settings_target_in(Pane::Beside),
+                Some(Target::NewSubagent(id("a")))
+            );
+            // Its tab shows the logo of the provider it starts on.
+            let driver = |this: &Workspace, cx: &Context<Workspace>| {
+                this.tab_driver(&PanelTab::NewSubagent, cx)
+            };
+            assert_eq!(driver(this, cx).as_deref(), Some("codex"));
+            let choice = |this: &Workspace, slug: &str| {
+                this.models
+                    .iter()
+                    .find(|choice| choice.slug == slug)
+                    .cloned()
+                    .unwrap()
+            };
+            let claude = choice(this, "claude-model");
+            this.pick_model_choice_in(Pane::Beside, &claude, cx);
+            assert_eq!(driver(this, cx).as_deref(), Some("claudeAgent"));
+            let other = choice(this, "other-model");
+            this.pick_model_choice_in(Pane::Beside, &other, cx);
+            assert!(sent().is_empty());
+            let model = |this: &Workspace, target: Target| {
+                let (model, _, _) = this.current_settings(&target).unwrap();
+                model.0["model"].clone()
+            };
+            assert_eq!(model(this, Target::NewSubagent(id("a"))), "other-model");
+            assert_eq!(model(this, Target::Thread(id("a"))), "fake-model");
+
+            // Its first message starts it as a subagent of the thread.
+            let command = CommandId("start-1".into());
+            this.start_new_subagent(&id("a"), &command, "Check the tests", cx);
+            let Some(Command::SubagentStart {
+                parent_thread_id,
+                model_selection,
+                text,
+                created_by,
+                ..
+            }) = sent().pop()
+            else {
+                panic!("the subagent is started");
+            };
+            assert_eq!(parent_thread_id, id("a"));
+            assert_eq!(model_selection.0["model"], "other-model");
+            assert_eq!(text, "Check the tests");
+            assert_eq!(created_by, CreatedBy::User);
+
+            // Its tab turns into the subagent's once the shell lists it, even
+            // while another thread is on screen.
+            this.select(Some(id("b")), cx);
+            assert!(this.panel.tabs.is_empty());
+            let child = started_subagent_thread(&command);
+            list(this, &child, "a");
+            this.sync_started_subagents(cx);
+            assert!(this.panel.tabs.is_empty());
+            this.select(Some(id("a")), cx);
+            assert_eq!(this.panel.tabs.tabs(), [PanelTab::Subagent(child.clone())]);
+            assert_eq!(this.side_view.read(cx).open_thread(), Some(&child));
+            assert_eq!(
+                this.settings_target_in(Pane::Beside),
+                Some(Target::Thread(child.clone()))
+            );
+
+            // The next one starts from the new thread defaults again.
+            this.open_surface(Surface::Subagent, window, cx);
+            assert_eq!(model(this, Target::NewSubagent(id("a"))), "fake-model");
+        });
+    });
+}
+
+#[test]
+fn a_subagent_starts_only_where_the_user_can_start_one() {
+    run("refusals_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn refusals_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut sent = with_models(this, cx);
+            // A side chat starts none.
+            let mut side = test_support::thread("side");
+            side.lineage = serde_json::from_value(json!({
+                "parentThreadId": "a", "relationshipToParent": "side_chat", "sideChat": true
+            }))
+            .unwrap();
+            this.servers
+                .get_mut(&ServerKey(SERVER.into()))
+                .unwrap()
+                .shell
+                .threads
+                .push(side);
+            this.select(Some(id("side")), cx);
+            assert_eq!(subagent_offer(this, cx), Some(Some(Unavailable::SideChat)));
+
+            // One the server refuses waits for no tab.
+            this.select(Some(id("a")), cx);
+            this.open_surface(Surface::Subagent, window, cx);
+            let command = CommandId("start-2".into());
+            this.start_new_subagent(&id("a"), &command, "Check the tests", cx);
+            assert_eq!(sent().len(), 1);
+            this.subagent_refused(&started_subagent_message(&command));
+            list(this, &started_subagent_thread(&command), "a");
+            this.sync_started_subagents(cx);
+            assert_eq!(this.panel.tabs.tabs(), [PanelTab::NewSubagent]);
+
+            // Closed, it lets go of the draft beside the thread.
+            this.close_panel_tab(&PanelTab::NewSubagent, cx);
+            assert_eq!(this.side_view.read(cx).subagent_draft_parent(), None);
+            assert_eq!(this.settings_target_in(Pane::Beside), None);
+        });
+    });
+}

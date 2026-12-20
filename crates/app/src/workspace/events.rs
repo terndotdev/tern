@@ -138,6 +138,7 @@ impl Workspace {
                     self.prune_picked();
                     self.sync_shell_thread(cx);
                     self.open_launched(cx);
+                    self.sync_started_subagents(cx);
                     self.sync_side_chats(cx);
                     self.settle_regenerations();
                     self.track_visit(cx);
@@ -463,6 +464,7 @@ impl Workspace {
                 return;
             }
             Event::SendFailed(message, reason) => {
+                self.subagent_refused(&message);
                 // The thread view takes back a message it showed; any other,
                 // such as a move's, fails as any command does.
                 let shown = self.thread_view.update(cx, |view, cx| {

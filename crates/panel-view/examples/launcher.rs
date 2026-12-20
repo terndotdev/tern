@@ -20,6 +20,7 @@ fn label(surface: Surface, cx: &App) -> &'static str {
     match surface {
         Surface::Browser => "Browser",
         Surface::Terminal => "Terminal",
+        Surface::Subagent => t.surface_subagent,
         Surface::Tool(ToolTab::Explorer) => t.surface_files,
         Surface::Tool(ToolTab::Search) => "Search",
         Surface::Tool(ToolTab::Changes) => t.surface_diff,
@@ -42,6 +43,7 @@ impl Example {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let place = Place {
             thread: true,
+            side_chat: false,
             folder: true,
             git_repo: Some(false),
             pull_request: false,

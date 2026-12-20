@@ -38,7 +38,8 @@ impl Workspace {
             | PanelTab::Preview(_)
             | PanelTab::Terminal(_)
             | PanelTab::SideChat(_)
-            | PanelTab::Subagent(_) => None,
+            | PanelTab::Subagent(_)
+            | PanelTab::NewSubagent => None,
         }
     }
 
@@ -200,6 +201,7 @@ impl Workspace {
             }
             // The conversation beside moves to the tab that shows next.
             PanelTab::Subagent(_) => {}
+            PanelTab::NewSubagent => self.close_new_subagent_tab(),
             PanelTab::File(path) => {
                 // Its last edits are written as it closes.
                 if let Some(file) = self.panel.files.remove(path) {
@@ -435,6 +437,7 @@ impl Workspace {
             PanelTab::Preview(_) => self.preview(&active)?.into_any_element(),
             PanelTab::SideChat(side) => self.render_side_chat(side, cx),
             PanelTab::Subagent(child) => self.render_subagent_tab(child, cx),
+            PanelTab::NewSubagent => self.render_new_subagent_tab(cx),
             PanelTab::Tool(ToolTab::Search) => self
                 .panel
                 .project_search
@@ -498,8 +501,10 @@ impl Workspace {
 
     /// What the screen on view has, which decides what the launcher opens.
     fn launcher_place(&self) -> Place {
+        let thread = self.selected_thread().filter(|_| self.draft.is_none());
         Place {
-            thread: self.draft.is_none() && self.selected_thread().is_some(),
+            thread: thread.is_some(),
+            side_chat: thread.is_some_and(|thread| thread.lineage.side_chat == Some(true)),
             folder: self.thread_folder().is_some(),
             git_repo: self.git_status().map(|status| status.is_repo),
             pull_request: self.thread_pull_request().is_some(),
@@ -514,6 +519,7 @@ impl Workspace {
         let folder = tern_core::menus::thread_folder(thread, &self.shell().projects);
         Place {
             thread: true,
+            side_chat: thread.lineage.side_chat == Some(true),
             folder: folder.is_some(),
             git_repo: folder
                 .and_then(|folder| self.folder_git_status(folder))
@@ -524,7 +530,7 @@ impl Workspace {
     }
 
     /// What the launcher lists here.
-    fn launcher_offers(&self, cx: &App) -> Vec<Offer> {
+    pub(super) fn launcher_offers(&self, cx: &App) -> Vec<Offer> {
         launcher::offers(&self.launcher_place(), &prefs::get(cx).panel_tools)
     }
 
@@ -558,6 +564,10 @@ impl Workspace {
             }
             Surface::Terminal => {
                 self.open_terminal_in_panel(window, cx);
+                return;
+            }
+            Surface::Subagent => {
+                self.open_new_subagent_tab(window, cx);
                 return;
             }
         };
@@ -634,6 +644,7 @@ impl tabs::Host for Workspace {
             ),
             PanelTab::SideChat(side) => self.side_chat_title(side, cx),
             PanelTab::Subagent(_) => subagent.map(|summary| summary.title).unwrap_or_default(),
+            PanelTab::NewSubagent => tern_panel_view::text::t(cx).surface_subagent.into(),
             PanelTab::Tool(ToolTab::Changes) => git_text(cx).changes.into(),
             PanelTab::Tool(ToolTab::PullRequest) => git_text(cx).pull_request.into(),
             PanelTab::Tool(ToolTab::Docker) => tern_docker_view::text::t(cx).docker.into(),

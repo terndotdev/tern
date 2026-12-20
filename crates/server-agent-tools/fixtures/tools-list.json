@@ -1155,7 +1155,7 @@
   {
     "name": "delegate_task",
     "title": "Delegate a child task",
-    "description": "Start one child agent with only `task`. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
+    "description": "Start one subagent with only `task`. No parent history. Separate checkout or PR per subagent: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
     "inputSchema": {
       "type": "object",
       "properties": {

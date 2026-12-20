@@ -216,8 +216,8 @@ pub struct ThreadView {
     /// Whether the composer last drew the pointer as a hand, over a web
     /// link with ⌘ held, so a move on or off one redraws it.
     composer_link_hover: Rc<std::cell::Cell<bool>>,
-    /// With no thread open, the project a new thread would start in.
-    draft: Option<SharedString>,
+    /// With no thread open, the new thread the first message starts.
+    draft: Option<NewThread>,
     thread: Thread,
     /// Why the thread's stream ended, if it did.
     closed: Option<SharedString>,
@@ -407,12 +407,25 @@ pub struct ComposerParts {
     pub notice: Option<AnyElement>,
 }
 
-/// Where a draft belongs: a thread, or the new thread a project is about to
-/// start.
+/// Where a draft belongs: a thread, the new thread a project is about to
+/// start, or the new subagent a thread is about to start.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Place {
     Thread(ThreadId),
     New(SharedString),
+    NewSubagent(ThreadId),
+}
+
+/// The new thread an empty conversation's first message starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NewThread {
+    /// A thread in the project of this title.
+    InProject(SharedString),
+    /// A subagent of `parent`, titled `title`, which the user starts.
+    Subagent {
+        parent: ThreadId,
+        title: SharedString,
+    },
 }
 
 /// A `/side` question on its way to a new side chat, with what the composer
@@ -440,6 +453,14 @@ pub enum ThreadViewEvent {
     /// commands that go before it, such as declining the approvals it
     /// redirects.
     Send(Command, Vec<Outgoing>, Vec<Command>),
+    /// The first message of a new subagent of the thread, sent with
+    /// `command`, whose id names the subagent and the message
+    /// (`tern_protocol::command::started_subagent_thread`).
+    StartSubagent {
+        parent: ThreadId,
+        command: tern_protocol::ids::CommandId,
+        text: String,
+    },
     /// The first message of a new thread, with the ids the thread and the
     /// message go by.
     StartThread(
@@ -709,9 +730,59 @@ impl ThreadView {
         self.open(None, cx);
         self.reset_menu();
         self.launching = None;
-        self.draft = Some(project);
+        self.draft = Some(NewThread::InProject(project));
         self.move_draft(cx);
         cx.notify();
+    }
+
+    /// Shows an empty conversation whose first message starts a subagent
+    /// of `parent`, titled `title`. Its draft stays with `parent`.
+    pub fn start_subagent_draft(
+        &mut self,
+        parent: ThreadId,
+        title: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        // The same one keeps what it holds, a first message on its way
+        // included, as the thread's title changes.
+        if self.open.is_none()
+            && let Some(NewThread::Subagent {
+                parent: shown,
+                title: shown_title,
+            }) = &mut self.draft
+            && *shown == parent
+        {
+            if *shown_title != title {
+                *shown_title = title;
+                cx.notify();
+            }
+            return;
+        }
+        self.open(None, cx);
+        self.reset_menu();
+        self.launching = None;
+        self.draft = Some(NewThread::Subagent { parent, title });
+        self.move_draft(cx);
+        cx.notify();
+    }
+
+    /// The thread whose new subagent the empty conversation on screen
+    /// starts, if it starts one.
+    pub fn subagent_draft_parent(&self) -> Option<&ThreadId> {
+        match (&self.open, &self.draft) {
+            (None, Some(NewThread::Subagent { parent, .. })) => Some(parent),
+            _ => None,
+        }
+    }
+
+    /// Shows nothing: no thread, and no new one.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.open(None, cx);
+        if self.draft.take().is_some() {
+            self.launching = None;
+            self.move_draft(cx);
+            cx.notify();
+        }
     }
 
     /// Where the composer was last drawn, in window coordinates.
@@ -936,8 +1007,12 @@ impl Render for ThreadView {
                 && !self.rows.is_empty());
         let body = if conversation {
             self.render_conversation(cx)
-        } else if let (None, Some(project)) = (&self.open, &self.draft) {
-            self.render_placeholder(Lucide::MessagesSquare, (t.start_thread_in)(project), cx)
+        } else if let (None, Some(draft)) = (&self.open, &self.draft) {
+            let text = match draft {
+                NewThread::InProject(project) => (t.start_thread_in)(project),
+                NewThread::Subagent { title, .. } => (t.start_subagent_of)(title),
+            };
+            self.render_placeholder(Lucide::MessagesSquare, text, cx)
         } else if self.thread.projection.is_none() {
             // The stream's first item is the snapshot, so this lasts a moment.
             match &self.closed {

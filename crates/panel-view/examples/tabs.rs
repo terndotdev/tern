@@ -24,6 +24,7 @@ fn label(surface: Surface, cx: &App) -> &'static str {
     match surface {
         Surface::Browser => "Browser",
         Surface::Terminal => "Terminal",
+        Surface::Subagent => t.surface_subagent,
         Surface::Tool(ToolTab::Explorer) => t.surface_files,
         Surface::Tool(ToolTab::Search) => "Search",
         Surface::Tool(ToolTab::Changes) => t.surface_diff,
@@ -71,6 +72,7 @@ impl Example {
                     PanelTab::Preview(this.next_preview)
                 }
                 Surface::Terminal => PanelTab::Terminal("terminal-2".to_owned()),
+                Surface::Subagent => PanelTab::NewSubagent,
                 Surface::Tool(tool) => PanelTab::Tool(tool),
                 Surface::MacApp => PanelTab::MacApp,
             };
@@ -124,6 +126,7 @@ impl tabs::Host for Example {
             PanelTab::MacApp => (label(Surface::MacApp, cx).to_owned(), false, None),
             PanelTab::SideChat(_) => ("Side chat".to_owned(), false, None),
             PanelTab::Subagent(_) => ("Inspect the tests".to_owned(), false, None),
+            PanelTab::NewSubagent => (label(Surface::Subagent, cx).to_owned(), false, None),
         };
         Face {
             label: label.into(),
@@ -137,6 +140,7 @@ impl tabs::Host for Example {
     fn launcher_offers(&self, _: &App) -> Vec<Offer> {
         let place = Place {
             thread: true,
+            side_chat: false,
             folder: true,
             git_repo: Some(true),
             pull_request: false,

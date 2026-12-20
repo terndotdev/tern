@@ -1,4 +1,4 @@
-//! `delegated_task.request` in own mode: a task an agent hands to a child agent through the
+//! `delegated_task.request` in own mode: a task an agent hands to a subagent through the
 //! `delegate_task` tool (`docs/server-orchestration.md`, "Agent tools in own mode").
 //!
 //! Ported from `dispatchDelegatedTaskRequest` in `Orchestrator.ts` and
@@ -28,7 +28,9 @@ use serde_json::{Map, Value, json};
 
 use super::decide::{Plan, Refusal};
 use super::thread::{self, Thread, Unreadable, iso};
-use super::{Threads, Undefined, commit, control, effects, insert_receipt, read_receipt, records};
+use super::{
+    Answer, Threads, Undefined, commit, control, effects, insert_receipt, read_receipt, records,
+};
 use crate::turns::{ids, intake};
 
 mod cancel;
@@ -44,9 +46,6 @@ use tern_server_threads_model::threads::delegation::request::{
 pub use tern_server_threads_model::threads::delegation::subagent_thread_title;
 
 type Record = Map<String, Value>;
-
-/// The command type the receipt records.
-const COMMAND_TYPE: &str = "delegated_task.request";
 
 /// A delegation the command wrote, or the one its receipt recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,7 +321,7 @@ fn write(
                         transaction,
                         command_id,
                         parent_id,
-                        COMMAND_TYPE,
+                        request.command_type(),
                         &iso(now),
                         sequence,
                         Some(&message),
@@ -336,7 +335,7 @@ fn write(
         transaction,
         command_id,
         parent_id,
-        COMMAND_TYPE,
+        request.command_type(),
         &decision.plan,
     )?;
     effects::enqueue(transaction, command_id, &ids.child, &decision.child_effects)?;
@@ -386,6 +385,35 @@ impl Threads {
         self.dispatch_delegation(input, Some(caller.clone())).await
     }
 
+    /// `subagent.start`: a subagent the user starts beside a thread, written as a delegation no
+    /// run of the parent asked for, or replayed from the receipt.
+    pub async fn start_subagent(self: &Arc<Self>, input: &Value) -> Answer {
+        let Some(request) = Request::decode_started(input) else {
+            return Answer::Defect("The subagent.start command does not match its schema.".into());
+        };
+        let command_id = request.command_id.clone();
+        match self.dispatch_request(request, None).await {
+            Ok(started) => {
+                let sequence = self
+                    .db
+                    .read(|transaction| {
+                        records::latest_sequence(transaction, &started.child_thread_id)
+                    })
+                    .unwrap_or_default();
+                Answer::Exit(Ok(json!({ "sequence": sequence })))
+            }
+            Err(
+                DelegationError::Disabled(message)
+                | DelegationError::Denied(_, message)
+                | DelegationError::Refused(message),
+            ) => Answer::Exit(Err(super::dispatch_error(
+                &command_id,
+                "subagent.start",
+                &json!({ "message": message }),
+            ))),
+        }
+    }
+
     async fn dispatch_delegation(
         self: &Arc<Self>,
         input: &Value,
@@ -396,6 +424,14 @@ impl Threads {
                 "The delegated task request does not match its schema.".to_owned(),
             ));
         };
+        self.dispatch_request(request, caller).await
+    }
+
+    async fn dispatch_request(
+        self: &Arc<Self>,
+        request: Request,
+        caller: Option<tern_server_mcp::ThreadCaller>,
+    ) -> Result<Delegated, DelegationError> {
         let settings = self.turns.settings();
         let this = self.clone();
         let blocking = request.clone();

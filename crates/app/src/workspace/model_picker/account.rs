@@ -171,13 +171,15 @@ impl Workspace {
             Some("antigravity") => true,
             Some("codex") => {
                 self.codex_home(&choice.instance_id)
-                    || self.picked().is_some_and(|(_, selection, _)| {
-                        selection.0["instanceId"]
-                            .as_str()
-                            .is_some_and(|id| self.codex_home(id))
-                    })
                     || self
-                        .thread_view
+                        .current_settings(&Target::Thread(id.clone()))
+                        .is_some_and(|(selection, _, _)| {
+                            selection.0["instanceId"]
+                                .as_str()
+                                .is_some_and(|id| self.codex_home(id))
+                        })
+                    || self
+                        .view_of(id, cx)
                         .read(cx)
                         .conversation_for(id)
                         .is_some_and(|p| {
@@ -208,16 +210,23 @@ impl Workspace {
         choice: &ModelChoice,
         cx: &App,
     ) -> Result<Option<Switch>, ()> {
-        let Some((Target::Thread(selected), selection, _)) = self.picked() else {
-            return Err(());
-        };
-        if &selected != id {
+        // Only a thread a composer on screen sends to can be checked.
+        let target = Target::Thread(id.clone());
+        if ![Pane::Main, Pane::Beside]
+            .into_iter()
+            .any(|pane| self.settings_target_in(pane).as_ref() == Some(&target))
+        {
             return Err(());
         }
+        let (selection, _, _) = self.current_settings(&target).ok_or(())?;
         if selection.0["instanceId"].as_str() == Some(&choice.instance_id) {
             return Ok(None);
         }
-        let p = self.thread_view.read(cx).conversation_for(id).ok_or(())?;
+        let p = self
+            .view_of(id, cx)
+            .read(cx)
+            .conversation_for(id)
+            .ok_or(())?;
         if p.thread.active_provider_thread_id.is_none() {
             return Ok(None);
         }
@@ -262,7 +271,7 @@ impl Workspace {
         }
         Ok(Some(Switch {
             server: self.servers.active_key().ok_or(())?.clone(),
-            thread: selected,
+            thread: id.clone(),
             selection,
             source: instance.to_owned(),
             conversation: source.id.clone(),

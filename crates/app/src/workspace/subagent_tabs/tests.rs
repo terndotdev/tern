@@ -1,11 +1,12 @@
 use gpui_kit::{Context, TestAppContext};
 use serde_json::json;
-use tern_backend::Event;
+use tern_backend::{Backend, Event};
 use tern_core::panel::PanelTab;
+use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 
 use crate::workspace::test_support::{self, SERVER, open_window};
-use crate::workspace::{ServerKey, Workspace};
+use crate::workspace::{Pane, ServerKey, Target, Workspace};
 
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
@@ -64,6 +65,75 @@ fn subagent_tab_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(beside(this, cx), Some(id("two")));
             this.let_go(&subagent("two"), cx);
             assert_eq!(beside(this, cx), None);
+        });
+    });
+}
+
+#[test]
+fn a_subagent_tab_s_controls_change_the_subagent() {
+    run("controls_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn controls_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            let server = ServerKey(SERVER.into());
+            let (backend, mut sent) = Backend::record_dispatches();
+            this.servers.get_mut(&server).unwrap().backend = backend;
+            let model = |slug: &str| json!({ "slug": slug, "name": slug });
+            let config = json!({ "providers": [{
+                "instanceId": "codex", "displayName": "Codex", "driver": "codex",
+                "enabled": true, "installed": true, "status": "ready",
+                "models": [model("fake-model"), model("other-model")]
+            }] });
+            this.receive(
+                &server,
+                Event::Config(serde_json::from_value(config).unwrap()),
+                cx,
+            );
+            let mut child = test_support::thread("one");
+            child.lineage = serde_json::from_value(
+                json!({ "parentThreadId": "a", "relationshipToParent": "subagent" }),
+            )
+            .unwrap();
+            this.servers
+                .get_mut(&server)
+                .unwrap()
+                .shell
+                .threads
+                .push(child);
+            this.select(Some(id("a")), cx);
+            // Nothing beside the thread, nothing to change there.
+            assert_eq!(this.settings_target_in(Pane::Beside), None);
+
+            this.open_subagent_tab(id("one"), cx);
+            assert_eq!(
+                this.settings_target_in(Pane::Beside),
+                Some(Target::Thread(id("one")))
+            );
+            // The main view's still change the thread.
+            assert_eq!(this.settings_target(), Some(Target::Thread(id("a"))));
+            let other = this
+                .models
+                .iter()
+                .find(|choice| choice.slug == "other-model")
+                .cloned();
+            this.pick_model_choice_in(Pane::Beside, &other.unwrap(), cx);
+            let Some(Command::ThreadModelSet { thread_id, .. }) = sent().pop() else {
+                panic!("the subagent's model is set");
+            };
+            assert_eq!(thread_id, id("one"));
+
+            // A side chat keeps what it forked with.
+            this.let_go(&subagent("one"), cx);
+            this.panel
+                .tabs
+                .open(PanelTab::SideChat(id("one")), &Default::default());
+            this.sync_beside_view(cx);
+            assert_eq!(this.settings_target_in(Pane::Beside), None);
         });
     });
 }

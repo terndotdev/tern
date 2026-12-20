@@ -257,6 +257,7 @@ fn icon(surface: Surface) -> Lucide {
     match surface {
         Surface::Browser => Lucide::Globe,
         Surface::Terminal => Lucide::SquareTerminal,
+        Surface::Subagent => Lucide::Bot,
         Surface::Tool(ToolTab::Explorer) => Lucide::Files,
         Surface::Tool(ToolTab::Search) => Lucide::Search,
         Surface::Tool(ToolTab::Changes) => Lucide::FileDiff,
@@ -277,5 +278,6 @@ fn why(reason: Unavailable, cx: &App) -> &'static str {
         Unavailable::NotGit => t.surface_needs_git,
         Unavailable::NoPullRequest => t.surface_needs_pull_request,
         Unavailable::NotThisMac => t.surface_needs_this_mac,
+        Unavailable::SideChat => t.surface_not_in_side_chat,
     }
 }

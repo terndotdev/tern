@@ -1655,6 +1655,10 @@ async fn session(
                         // the composer can take it back.
                         let message = match &command {
                             Command::MessageDispatch { message_id, .. } => Some(message_id.clone()),
+                            // A new subagent's first message, under the id its command names.
+                            Command::SubagentStart { command_id, .. } => Some(
+                                tern_protocol::command::started_subagent_message(command_id),
+                            ),
                             _ => None,
                         };
                         let attempt = Attempt::of(&command);
