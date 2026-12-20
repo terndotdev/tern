@@ -7,13 +7,33 @@
 //!   completed step keeps a [`Checkpoint`]: the whole output the steps after it read, which a
 //!   run resumed after a restart reads back instead of doing the step again.
 //! - A run that has ended, whether completed, stopped, skipped or cancelled, never changes again.
+//! - A run follows a [`plan::Plan`] that one of tern's templates builds from the run's inputs,
+//!   and [`engine::Engine`] carries it out: it starts, pauses, resumes and cancels runs, and picks
+//!   up the runs a restart left unfinished from their checkpoints.
 //!
 //! Which record owns what, and how a run's records change over its life, follow upstream's
 //! `workflows/WorkflowStore.ts`. The operations are in [`store`].
 
+pub mod engine;
+pub mod plan;
 pub mod store;
 
+use jiff::Timestamp;
 use serde_json::Value;
+
+/// Where the workflows read the time, so tests can move it.
+pub trait Clock: Send + Sync + 'static {
+    fn now(&self) -> Timestamp;
+}
+
+/// The system's clock.
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
+    }
+}
 
 /// A closed set of names as the tables spell them, with the conversions both ways.
 macro_rules! names {
@@ -109,6 +129,9 @@ names! {
         Running => "running",
         Completed => "completed",
         Failed => "failed",
+        /// It acted outside the server, which lost sight of it before learning how it ended, so
+        /// a person checks what it did before it is run again.
+        Interrupted => "interrupted",
     }
 }
 
@@ -157,6 +180,8 @@ pub struct RunSummary {
     pub result: Option<Value>,
     /// How many times in a row a failing step has paused it.
     pub pauses: u32,
+    /// Paused until a person resumes it, rather than resumed by itself after a rest.
+    pub held: bool,
     pub started_at: String,
     pub updated_at: String,
     pub ended_at: Option<String>,

@@ -16,8 +16,8 @@ use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
 
 use super::{
-    Activity, Checkpoint, NewRun, Outcome, Run, RunStatus, RunSummary, Step, StepKind, StepStatus,
-    StepThread, Subject,
+    Activity, Checkpoint, Clock, NewRun, Outcome, Run, RunStatus, RunSummary, Step, StepKind,
+    StepStatus, StepThread, Subject, SystemClock,
 };
 use crate::schedule::iso;
 use tern_server_store::db::Database;
@@ -35,7 +35,7 @@ const DETAIL_KEPT: usize = 2_000;
 const TITLE_KEPT: usize = 200;
 
 const SUMMARY_COLUMNS: &str = "run_id, workflow, version, engine_tag, idempotency_key, title, \
-     subject_json, status, detail, result_json, pauses, started_at, updated_at, ended_at";
+     subject_json, status, detail, result_json, pauses, held, started_at, updated_at, ended_at";
 
 /// Why an operation changed nothing.
 #[derive(Debug)]
@@ -230,9 +230,10 @@ fn read_summary(row: &Row<'_>) -> rusqlite::Result<RunSummary> {
         detail: row.get(8)?,
         result: row.get::<_, Option<Json>>(9)?.map(|Json(value)| value),
         pauses: count(row, 10)?,
-        started_at: row.get(11)?,
-        updated_at: row.get(12)?,
-        ended_at: row.get(13)?,
+        held: row.get::<_, i64>(11)? != 0,
+        started_at: row.get(12)?,
+        updated_at: row.get(13)?,
+        ended_at: row.get(14)?,
     })
 }
 
@@ -241,7 +242,7 @@ fn read_run(row: &Row<'_>) -> rusqlite::Result<Run> {
         summary: read_summary(row)?,
         // A run started before inputs were kept has none to recover.
         input: row
-            .get::<_, Option<Json>>(14)?
+            .get::<_, Option<Json>>(15)?
             .map_or(Value::Null, |Json(value)| value),
     })
 }
@@ -335,18 +336,29 @@ fn display_result(output: &Value) -> String {
     }
 }
 
-fn now() -> String {
-    iso(Timestamp::now())
-}
-
 /// The workflow records of one database.
 pub struct WorkflowStore {
     db: Arc<Database>,
+    clock: Arc<dyn Clock>,
 }
 
 impl WorkflowStore {
     pub fn new(db: Arc<Database>) -> Arc<Self> {
-        Arc::new(Self { db })
+        Self::with_clock(db, Arc::new(SystemClock))
+    }
+
+    /// The records, stamped with the times `clock` gives.
+    pub fn with_clock(db: Arc<Database>, clock: Arc<dyn Clock>) -> Arc<Self> {
+        Arc::new(Self { db, clock })
+    }
+
+    /// The time the clock gives now.
+    pub fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    fn stamp(&self) -> String {
+        iso(self.clock.now())
     }
 
     /// Runs `work` on a blocking thread, off the async runtime's workers, since every operation
@@ -364,7 +376,7 @@ impl WorkflowStore {
     /// Starts a run, or returns the one already started under the workflow and key, whatever it
     /// was started with and however it ended. `true` when this call started it.
     pub fn start(&self, run: &NewRun) -> Result<(Run, bool), StoreError> {
-        let at = now();
+        let at = self.stamp();
         let title = if run.title.trim().is_empty() {
             format!("{} {}", run.workflow, run.idempotency_key)
         } else {
@@ -498,7 +510,7 @@ impl WorkflowStore {
         step: &str,
         kind: StepKind,
     ) -> Result<u32, StoreError> {
-        let at = now();
+        let at = self.stamp();
         self.db.write(|transaction| {
             live(transaction, run_id)?;
             let status: Option<StepStatus> = transaction
@@ -565,7 +577,7 @@ impl WorkflowStore {
         output: &Value,
         said: Option<&str>,
     ) -> Result<(), StoreError> {
-        let at = now();
+        let at = self.stamp();
         let checkpoint = json!({ "format": CHECKPOINT_FORMAT, "output": output }).to_string();
         let said = said
             .map(str::trim)
@@ -607,15 +619,44 @@ impl WorkflowStore {
         attempt: u32,
         detail: &str,
     ) -> Result<(), StoreError> {
-        let at = now();
+        self.step_ended(run_id, step, attempt, StepStatus::Failed, detail)
+    }
+
+    /// Records that nobody can tell how the step's attempt ended, and why: it acted outside the
+    /// server, and the server lost sight of it before it learned the outcome.
+    pub fn step_interrupted(
+        &self,
+        run_id: &str,
+        step: &str,
+        attempt: u32,
+        detail: &str,
+    ) -> Result<(), StoreError> {
+        self.step_ended(run_id, step, attempt, StepStatus::Interrupted, detail)
+    }
+
+    fn step_ended(
+        &self,
+        run_id: &str,
+        step: &str,
+        attempt: u32,
+        status: StepStatus,
+        detail: &str,
+    ) -> Result<(), StoreError> {
+        let at = self.stamp();
         self.db.write(|transaction| {
             running_attempt(transaction, run_id, step, attempt)?;
             transaction
                 .prepare_cached(
-                    "UPDATE workflow_steps SET status = 'failed', detail = ?3, ended_at = ?4 \
+                    "UPDATE workflow_steps SET status = ?3, detail = ?4, ended_at = ?5 \
                      WHERE run_id = ?1 AND name = ?2",
                 )?
-                .execute(params![run_id, step, cut(detail, DETAIL_KEPT), at])?;
+                .execute(params![
+                    run_id,
+                    step,
+                    status.as_str(),
+                    cut(detail, DETAIL_KEPT),
+                    at
+                ])?;
             Ok(())
         })
     }
@@ -628,7 +669,7 @@ impl WorkflowStore {
         activity: Activity,
         detail: Option<&str>,
     ) -> Result<bool, StoreError> {
-        let at = now();
+        let at = self.stamp();
         self.db.write(|transaction| {
             if live(transaction, run_id)? == RunStatus::Paused {
                 return Ok(false);
@@ -648,34 +689,35 @@ impl WorkflowStore {
         })
     }
 
-    /// Pauses the run and says why. `false` when it already was.
-    pub fn run_paused(&self, run_id: &str, detail: &str) -> Result<bool, StoreError> {
-        let at = now();
+    /// Pauses the run and says why. A `held` run waits for a person to resume it; any other is
+    /// resumed by itself after a rest. `false` when it already was paused.
+    pub fn run_paused(&self, run_id: &str, detail: &str, held: bool) -> Result<bool, StoreError> {
+        let at = self.stamp();
         self.db.write(|transaction| {
             if live(transaction, run_id)? == RunStatus::Paused {
                 return Ok(false);
             }
             transaction
                 .prepare_cached(
-                    "UPDATE workflow_runs SET status = 'paused', detail = ?2, \
-                     pauses = pauses + 1, updated_at = ?3 WHERE run_id = ?1",
+                    "UPDATE workflow_runs SET status = 'paused', detail = ?2, held = ?3, \
+                     pauses = pauses + 1, updated_at = ?4 WHERE run_id = ?1",
                 )?
-                .execute(params![run_id, cut(detail, DETAIL_KEPT), at])?;
+                .execute(params![run_id, cut(detail, DETAIL_KEPT), held, at])?;
             Ok(true)
         })
     }
 
     /// A paused run is running again. `false` when it was not paused.
     pub fn run_resumed(&self, run_id: &str) -> Result<bool, StoreError> {
-        let at = now();
+        let at = self.stamp();
         self.db.write(|transaction| {
             if live(transaction, run_id)? != RunStatus::Paused {
                 return Ok(false);
             }
             transaction
                 .prepare_cached(
-                    "UPDATE workflow_runs SET status = 'running', detail = NULL, updated_at = ?2 \
-                     WHERE run_id = ?1",
+                    "UPDATE workflow_runs SET status = 'running', detail = NULL, held = 0, \
+                     updated_at = ?2 WHERE run_id = ?1",
                 )?
                 .execute(params![run_id, at])?;
             Ok(true)
@@ -692,13 +734,13 @@ impl WorkflowStore {
         detail: Option<&str>,
         result: &Value,
     ) -> Result<Vec<StepThread>, StoreError> {
-        let at = now();
+        let at = self.stamp();
         self.db.write(|transaction| {
             live(transaction, run_id)?;
             transaction
                 .prepare_cached(
                     "UPDATE workflow_runs SET status = ?2, detail = ?3, result_json = ?4, \
-                     pauses = 0, updated_at = ?5, ended_at = ?5 WHERE run_id = ?1",
+                     pauses = 0, held = 0, updated_at = ?5, ended_at = ?5 WHERE run_id = ?1",
                 )?
                 .execute(params![
                     run_id,
@@ -917,7 +959,9 @@ mod tests {
             .summary
             .id;
         let attempt = store.step_started(&id, "answer", StepKind::Agent).unwrap();
-        store.run_paused(&id, "The provider failed.").unwrap();
+        store
+            .run_paused(&id, "The provider failed.", false)
+            .unwrap();
         store.run_resumed(&id).unwrap();
         // The run's half of each write below fails after the step's half has been made.
         store
@@ -1114,7 +1158,7 @@ mod tests {
             store.step_failed(&id, "answer", attempt, "late")
         ));
         assert!(ended_error(store.run_status(&id, Activity::Running, None)));
-        assert!(ended_error(store.run_paused(&id, "late")));
+        assert!(ended_error(store.run_paused(&id, "late", false)));
         assert!(ended_error(store.run_resumed(&id)));
         assert!(ended_error(store.run_ended(
             &id,
@@ -1150,8 +1194,12 @@ mod tests {
             .summary
             .id;
         let attempt = store.step_started(&id, "answer", StepKind::Agent).unwrap();
-        assert!(store.run_paused(&id, "The provider failed.").unwrap());
-        assert!(!store.run_paused(&id, "Again.").unwrap());
+        assert!(
+            store
+                .run_paused(&id, "The provider failed.", false)
+                .unwrap()
+        );
+        assert!(!store.run_paused(&id, "Again.", true).unwrap());
         // A step beside the one that failed is no progress past it.
         store
             .step_completed(&id, "answer", attempt, &json!("yes"), None)
