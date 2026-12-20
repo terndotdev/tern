@@ -122,6 +122,8 @@ pub struct Own {
     pub previews: Arc<tern_server_agent_tools::preview::bridge::PreviewBridge>,
     device_hub: tern_server_devices::hub::HubProxy,
     pub scheduled_tasks: Arc<scheduled_tasks::ScheduledTasks>,
+    /// The workflow runs, carried out while `workflowsEnabled` is on.
+    pub workflows: Arc<scheduled_tasks::workflows::engine::Engine>,
     /// Token usage read from the providers' transcripts (`server.getUsageSummary`).
     pub usage: Arc<tern_server_usage::Usage>,
     /// The stateless reads: host resources, browsing, file reads and search.
@@ -298,6 +300,14 @@ impl Own {
         let vcs = vcs::Vcs::new(db.clone(), settings.clone(), source_control.clone());
         let scheduled_tasks =
             scheduled_tasks::ScheduledTasks::new(db.clone(), threads.clone(), state.clone());
+        let workflows = {
+            use scheduled_tasks::workflows::{engine, store::WorkflowStore};
+            engine::Engine::new(
+                WorkflowStore::new(db.clone()),
+                engine::Templates::builtin(),
+                Arc::new(engine::BuiltinSteps),
+            )
+        };
         let file_reads = crate::reads::Reads::new(crate::reads::ServerPaths::own(
             &base_dir,
             &state,
@@ -333,6 +343,7 @@ impl Own {
             previews: Default::default(),
             device_hub: Default::default(),
             scheduled_tasks,
+            workflows,
             usage,
             file_reads,
             server_program: OnceLock::new(),
@@ -385,9 +396,45 @@ impl Own {
     }
 
     /// Starts the scheduled task runner (`ScheduledTaskService`): runs a restart left are
-    /// recorded as interrupted, then due tasks start every five seconds.
+    /// recorded as interrupted, then due tasks start every five seconds. The workflow runner
+    /// starts beside it.
     pub fn run_scheduled_tasks(&self) {
         self.scheduled_tasks.start();
+        self.run_workflows();
+    }
+
+    /// Starts the workflow runner, on while `workflowsEnabled` is: it goes on with the runs a
+    /// restart left unfinished, and turned off it lets each run finish its step and pause.
+    fn run_workflows(&self) {
+        fn enabled(settings: &serde_json::Value) -> bool {
+            settings["workflowsEnabled"].as_bool().unwrap_or(false)
+        }
+        // Subscribed before the first read, so no change falls between the two.
+        let mut changes = self.settings.subscribe();
+        self.workflows
+            .set_enabled(enabled(&self.settings.current()));
+        self.workflows.run();
+        let settings = Arc::downgrade(&self.settings);
+        let workflows = Arc::downgrade(&self.workflows);
+        spawn_boxed(Box::pin(async move {
+            loop {
+                let current = match changes.recv().await {
+                    Ok(current) => current,
+                    // Only the latest settings matter.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let Some(settings) = settings.upgrade() else {
+                            return;
+                        };
+                        settings.current()
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                };
+                let Some(workflows) = workflows.upgrade() else {
+                    return;
+                };
+                workflows.set_enabled(enabled(&current));
+            }
+        }));
     }
 
     pub fn base_dir(&self) -> &Path {

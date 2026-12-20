@@ -335,3 +335,36 @@ async fn a_run_own_mode_refuses_records_why_and_moves_on() {
         json!(2)
     );
 }
+
+/// Waits until the workflow runner is on or off.
+async fn workflows_turn(own: &Own, on: bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while own.workflows.enabled() != on {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "the workflow runner did not turn {}",
+            if on { "on" } else { "off" }
+        )
+    });
+}
+
+#[tokio::test]
+async fn the_workflow_runner_starts_beside_the_tasks_and_follows_its_setting() {
+    let fixture = fixture().await;
+    let own = &fixture.own;
+    own.run_scheduled_tasks();
+    // Off until the settings turn it on, as upstream's `workflowsEnabled` is. Until a page turns
+    // it on (#1185), the settings file does.
+    assert!(!own.workflows.enabled());
+    for on in [true, false] {
+        let path = own.settings.path().to_owned();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, json!({ "workflowsEnabled": on }).to_string()).unwrap();
+        own.settings.reload();
+        workflows_turn(own, on).await;
+    }
+}
