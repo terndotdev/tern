@@ -32,6 +32,7 @@ pub fn providers() -> Vec<ServerProvider> {
         message: None,
         availability: None,
         supports_text_generation: None,
+        receives_custom_skills: None,
         usage_limits: None,
         models: Vec::new(),
         setup: None,
