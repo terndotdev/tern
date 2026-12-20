@@ -1,6 +1,6 @@
 # tern
 
-tern is an unofficial Rust + GPUI desktop client derived from the T3 Code source code. It targets the macOS, Linux and Windows desktops, with macOS as the reference platform: what tern ships is built and checked there first. Where each platform stands is in `README.md` ("지원 OS"). Never use T3 Code's name, wordmark, logos or icons in the app or its assets (see the upstream TRADEMARK.md).
+tern is an unofficial Rust + GPUI desktop client derived from the T3 Code source code. It targets the macOS, Linux and Windows desktops alike. Where each platform stands is in `README.md` ("지원 OS"). Never use T3 Code's name, wordmark, logos or icons in the app or its assets (see the upstream TRADEMARK.md).
 
 ## Layout
 

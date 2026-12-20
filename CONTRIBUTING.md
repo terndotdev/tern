@@ -1,6 +1,6 @@
 # Contributing
 
-tern is an unofficial desktop client derived from T3 Code, for macOS first and for Linux and Windows as well. Work on it starts from an issue. An issue assigned to you is the brief for that work. If it leaves something out, or something blocks you, ask in a comment instead of guessing. Outside contributors work from a fork ([Outside contributions](docs/repository.md#outside-contributions)).
+tern is an unofficial desktop client derived from T3 Code, for the macOS, Linux and Windows desktops alike. Work on it starts from an issue. An issue assigned to you is the brief for that work. If it leaves something out, or something blocks you, ask in a comment instead of guessing. Outside contributors work from a fork ([Outside contributions](docs/repository.md#outside-contributions)).
 
 This page holds the rules every issue and pull request follows, whether a person or an agent writes it. The details live in the docs it links:
 
@@ -18,7 +18,7 @@ Contributions to tern are licensed under [AGPL-3.0-only](LICENSE). Parts ported 
 ## Setup
 
 - **Rust:** rustup picks the version from `rust-toolchain.toml`.
-- **macOS:** Xcode, for the Metal shader compiler. macOS is the reference platform: CI checks the whole workspace there, and `tern.app` is built there.
+- **macOS:** Xcode, for the Metal shader compiler. `tern.app` is built on macOS.
 - **Linux:** the app and the server crates build and run, as CI does, with the system libraries GPUI links against. The browser preview needs GTK 4.10 or later with its Wayland backend and WebKitGTK 6.0 (WebKitGTK 2.40 or later), including on an X11 desktop. `scripts/ci-gpui-packages.sh` lists the development packages by their Debian and Ubuntu names. Desktop parity and packaging are #490.
 - **Windows:** does not build yet. The build and a `windows-latest` CI job are #489, and desktop parity is #488 and #491.
 - **Platform code:** OS-specific APIs stay behind platform modules ([CLAUDE.md](CLAUDE.md#code)).
