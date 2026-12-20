@@ -37,6 +37,17 @@ impl Workspace {
         self.opened_subagent_title = Some(title);
     }
 
+    /// The driver whose logo marks `tab` in the panel's strip: for a
+    /// subagent, the provider that runs it, as its row in the Agents section
+    /// picks it. `None` for another tab, or a subagent whose provider is not
+    /// known, which keep the icon of their kind.
+    pub(super) fn tab_driver(&self, tab: &PanelTab, cx: &App) -> Option<String> {
+        match tab {
+            PanelTab::Subagent(child) => self.subagent_summary(child, cx).driver,
+            _ => None,
+        }
+    }
+
     /// Points the conversation beside the thread at the thread of the tab
     /// that shows one: a side chat's or a subagent's. It follows the thread
     /// as the shell lists it, in that thread's folder.

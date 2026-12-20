@@ -130,6 +130,7 @@ impl tabs::Host for Example {
             pending,
             path: path.map(Into::into),
             status: matches!(tab, PanelTab::Subagent(_)).then(|| "Running".into()),
+            logo: None,
         }
     }
 

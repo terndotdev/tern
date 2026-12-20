@@ -673,11 +673,15 @@ impl tabs::Host for Workspace {
                 .map(FilePanel::path),
             _ => None,
         };
+        let logo = self
+            .tab_driver(tab, cx)
+            .map(|driver| tern_providers_view::usage::provider_icon(Some(&driver), 12., cx));
         Face {
             label,
             pending,
             path,
             status,
+            logo,
         }
     }
 

@@ -52,6 +52,9 @@ pub struct Face {
     /// How what it shows is doing, such as a subagent's run, in a tooltip
     /// under its whole name, as the name is cut short in the tab.
     pub status: Option<SharedString>,
+    /// A 12px mark in place of the icon of its kind, such as the logo of
+    /// the provider that runs a subagent.
+    pub logo: Option<AnyElement>,
 }
 
 /// What the workspace gives the strip.
@@ -251,9 +254,10 @@ fn render_tab<H: Host>(
         pending,
         path,
         status,
+        logo,
     } = host.tab_face(tab, cx);
     let named = status.map(|status| (label.clone(), status));
-    let icon = icon(tab, path.is_some());
+    let icon = logo.unwrap_or_else(|| icon(tab, path.is_some()).size_3().into_any_element());
     let (closing, shown) = (tab.clone(), tab.clone());
     let close = Button::new(("close-panel-tab", index))
         .ghost()
@@ -263,7 +267,7 @@ fn render_tab<H: Host>(
             cx.stop_propagation();
             this.close_tab(&closing, cx);
         }));
-    look::pill_tab_marked(
+    look::pill_tab_with(
         ("panel-tab", index),
         icon,
         label,
