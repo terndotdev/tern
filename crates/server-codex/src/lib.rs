@@ -16,6 +16,7 @@ pub mod managed_token;
 pub mod methods;
 pub mod provider;
 mod session;
+pub mod skill_roots;
 pub mod turns;
 
 pub use client::{Client, Error, Event, Incoming};

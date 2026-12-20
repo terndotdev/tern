@@ -40,6 +40,7 @@ impl Driver for AcpRegistryDriver {
             snapshot_omits_display_name: true,
             has_default_instance: false,
             enabled_by_default: true,
+            receives_custom_skills: false,
         }
     }
 

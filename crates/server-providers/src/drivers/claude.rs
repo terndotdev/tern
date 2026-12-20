@@ -19,6 +19,7 @@ pub mod accounts;
 pub(crate) mod models;
 mod probe;
 pub mod sdk;
+mod skills;
 mod status;
 mod usage;
 mod version;
@@ -88,6 +89,7 @@ impl Driver for ClaudeDriver {
             snapshot_omits_display_name: false,
             has_default_instance: true,
             enabled_by_default: true,
+            receives_custom_skills: true,
         }
     }
 
@@ -465,6 +467,7 @@ impl Shared {
             slash_commands: probe::dedupe_slash_commands(
                 std::iter::once(probe::compact()).chain(commands.into_iter().flatten()),
             ),
+            skills: skills::discover(&self.settings.claude_home, &self.host.state_dir),
         };
         let capabilities = match found {
             Ok(capabilities) => capabilities,

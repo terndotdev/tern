@@ -27,6 +27,10 @@ pub struct Metadata {
     pub has_default_instance: bool,
     /// The `enabled` an instance has when neither it nor its config says.
     pub enabled_by_default: bool,
+    /// Whether the server hands the driver's sessions the skills written in its settings
+    /// (`customSkills`). Its snapshots then say `receivesCustomSkills`, and a change to the skills
+    /// checks its instances again, so their lists are current.
+    pub receives_custom_skills: bool,
 }
 
 /// One kind of provider.

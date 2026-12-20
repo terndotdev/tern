@@ -148,5 +148,6 @@
   "usagePriceOverrides": {},
   "usageModelAliases": {},
   "mcpServers": {},
-  "disabledSkills": []
+  "disabledSkills": [],
+  "customSkills": {}
 }

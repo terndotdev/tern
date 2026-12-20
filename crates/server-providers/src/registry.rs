@@ -31,6 +31,8 @@ struct Presentation {
     current: [Option<String>; 2],
     /// The driver's name, for an instance whose own name was cleared.
     default_name: Option<&'static str>,
+    /// [`Metadata::receives_custom_skills`](crate::driver::Metadata::receives_custom_skills).
+    receives_custom_skills: bool,
 }
 
 const PRESENTATION_KEYS: [&str; 2] = ["displayName", "accentColor"];
@@ -51,6 +53,9 @@ impl Presentation {
         let Some(object) = snapshot.as_object_mut() else {
             return snapshot;
         };
+        if self.receives_custom_skills {
+            object.insert("receivesCustomSkills".into(), Value::Bool(true));
+        }
         for (index, key) in PRESENTATION_KEYS.iter().enumerate() {
             if self.current[index] == self.created[index] {
                 continue;
@@ -455,6 +460,7 @@ impl Registry {
             current: presentation,
             default_name: (!driver.metadata().snapshot_omits_display_name)
                 .then_some(driver.metadata().display_name),
+            receives_custom_skills: driver.metadata().receives_custom_skills,
         }));
         // Followed before it starts, so its first check is not missed.
         let follow = tokio::spawn(follow_instance(

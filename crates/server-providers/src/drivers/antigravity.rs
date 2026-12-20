@@ -166,6 +166,7 @@ impl Driver for AntigravityDriver {
             snapshot_omits_display_name: false,
             has_default_instance: true,
             enabled_by_default: false,
+            receives_custom_skills: true,
         }
     }
 

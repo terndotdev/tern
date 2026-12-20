@@ -17,6 +17,7 @@ use tern_server_claude::model::catalog::{CatalogModel, CatalogModelInfo};
 use tern_server_claude::pipe::ClaudeSdk;
 use tern_server_claude::usage::limits::ScopedLimitNames;
 use tern_server_codex::{CodexAdapter, CodexHost};
+use tern_server_provider::custom_skills;
 use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_provider::mcp_sessions::{McpSessionConfig, McpSessions};
 use tern_server_provider::{EventSink, ProviderAdapter, Registry};
@@ -60,6 +61,7 @@ pub(super) fn registry(
             prepare_managed: hooks.prepare_managed,
             release_managed: hooks.release_managed,
             publish_account: hooks.publish_account,
+            skill_roots: custom_skills::extra_roots(&own.state_dir()),
         },
         sink,
     );
@@ -143,6 +145,7 @@ fn acp_host(own: &Arc<Own>, environment: &HostEnvironment, started: &Started) ->
             host: started.antigravity.sessions(),
             attachments_dir: own.assets.attachments_dir().into(),
             server_version: crate::store::baseline::SERVER_VERSION.to_owned(),
+            custom_skills_root: Some(custom_skills::root(&own.state_dir())),
         })],
     }
 }
@@ -165,6 +168,7 @@ fn claude_host(
         sdk: started.claude.clone(),
         homes: started.claude_homes.clone(),
         attachments_dir: own.assets.attachments_dir().into(),
+        custom_skills_root: custom_skills::root(&own.state_dir()),
     })
 }
 
@@ -179,6 +183,7 @@ struct OwnClaude {
     sdk: Arc<dyn ClaudeSdk>,
     homes: Arc<Homes>,
     attachments_dir: PathBuf,
+    custom_skills_root: PathBuf,
 }
 
 impl OwnClaude {
@@ -240,6 +245,10 @@ impl ClaudeHost for OwnClaude {
 
     fn attachments_dir(&self) -> PathBuf {
         self.attachments_dir.clone()
+    }
+
+    fn custom_skills_root(&self) -> Option<PathBuf> {
+        Some(self.custom_skills_root.clone())
     }
 
     fn resolve_attachment_path(&self, attachment: &Value) -> Option<String> {

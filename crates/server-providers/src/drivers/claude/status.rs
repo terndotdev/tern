@@ -38,6 +38,7 @@ pub struct Lists {
     pub models: Vec<Value>,
     pub update_required: Vec<Value>,
     pub slash_commands: Vec<Value>,
+    pub skills: Vec<Value>,
 }
 
 /// `buildServerProvider` with Claude's presentation; the instance's identity is stamped later.
@@ -69,7 +70,7 @@ pub fn provider(enabled: bool, checked_at: &str, lists: Lists, probe: Probe) -> 
         );
     }
     snapshot.insert("slashCommands".into(), Value::Array(lists.slash_commands));
-    snapshot.insert("skills".into(), json!([]));
+    snapshot.insert("skills".into(), Value::Array(lists.skills));
     if let Some(limits) = probe.usage_limits {
         snapshot.insert("usageLimits".into(), limits);
     }

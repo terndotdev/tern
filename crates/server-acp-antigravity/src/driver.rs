@@ -20,6 +20,11 @@ pub struct AntigravityFlavorDriver {
     pub attachments_dir: PathBuf,
     /// The server's version, which the agent's `clientInfo` carries.
     pub server_version: String,
+    /// The folder of the skills the user writes in tern
+    /// (`tern_server_provider::custom_skills::root`), which a session takes as an additional
+    /// directory while it holds one: agy reads the `.agents/skills` in it. `None` where there is
+    /// none.
+    pub custom_skills_root: Option<PathBuf>,
 }
 
 impl FlavorDriver for AntigravityFlavorDriver {
@@ -45,7 +50,8 @@ impl FlavorDriver for AntigravityFlavorDriver {
             self.host.clone(),
             self.attachments_dir.display().to_string(),
             self.server_version.clone(),
-        );
+        )
+        .with_custom_skills(self.custom_skills_root.clone());
         Some((local, Arc::new(flavor)))
     }
 }

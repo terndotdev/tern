@@ -354,6 +354,9 @@ pub struct OptionsInput<'a> {
     /// prompt and granted as directories.
     pub workspace: Option<&'a Value>,
     pub attachments_dir: Option<&'a str>,
+    /// The folder of the skills the user writes in tern, whose `.claude/skills` Claude reads as
+    /// an additional directory's.
+    pub custom_skills_dir: Option<&'a str>,
     pub settings: Option<&'a InstanceSettings>,
     pub prompt_suggestions: bool,
     pub sdk_settings: Option<SdkSettings>,
@@ -657,6 +660,9 @@ pub fn query_start(input: &OptionsInput<'_>) -> QueryStart {
     if let Some(dir) = input.attachments_dir {
         directories.push(json!(dir));
     }
+    if let Some(dir) = input.custom_skills_dir {
+        directories.push(json!(dir));
+    }
     if let Some(settings) = input.settings {
         directories.extend(
             cli_args::add_directories(&settings.launch_args)
@@ -730,6 +736,7 @@ mod tests {
             cwd: Some("/workspace"),
             workspace: None,
             attachments_dir: None,
+            custom_skills_dir: None,
             settings,
             prompt_suggestions: false,
             sdk_settings: None,
@@ -818,6 +825,7 @@ mod tests {
         let start = query_start(&OptionsInput {
             workspace: Some(&workspace),
             attachments_dir: Some("/attachments"),
+            custom_skills_dir: Some("/userdata/skills"),
             ..input(&selection, Some(&settings))
         });
         assert_eq!(
@@ -826,6 +834,7 @@ mod tests {
                 "/workspace",
                 "/repos/api",
                 "/attachments",
+                "/userdata/skills",
                 "../apps",
                 "../lib",
                 "/shared"

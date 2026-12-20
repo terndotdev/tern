@@ -35,6 +35,7 @@ use tern_server_codex::provider::oauth::{ChatGptAuth, Endpoints};
 use tern_server_codex::provider::settings::{HomeLayout, Settings};
 use tern_server_codex::provider::status::Identity;
 use tern_server_codex::{ExistingSpawn, ManagedSpawn, managed_token};
+use tern_server_provider::custom_skills;
 use tern_server_provider::instance_environment::merge_instance_environment;
 
 use crate::auth::AuthFlow;
@@ -485,6 +486,7 @@ impl Driver for CodexDriver {
             snapshot_omits_display_name: false,
             has_default_instance: true,
             enabled_by_default: true,
+            receives_custom_skills: true,
         }
     }
 
@@ -577,7 +579,11 @@ impl Driver for CodexDriver {
                 identity: identity(&resolved.layout),
                 enabled: input.enabled,
                 resolved,
-                helper: Helper::new(cwd.clone(), host.server_version.clone()),
+                helper: Helper::new(
+                    cwd.clone(),
+                    host.server_version.clone(),
+                    custom_skills::extra_roots(&host.state_dir),
+                ),
                 host: host.clone(),
                 cwd,
             });

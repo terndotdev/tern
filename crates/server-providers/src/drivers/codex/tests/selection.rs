@@ -130,6 +130,7 @@ async fn the_first_turn_after_selection_uses_the_new_registration() {
                 codex_instance(&release).unwrap().release_managed(&lease)
             }),
             publish_account: Arc::new(|_, _| {}),
+            skill_roots: Vec::new(),
         },
         sink,
     );
