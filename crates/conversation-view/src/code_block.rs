@@ -57,12 +57,21 @@ struct Unwrapped(HashSet<(SharedString, usize)>);
 
 impl Global for Unwrapped {}
 
+/// The language a fence draws under, upstream's `extractFenceLanguage`: the
+/// one it names, or plain text for a bare fence, so its header still shows
+/// a badge and its code stays uncolored.
+fn fence_language(lang: Option<&str>) -> String {
+    lang.filter(|lang| !lang.trim().is_empty())
+        .unwrap_or("text")
+        .to_owned()
+}
+
 /// Takes a code fence out of the Markdown, for [`render`] to draw.
 pub fn parse(node: &markdown_ast::Node, parse: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
     let markdown_ast::Node::Code(code) = node else {
         return None;
     };
-    let lang = code.lang.clone().unwrap_or_default();
+    let lang = fence_language(code.lang.as_deref());
     let source = parse.node_source(node).unwrap_or_default().to_owned();
     let fence = Fence {
         command: runnable_command(&lang, &code.value, &source),
@@ -351,6 +360,7 @@ fn short_name(lang: &str) -> Option<SharedString> {
         "css" => "CSS",
         "diff" | "patch" => "DIFF",
         "markdown" | "md" => "MD",
+        "text" | "plaintext" | "txt" => "TXT",
         other => {
             return Some(
                 other
@@ -451,7 +461,7 @@ fn fenced(fence: &Fence) -> SharedString {
 
 #[cfg(test)]
 mod tests {
-    use super::runnable_command;
+    use super::{fence_language, runnable_command, short_name};
 
     fn command(lang: &str, code: &str, source: &str) -> Option<String> {
         runnable_command(lang, code, source)
@@ -496,5 +506,23 @@ mod tests {
             None
         );
         assert_eq!(command("sh", "ls\u{200B}", "```sh\nls\u{200B}\n```"), None);
+    }
+
+    #[test]
+    fn plain_text_fences_show_txt() {
+        for lang in ["text", "plaintext", "txt", "Text"] {
+            assert_eq!(short_name(lang).as_deref(), Some("TXT"));
+        }
+    }
+
+    #[test]
+    fn a_bare_fence_is_plain_text_with_no_run_button() {
+        for lang in [None, Some(""), Some("  ")] {
+            let lang = fence_language(lang);
+            assert_eq!(lang, "text");
+            assert_eq!(short_name(&lang).as_deref(), Some("TXT"));
+            assert_eq!(command(&lang, "ls", "```\nls\n```"), None);
+        }
+        assert_eq!(fence_language(Some("bash")), "bash");
     }
 }
