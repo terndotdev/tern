@@ -16,7 +16,9 @@ use serde_json::{Map, Value, json};
 use tern_server_projection_model::thread::{Thread, Unreadable};
 use tern_server_wire::time::iso;
 
-use super::{Progress, Record, ordinal, source_point_order, subagent_thread_title, text};
+use super::{
+    Progress, Record, delivery_value, ordinal, source_point_order, subagent_thread_title, text,
+};
 use crate::threads::control;
 use crate::threads::plan::{Effect, Event, Plan, Refusal};
 use crate::turns::schemas;
@@ -37,6 +39,9 @@ pub struct Request {
     pub completion_wake: Option<String>,
     pub created_by: String,
     pub creation_source: String,
+    /// The user started it beside the parent (`subagent.start`): no run of the parent delegates
+    /// it, so it has no parent run or node and its end wakes no agent.
+    pub started: bool,
 }
 
 impl Request {
@@ -68,7 +73,48 @@ impl Request {
             completion_wake: text("completionWake"),
             created_by: text("createdBy").unwrap_or_else(|| "agent".to_owned()),
             creation_source: text("creationSource").unwrap_or_else(|| "mcp".to_owned()),
+            started: false,
         })
+    }
+
+    /// `subagent.start`, as a client sends it: the parent thread, the model, the modes and the
+    /// first message (`text`), with an optional title. The first message is the task.
+    pub fn decode_started(input: &Value) -> Option<Self> {
+        let text = |key: &str| {
+            input[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        let model_selection = input
+            .get("modelSelection")
+            .filter(|model| model["instanceId"].is_string() && model["model"].is_string())?;
+        Some(Self {
+            command_id: text("commandId")?,
+            parent_thread_id: text("parentThreadId")?,
+            parent_run_id: String::new(),
+            parent_node_id: String::new(),
+            task: text("text")?,
+            title: text("title"),
+            model_selection: model_selection.clone(),
+            runtime_mode: text("runtimeMode")?,
+            interaction_mode: text("interactionMode")?,
+            workspace_strategy: None,
+            completion_wake: None,
+            created_by: text("createdBy").unwrap_or_else(|| "user".to_owned()),
+            creation_source: text("creationSource").unwrap_or_else(|| "web".to_owned()),
+            started: true,
+        })
+    }
+
+    /// The command type its receipt records.
+    pub fn command_type(&self) -> &'static str {
+        if self.started {
+            "subagent.start"
+        } else {
+            "delegated_task.request"
+        }
     }
 
     pub fn instance_id(&self) -> &str {
@@ -283,7 +329,8 @@ fn task(request: &Request, ids: &Ids, driver: &str, at: &str) -> Record {
     task
 }
 
-/// The child's first message: it starts at once, or waits for the worktree its strategy asks.
+/// The child's first message: it starts at once, or waits for the worktree its strategy asks. One
+/// the user started a subagent with is the user's own, sent from no other thread.
 fn first_dispatch(request: &Request, ids: &Ids) -> Value {
     let mut dispatch = json!({
         "type": "message.dispatch",
@@ -300,6 +347,11 @@ fn first_dispatch(request: &Request, ids: &Ids) -> Value {
     if let Some(strategy) = &request.workspace_strategy {
         dispatch["dispatchMode"] = json!({ "type": "defer_start", "workspaceStrategy": strategy });
     }
+    if request.started
+        && let Some(dispatch) = dispatch.as_object_mut()
+    {
+        dispatch.remove("senderThreadId");
+    }
     dispatch
 }
 
@@ -314,15 +366,13 @@ pub fn decide<R: RequestReads>(
     ids: &Ids,
     now: i64,
 ) -> Result<Result<Decision, Refusal>, R::Error> {
+    if request.started {
+        return decide_started(reads, request, ids, now);
+    }
     let parent_id = request.parent_thread_id.as_str();
-    let parent = match reads.stored_thread(parent_id)? {
-        None => return Ok(Err(Refusal::Missing)),
-        Some(Err(_)) => {
-            return Ok(Err(Refusal::NotApplied(
-                "a thread whose stored payload Rust cannot write back exactly".to_owned(),
-            )));
-        }
-        Some(Ok(thread)) => thread,
+    let parent = match stored_parent(reads, parent_id)? {
+        Ok(parent) => parent,
+        Err(refusal) => return Ok(Err(refusal)),
     };
     let runs = reads.runs(parent_id)?;
     let not_active = || {
@@ -510,6 +560,119 @@ pub fn decide<R: RequestReads>(
         payload: transfer,
         ..Event::default()
     });
+    Ok(Ok(Decision {
+        plan: Plan {
+            events,
+            ..Plan::default()
+        },
+        child_effects: message_plan.effects,
+        cancel_unsettled: message_plan.cancel_unsettled,
+        child_run,
+    }))
+}
+
+/// The parent thread a request names, or why it cannot be read.
+fn stored_parent<R: ParentReads>(
+    reads: &mut R,
+    parent_id: &str,
+) -> Result<Result<Thread, Refusal>, R::Error> {
+    Ok(match reads.stored_thread(parent_id)? {
+        None => Err(Refusal::Missing),
+        Some(Err(_)) => Err(Refusal::NotApplied(
+            "a thread whose stored payload Rust cannot write back exactly".to_owned(),
+        )),
+        Some(Ok(thread)) => Ok(thread),
+    })
+}
+
+/// `subagent.start`: a subagent the user starts beside the parent thread. It is refused for a
+/// side chat, which has no subagents, and an instance with no driver. Then it writes the child
+/// thread, the task and the child's first message as any `message.dispatch` decides it. The task
+/// has no parent run, and its node is its own id, as no run's node holds it. Its delivery starts
+/// disposed, so its end wakes no agent of the parent.
+fn decide_started<R: RequestReads>(
+    reads: &mut R,
+    request: &Request,
+    ids: &Ids,
+    now: i64,
+) -> Result<Result<Decision, Refusal>, R::Error> {
+    let parent_id = request.parent_thread_id.as_str();
+    let parent = match stored_parent(reads, parent_id)? {
+        Ok(parent) => parent,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    if parent.deleted() || parent.archived() {
+        return Ok(Err(Refusal::Missing));
+    }
+    if parent
+        .get("lineage")
+        .is_some_and(|lineage| lineage["sideChat"] == true)
+    {
+        return Ok(Err(Refusal::Dispatch(
+            "A side chat cannot start a subagent.".to_owned(),
+        )));
+    }
+    let instance = request.instance_id().to_owned();
+    let driver = match reads.driver(&instance)? {
+        Ok(driver) => driver,
+        Err(cause) => return Ok(Err(Refusal::Dispatch(cause))),
+    };
+    let count = reads.task_count(parent_id)?;
+    let title = subagent_thread_title(
+        parent.text("title").unwrap_or_default(),
+        request.title.as_deref(),
+        &request.task,
+        count + 1,
+    );
+    let at = iso(now);
+    let Ok(child_payload) = Thread(child_thread(&parent, request, ids, &title, &at)).encode()
+    else {
+        return Ok(Err(Refusal::NotApplied(
+            "a thread Rust cannot write exactly".to_owned(),
+        )));
+    };
+    let mut task = task(request, ids, &driver, &at);
+    task.insert("runId".into(), Value::Null);
+    task.insert("parentNodeId".into(), json!(ids.task));
+    task.insert("completionDelivery".into(), delivery_value("disposed"));
+    let mut events = vec![
+        Event {
+            kind: "thread.created",
+            thread_id: ids.child.clone(),
+            driver: Some(driver.clone()),
+            provider_instance_id: Some(instance.clone()),
+            occurred_at: at.clone(),
+            thread: Some(child_payload.clone()),
+            payload: child_payload.clone(),
+            ..Event::default()
+        },
+        Event {
+            kind: "subagent.updated",
+            thread_id: parent_id.to_owned(),
+            node_id: Some(ids.task.clone()),
+            driver: Some(driver),
+            provider_instance_id: Some(instance),
+            occurred_at: at,
+            payload: task,
+            ..Event::default()
+        },
+    ];
+    let message_plan = match reads.first_message(&child_payload, &first_dispatch(request, ids))? {
+        Ok(plan) => plan,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let Some(child_run) = message_plan
+        .events
+        .iter()
+        .find(|event| event.kind == "run.created" && event.thread_id == ids.child)
+        .map(|event| event.payload.clone())
+    else {
+        return Ok(Err(Refusal::Dispatch(format!(
+            "Subagent thread {} did not create a run.",
+            ids.child
+        ))));
+    };
+    events.extend(message_plan.events);
     Ok(Ok(Decision {
         plan: Plan {
             events,

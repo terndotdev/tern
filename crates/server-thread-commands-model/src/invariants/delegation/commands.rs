@@ -543,6 +543,7 @@ fn invariant_a_message_to_a_child_continues_only_an_open_task() {
                 "childThreadId": *draw.pick(&["child", "child", "child", "other"]),
                 "result": if draw.below(2) == 0 { Value::Null } else { json!("done") },
                 "cancelledRunId": if draw.below(4) == 0 { json!("x") } else { Value::Null },
+                "createdBy": if draw.below(4) == 0 { json!("user") } else { json!("agent") },
             }))
         };
         store.tasks.insert(
@@ -602,6 +603,8 @@ fn invariant_a_message_to_a_child_continues_only_an_open_task() {
             })
         };
         let open = |task: &Record| task["result"].is_null() && task["cancelledRunId"].is_null();
+        // A subagent the user started keeps every message on its one task.
+        let by_user = |task: &Record| task["createdBy"] == "user";
         let eligible = child.0["lineage"]["parentThreadId"].is_string()
             && child.0["forkedFrom"]["type"] == "node"
             && (source.is_some() || allowed(&message, "parent"));
@@ -615,7 +618,8 @@ fn invariant_a_message_to_a_child_continues_only_an_open_task() {
         match &chosen {
             None => {}
             Some(Owner::Original) => {
-                assert!(open(linked("O").unwrap()), "case {case}");
+                let original = linked("O").unwrap();
+                assert!(open(original) || by_user(original), "case {case}");
                 assert!(!read_runs);
             }
             Some(Owner::Continue(id)) => {
@@ -646,6 +650,9 @@ fn invariant_a_message_to_a_child_continues_only_an_open_task() {
         }
         if linked("O").is_none() {
             assert!(chosen.is_none(), "case {case}");
+        }
+        if linked("O").is_some_and(by_user) {
+            assert!(matches!(chosen, Some(Owner::Original)), "case {case}");
         }
     }
 }

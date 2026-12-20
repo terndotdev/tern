@@ -636,6 +636,93 @@ mod tests {
             .pop()
     }
 
+    /// Starts a subagent of the coordinator as the user does from the panel (`subagent.start`).
+    fn start(db: &Database, command: &str) -> (String, String) {
+        let request = Request::decode_started(&json!({
+            "commandId": command, "parentThreadId": COORDINATOR, "text": "Check the tests",
+            "modelSelection": { "instanceId": "claude", "model": "claude-opus" },
+            "runtimeMode": "auto", "interactionMode": "default",
+        }))
+        .unwrap();
+        let settings = json!({ "providerInstances": { "claude": { "driver": "claudeAgent", "enabled": true } } });
+        let written = db
+            .write(|transaction| write(transaction, &request, &settings, &Claude))
+            .unwrap()
+            .unwrap()
+            .0;
+        (written.delegated.task_id, written.delegated.child_thread_id)
+    }
+
+    #[test]
+    fn a_subagent_the_user_started_wakes_no_agent_when_it_ends() {
+        // The parent's run is under way, which would take an agent's delegated result.
+        let parent = coordinator(steers(), "running", "running");
+        let (task_id, child) = start(&parent.db, "user-1");
+        // The app shows the thread and its first message under the ids it derives from its
+        // command, before the server lists them.
+        let command = tern_protocol::ids::CommandId("user-1".into());
+        let thread = tern_protocol::command::started_subagent_thread(&command);
+        let message = tern_protocol::command::started_subagent_message(&command);
+        assert_eq!(
+            (child.clone(), ids::delegated_task_message("user-1")),
+            (thread.0, message.0)
+        );
+        let started = task(&parent.db, &task_id);
+        assert_eq!(
+            (
+                &started["origin"],
+                &started["createdBy"],
+                &started["runId"],
+                &started["completionDelivery"]["state"],
+            ),
+            (
+                &json!("app_owned"),
+                &json!("user"),
+                &Value::Null,
+                &json!("disposed")
+            )
+        );
+        end_child(&parent.db, &child, "completed", "The tests pass.");
+        let finalized = finalize_now(&parent.db, &child).unwrap();
+        assert!(finalized.offer.is_none());
+        let ended = task(&parent.db, &task_id);
+        assert_eq!(
+            (
+                &ended["status"],
+                &ended["result"],
+                &ended["completionDelivery"]["state"]
+            ),
+            (
+                &json!("completed"),
+                &json!("The tests pass."),
+                &json!("disposed")
+            )
+        );
+        assert!(parent_run(&parent.db).get("delegatedCompletion").is_none());
+
+        // The user's next message continues the same task and starts none that would wake the
+        // parent.
+        use super::super::followup::{Owner, owner};
+        let mut follow_up =
+            super::super::follow::wake_message("follow-up".into(), "previous", &json!(1), &[]);
+        follow_up.delegated_completion = None;
+        follow_up.created_by = "user".into();
+        follow_up.creation_source = "web".into();
+        follow_up.sender_thread_id = None;
+        parent
+            .db
+            .write(|tx| {
+                let thread = read_child(tx, &child)?.unwrap().thread;
+                let runs = runs_of(tx, &child)?;
+                assert!(matches!(
+                    owner(tx, &thread, &follow_up, &runs, None)?,
+                    Some(Owner::Original)
+                ));
+                Ok::<_, rusqlite::Error>(())
+            })
+            .unwrap();
+    }
+
     #[test]
     fn notification_ownership_checks_only_the_latest_tag_after_the_original_result() {
         use super::super::followup::{Owner, owner};

@@ -628,6 +628,7 @@ pub fn with_client_provenance(input: &Value) -> Value {
             | "thread.fork"
             | "thread.merge_back"
             | "delegated_task.request"
+            | "subagent.start"
     ) {
         return command;
     }
@@ -712,6 +713,9 @@ impl Threads {
     /// (`withCreationProvenance`), then dispatched.
     pub async fn dispatch_from_client(self: &Arc<Self>, input: &Value) -> Answer {
         let input = with_client_provenance(input);
+        if input["type"] == "subagent.start" {
+            return self.start_subagent(&input).await;
+        }
         if let Some((source, message)) = restart_continuation(&input)
             && let Ok(command) = command::decode(&message)
             && let Kind::Message(sent) = &command.kind

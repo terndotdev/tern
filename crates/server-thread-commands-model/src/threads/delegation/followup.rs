@@ -121,6 +121,11 @@ pub fn owner<R: FollowUpReads>(
     else {
         return Ok(None);
     };
+    // A subagent the user started belongs to no run of the parent: every message continues its
+    // one task, and none starts a follow-up that would wake the parent's agent.
+    if at(original, "createdBy") == "user" {
+        return Ok(Some(Owner::Original));
+    }
     let open = |task: &Record| at(task, "result").is_null() && at(task, "cancelledRunId").is_null();
     // A notification stays with the original until its result is stored.
     // An explicit continuation always follows its own source.

@@ -175,6 +175,7 @@ fn sends_sign_out_prompt(tag: &str, payload: &Value) -> bool {
                 && is_sign_out(payload["text"].as_str(), payload.get("attachments"))
         }
         Some("delegated_task.request") => is_sign_out(payload["task"].as_str(), None),
+        Some("subagent.start") => is_sign_out(payload["text"].as_str(), None),
         _ => false,
     }
 }
