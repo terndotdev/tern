@@ -192,6 +192,11 @@ fn templates(versions: &[u32]) -> Templates {
         version: 1,
         plan: broken,
     });
+    all.push(Template {
+        workflow: "approval",
+        version: 1,
+        plan: question_tests::approval,
+    });
     Templates::new(all)
 }
 
@@ -788,3 +793,6 @@ fn a_paused_run_finishes_its_step_and_waits_for_its_resume() {
         assert_eq!(fake.called("ask"), 1);
     });
 }
+
+#[path = "questions_tests.rs"]
+mod question_tests;

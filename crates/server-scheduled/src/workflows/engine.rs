@@ -13,8 +13,11 @@
 //! - A failed retryable step pauses the run, which is resumed by itself after upstream's rests
 //!   ([`RESUME_AFTER`]), and waits for a person once they are used up. Any other failure waits
 //!   for a person at once.
+//! - An ask step opens its question and lets go of the run, which waits until a person answers
+//!   or withdraws it ([`super::questions`]); the answer is the step's checkpoint, and the run goes
+//!   on from it however many restarts come between.
 //! - Turned off, the engine starts nothing: a run lets the step it is running finish, then pauses.
-//!   Existing runs are kept as they are.
+//!   Existing runs are kept as they are, and their questions can still be answered.
 //!
 //! Plans come only from tern's own templates ([`Templates`]), and their steps name built-in
 //! operations the [`Executor`] performs: nothing a client sends is run as a command or a script.
@@ -30,7 +33,8 @@ use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value};
 use tokio::sync::Notify;
 
-use super::plan::{End, Plan, PlanError, PlanStep, Target};
+use super::plan::{Ask, End, Plan, PlanError, PlanStep, Target};
+use super::questions::{self, Answer, Question, QuestionError, Respondent};
 use super::store::{StoreError, WorkflowStore};
 use super::{
     Activity, NewRun, Outcome, Run, RunStatus, RunSummary, Step, StepKind, StepStatus, StepThread,
@@ -392,6 +396,10 @@ impl Engine {
 
     /// Ends a run as cancelled, for good, and stops the step it is running.
     pub async fn cancel(&self, run_id: &str) -> Result<(), EngineError> {
+        Ok(self.cancelled(run_id).await?)
+    }
+
+    async fn cancelled(&self, run_id: &str) -> Result<(), StoreError> {
         let id = run_id.to_owned();
         let stopped = self
             .store
@@ -413,6 +421,94 @@ impl Engine {
         Ok(())
     }
 
+    /// Every open question of a run that has not ended, oldest first.
+    pub async fn questions(&self) -> Result<Vec<Question>, StoreError> {
+        self.store.blocking(|store| store.questions()).await
+    }
+
+    /// Records `who`'s answer to the asking `id` of the run's step's question, and goes on with
+    /// the run. Returns the step's output, which says what was answered, by whom and when.
+    pub async fn answer(
+        self: &Arc<Self>,
+        run_id: &str,
+        step: &str,
+        id: &str,
+        answer: Answer,
+        who: Respondent,
+    ) -> Result<Value, QuestionError> {
+        let (run, name, asking) = (run_id.to_owned(), step.to_owned(), id.to_owned());
+        let output = self
+            .store
+            .blocking_with(move |store| {
+                store.question_answered(&run, &name, &asking, &answer, &who)
+            })
+            .await?;
+        self.went_on(run_id);
+        Ok(output)
+    }
+
+    /// Withdraws the asking `id` of the run's step's question, which ends unanswered: the run
+    /// takes the plan's path for that, never one a choice takes. Returns the step's output.
+    pub async fn withdraw(
+        self: &Arc<Self>,
+        run_id: &str,
+        step: &str,
+        id: &str,
+        reason: Option<String>,
+        who: Respondent,
+    ) -> Result<Value, QuestionError> {
+        let (run, name, asking) = (run_id.to_owned(), step.to_owned(), id.to_owned());
+        let output = self
+            .store
+            .blocking_with(move |store| {
+                store.question_withdrawn(&run, &name, &asking, reason.as_deref(), &who)
+            })
+            .await?;
+        self.went_on(run_id);
+        Ok(output)
+    }
+
+    /// Cancels the run that asked the asking `id` of its step's question, as a person deciding
+    /// it can: the run ends for good, and nothing its question guards is done.
+    pub async fn cancel_asked(
+        &self,
+        run_id: &str,
+        step: &str,
+        id: &str,
+        who: &Respondent,
+    ) -> Result<(), QuestionError> {
+        questions::person(who)?;
+        let (run, name) = (run_id.to_owned(), step.to_owned());
+        let open = self
+            .store
+            .blocking(move |store| store.question(&run, &name))
+            .await?;
+        match open {
+            Some(question) if question.id == id => {}
+            Some(_) => {
+                return Err(QuestionError::Stale {
+                    run_id: run_id.to_owned(),
+                    step: step.to_owned(),
+                });
+            }
+            None => {
+                return Err(QuestionError::NotAsked {
+                    run_id: run_id.to_owned(),
+                    step: step.to_owned(),
+                });
+            }
+        }
+        Ok(self.cancelled(run_id).await?)
+    }
+
+    /// Goes on with a run whose question was decided, while workflows are on; once they are
+    /// turned on otherwise, as the sweep finds it.
+    fn went_on(self: &Arc<Self>, run_id: &str) {
+        if self.enabled() {
+            self.drive(run_id.to_owned());
+        }
+    }
+
     /// When a paused run is resumed by itself, if it is.
     pub fn resumes_at(summary: &RunSummary) -> Option<Timestamp> {
         if summary.status != RunStatus::Paused || summary.held {
@@ -431,6 +527,10 @@ impl Engine {
         if !self.enabled() {
             return Ok(());
         }
+        // Questions past their deadline end unanswered first, so their runs go on below.
+        self.store
+            .blocking(|store| store.questions_expired())
+            .await?;
         let runs = self.store.blocking(|store| store.unfinished()).await?;
         let now = self.store.now();
         for run in runs {
@@ -625,6 +725,9 @@ impl Engine {
                 return Ok(false);
             }
         };
+        if let Some(ask) = &step.ask {
+            return self.ask(&run, step, ask, &outputs, &steps).await;
+        }
         let record = steps.into_iter().find(|record| record.name == step.id);
         let call = |attempt, thread| StepCall {
             run_id: run_id.to_owned(),
@@ -681,6 +784,36 @@ impl Engine {
         };
         self.record(run_id, step, attempt, outcome).await?;
         Ok(true)
+    }
+
+    /// Opens the ask step's question, unless it is open already, and lets go of the run until it
+    /// is decided.
+    async fn ask(
+        &self,
+        run: &Run,
+        step: &PlanStep,
+        ask: &Ask,
+        outputs: &HashMap<String, Value>,
+        steps: &[Step],
+    ) -> Result<bool, StoreError> {
+        let run_id = &run.summary.id;
+        let request = match questions::request(ask, &run.input, outputs, steps) {
+            Ok(request) => request,
+            Err(why) => {
+                let detail = format!(
+                    "Step {} cannot ask its question, because {why}. This is a problem in tern: \
+                     cancel the run, and report the problem.",
+                    step.id
+                );
+                self.paused(run_id, detail, true).await?;
+                return Ok(false);
+            }
+        };
+        let (id, name) = (run_id.clone(), step.id.clone());
+        self.store
+            .blocking(move |store| store.question_asked(&id, &name, &request))
+            .await?;
+        Ok(false)
     }
 
     /// Records how the step's attempt ended, pausing the run when it did not complete.
