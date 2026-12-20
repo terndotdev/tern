@@ -101,7 +101,7 @@ impl Database {
         if let Err(mismatch) = check(&connection).map_err(sqlite)? {
             return Err(OpenError::Mismatch(path, mismatch));
         }
-        ensure_project_defaults_columns(&connection).map_err(sqlite)?;
+        ensure_tern_columns(&connection).map_err(sqlite)?;
         refresh_statistics(&connection).map_err(sqlite)?;
         Ok(Self {
             path,
@@ -247,24 +247,24 @@ fn check(connection: &Connection) -> rusqlite::Result<Result<(), Mismatch>> {
     result
 }
 
-/// tern's additions are installed after the baseline check and leave its
-/// recorded migration ledger intact.
-fn ensure_project_defaults_columns(connection: &Connection) -> rusqlite::Result<()> {
+/// tern's additions, installed after the baseline check so its recorded ledger stays intact: a
+/// project's defaults, and a workflow step's checkpoint (`server-scheduled`'s `workflows::store`).
+const TERN_COLUMNS: [(&str, &str); 3] = [
+    ("projection_projects", "tern_fallback_model_selection_json"),
+    ("projection_projects", "tern_default_runtime_mode"),
+    ("workflow_steps", "tern_checkpoint_json"),
+];
+
+fn ensure_tern_columns(connection: &Connection) -> rusqlite::Result<()> {
     let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
-    for column in [
-        "tern_fallback_model_selection_json",
-        "tern_default_runtime_mode",
-    ] {
+    for (table, column) in TERN_COLUMNS {
         let exists: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('projection_projects') WHERE name = ?1)",
-            [column],
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+            [table, column],
             |row| row.get(0),
         )?;
         if !exists {
-            transaction.execute(
-                &format!("ALTER TABLE projection_projects ADD COLUMN {column} TEXT"),
-                [],
-            )?;
+            transaction.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"), [])?;
         }
     }
     transaction.commit()
@@ -328,39 +328,81 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn project_defaults_upgrade_preserves_an_existing_projects_data() {
-        let dir = tempfile::tempdir().unwrap();
-        let connection = Connection::open(dir.path().join(FILE_NAME)).unwrap();
+    /// A file at the baseline, given the tern columns of `installed` as an older tern did, with
+    /// a project, a scheduled task with its run history, and a workflow step.
+    fn older_database(dir: &Path, installed: &[(&str, &str)]) {
+        let connection = Connection::open(dir.join(FILE_NAME)).unwrap();
         connection.execute_batch(SCHEMA).unwrap();
-        let model = r#"{"instanceId":"codex","model":"existing-model"}"#;
-        connection.execute(
-            "INSERT INTO projection_projects \
+        for (table, column) in installed {
+            connection
+                .execute(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"), [])
+                .unwrap();
+        }
+        connection
+            .execute_batch(
+                "INSERT INTO projection_projects \
              (project_id, title, workspace_root, created_at, updated_at, scripts_json, \
               default_model_selection_json, default_thread_env_mode) \
-             VALUES ('existing', 'Project', '/scratch/project', 'now', 'now', '[]', ?1, 'worktree')",
-            [model],
-        ).unwrap();
-        drop(connection);
-
-        for _ in 0..2 {
-            let db = Database::open(dir.path()).unwrap();
-            db.read(|tx| {
-                tx.query_row(
-                    "SELECT default_model_selection_json, default_thread_env_mode, \
-                     tern_fallback_model_selection_json, tern_default_runtime_mode \
-                     FROM projection_projects WHERE project_id = 'existing'",
-                    [],
-                    |row| {
-                        assert_eq!(row.get::<_, String>(0)?, model);
-                        assert_eq!(row.get::<_, String>(1)?, "worktree");
-                        assert_eq!(row.get::<_, Option<String>>(2)?, None);
-                        assert_eq!(row.get::<_, Option<String>>(3)?, None);
-                        Ok(())
-                    },
-                )
-            })
+             VALUES ('existing', 'Project', '/scratch/project', 'now', 'now', '[]', \
+                     '{\"instanceId\":\"codex\",\"model\":\"existing-model\"}', 'worktree'); \
+             INSERT INTO scheduled_tasks \
+             (task_id, title, prompt, enabled, schedule_json, project_id, \
+              workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode, \
+              created_by, creation_source, created_at, updated_at, next_run_at, last_run_at, \
+              last_run_status, last_run_error, run_count) \
+             VALUES ('task', 'Daily', 'Summarize', 1, '{\"type\":\"interval\"}', 'existing', \
+                     '{}', '{}', 'full-access', 'default', 'user', 'web', 'then', 'then', \
+                     'later', 'earlier', 'failed', 'Run was interrupted.', 3); \
+             INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at) \
+             VALUES ('run', 'ask', 'agent', 'completed', 2, 'then');",
+            )
             .unwrap();
+    }
+
+    #[test]
+    fn tern_columns_are_added_to_older_files_and_keep_their_data() {
+        // A file from before tern's columns, and one from before the workflow checkpoint.
+        for installed in [&TERN_COLUMNS[..0], &TERN_COLUMNS[..2]] {
+            let dir = tempfile::tempdir().unwrap();
+            older_database(dir.path(), installed);
+            // The second open finds every column already there.
+            for _ in 0..2 {
+                let db = Database::open(dir.path()).unwrap();
+                let kept = db
+                    .read(|tx| {
+                        tx.query_row(
+                            "SELECT p.default_model_selection_json, p.default_thread_env_mode, \
+                             p.tern_fallback_model_selection_json, p.tern_default_runtime_mode, \
+                             t.last_run_status, t.last_run_error, t.run_count, t.next_run_at, \
+                             s.status, s.attempts, s.tern_checkpoint_json \
+                             FROM projection_projects p, scheduled_tasks t, workflow_steps s \
+                             WHERE p.project_id = 'existing' AND t.task_id = 'task' \
+                               AND s.run_id = 'run'",
+                            [],
+                            |row| {
+                                Ok(format!(
+                                    "{} {} {:?} {:?} {} {} {} {} {} {} {:?}",
+                                    row.get::<_, String>(0)?,
+                                    row.get::<_, String>(1)?,
+                                    row.get::<_, Option<String>>(2)?,
+                                    row.get::<_, Option<String>>(3)?,
+                                    row.get::<_, String>(4)?,
+                                    row.get::<_, String>(5)?,
+                                    row.get::<_, i64>(6)?,
+                                    row.get::<_, String>(7)?,
+                                    row.get::<_, String>(8)?,
+                                    row.get::<_, i64>(9)?,
+                                    row.get::<_, Option<String>>(10)?,
+                                ))
+                            },
+                        )
+                    })
+                    .unwrap();
+                assert_eq!(
+                    kept,
+                    r#"{"instanceId":"codex","model":"existing-model"} worktree None None failed Run was interrupted. 3 later completed 2 None"#
+                );
+            }
         }
     }
 
