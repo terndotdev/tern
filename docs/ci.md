@@ -51,6 +51,7 @@ Each job says what it guarantees once it passes.
 - **server**: `tern-server` and its `tern-server-*` crates pass clippy with `-D warnings` and every test on Linux (`cargo nextest`, then the doc tests), and then `tern-server`'s tests that need Node pass with Node 26.13.1 and the Claude adapter's packages installed in `bridge/` ([Tests that need Node](#tests-that-need-node)). They do not use GPUI, so this job needs no system libraries.
 - **client-clippy** and **client-test**: the other crates do the same on Linux, as two jobs side by side, with the system libraries GPUI's Linux backend links against (`scripts/ci-gpui-packages.sh`, which installs them while the cache restores).
 - **macos** (`.github/workflows/macos.yml`, which `ci.yml` calls): the whole workspace passes clippy with `-D warnings` on macOS, which compiles every `cfg(target_os = "macos")` block, and then the crates that have such code (`tern`, `tern-connections`, `tern-devices`, `tern-devices-view`, `tern-notifications-view`, `tern-ui`, `tern-server-files`) pass their tests on macOS, with `TERN_KEYCHAIN=off`. It does not run on pushes to `main` ([When jobs run](#when-jobs-run)).
+- **windows-clippy** and **windows-test**: the whole workspace passes clippy with `-D warnings` on Windows 11 x86_64 (`windows-latest`), which compiles every `cfg(windows)` block, and every test passes there with `cargo nextest` and `TERN_KEYCHAIN=off`, as two jobs side by side. Git checks out text there without CRLF line ends, since the fixtures and the formatter read bytes. What Windows lacks so far says so plainly instead of running (#1167). Tests that check what only Unix has (file modes, links any user can make, signals, shell-script stand-ins) are gated on `cfg(unix)` one by one.
 - **bridge**: tern's Claude adapter (`bridge/`), with Node 26.13.1, its pinned packages and no upstream:
 	- it type checks with its pinned TypeScript and its tests pass (`scripts/check-bridge.sh`, which installs with `npm ci --omit=optional`);
 	- it packs with exactly the files it should and no Claude Agent SDK, and the pack answers `initialize` without an SDK, then with the pinned one named in `TERN_CLAUDE_SDK`, and exits on `shutdown` (`scripts/bundle-bridge.sh`, which runs `bridge/scripts/check-pack.mjs`);
@@ -88,8 +89,8 @@ A push to `main` runs every job in `ci.yml` but **macos**: the merge queue alrea
 | The change touches | Jobs |
 | --- | --- |
 | `docs/`, Markdown files (the issue and pull request templates too), the README's images in `.github/readme/`, `LICENSE`, `.github/dependabot.yml`, `.gitignore`, `scripts/bundle-macos.sh` | none; `check` passes at once |
-| `crates/server`, `crates/server-*` | lint, server, macos, bridge |
-| any other crate | lint, client-clippy, client-test, macos |
+| `crates/server`, `crates/server-*` | lint, server, macos, windows-clippy, windows-test, bridge |
+| any other crate | lint, client-clippy, client-test, macos, windows-clippy, windows-test |
 | `bridge/` | bridge, server |
 | `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | bridge |
 | `scripts/fetch-upstream.sh`, `UPSTREAM_REF` | none; only porting reads them |

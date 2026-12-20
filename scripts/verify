@@ -52,7 +52,7 @@ spec.loader.exec_module(ci_changes)
 
 EDITION = "2024"
 # What ci.yml calls the jobs scripts/ci-changes.py names otherwise.
-CI_JOBS = {"client": ("client-clippy", "client-test")}
+CI_JOBS = {"client": ("client-clippy", "client-test"), "windows": ("windows-clippy", "windows-test")}
 
 # Left out of the tests' environment: they lead past the scratch HOME to a
 # person's own settings, accounts and repository. A rebase's `--exec` sets
