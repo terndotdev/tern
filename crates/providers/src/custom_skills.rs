@@ -1,0 +1,270 @@
+//! The skills the user writes in tern (`customSkills` in a server's settings): a skill as the
+//! settings' form edits it, the settings patch that saves it, and which agents get it.
+//!
+//! The rules are the server's (`crates/server-store/src/settings/custom_skills.rs`), the Agent
+//! Skills ones Claude Code and Codex read `SKILL.md` by, checked here so the form says what is
+//! wrong before the server refuses it.
+
+use std::collections::BTreeMap;
+
+use tern_protocol::server::ServerProvider;
+use tern_protocol::skills::CustomSkill;
+
+/// The longest name, in characters.
+pub const NAME_MAX: usize = 64;
+/// The longest description, in characters.
+pub const DESCRIPTION_MAX: usize = 1024;
+/// The longest instructions, in characters.
+pub const INSTRUCTIONS_MAX: usize = 100_000;
+
+/// Whether a provider of `driver` gets the skills: the server hands its folder to every Claude
+/// session as an additional directory and to every Codex app-server as a skill root.
+/// Antigravity reads skills only from the user's own `~/.gemini`, which tern does not write.
+pub fn reaches(driver: Option<&str>) -> bool {
+    matches!(driver, Some("claudeAgent" | "codex"))
+}
+
+/// What keeps a draft from being saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    NameEmpty,
+    /// Not 1 to 64 lowercase letters, digits and single hyphens with none at either end.
+    NameInvalid,
+    /// Another skill written in tern has the name.
+    NameTaken,
+    /// The agent of this name already has a skill of its own by the name, which would hide
+    /// one of the two.
+    NameUsedBy(String),
+    DescriptionEmpty,
+    DescriptionTooLong,
+    InstructionsEmpty,
+    InstructionsTooLong,
+}
+
+/// A skill as the form edits it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Draft {
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+}
+
+impl Draft {
+    /// The skill saved as `name`, to edit.
+    pub fn from_saved(name: &str, skill: &CustomSkill) -> Self {
+        Self {
+            name: name.to_owned(),
+            description: skill.description.clone(),
+            instructions: skill.instructions.clone(),
+        }
+    }
+
+    /// The patch that saves the draft over the one saved as `editing`, `None` for a new skill:
+    /// the skill under its name, and its old name removed when it was renamed. `saved` are the
+    /// skills written in tern, and `providers` the server's agents with the skills they list.
+    pub fn patch(
+        &self,
+        editing: Option<&str>,
+        saved: &BTreeMap<String, CustomSkill>,
+        providers: &[ServerProvider],
+    ) -> Result<BTreeMap<String, Option<CustomSkill>>, Problem> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err(Problem::NameEmpty);
+        }
+        if !valid_name(name) {
+            return Err(Problem::NameInvalid);
+        }
+        let renamed = editing != Some(name);
+        if renamed {
+            if saved.contains_key(name) {
+                return Err(Problem::NameTaken);
+            }
+            // A skill written in tern shows in the lists of the agents that get it, so only a
+            // name tern does not hold is an agent's own.
+            if let Some(agent) = providers.iter().find(|provider| {
+                provider.enabled && provider.skills.iter().any(|skill| skill.name == name)
+            }) {
+                let agent = agent
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| agent.instance_id.clone());
+                return Err(Problem::NameUsedBy(agent));
+            }
+        }
+        let description = self.description.trim();
+        if description.is_empty() {
+            return Err(Problem::DescriptionEmpty);
+        }
+        if description.chars().count() > DESCRIPTION_MAX {
+            return Err(Problem::DescriptionTooLong);
+        }
+        let instructions = self.instructions.trim();
+        if instructions.is_empty() {
+            return Err(Problem::InstructionsEmpty);
+        }
+        if instructions.chars().count() > INSTRUCTIONS_MAX {
+            return Err(Problem::InstructionsTooLong);
+        }
+        let skill = CustomSkill {
+            description: description.to_owned(),
+            instructions: instructions.to_owned(),
+        };
+        let mut patch = BTreeMap::from([(name.to_owned(), Some(skill))]);
+        if let Some(old) = editing.filter(|_| renamed) {
+            patch.insert(old.to_owned(), None);
+        }
+        Ok(patch)
+    }
+}
+
+/// 1 to 64 lowercase letters, digits and hyphens, with no hyphen at either end or two in a row:
+/// a name Claude Code and Codex read, and a folder name on every system.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= NAME_MAX
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn draft(name: &str) -> Draft {
+        Draft {
+            name: name.into(),
+            description: " Reviews a change. ".into(),
+            instructions: "\nRead the diff.\n".into(),
+        }
+    }
+
+    fn skill(text: &str) -> CustomSkill {
+        CustomSkill {
+            description: text.into(),
+            instructions: text.into(),
+        }
+    }
+
+    fn provider(name: &str, driver: &str, enabled: bool, skills: &[&str]) -> ServerProvider {
+        serde_json::from_value(json!({
+            "instanceId": driver,
+            "driver": driver,
+            "displayName": name,
+            "enabled": enabled,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "skills": skills.iter().map(|skill| json!({"name": skill, "enabled": true})).collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_name_is_a_folder_name_the_agents_read() {
+        for name in ["review", "a", "pr-2", &"a".repeat(64)] {
+            assert!(valid_name(name), "{name}");
+        }
+        for name in [
+            "Review",
+            "a b",
+            "-a",
+            "a-",
+            "a--b",
+            "a_b",
+            "a.b",
+            "../x",
+            "리뷰",
+            &"a".repeat(65),
+        ] {
+            assert!(!valid_name(name), "{name}");
+        }
+        assert_eq!(
+            draft(" ").patch(None, &BTreeMap::new(), &[]),
+            Err(Problem::NameEmpty)
+        );
+        assert_eq!(
+            draft("My Skill").patch(None, &BTreeMap::new(), &[]),
+            Err(Problem::NameInvalid)
+        );
+    }
+
+    #[test]
+    fn a_new_name_cannot_be_one_tern_or_an_agent_already_has() {
+        let saved = BTreeMap::from([("review".to_owned(), skill("x"))]);
+        let agents = [
+            provider("Claude", "claudeAgent", true, &["review", "notes"]),
+            provider("Off", "codex", false, &["ship"]),
+        ];
+        assert_eq!(
+            draft("review").patch(None, &saved, &agents),
+            Err(Problem::NameTaken)
+        );
+        assert_eq!(
+            draft("notes").patch(None, &saved, &agents),
+            Err(Problem::NameUsedBy("Claude".into()))
+        );
+        // A turned-off agent runs no skill, so its names are free.
+        assert!(draft("ship").patch(None, &saved, &agents).is_ok());
+        // Editing a skill keeps its name, which the agents list as tern's.
+        assert!(
+            draft("review")
+                .patch(Some("review"), &saved, &agents)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_rename_removes_the_old_name_and_text_is_trimmed() {
+        let saved = BTreeMap::from([("review".to_owned(), skill("x"))]);
+        let patch = draft("check").patch(Some("review"), &saved, &[]).unwrap();
+        assert_eq!(
+            patch,
+            BTreeMap::from([
+                (
+                    "check".to_owned(),
+                    Some(CustomSkill {
+                        description: "Reviews a change.".into(),
+                        instructions: "Read the diff.".into(),
+                    })
+                ),
+                ("review".to_owned(), None),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_skill_needs_a_description_and_instructions_within_limits() {
+        let check = |description: &str, instructions: &str| {
+            Draft {
+                name: "a".into(),
+                description: description.into(),
+                instructions: instructions.into(),
+            }
+            .patch(None, &BTreeMap::new(), &[])
+        };
+        assert_eq!(check(" ", "b"), Err(Problem::DescriptionEmpty));
+        assert_eq!(
+            check(&"x".repeat(1025), "b"),
+            Err(Problem::DescriptionTooLong)
+        );
+        assert_eq!(check("a", "\n"), Err(Problem::InstructionsEmpty));
+        assert_eq!(
+            check("a", &"x".repeat(100_001)),
+            Err(Problem::InstructionsTooLong)
+        );
+    }
+
+    #[test]
+    fn only_claude_and_codex_get_the_skills() {
+        assert!(reaches(Some("claudeAgent")));
+        assert!(reaches(Some("codex")));
+        assert!(!reaches(Some("antigravity")));
+        assert!(!reaches(None));
+    }
+}
