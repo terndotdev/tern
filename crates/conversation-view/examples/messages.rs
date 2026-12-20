@@ -215,8 +215,9 @@ impl chip_text::Host for Example {
         println!("Open {file_name}, the attachment {attachment}");
     }
 
-    fn open_link(href: &str, _: &mut Window, _: &mut App) {
-        println!("Open the link {href}");
+    fn open_link(href: &str, other_way: bool, _: &mut Window, _: &mut App) {
+        let way = if other_way { " the other way" } else { "" };
+        println!("Open the link {href}{way}");
     }
 }
 

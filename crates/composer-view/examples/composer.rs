@@ -203,7 +203,7 @@ impl card::Host for Example {
         cx.propagate();
     }
 
-    fn open_link(href: &str, _: &mut Window, cx: &mut App) {
+    fn open_link(href: &str, _: bool, _: &mut Window, cx: &mut App) {
         cx.open_url(href);
     }
 }

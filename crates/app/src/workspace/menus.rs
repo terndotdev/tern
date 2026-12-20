@@ -452,7 +452,7 @@ impl Workspace {
     ) {
         if thread_links::scheme_len(href.trim_start().as_bytes()).is_some() {
             match item {
-                LinkItem::OpenThread => self.open_link(href, window, cx),
+                LinkItem::OpenThread => self.open_link(href, false, window, cx),
                 LinkItem::CopyLink => copy_text(href, cx),
                 _ => {}
             }

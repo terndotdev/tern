@@ -107,7 +107,7 @@ impl chip_text::Host for ThreadView {
         cx.emit(ThreadViewEvent::OpenAttachment(attachment, file_name));
     }
 
-    fn open_link(href: &str, window: &mut Window, cx: &mut App) {
-        crate::workspace::open_link(href, window, cx)
+    fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App) {
+        crate::workspace::open_link(href, other_way, window, cx)
     }
 }
