@@ -11,6 +11,7 @@
 //! Which record owns what, and how a run's records change over its life, follow upstream's
 //! `workflows/WorkflowStore.ts`. The operations are in [`store`].
 
+pub mod plan;
 pub mod store;
 
 use jiff::Timestamp;
