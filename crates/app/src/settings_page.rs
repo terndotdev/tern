@@ -6,6 +6,7 @@
 //! same calls the menu items use, so the page and the menus stay in step
 //! whichever one the user changes.
 
+mod custom_skills;
 mod github_star;
 mod mcp_servers;
 pub(crate) mod new_thread_defaults;
@@ -66,6 +67,7 @@ enum Section {
     LocalServer,
     ScheduledTasks,
     Providers,
+    Skills,
     McpServers,
     Ai,
     UsageLimits,
@@ -117,6 +119,8 @@ enum Item {
     ScheduledTasks,
     /// The provider cards, which the section draws itself.
     Providers,
+    /// The skills written in tern, which the section draws itself.
+    Skills,
     /// The MCP servers, which the section draws itself.
     McpServers,
     /// Claude Code's card draws these too.
@@ -129,7 +133,7 @@ enum Item {
 }
 
 impl Section {
-    const ALL: [Section; 16] = [
+    const ALL: [Section; 17] = [
         Section::Appearance,
         Section::Chat,
         Section::Sidebar,
@@ -142,6 +146,7 @@ impl Section {
         Section::LocalServer,
         Section::ScheduledTasks,
         Section::Providers,
+        Section::Skills,
         Section::McpServers,
         Section::Ai,
         Section::UsageLimits,
@@ -163,6 +168,7 @@ impl Section {
             Section::LocalServer => t.section_local_server,
             Section::ScheduledTasks => scheduled_text(cx).section,
             Section::Providers => providers_text(cx).providers.section,
+            Section::Skills => custom_skills::text(cx).title,
             Section::McpServers => mcp_servers::text(cx).title,
             Section::Ai => t.section_ai,
             Section::UsageLimits => t.section_usage_limits,
@@ -185,6 +191,7 @@ impl Section {
             Section::LocalServer => Lucide::Server,
             Section::ScheduledTasks => Lucide::CalendarClock,
             Section::Providers => Lucide::Bot,
+            Section::Skills => Lucide::BookOpen,
             Section::McpServers => Lucide::Plug,
             Section::Ai => Lucide::Sparkles,
             Section::UsageLimits => Lucide::Gauge,
@@ -207,6 +214,7 @@ impl Section {
             Section::LocalServer => t.section_local_server_help,
             Section::ScheduledTasks => scheduled_text(cx).section_help,
             Section::Providers => providers_text(cx).providers.section_help,
+            Section::Skills => custom_skills::text(cx).help,
             Section::McpServers => mcp_servers::text(cx).help,
             Section::Ai => t.section_ai_help,
             Section::UsageLimits => t.section_usage_limits_help,
@@ -260,6 +268,7 @@ impl Section {
                 Item::ClaudeSwitchMode,
                 Item::ClaudeReturnToHigher,
             ],
+            Section::Skills => vec![Item::Skills],
             Section::McpServers => vec![Item::McpServers],
             Section::Ai => {
                 let mut items = vec![Item::Suggestions, Item::SkillsInSlashMenu, Item::FollowUp];
@@ -301,6 +310,7 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
                 Section::SourceControl,
                 Section::ScheduledTasks,
                 Section::Providers,
+                Section::Skills,
                 Section::McpServers,
                 Section::Ai,
                 Section::UsageLimits,
@@ -464,6 +474,10 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             providers_text(cx).providers.section_help,
             providers_text(cx).providers.keywords,
         ],
+        Item::Skills => {
+            let t = custom_skills::text(cx);
+            [t.title, t.help, t.keywords]
+        }
         Item::McpServers => {
             let t = mcp_servers::text(cx);
             [t.title, t.help, t.keywords]
@@ -514,6 +528,7 @@ pub struct SettingsPage {
     scheduled: Entity<ScheduledTasksView>,
     /// The providers section.
     providers: Entity<ProvidersView>,
+    skills: Entity<tern_providers_view::custom_skills::SkillsView>,
     mcp_servers: Entity<tern_conversation_view::mcp_servers::McpServersView>,
     source_control: Entity<tern_git_view::source_control::SourceControlView>,
     new_threads: Entity<tern_providers_view::new_thread_defaults::NewThreadsView>,
@@ -612,6 +627,7 @@ impl SettingsPage {
             git_cli,
             scheduled: cx.new(ScheduledTasksView::new),
             providers,
+            skills: custom_skills::view(cx),
             mcp_servers: mcp_servers::view(cx),
             source_control: source_control::view(window, cx),
             new_threads: new_thread_defaults::view(cx),
@@ -1207,6 +1223,7 @@ impl SettingsPage {
             Item::Shortcut(_)
             | Item::ScheduledTasks
             | Item::Providers
+            | Item::Skills
             | Item::McpServers
             | Item::SourceControl
             | Item::NewThreads
@@ -1320,6 +1337,8 @@ impl Render for SettingsPage {
                     vec![self.new_threads.clone().into_any_element()]
                 } else if section == Section::Providers {
                     vec![self.providers.clone().into_any_element()]
+                } else if section == Section::Skills {
+                    vec![self.skills.clone().into_any_element()]
                 } else if section == Section::McpServers {
                     vec![self.mcp_servers.clone().into_any_element()]
                 } else if section == Section::Shortcuts {
