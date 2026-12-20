@@ -1,0 +1,832 @@
+//! Carries out workflow runs, as upstream's `workflows/WorkflowEngine.ts` does on Effect's engine,
+//! from the records in [`super::store`].
+//!
+//! - A run follows the plan its template version builds from the run's inputs, and keeps that
+//!   version: a run resumed after tern was updated still follows the plan it started with, and a
+//!   run whose version this tern lacks pauses and says what to do.
+//! - The engine drives each run on its own task, one step at a time, and never two tasks for one
+//!   run, so however many resumes arrive at once, a step runs once. A completed step's checkpoint
+//!   holds its output, and a run picked up again walks past it.
+//! - A step that was running when the server stopped is asked about first. An internal step marked
+//!   retryable runs again; any other, whose outcome the [`Executor`] cannot establish, is
+//!   interrupted, and the run waits for a person.
+//! - A failed retryable step pauses the run, which is resumed by itself after upstream's rests
+//!   ([`RESUME_AFTER`]), and waits for a person once they are used up. Any other failure waits
+//!   for a person at once.
+//! - Turned off, the engine starts nothing: a run lets the step it is running finish, then pauses.
+//!   Existing runs are kept as they are.
+//!
+//! Plans come only from tern's own templates ([`Templates`]), and their steps name built-in
+//! operations the [`Executor`] performs: nothing a client sends is run as a command or a script.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use jiff::{SignedDuration, Timestamp};
+use serde_json::{Map, Value};
+use tokio::sync::Notify;
+
+use super::plan::{End, Plan, PlanError, PlanStep, Target};
+use super::store::{StoreError, WorkflowStore};
+use super::{
+    Activity, NewRun, Outcome, Run, RunStatus, RunSummary, Step, StepKind, StepStatus, StepThread,
+};
+
+/// How long a run paused by a failing retryable step rests before it is resumed by itself, per
+/// pause in a row: upstream's `DEFAULT_RESUME_AFTER`.
+pub const RESUME_AFTER: [Duration; 3] = [
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(20 * 60),
+    Duration::from_secs(80 * 60),
+];
+
+/// How often the runner looks for runs to resume (`SWEEP_EVERY`).
+const SWEEP_EVERY: Duration = Duration::from_secs(15);
+
+const PAUSED_BY_YOU: &str = "Paused by you. Resume the run to go on.";
+const CANCELLED_BY_YOU: &str = "Cancelled by you.";
+const TURNED_OFF: &str = "Workflows were turned off, so the run paused after the step it was \
+     running. Turn workflows on and resume the run to go on.";
+
+pub type Boxed<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// One version of one of tern's workflows: what builds a run's plan from its inputs.
+pub struct Template {
+    pub workflow: &'static str,
+    pub version: u32,
+    /// `Err` says what is wrong with the inputs, for the person who gave them.
+    pub plan: fn(&Value) -> Result<Plan, String>,
+}
+
+/// The templates a server carries out, each workflow at every version it still has runs of.
+pub struct Templates(Vec<Template>);
+
+impl Templates {
+    pub fn new(templates: Vec<Template>) -> Self {
+        Self(templates)
+    }
+
+    /// tern's own templates. There are none yet: the first comes with the Second opinion
+    /// workflow (#1185).
+    pub fn builtin() -> Self {
+        Self(Vec::new())
+    }
+
+    fn find(&self, workflow: &str, version: u32) -> Option<&Template> {
+        self.0
+            .iter()
+            .find(|template| template.workflow == workflow && template.version == version)
+    }
+
+    fn versions(&self, workflow: &str) -> Vec<u32> {
+        let mut versions: Vec<u32> = self
+            .0
+            .iter()
+            .filter(|template| template.workflow == workflow)
+            .map(|template| template.version)
+            .collect();
+        versions.sort_unstable();
+        versions
+    }
+}
+
+/// A step's attempt, as the [`Executor`] performs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepCall {
+    pub run_id: String,
+    pub step: String,
+    pub kind: StepKind,
+    /// The built-in operation the plan names.
+    pub operation: String,
+    pub attempt: u32,
+    /// The step's inputs by name, each of the type the plan declares.
+    pub input: Map<String, Value>,
+    /// The thread an earlier attempt worked in, where a retry goes on.
+    pub thread: Option<StepThread>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StepOutcome {
+    /// `said` is what an agent said in closing, when its output is data and not that reply.
+    Done {
+        output: Value,
+        said: Option<String>,
+    },
+    Failed(String),
+    /// It acted outside the server, and how that ended cannot be established.
+    Unknown(String),
+}
+
+/// What became of an attempt the server lost sight of.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Recovery {
+    /// It never acted, so it can run again.
+    NotStarted,
+    Ended(StepOutcome),
+}
+
+/// Performs the built-in operations steps name.
+pub trait Executor: Send + Sync + 'static {
+    fn execute(&self, call: StepCall) -> Boxed<StepOutcome>;
+
+    /// How an attempt that was running when the server stopped ended, as far as the executor can
+    /// tell. By default it cannot.
+    fn recover(&self, call: StepCall) -> Boxed<Recovery> {
+        Box::pin(async move {
+            Recovery::Ended(StepOutcome::Unknown(format!(
+                "the server stopped during attempt {} of step {}, and tern cannot tell whether \
+                 it finished.",
+                call.attempt, call.step
+            )))
+        })
+    }
+
+    /// Stops what a cancelled run's step was doing in its thread.
+    fn stop(&self, _thread: StepThread) -> Boxed<()> {
+        Box::pin(async {})
+    }
+}
+
+/// The operations tern's templates use. There are none yet: each comes with the template that
+/// needs it, starting with agent steps (#1179).
+pub struct BuiltinSteps;
+
+impl Executor for BuiltinSteps {
+    fn execute(&self, call: StepCall) -> Boxed<StepOutcome> {
+        Box::pin(async move {
+            StepOutcome::Failed(format!(
+                "this version of tern has no operation named {}. Update tern, or cancel the run.",
+                call.operation
+            ))
+        })
+    }
+}
+
+/// Why the engine did not do what it was asked.
+#[derive(Debug)]
+pub enum EngineError {
+    /// Workflows are turned off on this server.
+    Off,
+    NotRegistered {
+        workflow: String,
+        version: u32,
+        /// The versions of the workflow this tern has.
+        available: Vec<u32>,
+    },
+    /// The template refused the run's inputs.
+    Input {
+        workflow: String,
+        why: String,
+    },
+    /// The template built a plan that cannot run.
+    Plan {
+        workflow: String,
+        version: u32,
+        error: PlanError,
+    },
+    Store(StoreError),
+}
+
+impl std::fmt::Display for EngineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Off => f.write_str(
+                "Workflows are off on this server. Turn them on with \"workflowsEnabled\": true \
+                 in its settings to start or resume runs.",
+            ),
+            Self::NotRegistered {
+                workflow,
+                version,
+                available,
+            } => {
+                write!(
+                    f,
+                    "This version of tern does not have version {version} of the {workflow} \
+                     workflow"
+                )?;
+                match available.as_slice() {
+                    [] => f.write_str("."),
+                    [one] => write!(f, "; it has version {one}."),
+                    many => write!(
+                        f,
+                        "; it has versions {}.",
+                        many.iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                }
+            }
+            Self::Input { workflow, why } => {
+                write!(
+                    f,
+                    "The {workflow} workflow cannot start with these inputs: {why}"
+                )
+            }
+            Self::Plan {
+                workflow,
+                version,
+                error,
+            } => write!(
+                f,
+                "Version {version} of the {workflow} workflow cannot run, because {error}. \
+                 This is a problem in tern: update it, or report the problem."
+            ),
+            Self::Store(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+impl From<StoreError> for EngineError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+/// A run being driven: whether it was asked for again meanwhile, and how its cancel reaches it.
+struct Drive {
+    again: bool,
+    cancelled: Arc<Notify>,
+}
+
+/// Lets go of a run's drive however its task ends, a panic included.
+struct Reservation<'a> {
+    engine: &'a Engine,
+    run_id: &'a str,
+    released: bool,
+}
+
+impl Reservation<'_> {
+    /// Lets go unless the run was asked for again while it was driven; `false` to drive it again.
+    fn release(&mut self) -> bool {
+        let mut drives = self.engine.lock_drives();
+        if let Some(drive) = drives.get_mut(self.run_id)
+            && drive.again
+        {
+            drive.again = false;
+            return false;
+        }
+        drives.remove(self.run_id);
+        drop(drives);
+        self.released = true;
+        self.engine.settled.notify_waiters();
+        true
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            self.engine.lock_drives().remove(self.run_id);
+            self.engine.settled.notify_waiters();
+        }
+    }
+}
+
+/// The workflow runs of one server.
+pub struct Engine {
+    store: Arc<WorkflowStore>,
+    templates: Templates,
+    executor: Arc<dyn Executor>,
+    enabled: AtomicBool,
+    drives: Mutex<HashMap<String, Drive>>,
+    /// Told whenever a drive ends.
+    settled: Notify,
+}
+
+impl Engine {
+    /// An engine that is off until [`set_enabled`](Self::set_enabled) turns it on.
+    pub fn new(
+        store: Arc<WorkflowStore>,
+        templates: Templates,
+        executor: Arc<dyn Executor>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            templates,
+            executor,
+            enabled: AtomicBool::new(false),
+            drives: Mutex::default(),
+            settled: Notify::new(),
+        })
+    }
+
+    pub fn store(&self) -> &Arc<WorkflowStore> {
+        &self.store
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::SeqCst)
+    }
+
+    /// Turns workflows on or off. Turned on, the runs a restart or an earlier switch left
+    /// unfinished go on; turned off, each run pauses once the step it is running finishes.
+    pub fn set_enabled(self: &Arc<Self>, enabled: bool) {
+        let was = self.enabled.swap(enabled, Ordering::SeqCst);
+        if enabled && !was {
+            let engine = self.clone();
+            tokio::spawn(async move { engine.sweep_logged().await });
+        }
+    }
+
+    /// Looks for runs to go on with now and every [`SWEEP_EVERY`], for as long as the engine
+    /// lives.
+    pub fn run(self: &Arc<Self>) {
+        let engine = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let Some(live) = engine.upgrade() else { return };
+                live.sweep_logged().await;
+                drop(live);
+                tokio::time::sleep(SWEEP_EVERY).await;
+            }
+        });
+    }
+
+    /// Starts a run of a template, checking its plan first, or returns the run already started
+    /// under its workflow and key. `true` when this call started it.
+    pub async fn start(self: &Arc<Self>, run: NewRun) -> Result<(Run, bool), EngineError> {
+        if !self.enabled() {
+            return Err(EngineError::Off);
+        }
+        self.plan(&run.workflow, run.version, &run.input)?;
+        let (run, started) = self.store.blocking(move |store| store.start(&run)).await?;
+        if started {
+            self.drive(run.summary.id.clone());
+        }
+        Ok((run, started))
+    }
+
+    /// Pauses a run for a person: the step it is running finishes, and the next waits for a
+    /// resume. `false` when it already was paused.
+    pub async fn pause(&self, run_id: &str) -> Result<bool, EngineError> {
+        let run_id = run_id.to_owned();
+        Ok(self
+            .store
+            .blocking(move |store| store.run_paused(&run_id, PAUSED_BY_YOU, true))
+            .await?)
+    }
+
+    /// Resumes a paused run, running its failed or interrupted step again. `false` when it was
+    /// not paused.
+    pub async fn resume(self: &Arc<Self>, run_id: &str) -> Result<bool, EngineError> {
+        if !self.enabled() {
+            return Err(EngineError::Off);
+        }
+        let id = run_id.to_owned();
+        let resumed = self
+            .store
+            .blocking(move |store| store.run_resumed(&id))
+            .await?;
+        if resumed {
+            self.drive(run_id.to_owned());
+        }
+        Ok(resumed)
+    }
+
+    /// Ends a run as cancelled, for good, and stops the step it is running.
+    pub async fn cancel(&self, run_id: &str) -> Result<(), EngineError> {
+        let id = run_id.to_owned();
+        let stopped = self
+            .store
+            .blocking(move |store| {
+                store.run_ended(
+                    &id,
+                    Outcome::Cancelled,
+                    Some(CANCELLED_BY_YOU),
+                    &Value::Null,
+                )
+            })
+            .await?;
+        if let Some(drive) = self.lock_drives().get(run_id) {
+            drive.cancelled.notify_one();
+        }
+        for thread in stopped {
+            self.executor.stop(thread).await;
+        }
+        Ok(())
+    }
+
+    /// When a paused run is resumed by itself, if it is.
+    pub fn resumes_at(summary: &RunSummary) -> Option<Timestamp> {
+        if summary.status != RunStatus::Paused || summary.held {
+            return None;
+        }
+        let rest = RESUME_AFTER.get(usize::try_from(summary.pauses).ok()?.checked_sub(1)?)?;
+        let paused: Timestamp = summary.updated_at.parse().ok()?;
+        paused
+            .checked_add(SignedDuration::try_from(*rest).ok()?)
+            .ok()
+    }
+
+    /// Goes on with every run that has not ended and is not paused, and resumes the paused runs
+    /// whose rest is over. Nothing while workflows are off.
+    pub async fn sweep(self: &Arc<Self>) -> Result<(), StoreError> {
+        if !self.enabled() {
+            return Ok(());
+        }
+        let runs = self.store.blocking(|store| store.unfinished()).await?;
+        let now = self.store.now();
+        for run in runs {
+            let summary = run.summary;
+            if summary.status == RunStatus::Paused {
+                if !Self::resumes_at(&summary).is_some_and(|at| at <= now) {
+                    continue;
+                }
+                let id = summary.id.clone();
+                if !self
+                    .store
+                    .blocking(move |store| store.run_resumed(&id))
+                    .await?
+                {
+                    continue;
+                }
+            }
+            self.drive(summary.id);
+        }
+        Ok(())
+    }
+
+    async fn sweep_logged(self: &Arc<Self>) {
+        if let Err(error) = self.sweep().await {
+            tracing::warn!(%error, "could not look for workflow runs to go on with");
+        }
+    }
+
+    fn lock_drives(&self) -> std::sync::MutexGuard<'_, HashMap<String, Drive>> {
+        self.drives
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Drives the run on a task of its own, unless one already does: that one then looks at the
+    /// run again before it lets go.
+    fn drive(self: &Arc<Self>, run_id: String) {
+        let cancelled = {
+            let mut drives = self.lock_drives();
+            if let Some(drive) = drives.get_mut(&run_id) {
+                drive.again = true;
+                return;
+            }
+            let cancelled = Arc::new(Notify::new());
+            drives.insert(
+                run_id.clone(),
+                Drive {
+                    again: false,
+                    cancelled: cancelled.clone(),
+                },
+            );
+            cancelled
+        };
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let mut reservation = Reservation {
+                engine: &engine,
+                run_id: &run_id,
+                released: false,
+            };
+            loop {
+                engine.advance_all(&run_id, &cancelled).await;
+                if reservation.release() {
+                    break;
+                }
+            }
+        });
+    }
+
+    async fn advance_all(&self, run_id: &str, cancelled: &Notify) {
+        loop {
+            match self.advance(run_id, cancelled).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                // Cancelled, deleted or taken over meanwhile: there is nothing left to do here.
+                Err(
+                    StoreError::Ended { .. }
+                    | StoreError::NoRun(_)
+                    | StoreError::StaleAttempt { .. }
+                    | StoreError::StepCompleted { .. },
+                ) => return,
+                Err(error) => {
+                    tracing::warn!(
+                        run = run_id,
+                        %error,
+                        "a workflow run could not go on; the next sweep tries again"
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The run's plan, built by the template version it started with and checked.
+    fn plan(&self, workflow: &str, version: u32, input: &Value) -> Result<Plan, EngineError> {
+        let template =
+            self.templates
+                .find(workflow, version)
+                .ok_or_else(|| EngineError::NotRegistered {
+                    workflow: workflow.to_owned(),
+                    version,
+                    available: self.templates.versions(workflow),
+                })?;
+        let plan = (template.plan)(input).map_err(|why| EngineError::Input {
+            workflow: workflow.to_owned(),
+            why,
+        })?;
+        plan.validate().map_err(|error| EngineError::Plan {
+            workflow: workflow.to_owned(),
+            version,
+            error,
+        })?;
+        Ok(plan)
+    }
+
+    async fn paused(&self, run_id: &str, detail: String, held: bool) -> Result<(), StoreError> {
+        let id = run_id.to_owned();
+        self.store
+            .blocking(move |store| store.run_paused(&id, &detail, held))
+            .await?;
+        Ok(())
+    }
+
+    /// Takes the run one step further. `false` once there is nothing more to do for now.
+    async fn advance(&self, run_id: &str, cancelled: &Notify) -> Result<bool, StoreError> {
+        let id = run_id.to_owned();
+        let found = self
+            .store
+            .blocking(move |store| {
+                let Some(run) = store.run(&id)? else {
+                    return Ok(None);
+                };
+                Ok(Some((run, store.checkpoints(&id)?, store.steps(&id)?)))
+            })
+            .await?;
+        let Some((run, checkpoints, steps)) = found else {
+            return Ok(false);
+        };
+        let status = run.summary.status;
+        if status.has_ended() || status == RunStatus::Paused {
+            return Ok(false);
+        }
+        if !self.enabled() {
+            self.paused(run_id, TURNED_OFF.to_owned(), true).await?;
+            return Ok(false);
+        }
+        let plan = match self.plan(&run.summary.workflow, run.summary.version, &run.input) {
+            Ok(plan) => plan,
+            Err(error) => {
+                let detail = match error {
+                    EngineError::NotRegistered { .. } => format!(
+                        "{error} Update tern to a version that has it to go on, or cancel the run."
+                    ),
+                    _ => format!("{error} Cancel the run, and start a new one."),
+                };
+                self.paused(run_id, detail, true).await?;
+                return Ok(false);
+            }
+        };
+        let outputs: HashMap<String, Value> = checkpoints
+            .into_iter()
+            .map(|(step, checkpoint)| (step, checkpoint.output))
+            .collect();
+
+        // Past every completed step, to the first one still to do or to the run's end.
+        let mut at = plan.start.as_str();
+        let step = loop {
+            let Some(step) = plan.step(at) else {
+                // A checked plan names only its own steps.
+                return Ok(false);
+            };
+            let Some(output) = outputs.get(at) else {
+                break step;
+            };
+            match step.next.target(output) {
+                Target::Step(next) => at = next,
+                Target::End(end) => {
+                    self.end(&run, end, &outputs).await?;
+                    return Ok(false);
+                }
+            }
+        };
+        let input = match inputs(step, &run.input, &outputs) {
+            Ok(input) => input,
+            Err(why) => {
+                let detail = format!(
+                    "Step {} cannot start, because {why}. This is a problem in tern: cancel the \
+                     run, and report the problem.",
+                    step.id
+                );
+                self.paused(run_id, detail, true).await?;
+                return Ok(false);
+            }
+        };
+        let record = steps.into_iter().find(|record| record.name == step.id);
+        let call = |attempt, thread| StepCall {
+            run_id: run_id.to_owned(),
+            step: step.id.clone(),
+            kind: step.kind,
+            operation: step.operation.clone(),
+            attempt,
+            input: input.clone(),
+            thread,
+        };
+
+        // An attempt that was running when the server stopped: a retryable step runs again, and
+        // any other is asked about first.
+        if let Some(Step {
+            status: StepStatus::Running,
+            attempts,
+            thread,
+            ..
+        }) = &record
+            && !step.retryable
+        {
+            match self.executor.recover(call(*attempts, thread.clone())).await {
+                Recovery::NotStarted => {}
+                Recovery::Ended(outcome) => {
+                    self.record(run_id, step, *attempts, outcome).await?;
+                    return Ok(true);
+                }
+            }
+        }
+
+        let (activity, detail) = match step.kind {
+            StepKind::Agent => (Activity::Waiting, Some(format!("agent {}", step.id))),
+            _ => (Activity::Running, None),
+        };
+        let (id, name, kind) = (run_id.to_owned(), step.id.clone(), step.kind);
+        let attempt = self
+            .store
+            .blocking(move |store| {
+                if !store.run_status(&id, activity, detail.as_deref())? {
+                    // Paused meanwhile.
+                    return Ok(None);
+                }
+                store.step_started(&id, &name, kind).map(Some)
+            })
+            .await?;
+        let Some(attempt) = attempt else {
+            return Ok(false);
+        };
+        let thread = record.and_then(|record| record.thread);
+        let outcome = tokio::select! {
+            outcome = self.executor.execute(call(attempt, thread)) => outcome,
+            // The run has ended: looking at it again finds that.
+            () = cancelled.notified() => return Ok(true),
+        };
+        self.record(run_id, step, attempt, outcome).await?;
+        Ok(true)
+    }
+
+    /// Records how the step's attempt ended, pausing the run when it did not complete.
+    async fn record(
+        &self,
+        run_id: &str,
+        step: &PlanStep,
+        attempt: u32,
+        outcome: StepOutcome,
+    ) -> Result<(), StoreError> {
+        let (id, name, retryable) = (run_id.to_owned(), step.id.clone(), step.retryable);
+        self.store
+            .blocking(move |store| match outcome {
+                StepOutcome::Done { output, said } => {
+                    store.step_completed(&id, &name, attempt, &output, said.as_deref())
+                }
+                StepOutcome::Failed(reason) => {
+                    store.step_failed(&id, &name, attempt, &reason)?;
+                    let pauses = store.run(&id)?.map_or(0, |run| {
+                        usize::try_from(run.summary.pauses).unwrap_or(usize::MAX)
+                    });
+                    let (detail, held) = match RESUME_AFTER.get(pauses) {
+                        Some(rest) if retryable => (
+                            format!(
+                                "Step {name} failed: {reason} tern tries it again in {} minutes.",
+                                rest.as_secs() / 60
+                            ),
+                            false,
+                        ),
+                        _ if retryable => (
+                            format!(
+                                "Step {name} failed {} times in a row: {reason} Resume the run \
+                                 to try it again, or cancel it.",
+                                pauses + 1
+                            ),
+                            true,
+                        ),
+                        _ => (
+                            format!(
+                                "Step {name} failed: {reason} Resume the run to try it again, \
+                                 or cancel it."
+                            ),
+                            true,
+                        ),
+                    };
+                    store.run_paused(&id, &detail, held).map(drop)
+                }
+                StepOutcome::Unknown(reason) => {
+                    store.step_interrupted(&id, &name, attempt, &reason)?;
+                    let detail = format!(
+                        "Step {name} was interrupted: {reason} Check what it did, then resume the \
+                         run to run it again, or cancel it."
+                    );
+                    store.run_paused(&id, &detail, true).map(drop)
+                }
+            })
+            .await
+    }
+
+    async fn end(
+        &self,
+        run: &Run,
+        end: &End,
+        outputs: &HashMap<String, Value>,
+    ) -> Result<(), StoreError> {
+        let result = match &end.result {
+            None => Ok(Value::Null),
+            Some(source) => source.resolve(&run.input, outputs),
+        };
+        let result = match result {
+            Ok(result) => result,
+            Err(why) => {
+                let detail = format!(
+                    "The run cannot end, because {why}. This is a problem in tern: cancel the \
+                     run, and report the problem."
+                );
+                return self.paused(&run.summary.id, detail, true).await;
+            }
+        };
+        let (id, outcome, detail) = (
+            run.summary.id.clone(),
+            end.ending.outcome(),
+            end.detail.clone(),
+        );
+        let stopped = self
+            .store
+            .blocking(move |store| store.run_ended(&id, outcome, detail.as_deref(), &result))
+            .await?;
+        for thread in stopped {
+            self.executor.stop(thread).await;
+        }
+        Ok(())
+    }
+
+    /// Waits until no run is being driven.
+    #[cfg(test)]
+    async fn idle(&self) {
+        loop {
+            let settled = self.settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            if self.lock_drives().is_empty() {
+                return;
+            }
+            settled.await;
+        }
+    }
+}
+
+/// The step's inputs, each checked against the type the plan declares.
+fn inputs(
+    step: &PlanStep,
+    run_input: &Value,
+    outputs: &HashMap<String, Value>,
+) -> Result<Map<String, Value>, String> {
+    step.inputs
+        .iter()
+        .map(|input| {
+            let value = input
+                .from
+                .resolve(run_input, outputs)
+                .map_err(|why| format!("its input {} is missing: {why}", input.name))?;
+            if !input.kind.admits(&value) {
+                return Err(format!(
+                    "its input {} should be {} but is {}",
+                    input.name,
+                    input.kind.as_str(),
+                    kind_of(&value)
+                ));
+            }
+            Ok((input.name.clone(), value))
+        })
+        .collect()
+}
+
+fn kind_of(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "true or false",
+        Value::Number(_) => "a number",
+        Value::String(_) => "text",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+    }
+}
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;

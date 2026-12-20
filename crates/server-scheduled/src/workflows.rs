@@ -7,10 +7,14 @@
 //!   completed step keeps a [`Checkpoint`]: the whole output the steps after it read, which a
 //!   run resumed after a restart reads back instead of doing the step again.
 //! - A run that has ended, whether completed, stopped, skipped or cancelled, never changes again.
+//! - A run follows a [`plan::Plan`] that one of tern's templates builds from the run's inputs,
+//!   and [`engine::Engine`] carries it out: it starts, pauses, resumes and cancels runs, and picks
+//!   up the runs a restart left unfinished from their checkpoints.
 //!
 //! Which record owns what, and how a run's records change over its life, follow upstream's
 //! `workflows/WorkflowStore.ts`. The operations are in [`store`].
 
+pub mod engine;
 pub mod plan;
 pub mod store;
 
