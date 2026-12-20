@@ -11,6 +11,10 @@ pub struct Subagent {
     pub run_id: Option<RunId>,
     pub origin: SubagentOrigin,
     pub driver: String,
+    /// The provider instance that runs it, which names its logo before
+    /// `driver` does.
+    #[serde(default)]
+    pub provider_instance_id: Option<String>,
     pub native_task_ref: Option<NativeTaskRef>,
     pub title: Option<String>,
     pub model: Option<String>,

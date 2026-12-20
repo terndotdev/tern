@@ -3148,6 +3148,7 @@ type thread::subagents::Subagent (read) = {
   runId?: ids::RunId | null
   origin: thread::subagents::SubagentOrigin
   driver: string
+  providerInstanceId?: string | null
   nativeTaskRef?: thread::subagents::NativeTaskRef | null
   title?: string | null
   model?: string | null
