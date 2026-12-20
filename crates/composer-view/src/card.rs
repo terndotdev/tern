@@ -61,8 +61,10 @@ pub trait Host: Sized + 'static {
     /// Takes Escape once the menu, the suggestion and the text had it.
     fn escape_stops(&mut self, action: &Escape, window: &mut Window, cx: &mut Context<Self>);
 
-    /// Opens `href`, a link ⌘-clicked in the text.
-    fn open_link(href: &str, window: &mut Window, cx: &mut App);
+    /// Opens `href`, a link ⌘-clicked in the text. `other_way` is a
+    /// ⌘⇧-click, which opens a web page the other way from the user's
+    /// choice.
+    fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App);
 }
 
 /// The button at the end of the card's controls.
@@ -292,7 +294,8 @@ pub fn composer<V: Host>(
                 .ml(px(-4.5))
                 .pt_1()
                 // ⌘-click opens a link in the text, before the
-                // text places the caret; any other click edits.
+                // text places the caret, and ⌘⇧-click opens it the
+                // other way; any other click edits.
                 .capture_any_mouse_down({
                     let field = field.clone();
                     move |event, window, cx| {
@@ -304,7 +307,7 @@ pub fn composer<V: Host>(
                         };
                         window.prevent_default();
                         cx.stop_propagation();
-                        V::open_link(&href, window, cx);
+                        V::open_link(&href, event.modifiers.shift, window, cx);
                     }
                 })
                 .on_mouse_move({

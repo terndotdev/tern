@@ -26,8 +26,10 @@ pub trait Host: ImageHost + user_messages::Host {
     /// `file_name`.
     fn open_attachment(&mut self, attachment: String, file_name: String, cx: &mut Context<Self>);
 
-    /// Opens `href`, a link in the message's text.
-    fn open_link(href: &str, window: &mut Window, cx: &mut App);
+    /// Opens `href`, a link in the message's text. `other_way` is a
+    /// shift-click, which opens a web page the other way from the user's
+    /// choice.
+    fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App);
 }
 
 /// A user message's text with its chips, ready for a text view.
@@ -198,7 +200,7 @@ pub fn chip_text_view<V: Host>(
         if message_menu::is_right_click(event) {
             message_menu::note_link(href, cx);
         } else {
-            V::open_link(href, window, cx);
+            V::open_link(href, event.modifiers().shift, window, cx);
         }
     })
     .into_any_element()

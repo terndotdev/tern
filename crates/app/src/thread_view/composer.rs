@@ -660,8 +660,8 @@ impl card::Host for ThreadView {
         }
     }
 
-    fn open_link(href: &str, window: &mut Window, cx: &mut App) {
-        crate::workspace::open_link(href, window, cx);
+    fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App) {
+        crate::workspace::open_link(href, other_way, window, cx);
     }
 }
 

@@ -1426,8 +1426,16 @@ impl Workspace {
     /// Opens a link from the conversation: a thread an agent linked to in
     /// tern, a web page where the user chose to open links, a file where the
     /// user chose to open files. Any other link, such as `mailto:`, goes to
-    /// the system.
-    pub fn open_link(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// the system. `other_way`, for a shift-click, opens a web page the
+    /// other way from the user's choice, for that click only; thread and file
+    /// links open as they always do.
+    pub fn open_link(
+        &mut self,
+        href: &str,
+        other_way: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if thread_links::scheme_len(href.trim_start().as_bytes()).is_some() {
             if let Some(link) = thread_links::parse(href) {
                 self.open_thread_link(link, window, cx);
@@ -1439,9 +1447,9 @@ impl Workspace {
         }
         let folder = self.thread_folder();
         let Some(link) = file_links::parse(href, folder.as_deref()) else {
-            let tab = prefs::get(cx)
-                .open_links_with
-                .tab_for(href, tern_preview_view::host::SUPPORTED);
+            let choice = prefs::get(cx).open_links_with;
+            let choice = if other_way { choice.other() } else { choice };
+            let tab = choice.tab_for(href, tern_preview_view::host::SUPPORTED);
             match tab {
                 Some(page) => self.open_in_preview(page, window, cx),
                 None => cx.open_url(href),
@@ -2029,8 +2037,9 @@ pub fn act_on_link(href: &str, item: LinkItem, window: &mut Window, cx: &mut App
     });
 }
 
-/// Opens a link clicked in the conversation or composer.
-pub fn open_link(href: &str, window: &mut Window, cx: &mut App) {
+/// Opens a link clicked in the conversation or composer, a web page the
+/// other way from the user's choice when `other_way` (a shift-click).
+pub fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App) {
     let Some(Links(workspace)) = cx.try_global::<Links>() else {
         if thread_links::scheme_len(href.trim_start().as_bytes()).is_none() {
             cx.open_url(href);
@@ -2038,7 +2047,9 @@ pub fn open_link(href: &str, window: &mut Window, cx: &mut App) {
         return;
     };
     let workspace = workspace.clone();
-    let _ = workspace.update(cx, |workspace, cx| workspace.open_link(href, window, cx));
+    let _ = workspace.update(cx, |workspace, cx| {
+        workspace.open_link(href, other_way, window, cx)
+    });
 }
 
 /// Something that failed, as the sidebar says it.
