@@ -169,7 +169,17 @@ impl ThreadView {
         use tern_conversation::side_chat::{self, Blocked};
         let t = t(cx);
         let blocked = if self.side_pane {
-            Some(Blocked::SideChat)
+            // The pane beside shows a side chat, which the shell lists, or
+            // a subagent.
+            let side_chat = self
+                .shell_thread
+                .as_ref()
+                .is_some_and(|shell| shell.lineage.side_chat == Some(true));
+            Some(if side_chat {
+                Blocked::SideChat
+            } else {
+                Blocked::Subagent
+            })
         } else {
             // A thread the shell does not list yet, such as a new one, has
             // nothing to fork.

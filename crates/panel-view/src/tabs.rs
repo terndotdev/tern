@@ -49,6 +49,12 @@ pub struct Face {
     /// cut short in the tab. A Files tab that shows a file has one, and
     /// takes the file's icon.
     pub path: Option<SharedString>,
+    /// How what it shows is doing, such as a subagent's run, in a tooltip
+    /// under its whole name, as the name is cut short in the tab.
+    pub status: Option<SharedString>,
+    /// A 12px mark in place of the icon of its kind, such as the logo of
+    /// the provider that runs a subagent.
+    pub logo: Option<AnyElement>,
 }
 
 /// What the workspace gives the strip.
@@ -247,8 +253,11 @@ fn render_tab<H: Host>(
         label,
         pending,
         path,
+        status,
+        logo,
     } = host.tab_face(tab, cx);
-    let icon = icon(tab, path.is_some());
+    let named = status.map(|status| (label.clone(), status));
+    let icon = logo.unwrap_or_else(|| icon(tab, path.is_some()).size_3().into_any_element());
     let (closing, shown) = (tab.clone(), tab.clone());
     let close = Button::new(("close-panel-tab", index))
         .ghost()
@@ -258,7 +267,7 @@ fn render_tab<H: Host>(
             cx.stop_propagation();
             this.close_tab(&closing, cx);
         }));
-    look::pill_tab_marked(
+    look::pill_tab_with(
         ("panel-tab", index),
         icon,
         label,
@@ -269,6 +278,19 @@ fn render_tab<H: Host>(
     )
     .when_some(path, |this, path| {
         this.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+    })
+    .when_some(named, |this, (label, status)| {
+        this.tooltip(move |window, cx| {
+            let (label, status) = (label.clone(), status.clone());
+            Tooltip::element(move |_, cx| {
+                v_flex().child(label.clone()).child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(status.clone()),
+                )
+            })
+            .build(window, cx)
+        })
     })
     .on_click(cx.listener(move |this: &mut H, _, _, cx| {
         this.activate_tab(&shown, cx);
@@ -285,6 +307,7 @@ fn icon(tab: &PanelTab, shows_file: bool) -> Icon {
         PanelTab::Terminal(_) => Icon::new(Lucide::SquareTerminal),
         PanelTab::Preview(_) => Icon::new(Lucide::Globe),
         PanelTab::SideChat(_) => Icon::new(Lucide::MessagesSquare),
+        PanelTab::Subagent(_) => Icon::new(Lucide::Bot),
         PanelTab::Tool(ToolTab::Changes) => IconName::FileText.into(),
         PanelTab::Tool(ToolTab::PullRequest) => Icon::empty().path("icons/git-pull-request.svg"),
         PanelTab::Tool(ToolTab::Docker) => Icon::new(gpui_kit::assets::IconName::Container),

@@ -654,6 +654,22 @@ pub fn pill_tab_marked(
     close: Button,
     cx: &App,
 ) -> Stateful<Div> {
+    let icon = icon.into().size_3().into_any_element();
+    pill_tab_with(id, icon, label, active, pending, close, cx)
+}
+
+/// [`pill_tab_marked`] with `icon` drawn as it is, for a mark that is not
+/// an icon of the set, such as a provider's logo. It should be 12px, as
+/// the set's icons are in a tab.
+pub fn pill_tab_with(
+    id: impl Into<ElementId>,
+    icon: AnyElement,
+    label: SharedString,
+    active: bool,
+    pending: bool,
+    close: Button,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = cx.theme();
     let dot = if active {
         theme.foreground
@@ -662,7 +678,6 @@ pub fn pill_tab_marked(
     };
     let id = id.into();
     let group = SharedString::from(format!("pill-tab-{id:?}"));
-    let icon = icon.into().size_3();
     h_flex()
         .id(id)
         .group(group.clone())

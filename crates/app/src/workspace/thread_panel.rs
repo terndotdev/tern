@@ -20,7 +20,7 @@ use super::*;
 mod agents;
 #[cfg(test)]
 mod tests;
-pub(super) use agents::PreviousAgents;
+pub(super) use agents::{PreviousAgents, stop_subagent_label};
 
 /// Time to move between the title bar button and its card.
 const CLOSE_GRACE: Duration = Duration::from_millis(100);
