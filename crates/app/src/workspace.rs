@@ -258,6 +258,9 @@ pub struct Workspace {
     /// Holds focus after a press on a file the panel shows, so Cmd-F finds
     /// in it.
     file_focus: FocusHandle,
+    /// Holds focus in the panel when nothing in its tab does, so the
+    /// panel's shortcuts, such as closing its tab, still reach it.
+    panel_focus: FocusHandle,
     /// Filters the thread list by title.
     search: Entity<InputState>,
     _search_changes: Subscription,
@@ -588,6 +591,7 @@ impl Workspace {
             focus_handle,
             sidebar_focus: cx.focus_handle(),
             file_focus: cx.focus_handle(),
+            panel_focus: cx.focus_handle(),
             search,
             _search_changes: search_changes,
             visits: VisitTracker::default(),

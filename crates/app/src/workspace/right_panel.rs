@@ -538,6 +538,10 @@ impl tabs::Host for Workspace {
         &self.panel.scroll
     }
 
+    fn panel_focus(&self) -> &FocusHandle {
+        &self.panel_focus
+    }
+
     fn tab_face(&self, tab: &PanelTab, cx: &App) -> Face {
         let label: SharedString = match tab {
             PanelTab::File(path) => self

@@ -6,14 +6,15 @@
 //! device tab, then the "+" with what the panel can still add, and a layout
 //! button. Click a tab to bring it forward, hover one and click its ×
 //! to close it, or open the "+" and pick a surface to add it; the body says
-//! which tab shows.
+//! which tab shows. Click the body and press Cmd-W (Ctrl-W on Linux) to
+//! close the tab that shows.
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use tern_core::panel::launcher::{self, Offer, Place, Surface};
 use tern_core::panel::{PanelTab, Tabs, ToolLayout, ToolTab};
 use tern_panel_view::launcher::{Launcher, Open, Style};
-use tern_panel_view::tabs::{self, Face, TabScroll};
+use tern_panel_view::tabs::{self, ClosePanelTab, Face, TabScroll};
 use tern_ui::look::{self, Lucide};
 use tern_ui::text;
 
@@ -43,6 +44,7 @@ struct Example {
     add_menu_open: bool,
     /// The number the next browser tab takes.
     next_preview: u64,
+    focus: FocusHandle,
 }
 
 impl Example {
@@ -82,6 +84,7 @@ impl Example {
             add_menu,
             add_menu_open: false,
             next_preview: 1,
+            focus: cx.focus_handle(),
         }
     }
 }
@@ -156,6 +159,10 @@ impl tabs::Host for Example {
     fn layout_buttons(&self, _: &mut Context<Self>) -> AnyElement {
         look::icon_button("example-maximize", Lucide::Maximize, "Maximize").into_any_element()
     }
+
+    fn panel_focus(&self) -> &FocusHandle {
+        &self.focus
+    }
 }
 
 impl Render for Example {
@@ -179,6 +186,12 @@ impl Render for Example {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_action(cx.listener(|this, _: &ClosePanelTab, _, cx| {
+                if let Some(tab) = this.tabs.active().cloned() {
+                    this.tabs.close(&tab);
+                    cx.notify();
+                }
+            }))
             .child(panel)
     }
 }
@@ -190,6 +203,12 @@ fn main() {
             gpui_kit::init(cx);
             cx.set_global(text::SystemLocale(text::system_locale()));
             cx.set_global(text::ChosenLocale(None));
+            let close = if cfg!(target_os = "linux") {
+                "ctrl-w"
+            } else {
+                "cmd-w"
+            };
+            cx.bind_keys([KeyBinding::new(close, ClosePanelTab, Some(tabs::CONTEXT))]);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
