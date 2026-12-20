@@ -116,7 +116,7 @@ pub fn primary_modifier(modifiers: Modifiers) -> bool {
 
 /// Every command tern binds, in the order the settings list them, with the
 /// shortcut tern gives it. The ids are upstream's where it has the command.
-pub static SHORTCUTS: [Shortcut; 78] = [
+pub static SHORTCUTS: [Shortcut; 79] = [
     shortcut!(
         General,
         "app.quit",
@@ -575,6 +575,16 @@ pub static SHORTCUTS: [Shortcut; 78] = [
     shortcut!(View, "devices.toggle", None, None, ToggleDevices, |locale l| {
         tern_devices_view::text::text(l).devices.toggle
     }),
+    // Bound in the panel, around every tab, so it does nothing elsewhere. A
+    // terminal's own Close Terminal, deeper in, takes the key first.
+    shortcut!(
+        View,
+        "rightPanel.close",
+        Some(primary_key!("w")),
+        Some(tern_panel_view::tabs::CONTEXT),
+        tern_panel_view::tabs::ClosePanelTab,
+        |locale l| tern_panel_view::text::text(l).close_tab
+    ),
     shortcut!(
         View,
         "terminal.toggle",
@@ -862,6 +872,43 @@ mod tests {
                     .iter()
                     .any(|binding| binding.action().as_any().is::<FindInThread>())
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_panel_closes_its_tab_only_in_the_panel(cx: &mut TestAppContext) {
+        use gpui_kit::KeyContext;
+        use tern_panel_view::tabs::{CONTEXT, ClosePanelTab};
+        use tern_terminal_view::CloseTerminal;
+
+        cx.update(|cx| {
+            apply(cx);
+            let key = Keystroke::parse(primary_key!("w")).unwrap();
+            let first = |contexts: &[&str]| {
+                let stack: Vec<KeyContext> = contexts
+                    .iter()
+                    .map(|context| KeyContext::parse(context).unwrap())
+                    .collect();
+                let (bindings, _) = cx
+                    .key_bindings()
+                    .borrow()
+                    .bindings_for_input(std::slice::from_ref(&key), &stack);
+                bindings
+                    .first()
+                    .map(|binding| binding.action().boxed_clone())
+            };
+            let workspace = crate::workspace::CONTEXT;
+            assert!(first(&[workspace]).is_none());
+            let in_panel = first(&[workspace, CONTEXT]).unwrap();
+            assert!(in_panel.as_any().is::<ClosePanelTab>());
+            // A terminal in the panel keeps the key: it closes the
+            // terminal, or goes to its shell on Linux.
+            let in_terminal = first(&[workspace, CONTEXT, tern_terminal_view::CONTEXT]);
+            if cfg!(target_os = "linux") {
+                assert!(in_terminal.is_none());
+            } else {
+                assert!(in_terminal.unwrap().as_any().is::<CloseTerminal>());
+            }
         });
     }
 
