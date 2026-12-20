@@ -1,13 +1,12 @@
 //! What tern-server keeps on disk: own mode's database (`db`) and how the ported reads see it, a
 //! [`Snapshot`] of one read transaction taken from a [`Source`]; the schema the database must
-//! hold (`baseline`) and its owner lock (`lock`); its maintenance in the background
+//! hold (`baseline`); its maintenance in the background
 //! (`maintenance`, with the purge of swept and deleted threads, `purge`); and the files beside
 //! it: the secret store (`secrets`) and the settings file (`settings`, `settings_secrets`), with
 //! the secret references its credentials can name (`secret_reference`).
 
 pub mod baseline;
 pub mod db;
-pub mod lock;
 pub mod maintenance;
 pub mod purge;
 pub mod secret_reference;
