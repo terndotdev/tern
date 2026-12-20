@@ -116,6 +116,11 @@ pub struct Text {
 
     // The conversation.
     pub start_thread_in: fn(&str) -> String,
+    /// A new subagent's empty conversation, with the title of the thread
+    /// it starts from.
+    pub start_subagent_of: fn(&str) -> String,
+    /// Why a new subagent's first message cannot carry files.
+    pub subagent_without_attachments: &'static str,
     pub thread_not_loaded: &'static str,
     pub no_messages_yet: &'static str,
     pub loading_earlier: &'static str,
@@ -377,6 +382,8 @@ pub static EN: Text = Text {
     unreadable: "The file is missing or can't be read.",
 
     start_thread_in: |project| format!("Send a message to start a thread in {project}."),
+    start_subagent_of: |thread| format!("Send a message to start a subagent of {thread}."),
+    subagent_without_attachments: "A subagent starts with text only. Attach files after it starts.",
     thread_not_loaded: "This thread could not be loaded.",
     no_messages_yet: "No messages yet.",
     loading_earlier: "Loading earlier messages…",
@@ -622,6 +629,8 @@ pub static KO: Text = Text {
     unreadable: "파일이 없거나 읽을 수 없어요.",
 
     start_thread_in: |project| format!("메시지를 보내면 {project}에서 새 스레드가 시작돼요."),
+    start_subagent_of: |thread| format!("메시지를 보내면 {thread}의 서브에이전트가 시작돼요."),
+    subagent_without_attachments: "서브에이전트는 글로만 시작할 수 있어요. 파일은 시작한 뒤에 첨부해 주세요.",
     thread_not_loaded: "이 스레드를 불러오지 못했어요.",
     no_messages_yet: "아직 메시지가 없어요.",
     loading_earlier: "이전 메시지를 불러오는 중…",

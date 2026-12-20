@@ -16,6 +16,7 @@ pub(super) fn label(surface: Surface, cx: &App) -> &'static str {
     match surface {
         Surface::Browser => tern_preview_view::text::t(cx).browser,
         Surface::Terminal => tern_terminal_view::text::t(cx).terminal,
+        Surface::Subagent => t.surface_subagent,
         Surface::Tool(ToolTab::Explorer) => t.surface_files,
         Surface::Tool(ToolTab::Search) => tern_search_view::text::t(cx).search,
         Surface::Tool(ToolTab::Changes) => t.surface_diff,

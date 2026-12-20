@@ -5,8 +5,9 @@ use tern_composer::command;
 use tern_providers_interface::provider_status::{self, NoticeKind};
 
 impl Workspace {
-    /// The model and modes of what the main view shows: the selected thread,
-    /// or the new thread in a project.
+    /// The model and modes of what `target` names: a thread, the new thread
+    /// in a project, or the new subagent of a thread, which starts as a new
+    /// thread in the thread's project would.
     pub(super) fn current_settings(
         &self,
         target: &Target,
@@ -25,6 +26,17 @@ impl Workspace {
                     )
                 }),
             Target::Draft(project) => self.draft_settings(project, &self.draft_overrides),
+            Target::NewSubagent(parent) => {
+                let project = self
+                    .shell()
+                    .threads
+                    .iter()
+                    .find(|thread| &thread.id == parent)?
+                    .project_id
+                    .clone();
+                let overrides = self.subagent_overrides.get(parent).cloned();
+                self.draft_settings(&project, &overrides.unwrap_or_default())
+            }
         }
     }
 
@@ -51,6 +63,9 @@ impl Workspace {
         self.error = None;
         match target {
             Target::Draft(_) => self.draft_overrides.model = Some(model),
+            Target::NewSubagent(parent) => {
+                self.subagent_overrides.entry(parent).or_default().model = Some(model)
+            }
             Target::Thread(id) => {
                 if let Some((current, _, _)) = self.current_settings(&Target::Thread(id.clone()))
                     && let Some(command) = command::set_model(id, &current, model)
@@ -67,6 +82,12 @@ impl Workspace {
         self.error = None;
         match target {
             Target::Draft(_) => self.draft_overrides.runtime_mode = Some(mode.to_owned()),
+            Target::NewSubagent(parent) => {
+                self.subagent_overrides
+                    .entry(parent)
+                    .or_default()
+                    .runtime_mode = Some(mode.to_owned())
+            }
             Target::Thread(id) => {
                 if let Some((_, current, _)) = self.current_settings(&Target::Thread(id.clone()))
                     && let Some(command) = command::set_runtime_mode(id, &current, mode)
@@ -88,6 +109,12 @@ impl Workspace {
         self.error = None;
         match target {
             Target::Draft(_) => self.draft_overrides.interaction_mode = Some(mode.to_owned()),
+            Target::NewSubagent(parent) => {
+                self.subagent_overrides
+                    .entry(parent)
+                    .or_default()
+                    .interaction_mode = Some(mode.to_owned())
+            }
             Target::Thread(id) => {
                 if let Some((_, _, current)) = self.current_settings(&Target::Thread(id.clone()))
                     && let Some(command) = command::set_interaction_mode(id, &current, mode)
@@ -108,7 +135,7 @@ impl Workspace {
 
     /// What the controls of `pane`'s composer change: for the main view the
     /// thread or new thread it shows, and beside it the subagent the panel
-    /// shows, if it shows one.
+    /// shows or starts, if it shows one.
     pub(super) fn settings_target_in(&self, pane: Pane) -> Option<Target> {
         match pane {
             Pane::Main => match (self.draft.clone(), self.selected.clone()) {
@@ -116,7 +143,7 @@ impl Workspace {
                 (None, Some(thread)) => Some(Target::Thread(thread)),
                 (None, None) => None,
             },
-            Pane::Beside => self.beside_subagent.clone().map(Target::Thread),
+            Pane::Beside => self.beside_target.clone(),
         }
     }
 
@@ -311,7 +338,7 @@ impl Workspace {
         let notice = provider_status::notice(
             self.providers(),
             selection.as_ref(),
-            matches!(target, Target::Draft(_)),
+            matches!(target, Target::Draft(_) | Target::NewSubagent(_)),
         )?;
         let t = tern_providers_view::text::t(cx);
         let theme = cx.theme();

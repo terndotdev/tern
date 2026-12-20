@@ -116,6 +116,31 @@ impl ThreadView {
                     sent,
                 )
             }
+            None if let Some(NewThread::Subagent { parent, .. }) = &self.draft => {
+                // The server starts a subagent from its text alone.
+                if !self.attachments.is_empty() {
+                    self.command_error =
+                        Some((Attempt::Message, t(cx).subagent_without_attachments.into()));
+                    cx.notify();
+                    return;
+                }
+                let parent = parent.clone();
+                // Chips left of files no longer attached go as their names,
+                // as in any message.
+                let (text, _) = self.attachments.outgoing(&typed);
+                let command = tern_core::command::new_id();
+                let thread = tern_protocol::command::started_subagent_thread(&command);
+                let message = tern_protocol::command::started_subagent_message(&command);
+                self.launching = Some(thread.clone());
+                (
+                    ThreadViewEvent::StartSubagent {
+                        parent,
+                        command,
+                        text: text.clone(),
+                    },
+                    (thread, message, text),
+                )
+            }
             None if self.draft.is_some() => {
                 let (text, outgoing) = self.attachments.outgoing(&typed);
                 // The view names the new thread and its message, so the
@@ -322,7 +347,10 @@ impl ThreadView {
     pub(super) fn move_draft(&mut self, cx: &mut Context<Self>) {
         let place = match (&self.open, &self.draft) {
             (Some(thread), _) => Some(Place::Thread(thread.clone())),
-            (None, Some(project)) => Some(Place::New(project.clone())),
+            (None, Some(NewThread::InProject(project))) => Some(Place::New(project.clone())),
+            (None, Some(NewThread::Subagent { parent, .. })) => {
+                Some(Place::NewSubagent(parent.clone()))
+            }
             (None, None) => None,
         };
         if place == self.place {

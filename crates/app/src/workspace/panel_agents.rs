@@ -402,7 +402,9 @@ fn not_offered(surface: Surface) -> String {
             tool.key()
         ),
         Surface::MacApp => "tern shows other apps' windows only on macOS.".to_owned(),
-        Surface::Browser | Surface::Terminal => "This tab is not available here.".to_owned(),
+        Surface::Browser | Surface::Terminal | Surface::Subagent => {
+            "This tab is not available here.".to_owned()
+        }
     }
 }
 
@@ -420,5 +422,6 @@ fn why(reason: Unavailable) -> &'static str {
         Unavailable::NotThisMac => {
             "This thread's server runs on another machine, whose containers tern cannot show."
         }
+        Unavailable::SideChat => "This thread is a side chat, which starts no subagents.",
     }
 }

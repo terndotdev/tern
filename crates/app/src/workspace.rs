@@ -111,6 +111,7 @@ mod menus;
 mod mini_player;
 mod model_options;
 mod model_picker;
+mod new_subagent;
 mod open_files;
 mod open_in_editor;
 mod own_panel;
@@ -291,9 +292,14 @@ pub struct Workspace {
     model_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
     /// The model picker of the conversation beside the thread.
     side_model_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
-    /// The subagent the conversation beside the thread shows, whose model
-    /// and modes its composer's controls change.
-    beside_subagent: Option<ThreadId>,
+    /// What the controls of the conversation beside the thread change: the
+    /// subagent it shows, or the new one it starts.
+    beside_target: Option<Target>,
+    /// The model and modes picked for the new subagent each thread's panel
+    /// starts, by the thread.
+    subagent_overrides: std::collections::HashMap<ThreadId, new_thread::Overrides>,
+    /// The subagents the user started that the shell does not list yet.
+    starting_subagents: Vec<new_subagent::Starting>,
     /// The composer's permissions picker, which a shortcut opens.
     mode_picker_focus: FocusHandle,
     /// The picker open now, if any.
@@ -608,7 +614,9 @@ impl Workspace {
             _undo_expiry: None,
             model_picker,
             side_model_picker,
-            beside_subagent: None,
+            beside_target: None,
+            subagent_overrides: std::collections::HashMap::new(),
+            starting_subagents: Vec::new(),
             mode_picker_focus: cx.focus_handle(),
             open_picker: None,
             focus_before_picker: None,
@@ -848,7 +856,9 @@ impl Workspace {
         }
         match event {
             ThreadViewEvent::Dispatch(command) => this.send(command.clone(), cx),
-            ThreadViewEvent::Send(..) | ThreadViewEvent::StartThread(..)
+            ThreadViewEvent::Send(..)
+            | ThreadViewEvent::StartThread(..)
+            | ThreadViewEvent::StartSubagent { .. }
                 if this.hold_for_claude_sdk(view, event, window, cx) => {}
             ThreadViewEvent::Send(command, images, before) => {
                 if let Some(backend) = this.backend() {
@@ -858,6 +868,11 @@ impl Workspace {
             ThreadViewEvent::StartThread(text, images, thread, message) => {
                 this.start_thread(text, images.clone(), thread.clone(), message.clone(), cx)
             }
+            ThreadViewEvent::StartSubagent {
+                parent,
+                command,
+                text,
+            } => this.start_new_subagent(parent, command, text, cx),
             ThreadViewEvent::Answer(command, attached) => {
                 if let Some(backend) = this.backend() {
                     backend.answer(command.clone(), attached.clone());
@@ -2165,6 +2180,8 @@ enum Target {
     Thread(ThreadId),
     /// The new thread about to start in this project.
     Draft(ProjectId),
+    /// The new subagent about to start from this thread.
+    NewSubagent(ThreadId),
 }
 
 /// `content` in the column the composer is in, as far in from the

@@ -67,7 +67,8 @@ impl Host for Workspace {
             | PanelTab::Preview(_)
             | PanelTab::Terminal(_)
             | PanelTab::SideChat(_)
-            | PanelTab::Subagent(_) => None,
+            | PanelTab::Subagent(_)
+            | PanelTab::NewSubagent => None,
         }
     }
 

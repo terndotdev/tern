@@ -86,6 +86,28 @@ impl Workspace {
                     Held::Launch(Box::new(launch), images.clone()),
                 )
             }
+            ThreadViewEvent::StartSubagent {
+                parent,
+                command,
+                text,
+            } => {
+                // One that cannot start goes on, to say why.
+                let Ok(start) = self.subagent_start(parent, command.clone(), text, cx) else {
+                    return false;
+                };
+                let Command::SubagentStart {
+                    model_selection, ..
+                } = &start
+                else {
+                    return false;
+                };
+                let instance = instance_of(model_selection);
+                (
+                    instance,
+                    tern_protocol::command::started_subagent_message(command),
+                    Held::Send(Box::new(start), Vec::new(), Vec::new()),
+                )
+            }
             _ => return false,
         };
         let (Some(instance), Some(server)) = (instance, self.servers.active_key().cloned()) else {
@@ -94,6 +116,14 @@ impl Workspace {
         let sdk = self.turn_sdk(&server, &instance);
         if sdk == TurnSdk::Ready {
             return false;
+        }
+        // A subagent waits as started, so its tab still turns into the
+        // subagent's once it goes.
+        if let ThreadViewEvent::StartSubagent {
+            parent, command, ..
+        } = event
+        {
+            self.note_starting_subagent(parent, command);
         }
         self.claude_sdk_waits.push(Wait {
             server: server.clone(),

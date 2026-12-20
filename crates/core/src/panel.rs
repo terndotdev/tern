@@ -85,6 +85,9 @@ pub enum PanelTab {
     /// panel, so it leaves while another thread shows and comes back with
     /// its parent.
     Subagent(tern_protocol::ids::ThreadId),
+    /// A subagent the user is about to start beside the thread on screen,
+    /// until its first message starts it. A panel has one at a time.
+    NewSubagent,
 }
 
 impl PanelTab {
@@ -104,6 +107,12 @@ impl PanelTab {
             PanelTab::SideChat(thread) | PanelTab::Subagent(thread) => Some(thread),
             _ => None,
         }
+    }
+
+    /// Whether the tab shows a conversation beside the one on screen: a
+    /// side chat's, a subagent's, or a new subagent's.
+    pub fn is_conversation(&self) -> bool {
+        self.thread().is_some() || *self == PanelTab::NewSubagent
     }
 }
 
@@ -261,6 +270,21 @@ impl Tabs {
         true
     }
 
+    /// Puts `new` in the place of `old`, if `old` is open, showing where
+    /// `old` showed, and says whether it was open. When `new` is open
+    /// already, `old` closes and `new` keeps its place.
+    pub fn replace(&mut self, old: &PanelTab, new: PanelTab) -> bool {
+        let Some(index) = self.position(old) else {
+            return false;
+        };
+        if self.position(&new).is_some() {
+            self.close_at(index);
+        } else {
+            self.open[index] = new;
+        }
+        true
+    }
+
     /// Closes every tab `close` picks, as one by one.
     pub fn close_where(&mut self, mut close: impl FnMut(&PanelTab) -> bool) {
         let mut index = 0;
@@ -297,25 +321,23 @@ impl Tabs {
         self.shown = shown && !self.open.is_empty();
     }
 
-    /// The thread the conversation beside the one on screen shows, of the
-    /// tabs that show one, given `current`, the one it shows now. The tab
-    /// that shows picks it. Behind another tab it stays on `current` while
-    /// that one's tab is open, so going back to it finds it as it was, and
-    /// takes the first such tab otherwise.
-    pub fn beside(
-        &self,
-        current: Option<&tern_protocol::ids::ThreadId>,
-    ) -> Option<tern_protocol::ids::ThreadId> {
-        if let Some(thread) = self.current().and_then(PanelTab::thread) {
-            return Some(thread.clone());
+    /// The tab whose conversation the one beside the thread on screen
+    /// shows, of the tabs that show one ([`PanelTab::is_conversation`]),
+    /// given `current`, the one it shows now. The tab that shows picks it.
+    /// Behind another tab it stays on `current` while that one is open, so
+    /// going back to it finds it as it was, and takes the first such tab
+    /// otherwise.
+    pub fn beside(&self, current: Option<&PanelTab>) -> Option<PanelTab> {
+        if let Some(tab) = self.current().filter(|tab| tab.is_conversation()) {
+            return Some(tab.clone());
         }
-        let mut threads = self.open.iter().filter_map(PanelTab::thread);
+        let mut tabs = self.open.iter().filter(|tab| tab.is_conversation());
         if let Some(current) = current
-            && threads.clone().any(|thread| thread == current)
+            && tabs.clone().any(|tab| tab == current)
         {
             return Some(current.clone());
         }
-        threads.next().cloned()
+        tabs.next().cloned()
     }
 
     fn position(&self, tab: &PanelTab) -> Option<usize> {
@@ -388,26 +410,41 @@ mod tests {
     }
 
     #[test]
-    fn the_conversation_beside_shows_the_thread_of_the_tab_that_shows() {
-        let tabs = tabs(&[
-            subagent("one"),
-            PanelTab::SideChat(thread("side")),
-            file("a.rs"),
-        ]);
-        // Behind a file, it stays on the thread it showed while its tab is open.
-        assert_eq!(tabs.beside(Some(&thread("side"))), Some(thread("side")));
-        assert_eq!(tabs.beside(Some(&thread("one"))), Some(thread("one")));
-        // One whose tab closed gives way to the first tab of a thread.
-        assert_eq!(tabs.beside(Some(&thread("gone"))), Some(thread("one")));
-        assert_eq!(tabs.beside(None), Some(thread("one")));
-        // The tab that shows picks it.
+    fn a_started_subagent_takes_the_place_of_its_new_tab() {
+        let mut tabs = tabs(&[file("a.rs"), PanelTab::NewSubagent, file("b.rs")]);
+        tabs.activate(&PanelTab::NewSubagent);
+        assert!(tabs.replace(&PanelTab::NewSubagent, subagent("one")));
+        assert_eq!(tabs.tabs(), [file("a.rs"), subagent("one"), file("b.rs")]);
+        assert!(tabs.is_active(&subagent("one")));
+        // Once closed, nothing takes its place.
+        assert!(!tabs.replace(&PanelTab::NewSubagent, subagent("two")));
+        assert_eq!(tabs.tabs().len(), 3);
+        // One open already keeps its place.
+        tabs.open(PanelTab::NewSubagent, &ToolLayout::default());
+        assert!(tabs.replace(&PanelTab::NewSubagent, subagent("one")));
+        assert_eq!(tabs.tabs(), [file("a.rs"), subagent("one"), file("b.rs")]);
+    }
+
+    #[test]
+    fn the_conversation_beside_shows_the_tab_that_shows() {
+        let side = PanelTab::SideChat(thread("side"));
+        let tabs = tabs(&[subagent("one"), side.clone(), file("a.rs")]);
+        // Behind a file, it stays on the one it showed while its tab is open.
+        assert_eq!(tabs.beside(Some(&side)), Some(side.clone()));
+        assert_eq!(tabs.beside(Some(&subagent("one"))), Some(subagent("one")));
+        // One whose tab closed gives way to the first tab of a conversation.
+        assert_eq!(tabs.beside(Some(&subagent("gone"))), Some(subagent("one")));
+        assert_eq!(tabs.beside(None), Some(subagent("one")));
+        // The tab that shows picks it, a new subagent's too.
         let mut shown = tabs.clone();
         shown.activate(&subagent("one"));
-        assert_eq!(shown.beside(Some(&thread("side"))), Some(thread("one")));
-        // Put away, it keeps the thread of the tab it comes back on.
+        assert_eq!(shown.beside(Some(&side)), Some(subagent("one")));
+        shown.open(PanelTab::NewSubagent, &ToolLayout::default());
+        assert_eq!(shown.beside(Some(&side)), Some(PanelTab::NewSubagent));
+        // Put away, it keeps the tab it comes back on.
         shown.toggle_collapsed();
-        assert_eq!(shown.beside(Some(&thread("side"))), Some(thread("one")));
-        assert_eq!(Tabs::default().beside(Some(&thread("one"))), None);
+        assert_eq!(shown.beside(Some(&side)), Some(PanelTab::NewSubagent));
+        assert_eq!(Tabs::default().beside(Some(&subagent("one"))), None);
         assert_eq!(self::tabs(&[file("a.rs")]).beside(None), None);
     }
 
