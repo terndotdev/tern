@@ -794,11 +794,14 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_archive(window, cx))),
             )
             // Upstream's update pill, at the row's end once there is a
-            // release to get.
+            // release to get. It is 32px and the server buttons above are
+            // 24px, so it reaches 4px into the padding to line its icon up
+            // with theirs.
             .children(
                 tern_updater_view::sidebar_button(crate::updater::phase(cx), cx).map(|button| {
                     div()
                         .ml_auto()
+                        .mr(px(-4.))
                         .child(button.on_click(|_, window, cx| crate::updater::act(window, cx)))
                 }),
             )
