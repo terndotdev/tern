@@ -6,6 +6,7 @@
 //! same calls the menu items use, so the page and the menus stay in step
 //! whichever one the user changes.
 
+mod custom_hooks;
 mod custom_skills;
 mod github_star;
 mod mcp_servers;
@@ -71,6 +72,7 @@ enum Section {
     Providers,
     Skills,
     McpServers,
+    Hooks,
     Ai,
     UsageLimits,
     Shortcuts,
@@ -125,6 +127,8 @@ enum Item {
     Skills,
     /// The MCP servers, which the section draws itself.
     McpServers,
+    /// The hooks written in tern, which the section draws itself.
+    Hooks,
     /// Claude Code's card draws these too.
     AutoSwitchClaude,
     ClaudeSwitchMode,
@@ -135,7 +139,7 @@ enum Item {
 }
 
 impl Section {
-    const ALL: [Section; 18] = [
+    const ALL: [Section; 19] = [
         Section::Appearance,
         Section::Chat,
         Section::Sidebar,
@@ -151,6 +155,7 @@ impl Section {
         Section::Providers,
         Section::Skills,
         Section::McpServers,
+        Section::Hooks,
         Section::Ai,
         Section::UsageLimits,
         Section::Shortcuts,
@@ -174,6 +179,7 @@ impl Section {
             Section::Providers => providers_text(cx).providers.section,
             Section::Skills => custom_skills::text(cx).title,
             Section::McpServers => mcp_servers::text(cx).title,
+            Section::Hooks => custom_hooks::text(cx).title,
             Section::Ai => t.section_ai,
             Section::UsageLimits => t.section_usage_limits,
             Section::Shortcuts => t.section_shortcuts,
@@ -198,6 +204,7 @@ impl Section {
             Section::Providers => Lucide::Bot,
             Section::Skills => Lucide::BookOpen,
             Section::McpServers => Lucide::Plug,
+            Section::Hooks => Lucide::Zap,
             Section::Ai => Lucide::Sparkles,
             Section::UsageLimits => Lucide::Gauge,
             Section::Shortcuts => Lucide::Keyboard,
@@ -222,6 +229,7 @@ impl Section {
             Section::Providers => providers_text(cx).providers.section_help,
             Section::Skills => custom_skills::text(cx).help,
             Section::McpServers => mcp_servers::text(cx).help,
+            Section::Hooks => custom_hooks::text(cx).help,
             Section::Ai => t.section_ai_help,
             Section::UsageLimits => t.section_usage_limits_help,
             Section::Shortcuts => t.section_shortcuts_help,
@@ -277,6 +285,7 @@ impl Section {
             ],
             Section::Skills => vec![Item::Skills],
             Section::McpServers => vec![Item::McpServers],
+            Section::Hooks => vec![Item::Hooks],
             Section::Ai => {
                 let mut items = vec![Item::Suggestions, Item::SkillsInSlashMenu, Item::FollowUp];
                 if cfg!(target_os = "macos") {
@@ -320,6 +329,7 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
                 Section::Providers,
                 Section::Skills,
                 Section::McpServers,
+                Section::Hooks,
                 Section::Ai,
                 Section::UsageLimits,
             ],
@@ -490,6 +500,10 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             let t = mcp_servers::text(cx);
             [t.title, t.help, t.keywords]
         }
+        Item::Hooks => {
+            let t = custom_hooks::text(cx);
+            [t.title, t.help, t.keywords]
+        }
         Item::AutoSwitchClaude => [
             providers_text(cx).accounts.auto_switch,
             providers_text(cx).accounts.auto_switch_help,
@@ -538,6 +552,7 @@ pub struct SettingsPage {
     providers: Entity<ProvidersView>,
     skills: Entity<tern_providers_view::custom_skills::SkillsView>,
     mcp_servers: Entity<tern_conversation_view::mcp_servers::McpServersView>,
+    hooks: Entity<tern_providers_view::custom_hooks::HooksView>,
     source_control: Entity<tern_git_view::source_control::SourceControlView>,
     new_threads: Entity<tern_providers_view::new_thread_defaults::NewThreadsView>,
     themes: Entity<tern_themes_view::ThemesView>,
@@ -638,6 +653,7 @@ impl SettingsPage {
             providers,
             skills: custom_skills::view(cx),
             mcp_servers: mcp_servers::view(cx),
+            hooks: custom_hooks::view(cx),
             source_control: source_control::view(window, cx),
             new_threads: new_thread_defaults::view(cx),
             themes: themes::view(cx),
@@ -1246,6 +1262,7 @@ impl SettingsPage {
             | Item::Providers
             | Item::Skills
             | Item::McpServers
+            | Item::Hooks
             | Item::SourceControl
             | Item::NewThreads
             | Item::AutoSwitchClaude
@@ -1365,6 +1382,8 @@ impl Render for SettingsPage {
                     vec![self.skills.clone().into_any_element()]
                 } else if section == Section::McpServers {
                     vec![self.mcp_servers.clone().into_any_element()]
+                } else if section == Section::Hooks {
+                    vec![self.hooks.clone().into_any_element()]
                 } else if section == Section::Shortcuts {
                     let found: Vec<usize> = items
                         .iter()
