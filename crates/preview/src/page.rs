@@ -89,10 +89,31 @@ pub fn to_look_at(html: &str, theme: &Theme) -> String {
     with_head(html, theme, &format!("<script>{WATCH}</script>"))
 }
 
-/// `html` to show the reader.
+/// `html` to show the reader, which does not scroll up and down in itself
+/// until [`scrolls`] lets it: the frame it shows in is as tall as it is.
 pub fn to_show(html: &str, theme: &Theme) -> String {
-    with_head(html, theme, "")
+    with_head(
+        html,
+        theme,
+        &format!("<style id=\"{STILL}\">{STILL_CSS}</style>"),
+    )
 }
+
+/// The body of a function that lets a page on screen scroll up and down in
+/// itself, or keeps it from it.
+pub fn scrolls(scrolls: bool) -> String {
+    format!(
+        "const sheet = document.getElementById(\"{STILL}\"); if (sheet) sheet.disabled = {scrolls}; return \"\";"
+    )
+}
+
+/// The id of the style sheet that keeps a page shown from scrolling up and
+/// down in itself.
+const STILL: &str = "tern-still";
+
+/// Over the page's own styles. A page can still scroll to the side, and its
+/// scripts can still scroll it, as `overflow: hidden` lets them.
+const STILL_CSS: &str = "html{overflow-y:hidden!important}";
 
 /// The body of a function that gives a page on screen another theme.
 pub fn restyle(theme: &Theme) -> String {

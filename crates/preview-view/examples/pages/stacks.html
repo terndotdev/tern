@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A page that stacks</title>
+<!--
+  A made-up page with what made an agent's page outgrow the height it was
+  said to be (#1240): three columns and two SVG charts that stack under
+  860 px, a closed <details> with a table the reader can open, a table that
+  scrolls sideways when narrow, and zoom only in print.
+-->
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--foreground, #1f2328); font-size: 13px; line-height: 1.5; }
+.page { padding: 16px; border-radius: 8px; background: var(--card, #fff); }
+h1 { margin: 0 0 4px; font-size: 26px; color: #3a7ca5; }
+.sub { margin: 0 0 18px; color: var(--muted-foreground, #555); }
+.cols { display: grid; grid-template-columns: repeat(3, 1fr); gap: 36px; }
+.col { border-top: 2px solid #3a7ca5; padding-top: 12px; }
+.col h3 { margin: 0 0 8px; font-size: 15px; color: #3a7ca5; }
+.col ul { margin: 0; padding-left: 18px; }
+.col dt { font-weight: 700; margin-top: 8px; }
+.col dd { margin: 2px 0 0; }
+.charts { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 24px; }
+figure { margin: 0; }
+.ct { font-weight: 700; }
+.chart { width: 100%; height: auto; display: block; }
+.chart .tick { font-size: 11px; fill: #6b7280; }
+.chart .end { font-size: 12px; font-weight: 700; fill: currentColor; }
+.cap { margin: 2px 0 0; color: #6b7280; font-size: 12px; }
+details { margin-top: 16px; }
+table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12.5px; }
+th, td { border: 1px solid #e5e7eb; padding: 4px 10px; text-align: left; vertical-align: top; }
+.foot { margin-top: 16px; color: #6b7280; font-size: 12px; }
+@media (max-width: 860px) {
+  .cols, .charts { grid-template-columns: 1fr; gap: 28px; }
+  table { display: block; overflow-x: auto; }
+}
+@media print {
+  .page { zoom: 0.78; }
+  details { display: none; }
+}
+</style>
+</head>
+<body>
+<main class="page">
+<h1>A page that stacks</h1>
+<p class="sub">Three columns side by side when wide, one under another when narrow.</p>
+<div class="cols">
+<section class="col"><h3>Build</h3><ul><li>Crates split by layer</li><li>Seeded build targets</li><li>Build slots cap parallel builds</li><li>Checks run only on what changed</li></ul><dl><dt>Why</dt><dd>Each step is small enough to read in one sitting, and each one says what it guarantees.</dd><dt>Watch</dt><dd>What breaks for a user is caught before it ships, not after.</dd></dl></section><section class="col"><h3>Review</h3><ul><li>Drafts until the owner checks</li><li>Screenshots in both themes</li><li>One re-review per round</li><li>Findings fixed by kind</li></ul><dl><dt>Why</dt><dd>Each step is small enough to read in one sitting, and each one says what it guarantees.</dd><dt>Watch</dt><dd>What breaks for a user is caught before it ships, not after.</dd></dl></section><section class="col"><h3>Release</h3><ul><li>Saturday releases</li><li>Versions by date</li><li>Signed bundles</li><li>Linux packages pinned to the tag</li></ul><dl><dt>Why</dt><dd>Each step is small enough to read in one sitting, and each one says what it guarantees.</dd><dt>Watch</dt><dd>What breaks for a user is caught before it ships, not after.</dd></dl></section>
+</div>
+<div class="charts">
+<figure><figcaption class="ct">Pull requests merged</figcaption><svg viewBox="0 0 560 186" role="img" aria-label="Pull requests merged" class="chart"><line x1="40" y1="156" x2="520" y2="156" stroke="currentColor" opacity=".25"/><path d="M40.0,152.8 L108.6,146.6 L177.1,135.0 L245.7,120.3 L314.3,101.4 L382.9,77.2 L451.4,55.2 L520.0,30.0" fill="none" stroke="#3a7ca5" stroke-width="2.5"/><text class="tick" x="40.0" y="176" text-anchor="middle">1</text><text class="tick" x="108.6" y="176" text-anchor="middle">2</text><text class="tick" x="177.1" y="176" text-anchor="middle">3</text><text class="tick" x="245.7" y="176" text-anchor="middle">4</text><text class="tick" x="314.3" y="176" text-anchor="middle">5</text><text class="tick" x="382.9" y="176" text-anchor="middle">6</text><text class="tick" x="451.4" y="176" text-anchor="middle">7</text><text class="tick" x="520.0" y="176" text-anchor="middle">8</text><text class="end" x="520.0" y="22.0" text-anchor="end">120</text></svg><p class="cap">Week by week, made-up numbers.</p></figure>
+<figure><figcaption class="ct">Lines of Rust</figcaption><svg viewBox="0 0 560 186" role="img" aria-label="Lines of Rust" class="chart"><line x1="40" y1="156" x2="520" y2="156" stroke="currentColor" opacity=".25"/><path d="M40.0,145.7 L108.6,139.5 L177.1,127.1 L245.7,110.6 L314.3,94.0 L382.9,71.3 L451.4,52.7 L520.0,30.0" fill="none" stroke="#3a7ca5" stroke-width="2.5"/><text class="tick" x="40.0" y="176" text-anchor="middle">1</text><text class="tick" x="108.6" y="176" text-anchor="middle">2</text><text class="tick" x="177.1" y="176" text-anchor="middle">3</text><text class="tick" x="245.7" y="176" text-anchor="middle">4</text><text class="tick" x="314.3" y="176" text-anchor="middle">5</text><text class="tick" x="382.9" y="176" text-anchor="middle">6</text><text class="tick" x="451.4" y="176" text-anchor="middle">7</text><text class="tick" x="520.0" y="176" text-anchor="middle">8</text><text class="end" x="520.0" y="22.0" text-anchor="end">61</text></svg><p class="cap">Week by week, made-up numbers.</p></figure>
+</div>
+<details>
+<summary>Every step, as a table</summary>
+<table><thead><tr><th>#</th><th>Step</th><th>What it does</th><th>Minutes</th></tr></thead><tbody><tr><td>1</td><td>Step 1</td><td>A cell long enough to need some room in a narrow frame, 1</td><td>7</td></tr><tr><td>2</td><td>Step 2</td><td>A cell long enough to need some room in a narrow frame, 2</td><td>14</td></tr><tr><td>3</td><td>Step 3</td><td>A cell long enough to need some room in a narrow frame, 3</td><td>21</td></tr><tr><td>4</td><td>Step 4</td><td>A cell long enough to need some room in a narrow frame, 4</td><td>28</td></tr><tr><td>5</td><td>Step 5</td><td>A cell long enough to need some room in a narrow frame, 5</td><td>35</td></tr><tr><td>6</td><td>Step 6</td><td>A cell long enough to need some room in a narrow frame, 6</td><td>42</td></tr><tr><td>7</td><td>Step 7</td><td>A cell long enough to need some room in a narrow frame, 7</td><td>49</td></tr><tr><td>8</td><td>Step 8</td><td>A cell long enough to need some room in a narrow frame, 8</td><td>56</td></tr><tr><td>9</td><td>Step 9</td><td>A cell long enough to need some room in a narrow frame, 9</td><td>63</td></tr><tr><td>10</td><td>Step 10</td><td>A cell long enough to need some room in a narrow frame, 10</td><td>70</td></tr><tr><td>11</td><td>Step 11</td><td>A cell long enough to need some room in a narrow frame, 11</td><td>77</td></tr><tr><td>12</td><td>Step 12</td><td>A cell long enough to need some room in a narrow frame, 12</td><td>84</td></tr></tbody></table>
+</details>
+<p class="foot">The end of the page. Nothing under this line should be cut off.</p>
+</main>
+</body>
+</html>

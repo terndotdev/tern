@@ -34,7 +34,8 @@ use cover::Cover;
 /// The least a page is given, in CSS pixels, as upstream's.
 const SHORTEST: f32 = 80.;
 /// The most it is given. Past it the page scrolls in itself, which also stops
-/// one that grows with its frame.
+/// one that grows with its frame. Under it the page never scrolls up and down
+/// in itself ([`page::scrolls`]).
 #[cfg(not(target_os = "linux"))]
 const TALLEST: f32 = 20_000.;
 #[cfg(target_os = "linux")]
@@ -165,6 +166,9 @@ pub struct PageFrame {
     /// What the page measured last, which the frame takes once the page was
     /// measured as wide as the frame is ([`height_at`]).
     measured: Option<Measured>,
+    /// Whether the page scrolls up and down in itself: it is taller than
+    /// [`TALLEST`].
+    scrolls: bool,
     zoom: f32,
     /// Whether it offers the page over the whole window.
     expands: bool,
@@ -226,6 +230,7 @@ impl PageFrame {
             state: State::Loading,
             height,
             measured: None,
+            scrolls: false,
             zoom: 1.,
             expands: false,
             over_page: false,
@@ -447,8 +452,8 @@ impl PageFrame {
     fn load(&mut self, cx: &mut Context<Self>) {
         self.state = State::Loading;
         self.showing.clear();
-        // The page loaded anew measures itself anew.
-        self.measured = None;
+        // The page loaded anew measures itself anew, and does not scroll.
+        (self.measured, self.scrolls) = (None, false);
         let mut view = self.view.borrow_mut();
         if PAGE_APPEARANCE {
             view.set_dark(self.theme.dark);
@@ -543,8 +548,17 @@ impl PageFrame {
         if matches!(self.state, State::Loading) && self.showing.is_empty() {
             self.show_when_presented(cx);
         }
-        // A page too tall for its frame needs the wheel itself.
-        (self.view.borrow_mut()).share_wheel(measured.height <= TALLEST);
+        // A page too tall for its frame scrolls in itself, and needs the
+        // wheel itself.
+        let scrolls = measured.height > TALLEST;
+        let mut view = self.view.borrow_mut();
+        view.share_wheel(!scrolls);
+        if scrolls != self.scrolls {
+            self.scrolls = scrolls;
+            let (answer, _) = oneshot::channel();
+            view.evaluate(&page::scrolls(scrolls), World::Tern, answer);
+        }
+        drop(view);
         if height != self.height {
             self.height = height;
             cx.emit(FrameEvent::Resized);
