@@ -33,6 +33,7 @@ pub fn providers() -> Vec<ServerProvider> {
         availability: None,
         supports_text_generation: None,
         receives_custom_skills: None,
+        receives_custom_hooks: None,
         usage_limits: None,
         models: Vec::new(),
         setup: None,
@@ -42,6 +43,7 @@ pub fn providers() -> Vec<ServerProvider> {
         supports_conversation_rollback: None,
         slash_commands: Vec::new(),
         skills: Vec::new(),
+        hooks: Vec::new(),
         workspace_snapshots: None,
     };
     let model = |slug: &str, name: &str, short_name: Option<&str>, is_default| ProviderModel {

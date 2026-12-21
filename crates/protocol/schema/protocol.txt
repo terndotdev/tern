@@ -904,6 +904,27 @@ type git::StepStatus (read) = one of {
   "skipped_not_requested"
   "other" and any other
 }
+type hooks::CustomHook (read and written) = {
+  event: hooks::HookEvent
+  matcher?: string | null (as read)
+  matcher?: string (as written)
+  command: string
+  timeout: u32
+  agents?: array<string>
+}
+type hooks::HookEvent (read and written) = one of {
+  "beforeTool"
+  "afterTool"
+  "userPrompt"
+  "stop"
+  "sessionStart"
+}
+type hooks::ProviderHook (read and written) = {
+  event: string
+  matcher?: string | null (as read)
+  matcher?: string (as written)
+  command: string
+}
 type ids::CommandId (read and written) = string
 type ids::MessageId (read and written) = string
 type ids::NodeId (read and written) = string
@@ -2144,6 +2165,7 @@ type server::EnvironmentCapabilities (read) = {
   usagePriceOverrides?: bool
   usageModelAliases?: bool
   customSkills?: bool
+  customHooks?: bool
 }
 type server::EnvironmentDescriptor (read) = {
   environmentId: string
@@ -2280,6 +2302,7 @@ type server::ServerProvider (read) = {
   availability?: string | null
   supportsTextGeneration?: bool | null
   receivesCustomSkills?: bool | null
+  receivesCustomHooks?: bool | null
   usageLimits?: usage_limits::UsageLimits | null (read by `lenient`)
   models: array<server::ProviderModel>
   setup?: server::ProviderSetup | null
@@ -2289,6 +2312,7 @@ type server::ServerProvider (read) = {
   supportsConversationRollback?: bool | null
   slashCommands?: array<server::ProviderSlashCommand>
   skills?: array<server::ProviderSkill>
+  hooks?: array<hooks::ProviderHook>
   workspaceSnapshots?: array<server::ProviderWorkspaceSnapshot> | null
 }
 type server::ServerSettings (read) = {
@@ -2306,6 +2330,7 @@ type server::ServerSettings (read) = {
   textGenerationModelSelection?: source_control::WriterModel | null (read by `setting`)
   mcpServers?: map<string, mcp::McpServerConfig> (read by `mcp_servers`)
   customSkills?: map<string, skills::CustomSkill> (read by `custom_skills`)
+  customHooks?: map<string, hooks::CustomHook> (read by `custom_hooks`)
   ...: server::NewThreadDefaults
   ...: usage::UsageModelPrices
 }
@@ -2318,6 +2343,7 @@ type server::SettingsPatch (written) = {
   setModelOptions?: array<shell::ModelSelection>
   mcpServers?: map<string, mcp::McpServerConfig | null>
   customSkills?: map<string, skills::CustomSkill | null>
+  customHooks?: map<string, hooks::CustomHook | null>
   ...: server::NewThreadDefaultsPatch
   ...: usage::UsageModelPricesPatch
 }

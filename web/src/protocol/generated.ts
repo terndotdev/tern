@@ -559,6 +559,20 @@ export type git$RunStackedActionResult = {
 export type git$StackedAction = "commit" | "push" | "create_pr" | "commit_push" | "commit_push_pr";
 export type git$StepStatus = "created" | "pushed" | "opened_existing" | "skipped_no_changes" | "skipped_up_to_date" | "skipped_not_requested" | "other" | string;
 
+export type hooks$CustomHook = {
+  "event": hooks$HookEvent;
+  "matcher"?: string;
+  "command": string;
+  "timeout": number;
+  "agents"?: Array<string>;
+};
+export type hooks$HookEvent = "beforeTool" | "afterTool" | "userPrompt" | "stop" | "sessionStart";
+export type hooks$ProviderHook = {
+  "event": string;
+  "matcher"?: string;
+  "command": string;
+};
+
 export type ids$CommandId = string;
 export type ids$MessageId = string;
 export type ids$NodeId = string;
@@ -1275,6 +1289,7 @@ export type server$EnvironmentCapabilities = {
   "usagePriceOverrides"?: boolean;
   "usageModelAliases"?: boolean;
   "customSkills"?: boolean;
+  "customHooks"?: boolean;
 };
 export type server$EnvironmentDescriptor = {
   "environmentId": string;
@@ -1386,6 +1401,7 @@ export type server$ServerProvider = {
   "availability"?: string | null;
   "supportsTextGeneration"?: boolean | null;
   "receivesCustomSkills"?: boolean | null;
+  "receivesCustomHooks"?: boolean | null;
   "usageLimits"?: usage_limits$UsageLimits | null;
   "models": Array<server$ProviderModel>;
   "setup"?: server$ProviderSetup | null;
@@ -1395,6 +1411,7 @@ export type server$ServerProvider = {
   "supportsConversationRollback"?: boolean | null;
   "slashCommands"?: Array<server$ProviderSlashCommand>;
   "skills"?: Array<server$ProviderSkill>;
+  "hooks"?: Array<hooks$ProviderHook>;
   "workspaceSnapshots"?: Array<server$ProviderWorkspaceSnapshot> | null;
 };
 export type server$ServerSettings = {
@@ -1412,6 +1429,7 @@ export type server$ServerSettings = {
   "textGenerationModelSelection"?: source_control$WriterModel | null;
   "mcpServers"?: Record<string, mcp$McpServerConfig>;
   "customSkills"?: Record<string, skills$CustomSkill>;
+  "customHooks"?: Record<string, hooks$CustomHook>;
 } & (server$NewThreadDefaults) & (usage$UsageModelPrices);
 export type server$SettingsPatch = {
   "promptSuggestionsEnabled"?: boolean;
@@ -1422,6 +1440,7 @@ export type server$SettingsPatch = {
   "setModelOptions"?: Array<shell$ModelSelection>;
   "mcpServers"?: Record<string, mcp$McpServerConfig | null>;
   "customSkills"?: Record<string, skills$CustomSkill | null>;
+  "customHooks"?: Record<string, hooks$CustomHook | null>;
 } & (server$NewThreadDefaultsPatch) & (usage$UsageModelPricesPatch);
 export type server$SettingsPayload = { "settings": server$ServerSettings; };
 export type server$ThreadEnvMode = "local" | "worktree" | "unknown";
