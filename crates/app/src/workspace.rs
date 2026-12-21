@@ -1792,6 +1792,11 @@ impl Render for Workspace {
                 }),
             )
             .on_action(
+                cx.listener(|this, _: &file_panel::OpenFileInBrowserTab, window, cx| {
+                    this.open_shown_file_in_browser_tab(window, cx)
+                }),
+            )
+            .on_action(
                 cx.listener(|this, _: &file_panel::ToggleWordWrap, window, cx| {
                     this.toggle_word_wrap(window, cx)
                 }),

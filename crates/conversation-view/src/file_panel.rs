@@ -36,6 +36,8 @@ gpui_kit::actions!(
         OpenFileWithDefaultApp,
         /// Switches a picture or markdown between how it looks and its code.
         ToggleFilePreview,
+        /// Opens an HTML file in a browser tab beside the conversation.
+        OpenFileInBrowserTab,
         /// Wraps long lines of the file's text, or stops wrapping them.
         ToggleWordWrap,
         /// Saves a copy of the file on this Mac, where the user chooses.
@@ -68,6 +70,9 @@ pub struct FileMenu {
     /// The editors the server that read the file can open it in, when it
     /// has any.
     pub open_in: Option<OpenIn>,
+    /// Whether the file is a page a browser tab here can open: an HTML file
+    /// on this Mac, where tern has a web view.
+    pub browser_tab: bool,
 }
 
 /// The header's control that opens the file in an editor on the server's
@@ -472,6 +477,16 @@ impl FilePanel {
                 .into_any_element()
             })
         };
+        let browser_tab = (file_menu.browser_tab && is_page(&self.path)).then(|| {
+            file_action(
+                "file-open-in-browser-tab",
+                Icon::new(Lucide::Globe),
+                t.open_in_browser_tab,
+                OpenFileInBrowserTab,
+                focus,
+            )
+            .into_any_element()
+        });
         let source = !picture && !self.showing_markdown;
         let wrap = source.then(|| {
             let tooltip = if self.word_wrap {
@@ -590,6 +605,7 @@ impl FilePanel {
             actions: size
                 .into_iter()
                 .chain(open_in)
+                .chain(browser_tab)
                 .chain(toggle)
                 .chain(wrap)
                 .chain([copy, save])
@@ -932,6 +948,15 @@ fn language(path: &str) -> Option<&'static str> {
         "c" | "h" => "c",
         "cpp" | "cc" | "hpp" => "cpp",
         _ => return None,
+    })
+}
+
+/// Whether `path` names a page a browser tab shows: an HTML file.
+pub fn is_page(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+    extension.is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
     })
 }
 
