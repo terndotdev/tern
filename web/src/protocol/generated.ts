@@ -126,6 +126,8 @@ export type ProtocolMethods = {
   "terminal.close": { input: terminal$CloseInput; result: void; };
   "terminal.resize": { input: terminal$ResizeInput; result: void; };
   "terminal.write": { input: terminal$WriteInput; result: void; };
+  "tern.performance.subscribe": { input: performance$Mode; result: performance$Pressure | performance$Sample; };
+  "tern.threadResources.subscribe": { input: thread_resources$SubscribeInput; result: thread_resources$Sample; };
   "vcs.createRef": { input: vcs$CreateRefInput; result: vcs$CreateRefResult; };
   "vcs.listRefs": { input: vcs$ListRefsInput; result: vcs$ListRefsResult; };
   "vcs.refreshStatus": { input: vcs$StatusInput; result: vcs$VcsStatus; };
@@ -724,6 +726,29 @@ export type mcp$McpVariable = {
   "sensitive": boolean;
   "valueRedacted"?: boolean;
   "storedAs"?: mcp$McpStoredAs;
+};
+
+export type performance$HeavyAgent = {
+  "threadId": ids$ThreadId;
+  "provider": string;
+  "usage": thread_resources$Usage;
+};
+export type performance$Level = "none" | "elevated" | "severe";
+export type performance$Mode = "usage" | "pressure";
+export type performance$Pressure = {
+  "memory": performance$Level;
+  "cpu": performance$Level;
+  "heaviest": Array<performance$HeavyAgent>;
+};
+export type performance$ProviderUsage = { "provider": string; "usage": thread_resources$Usage; };
+export type performance$Sample = {
+  "server": thread_resources$Usage | null;
+  "agents": Array<performance$ProviderUsage>;
+  "terminals": thread_resources$Usage;
+  "memoryUsed": number;
+  "memoryTotal": number;
+  "cpuPercent": number | null;
+  "pressureSupported": boolean;
 };
 
 export type preview$AgentOwner = { "threadId": ids$ThreadId; };
@@ -1977,6 +2002,14 @@ export type thread$subagents$Subagent = {
 };
 export type thread$subagents$SubagentOrigin = "app_owned" | "provider_native" | "unknown" | string;
 export type thread$subagents$SubagentStatus = "idle" | "pending" | "running" | "waiting" | "completed" | "failed" | "error" | "cancelled" | "interrupted" | "rolled_back" | "unknown" | string;
+
+export type thread_resources$Sample = {
+  "dedicated": thread_resources$Usage | null;
+  "shared": Array<thread_resources$SharedUsage>;
+};
+export type thread_resources$SharedUsage = { "usage": thread_resources$Usage; "threadCount": number; };
+export type thread_resources$SubscribeInput = { "threadId": ids$ThreadId; };
+export type thread_resources$Usage = { "residentBytes": number; "cpuPercent": number | null; };
 
 export type usage$UsageAccessRequest = {
   "instanceId": string;
