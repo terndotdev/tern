@@ -3,9 +3,10 @@
 //! menu and the command palette.
 
 use tern_listings::opening;
-use tern_listings_view::host::{Host, ListProject};
+use tern_listings_view::host::{Host, LinkClick, ListProject, open_link_in_system};
 use tern_listings_view::issues_page::IssuesPage;
 use tern_listings_view::pulls_page::PullRequestsPage;
+use tern_preview::links::OpenLinksWith;
 
 use super::*;
 
@@ -30,7 +31,7 @@ impl Listing {
         }
     }
 
-    fn focus(&self, window: &mut Window, cx: &mut App) {
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
         match self {
             Self::Pulls(page) => page.read(cx).focus_handle().clone().focus(window, cx),
             Self::Issues(page) => page.focus_handle(cx).focus(window, cx),
@@ -77,6 +78,7 @@ impl Workspace {
         } else if self.listing.take().is_none() {
             self.focus_before_listing = window.focused(cx);
         }
+        self.reset_listing_panel();
         self.error = None;
         let project = self.opening_project(cx);
         let page = match kind {
@@ -128,6 +130,7 @@ impl Workspace {
         if self.listing.take().is_none() {
             return;
         }
+        self.reset_listing_panel();
         match self.focus_before_listing.take() {
             Some(before) => before.focus(window, cx),
             None => self.focus_handle.focus(window, cx),
@@ -146,6 +149,81 @@ impl Workspace {
             Some(Listing::Issues(page)) => page.update(cx, |_, cx| cx.notify()),
             None => {}
         }
+    }
+
+    pub(super) fn reset_listing_panel(&mut self) {
+        self.listing_panel_open = false;
+        self.listing_link_menu = None;
+    }
+
+    pub(super) fn listing_panel_shown(&self) -> bool {
+        self.listing_panel_open && self.panel.tabs.is_shown() && !self.panel.tabs.is_empty()
+    }
+
+    fn open_listing_link(
+        &mut self,
+        href: &str,
+        choice: OpenLinksWith,
+        other_way: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) =
+            choice.tab_for_click(href, other_way, tern_preview_view::host::SUPPORTED)
+        {
+            self.listing_panel_open = true;
+            self.open_in_preview(target, window, cx);
+        } else {
+            cx.open_url(href);
+        }
+    }
+
+    fn show_listing_link_menu(
+        &mut self,
+        href: String,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let in_tern = OpenLinksWith::Tern
+            .tab_for(&href, tern_preview_view::host::SUPPORTED)
+            .is_some();
+        let workspace = cx.weak_entity();
+        let menu = PopupMenu::build(window, cx, move |mut menu, _, cx| {
+            let text = conversation_text(cx);
+            for (choice, label) in [
+                (OpenLinksWith::Tern, text.link_open_in_tern),
+                (OpenLinksWith::Browser, text.link_open_in_browser),
+            ] {
+                if choice == OpenLinksWith::Tern && !in_tern {
+                    continue;
+                }
+                let (workspace, href) = (workspace.clone(), href.clone());
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.open_listing_link(&href, choice, false, window, cx);
+                    });
+                }));
+            }
+            menu
+        });
+        menu.focus_handle(cx).focus(window, cx);
+        let dismissed = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.listing_link_menu = None;
+            cx.notify();
+        });
+        self.listing_link_menu = Some((menu, position, dismissed));
+        cx.notify();
+    }
+
+    pub(super) fn render_listing_link_menu(&self) -> Option<impl IntoElement + use<>> {
+        let (menu, position, _) = self.listing_link_menu.as_ref()?;
+        Some(deferred(
+            anchored()
+                .position(*position)
+                .snap_to_window_with_margin(px(8.))
+                .child(menu.clone()),
+        ))
     }
 
     pub(super) fn render_listing(listing: &Listing) -> AnyElement {
@@ -231,6 +309,21 @@ pub fn install_listings(cx: &mut App) {
             if let Some(workspace) = workspace(cx) {
                 workspace.update(cx, |workspace, cx| workspace.close_listing(window, cx));
             }
+        },
+        open_link: |href, click, window, cx| {
+            let Some(workspace) = workspace(cx) else {
+                open_link_in_system(href, click, window, cx);
+                return;
+            };
+            workspace.update(cx, |workspace, cx| match click {
+                LinkClick::Open { other_way } => {
+                    let choice = prefs::get(cx).open_links_with;
+                    workspace.open_listing_link(href, choice, other_way, window, cx);
+                }
+                LinkClick::Menu(position) => {
+                    workspace.show_listing_link_menu(href.to_owned(), position, window, cx);
+                }
+            });
         },
         // Web images, read by tern as a Markdown file's preview reads them.
         // A body's relative address names no file here.

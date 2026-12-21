@@ -37,6 +37,7 @@ fn empty_and_failed_pull_request_lists_keep_hints_without_a_retry_button(cx: &mu
             open_thread: |_, _, _| {},
             start_thread: |_, _, _, _| {},
             back: |_, _| {},
+            open_link: host::open_link_in_system,
             image: |src| gpui_kit::ImageSource::from(src.to_owned()),
             fake: false,
         });
@@ -180,6 +181,7 @@ fn offline_host(cx: &mut TestAppContext) {
             open_thread: |_, _, _| {},
             start_thread: |_, _, _, _| {},
             back: |_, _| {},
+            open_link: host::open_link_in_system,
             image: |src| gpui_kit::ImageSource::from(src.to_owned()),
             fake: false,
         });
@@ -267,6 +269,7 @@ fn a_page_the_setting_opened_on_a_project_no_host_reads_shows_every_project(
             open_thread: |_, _, _| {},
             start_thread: |_, _, _, _| {},
             back: |_, _| {},
+            open_link: host::open_link_in_system,
             image: |src| gpui_kit::ImageSource::from(src.to_owned()),
             fake: false,
         });

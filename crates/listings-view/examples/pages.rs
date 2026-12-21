@@ -41,6 +41,7 @@ fn main() {
                 },
                 back: |_, _| println!("back to the threads"),
                 // The made-up bodies show no images, and the example reads none.
+                open_link: tern_listings_view::host::open_link_in_system,
                 image: |src| ImageSource::from(src.to_owned()),
                 // The pages read made-up rows in place of a server's.
                 fake: true,

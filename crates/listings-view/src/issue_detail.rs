@@ -191,6 +191,7 @@ fn loaded_sections(mut body: Div, detail: &IssueDetail, cx: &App) -> Div {
                 .children(detail.linked_pull_requests.iter().map(|pr| {
                     let (path, color) = glyph::pull_icon(pr.state, pr.is_draft, cx);
                     let url = pr.url.clone();
+                    let menu_url = url.clone();
                     h_flex()
                         .id(SharedString::from(format!(
                             "issue-pr-{}-{}",
@@ -212,7 +213,12 @@ fn loaded_sections(mut body: Div, detail: &IssueDetail, cx: &App) -> Div {
                                 .text_sm()
                                 .child(pr.title.clone()),
                         )
-                        .on_click(move |_, _, cx| cx.open_url(&url))
+                        .on_click(move |event, window, cx| {
+                            crate::host::click_link(&url, event, window, cx);
+                        })
+                        .on_mouse_up(MouseButton::Right, move |event, window, cx| {
+                            common::link_menu(&menu_url, event, window, cx);
+                        })
                 })),
             cx,
         ));

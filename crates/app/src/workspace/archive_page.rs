@@ -25,6 +25,7 @@ impl Workspace {
             Some(_) => self.focus_before_listing.take(),
             None => window.focused(cx),
         };
+        self.reset_listing_panel();
         page.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -72,6 +73,7 @@ impl Workspace {
         self.archive = None;
         self.focus_before_archive = None;
         self.listing = None;
+        self.reset_listing_panel();
         self.focus_before_listing = None;
     }
 
