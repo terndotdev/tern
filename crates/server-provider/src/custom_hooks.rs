@@ -411,7 +411,11 @@ mod tests {
         );
         let theirs = hook(HookEvent::Stop, None, "./theirs.sh", &[]);
         assert_ne!(codex_hash("stop", &theirs), codex_hash("stop", &hooks[0].1));
-        assert!(state.keys().all(|key| key.starts_with(CODEX_SESSION_SOURCE)));
+        assert!(
+            state
+                .keys()
+                .all(|key| key.starts_with(CODEX_SESSION_SOURCE))
+        );
     }
 
     #[test]
