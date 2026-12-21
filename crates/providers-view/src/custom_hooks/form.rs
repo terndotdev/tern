@@ -335,36 +335,22 @@ impl Render for HookForm {
                 .into_any_element(),
         );
         let agents = section(t.agents, Some(t.agents_pick_help), self.render_agents(cx));
-        let theme = cx.theme();
-        // The error keeps a line's room while there is none (a no-break space), so
-        // ticking an agent, which puts an error about the agents away, does not
-        // change the dialog's height.
-        let error = div()
-            .text_xs()
-            .text_color(theme.danger)
-            .child(self.error.clone().unwrap_or_else(|| "\u{a0}".into()));
-        // The dialog stays within the window; its fields scroll. The error
-        // stays below them, so it shows however far the fields are scrolled.
-        let height = window.viewport_size().height * 0.7;
-        v_flex()
-            .gap_3()
-            .child(
-                v_flex()
-                    .id("hook-form")
-                    .max_h(height)
-                    .overflow_y_scroll()
-                    // Room for a focused field's ring, which the scroll clips, with the
-                    // fields still lined up with the dialog's title.
-                    .m(px(-4.))
-                    .p_1()
-                    .gap_3()
-                    .child(event)
-                    .children(tools)
-                    .child(command)
-                    .child(timeout)
-                    .child(agents),
-            )
-            .child(error)
+        tern_ui::surfaces::form_body(
+            "hook-form",
+            [
+                Some(event),
+                tools,
+                Some(command),
+                Some(timeout),
+                Some(agents),
+            ]
+            .into_iter()
+            .flatten()
+            .map(IntoElement::into_any_element),
+            self.error.clone(),
+            window,
+            cx,
+        )
     }
 }
 

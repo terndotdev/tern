@@ -8,7 +8,7 @@
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogEntrance};
-use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::component::{ActiveTheme as _, Theme, v_flex};
 use gpui_kit::*;
 
 /// The corners of palettes and dialogs, `rounded-2xl`.
@@ -86,6 +86,42 @@ pub fn alert(alert: AlertDialog, cx: &App) -> AlertDialog {
         .entrance(DialogEntrance::Fade)
         .rounded(px(RADIUS))
         .bg(cx.theme().popover)
+}
+
+/// The body of a form in a [`dialog`]: `fields` scroll within the window,
+/// and `error` stays below them, over the dialog's buttons, so it shows
+/// however far the fields are scrolled. The error keeps a line's room while
+/// there is none, so the dialog keeps its height as a one-line error comes
+/// and goes.
+pub fn form_body(
+    id: impl Into<ElementId>,
+    fields: impl IntoIterator<Item = AnyElement>,
+    error: Option<SharedString>,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    v_flex()
+        .gap_3()
+        .child(
+            v_flex()
+                .id(id)
+                .max_h(window.viewport_size().height * 0.7)
+                .overflow_y_scroll()
+                // Room for a focused field's ring, which the scroll clips, with
+                // the fields still lined up with the dialog's title.
+                .m(px(-4.))
+                .p_1()
+                .gap_3()
+                .children(fields),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                // A no-break space holds the line while there is no error.
+                .child(error.unwrap_or_else(|| "\u{a0}".into())),
+        )
+        .into_any_element()
 }
 
 /// Dims the window behind palettes and dialogs with its own background, as
