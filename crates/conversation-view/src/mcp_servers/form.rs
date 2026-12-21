@@ -434,31 +434,24 @@ impl Render for McpServerForm {
                         cx.notify();
                     })),
             );
-        let error = self
-            .error
-            .clone()
-            .map(|error| div().text_xs().text_color(theme.danger).child(error));
-        // The dialog stays within the window; its fields scroll.
-        let height = window.viewport_size().height * 0.7;
-        v_flex()
-            .id("mcp-server-form")
-            .max_h(height)
-            .overflow_y_scroll()
-            // Room for a focused field's ring, which the scroll clips, with the
-            // fields still lined up with the dialog's title.
-            .m(px(-4.))
-            .p_1()
-            .gap_3()
-            .child(section(
-                t.name,
-                Some(t.name_help),
-                Input::new(&self.name).into_any_element(),
-            ))
-            .child(section(t.transport, None, self.render_kind(cx)))
-            .child(connection)
-            .child(section(variables_label, None, self.render_variables(cx)))
-            .child(enabled)
-            .children(error)
+        tern_ui::surfaces::form_body(
+            "mcp-server-form",
+            [
+                section(
+                    t.name,
+                    Some(t.name_help),
+                    Input::new(&self.name).into_any_element(),
+                ),
+                section(t.transport, None, self.render_kind(cx)),
+                connection,
+                section(variables_label, None, self.render_variables(cx)),
+                enabled,
+            ]
+            .map(IntoElement::into_any_element),
+            self.error.clone(),
+            window,
+            cx,
+        )
     }
 }
 
