@@ -17,6 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use tern_core::usage_pace;
 use tern_l10n::Locale;
 use tern_protocol::usage_limits::UsageWindow;
 use tern_ui::{hover_card, look};
@@ -431,7 +432,8 @@ fn segment_card(
                 ))
                 .children(resets.map(|resets| card_row(words.resets, resets, cx)))
                 .children(
-                    limits::pace_remaining_percent(window, now)
+                    usage_pace::pace(window, now)
+                        .map(|pace| pace.remaining_percent())
                         .map(|left| card_row(words.even_pace, (words.even_pace_value)(left), cx)),
                 )
                 .children(
