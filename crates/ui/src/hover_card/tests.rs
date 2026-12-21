@@ -4,7 +4,10 @@ use gpui_kit::{
     VisualTestContext, Window, div, point, px,
 };
 
-use super::{CLOSE_GRACE, OPEN_DELAY, dismiss_window, hover_card_on, show, window_exit_listener};
+use super::{
+    CLOSE_GRACE, OPEN_DELAY, SIDE_OFFSET, Side, dismiss_window, hover_card_on, hover_card_on_side,
+    show, window_exit_listener,
+};
 
 #[derive(Default)]
 struct Rows {
@@ -100,4 +103,70 @@ fn dismissal_is_scoped_to_the_window_even_when_row_ids_match(cx: &mut TestAppCon
     assert!(card_is_drawn(&mut first));
     first.update(dismiss_window);
     assert!(!card_is_drawn(&mut first));
+}
+
+/// A row 100px wide and 32px tall at `top` in the window's right half,
+/// with a card that opens under it, aligned by their right edges.
+struct BelowRow {
+    top: f32,
+}
+
+impl Render for BelowRow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = window.viewport_size().width;
+        div().size_full().child(
+            div()
+                .absolute()
+                .top(px(self.top))
+                .left(width - px(140.))
+                .child(hover_card_on_side(
+                    div()
+                        .id("row")
+                        .debug_selector(|| "row".into())
+                        .w(px(100.))
+                        .h(px(32.)),
+                    "row".into(),
+                    None,
+                    |_| {
+                        Some(
+                            div()
+                                .debug_selector(|| "card".into())
+                                .w(px(90.))
+                                .h(px(40.))
+                                .into_any_element(),
+                        )
+                    },
+                    Side::BelowEnd,
+                    cx,
+                )),
+        )
+    }
+}
+
+/// Opens the row's card and draws until it has found where the row is.
+fn open_below(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| show("row".into(), window, cx));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui_kit::test]
+fn a_card_below_its_row_lines_up_with_it_and_moves_above_without_room(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| BelowRow { top: 40. });
+    open_below(cx);
+    let row = cx.debug_bounds("row").unwrap();
+    let card = cx.debug_bounds("card").unwrap();
+    assert_eq!(card.top(), row.bottom() + px(SIDE_OFFSET));
+    assert_eq!(card.right(), row.right());
+
+    // At the bottom of the window it opens above, still clear of the row.
+    let (_, cx) = cx.add_window_view(|window, _| BelowRow {
+        top: f32::from(window.viewport_size().height) - 40.,
+    });
+    open_below(cx);
+    let row = cx.debug_bounds("row").unwrap();
+    let card = cx.debug_bounds("card").unwrap();
+    assert_eq!(card.bottom(), row.top() - px(SIDE_OFFSET));
+    assert_eq!(card.right(), row.right());
 }

@@ -226,11 +226,6 @@ impl PoolWindow {
             .iter()
             .find(|reset| reset.at > now && reset.restores_percent > 0)
     }
-
-    /// The reset of the member in `column`, if it has one.
-    pub fn reset_of(&self, member: usize) -> Option<&Reset> {
-        self.resets.iter().find(|reset| reset.member == member)
-    }
 }
 
 /// A provider's accounts and its windows, pooled.
