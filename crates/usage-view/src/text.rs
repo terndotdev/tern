@@ -471,8 +471,8 @@ static KO: Text = Text {
         signed_in: "로그인",
         left_label: "남은 양",
         resets: "재설정",
-        even_pace: "고르게 쓰면",
-        even_pace_value: |left| format!("지금 {left}% 남음"),
+        even_pace: "적정 잔량",
+        even_pace_value: |left| format!("{left}%"),
         runs_out_early: "이 속도면 재설정 전에 바닥나요.",
         cached: "마지막으로 읽은 값이에요. 지금과 다를 수 있어요.",
         banked: |kind, count| match kind {

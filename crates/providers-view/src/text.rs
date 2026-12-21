@@ -1374,10 +1374,10 @@ static KO_LIMITS: LimitsStrings = LimitsStrings {
     pace: |pace, standing| {
         let standing = match standing {
             Standing::Ahead(points) => format!("{points}%p 더 썼어요."),
-            Standing::On => "고르게 쓰고 있어요.".to_owned(),
+            Standing::On => "적정 속도로 쓰고 있어요.".to_owned(),
             Standing::Behind(points) => format!("{points}%p 덜 썼어요."),
         };
-        format!("고르게 쓰면 지금 {pace}%예요. {standing}")
+        format!("지금 적정 사용량은 {pace}%예요. {standing}")
     },
     runs_out_early: "이 속도면 재설정 전에 바닥나요.",
 };
