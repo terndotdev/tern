@@ -82,6 +82,7 @@ pub enum Kind {
         request_id: String,
         decision: Option<String>,
         answers: Option<Value>,
+        steer: Option<tern_server_threads_model::turns::steer::Facts>,
     },
     /// `thread.stop`.
     Stop {
@@ -541,6 +542,7 @@ pub fn decode(input: &Value) -> Result<Command, Refused> {
                 request_id: trimmed(object, "requestId").ok_or_else(invalid)?,
                 decision,
                 answers,
+                steer: None,
             }
         }
         "thread.stop" => {

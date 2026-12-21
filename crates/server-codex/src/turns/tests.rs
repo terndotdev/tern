@@ -39,6 +39,45 @@ fn event(turn: &mut Turn, method: &str, mut params: Value) -> Vec<Value> {
 }
 
 #[test]
+fn only_structured_async_questions_open_a_message_request() {
+    let mut turn = turn();
+    let item = json!({
+        "type": "agentMessage", "id": "async-question", "phase": "final_answer",
+        "delivery": "async", "text": "Pick a color\n- Blue\n- Green",
+        "questions": [
+            {"title": "Pick a color", "options": ["Blue", "Green"]},
+            {"title": "Why?", "options": null}
+        ]
+    });
+    assert!(event(&mut turn, "item/started", json!({"item": item})).is_empty());
+    let events = event(&mut turn, "item/completed", json!({"item": item}));
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[1]["turnItem"]["type"], "user_input_request");
+    let questions = &events[1]["turnItem"]["questions"];
+    assert_eq!(questions[0]["options"][1]["label"], "Green");
+    assert_eq!(questions[1]["options"], json!([]));
+    assert_eq!(
+        events[1]["turnItem"]["requestId"],
+        events[2]["runtimeRequest"]["id"]
+    );
+    assert_eq!(
+        events[2]["runtimeRequest"]["responseCapability"]["type"],
+        "message"
+    );
+    assert!(event(&mut turn, "item/completed", json!({"item": item})).is_empty());
+
+    let mut plain = item;
+    plain["id"] = json!("plain");
+    plain["questions"] = Value::Null;
+    let events = event(&mut turn, "item/completed", json!({"item": plain}));
+    assert_eq!(
+        events[1]["message"]["text"],
+        "Pick a color\n- Blue\n- Green"
+    );
+    assert_eq!(events[2]["turnItem"]["type"], "assistant_message");
+}
+
+#[test]
 fn final_text_replaces_deltas_and_prevents_a_late_update() {
     let mut turn = turn();
     let first = event(

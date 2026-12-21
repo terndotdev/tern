@@ -20,12 +20,13 @@ use serde_json::{Map, Value, json};
 use super::command::{Command, Kind};
 use super::decide::{Effect, Event, Plan, Refusal, load};
 use super::thread::{Thread, iso};
-use crate::turns::ids;
 use crate::turns::schemas;
+use crate::turns::{ids, intake};
 use tern_server_threads_model::threads::control as model;
 use tern_server_threads_model::threads::respond;
 use tern_server_threads_model::threads::stop;
 use tern_server_threads_model::threads::stop::STOPPED_BY_USER;
+use tern_server_threads_model::turns::steer::Facts;
 
 pub(crate) use tern_server_threads_model::threads::control::{
     follows_thread_selection, hold_event, is_active, latest_executed,
@@ -211,44 +212,98 @@ pub(crate) fn usage_limit_holds_queue(
     ))
 }
 
-/// `dispatchRuntimeRequestRespond` for a live approval or question: the request, its session and
-/// what the answer settles, read for `tern-server-threads-model`'s `threads::respond`.
-pub fn respond(
-    transaction: &Transaction<'_>,
-    command: &Command,
+fn runtime_request(
+    transaction: &rusqlite::Connection,
+    thread_id: &str,
     request_id: &str,
-    decision: Option<&str>,
-    answers: Option<&Value>,
-    now: i64,
+) -> rusqlite::Result<Option<Map<String, Value>>> {
+    transaction
+        .prepare_cached(
+            "SELECT payload_json FROM orchestration_v2_projection_runtime_requests \
+         WHERE thread_id = ?1 AND runtime_request_id = ?2",
+        )?
+        .query_row([thread_id, request_id], |row| row.get::<_, String>(0))
+        .optional()
+        .map(|stored| stored.and_then(decode))
+}
+
+fn takes_message(request: &Map<String, Value>) -> bool {
+    text(request, "kind") == Some("user_input")
+        && text(request, "status") == Some("pending")
+        && request
+            .get("responseCapability")
+            .is_some_and(|value| value["type"] == "message")
+}
+
+pub(super) fn is_message_answer(
+    connection: &rusqlite::Connection,
+    thread_id: &str,
+    request_id: &str,
+) -> rusqlite::Result<bool> {
+    Ok(runtime_request(connection, thread_id, request_id)?
+        .as_ref()
+        .is_some_and(takes_message))
+}
+
+pub(super) struct Response<'a> {
+    pub command: &'a Command,
+    pub request_id: &'a str,
+    pub decision: Option<&'a str>,
+    pub answers: Option<&'a Value>,
+    pub steer: Option<&'a Facts>,
+    pub providers: &'a dyn intake::Providers,
+    pub limit: Option<&'a intake::Limit>,
+    pub now: i64,
+}
+
+/// Decide the answer and its delivery together, using the current request state.
+pub(super) fn respond(
+    transaction: &Transaction<'_>,
+    response: Response<'_>,
 ) -> rusqlite::Result<Decided> {
-    let thread = match load(transaction, &command.thread_id)? {
+    let Response {
+        command,
+        request_id,
+        decision,
+        answers,
+        steer,
+        providers,
+        limit,
+        now,
+    } = response;
+    let thread_id = &command.thread_id;
+    let thread = match load(transaction, thread_id)? {
         Ok(thread) => thread,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let thread_id = &command.thread_id;
-    let request = payload(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_runtime_requests \
-         WHERE thread_id = ?1 AND runtime_request_id = ?2",
-        [thread_id.as_str(), request_id],
-    )?;
-    let live = match respond::live(request_id, request.as_ref()) {
-        Ok(live) => live,
-        Err(refusal) => return Ok(Err(refusal)),
+    let request = runtime_request(transaction, thread_id, request_id)?;
+    let as_message = request.as_ref().filter(|request| takes_message(request));
+    let (request, session_id, session, answers) = if let Some(request) = as_message {
+        let answers = match respond::question_answers(answers) {
+            Ok(answers) => answers,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        (request, None, None, answers)
+    } else {
+        let live = match respond::live(request_id, request.as_ref()) {
+            Ok(live) => live,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let session = payload(
+            transaction,
+            "SELECT session.payload_json FROM orchestration_v2_projection_provider_sessions AS session \
+             JOIN orchestration_v2_projection_provider_session_bindings AS binding \
+               ON binding.provider_session_id = session.provider_session_id \
+             WHERE binding.thread_id = ?1 AND session.provider_session_id = ?2",
+            [thread_id.as_str(), live.session_id],
+        )?;
+        let (_, answers) = match respond::answers(&live, session.as_ref(), answers) {
+            Ok(answered) => answered,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        (live.request, Some(live.session_id), session, answers)
     };
-    let session = payload(
-        transaction,
-        "SELECT session.payload_json FROM orchestration_v2_projection_provider_sessions AS session \
-         JOIN orchestration_v2_projection_provider_session_bindings AS binding \
-           ON binding.provider_session_id = session.provider_session_id \
-         WHERE binding.thread_id = ?1 AND session.provider_session_id = ?2",
-        [thread_id.as_str(), live.session_id],
-    )?;
-    let (session, answers) = match respond::answers(&live, session.as_ref(), answers) {
-        Ok(answered) => answered,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    let node_id = text(live.request, "nodeId").unwrap_or_default();
+    let node_id = text(request, "nodeId").unwrap_or_default();
     let request_node = node(transaction, node_id)?;
     let item = payload(
         transaction,
@@ -259,19 +314,121 @@ pub fn respond(
          ORDER BY ordinal ASC LIMIT 1",
         [thread_id.as_str(), node_id, request_id],
     )?;
+    let message_plan = if as_message.is_some() && !matches!(decision, Some("decline" | "cancel")) {
+        let Some(item) = item.as_ref() else {
+            return Ok(Err(Refusal::Dispatch(
+                "The original question could not be found.".into(),
+            )));
+        };
+        let Some(provider_id) = text(item, "providerThreadId")
+            .filter(|id| thread.text("activeProviderThreadId") == Some(*id))
+        else {
+            return Ok(Err(Refusal::Dispatch(
+                "The question belongs to a different provider conversation.".into(),
+            )));
+        };
+        if !provider_thread(transaction, provider_id)?
+            .as_ref()
+            .is_some_and(|source| {
+                text(source, "providerInstanceId").is_some()
+                    && text(source, "providerInstanceId") == thread.provider_instance_id()
+            })
+        {
+            return Ok(Err(Refusal::Dispatch(
+                "The question belongs to a different provider account.".into(),
+            )));
+        }
+        let Some(text) = answer_message(item, answers.as_ref()) else {
+            return Ok(Err(Refusal::Dispatch(
+                "Provide an answer to each Codex question.".into(),
+            )));
+        };
+        let message = Map::from_iter([
+            (
+                "messageId".into(),
+                json!(format!("async-answer:{request_id}")),
+            ),
+            ("text".into(), json!(text)),
+            ("attachments".into(), json!([])),
+            ("createdBy".into(), json!("user")),
+            ("creationSource".into(), json!("web")),
+            (
+                "dispatchMode".into(),
+                json!({ "type": "queue_after_active" }),
+            ),
+            ("deliveryIntent".into(), json!("auto")),
+        ]);
+        let Ok(mut message) = intake::decode_message(&message) else {
+            return Ok(Err(Refusal::Dispatch(
+                "The answer could not be sent as a message.".into(),
+            )));
+        };
+        message.steer = steer.cloned();
+        message.limit = limit.cloned();
+        match intake::message(
+            transaction,
+            thread_id,
+            &command.command_id,
+            &message,
+            providers,
+            now,
+        )? {
+            Ok(plan) => Some(plan),
+            Err(refusal) => return Ok(Err(refusal)),
+        }
+    } else {
+        None
+    };
     Ok(respond::respond(respond::Respond {
         thread_id,
         thread: &thread,
         command_id: &command.command_id,
         request_id,
-        live,
-        session,
+        request,
+        delivery: session_id.zip(session.as_ref()),
         decision,
         answers,
         node: request_node,
         item,
         now,
+    })
+    .map(|mut settled| {
+        if let Some(mut plan) = message_plan {
+            settled.events.append(&mut plan.events);
+            plan.events = settled.events;
+            plan
+        } else {
+            settled
+        }
     }))
+}
+
+/// Codex receives async answers as an ordinary user message. Use the stored question order.
+fn answer_message(item: &Map<String, Value>, answers: Option<&Value>) -> Option<String> {
+    let questions = item.get("questions")?.as_array()?;
+    let answers = answers?.as_object()?;
+    if questions.is_empty() || questions.len() != answers.len() {
+        return None;
+    }
+    let mut message = String::from("Answers to your questions:");
+    for question in questions {
+        let title = question["question"].as_str()?;
+        let answer = answers.get(question["id"].as_str()?)?;
+        let answer = match answer {
+            Value::String(text) => text.clone(),
+            Value::Array(choices) => choices
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()?
+                .join(", "),
+            _ => return None,
+        };
+        if answer.trim().is_empty() {
+            return None;
+        }
+        message.push_str(&format!("\n\n{title}\n{answer}"));
+    }
+    Some(message)
 }
 
 /// `runtime-request.delivery.fail`: the request's node, read for `threads::respond`'s error item,

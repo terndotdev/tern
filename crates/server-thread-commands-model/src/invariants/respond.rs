@@ -238,11 +238,8 @@ fn invariant_an_answer_resolves_its_request_and_settles_only_its_threads_node() 
             thread: &thread,
             command_id: "c1",
             request_id: "req1",
-            live: Live {
-                request: &request,
-                session_id: "s1",
-            },
-            session: &session,
+            request: &request,
+            delivery: Some(("s1", &session)),
             decision,
             answers: answers.clone(),
             node: node.clone(),
