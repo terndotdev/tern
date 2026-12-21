@@ -1,18 +1,38 @@
 #!/usr/bin/env python3
-"""Decides which CI jobs a change needs, from the paths it touches (docs/ci.md).
+"""Decides which CI jobs a change needs, and which crates they check, from the
+paths it touches (docs/ci.md, "When jobs run").
 
-Prints `<job>=true|false` for each job, as GitHub Actions takes outputs. A path
-no rule below knows runs every job, so a new kind of file is checked until a
-rule says what it can break.
+A change affects the crates whose folders hold its files, and every crate that
+uses one of them, directly, through another or in its tests
+(scripts/workspace_crates.py, which scripts/verify reads as well). Linux, macOS
+and Windows check those same crates, the client's apart from the server's
+(`tern-server*`), so a change to one view builds that view and the app, and a
+change to `tern-protocol` the server's crates that use it too. A path no rule
+below knows selects every crate and every job, so a new kind of file is checked
+until a rule says what it can break.
+
+It prints, as GitHub Actions takes outputs:
+
+  lint, bridge, macos    true or false: whether that job runs
+  node                   true or false: whether tern-server's tests that need
+                         Node run, which they do when tern-server is affected or
+                         the Claude adapter changed
+  client, server         each side's affected crates, as cargo's `-p` arguments,
+                         empty when none is
+  client-doc, server-doc those of them that have a library, so doc tests
+  windows-*              the same four for Windows, which checks every crate
+                         when the list of tests it leaves out changes
 
 With `--event`, it reads the GitHub Actions event (`GITHUB_EVENT_NAME` and
 `GITHUB_EVENT_PATH`) and diffs the commits the event compares: a pull request's
 merge commit against its first parent, and a merge queue group's head against
 the queue's base, which it fetches when the checkout lacks it. Any other event,
-such as a push to `main`, runs every job. A pull request or queue group that
-changes nothing but the release version, as Cut release's pull request does,
-needs no job: the release workflow builds and tests that commit on its tag.
-Without `--event`, it reads the changed paths, one per line, on standard input.
+such as a push to `main`, selects everything. A pull request or queue group
+that changes nothing but the release version, as Cut release's pull request
+does, needs no job: the release workflow builds and tests that commit on its
+tag. Without `--event`, it reads the changed paths, one per line, on standard
+input. `--all` selects everything. The crates come from `cargo metadata`, which
+it runs only when a crate is selected.
 
 usage: scripts/ci-changes.py --event
        git diff --name-only <base> <head> | scripts/ci-changes.py
@@ -26,9 +46,29 @@ import re
 import subprocess
 import sys
 
-JOBS = ("lint", "server", "client", "macos", "windows", "bridge")
+import cargo_path
+import workspace_crates
 
-# The first rule a path matches says which jobs it needs. Patterns are fnmatch's,
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# What a path can need. The jobs that build no crate run when a path names them;
+# the ones that build crates run when a crate is selected.
+LINT = "lint"
+BRIDGE = "bridge"
+# tern-server's tests that need Node (docs/ci.md, "Tests that need Node").
+NODE = "node"
+# The crate whose folder holds the path, and the crates that use it.
+CRATE = "crate"
+# Every crate, on Windows only: the tests it leaves out changed.
+WINDOWS = "windows"
+# Every crate on every platform.
+EVERY = "every"
+EVERYTHING = (LINT, BRIDGE, NODE, EVERY)
+
+# The crate whose tests need Node and whose smoke run the bridge job makes.
+SERVER = "tern-server"
+
+# The first rule a path matches says what it needs. Patterns are fnmatch's,
 # where `*` also matches `/`.
 RULES = [
     # Text and images no build reads, such as the README's screenshots.
@@ -36,24 +76,22 @@ RULES = [
         ("docs/*", "*.md", "LICENSE", ".github/dependabot.yml", ".github/readme/*", ".gitignore"),
         (),
     ),
-    # tern-server and its areas: no GPUI, but the smoke run starts it.
-    (("crates/server/*", "crates/server-*"), ("lint", "server", "macos", "windows", "bridge")),
-    # The client's crates.
-    (("crates/*",), ("lint", "client", "macos", "windows")),
-    # The tests windows-test leaves out, and the filter it makes of them,
+    # The crates, client and server alike: lint reads them too.
+    (("crates/*",), (LINT, CRATE)),
+    # The tests the Windows jobs leave out, and the filter they make of them,
     # whose own tests lint runs.
-    (("scripts/windows-test-skips.txt", "scripts/windows-test-filter.py"), ("lint", "windows")),
+    (("scripts/windows-test-skips.txt", "scripts/windows-test-filter.py"), (LINT, WINDOWS)),
     # The Claude adapter, which tern-server's tests that need Node run from source.
-    (("bridge/*",), ("bridge", "server")),
+    (("bridge/*",), (BRIDGE, NODE)),
     # Its pack and the checks on it.
     (
         ("scripts/bundle-bridge.sh", "scripts/check-bridge.sh", "scripts/smoke-server.mjs"),
-        ("bridge",),
+        (BRIDGE,),
     ),
     # Upstream's baseline and how to fetch it, which only porting reads.
     (("scripts/fetch-upstream.sh", "UPSTREAM_REF"), ()),
     # Finds cargo for the scripts, and its tests run in lint.
-    (("scripts/cargo-path.sh",), ("lint",)),
+    (("scripts/cargo-path.sh",), (LINT,)),
     # What lint checks besides the crates, and the scripts' own tests, which lint runs.
     (
         (
@@ -78,7 +116,7 @@ RULES = [
             "scripts/measure-loop.py",
             ".claude/*",
         ),
-        ("lint",),
+        (LINT,),
     ),
     # The macOS release bundle runs on v* tags in release-macos.yml, not in ci.yml.
     (("scripts/bundle-macos.sh",), ()),
@@ -91,9 +129,9 @@ RULES = [
             "scripts/sign-macos-release.sh",
             "scripts/sign-release-checksums.sh",
         ),
-        ("lint",),
+        (LINT,),
     ),
-    # The workspace, the toolchain and CI itself: everything.
+    # The workspace, the toolchain, CI itself and how it selects: everything.
     (
         (
             "Cargo.toml",
@@ -104,27 +142,127 @@ RULES = [
             "rustfmt.toml",
             ".github/workflows/*",
             "scripts/ci-changes.py",
+            "scripts/ci-rust.sh",
+            "scripts/workspace_crates.py",
             "scripts/ci-gpui-packages.sh",
         ),
-        JOBS,
+        EVERYTHING,
     ),
 ]
 
 
-def jobs_for(path):
-    for patterns, jobs in RULES:
+def needs_of(path):
+    """What `path` needs, from the first rule it matches, or everything."""
+    for patterns, needs in RULES:
         if any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns):
-            return set(jobs)
-    return set(JOBS)
+            return set(needs)
+    return set(EVERYTHING)
 
 
-def jobs_for_paths(paths):
-    needed = set()
+def is_server(name):
+    return fnmatch.fnmatchcase(name, "tern-server*")
+
+
+def select(paths, graph):
+    """What `paths` need: the jobs that build no crate, and the crates each
+    platform checks. `graph` returns the workspace's crates
+    (`workspace_crates.read_crates`) and is called only when a crate is
+    selected."""
+    needs, changed = set(), set()
     for path in paths:
         path = path.strip()
-        if path:
-            needed |= jobs_for(path)
-    return needed
+        if not path:
+            continue
+        need = needs_of(path)
+        if CRATE in need:
+            name = workspace_crates.owner(path, graph())
+            if name is None:
+                # A folder no crate claims, such as one whose crate was just
+                # removed: nothing says what it reaches.
+                need = set(EVERYTHING)
+            else:
+                changed.add(name)
+        needs |= need
+    return resolve(needs, changed, graph)
+
+
+def resolve(needs, changed, graph):
+    """The selection that `needs` and the crates in `changed` make."""
+    every = EVERY in needs
+    if every:
+        crates = set(graph())
+    elif changed:
+        crates = set(workspace_crates.affected(changed, graph()))
+    else:
+        crates = set()
+    windows = set(graph()) if every or WINDOWS in needs else crates
+    return {
+        "lint": LINT in needs,
+        "bridge": BRIDGE in needs or SERVER in crates,
+        "node": NODE in needs or SERVER in crates,
+        "windows-node": NODE in needs or SERVER in windows,
+        "crates": crates,
+        "windows": windows,
+    }
+
+
+def everything(graph):
+    return resolve(set(EVERYTHING), set(), graph)
+
+
+def nothing():
+    return resolve(set(), set(), lambda: {})
+
+
+def packages(names):
+    return " ".join(f"-p {name}" for name in sorted(names))
+
+
+def outputs(selection, crates):
+    """The selection as GitHub Actions outputs, in a fixed order. `crates` is
+    the graph, read only when the selection holds a crate."""
+
+    def sides(names, prefix=""):
+        client = [name for name in names if not is_server(name)]
+        server = [name for name in names if is_server(name)]
+        lines = []
+        for side, members in (("client", client), ("server", server)):
+            lines.append((f"{prefix}{side}", packages(members)))
+            with_doc = [name for name in members if crates()[name]["lib"]]
+            lines.append((f"{prefix}{side}-doc", packages(with_doc)))
+        return lines
+
+    flag = lambda value: "true" if value else "false"  # noqa: E731
+    return [
+        ("lint", flag(selection["lint"])),
+        ("bridge", flag(selection["bridge"])),
+        ("macos", flag(selection["crates"] or selection["node"])),
+        ("node", flag(selection["node"])),
+        *sides(selection["crates"]),
+        ("windows-node", flag(selection["windows-node"])),
+        *sides(selection["windows"], "windows-"),
+    ]
+
+
+def job_names(selection):
+    """The ci.yml jobs a selection runs, besides `changes` and `check`. A push
+    to `main` skips macos all the same."""
+    client = [name for name in selection["crates"] if not is_server(name)]
+    server = [name for name in selection["crates"] if is_server(name)]
+    windows_client = [name for name in selection["windows"] if not is_server(name)]
+    windows_server = [name for name in selection["windows"] if is_server(name)]
+    jobs = [
+        ("lint", selection["lint"]),
+        ("server", server or selection["node"]),
+        ("client-clippy", client),
+        ("client-test", client),
+        ("macos", selection["crates"] or selection["node"]),
+        ("windows-client-clippy", windows_client),
+        ("windows-client-test", windows_client),
+        ("windows-server", windows_server or selection["windows-node"]),
+        ("bridge", selection["bridge"]),
+    ]
+    return [job for job, runs in jobs if runs]
 
 
 # A line Cut release's version bump changes in Cargo.toml or Cargo.lock.
@@ -211,20 +349,20 @@ def read_event():
         return json.load(file)
 
 
-def jobs_for_event():
+def select_for_event(graph):
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
     commits = diff_range(event_name, read_event())
     if commits is None:
-        print(f"{event_name or 'This event'} runs every job", file=sys.stderr)
-        return set(JOBS)
+        print(f"{event_name or 'This event'} selects every crate and job", file=sys.stderr)
+        return everything(graph)
     paths = changed_paths(*commits)
     print(f"Changed between {commits[0]} and {commits[1]}:", file=sys.stderr)
     for path in paths:
         print(f"  {path}", file=sys.stderr)
     if version_bump_only(paths, version_diff(*commits)):
         print("Only the release version changed; the release workflow tests it on its tag", file=sys.stderr)
-        return set()
-    return jobs_for_paths(paths)
+        return nothing()
+    return select(paths, graph)
 
 
 def version_diff(base, head):
@@ -232,17 +370,38 @@ def version_diff(base, head):
                "Cargo.toml", "Cargo.lock", capture=True)
 
 
+def graph_reader(root=ROOT):
+    """Returns the workspace's crates, read from cargo the first time it is called."""
+    crates = None
+
+    def read():
+        nonlocal crates
+        if crates is None:
+            cargo_path.ensure()
+            cargo = os.environ.get("CARGO", "cargo")
+            crates = workspace_crates.read_crates(workspace_crates.metadata(root, cargo))
+        return crates
+
+    return read
+
+
 def main():
-    if sys.argv[1:] == ["--all"]:
-        needed = set(JOBS)
-    elif sys.argv[1:] == ["--event"]:
-        needed = jobs_for_event()
-    elif sys.argv[1:]:
-        sys.exit("usage: " + __doc__.split("usage: ", 1)[1].rstrip())
-    else:
-        needed = jobs_for_paths(sys.stdin)
-    for job in JOBS:
-        print(f"{job}={'true' if job in needed else 'false'}")
+    graph = graph_reader()
+    try:
+        if sys.argv[1:] == ["--all"]:
+            selection = everything(graph)
+        elif sys.argv[1:] == ["--event"]:
+            selection = select_for_event(graph)
+        elif sys.argv[1:]:
+            sys.exit("usage: " + __doc__.split("usage: ", 1)[1].rstrip())
+        else:
+            selection = select(sys.stdin, graph)
+        lines = outputs(selection, graph)
+    except workspace_crates.Unreadable as problem:
+        sys.exit(f"Could not tell which crates the change affects. {problem}")
+    print("Jobs: " + (", ".join(job_names(selection)) or "none"), file=sys.stderr)
+    for key, value in lines:
+        print(f"{key}={value}")
 
 
 if __name__ == "__main__":

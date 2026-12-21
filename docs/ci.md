@@ -46,12 +46,12 @@ Enable automatic code review for the repository in Codex settings with the trigg
 
 Each job says what it guarantees once it passes.
 
-- **changes** decides which jobs the change needs, from the paths it touches (`scripts/ci-changes.py`; see [When jobs run](#when-jobs-run)).
+- **changes** decides which jobs the change needs and which crates they check, from the paths it touches (`scripts/ci-changes.py`; see [When jobs run](#when-jobs-run)).
 - **lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), crates depend on lower layers only and stay within their size budgets and build one integration test binary each (`scripts/check-layers.py`, [crates](crates.md#budgets)), the wire schema is current and the change keeps the protocol compatible (`scripts/check-schema.py`, [The wire schema](#the-wire-schema)), and the scripts' own tests pass (`scripts/test_*.py`, with `unittest`). Nothing compiles.
-- **server**: `tern-server` and its `tern-server-*` crates pass clippy with `-D warnings` and every test on Linux (`cargo nextest`, then the doc tests), and then `tern-server`'s tests that need Node pass with Node 26.13.1 and the Claude adapter's packages installed in `bridge/` ([Tests that need Node](#tests-that-need-node)). They do not use GPUI, so this job needs no system libraries.
-- **client-clippy** and **client-test**: the other crates do the same on Linux, as two jobs side by side, with the system libraries GPUI's Linux backend links against (`scripts/ci-gpui-packages.sh`, which installs them while the cache restores).
-- **macos** (`.github/workflows/macos.yml`, which `ci.yml` calls): the whole workspace passes clippy with `-D warnings` on macOS, which compiles every `cfg(target_os = "macos")` block, and then the crates that have such code (`tern`, `tern-connections`, `tern-devices`, `tern-devices-view`, `tern-notifications-view`, `tern-ui`, `tern-server-files`) pass their tests on macOS, with `TERN_KEYCHAIN=off`. It does not run on pushes to `main` ([When jobs run](#when-jobs-run)).
-- **windows-clippy** and **windows-test**: the whole workspace passes clippy with `-D warnings` on Windows 11 x86_64 (`windows-latest`), which compiles every `cfg(windows)` block, and its tests pass there with `cargo nextest` and `TERN_KEYCHAIN=off`, as two jobs side by side. The tests that do not pass on Windows yet, because the feature they check is not ported there, are left out by `scripts/windows-test-skips.txt`, which says for each group why and which slice of #1167 makes it pass; that slice takes its lines out when it lands, and `scripts/windows-test-filter.py` makes the list into the job's filter. Git checks out text there without CRLF line ends, since the fixtures and the formatter read bytes. What Windows lacks so far says so plainly instead of running (#1167). Tests that check what only Unix has (file modes, links any user can make, signals, shell-script stand-ins) are gated on `cfg(unix)` one by one.
+- **server**: the affected crates of `tern-server` and its `tern-server-*` areas pass clippy with `-D warnings`, their tests (`cargo nextest`) and their doc tests on Linux, and then, when `tern-server` is affected or the Claude adapter changed, `tern-server`'s tests that need Node pass with Node 26.13.1 and the adapter's packages installed in `bridge/` ([Tests that need Node](#tests-that-need-node)). They do not use GPUI, so this job needs no system libraries.
+- **client-clippy** and **client-test**: the affected crates of the client do the same on Linux, as two jobs side by side, with the system libraries GPUI's Linux backend links against (`scripts/ci-gpui-packages.sh`, which installs them while the cache restores).
+- **macos** (`.github/workflows/macos.yml`, which `ci.yml` calls with the selection): the affected crates of both sides pass the same checks on macOS in one job, which compiles their `cfg(target_os = "macos")` blocks, with `TERN_KEYCHAIN=off`, and the tests that need Node pass there too when they run on Linux. Its daily run on `main` checks the whole workspace. It does not run on pushes to `main` ([When jobs run](#when-jobs-run)).
+- **windows-client-clippy**, **windows-client-test** and **windows-server**: the affected crates pass the same checks on Windows 11 x86_64 (`windows-latest`), which compiles every `cfg(windows)` block, split as on Linux, each job with a cache of its own and `TERN_KEYCHAIN=off` for the tests. The tests that do not pass on Windows yet, because the feature they check is not ported there, are left out by `scripts/windows-test-skips.txt`, which says for each group why and which slice of #1167 makes it pass; that slice takes its lines out when it lands, and `scripts/windows-test-filter.py` makes the list into the jobs' filter. Git checks out text there without CRLF line ends, since the fixtures and the formatter read bytes. What Windows lacks so far says so plainly instead of running (#1167). Tests that check what only Unix has (file modes, links any user can make, signals, shell-script stand-ins) are gated on `cfg(unix)` one by one.
 - **bridge**: tern's Claude adapter (`bridge/`), with Node 26.13.1, its pinned packages and no upstream:
 	- it type checks with its pinned TypeScript and its tests pass (`scripts/check-bridge.sh`, which installs with `npm ci --omit=optional`);
 	- it packs with exactly the files it should and no Claude Agent SDK, and the pack answers `initialize` without an SDK, then with the pinned one named in `TERN_CLAUDE_SDK`, and exits on `shutdown` (`scripts/bundle-bridge.sh`, which runs `bridge/scripts/check-pack.mjs`);
@@ -60,7 +60,7 @@ Each job says what it guarantees once it passes.
 - **build** (`.github/workflows/release-macos.yml`, called by `release.yml`): `scripts/bundle-macos.sh` builds `tern.app` in release, as it ships, signed ad hoc with the hardened runtime, `tern.app` holds no file of `@anthropic-ai/claude-agent-sdk`, and the bundled `tern-server` and Claude adapter start and answer with the SDK installed as a person installs it (`scripts/stage-claude-sdk.sh` fetches it before the smoke, which then reaches no registry; `scripts/smoke-server.mjs`).
 - **check**: the required status above.
 
-All Rust jobs build with `--locked`, and clippy runs with `-D warnings`.
+Every job that builds crates runs its checks through `scripts/ci-rust.sh` (`clippy`, `test`, `doc`, `node`), so Linux, macOS and Windows run the same commands. All Rust jobs build with `--locked`, and clippy runs with `-D warnings`.
 
 ## The wire schema
 
@@ -84,21 +84,26 @@ It refuses a serde attribute, a type or a macro it does not know, with its file 
 
 ## When jobs run
 
-A push to `main` runs every job in `ci.yml` but **macos**: the merge queue already ran it on the same tree, since each entry's commit is what lands on `main`, and GitHub's macOS runners are the ones CI waits for. A pull request runs the jobs its paths need, from its merge commit's difference with its base, and a merge queue entry the jobs its commit's paths need from the queue's base (`scripts/ci-changes.py --event`):
+A push to `main` selects every crate and runs every job in `ci.yml` but **macos**: the merge queue already ran it on the same tree, since each entry's commit is what lands on `main`, and GitHub's macOS runners are the ones CI waits for. A pull request selects from its merge commit's difference with its base, and a merge queue entry from its commit's difference with the queue's base (`scripts/ci-changes.py --event`).
 
-| The change touches | Jobs |
+The jobs that build crates check **the crates the change affects**: each crate whose folder holds a changed file, and every crate that uses one of them, directly, through another crate or in its tests. A dev-dependency reaches only the tests of the crate that names it, so it adds that crate and stops there. Checking the crates that use a changed one, not the changed one alone, is what catches a break in a crate that only uses it. `scripts/workspace_crates.py` reads the graph from `cargo metadata --no-deps`, and `scripts/verify` reads it the same way. The selection is split into the client's crates and the server's (`tern-server*`), and a side with none skips its jobs.
+
+Linux, macOS and Windows check the same crates for the same change. A change to one view checks that view and `tern` on each, and a change to `tern-protocol` checks the client's and the server's crates that use it. Only Windows widens it, when the list of tests it leaves out changes.
+
+| The change touches | Jobs and crates |
 | --- | --- |
 | `docs/`, Markdown files (the issue and pull request templates too), the README's images in `.github/readme/`, `LICENSE`, `.github/dependabot.yml`, `.gitignore`, `scripts/bundle-macos.sh` | none; `check` passes at once |
-| `crates/server`, `crates/server-*` | lint, server, macos, windows-clippy, windows-test, bridge |
-| `scripts/windows-test-skips.txt`, `scripts/windows-test-filter.py` | lint, windows-clippy, windows-test |
-| any other crate | lint, client-clippy, client-test, macos, windows-clippy, windows-test |
-| `bridge/` | bridge, server |
+| a crate's folder (`crates/*`) | lint, and the crates it affects; when they include `tern-server`, bridge and the tests that need Node too |
+| `scripts/windows-test-skips.txt`, `scripts/windows-test-filter.py` | lint, and every crate on Windows only, with the tests that need Node |
+| `bridge/` | bridge, and the tests that need Node on each platform (server, macos, windows-server) |
 | `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | bridge |
 | `scripts/fetch-upstream.sh`, `UPSTREAM_REF` | none; only porting reads them |
 | `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `.claude/` | lint |
 | `.github/release-platforms.json`, `scripts/sign-macos-release.sh`, `scripts/sign-release-checksums.sh`, `scripts/bump-version.sh` | lint, which runs their tests in `scripts/test_release_workflow.py` |
-| `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-gpui-packages.sh` | every job |
-| anything else | every job |
+| `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-rust.sh`, `scripts/workspace_crates.py`, `scripts/ci-gpui-packages.sh` | every crate and every job |
+| a folder in `crates/` no crate claims, anything else | every crate and every job |
+
+`changes` runs `cargo metadata` only when it selects a crate, and the first run of cargo installs the pinned toolchain, which takes about 10 seconds.
 
 Cut release's pull request changes only `Cargo.toml` and `Cargo.lock`, which would run every job. When the pull request or queue entry changes nothing in them but `version = "1.YYYYMMDD.N"` lines, every one from the same old version to the same new one, it needs no job and `check` passes at once: the release workflow builds and tests that commit on its tag before anything ships ([Release workflow](#release-workflow)). The push to `main` that lands it still runs its jobs, which save the Rust caches keyed on `Cargo.lock`.
 
@@ -145,7 +150,7 @@ The optional Claude Code platform packages are never installed. The adapter runs
 
 ## Tests that need Node
 
-A few of `tern-server`'s tests run Node: the Rust Codex client, its sessions and own mode's Codex controls on a fake app-server (`tests/it/codex_app_server.rs`), the Claude adapter's pipe (`tests/it/claude_pipe.rs`), and the terminals scenario, whose local server runs on Node (`tests/it/terminals.rs`). Some attach the Claude adapter from source, so they need its packages in `bridge/`. They are `#[ignore]`, so `cargo test` and the first `cargo nextest` skip them, and the `server` job runs them after it installs Node and the packages (`cargo nextest run -p tern-server --run-ignored only`). A change to `bridge/` runs the `server` job for them.
+A few of `tern-server`'s tests run Node: the Rust Codex client, its sessions and own mode's Codex controls on a fake app-server (`tests/it/codex_app_server.rs`), the Claude adapter's pipe (`tests/it/claude_pipe.rs`), and the terminals scenario, whose local server runs on Node (`tests/it/terminals.rs`). Some attach the Claude adapter from source, so they need its packages in `bridge/`. They are `#[ignore]`, so `cargo test` and the first `cargo nextest` skip them, and the `server`, `macos` and `windows-server` jobs run them after they install Node and the packages (`scripts/ci-rust.sh node`, which runs only `tern-server`'s ignored tests, with the crates the job already built). They run when `tern-server` is affected or `bridge/` changed. On Windows the ones that run the adapter's pipe and a terminal are left out until #1219 (`scripts/windows-test-skips.txt`).
 
 Tests that run turns without a model and need nothing else use a provider in the test process (`crates/server/tests/it/common/fake_provider.rs`) instead, and run everywhere `cargo test` does: worktree launches, tracked folders, settlement and terminals (`tests/it/workspace.rs`), and idle session release and launch titles (`tests/it/sessions.rs`).
 
@@ -166,15 +171,32 @@ Until 2026-12-12 a `harnesses` job ran the `own_*` differential harnesses, which
 A pull request's CI is the wall clock from its push to `check` passing. Jobs that do not depend on each other run on their own runners, so a change waits for its slowest job, not for the sum. A change to tern-server waits for its slowest job, usually **server** or **macos**.
 
 - Rust jobs restore a cache only `main` saves (`Swatinem/rust-cache`): each is hundreds of megabytes and the repository keeps 10 GB, so caches pull requests saved would push `main`'s out. Pushes to `main` do not run **macos**, so `macos.yml` saves its cache from its daily run on `main`; after a change to it, or to the dependencies, run it on `main` by hand (**Run workflow**) so pull requests restore a fresh cache.
+- Jobs build only the crates a change affects ([When jobs run](#when-jobs-run)). The caches hold dependencies only, so compiling and linking tern's own crates is most of what a job spends, and a change to one view builds that view and `tern` instead of the whole workspace.
 - Tests run with `cargo nextest`, which runs test binaries side by side.
-- Clippy and the tests of the client run as separate jobs, so neither waits for the other's build.
-- macOS runs clippy and its tests in one job. This keeps the merge queue's five entries within the five concurrent standard macOS jobs GitHub's Free plan allows. See [macOS runner shortages](#macos-runner-shortages) for recovery.
+- Clippy and the tests of the client run as separate jobs on Linux and Windows, so neither waits for the other's build.
+- macOS runs clippy and the tests of both sides in one job. This keeps the merge queue's five entries within the five concurrent standard macOS jobs GitHub's Free plan allows. See [macOS runner shortages](#macos-runner-shortages) for recovery.
+- A change that selects every crate, such as one to `Cargo.lock` or a workflow, now waits on **macos** (about 15 minutes) instead of the Windows tests. That is a deliberate trade (#1245): macOS runs the same checks on the same crates as Linux and Windows, where it used to test seven crates, and a change to one crate waits less on every platform.
+
+Job times before and after #1245, with the caches `main` saved. Before is `main` at the time: #1243's pull request for one change to the client (which ran the whole client side, and the whole workspace on Windows), and #1237's for every crate. After is #1246 with `crates/usage-view` alone selected, and #1246 itself, which selects every crate.
+
+| Job | One view, before | One view, after | Every crate, before | Every crate, after |
+| --- | --- | --- | --- | --- |
+| changes | 5s | 15s | 6s | 16s |
+| client-clippy | 1m13s | 1m00s | 1m08s | 1m10s |
+| client-test | 2m41s | 2m31s | 3m33s | 3m40s |
+| server | skipped | skipped | 3m57s | 4m25s |
+| windows-clippy, now windows-client-clippy | 3m19s | 3m07s | 2m33s | 3m43s |
+| windows-test, now windows-client-test | 11m01s | 5m45s | 7m52s | 7m27s |
+| windows-server | skipped | skipped | in windows-test | 7m10s |
+| macos | 3m44s | 6m36s | 4m07s | 17m32s |
+
+The first every-crate macOS run spent 2m14s of its 17m32s building `tern-server` again for the tests that need Node; that step now builds with the crates the job already built. windows-test took between 7m52s and 11m36s on `main`'s runs that week.
 - The toolchain installs with the minimal profile (`rust-toolchain.toml`).
 - Debug info is set in `Cargo.toml`, not by CI: `[profile.dev]` keeps line tables for tern's own crates, so a panic still names the file and line of tern's frames, and `[profile.dev.package."*"]` drops debug info for dependencies. Full debug info was most of what test binaries took to link and what the cache took to restore. CI and local builds use the same profile, so do not set `CARGO_PROFILE_DEV_DEBUG` or other profile variables in a workflow or by hand: a different profile rebuilds the whole graph.
 
 ## macOS runner shortages
 
-When GitHub runs short of standard macOS runners, it has cancelled jobs after about 15 minutes without starting them. In a first-attempt merge queue CI run, `macos-recovery` reads the original job and its GitHub annotations. It schedules one more call to `macos.yml` only when GitHub reports that it could not acquire a hosted runner and the cancelled job has no runner or steps. The queue's `codex-review` status must have passed, and the other CI jobs must have passed or been skipped. The entry must still point to the same commit and the same open, same-repository pull request head. A group with earlier entries, a fork, a changed head, another failure or unclear API evidence leaves the missing macOS run failing. The retry and its result appear in the `check` summary. A second shortage still fails `check`, and the queue's existing 60-minute deadline applies to both attempts.
+When GitHub runs short of standard macOS runners, it has cancelled jobs after about 15 minutes without starting them. In a first-attempt merge queue CI run, `macos-recovery` reads the original job and its GitHub annotations. It schedules one more call to `macos.yml` only when GitHub reports that it could not acquire a hosted runner and the cancelled job has no runner or steps. The queue's `codex-review` status must have passed, and the other CI jobs must have passed or been skipped. The entry must still point to the same commit and the same open, same-repository pull request head. A group with earlier entries, a fork, a changed head, another failure or unclear API evidence leaves the missing macOS run failing. The retry and its result appear in the `check` summary. A second shortage still fails `check`, and the queue's existing 60-minute deadline applies to both attempts. The first job is cancelled about 15 minutes in, and a retry that checks every crate takes about 15 minutes more once it has a runner, so it ends about 30 minutes in. That leaves the retry about half an hour of the deadline to find a runner, and a change to fewer crates leaves more.
 
 [A historical queue run](https://github.com/terndotdev/tern/actions/runs/48814481241) shows the runner-acquisition failure and eviction. The retry path was verified offline with synthetic events and API responses. A live automatic recovery has yet to be observed.
 

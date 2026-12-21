@@ -45,14 +45,13 @@ sys.path.insert(0, SCRIPTS)
 
 import cargo_path  # noqa: E402
 import cargo_slot  # noqa: E402
+import workspace_crates  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("ci_changes", os.path.join(SCRIPTS, "ci-changes.py"))
 ci_changes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci_changes)
 
 EDITION = "2024"
-# What ci.yml calls the jobs scripts/ci-changes.py names otherwise.
-CI_JOBS = {"client": ("client-clippy", "client-test"), "windows": ("windows-clippy", "windows-test")}
 
 # Left out of the tests' environment: they lead past the scratch HOME to a
 # person's own settings, accounts and repository. A rebase's `--exec` sets
@@ -122,9 +121,15 @@ def new_source(path):
 # --- The crates -------------------------------------------------------------
 
 
+# Changes when what `workspace_crates.read_crates` records does, so a kept
+# graph of another shape is read again.
+CRATES_FORMAT = "2"
+
+
 def manifests_key():
     """A digest of every manifest, which is all the crates and their dependencies come from."""
     digest = hashlib.sha256()
+    digest.update(f"format {CRATES_FORMAT}\0".encode())
     crates = os.path.join(ROOT, "crates")
     folders = sorted(os.listdir(crates)) if os.path.isdir(crates) else []
     for path in ["Cargo.toml"] + [f"crates/{folder}/Cargo.toml" for folder in folders]:
@@ -138,29 +143,9 @@ def manifests_key():
     return digest.hexdigest()
 
 
-def read_crates(metadata):
-    """Each crate's folder in the repository and the crates its normal dependencies name."""
-    root = metadata["workspace_root"]
-    names = {package["name"] for package in metadata["packages"]}
-    return {
-        package["name"]: {
-            "folder": os.path.relpath(os.path.dirname(package["manifest_path"]), root),
-            "uses": sorted(
-                {
-                    dependency["name"]
-                    for dependency in package["dependencies"]
-                    if dependency["kind"] is None
-                    and dependency.get("path")
-                    and dependency["name"] in names
-                }
-            ),
-        }
-        for package in metadata["packages"]
-    }
-
-
-def workspace_crates():
-    """`read_crates` of `cargo metadata`, kept in the target folder until a manifest changes."""
+def read_workspace():
+    """`workspace_crates.read_crates` of `cargo metadata`, kept in the target
+    folder until a manifest changes."""
     key = manifests_key()
     target = os.path.join(ROOT, os.environ.get("CARGO_TARGET_DIR") or "target")
     cache = os.path.join(target, "verify", "crates.json")
@@ -171,16 +156,10 @@ def workspace_crates():
             return kept["crates"]
     except (OSError, ValueError, KeyError, TypeError):
         pass  # No usable cache: ask cargo.
-    result = subprocess.run(
-        [cargo(), "metadata", "--no-deps", "--format-version", "1", "--locked"],
-        cwd=ROOT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise Problem(f"cargo metadata could not read the workspace:\n{result.stderr.strip()}")
-    crates = read_crates(json.loads(result.stdout))
+    try:
+        crates = workspace_crates.read_crates(workspace_crates.metadata(ROOT, cargo()))
+    except workspace_crates.Unreadable as problem:
+        raise Problem(str(problem)) from None
     try:
         os.makedirs(os.path.dirname(cache), exist_ok=True)
         # Renamed into place, so a run beside this one never reads half a file.
@@ -192,26 +171,6 @@ def workspace_crates():
     except OSError:
         pass  # The cache only saves time.
     return crates
-
-
-def owner(path, crates):
-    """The crate whose folder holds `path`, the deepest one when folders nest."""
-    holders = [name for name, crate in crates.items() if path.startswith(crate["folder"] + "/")]
-    return max(holders, key=lambda name: len(crates[name]["folder"]), default=None)
-
-
-def users_of(changed, crates):
-    """The crates that use one of `changed`, directly or through another, without `changed`.
-
-    A crate can meet a type it never names, through one it uses, so the direct
-    users alone would miss breaks.
-    """
-    found = set(changed)
-    while True:
-        more = {name for name, crate in crates.items() if found & set(crate["uses"])} - found
-        if not more:
-            return sorted(found - set(changed))
-        found |= more
 
 
 # --- What a file offers other crates ----------------------------------------
@@ -451,29 +410,29 @@ def run_stages(stages):
 # --- The report -------------------------------------------------------------
 
 
-def ci_jobs(paths):
-    needed = ci_changes.jobs_for_paths(paths)
-    return [name for job in ci_changes.JOBS if job in needed for name in CI_JOBS.get(job, (job,))]
+def ci_jobs(paths, crates):
+    return ci_changes.job_names(ci_changes.select(paths, lambda: crates))
 
 
-def left_to_ci(owned, others, changed, nextest):
+def left_to_ci(owned, others, changed, nextest, crates):
     """What this run does not check, each with the CI jobs that do."""
     skipped = []
     if changed:
-        jobs = ci_jobs(owned)
+        jobs = ci_jobs(owned, crates)
         compiling = [job for job in jobs if job not in ("lint", "bridge")]
-        skipped.append({"what": "clippy and tests of the other crates", "jobs": compiling})
+        skipped.append({"what": "clippy and tests of the crates that use them", "jobs": compiling})
         skipped.append({"what": "code only another platform compiles", "jobs": compiling})
         if nextest:
-            skipped.append({"what": "doc tests", "jobs": [j for j in compiling if j != "macos"]})
-        if "tern-server" in changed:
-            skipped.append({"what": "tern-server's tests that need Node", "jobs": ["server"]})
+            skipped.append({"what": "doc tests", "jobs": compiling})
+        if "tern-server" in workspace_crates.affected(changed, crates):
+            node = [job for job in compiling if job in ("server", "macos", "windows-server")]
+            skipped.append({"what": "tern-server's tests that need Node", "jobs": node})
         skipped.append({"what": "colors, crate layers and the wire schema", "jobs": ["lint"]})
         if "bridge" in jobs:
             skipped.append({"what": "tern-server started with the adapter", "jobs": ["bridge"]})
     groups = {}
     for path in others:
-        groups.setdefault(tuple(ci_jobs([path])), []).append(path)
+        groups.setdefault(tuple(ci_jobs([path], crates)), []).append(path)
     for jobs, paths in groups.items():
         skipped.append({"what": ", ".join(paths), "jobs": list(jobs)})
     return skipped
@@ -498,10 +457,13 @@ def verify(base_ref):
     base = merge_base(base_ref)
     files = changed_files(base)
     cargo_path.ensure()
-    crates = workspace_crates()
+    crates = read_workspace()
 
     # A crate's Markdown is text to CI as well.
-    owners = {path: owner(path, crates) if ci_changes.jobs_for(path) else None for path in files}
+    owners = {
+        path: workspace_crates.owner(path, crates) if ci_changes.needs_of(path) else None
+        for path in files
+    }
     owned = [path for path in files if owners[path]]
     others = [path for path in files if not owners[path]]
     changed = sorted({owners[path] for path in owned})
@@ -521,7 +483,7 @@ def verify(base_ref):
         }
     )
     # Stage 0 already compiles the changed crates.
-    users = [name for name in users_of(public, crates) if name not in changed]
+    users = [name for name in workspace_crates.users_of(public, crates) if name not in changed]
 
     notes = []
     nextest = bool(changed) and has_nextest()
@@ -551,7 +513,7 @@ def verify(base_ref):
         "users": users,
         "stages": stages,
         "notes": notes,
-        "skipped": left_to_ci(owned, others, changed, nextest),
+        "skipped": left_to_ci(owned, others, changed, nextest, crates),
     }
 
 

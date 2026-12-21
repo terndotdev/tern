@@ -1,5 +1,6 @@
-"""Tests for scripts/ci-changes.py: which commits an event compares, and that a
-merge queue group runs the jobs every pull request in it needs.
+"""Tests for scripts/ci-changes.py: which commits an event compares, that a
+merge queue group runs the jobs every pull request in it needs, and which
+crates each platform checks for a change.
 
 usage: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
@@ -15,6 +16,25 @@ SCRIPT = Path(__file__).with_name("ci-changes.py")
 spec = importlib.util.spec_from_file_location("ci_changes", SCRIPT)
 ci_changes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci_changes)
+
+
+def crate(folder, uses=(), lib=True):
+    return {"folder": folder, "lib": lib, "uses": list(uses), "tests_use": []}
+
+
+# A small workspace: the app on a view on the protocol, and the server on an
+# area on the protocol.
+FAKE = {
+    "tern": crate("crates/app", ["tern-usage-view"], lib=False),
+    "tern-usage-view": crate("crates/usage-view", ["tern-protocol"]),
+    "tern-protocol": crate("crates/protocol"),
+    "tern-server": crate("crates/server", ["tern-server-usage"]),
+    "tern-server-usage": crate("crates/server-usage", ["tern-protocol"]),
+}
+
+
+def fake_graph():
+    return FAKE
 
 
 class DiffRange(unittest.TestCase):
@@ -68,7 +88,7 @@ class MergeGroup(unittest.TestCase):
 
     def test_jobs_cover_every_queued_pull_request(self):
         base = self.commit("README.md")
-        self.commit("crates/server-vcs/src/lib.rs")
+        self.commit("crates/server-usage/src/lib.rs")
         head = self.commit("docs/ci.md")
         cwd = os.getcwd()
         os.chdir(self.repo.name)
@@ -76,11 +96,10 @@ class MergeGroup(unittest.TestCase):
             paths = ci_changes.changed_paths(base, head)
         finally:
             os.chdir(cwd)
-        self.assertEqual(sorted(paths), ["crates/server-vcs/src/lib.rs", "docs/ci.md"])
-        self.assertEqual(
-            ci_changes.jobs_for_paths(paths),
-            {"lint", "server", "macos", "windows", "bridge"},
-        )
+        self.assertEqual(sorted(paths), ["crates/server-usage/src/lib.rs", "docs/ci.md"])
+        selection = ci_changes.select(paths, fake_graph)
+        self.assertEqual(selection["crates"], {"tern-server", "tern-server-usage"})
+        self.assertTrue(selection["lint"] and selection["bridge"] and selection["node"])
 
 
 BUMP = """\
@@ -134,64 +153,161 @@ class VersionBump(unittest.TestCase):
 
 class Rules(unittest.TestCase):
     def test_the_cargo_helpers_run_their_tests_and_the_scripts_that_use_them(self):
-        self.assertEqual(ci_changes.jobs_for("scripts/cargo-path.sh"), {"lint"})
-        self.assertEqual(ci_changes.jobs_for("scripts/cargo_path.py"), {"lint"})
+        self.assertEqual(ci_changes.needs_of("scripts/cargo-path.sh"), {"lint"})
+        self.assertEqual(ci_changes.needs_of("scripts/cargo_path.py"), {"lint"})
 
     def test_the_layer_check_and_its_lists_run_lint(self):
         for name in ("check-layers.py", "crate_size.py", "hubs.txt", "sizes-allowed.txt"):
-            self.assertEqual(ci_changes.jobs_for(f"scripts/{name}"), {"lint"})
+            self.assertEqual(ci_changes.needs_of(f"scripts/{name}"), {"lint"})
 
     def test_the_schema_check_runs_lint_and_so_do_the_crates_it_reads(self):
         for name in ("base_commit.py", "check-schema.py", "wire_compat.py", "wire_schema.py"):
-            self.assertEqual(ci_changes.jobs_for(f"scripts/{name}"), {"lint"})
+            self.assertEqual(ci_changes.needs_of(f"scripts/{name}"), {"lint"})
         for path in (
             "crates/protocol/src/rpc.rs",
             "crates/protocol/schema/protocol.txt",
             "crates/server-wire/src/envelope.rs",
         ):
-            self.assertIn("lint", ci_changes.jobs_for(path))
+            self.assertIn("lint", ci_changes.needs_of(path))
 
     def test_the_scripts_tests_run_in_lint(self):
-        self.assertEqual(ci_changes.jobs_for("scripts/test_ci_changes.py"), {"lint"})
+        self.assertEqual(ci_changes.needs_of("scripts/test_ci_changes.py"), {"lint"})
 
     def test_the_claude_adapter_runs_its_checks_and_the_server_tests_that_need_it(self):
-        self.assertEqual(ci_changes.jobs_for("bridge/src/claude/main.ts"), {"bridge", "server"})
-        self.assertEqual(ci_changes.jobs_for("scripts/bundle-bridge.sh"), {"bridge"})
+        self.assertEqual(ci_changes.needs_of("bridge/src/claude/main.ts"), {"bridge", "node"})
+        self.assertEqual(ci_changes.needs_of("scripts/bundle-bridge.sh"), {"bridge"})
 
     def test_the_local_check_and_its_hook_run_their_tests(self):
-        self.assertEqual(ci_changes.jobs_for("scripts/verify"), {"lint"})
-        self.assertEqual(ci_changes.jobs_for("scripts/cargo-slot"), {"lint"})
-        self.assertEqual(ci_changes.jobs_for("scripts/cargo_slot.py"), {"lint"})
-        self.assertEqual(ci_changes.jobs_for("scripts/claude-cargo-guard.py"), {"lint"})
-        self.assertEqual(ci_changes.jobs_for("scripts/seed-target.py"), {"lint"})
-        self.assertEqual(ci_changes.jobs_for("scripts/measure-loop.py"), {"lint"})
-        self.assertEqual(ci_changes.jobs_for(".claude/settings.json"), {"lint"})
-
-    def test_every_crate_builds_and_tests_on_windows(self):
         for path in (
-            "crates/app/src/main.rs",
-            "crates/connections/src/front.rs",
-            "crates/server/src/main.rs",
-            "crates/server-store/src/secrets.rs",
+            "scripts/verify",
+            "scripts/cargo-slot",
+            "scripts/cargo_slot.py",
+            "scripts/claude-cargo-guard.py",
+            "scripts/seed-target.py",
+            "scripts/measure-loop.py",
+            ".claude/settings.json",
         ):
-            self.assertIn("windows", ci_changes.jobs_for(path))
-
-    def test_the_workspace_and_ci_run_windows_and_the_rest_need_it_not(self):
-        for path in ("Cargo.lock", "rust-toolchain.toml", ".github/workflows/ci.yml"):
-            self.assertIn("windows", ci_changes.jobs_for(path))
-        for path in ("docs/ci.md", "bridge/src/claude/main.ts", "scripts/verify", "README.md"):
-            self.assertNotIn("windows", ci_changes.jobs_for(path))
-
-    def test_the_tests_windows_leaves_out_run_windows_and_lint(self):
-        for path in ("scripts/windows-test-skips.txt", "scripts/windows-test-filter.py"):
-            self.assertEqual(ci_changes.jobs_for(path), {"lint", "windows"})
+            self.assertEqual(ci_changes.needs_of(path), {"lint"})
 
     def test_the_readme_images_need_no_job(self):
-        self.assertEqual(ci_changes.jobs_for(".github/readme/hero-dark.webp"), set())
+        self.assertEqual(ci_changes.needs_of(".github/readme/hero-dark.webp"), set())
 
     def test_upstream_needs_no_job(self):
-        self.assertEqual(ci_changes.jobs_for("UPSTREAM_REF"), set())
-        self.assertEqual(ci_changes.jobs_for("scripts/fetch-upstream.sh"), set())
+        self.assertEqual(ci_changes.needs_of("UPSTREAM_REF"), set())
+        self.assertEqual(ci_changes.needs_of("scripts/fetch-upstream.sh"), set())
+
+
+class Selection(unittest.TestCase):
+    """Which crates and jobs a change selects, on a small workspace."""
+
+    def outputs(self, *paths):
+        return dict(ci_changes.outputs(ci_changes.select(paths, fake_graph), fake_graph))
+
+    def test_text_selects_nothing_and_reads_no_crate(self):
+        def unread():
+            raise AssertionError("the crates were read")
+
+        selection = ci_changes.select(["docs/ci.md", "README.md"], unread)
+        self.assertEqual(ci_changes.job_names(selection), [])
+        self.assertTrue(all(value in ("", "false") for _, value in ci_changes.outputs(selection, unread)))
+
+    def test_each_side_lists_its_crates_and_those_with_doc_tests(self):
+        outputs = self.outputs("crates/protocol/src/lib.rs")
+        self.assertEqual(outputs["client"], "-p tern -p tern-protocol -p tern-usage-view")
+        self.assertEqual(outputs["client-doc"], "-p tern-protocol -p tern-usage-view")
+        self.assertEqual(outputs["server"], "-p tern-server -p tern-server-usage")
+        self.assertEqual(outputs["server-doc"], "-p tern-server -p tern-server-usage")
+        self.assertEqual(outputs["windows-client"], outputs["client"])
+        self.assertEqual(outputs["windows-server"], outputs["server"])
+        self.assertEqual(
+            (outputs["macos"], outputs["node"], outputs["bridge"]), ("true", "true", "true")
+        )
+
+    def test_a_side_with_nothing_affected_is_empty(self):
+        outputs = self.outputs("crates/app/src/main.rs")
+        self.assertEqual(outputs["client"], "-p tern")
+        self.assertEqual(outputs["client-doc"], "")
+        self.assertEqual(outputs["server"], "")
+        self.assertEqual((outputs["node"], outputs["bridge"]), ("false", "false"))
+
+    def test_the_adapter_runs_the_node_tests_on_every_platform_without_a_crate(self):
+        selection = ci_changes.select(["bridge/src/claude/main.ts"], fake_graph)
+        self.assertEqual(selection["crates"], set())
+        self.assertEqual(
+            ci_changes.job_names(selection), ["server", "macos", "windows-server", "bridge"]
+        )
+
+    def test_a_folder_no_crate_claims_selects_everything(self):
+        selection = ci_changes.select(["crates/gone/src/lib.rs"], fake_graph)
+        self.assertEqual(selection["crates"], set(FAKE))
+        self.assertTrue(selection["lint"] and selection["bridge"] and selection["node"])
+
+    def test_an_unknown_path_selects_everything(self):
+        selection = ci_changes.select(["Makefile"], fake_graph)
+        self.assertEqual(selection["crates"], set(FAKE))
+        self.assertEqual(selection["windows"], set(FAKE))
+
+
+class Workspace(unittest.TestCase):
+    """The selections docs/ci.md promises, on this workspace's own crates."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.graph = staticmethod(ci_changes.graph_reader())
+        cls.crates = set(cls.graph())
+
+    def select(self, *paths):
+        return ci_changes.select(paths, self.graph)
+
+    def sides(self, names):
+        server = {name for name in names if name.startswith("tern-server")}
+        return names - server, server
+
+    def test_a_view_selects_that_view_and_the_app(self):
+        selection = self.select("crates/usage-view/src/usage_view.rs")
+        self.assertEqual(selection["crates"], {"tern", "tern-usage-view"})
+        self.assertEqual(selection["windows"], selection["crates"])
+        self.assertFalse(selection["node"] or selection["bridge"])
+
+    def test_the_protocol_selects_the_client_and_server_crates_that_use_it(self):
+        selection = self.select("crates/protocol/src/rpc.rs")
+        client, server = self.sides(selection["crates"])
+        self.assertLessEqual({"tern", "tern-protocol", "tern-core"}, client)
+        self.assertIn("tern-server", server)
+        for name in server:
+            used = self.graph()[name]["uses"] + self.graph()[name]["tests_use"]
+            self.assertTrue(
+                name == "tern-server" or set(used) & selection["crates"],
+                f"{name} uses no selected crate",
+            )
+        self.assertLess(server, {name for name in self.crates if name.startswith("tern-server")})
+        self.assertTrue(selection["node"] and selection["bridge"])
+
+    def test_a_server_area_selects_only_the_server_crates_that_use_it(self):
+        selection = self.select("crates/server-usage/src/lib.rs")
+        client, server = self.sides(selection["crates"])
+        self.assertEqual(client, set())
+        self.assertLessEqual({"tern-server", "tern-server-usage"}, server)
+        self.assertTrue(selection["node"])
+
+    def test_the_lockfile_and_the_workflows_select_every_crate(self):
+        for path in ("Cargo.lock", ".github/workflows/ci.yml", "scripts/ci-changes.py"):
+            selection = self.select(path)
+            self.assertEqual(selection["crates"], self.crates, path)
+            self.assertEqual(selection["windows"], self.crates, path)
+            self.assertTrue(selection["node"] and selection["bridge"] and selection["lint"])
+
+    def test_the_windows_skip_list_selects_every_crate_on_windows_only(self):
+        for path in ("scripts/windows-test-skips.txt", "scripts/windows-test-filter.py"):
+            selection = self.select(path)
+            self.assertEqual(selection["crates"], set(), path)
+            self.assertEqual(selection["windows"], self.crates, path)
+            self.assertFalse(selection["node"])
+            self.assertTrue(selection["windows-node"])
+            self.assertEqual(
+                ci_changes.job_names(selection),
+                ["lint", "windows-client-clippy", "windows-client-test", "windows-server"],
+            )
 
 
 if __name__ == "__main__":

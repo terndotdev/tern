@@ -1,4 +1,4 @@
-# Tests that do not pass on Windows yet, which windows-test leaves out
+# Tests that do not pass on Windows yet, which the Windows CI jobs leave out
 # (scripts/windows-test-filter.py turns this list into a nextest filter).
 # Each group says why and which slice of #1167 makes it pass; when that
 # slice lands, it takes its lines out. One entry is a nextest filterset,
@@ -172,3 +172,10 @@ binary_id(tern-server-assets) & test(=tests::an_attachment_shown_inline_is_a_dow
 binary_id(tern-preview) & test(=address::tests::files_open_only_on_this_mac)
 binary_id(tern-preview) & test(=navigation::tests::a_page_never_reaches_a_file_outside_its_folder)
 binary_id(tern-preview) & test(=session::tests::the_tab_is_named_by_title_then_host_then_file)
+
+# tern-server's tests that need Node look for `node` on PATH without its
+# `.exe`, and they run the Claude adapter's pipe and a terminal, which
+# Windows does not run yet. (#1219)
+binary_id(tern-server::it) & test(=claude_pipe::node_pipe)
+binary_id(tern-server::it) & test(=claude_pipe::the_adapter_runs_the_sdk_the_server_installed)
+binary_id(tern-server::it) & test(=terminals::terminals)
