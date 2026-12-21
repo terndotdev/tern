@@ -9,13 +9,17 @@
       "producer": "release-macos.yml",
       "assets": [
         "tern-macos-arm64.dmg",
+        "tern-macos-arm64.zip",
+        "install-macos.sh",
+        "latest-macos.json",
         "SHA256SUMS-macos",
         "SHA256SUMS-macos.sig"
       ],
       "signer": {
         "certificate": "Developer ID Application: ",
         "anchor": "Apple Root CA",
-        "notarize-until": "2027-03-01"
+        "notarize-until": "2027-03-01",
+        "team-id": "4CPC6N38WA"
       }
     },
     {

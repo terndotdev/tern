@@ -4,9 +4,10 @@ name: macOS release
 # contract"). `build` builds tern.app as scripts/bundle-macos.sh ships it, in
 # release and with the hardened runtime, and tests it: its bundled tern-server
 # and Claude adapter start and answer, and only then is it packed into
-# tern-macos-arm64.dmg and the mounted image checked. A manual run stops
-# there. On a release tag, release.yml's release-macos job takes the tested
-# app and checks its digest before signing it.
+# tern-macos-arm64.dmg and tern-macos-arm64.zip and the mounted image and the
+# unpacked archive checked. A manual run stops there. On a release tag,
+# release.yml's release-macos job takes the tested app and checks its digest
+# before signing it.
 
 on:
   workflow_call:
@@ -112,6 +113,13 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: ./scripts/bundle-macos-dmg.sh target/release/tern.app "$VERSION" "$RUNNER_TEMP/macos-build/tern-macos-arm64.dmg"
+      # The archive the curl installer and the in-app updater unpack, checked
+      # the same way. On a release tag `release-macos` packs it again from the
+      # signed app.
+      - name: Pack and check the update archive
+        env:
+          VERSION: ${{ inputs.version }}
+        run: ./scripts/bundle-macos-zip.sh target/release/tern.app "$VERSION" "$RUNNER_TEMP/macos-build"
       # ditto keeps the bundle's symlinks, modes and signature, which an
       # artifact's zip would not. The digest lets the signer check it signs
       # these bytes.

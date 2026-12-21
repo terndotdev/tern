@@ -24,7 +24,15 @@ VERSION = "1.20261212.0"
 TAG = f"v{VERSION}"
 COMMIT = "a" * 40
 FINGERPRINT = "0123456789ABCDEF0123456789ABCDEF01234567"
-MACOS_ASSETS = ["SHA256SUMS-macos", "SHA256SUMS-macos.sig", "tern-macos-arm64.dmg"]
+MACOS_ASSETS = ["SHA256SUMS-macos", "SHA256SUMS-macos.sig", "install-macos.sh", "latest-macos.json",
+                "tern-macos-arm64.dmg", "tern-macos-arm64.zip"]
+# Stand-ins for the files the macOS signer leaves beside its checksums.
+MACOS_FILES = {
+    "tern-macos-arm64.dmg": b"synthetic DMG",
+    "tern-macos-arm64.zip": b"synthetic archive",
+    "install-macos.sh": b"#!/bin/sh\n",
+    "latest-macos.json": b"{}\n",
+}
 DEB = f"tern-desktop_{VERSION}_amd64.deb"
 ARCH = f"tern-desktop-{VERSION}-1-x86_64.pkg.tar.zst"
 LINUX_ASSETS = ["SHA256SUMS-linux", "SHA256SUMS-linux.sig", "install-linux.sh", ARCH, DEB]
@@ -166,7 +174,7 @@ class ReleaseSource(unittest.TestCase):
 class PlatformContract(unittest.TestCase):
     """What the checked-in table and workflows promise each other."""
 
-    def test_macos_entry_ships_the_signed_image_and_its_checksums(self):
+    def test_macos_entry_ships_the_image_the_update_archive_and_their_checksums(self):
         loaded = json.loads(TABLE.read_text())
         macos = next(entry for entry in loaded["platforms"] if entry["id"] == "macos")
         self.assertEqual(macos["producer"], "release-macos.yml")
@@ -174,9 +182,24 @@ class PlatformContract(unittest.TestCase):
         self.assertEqual(macos["signer"]["certificate"], "Developer ID Application: ")
         self.assertEqual(macos["signer"]["anchor"], "Apple Root CA")
         self.assertEqual(macos["signer"]["notarize-until"], "2027-03-01")
+        self.assertRegex(macos["signer"]["team-id"], r"^[0-9A-Z]{10}$")
         self.assertEqual(loaded["release-key"]["asset"], "tern-release.asc")
         for entry in loaded["platforms"]:
             self.assertTrue((ROOT / ".github/workflows" / entry["producer"]).is_file(), entry["producer"])
+
+    def test_the_curl_installer_pins_what_the_release_is_signed_with(self):
+        loaded = json.loads(TABLE.read_text())
+        macos = next(entry for entry in loaded["platforms"] if entry["id"] == "macos")
+        installer = (ROOT / "scripts/install-macos.sh").read_text()
+        bundle = (ROOT / "scripts/bundle-macos.sh").read_text()
+        identifier = bundle.split("<key>CFBundleIdentifier</key>\n\t<string>", 1)[1].split("</string>", 1)[0]
+        pins = dict(line.split("=", 1) for line in installer.splitlines()
+                    if line.startswith(("bundle_id=", "team_id=", "release_fingerprint=")))
+        self.assertEqual(pins, {
+            "bundle_id": identifier,
+            "team_id": macos["signer"]["team-id"],
+            "release_fingerprint": loaded["release-key"]["fingerprint"],
+        })
 
     def test_build_macos_job_passes_the_contract_inputs_and_no_secrets(self):
         self.assertCountEqual(job_lines(WORKFLOW, "build-macos"), [
@@ -395,7 +418,7 @@ class DraftRelease(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.dmg = self.root / "tern-macos-arm64.dmg"
-        write_platform(self.root, "macos", {self.dmg.name: b"synthetic DMG"})
+        write_platform(self.root, "macos", MACOS_FILES)
         self.release = {"assets": {"macos": MACOS_ASSETS},
                         "key": {"asset": "tern-release.asc", "fingerprint": FINGERPRINT}}
         self.signatures = []
@@ -456,11 +479,11 @@ class DraftRelease(unittest.TestCase):
 
     def test_two_platforms_come_from_their_own_folders_and_share_one_key(self):
         for platform in ["macos", "windows"]:
-            name = "tern-macos-arm64.dmg" if platform == "macos" else "tern-windows-x64.msi"
-            write_platform(self.root / f"{platform}-release", platform, {name: platform.encode()})
+            files = MACOS_FILES if platform == "macos" else {"tern-windows-x64.msi": b"windows"}
+            write_platform(self.root / f"{platform}-release", platform, files)
         self.release["assets"]["windows"] = ["SHA256SUMS-windows", "SHA256SUMS-windows.sig", "tern-windows-x64.msi"]
         files = self.local_assets(["macos", "windows"])
-        self.assertEqual(len(files), 7)
+        self.assertEqual(len(files), len(MACOS_FILES) + 6)
         self.assertEqual(files["tern-macos-arm64.dmg"][0].parent.name, "macos-release")
         write_platform(self.root / "windows-release", "windows", {"tern-windows-x64.msi": b"windows"},
                        key=b"another key")
@@ -469,7 +492,7 @@ class DraftRelease(unittest.TestCase):
 
     def test_linux_package_and_manifest_entry_are_both_required(self):
         self.release["assets"]["linux"] = LINUX_ASSETS
-        write_platform(self.root / "macos-release", "macos", {self.dmg.name: self.dmg.read_bytes()})
+        write_platform(self.root / "macos-release", "macos", MACOS_FILES)
         linux = self.root / "linux-release"
         write_platform(linux, "linux", {ARCH: b"arch", "install-linux.sh": b"installer"})
         with self.assertRaisesRegex(ValueError, "Unexpected release asset list"):
@@ -575,7 +598,7 @@ class DraftRelease(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Conflicting release asset"):
             self.stage_macos()
         dmg["state"] = "uploaded"
-        write_platform(self.root, "macos", {self.dmg.name: b"different DMG"})
+        write_platform(self.root, "macos", {**MACOS_FILES, self.dmg.name: b"different DMG"})
         with self.assertRaisesRegex(ValueError, "Conflicting release asset"):
             self.stage_macos()
         self.assertEqual(self.gh.uploads, uploaded)
@@ -635,6 +658,21 @@ class SigningSecrets(unittest.TestCase):
                 self.assertIn("nothing was signed", result.stderr)
                 for name in present:
                     self.assertNotIn(name, result.stderr)
+
+    def test_macos_signing_needs_the_team_id_the_installer_pins(self):
+        loaded = json.loads(self.macos_table("2999-01-01"))
+        signer = next(p for p in loaded["platforms"] if p["id"] == "macos")["signer"]
+        for team in [None, "", "4cpc6n38wa", "4CPC6N38W"]:
+            with self.subTest(team=team):
+                if team is None:
+                    signer.pop("team-id", None)
+                else:
+                    signer["team-id"] = team
+                result = self.run_script("sign-macos-release.sh", ["missing.app", VERSION, "out"], {},
+                                         json.dumps(loaded))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("Could not read how to sign the macOS release", result.stderr)
+                self.assertNotIn("missing MACOS_", result.stderr)
 
     def test_checksum_signing_needs_the_pinned_key_and_its_secret(self):
         with tempfile.TemporaryDirectory() as stage:
@@ -714,7 +752,8 @@ class SignedChecksums(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.stage = Path(temp.name) / "macos"
         self.stage.mkdir()
-        (self.stage / "tern-macos-arm64.dmg").write_bytes(b"synthetic DMG")
+        for name, data in MACOS_FILES.items():
+            (self.stage / name).write_bytes(data)
 
     def local_assets(self):
         return workflow_step("Publish the release")["local_assets"](self.stage, ["macos"], self.release)
@@ -759,13 +798,13 @@ class SignedChecksums(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(self.local_assets()), sorted([*MACOS_ASSETS, "tern-release.asc"]))
         listed = (self.stage / "SHA256SUMS-macos").read_text().split()[1::2]
-        self.assertEqual(listed, ["tern-macos-arm64.dmg", "tern-release.asc"])
+        self.assertEqual(listed, sorted([*MACOS_FILES, "tern-release.asc"]))
 
     def test_a_key_other_than_the_pinned_one_is_refused(self):
         result = self.sign(self.stage, self.other)
         self.assertEqual(result.returncode, 1)
         self.assertIn("the one key the platform table pins", result.stderr)
-        self.assertEqual([path.name for path in self.stage.iterdir()], ["tern-macos-arm64.dmg"])
+        self.assertCountEqual([path.name for path in self.stage.iterdir()], MACOS_FILES)
 
     def test_a_bad_signature_is_refused(self):
         self.assertEqual(self.sign(self.stage, self.fingerprint).returncode, 0)
