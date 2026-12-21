@@ -272,8 +272,16 @@ pub fn install_usage(cx: &mut App) {
             }
         },
         reset_status: |cx| workspace(cx)?.read(cx).usage_reset.clone(),
-        window_row: |window, label, cx| {
-            tern_providers_view::usage::window_row(window, label, text::locale(cx), cx)
+        window_row: |window, label, pace, cx| {
+            use tern_providers_view::usage::{self, PaceMark};
+            // Each line that marks its pace opens an account card on hover,
+            // which says what the marker means, so it carries no hover text.
+            let mark = if pace {
+                PaceMark::Marker
+            } else {
+                PaceMark::Hidden
+            };
+            usage::window_row(window, label, mark, text::locale(cx), cx)
         },
         email: tern_providers_view::email::masked,
         refresh_limits: |cx| {

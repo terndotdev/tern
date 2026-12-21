@@ -173,7 +173,9 @@ fn window_lines(
         resets_at: next.map(|reset| reset.at.to_string()),
         window_duration_mins: None,
     };
-    std::iter::once(line(&pooled, window.label.clone(), false, cx).into_any_element())
+    // The pool's line counts down to its next refill, not to a reset of
+    // its own, so it has no pace; each account's line below has.
+    std::iter::once(line(&pooled, window.label.clone(), false, false, cx).into_any_element())
         .chain(window.members.iter().enumerate().map(|(index, member)| {
             let account = &pool.accounts[member.account];
             let restores = window.reset_of(index).map(|reset| reset.restores_percent);
@@ -192,8 +194,9 @@ fn window_lines(
         .collect()
 }
 
-/// A window's line as the thread panel draws it.
-fn line(window: &UsageWindow, label: String, indent: bool, cx: &App) -> Div {
+/// A window's line as the thread panel draws it, with its even pace marked
+/// when `pace` is set.
+fn line(window: &UsageWindow, label: String, indent: bool, pace: bool, cx: &App) -> Div {
     h_flex()
         .min_h(px(LINE_HEIGHT))
         .px(px(10.))
@@ -202,7 +205,7 @@ fn line(window: &UsageWindow, label: String, indent: bool, cx: &App) -> Div {
             div()
                 .flex_1()
                 .min_w_0()
-                .child(host::window_row(window, label, cx)),
+                .child(host::window_row(window, label, pace, cx)),
         )
 }
 
@@ -226,7 +229,7 @@ fn account_line(
         )
         .into(),
     );
-    let row = line(window, label, indent, cx)
+    let row = line(window, label, indent, true, cx)
         .id(id.clone())
         .rounded(px(look::RADIUS_LG))
         .hover(|style| style.bg(cx.theme().accent.opacity(0.5)));
