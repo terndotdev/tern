@@ -170,6 +170,18 @@ class Rules(unittest.TestCase):
         ):
             self.assertIn("lint", ci_changes.needs_of(path))
 
+    def test_protocol_types_run_the_generation_check(self):
+        for path in (
+            "scripts/protocol-ts.py",
+            "scripts/test_protocol_ts.py",
+            "web/src/protocol/generated.ts",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(ci_changes.needs_of(path), {"lint"})
+        for path in ("protocol.txt", "server-wire.txt"):
+            with self.subTest(path=path):
+                self.assertIn("lint", ci_changes.needs_of(f"crates/protocol/schema/{path}"))
+
     def test_the_scripts_tests_run_in_lint(self):
         self.assertEqual(ci_changes.needs_of("scripts/test_ci_changes.py"), {"lint"})
 

@@ -47,7 +47,7 @@ Enable automatic code review for the repository in Codex settings with the trigg
 Each job says what it guarantees once it passes.
 
 - **changes** decides which jobs the change needs and which crates they check, from the paths it touches (`scripts/ci-changes.py`; see [When jobs run](#when-jobs-run)).
-- **lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), crates depend on lower layers only and stay within their size budgets and build one integration test binary each (`scripts/check-layers.py`, [crates](crates.md#budgets)), the wire schema is current and the change keeps the protocol compatible (`scripts/check-schema.py`, [The wire schema](#the-wire-schema)), and the scripts' own tests pass (`scripts/test_*.py`, with `unittest`). Nothing compiles.
+- **lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), crates depend on lower layers only and stay within their size budgets and build one integration test binary each (`scripts/check-layers.py`, [crates](crates.md#budgets)), the wire schema is current and the change keeps the protocol compatible (`scripts/check-schema.py`, [The wire schema](#the-wire-schema)), the generated TypeScript types match the wire schema (`scripts/protocol-ts.py --check`), and the scripts' own tests pass (`scripts/test_*.py`, with `unittest`). Nothing compiles.
 - **server**: the affected crates of `tern-server` and its `tern-server-*` areas pass clippy with `-D warnings`, their tests (`cargo nextest`) and their doc tests on Linux, and then, when `tern-server` is affected or the Claude adapter changed, `tern-server`'s tests that need Node pass with Node 26.13.1 and the adapter's packages installed in `bridge/` ([Tests that need Node](#tests-that-need-node)). They do not use GPUI, so this job needs no system libraries.
 - **client-clippy** and **client-test**: the affected crates of the client do the same on Linux, as two jobs side by side, with the system libraries GPUI's Linux backend links against (`scripts/ci-gpui-packages.sh`, which installs them while the cache restores).
 - **macos** (`.github/workflows/macos.yml`, which `ci.yml` calls with the selection): the affected crates of both sides pass the same checks on macOS in one job, which compiles their `cfg(target_os = "macos")` blocks, with `TERN_KEYCHAIN=off`, and the tests that need Node pass there too when they run on Linux. Its daily run on `main` checks the whole workspace. It does not run on pushes to `main` ([When jobs run](#when-jobs-run)).
@@ -82,6 +82,21 @@ What it does not see:
 
 It refuses a serde attribute, a type or a macro it does not know, with its file and line, instead of guessing: teach `scripts/wire_schema.py` what it does, with a test. The recorded frames in `crates/protocol/tests/fixtures` stay the source of truth for upstream's shapes.
 
+### TypeScript protocol types
+
+After a protocol change, run `scripts/check-schema.py --write` followed by
+`scripts/protocol-ts.py` and commit both outputs. The second command reads
+`crates/protocol/schema/protocol.txt` and writes
+`web/src/protocol/generated.ts`, including the version constants, shared texts
+and `ProtocolMethods` type table. Schema paths use `$` in TypeScript names, so
+types such as `rpc$RequestId` retain their module names.
+
+When a type describes both reading and writing, the generator uses the written
+shape where the schema supplies it. Read-only shapes include accepted aliases
+and catch-all values. Hand-written types whose shape is absent from the snapshot
+are emitted as `unknown`. CI runs `scripts/protocol-ts.py --check` to catch
+a stale file.
+
 ## When jobs run
 
 A push to `main` selects every crate and runs every job in `ci.yml` but **macos**: the merge queue already ran it on the same tree, since each entry's commit is what lands on `main`, and GitHub's macOS runners are the ones CI waits for. A pull request selects from its merge commit's difference with its base, and a merge queue entry from its commit's difference with the queue's base (`scripts/ci-changes.py --event`).
@@ -98,7 +113,7 @@ Linux, macOS and Windows check the same crates for the same change. A change to 
 | `bridge/` | bridge, and the tests that need Node on each platform (server, macos, windows-server) |
 | `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | bridge |
 | `scripts/fetch-upstream.sh`, `UPSTREAM_REF` | none; only porting reads them |
-| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `.claude/` | lint |
+| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `web/src/protocol/generated.ts`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `.claude/` | lint |
 | `.github/release-platforms.json`, `scripts/sign-macos-release.sh`, `scripts/sign-release-checksums.sh`, `scripts/bump-version.sh` | lint, which runs their tests in `scripts/test_release_workflow.py` |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-rust.sh`, `scripts/workspace_crates.py`, `scripts/ci-gpui-packages.sh` | every crate and every job |
 | a folder in `crates/` no crate claims, anything else | every crate and every job |

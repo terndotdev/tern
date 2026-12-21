@@ -107,6 +107,8 @@ RULES = [
             "scripts/test_*.py",
             "scripts/wire_compat.py",
             "scripts/wire_schema.py",
+            "scripts/protocol-ts.py",
+            "web/src/protocol/generated.ts",
             # What agents run before a push, and the hook that points them at it.
             "scripts/verify",
             "scripts/cargo-slot",
