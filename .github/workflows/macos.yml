@@ -54,6 +54,10 @@ jobs:
       TERN_KEYCHAIN: "off"
     steps:
       - uses: actions/checkout@v7
+      # The curl installer's tests need macOS's own ditto, plutil and
+      # PlistBuddy, so lint on Linux skips them. They take seconds and build
+      # nothing; a change to scripts/install-macos.sh selects this job.
+      - run: python3 -B scripts/test_macos_installer.py
       # Only main saves, as in ci.yml. The shared key keeps the cache the
       # same whether CI calls this workflow or it runs on its own.
       - uses: Swatinem/rust-cache@v2
