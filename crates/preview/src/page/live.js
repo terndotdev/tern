@@ -8,6 +8,10 @@ window.__ternPage ??= (() => {
   // it, and the frame takes only a height measured at its own width.
   let height = 0;
   let width = 0;
+  // ResizeObserver runs only as a web view draws, which one out of sight or
+  // in a window behind others does not, so the page is also measured on what
+  // changes its layout without a size it observes, and on a timer.
+  const AGAIN = 500;
   // A web view lays a page out before it draws the page's images, so a page
   // shown at once would show its images blank for a moment. One with images
   // shows once they are decoded and two frames are drawn, or after WAIT for
@@ -58,6 +62,12 @@ window.__ternPage ??= (() => {
     addEventListener("DOMContentLoaded", whole);
     addEventListener("load", whole);
   }
+  // A <details> opened, an image or a font come in, a transition ended.
+  for (const type of ["toggle", "load", "transitionend", "animationend"]) {
+    addEventListener(type, measure, { capture: true, passive: true });
+  }
+  document.fonts?.addEventListener("loadingdone", measure);
+  setInterval(measure, AGAIN);
   for (const type of ["click", "auxclick"]) {
     addEventListener(type, (event) => {
       // Only what the reader clicked: a script cannot make a trusted event.
