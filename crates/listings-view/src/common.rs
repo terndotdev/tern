@@ -550,6 +550,7 @@ pub(crate) fn detail_frame(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
+    let menu_url = url.clone();
     v_flex()
         .w(relative(0.5))
         .min_w(px(360.))
@@ -576,12 +577,20 @@ pub(crate) fn detail_frame(
                         .child(heading.into()),
                 )
                 .child(
-                    look::icon_button(
-                        SharedString::from(format!("{id}-github")),
-                        Icon::empty().path("icons/external-link.svg"),
-                        text.open_on_github,
-                    )
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                    div()
+                        .on_mouse_up(MouseButton::Right, move |event, window, cx| {
+                            link_menu(&menu_url, event, window, cx);
+                        })
+                        .child(
+                            look::icon_button(
+                                SharedString::from(format!("{id}-github")),
+                                Icon::empty().path("icons/external-link.svg"),
+                                text.open_on_github,
+                            )
+                            .on_click(move |event, window, cx| {
+                                crate::host::click_link(&url, event, window, cx);
+                            }),
+                        ),
                 )
                 .child(
                     look::icon_button(
@@ -646,6 +655,15 @@ pub(crate) fn thread_link(thread: &tern_protocol::shell::ThreadShell, cx: &App) 
         .on_click(move |_, window, cx| crate::host::open_thread(id.clone(), window, cx))
 }
 
+pub(crate) fn link_menu(href: &str, event: &MouseUpEvent, window: &mut Window, cx: &mut App) {
+    crate::host::open_link(
+        href,
+        crate::host::LinkClick::Menu(event.position),
+        window,
+        cx,
+    );
+}
+
 /// Markdown as the detail shows a body or a comment, its images read as
 /// the app reads them ([`crate::host::Host::image`]).
 pub(crate) fn markdown(id: impl Into<SharedString>, body: &str, cx: &App) -> AnyElement {
@@ -653,7 +671,8 @@ pub(crate) fn markdown(id: impl Into<SharedString>, body: &str, cx: &App) -> Any
         id.into(),
         SharedString::from(body.to_owned()),
     )
-    .selectable(true);
+    .selectable(true)
+    .on_link_click(|href, event, window, cx| crate::host::click_link(href, event, window, cx));
     match crate::host::host(cx) {
         Some(host) => view.image_source(move |src| (host.image)(src)),
         None => view,

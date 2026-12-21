@@ -122,7 +122,9 @@ impl Workspace {
                 .border_l_1()
                 .border_color(cx.theme().border)
                 .child(tern_panel_view::tabs::strip(self, cx))
-                .child(self.render_dock_buttons(Surface::Tools, cx))
+                .when(self.listing.is_none(), |this| {
+                    this.child(self.render_dock_buttons(Surface::Tools, cx))
+                })
                 .child(panel_toggles);
             (None, Some((width, part)))
         } else {
@@ -246,8 +248,13 @@ impl Workspace {
     fn render_panel_toggles(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = t(cx);
         let changes = PanelTab::Tool(ToolTab::Changes);
-        let panel_open = self.panel.tabs.is_shown();
-        let icon = match (prefs::get(cx).panels.tools.dock, panel_open) {
+        let listing = self.listing.is_some();
+        let (dock, panel_open) = if listing {
+            (Dock::Right, self.listing_panel_shown())
+        } else {
+            (prefs::get(cx).panels.tools.dock, self.panel.tabs.is_shown())
+        };
+        let icon = match (dock, panel_open) {
             (Dock::Right, false) => Lucide::PanelRightOpen,
             (Dock::Right, true) => Lucide::PanelRightClose,
             (Dock::Bottom, _) => Lucide::PanelBottom,
@@ -258,9 +265,16 @@ impl Workspace {
             t.show_right_panel
         };
         let terminal_open = self.drawer_is_open();
-        h_flex()
-            .flex_none()
-            .gap_1()
+        let toggle = look::icon_button("toggle-right-panel", icon, tooltip)
+            .size(px(BAR_BUTTON))
+            .selected(panel_open)
+            .disabled(listing && self.panel.tabs.is_empty())
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_right_panel(window, cx)));
+        let buttons = h_flex().flex_none().gap_1();
+        if listing {
+            return buttons.child(toggle);
+        }
+        buttons
             .child(self.render_thread_panel_button(cx))
             .child(
                 Button::new("toggle-terminal")
@@ -287,14 +301,7 @@ impl Workspace {
                     .tooltip_with_action(git_text(cx).changes, &ToggleChanges, None)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx))),
             )
-            .child(
-                look::icon_button("toggle-right-panel", icon, tooltip)
-                    .size(px(BAR_BUTTON))
-                    .selected(panel_open)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_right_panel(window, cx)),
-                    ),
-            )
+            .child(toggle)
     }
 }
 

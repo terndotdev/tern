@@ -9,6 +9,8 @@ use super::*;
 const SIDE_BY_SIDE_WIDTH: f32 = 640.;
 const MAIN_WIDTH: f32 = 360.;
 const MAIN_HEIGHT: f32 = 200.;
+// Leave room for the list beside its detail pane.
+const LISTING_WIDTH: f32 = 540.;
 
 #[derive(Clone, Copy)]
 struct Area {
@@ -19,14 +21,25 @@ struct Area {
 }
 
 impl Area {
-    fn take(&mut self, surface: Surface, dock: Dock, requested: f32, sibling: f32) -> Split {
+    fn take(
+        &mut self,
+        surface: Surface,
+        dock: Dock,
+        requested: f32,
+        sibling: f32,
+        listing: bool,
+    ) -> Split {
         let (total, edge, main) = match dock {
-            Dock::Right => (self.width, self.right, MAIN_WIDTH),
+            Dock::Right => (
+                self.width,
+                self.right,
+                if listing { LISTING_WIDTH } else { MAIN_WIDTH },
+            ),
             Dock::Bottom => (self.height, self.bottom, MAIN_HEIGHT),
         };
         // On a small window, proportionally share the space left. In
         // particular, neither bottom pane can squeeze the other to zero.
-        let share = if sibling > 0. { 3. } else { 2. };
+        let share = if listing || sibling > 0. { 3. } else { 2. };
         let max = (total - main - sibling)
             .max(total / share)
             .min(f32::from(Surface::max_extent(dock)));
@@ -112,6 +125,7 @@ impl Layout {
         prefs: PanelLayouts,
         tools: bool,
         terminal: bool,
+        listing: bool,
         drag: Option<DraggedExtent>,
     ) -> Self {
         let right = f32::from(viewport.width);
@@ -124,7 +138,9 @@ impl Layout {
         };
         let compact = rest.width < SIDE_BY_SIDE_WIDTH;
         let dock_for = |surface| {
-            if compact {
+            if listing && surface == Surface::Tools {
+                Dock::Right
+            } else if compact {
                 Dock::Bottom
             } else {
                 prefs.get(surface).dock
@@ -136,7 +152,9 @@ impl Layout {
         };
         let fill = [Surface::Tools, Surface::Terminal]
             .into_iter()
-            .find(|&surface| shown(surface) && prefs.get(surface).mode == PanelMode::Maximized);
+            .find(|&surface| {
+                shown(surface) && !listing && prefs.get(surface).mode == PanelMode::Maximized
+            });
         // Ordinarily the tools are the outer dock. While they fill the
         // workspace the drawer can still take a split against its own edge.
         let first = if fill == Some(Surface::Tools) {
@@ -157,7 +175,7 @@ impl Layout {
             let extent = drag
                 .filter(|drag| drag.surface == surface && drag.dock == dock)
                 .map_or_else(|| saved.extent(dock), |drag| drag.extent);
-            rest.take(surface, dock, extent, sibling)
+            rest.take(surface, dock, extent, sibling, listing)
         };
         let outer = splits
             .next()
@@ -276,7 +294,9 @@ impl Workspace {
     }
 
     pub(super) fn focus_after_collapse(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dock_hides_conversation(cx) {
+        if let Some(listing) = &self.listing {
+            listing.focus(window, cx);
+        } else if self.dock_hides_conversation(cx) {
             window.focus(&self.focus_handle, cx);
         } else {
             self.thread_view
@@ -305,6 +325,7 @@ impl Workspace {
             prefs::get(cx).panels,
             tools,
             terminal,
+            self.listing.is_some(),
             self.dragged_dock,
         );
         self.docks = Some(layout);
@@ -432,7 +453,15 @@ mod tests {
     use super::{Dock, DockResize, Layout, PanelLayouts, PanelMode, Surface};
 
     fn split_layout(width: f32, height: f32, prefs: PanelLayouts) -> Layout {
-        Layout::new(size(px(width), px(height)), 280., prefs, true, true, None)
+        Layout::new(
+            size(px(width), px(height)),
+            280.,
+            prefs,
+            true,
+            true,
+            false,
+            None,
+        )
     }
 
     #[test]
@@ -490,6 +519,36 @@ mod tests {
         let layout = split_layout(1600., 800., panels);
         assert_eq!(layout.fill, None);
         assert_eq!(layout.split(Surface::Terminal).unwrap().extent, 420.);
+    }
+
+    #[test]
+    fn listing_keeps_the_page_beside_tools_even_when_the_thread_panel_is_maximized() {
+        let mut panels = PanelLayouts::default();
+        panels.move_to(Surface::Tools, Dock::Bottom);
+        panels.set_mode(Surface::Tools, PanelMode::Maximized);
+        let layout = Layout::new(
+            size(px(1600.), px(800.)),
+            280.,
+            panels,
+            true,
+            false,
+            true,
+            None,
+        );
+        assert_eq!(layout.fill, None);
+        let tools = layout.split(Surface::Tools).unwrap();
+        assert_eq!((tools.dock, tools.extent), (Dock::Right, 520.));
+
+        let narrower = Layout::new(
+            size(px(1200.), px(800.)),
+            280.,
+            panels,
+            true,
+            false,
+            true,
+            None,
+        );
+        assert_eq!(narrower.rest.width, super::LISTING_WIDTH);
     }
 
     #[test]

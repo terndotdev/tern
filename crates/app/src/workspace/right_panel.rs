@@ -143,7 +143,9 @@ impl Workspace {
     /// launcher, the key goes on, as upstream's does.
     pub(super) fn press_close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.propagate();
-        if self.panel.tabs.active().is_none() {
+        if self.panel.tabs.active().is_none()
+            || (self.listing.is_some() && !self.listing_panel_shown())
+        {
             return;
         }
         self.close_tab_press.press();
@@ -474,6 +476,18 @@ impl Workspace {
     /// Puts the panel away with its tabs, or brings it back. With no tab
     /// open it comes back to pick what to open, with the keys on its list.
     pub(super) fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(listing) = &self.listing {
+            if !self.panel.tabs.is_empty() {
+                self.listing_panel_open = !self.listing_panel_shown();
+                if self.listing_panel_open && self.panel.tabs.is_collapsed() {
+                    self.panel.tabs.toggle_collapsed();
+                } else if !self.listing_panel_open {
+                    listing.focus(window, cx);
+                }
+                cx.notify();
+            }
+            return;
+        }
         let launcher = self.panel_launcher.focus_handle(cx);
         let had_focus = launcher.contains_focused(window, cx);
         let terminal_had_focus = matches!(
@@ -713,8 +727,12 @@ impl tabs::Host for Workspace {
     }
 
     fn layout_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
-        self.render_dock_buttons(DockSurface::Tools, cx)
-            .into_any_element()
+        if self.listing.is_some() {
+            Empty.into_any_element()
+        } else {
+            self.render_dock_buttons(DockSurface::Tools, cx)
+                .into_any_element()
+        }
     }
 }
 

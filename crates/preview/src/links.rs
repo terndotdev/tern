@@ -39,6 +39,12 @@ impl OpenLinksWith {
         }
     }
 
+    /// The target of a click, with Shift reversing the user's preference.
+    pub fn tab_for_click(self, href: &str, other_way: bool, tab_supported: bool) -> Option<Target> {
+        let choice = if other_way { self.other() } else { self };
+        choice.tab_for(href, tab_supported)
+    }
+
     /// What a browser tab opens for `href` under this choice, or `None` when
     /// the system opens it: by choice, because this platform has no browser
     /// tab (`tab_supported` off), or because `href` is not a web page, such
@@ -101,6 +107,23 @@ mod tests {
                 .tab_for("mailto:someone@example.com", true),
             None
         );
+    }
+
+    #[test]
+    fn web_clicks_use_the_preference_and_shift_only_where_supported() {
+        let page = "https://example.com/docs";
+        for choice in OpenLinksWith::ALL {
+            for shift in [false, true] {
+                let expected = ((choice == OpenLinksWith::Tern) != shift)
+                    .then(|| Target::Web(page.to_owned()));
+                assert_eq!(choice.tab_for_click(page, shift, true), expected);
+                assert_eq!(choice.tab_for_click(page, shift, false), None);
+                assert_eq!(
+                    choice.tab_for_click("mailto:example@example.com", shift, true),
+                    None
+                );
+            }
+        }
     }
 
     #[test]

@@ -239,6 +239,8 @@ pub struct Workspace {
     /// The Pull Requests or Issues page while it shows in place of the
     /// conversation.
     listing: Option<listings::Listing>,
+    listing_panel_open: bool,
+    listing_link_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
     /// Where focus was before the page opened, to go back to.
     focus_before_listing: Option<FocusHandle>,
     /// The Usage page while it shows over the window.
@@ -632,6 +634,8 @@ impl Workspace {
             archive: None,
             focus_before_archive: None,
             listing: None,
+            listing_panel_open: false,
+            listing_link_menu: None,
             focus_before_listing: None,
             usage: None,
             focus_before_usage: None,
@@ -1492,9 +1496,11 @@ impl Workspace {
         }
         let folder = self.thread_folder();
         let Some(link) = file_links::parse(href, folder.as_deref()) else {
-            let choice = prefs::get(cx).open_links_with;
-            let choice = if other_way { choice.other() } else { choice };
-            let tab = choice.tab_for(href, tern_preview_view::host::SUPPORTED);
+            let tab = prefs::get(cx).open_links_with.tab_for_click(
+                href,
+                other_way,
+                tern_preview_view::host::SUPPORTED,
+            );
             match tab {
                 Some(page) => self.open_in_preview(page, window, cx),
                 None => cx.open_url(href),
@@ -1667,7 +1673,8 @@ impl Render for Workspace {
                 self.refocus_terminal(place, window, cx);
             }
         }
-        let tools = show_workspace
+        let show_listing = self.settings.is_none() && self.listing.is_some();
+        let tools = (show_workspace || (show_listing && self.listing_panel_shown()))
             .then(|| self.render_tool_panel(window, cx))
             .flatten();
         let drawer = (show_workspace && self.selected_thread().is_some())
@@ -1722,11 +1729,16 @@ impl Render for Workspace {
                 .children(card);
             conversation.into_any_element()
         });
-        let main = show_workspace.then(|| {
+        let main = (show_workspace || show_listing).then(|| {
             let tools = tools.map(|content| {
                 tern_panel_view::tabs::with_header(self, content, title_tabs.is_some(), cx)
             });
-            self.compose_docks(layout, conversation, tools, drawer, cx)
+            let center = self
+                .listing
+                .as_ref()
+                .map(Self::render_listing)
+                .or(conversation);
+            self.compose_docks(layout, center, tools, drawer, cx)
         });
         v_flex()
             .key_context(CONTEXT)
@@ -1924,10 +1936,9 @@ impl Render for Workspace {
                         .flex_1()
                         .min_h_0()
                         .children(sidebar)
-                        .map(|this| match (&self.archive, &self.listing) {
-                            (Some(archive), _) => this.child(archive.clone()),
-                            (None, Some(listing)) => this.child(Self::render_listing(listing)),
-                            (None, None) => this.children(main.map(|main| {
+                        .map(|this| match &self.archive {
+                            Some(archive) => this.child(archive.clone()),
+                            None => this.children(main.map(|main| {
                                 div().flex_1().min_w_0().min_h_0().h_full().child(main)
                             })),
                         })
@@ -1966,6 +1977,7 @@ impl Render for Workspace {
                 ),
             })
             .children(self.render_file_notice(cx))
+            .children(self.render_listing_link_menu())
             // Over everything else, as upstream's `AppRouteModal`.
             .children(
                 self.usage
