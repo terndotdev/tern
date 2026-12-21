@@ -25,7 +25,6 @@ use tokio::sync::broadcast;
 
 use super::{secrets, settings_secrets};
 
-mod custom_skills;
 mod mcp_servers;
 mod model_options;
 pub mod new_thread_defaults;
@@ -426,15 +425,16 @@ impl Settings {
             );
         }
 
-        if let Some(patch) = patch.get("mcpServers") {
-            let servers = mcp_servers::servers(&current["mcpServers"], patch)
-                .map_err(|cause| invalid(&cause))?;
-            self.set(&mut file, "mcpServers", servers);
-        }
-        if let Some(patch) = patch.get("customSkills") {
-            let skills = custom_skills::skills(&current["customSkills"], patch)
-                .map_err(|cause| invalid(&cause))?;
-            self.set(&mut file, "customSkills", skills);
+        // Each replaces its entries whole, by name, by its own rules.
+        type Entries = fn(&Value, &Value) -> Result<Value, String>;
+        for (key, apply) in [
+            ("mcpServers", mcp_servers::servers as Entries),
+            ("customSkills", tern_protocol::skills::apply_patch),
+        ] {
+            if let Some(patch) = patch.get(key) {
+                let entries = apply(&current[key], patch).map_err(|cause| invalid(&cause))?;
+                self.set(&mut file, key, entries);
+            }
         }
 
         if let Some(enabled) = patch.get("promptSuggestionsEnabled") {

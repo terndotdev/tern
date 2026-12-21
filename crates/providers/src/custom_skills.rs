@@ -2,7 +2,7 @@
 //! settings' form edits it, the settings patch that saves it, and the skills each agent lists
 //! with them.
 //!
-//! The rules are the server's (`crates/server-store/src/settings/custom_skills.rs`), the Agent
+//! The rules are the server's (`tern_protocol::skills::apply_patch`), the Agent
 //! Skills ones agents read `SKILL.md` by, checked here so the form says what is wrong before the
 //! server refuses it.
 

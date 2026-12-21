@@ -10,6 +10,8 @@ publish.workspace = true
 layer = "foundation"
 
 [dependencies]
+# Whether a hook's tool matcher is a regular expression the agents read (`hooks`).
+regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 

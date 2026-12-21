@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::hooks::{CustomHook, ProviderHook};
 use crate::mcp::McpServerConfig;
 use crate::shell::ModelSelection;
 use crate::skills::CustomSkill;
@@ -92,6 +93,12 @@ impl ServerConfig {
             .as_ref()
             .is_some_and(|environment| environment.capabilities.custom_skills)
     }
+
+    pub fn supports_custom_hooks(&self) -> bool {
+        self.environment
+            .as_ref()
+            .is_some_and(|environment| environment.capabilities.custom_hooks)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -140,6 +147,10 @@ pub struct EnvironmentCapabilities {
     /// in its settings) and hands them to its agents.
     #[serde(default)]
     pub custom_skills: bool,
+    /// Whether it keeps the hooks the user writes in tern (`customHooks` in
+    /// its settings) and hands them to its agents.
+    #[serde(default)]
+    pub custom_hooks: bool,
 }
 
 /// The server's settings. Only the ones tern shows are here.
@@ -194,6 +205,10 @@ pub struct ServerSettings {
     /// every agent that reads skills (tern's own).
     #[serde(default, deserialize_with = "crate::skills::custom_skills")]
     pub custom_skills: BTreeMap<String, CustomSkill>,
+    /// The hooks the user wrote in tern, by id, which the server hands to
+    /// every agent that runs them (tern's own).
+    #[serde(default, deserialize_with = "crate::hooks::custom_hooks")]
+    pub custom_hooks: BTreeMap<String, CustomHook>,
     #[serde(flatten)]
     pub new_thread_defaults: NewThreadDefaults,
     #[serde(flatten)]
@@ -342,6 +357,9 @@ pub struct SettingsPatch {
     /// Each entry replaces one skill whole, and `None` removes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_skills: Option<BTreeMap<String, Option<CustomSkill>>>,
+    /// Each entry replaces one hook whole, and `None` removes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_hooks: Option<BTreeMap<String, Option<CustomHook>>>,
     #[serde(flatten)]
     pub new_thread_defaults: NewThreadDefaultsPatch,
     #[serde(flatten)]
@@ -408,6 +426,11 @@ pub struct ServerProvider {
     /// its settings (`customSkills`). Only tern's server says it.
     #[serde(default)]
     pub receives_custom_skills: Option<bool>,
+    /// `Some(true)` when the server hands the provider the hooks written in
+    /// its settings (`customHooks`), those of the events it has
+    /// (`crate::hooks::AGENTS`). Only tern's server says it.
+    #[serde(default)]
+    pub receives_custom_hooks: Option<bool>,
     /// How much of its plan is used, for providers that report it.
     #[serde(default, deserialize_with = "usage_limits::lenient")]
     pub usage_limits: Option<UsageLimits>,
@@ -434,6 +457,10 @@ pub struct ServerProvider {
     /// The skills the provider found on the machine.
     #[serde(default)]
     pub skills: Vec<ProviderSkill>,
+    /// The hooks the provider runs from its own files, for every folder.
+    /// Only tern's server lists them.
+    #[serde(default)]
+    pub hooks: Vec<ProviderHook>,
     /// The commands and skills of the folders the provider scanned, which
     /// replace the machine's for a thread in that folder.
     #[serde(default)]

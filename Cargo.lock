@@ -8701,6 +8701,7 @@ dependencies = [
 name = "tern-protocol"
 version = "1.20261219.1"
 dependencies = [
+ "regex",
  "serde",
  "serde_json",
 ]
