@@ -159,20 +159,20 @@ codegen-units = 1
 # Markdown: branch tern/1.0.0 of terndotdev/markdown-rs. It replaces the crate
 # for gpui-kit's text view too.
 markdown = { git = "https://github.com/terndotdev/markdown-rs", rev = "718f14a64dfcdce8802a8ee76dd3416d7e11fc4f" }
-# GPUI Kit 0.11.0 with upstream's option to turn off the tooltip move
+# GPUI Kit at 2a6a1ba3 with upstream's option to turn off the tooltip move
 # transition (longbridge/gpui-kit d99c5b2, after v0.12.0) backported, and five
 # changes of tern's own, the title bar's leading and trailing regions, a fix to
 # the editor's search field for input methods (#819), a search panel that
 # wraps its buttons in a narrow editor (#903), a shift-click on a link that
 # opens it instead of extending the selection (#1141) and compact window
 # control highlights (#1169), from tern's fork: branch
-# tern/v0.11.0-shift-hover of https://github.com/terndotdev/gpui-kit. Every
+# tern/v0.11.0-sync-2a6a1ba3 of https://github.com/terndotdev/gpui-kit. Every
 # crate of that workspace comes from the fork, so there is one copy of each.
 # Drop these lines when tern moves to a gpui-kit release that contains d99c5b2,
 # title bar regions, the two search panel changes, shift-click on a link
 # and compact window control highlights.
-gpui-kit = { git = "https://github.com/terndotdev/gpui-kit", rev = "689c23ee5acc77390744f42eed8cfcaf2cfa6dca" }
-gpui-base = { git = "https://github.com/terndotdev/gpui-kit", rev = "689c23ee5acc77390744f42eed8cfcaf2cfa6dca" }
-gpui-component = { git = "https://github.com/terndotdev/gpui-kit", rev = "689c23ee5acc77390744f42eed8cfcaf2cfa6dca" }
-gpui-component-macros = { git = "https://github.com/terndotdev/gpui-kit", rev = "689c23ee5acc77390744f42eed8cfcaf2cfa6dca" }
-gpui-kit-assets = { git = "https://github.com/terndotdev/gpui-kit", rev = "689c23ee5acc77390744f42eed8cfcaf2cfa6dca" }
+gpui-kit = { git = "https://github.com/terndotdev/gpui-kit", rev = "4da98dc93f7e2d6131140843198048c2553602a3" }
+gpui-base = { git = "https://github.com/terndotdev/gpui-kit", rev = "4da98dc93f7e2d6131140843198048c2553602a3" }
+gpui-component = { git = "https://github.com/terndotdev/gpui-kit", rev = "4da98dc93f7e2d6131140843198048c2553602a3" }
+gpui-component-macros = { git = "https://github.com/terndotdev/gpui-kit", rev = "4da98dc93f7e2d6131140843198048c2553602a3" }
+gpui-kit-assets = { git = "https://github.com/terndotdev/gpui-kit", rev = "4da98dc93f7e2d6131140843198048c2553602a3" }
