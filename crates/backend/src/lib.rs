@@ -247,7 +247,8 @@ pub enum Event {
 #[derive(Debug)]
 pub enum Recorded {
     Dispatch(Command),
-    Settings(UpdateSettingsInput),
+    /// Boxed: a settings patch is much larger than the other requests.
+    Settings(Box<UpdateSettingsInput>),
     RecheckSignIn(String),
     /// A Claude account to check, with where its answer goes.
     CheckClaudeAccount(
@@ -526,7 +527,7 @@ impl Backend {
             std::iter::from_fn(|| received.try_recv().ok())
                 .filter_map(|request| match request {
                     Request::Dispatch(command, _, _) => Some(Recorded::Dispatch(command)),
-                    Request::UpdateSettings(input) => Some(Recorded::Settings(input)),
+                    Request::UpdateSettings(input) => Some(Recorded::Settings(Box::new(input))),
                     Request::RecheckSignIn(instance) => Some(Recorded::RecheckSignIn(instance)),
                     Request::CheckClaudeAccount(input, reply) => {
                         Some(Recorded::CheckClaudeAccount(input, reply))
