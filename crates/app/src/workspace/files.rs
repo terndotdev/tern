@@ -373,7 +373,7 @@ impl Workspace {
                 if let Some(tab) = self.panel.files_tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.pending = Some((file.path.clone(), path.clone()));
                 }
-                self.open_in_tern(file, Some(folder), window, cx);
+                self.open_from_files_tab(file, Some(folder), window, cx);
             }
             FilesEvent::Folder => {
                 let tab = self.panel.files_tabs.iter_mut().find(|tab| tab.id == id);

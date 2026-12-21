@@ -28,7 +28,33 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let here = self.on_this_mac() && std::path::Path::new(&file.path).exists();
-        match file_open::opening(&file.path, folder.as_deref(), here) {
+        let opening = file_open::opening(&file.path, folder.as_deref(), here);
+        self.open_as(opening, file, folder, window, cx);
+    }
+
+    /// Opens `file`, picked in a Files tab of the thread working in
+    /// `folder`: as a link opens it, but an HTML file shows its source.
+    pub(super) fn open_from_files_tab(
+        &mut self,
+        file: FileLink,
+        folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let here = self.on_this_mac() && std::path::Path::new(&file.path).exists();
+        let opening = file_open::files_tab_opening(&file.path, folder.as_deref(), here);
+        self.open_as(opening, file, folder, window, cx);
+    }
+
+    fn open_as(
+        &mut self,
+        opening: Opening,
+        file: FileLink,
+        folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match opening {
             Opening::ViewerHere => {
                 let items: Items = Rc::from([ViewerItem::file(PathBuf::from(&file.path))]);
                 self.thread_view
