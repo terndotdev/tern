@@ -579,6 +579,8 @@ mod screenshot_tests {
                     Err(error) => panic!("fixture failed to accept: {error}"),
                 }
             };
+            // On Windows the accepted socket inherits the nonblocking listener mode.
+            connection.set_nonblocking(false).unwrap();
             connection
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
