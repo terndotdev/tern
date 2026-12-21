@@ -5,7 +5,6 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
@@ -130,9 +129,7 @@ impl HookForm {
         if on {
             self.agents.push(driver.to_owned());
         }
-        // Only an error about the agents goes: it is one line, whose room the form
-        // keeps, so the dialog's height stays as ticking goes on. Any other error
-        // still holds.
+        // Toggling an agent leaves errors about other fields in place.
         if self.error_on_agents {
             self.error = None;
         }
@@ -347,9 +344,7 @@ impl Render for HookForm {
             .into_iter()
             .flatten()
             .map(IntoElement::into_any_element),
-            self.error.clone(),
             window,
-            cx,
         )
     }
 }
@@ -373,19 +368,18 @@ pub(super) fn open(form: Entity<HookForm>, window: &mut Window, cx: &mut App) {
         tern_ui::surfaces::dialog(dialog, cx)
             .title(title)
             .child(form.clone())
-            .footer(
-                DialogFooter::new()
-                    .child(tern_ui::surfaces::dialog_cancel(t.cancel))
-                    .child(
-                        Button::new("hook-save")
-                            .primary()
-                            .label(confirm)
-                            .loading(saving)
-                            .disabled(saving)
-                            .on_click(move |_, window, cx| {
-                                save.update(cx, |form, cx| form.save(window, cx))
-                            }),
-                    ),
-            )
+            .footer(tern_ui::surfaces::form_footer(
+                state.error.clone(),
+                t.cancel,
+                Button::new("hook-save")
+                    .primary()
+                    .label(confirm)
+                    .loading(saving)
+                    .disabled(saving)
+                    .on_click(move |_, window, cx| {
+                        save.update(cx, |form, cx| form.save(window, cx))
+                    }),
+                cx,
+            ))
     });
 }

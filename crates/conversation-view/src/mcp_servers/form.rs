@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
@@ -448,9 +447,7 @@ impl Render for McpServerForm {
                 enabled,
             ]
             .map(IntoElement::into_any_element),
-            self.error.clone(),
             window,
-            cx,
         )
     }
 }
@@ -474,19 +471,18 @@ pub(super) fn open(form: Entity<McpServerForm>, window: &mut Window, cx: &mut Ap
         tern_ui::surfaces::dialog(dialog, cx)
             .title(title)
             .child(form.clone())
-            .footer(
-                DialogFooter::new()
-                    .child(tern_ui::surfaces::dialog_cancel(t.cancel))
-                    .child(
-                        Button::new("mcp-server-save")
-                            .primary()
-                            .label(confirm)
-                            .loading(saving)
-                            .disabled(saving)
-                            .on_click(move |_, window, cx| {
-                                save.update(cx, |form, cx| form.save(window, cx))
-                            }),
-                    ),
-            )
+            .footer(tern_ui::surfaces::form_footer(
+                state.error.clone(),
+                t.cancel,
+                Button::new("mcp-server-save")
+                    .primary()
+                    .label(confirm)
+                    .loading(saving)
+                    .disabled(saving)
+                    .on_click(move |_, window, cx| {
+                        save.update(cx, |form, cx| form.save(window, cx))
+                    }),
+                cx,
+            ))
     });
 }
