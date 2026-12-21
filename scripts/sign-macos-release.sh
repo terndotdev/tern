@@ -10,7 +10,10 @@
 # - until the table's notarize-until date, notarizes the app with notarytool,
 #   staples it and checks it with spctl;
 # - packs <output dir>/tern-macos-arm64.dmg with scripts/bundle-macos-dmg.sh,
-#   signs the image and, until that date, notarizes and staples it too.
+#   signs the image and, until that date, notarizes and staples it too;
+# - packs <output dir>/tern-macos-arm64.zip and latest-macos.json from the
+#   signed app with scripts/bundle-macos-zip.sh, for the curl installer and the
+#   in-app updater, and adds the installer, install-macos.sh.
 # The macOS release workflow runs it in its sign job, on the app its build job
 # tested (.github/workflows/release-macos.yml). SHA256SUMS-macos and its
 # signature are scripts/sign-release-checksums.sh's.
@@ -55,10 +58,12 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 
 # What the platform table says about signing on macOS: the certificate's name
-# prefix, the root its chain ends at, and the day notarization stops.
+# prefix, the root its chain ends at, the day notarization stops and the Team
+# ID the curl installer and the in-app updater pin.
 if ! signer="$(python3 - "$table" <<'PY'
 import datetime
 import json
+import re
 import sys
 
 try:
@@ -66,12 +71,15 @@ try:
         platforms = {entry["id"]: entry for entry in json.load(table)["platforms"]}
     signer = platforms["macos"]["signer"]
     certificate, anchor, until = signer["certificate"], signer["anchor"], signer["notarize-until"]
+    team = signer["team-id"]
     datetime.date.fromisoformat(until)
 except (OSError, ValueError, KeyError, TypeError) as error:
     sys.exit(f"{sys.argv[1]} has no valid macos signer: {error!r}")
 if not certificate.strip() or not anchor.strip() or "\n" in certificate + anchor:
     sys.exit(f"{sys.argv[1]} needs the macos signer's certificate and anchor names.")
-print(certificate, anchor, until, sep="\n")
+if not isinstance(team, str) or not re.fullmatch(r"[0-9A-Z]{10}", team):
+    sys.exit(f"{sys.argv[1]} needs the macos signer's team-id, the certificate's 10-character Team ID.")
+print(certificate, anchor, until, team, sep="\n")
 PY
 )"; then
 	fail 'Could not read how to sign the macOS release from the platform table.'
@@ -79,6 +87,7 @@ fi
 certificate="$(sed -n 1p <<<"$signer")"
 anchor="$(sed -n 2p <<<"$signer")"
 notarize_until="$(sed -n 3p <<<"$signer")"
+team_id="$(sed -n 4p <<<"$signer")"
 notarize=""
 if [[ "$(date -u +%F)" < "$notarize_until" ]]; then
 	notarize=1
@@ -191,8 +200,8 @@ fi
 identity="${matching%% *}"
 echo "Signing with ${matching#* }"
 
-# Checks a signature: the table's certificate first, its anchor last, a secure
-# timestamp and, for code, the hardened runtime.
+# Checks a signature: the table's certificate first, its Team ID, its anchor
+# last, a secure timestamp and, for code, the hardened runtime.
 check_signature() {
 	local path="$1" kind="$2" details authorities
 	if ! codesign --verify --strict "$path"; then
@@ -202,6 +211,9 @@ check_signature() {
 	authorities="$(sed -n 's/^Authority=//p' <<<"$details")"
 	if [[ "$(head -n 1 <<<"$authorities")" != "$certificate"* ]]; then
 		fail "$path is not signed by \"$certificate...\": ${authorities:-no authority}."
+	fi
+	if [[ "$(sed -n 's/^TeamIdentifier=//p' <<<"$details")" != "$team_id" ]]; then
+		fail "$path is not signed with Team ID $team_id, which the curl installer and the in-app updater pin: $(sed -n 's/^TeamIdentifier=//p' <<<"$details")."
 	fi
 	if [[ "$(tail -n 1 <<<"$authorities")" != "$anchor" ]]; then
 		fail "The signature of $path does not chain up to $anchor (it names: $(tr '\n' ',' <<<"$authorities")). The runner may lack Apple's Developer ID intermediate certificate."
@@ -309,3 +321,8 @@ if [[ -n "$notarize" ]]; then
 	gatekeeper -t open --context context:primary-signature "$dmg"
 fi
 shasum -a 256 "$dmg"
+
+# The archive is packed from the signed, stapled app, so an app the updater
+# or the installer unpacks carries the same signature and ticket.
+"$root/scripts/bundle-macos-zip.sh" "$app" "$version" "$out"
+install -m 755 -- "$root/scripts/install-macos.sh" "$out/install-macos.sh"
