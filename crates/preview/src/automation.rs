@@ -2,6 +2,7 @@
 //! the server's request stream and the tab's answers, what an address opens,
 //! and the scripts that read the page.
 
+use std::path::Path;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -12,7 +13,7 @@ use tern_protocol::preview_automation::{
     Snapshot,
 };
 
-use crate::address::{self, AddressError, Target};
+use crate::address::{self, AddressError, Place, Target};
 use crate::servers::reachable;
 
 /// How often a wait looks at the page again.
@@ -72,20 +73,48 @@ pub fn respond(
     }
 }
 
-/// What `asked` opens in a tab. `server_host` is the thread's machine when it is
-/// not this one. Only web pages open: a file, another scheme or words to search
-/// for are refused, though the address bar takes some of them from the user.
-pub fn target(asked: &Address, server_host: Option<&str>) -> Result<Target, String> {
+/// Where the thread an agent asks for runs, which decides what its tab opens.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Reach<'a> {
+    /// The thread's machine when it is not this one.
+    pub server_host: Option<&'a str>,
+    /// The thread's folder, and whether its server runs on this machine.
+    pub place: Place<'a>,
+}
+
+/// Why an agent's file does not open when the thread's server runs on another
+/// computer: the tab is on this one, and the file is not.
+pub const FILE_ELSEWHERE: &str = "This thread's server runs on another computer, so the file is there, not on the user's computer where the browser tab is. Show the page in the conversation instead: pass its path or its HTML to html_preview, then call html_render. If a dev server on that computer already serves the page, pass its port as target.kind environment-port.";
+
+/// What `asked` opens in a tab for a thread that runs where `reach` says. A web
+/// page opens, and so does a file inside the thread's folder while its server
+/// runs on this machine, which reads that folder and nothing beside it. Another
+/// scheme or words to search for are refused, though the address bar takes
+/// some of them from the user.
+pub fn target(asked: &Address, reach: Reach<'_>) -> Result<Target, String> {
     if let Some(why) = asked.check() {
         return Err(why);
     }
     let url = match asked {
-        Address::Url { url } => address::web(url).map_err(|error| match error {
-            AddressError::Unsupported(scheme) if !scheme.is_empty() => format!(
-                "The preview browser does not open {scheme}: addresses. Pass an http or https URL. To show a local file, serve its folder and pass the server's port."
-            ),
-            _ => format!("{url:?} is not an http or https URL."),
-        })?,
+        Address::Url { url } => {
+            if let Some(path) = address::file_path(url) {
+                return thread_file(&path, reach.place);
+            }
+            address::web(url).map_err(|error| match error {
+                AddressError::Unsupported(scheme) if scheme == "file" => format!(
+                    "{url:?} is not a file on this computer. Pass the file's absolute path or a file:/// URL."
+                ),
+                AddressError::Unsupported(scheme) if !scheme.is_empty() => format!(
+                    "The preview browser does not open {scheme}: addresses. Pass an http or https URL, or an HTML file's absolute path."
+                ),
+                _ if url.starts_with(['.', '~', '\\']) => format!(
+                    "{url:?} is not an absolute path. Pass the HTML file's absolute path, inside this thread's folder."
+                ),
+                _ => format!(
+                    "{url:?} is not an http or https URL, or an absolute path to a file."
+                ),
+            })?
+        }
         Address::EnvironmentPort { port, https, path } => {
             let scheme = if *https { "https" } else { "http" };
             let path = path.as_deref().unwrap_or_default();
@@ -93,6 +122,7 @@ pub fn target(asked: &Address, server_host: Option<&str>) -> Result<Target, Stri
                 .map_err(|_| "The path does not make a URL.".to_owned())?
         }
     };
+    let server_host = reach.server_host;
     let reached = reachable(&url, server_host);
     // `localhost` would be the user's own machine, with another server on the
     // port or none.
@@ -104,6 +134,46 @@ pub fn target(asked: &Address, server_host: Option<&str>) -> Result<Target, Stri
         );
     }
     Ok(Target::Web(reached))
+}
+
+/// The file at `path` as the address bar opens it, for an agent of the thread
+/// in `place`: only one inside the thread's folder, whose files its page may
+/// read. The address bar lets the user open a file anywhere, reading its own
+/// folder; an agent's page reads no more than the thread's files.
+fn thread_file(path: &Path, place: Place<'_>) -> Result<Target, String> {
+    let target = address::open_file(path, place).map_err(|error| match error {
+        AddressError::FilesElsewhere => FILE_ELSEWHERE.to_owned(),
+        AddressError::Folder(folder) => format!(
+            "{} is a folder. Pass the HTML file in it, such as {}.",
+            folder.display(),
+            folder.join("index.html").display()
+        ),
+        AddressError::Missing(path) => format!(
+            "{} does not exist, or tern may not read it. Pass the absolute path of an HTML file inside this thread's folder.",
+            path.display()
+        ),
+        AddressError::Empty | AddressError::Unsupported(_) => format!(
+            "{} is not a file tern can open. Pass the absolute path of an HTML file inside this thread's folder.",
+            path.display()
+        ),
+    })?;
+    let folder = place
+        .folder
+        .and_then(|folder| std::fs::canonicalize(folder).ok());
+    match (&target, folder) {
+        // `open_file` lets the page read the thread's folder only when the
+        // file is inside it.
+        (Target::File { root, .. }, Some(folder)) if *root == folder => Ok(target),
+        (Target::File { path, .. }, Some(folder)) => Err(format!(
+            "{} is outside this thread's folder, {}. The preview browser opens an agent's file only inside that folder, where its page may read the files beside it. Copy the page into the folder, or ask the user to open it from the address bar.",
+            path.display(),
+            folder.display()
+        )),
+        _ => Err(
+            "This thread has no folder on this computer, so the preview browser opens no file for it. Show the page in the conversation instead: pass its path or its HTML to html_preview, then call html_render."
+                .to_owned(),
+        ),
+    }
 }
 
 /// Which of the page's scripts see what a script leaves behind.
@@ -268,13 +338,19 @@ impl Page {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     fn url(url: &str, server_host: Option<&str>) -> Result<String, String> {
         let address = Address::Url {
             url: url.to_owned(),
         };
-        target(&address, server_host).map(|target| target.address())
+        let reach = Reach {
+            server_host,
+            ..Reach::default()
+        };
+        target(&address, reach).map(|target| target.address())
     }
 
     fn port(path: &str, server_host: Option<&str>) -> Result<String, String> {
@@ -283,11 +359,61 @@ mod tests {
             https: false,
             path: Some(path.to_owned()),
         };
-        target(&address, server_host).map(|target| target.address())
+        let reach = Reach {
+            server_host,
+            ..Reach::default()
+        };
+        target(&address, reach).map(|target| target.address())
+    }
+
+    /// What an agent of a thread in `folder` opens for `url`, with what its
+    /// page may read.
+    fn file(url: &str, folder: &Path, this_mac: bool) -> Result<(PathBuf, PathBuf), String> {
+        let address = Address::Url {
+            url: url.to_owned(),
+        };
+        let place = Place {
+            folder: Some(folder),
+            this_mac,
+        };
+        let reach = Reach {
+            server_host: None,
+            place,
+        };
+        match target(&address, reach)? {
+            Target::File { path, root } => Ok((path, root)),
+            Target::Web(url) => panic!("{url} opened as a web page"),
+        }
+    }
+
+    /// A thread's folder with a page and its stylesheet, and a page beside it.
+    struct Site {
+        _dir: tempfile::TempDir,
+        folder: PathBuf,
+        page: PathBuf,
+        outside: PathBuf,
+    }
+
+    fn site() -> Site {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let folder = base.join("my project");
+        std::fs::create_dir_all(folder.join("site/css")).unwrap();
+        let page = folder.join("site/index.html");
+        std::fs::write(&page, "<link rel=stylesheet href=css/a.css>").unwrap();
+        std::fs::write(folder.join("site/css/a.css"), "p {}").unwrap();
+        let outside = base.join("private.html");
+        std::fs::write(&outside, "secret").unwrap();
+        Site {
+            _dir: dir,
+            folder,
+            page,
+            outside,
+        }
     }
 
     #[test]
-    fn an_agent_opens_web_pages_and_nothing_else() {
+    fn an_agent_opens_web_pages_and_files_and_nothing_else() {
         assert_eq!(
             url("example.com/a", None),
             Ok("https://example.com/a".into())
@@ -297,16 +423,84 @@ mod tests {
             Ok("http://localhost:5173/".into())
         );
         for refused in [
-            "/etc/passwd",
-            "~/.ssh/id_rsa",
-            "file:///etc/passwd",
             "javascript:alert(1)",
             "data:text/html,hi",
             "mailto:me@example.com",
+            "file://server/share/index.html",
+            "./index.html",
             "two words",
         ] {
             assert!(url(refused, None).is_err(), "{refused}");
         }
+        // A file opens only inside the thread's folder, which these are not.
+        for refused in ["/etc/passwd", "file:///etc/passwd"] {
+            let why = url(refused, None).unwrap_err();
+            assert!(!why.contains("serve its folder"), "{why}");
+        }
+    }
+
+    #[test]
+    fn an_agents_file_reads_the_threads_folder() {
+        let site = site();
+        let inside = (site.page.clone(), site.folder.clone());
+        let path = site.page.to_string_lossy().into_owned();
+        assert_eq!(file(&path, &site.folder, true), Ok(inside.clone()));
+        // A `file://` URL names it too, its spaces percent-encoded.
+        let link = url::Url::from_file_path(&site.page).unwrap().to_string();
+        assert!(link.contains("my%20project"), "{link}");
+        assert_eq!(file(&link, &site.folder, true), Ok(inside.clone()));
+        // `..` that comes back into the folder is the same file.
+        let around = site.folder.join("site/css/../index.html");
+        assert_eq!(
+            file(&around.to_string_lossy(), &site.folder, true),
+            Ok(inside)
+        );
+    }
+
+    #[test]
+    fn an_agents_file_outside_the_threads_folder_is_refused() {
+        let site = site();
+        let folder = site.folder.display().to_string();
+        let outside = |path: &Path| file(&path.to_string_lossy(), &site.folder, true);
+
+        let why = outside(&site.outside).unwrap_err();
+        assert!(why.contains("outside this thread's folder"), "{why}");
+        assert!(why.contains(&folder), "{why}");
+        // `..` that leaves the folder.
+        let up = site.folder.join("site/../../private.html");
+        assert!(outside(&up).unwrap_err().contains(&folder));
+        // A link inside the folder to a file outside it.
+        #[cfg(unix)]
+        {
+            let link = site.folder.join("site/leak.html");
+            std::os::unix::fs::symlink(&site.outside, &link).unwrap();
+            assert!(outside(&link).unwrap_err().contains(&folder));
+        }
+        // The folder itself is no page.
+        let why = outside(&site.folder).unwrap_err();
+        assert!(why.contains("is a folder"), "{why}");
+        let why = outside(&site.folder.join("nope.html")).unwrap_err();
+        assert!(why.contains("does not exist"), "{why}");
+    }
+
+    #[test]
+    fn an_agents_file_on_another_computer_is_refused() {
+        let site = site();
+        let path = site.page.to_string_lossy().into_owned();
+        assert_eq!(file(&path, &site.folder, false), Err(FILE_ELSEWHERE.into()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_agents_file_takes_windows_paths() {
+        let site = site();
+        let inside = (site.page.clone(), site.folder.clone());
+        // `C:\...`, as Windows writes it, and `file:///C:/...`.
+        let path = site.page.to_string_lossy().into_owned();
+        assert!(path.contains('\\'), "{path}");
+        assert_eq!(file(&path, &site.folder, true), Ok(inside.clone()));
+        let link = url::Url::from_file_path(&site.page).unwrap().to_string();
+        assert_eq!(file(&link, &site.folder, true), Ok(inside));
     }
 
     #[test]

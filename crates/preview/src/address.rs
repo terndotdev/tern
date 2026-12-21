@@ -142,8 +142,10 @@ pub fn web(input: &str) -> Result<String, AddressError> {
 
 /// The path `input` names, if it names a file: an absolute path, one from
 /// the home folder, or a `file://` URL.
-fn file_path(input: &str) -> Option<PathBuf> {
-    if input.starts_with('/') {
+pub fn file_path(input: &str) -> Option<PathBuf> {
+    // `Path::is_absolute` also takes this platform's own form, such as
+    // `C:\site\index.html`.
+    if input.starts_with('/') || Path::new(input).is_absolute() {
         return Some(PathBuf::from(input));
     }
     if let Some(rest) = input.strip_prefix("~/") {
