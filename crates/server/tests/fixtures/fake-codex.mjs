@@ -93,6 +93,8 @@ const housekeeping = new Map([
   ["account/read", { account: { type: "chatgpt", email: "replay@example.test", planType: "plus" }, requiresOpenaiAuth: false }],
   ["model/list", { data: [], nextCursor: null }],
   ["skills/list", { data: [] }],
+  // A status check lists the hooks Codex runs from its own layers.
+  ["hooks/list", { data: [] }],
   // Every app-server is handed the folder of the skills written in tern.
   ["skills/extraRoots/set", {}],
   // A reached limit has the instance's usage read again once its turn ended.
