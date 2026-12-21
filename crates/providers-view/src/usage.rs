@@ -67,9 +67,9 @@ pub fn provider_icon(driver: Option<&str>, size: f32, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn status_color(used_percent: f64, cx: &App) -> Hsla {
+fn status_color(status: Status, cx: &App) -> Hsla {
     let theme = cx.theme();
-    match usage_limits::status(used_percent) {
+    match status {
         Status::Ok => theme.success,
         Status::Warning => theme.warning,
         Status::Urgent => theme.danger,
@@ -81,10 +81,10 @@ fn status_color(used_percent: f64, cx: &App) -> Hsla {
 /// while the thread panel's rows stay on one line.
 pub const METER_WIDTH: f32 = 64.;
 
-/// How full a window is, as a bar in its status color, with a thin marker
+/// How full a window is, as a bar in its `status` color, with a thin marker
 /// where even use would be by now (a share from 0 to 100), drawn as the
 /// context meter marks where the provider compacts.
-pub fn meter(used_percent: f64, pace: Option<f64>, width: Pixels, cx: &App) -> Div {
+pub fn meter(used_percent: f64, status: Status, pace: Option<f64>, width: Pixels, cx: &App) -> Div {
     let theme = cx.theme();
     let share = (usage_limits::percent(used_percent) / 100.) as f32;
     div()
@@ -99,7 +99,7 @@ pub fn meter(used_percent: f64, pace: Option<f64>, width: Pixels, cx: &App) -> D
             div()
                 .h_full()
                 .w(relative(share))
-                .bg(status_color(used_percent, cx)),
+                .bg(status_color(status, cx)),
         )
         .when_some(pace, |bar, pace| {
             bar.child(
@@ -114,12 +114,12 @@ pub fn meter(used_percent: f64, pace: Option<f64>, width: Pixels, cx: &App) -> D
         })
 }
 
-/// The share used, in a fixed width so items line up, colored once it
-/// warns.
-pub fn percent_text(used_percent: f64, cx: &App) -> Div {
-    let color = match usage_limits::status(used_percent) {
+/// The share used, in a fixed width so items line up, in its bar's `status`
+/// color once it warns.
+pub fn percent_text(used_percent: f64, status: Status, cx: &App) -> Div {
+    let color = match status {
         Status::Ok => cx.theme().foreground,
-        _ => status_color(used_percent, cx),
+        _ => status_color(status, cx),
     };
     div()
         .w(px(44.))
@@ -146,7 +146,10 @@ pub enum PaceMark {
 }
 
 /// A window in the details: its name, when it resets, its bar and the
-/// share used. The name truncates first, so the row stays on one line.
+/// share used. The name truncates first, so the row stays on one line. The
+/// bar and the share take their color from the share used and, where the row
+/// marks the pace, from the use projected at the reset, which the hover text
+/// then gives as the reason.
 pub fn window_row(
     window: &UsageWindow,
     label: String,
@@ -158,6 +161,7 @@ pub fn window_row(
     let pace = (mark != PaceMark::Hidden)
         .then(|| usage_pace::pace_now(window))
         .flatten();
+    let status = usage_limits::status(window.used_percent, pace.as_ref());
     let row = h_flex()
         .gap_2()
         .child(
@@ -185,14 +189,19 @@ pub fn window_row(
         )
         .child(meter(
             window.used_percent,
+            status,
             pace.map(|pace| pace.percent),
             px(METER_WIDTH),
             cx,
         ))
-        .child(percent_text(window.used_percent, cx));
+        .child(percent_text(window.used_percent, status, cx));
     match pace.filter(|_| mark == PaceMark::Explained) {
         Some(pace) => {
-            let text = (t(cx).limits.pace)(pace.rounded(), pace.standing());
+            let words = &t(cx).limits;
+            let mut text = (words.pace)(pace.rounded(), pace.standing());
+            if usage_limits::runs_out_early(window.used_percent, Some(&pace)) {
+                text = format!("{text} {}", words.runs_out_early);
+            }
             row.id(ElementId::Name(
                 format!("usage-window-{}", window.id).into(),
             ))

@@ -313,6 +313,7 @@ fn segment_card(
     let locale = tern_ui::text::locale(cx);
     let now = Timestamp::now();
     let presentation = providers::presentation(provider);
+    let pace = usage_pace::pace(window, now);
     // An account named by its email shows the agent's name over it.
     let named = account.email.is_none() || !account.name.contains('@');
     let title = if named {
@@ -434,15 +435,23 @@ fn segment_card(
                     cx,
                 ))
                 .children(resets.map(|resets| card_row(words.resets, resets, cx)))
-                .children(
-                    usage_pace::pace(window, now)
-                        .map(|pace| pace.remaining_percent())
-                        .map(|left| card_row(words.even_pace, (words.even_pace_value)(left), cx)),
-                )
+                .children(pace.map(|pace| {
+                    card_row(
+                        words.even_pace,
+                        (words.even_pace_value)(pace.remaining_percent()),
+                        cx,
+                    )
+                }))
                 .children(
                     restores.filter(|percent| *percent > 0).map(|percent| {
                         card_row(words.restores, (words.restores_value)(percent), cx)
                     }),
+                )
+                // The line's color came from its use projected at the
+                // reset, as the thread panel's hover text says.
+                .when(
+                    usage_pace::runs_out_early(window.used_percent, pace.as_ref()),
+                    |section| section.child(muted(words.runs_out_early, cx)),
                 )
                 .when(account.cached, |section| {
                     section.child(muted(words.cached, cx))

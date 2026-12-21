@@ -5,6 +5,10 @@
 //! of it the user is. The rules follow upstream's `paceOf` and
 //! `paceRemainingPercent` in `packages/shared/src/usageLimits.ts`, with a
 //! weekly window's usual length added for providers that leave it out.
+//!
+//! How near its limit a window is comes from here too: from the share used,
+//! and from the share it would reach at its reset at the rate so far, which
+//! upstream leaves to a separate pace icon.
 
 use jiff::Timestamp;
 use tern_protocol::usage_limits::{UsageWindow, WindowKind};
@@ -12,6 +16,22 @@ use tern_protocol::usage_limits::{UsageWindow, WindowKind};
 /// How many points use may run from the pace either way and still count as
 /// on pace, as upstream's `LimitPace` judges it.
 pub const ON_PACE_POINTS: f64 = 5.;
+
+/// The share used from which a window warns whatever its pace, as Orca has
+/// it.
+pub const WARNING_PERCENT: u8 = 80;
+/// The share used from which a window is urgent whatever its pace, as Orca
+/// has it.
+pub const URGENT_PERCENT: u8 = 90;
+/// The use projected at the reset from which a window warns: at the rate so
+/// far it runs out before it resets.
+pub const RUNS_OUT_PERCENT: f64 = 100.;
+/// The use projected at the reset from which a window is urgent: at the rate
+/// so far it runs out with a third of its time still to go.
+pub const RUNS_OUT_FAST_PERCENT: f64 = 150.;
+/// How much of a window's time must have passed before its use is
+/// projected, as a projection made early jumps with every request.
+pub const MIN_PROJECTION_PERCENT: f64 = 10.;
 
 const WEEK_SECONDS: i64 = 7 * 24 * 60 * 60;
 
@@ -55,6 +75,69 @@ impl Pace {
     /// How far the share used runs from the pace.
     pub fn standing(&self) -> Standing {
         standing(self.used_percent, self.percent)
+    }
+
+    /// The share the window would have used at its reset if use went on at
+    /// its rate so far: the share used over the share of time passed. `None`
+    /// until [`MIN_PROJECTION_PERCENT`] of the time has passed.
+    pub fn projected_percent(&self) -> Option<f64> {
+        (self.percent >= MIN_PROJECTION_PERCENT).then(|| self.used_percent / (self.percent / 100.))
+    }
+}
+
+/// How near its limit a window is, which colors its bar and its share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Status {
+    Ok,
+    Warning,
+    Urgent,
+}
+
+/// The share used as it shows: to one decimal place, with 100 kept for an
+/// exhausted window.
+pub fn shown_percent(used_percent: f64) -> f64 {
+    if used_percent.is_nan() {
+        return 0.;
+    }
+    if 100. <= used_percent {
+        return 100.;
+    }
+    (used_percent.max(0.) * 10.).round().min(999.) / 10.
+}
+
+/// How near its limit a window used `used_percent` is, with `pace` when it
+/// has one: the nearer of what the share used says ([`WARNING_PERCENT`],
+/// [`URGENT_PERCENT`]) and what its use projected at the reset says
+/// ([`RUNS_OUT_PERCENT`], [`RUNS_OUT_FAST_PERCENT`]). The share used is a
+/// floor, so a window nearly spent stays urgent however slowly it got there.
+/// Without a pace, or early in the window, only the share used counts. The
+/// share used goes by [`shown_percent`], so the color and the number agree.
+pub fn status(used_percent: f64, pace: Option<&Pace>) -> Status {
+    used_status(used_percent).max(projected_status(pace))
+}
+
+/// Whether the use projected at the reset, not the share used, sets
+/// [`status`]: why a window colors before it is nearly spent.
+pub fn runs_out_early(used_percent: f64, pace: Option<&Pace>) -> bool {
+    projected_status(pace) > used_status(used_percent)
+}
+
+fn used_status(used_percent: f64) -> Status {
+    let used_percent = shown_percent(used_percent);
+    if used_percent >= f64::from(URGENT_PERCENT) {
+        Status::Urgent
+    } else if used_percent >= f64::from(WARNING_PERCENT) {
+        Status::Warning
+    } else {
+        Status::Ok
+    }
+}
+
+fn projected_status(pace: Option<&Pace>) -> Status {
+    match pace.and_then(Pace::projected_percent) {
+        Some(projected) if projected >= RUNS_OUT_FAST_PERCENT => Status::Urgent,
+        Some(projected) if projected >= RUNS_OUT_PERCENT => Status::Warning,
+        _ => Status::Ok,
     }
 }
 
@@ -196,5 +279,81 @@ mod tests {
         unknown.used_percent = f64::NAN;
         let unknown = pace(&unknown, NOW.parse().unwrap()).unwrap();
         assert_eq!(unknown.standing(), Standing::Behind(40));
+    }
+
+    /// A window used `used` percent with `passed` percent of its five hours
+    /// gone.
+    fn at(used: f64, passed: f64) -> Pace {
+        let left = (300. * (1. - passed / 100.) * 60.).round() as i64;
+        let resets = NOW.parse::<Timestamp>().unwrap() + jiff::SignedDuration::from_secs(left);
+        let window = timed("session", used, &resets.to_string(), Some(300));
+        pace(&window, NOW.parse().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_window_colors_by_its_share_used_or_by_its_use_projected_at_the_reset() {
+        // (used, passed, status, whether the projection set it)
+        let table = [
+            // Nearly spent: urgent by the share used, whatever the pace.
+            (95., 86., Status::Urgent, false),
+            // 130% at the reset: runs out before it resets.
+            (52., 40., Status::Warning, true),
+            // 195% at the reset outruns the share used's warning.
+            (82., 42., Status::Urgent, true),
+            // 75% at the reset: room to spare.
+            (41., 55., Status::Ok, false),
+            // Exactly the thresholds.
+            (50., 50., Status::Warning, true),
+            (60., 40., Status::Urgent, true),
+            (80., 90., Status::Warning, false),
+            (90., 95., Status::Urgent, false),
+        ];
+        for (used, passed, expected, projected) in table {
+            let pace = at(used, passed);
+            assert_eq!(status(used, Some(&pace)), expected, "{used}% at {passed}%");
+            assert_eq!(
+                runs_out_early(used, Some(&pace)),
+                projected,
+                "{used}% at {passed}%"
+            );
+        }
+    }
+
+    #[test]
+    fn early_in_a_window_or_without_a_pace_only_the_share_used_counts() {
+        // 5% used with 2% of the time gone projects 250%, but that early a
+        // few requests swing it.
+        let early = at(5., 2.);
+        assert_eq!(early.projected_percent(), None);
+        assert_eq!(status(5., Some(&early)), Status::Ok);
+        assert!(!runs_out_early(5., Some(&early)));
+        assert_eq!(at(11., 11.).projected_percent().map(f64::round), Some(100.));
+        assert_eq!(status(50., None), Status::Ok);
+        assert_eq!(status(80., None), Status::Warning);
+        assert_eq!(status(90., None), Status::Urgent);
+        assert!(!runs_out_early(50., None));
+    }
+
+    #[test]
+    fn shares_round_to_tenths_and_reserve_one_hundred_for_exhaustion() {
+        assert_eq!(shown_percent(64.90), 64.9);
+        assert_eq!(shown_percent(99.39), 99.4);
+        assert_eq!(shown_percent(99.99), 99.9);
+        assert_eq!(shown_percent(100.), 100.);
+        assert_eq!(shown_percent(-3.), 0.);
+        assert_eq!(shown_percent(130.), 100.);
+        assert_eq!(shown_percent(f64::NAN), 0.);
+    }
+
+    #[test]
+    fn the_color_goes_by_the_percent_shown() {
+        assert_eq!(status(79.94, None), Status::Ok);
+        assert_eq!(status(79.96, None), Status::Warning);
+        assert_eq!(status(89.94, None), Status::Warning);
+        assert_eq!(status(89.96, None), Status::Urgent);
+        assert_eq!(status(f64::NAN, None), Status::Ok);
+        // A projection that only matches what the share shown says is not
+        // the reason for the color.
+        assert!(!runs_out_early(79.96, Some(&at(79.96, 70.))));
     }
 }

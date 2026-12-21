@@ -16,10 +16,11 @@ use tern_protocol::usage_limits::{UnavailableReason, UsageLimits, UsageWindow, W
 use tern_core::timestamps;
 use tern_l10n::Locale;
 
-/// The share of a window used from which it warns, as Orca has it.
-pub const WARNING_PERCENT: u8 = 80;
-/// The share of a window used from which it is urgent, as Orca has it.
-pub const URGENT_PERCENT: u8 = 90;
+/// How near its limit a window is, its share as shown, and the thresholds,
+/// which `tern_core::usage_pace` keeps beside the pace that colors it too.
+pub use tern_core::usage_pace::{
+    Status, URGENT_PERCENT, WARNING_PERCENT, runs_out_early, shown_percent as percent, status,
+};
 
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
@@ -169,24 +170,6 @@ pub fn session_window<'a>(
     scoped.or_else(|| sessions.find(|window| scope(window).is_none()))
 }
 
-/// How near its limit a window is, which colors its bar and its share.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status {
-    Ok,
-    Warning,
-    Urgent,
-}
-
-/// How near its limit a window used this much is. It goes by the whole
-/// percent shown, so the color and the number agree.
-pub fn status(used_percent: f64) -> Status {
-    match percent(used_percent) {
-        used if used >= f64::from(URGENT_PERCENT) => Status::Urgent,
-        used if used >= f64::from(WARNING_PERCENT) => Status::Warning,
-        _ => Status::Ok,
-    }
-}
-
 /// The window used most of `windows`; of those used alike, the first.
 fn most_used<'a>(windows: impl Iterator<Item = &'a UsageWindow>) -> Option<&'a UsageWindow> {
     windows.fold(None, |most, window| match most {
@@ -210,16 +193,16 @@ pub fn headline<'a>(windows: &[&'a UsageWindow]) -> Option<&'a UsageWindow> {
 
 /// A window for some models only that is urgent while the [`headline`] is
 /// not, which the item names beside it so it is not missed: the one used
-/// most.
+/// most. Like the headline it goes by the share used alone.
 pub fn scoped_alert<'a>(windows: &[&'a UsageWindow]) -> Option<&'a UsageWindow> {
     let headline = headline(windows)?;
-    if status(headline.used_percent) == Status::Urgent {
+    if status(headline.used_percent, None) == Status::Urgent {
         return None;
     }
     most_used(windows.iter().copied().filter(|window| {
         !std::ptr::eq(*window, headline)
             && scope(window).is_some()
-            && status(window.used_percent) == Status::Urgent
+            && status(window.used_percent, None) == Status::Urgent
     }))
 }
 
@@ -360,17 +343,6 @@ impl ProviderChoices {
         };
         list.push(instance.to_owned());
     }
-}
-
-/// The share used to one decimal place. Reserve 100 for an exhausted window.
-pub fn percent(used_percent: f64) -> f64 {
-    if used_percent.is_nan() {
-        return 0.;
-    }
-    if 100. <= used_percent {
-        return 100.;
-    }
-    (used_percent.max(0.) * 10.).round().min(999.) / 10.
 }
 
 fn kind_name(kind: WindowKind, locale: Locale) -> Option<&'static str> {
@@ -776,21 +748,6 @@ mod tests {
         assert_eq!(label(&other, Locale::Korean), "Credits");
     }
 
-    #[test]
-    fn a_window_warns_from_eighty_percent_and_is_urgent_from_ninety() {
-        assert_eq!(status(0.), Status::Ok);
-        assert_eq!(status(79.4), Status::Ok);
-        // The color goes by the percent shown, which rounds.
-        assert_eq!(status(79.96), Status::Warning);
-        assert_eq!(status(80.), Status::Warning);
-        assert_eq!(status(89.4), Status::Warning);
-        assert_eq!(status(89.6), Status::Warning);
-        assert_eq!(status(89.96), Status::Urgent);
-        assert_eq!(status(90.), Status::Urgent);
-        assert_eq!(status(130.), Status::Urgent);
-        assert_eq!(status(f64::NAN), Status::Ok);
-    }
-
     fn used(id: &str, kind: &str, label: &str, used_percent: f64) -> UsageWindow {
         let mut window = window(id, kind, label);
         window.used_percent = used_percent;
@@ -854,17 +811,6 @@ mod tests {
             alert(&[opus, used("fable", "weekly", "Weekly · Fable", 30.)]),
             None
         );
-    }
-
-    #[test]
-    fn shares_round_to_tenths_and_reserve_one_hundred_for_exhaustion() {
-        assert_eq!(percent(64.90), 64.9);
-        assert_eq!(percent(99.39), 99.4);
-        assert_eq!(percent(99.99), 99.9);
-        assert_eq!(percent(100.), 100.);
-        assert_eq!(percent(-3.), 0.);
-        assert_eq!(percent(130.), 100.);
-        assert_eq!(percent(f64::NAN), 0.);
     }
 
     fn reset(at: &str, locale: Locale) -> Option<String> {
@@ -1373,7 +1319,7 @@ mod tests {
         assert_eq!(label(windows[1], Locale::Korean), "세션 · Gemini Pro");
         assert_eq!(label(windows[2], Locale::English), "Weekly · Gemini Pro");
         assert_eq!(label(windows[2], Locale::Korean), "주간 · Gemini Pro");
-        assert_eq!(status(windows[2].used_percent), Status::Warning);
+        assert_eq!(status(windows[2].used_percent, None), Status::Warning);
         assert_eq!(
             headline(windows).map(|window| window.id.as_str()),
             Some("gemini_pro_weekly")

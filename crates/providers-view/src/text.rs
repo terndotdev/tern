@@ -1291,6 +1291,9 @@ pub struct LimitsStrings {
     /// A window's hover text: where even use would be by now, a whole
     /// percent, and how far the share used runs from it.
     pub pace: fn(u32, Standing) -> String,
+    /// Added to a window's hover text when its color comes from its use
+    /// projected at the reset rather than its share used.
+    pub runs_out_early: &'static str,
 }
 
 static EN_LIMITS: LimitsStrings = LimitsStrings {
@@ -1334,6 +1337,7 @@ static EN_LIMITS: LimitsStrings = LimitsStrings {
         };
         format!("Even pace: {pace}% by now. {standing}")
     },
+    runs_out_early: "At this rate it runs out before it resets.",
 };
 
 static KO_LIMITS: LimitsStrings = LimitsStrings {
@@ -1375,4 +1379,5 @@ static KO_LIMITS: LimitsStrings = LimitsStrings {
         };
         format!("고르게 쓰면 지금 {pace}%예요. {standing}")
     },
+    runs_out_early: "이 속도면 재설정 전에 바닥나요.",
 };
