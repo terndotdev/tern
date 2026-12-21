@@ -64,6 +64,19 @@ async fn the_same_method_on_two_backends_uses_only_the_selected_backends_queue()
     assert_eq!(call.await.unwrap(), Err(RpcError::Interrupted));
 }
 
+// The connection can send a heartbeat before either the request or its interrupt.
+async fn next_rpc(
+    server: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+) -> serde_json::Value {
+    loop {
+        let frame = server.next().await.unwrap().unwrap().into_text().unwrap();
+        let message: serde_json::Value = serde_json::from_str(&frame).unwrap();
+        if message["_tag"] != "Ping" {
+            return message;
+        }
+    }
+}
+
 async fn exercise_latest(refuse: bool) {
     use futures_util::SinkExt as _;
     use serde_json::{Value, json};
@@ -83,8 +96,7 @@ async fn exercise_latest(refuse: bool) {
         Connection::from_socket(WebSocketStream::from_raw_socket(client, Role::Client, None).await);
     let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
     call(&connection);
-    let frame = server.next().await.unwrap().unwrap().into_text().unwrap();
-    let request: Value = serde_json::from_str(&frame).unwrap();
+    let request = next_rpc(&mut server).await;
     assert_eq!(request["_tag"], "Request");
     assert_eq!(request["tag"], method);
     if refuse {
@@ -106,8 +118,7 @@ async fn exercise_latest(refuse: bool) {
         assert!(session.is_connected());
     } else {
         drop(updates);
-        let frame = server.next().await.unwrap().unwrap().into_text().unwrap();
-        let interrupt: Value = serde_json::from_str(&frame).unwrap();
+        let interrupt = next_rpc(&mut server).await;
         assert_eq!(interrupt["_tag"], "Interrupt");
         assert_eq!(interrupt["requestId"], request["id"]);
     }
