@@ -1,9 +1,11 @@
 //! The providers views: the composer's model picker, the AI services
 //! settings with a card per service, the Claude accounts and the switch
 //! between them, the thread panel's usage items and usage limits section,
-//! the settings page's New threads and Skills sections, and account emails
+//! the settings page's New threads, Skills and Hooks sections, and account emails
 //! masked until the cursor is over them.
 
+mod agent_row;
+pub mod custom_hooks;
 pub mod custom_skills;
 pub mod email;
 pub mod host;

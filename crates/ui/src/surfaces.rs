@@ -7,8 +7,8 @@
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogEntrance};
-use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogEntrance, DialogFooter};
+use gpui_kit::component::{ActiveTheme as _, Theme, v_flex};
 use gpui_kit::*;
 
 /// The corners of palettes and dialogs, `rounded-2xl`.
@@ -86,6 +86,49 @@ pub fn alert(alert: AlertDialog, cx: &App) -> AlertDialog {
         .entrance(DialogEntrance::Fade)
         .rounded(px(RADIUS))
         .bg(cx.theme().popover)
+}
+
+/// Scroll only the fields, leaving the footer visible.
+pub fn form_body(
+    id: impl Into<ElementId>,
+    fields: impl IntoIterator<Item = AnyElement>,
+    window: &Window,
+) -> AnyElement {
+    v_flex()
+        .id(id)
+        .max_h(window.viewport_size().height * 0.7)
+        .overflow_y_scroll()
+        // Leave room for the focus ring without shifting the fields.
+        .m(px(-4.))
+        .p_1()
+        .gap_3()
+        .children(fields)
+        .into_any_element()
+}
+
+/// A short error fits beside the buttons. Longer messages wrap in the space left over.
+pub fn form_footer(
+    error: Option<SharedString>,
+    cancel: &'static str,
+    confirm: Button,
+    cx: &App,
+) -> DialogFooter {
+    DialogFooter::new()
+        .w_full()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .children(error),
+        )
+        .child(
+            DialogFooter::new()
+                .flex_shrink_0()
+                .child(dialog_cancel(cancel))
+                .child(confirm),
+        )
 }
 
 /// Dims the window behind palettes and dialogs with its own background, as

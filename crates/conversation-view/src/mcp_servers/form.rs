@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
@@ -434,31 +433,22 @@ impl Render for McpServerForm {
                         cx.notify();
                     })),
             );
-        let error = self
-            .error
-            .clone()
-            .map(|error| div().text_xs().text_color(theme.danger).child(error));
-        // The dialog stays within the window; its fields scroll.
-        let height = window.viewport_size().height * 0.7;
-        v_flex()
-            .id("mcp-server-form")
-            .max_h(height)
-            .overflow_y_scroll()
-            // Room for a focused field's ring, which the scroll clips, with the
-            // fields still lined up with the dialog's title.
-            .m(px(-4.))
-            .p_1()
-            .gap_3()
-            .child(section(
-                t.name,
-                Some(t.name_help),
-                Input::new(&self.name).into_any_element(),
-            ))
-            .child(section(t.transport, None, self.render_kind(cx)))
-            .child(connection)
-            .child(section(variables_label, None, self.render_variables(cx)))
-            .child(enabled)
-            .children(error)
+        tern_ui::surfaces::form_body(
+            "mcp-server-form",
+            [
+                section(
+                    t.name,
+                    Some(t.name_help),
+                    Input::new(&self.name).into_any_element(),
+                ),
+                section(t.transport, None, self.render_kind(cx)),
+                connection,
+                section(variables_label, None, self.render_variables(cx)),
+                enabled,
+            ]
+            .map(IntoElement::into_any_element),
+            window,
+        )
     }
 }
 
@@ -481,19 +471,18 @@ pub(super) fn open(form: Entity<McpServerForm>, window: &mut Window, cx: &mut Ap
         tern_ui::surfaces::dialog(dialog, cx)
             .title(title)
             .child(form.clone())
-            .footer(
-                DialogFooter::new()
-                    .child(tern_ui::surfaces::dialog_cancel(t.cancel))
-                    .child(
-                        Button::new("mcp-server-save")
-                            .primary()
-                            .label(confirm)
-                            .loading(saving)
-                            .disabled(saving)
-                            .on_click(move |_, window, cx| {
-                                save.update(cx, |form, cx| form.save(window, cx))
-                            }),
-                    ),
-            )
+            .footer(tern_ui::surfaces::form_footer(
+                state.error.clone(),
+                t.cancel,
+                Button::new("mcp-server-save")
+                    .primary()
+                    .label(confirm)
+                    .loading(saving)
+                    .disabled(saving)
+                    .on_click(move |_, window, cx| {
+                        save.update(cx, |form, cx| form.save(window, cx))
+                    }),
+                cx,
+            ))
     });
 }

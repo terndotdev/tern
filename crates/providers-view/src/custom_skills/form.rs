@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -174,37 +173,28 @@ impl Render for SkillForm {
                         .child(help),
                 )
         };
-        let error = self
-            .error
-            .clone()
-            .map(|error| div().text_xs().text_color(theme.danger).child(error));
-        // The dialog stays within the window; its fields scroll.
-        let height = window.viewport_size().height * 0.7;
-        v_flex()
-            .id("skill-form")
-            .max_h(height)
-            .overflow_y_scroll()
-            // Room for a focused field's ring, which the scroll clips, with the
-            // fields still lined up with the dialog's title.
-            .m(px(-4.))
-            .p_1()
-            .gap_3()
-            .child(section(
-                t.name,
-                t.name_help,
-                Input::new(&self.name).into_any_element(),
-            ))
-            .child(section(
-                t.description,
-                t.description_help,
-                Textarea::new(&self.description).into_any_element(),
-            ))
-            .child(section(
-                t.instructions,
-                t.instructions_help,
-                Textarea::new(&self.instructions).into_any_element(),
-            ))
-            .children(error)
+        tern_ui::surfaces::form_body(
+            "skill-form",
+            [
+                section(
+                    t.name,
+                    t.name_help,
+                    Input::new(&self.name).into_any_element(),
+                ),
+                section(
+                    t.description,
+                    t.description_help,
+                    Textarea::new(&self.description).into_any_element(),
+                ),
+                section(
+                    t.instructions,
+                    t.instructions_help,
+                    Textarea::new(&self.instructions).into_any_element(),
+                ),
+            ]
+            .map(IntoElement::into_any_element),
+            window,
+        )
     }
 }
 
@@ -227,19 +217,18 @@ pub(super) fn open(form: Entity<SkillForm>, window: &mut Window, cx: &mut App) {
         tern_ui::surfaces::dialog(dialog, cx)
             .title(title)
             .child(form.clone())
-            .footer(
-                DialogFooter::new()
-                    .child(tern_ui::surfaces::dialog_cancel(t.cancel))
-                    .child(
-                        Button::new("skill-save")
-                            .primary()
-                            .label(confirm)
-                            .loading(saving)
-                            .disabled(saving)
-                            .on_click(move |_, window, cx| {
-                                save.update(cx, |form, cx| form.save(window, cx))
-                            }),
-                    ),
-            )
+            .footer(tern_ui::surfaces::form_footer(
+                state.error.clone(),
+                t.cancel,
+                Button::new("skill-save")
+                    .primary()
+                    .label(confirm)
+                    .loading(saving)
+                    .disabled(saving)
+                    .on_click(move |_, window, cx| {
+                        save.update(cx, |form, cx| form.save(window, cx))
+                    }),
+                cx,
+            ))
     });
 }
