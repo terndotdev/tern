@@ -1,17 +1,42 @@
 name: macOS
 
-# tern's checks on macOS, which is all tern ships for: the whole workspace
-# passes clippy with -D warnings, which compiles every
-# cfg(target_os = "macos") block, and the crates that have such code pass
-# their tests (docs/ci.md).
+# tern's checks on macOS: the crates a change affects, the client's and the
+# server's together, pass clippy with -D warnings, which compiles every
+# cfg(target_os = "macos") block, their tests and their doc tests, and
+# tern-server's tests that need Node pass when tern-server is affected or the
+# Claude adapter changed: the same checks as on Linux and Windows
+# (scripts/ci-rust.sh, docs/ci.md).
 #
-# CI (ci.yml) calls it for pull requests and merge queue entries. A push to
-# main does not run it, because the queue already checked the same tree, so
-# it runs on main by itself once a day, and by hand after a change to it, to
-# save the Rust cache that pull requests and queue entries restore.
+# CI (ci.yml) calls it for pull requests and merge queue entries, with the
+# crates scripts/ci-changes.py selected. A push to main does not run it,
+# because the queue already checked the same tree, so it runs on main by
+# itself once a day, and by hand after a change to it, on the whole
+# workspace, to save the Rust cache that pull requests and queue entries
+# restore.
 
 on:
   workflow_call:
+    inputs:
+      client:
+        description: The client's crates to check, as cargo's -p arguments.
+        type: string
+        default: ""
+      client-doc:
+        description: Those of them that have a library, for the doc tests.
+        type: string
+        default: ""
+      server:
+        description: The server's crates to check, as cargo's -p arguments.
+        type: string
+        default: ""
+      server-doc:
+        description: Those of them that have a library, for the doc tests.
+        type: string
+        default: ""
+      node:
+        description: Whether tern-server's tests that need Node run ("true" or "false").
+        type: string
+        default: "false"
   schedule:
     - cron: "17 19 * * *"
   workflow_dispatch:
@@ -22,6 +47,11 @@ jobs:
   # comes.
   macos:
     runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      TERN_KEYCHAIN: "off"
     steps:
       - uses: actions/checkout@v7
       # Only main saves, as in ci.yml. The shared key keeps the cache the
@@ -33,10 +63,48 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: >-
-          cargo nextest run --locked --no-fail-fast
-          -p tern -p tern-connections -p tern-devices -p tern-devices-view
-          -p tern-notifications-view -p tern-ui -p tern-server-files
+      # Called from CI, the selection it was given; on its own, the whole
+      # workspace, which cargo reads as every crate of both sides.
+      - id: crates
         env:
-          TERN_KEYCHAIN: "off"
+          CLIENT: ${{ inputs.client }}
+          CLIENT_DOC: ${{ inputs.client-doc }}
+          SERVER: ${{ inputs.server }}
+          SERVER_DOC: ${{ inputs.server-doc }}
+          NODE: ${{ inputs.node }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            printf '%s\n' crates=--workspace doc=--workspace node=true >> "$GITHUB_OUTPUT"
+          else
+            # Read as words, so an empty side leaves no stray space.
+            read -r -a crates <<<"$CLIENT $SERVER"
+            read -r -a doc <<<"$CLIENT_DOC $SERVER_DOC"
+            {
+              echo "crates=${crates[*]}"
+              echo "doc=${doc[*]}"
+              echo "node=$NODE"
+            } >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.crates.outputs.crates != ''
+        env:
+          CRATES: ${{ steps.crates.outputs.crates }}
+        run: ./scripts/ci-rust.sh clippy "$CRATES"
+      - if: steps.crates.outputs.crates != ''
+        env:
+          CRATES: ${{ steps.crates.outputs.crates }}
+        run: ./scripts/ci-rust.sh test "$CRATES"
+      - if: steps.crates.outputs.doc != ''
+        env:
+          CRATES: ${{ steps.crates.outputs.doc }}
+        run: ./scripts/ci-rust.sh doc "$CRATES"
+      - if: steps.crates.outputs.node == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+      - if: steps.crates.outputs.node == 'true'
+        run: npm ci --omit=optional --ignore-scripts --no-audit --no-fund
+        working-directory: bridge
+      - if: steps.crates.outputs.node == 'true'
+        env:
+          CRATES: ${{ steps.crates.outputs.crates }}
+        run: ./scripts/ci-rust.sh node "$CRATES"

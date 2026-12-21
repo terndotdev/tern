@@ -29,10 +29,14 @@ permissions:
 # here, or CI's builds stop matching the ones developers make.
 
 jobs:
-  # Which jobs the change needs, from the paths it touches
-  # (scripts/ci-changes.py): a pull request's against its base, and a queue
-  # entry's against the queue's base. A push to main runs every job but
-  # macos.
+  # Which jobs the change needs and which crates they check, from the paths
+  # it touches (scripts/ci-changes.py): a pull request's against its base,
+  # and a queue entry's against the queue's base. The crates are the ones
+  # the change affects, each changed crate and every crate that uses it, the
+  # same on Linux, macOS and Windows, split into the client's and the
+  # server's (`client`, `server`, `-doc` for those with doc tests). An empty
+  # side skips its jobs. A push to main selects every crate and job, and
+  # still skips macos.
   changes:
     runs-on: ubuntu-latest
     permissions:
@@ -40,17 +44,29 @@ jobs:
       pull-requests: read
     outputs:
       lint: ${{ steps.jobs.outputs.lint }}
-      server: ${{ steps.jobs.outputs.server }}
-      client: ${{ steps.jobs.outputs.client }}
-      macos: ${{ steps.jobs.outputs.macos }}
-      windows: ${{ steps.jobs.outputs.windows }}
       bridge: ${{ steps.jobs.outputs.bridge }}
+      macos: ${{ steps.jobs.outputs.macos }}
+      node: ${{ steps.jobs.outputs.node }}
+      client: ${{ steps.jobs.outputs.client }}
+      client-doc: ${{ steps.jobs.outputs.client-doc }}
+      server: ${{ steps.jobs.outputs.server }}
+      server-doc: ${{ steps.jobs.outputs.server-doc }}
+      windows-node: ${{ steps.jobs.outputs.windows-node }}
+      windows-client: ${{ steps.jobs.outputs.windows-client }}
+      windows-client-doc: ${{ steps.jobs.outputs.windows-client-doc }}
+      windows-server: ${{ steps.jobs.outputs.windows-server }}
+      windows-server-doc: ${{ steps.jobs.outputs.windows-server-doc }}
       pull-head: ${{ steps.queue.outputs.pull-head }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
+      # `shell: bash` adds pipefail, so a selection that fails fails the job
+      # instead of leaving every output empty and every job skipped. The
+      # crates come from `cargo metadata`, so the first selection that holds
+      # one installs the pinned toolchain.
       - id: jobs
+        shell: bash
         run: ./scripts/ci-changes.py --event | tee -a "$GITHUB_OUTPUT"
       - id: queue
         if: github.event_name == 'merge_group' && github.run_attempt == '1' && steps.jobs.outputs.macos == 'true'
@@ -77,14 +93,18 @@ jobs:
       - run: ./scripts/check-schema.py
       - run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
-  # tern-server and its areas on Linux: clippy with -D warnings and every
-  # test, then tern-server's tests that need Node, with the Claude adapter's
-  # packages, which own mode runs from source. No GPUI, so no system
-  # libraries.
+  # The affected crates of tern-server and its areas on Linux: clippy with
+  # -D warnings, every test and the doc tests (scripts/ci-rust.sh), then
+  # tern-server's tests that need Node, with the Claude adapter's packages,
+  # which own mode runs from source, when tern-server is affected or the
+  # adapter changed. No GPUI, so no system libraries.
   server:
     needs: changes
-    if: needs.changes.outputs.server == 'true'
+    if: needs.changes.outputs.server != '' || needs.changes.outputs.node == 'true'
     runs-on: ubuntu-latest
+    env:
+      CRATES: ${{ needs.changes.outputs.server }}
+      DOC_CRATES: ${{ needs.changes.outputs.server-doc }}
     steps:
       - uses: actions/checkout@v7
       # Only main saves: each cache is gigabytes and the repository keeps
@@ -95,23 +115,32 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo clippy -p 'tern-server*' --all-targets --locked -- -D warnings
-      - run: cargo nextest run -p 'tern-server*' --locked --no-fail-fast
-      - run: cargo test -p 'tern-server*' --doc --locked
-      - uses: actions/setup-node@v7
+      - if: env.CRATES != ''
+        run: ./scripts/ci-rust.sh clippy "$CRATES"
+      - if: env.CRATES != ''
+        run: ./scripts/ci-rust.sh test "$CRATES"
+      - if: env.DOC_CRATES != ''
+        run: ./scripts/ci-rust.sh doc "$DOC_CRATES"
+      - if: needs.changes.outputs.node == 'true'
+        uses: actions/setup-node@v7
         with:
           node-version: 26.13.1
-      - run: npm ci --omit=optional --ignore-scripts --no-audit --no-fund
+      - if: needs.changes.outputs.node == 'true'
+        run: npm ci --omit=optional --ignore-scripts --no-audit --no-fund
         working-directory: bridge
-      - run: cargo nextest run -p tern-server --locked --no-fail-fast --run-ignored only
+      - if: needs.changes.outputs.node == 'true'
+        run: ./scripts/ci-rust.sh node "$CRATES"
 
-  # The client's crates on Linux, in two jobs that run side by side: clippy
-  # with -D warnings, and every test, with the system libraries GPUI's Linux
-  # backend links against (scripts/ci-gpui-packages.sh).
+  # The affected crates of the client on Linux, in two jobs that run side by
+  # side: clippy with -D warnings, and every test and the doc tests
+  # (scripts/ci-rust.sh), with the system libraries GPUI's Linux backend
+  # links against (scripts/ci-gpui-packages.sh).
   client-clippy:
     needs: changes
-    if: needs.changes.outputs.client == 'true'
+    if: needs.changes.outputs.client != ''
     runs-on: ubuntu-latest
+    env:
+      CRATES: ${{ needs.changes.outputs.client }}
     steps:
       - uses: actions/checkout@v7
       # Installed in the background while the cache restores; the step
@@ -121,12 +150,15 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci-gpui-packages.sh wait
-      - run: cargo clippy --workspace --exclude 'tern-server*' --all-targets --locked -- -D warnings
+      - run: ./scripts/ci-rust.sh clippy "$CRATES"
 
   client-test:
     needs: changes
-    if: needs.changes.outputs.client == 'true'
+    if: needs.changes.outputs.client != ''
     runs-on: ubuntu-latest
+    env:
+      CRATES: ${{ needs.changes.outputs.client }}
+      DOC_CRATES: ${{ needs.changes.outputs.client-doc }}
     steps:
       - uses: actions/checkout@v7
       # Installed in the background while the cache restores; the step
@@ -139,60 +171,114 @@ jobs:
         with:
           tool: cargo-nextest
       - run: ./scripts/ci-gpui-packages.sh wait
-      - run: cargo nextest run --workspace --exclude 'tern-server*' --locked --no-fail-fast
-      - run: cargo test --workspace --exclude 'tern-server*' --doc --locked
+      - run: ./scripts/ci-rust.sh test "$CRATES"
+      - if: env.DOC_CRATES != ''
+        run: ./scripts/ci-rust.sh doc "$DOC_CRATES"
 
-  # The whole workspace on macOS, which is all tern ships for, in one job
-  # (macos.yml): clippy compiles every cfg(target_os = "macos") block, then
-  # the crates that have such code run their tests. GitHub's macOS runners are
-  # scarce, so it takes one runner instead of two, and a push to main skips it:
-  # the merge queue already checked the same tree. macos.yml runs on main by
-  # itself once a day to save its cache.
+  # The affected crates of both sides on macOS, in one job (macos.yml), with
+  # the same checks as on Linux, which compile every cfg(target_os = "macos")
+  # block. GitHub's macOS runners are scarce, so it takes one runner instead
+  # of three, and a push to main skips it: the merge queue already checked
+  # the same tree. macos.yml runs on main by itself once a day to save its
+  # cache.
   macos:
     needs: changes
     if: needs.changes.outputs.macos == 'true' && github.event_name != 'push'
     uses: ./.github/workflows/macos.yml
+    with:
+      client: ${{ needs.changes.outputs.client }}
+      client-doc: ${{ needs.changes.outputs.client-doc }}
+      server: ${{ needs.changes.outputs.server }}
+      server-doc: ${{ needs.changes.outputs.server-doc }}
+      node: ${{ needs.changes.outputs.node }}
 
-  # The whole workspace on Windows 11 x86_64 (#1167), in two jobs that run
-  # side by side as the client's do: clippy with -D warnings, which compiles
-  # every cfg(windows) block, and every test. Windows checks out text with
-  # CRLF line ends unless told not to, and the fixtures and the formatter
-  # read bytes, so it is told not to. Its runners are not scarce, so a push to
-  # main runs it as well and saves its cache.
-  windows-clippy:
+  # The affected crates on Windows 11 x86_64 (#1167), split as on Linux:
+  # the client's clippy and its tests side by side, and the server's in one
+  # job, with the same checks. The tests that do not pass on Windows yet are
+  # left out (scripts/windows-test-skips.txt), and a change to that list
+  # selects every crate here. Windows checks out text with CRLF line ends
+  # unless told not to, and the fixtures and the formatter read bytes, so it
+  # is told not to. Its runners are not scarce, so a push to main runs it as
+  # well and saves its caches.
+  windows-client-clippy:
     needs: changes
-    if: needs.changes.outputs.windows == 'true'
+    if: needs.changes.outputs.windows-client != ''
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      CRATES: ${{ needs.changes.outputs.windows-client }}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: windows-clippy
+          shared-key: windows-client-clippy
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: ./scripts/ci-rust.sh clippy "$CRATES"
 
-  windows-test:
+  windows-client-test:
     needs: changes
-    if: needs.changes.outputs.windows == 'true'
+    if: needs.changes.outputs.windows-client != ''
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      CRATES: ${{ needs.changes.outputs.windows-client }}
+      DOC_CRATES: ${{ needs.changes.outputs.windows-client-doc }}
+      TERN_KEYCHAIN: "off"
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: windows-test
+          shared-key: windows-client-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # The tests that do not pass on Windows yet are listed, with why and
-      # the slice of #1167 that makes them pass, in
-      # scripts/windows-test-skips.txt.
-      - run: cargo nextest run --workspace --locked --no-fail-fast -E "$(python scripts/windows-test-filter.py)"
+      - run: ./scripts/ci-rust.sh test "$CRATES"
+      - if: env.DOC_CRATES != ''
+        run: ./scripts/ci-rust.sh doc "$DOC_CRATES"
+
+  windows-server:
+    needs: changes
+    if: needs.changes.outputs.windows-server != '' || needs.changes.outputs.windows-node == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
         shell: bash
-        env:
-          TERN_KEYCHAIN: "off"
+    env:
+      CRATES: ${{ needs.changes.outputs.windows-server }}
+      DOC_CRATES: ${{ needs.changes.outputs.windows-server-doc }}
+      TERN_KEYCHAIN: "off"
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-server
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - if: env.CRATES != ''
+        run: ./scripts/ci-rust.sh clippy "$CRATES"
+      - if: env.CRATES != ''
+        run: ./scripts/ci-rust.sh test "$CRATES"
+      - if: env.DOC_CRATES != ''
+        run: ./scripts/ci-rust.sh doc "$DOC_CRATES"
+      - if: needs.changes.outputs.windows-node == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+      - if: needs.changes.outputs.windows-node == 'true'
+        run: npm ci --omit=optional --ignore-scripts --no-audit --no-fund
+        working-directory: bridge
+      - if: needs.changes.outputs.windows-node == 'true'
+        run: ./scripts/ci-rust.sh node "$CRATES"
 
   # tern's Claude adapter (bridge/), with its pinned packages and no
   # upstream: it type checks and its tests pass, it packs with exactly the
@@ -237,7 +323,7 @@ jobs:
   # reports "cancelled". The read-only classifier needs the exact GitHub
   # annotation, so an ordinary cancellation cannot request another runner.
   macos-recovery:
-    needs: [changes, lint, server, client-clippy, client-test, macos, windows-clippy, windows-test, bridge]
+    needs: [changes, lint, server, client-clippy, client-test, macos, windows-client-clippy, windows-client-test, windows-server, bridge]
     if: >-
       !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' &&
       needs.changes.result == 'success' && needs.changes.outputs.pull-head != '' &&
@@ -246,8 +332,9 @@ jobs:
       contains(fromJSON('["success","skipped"]'), needs.server.result) &&
       contains(fromJSON('["success","skipped"]'), needs.client-clippy.result) &&
       contains(fromJSON('["success","skipped"]'), needs.client-test.result) &&
-      contains(fromJSON('["success","skipped"]'), needs.windows-clippy.result) &&
-      contains(fromJSON('["success","skipped"]'), needs.windows-test.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.windows-client-clippy.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.windows-client-test.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.windows-server.result) &&
       contains(fromJSON('["success","skipped"]'), needs.bridge.result)
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -272,16 +359,22 @@ jobs:
   # Call the same macOS checks on the same queue commit before reporting
   # check. The queue would evict this entry as soon as check failed.
   macos-retry:
-    needs: macos-recovery
+    needs: [changes, macos-recovery]
     if: >-
       !cancelled() && needs.macos-recovery.result == 'success' &&
       needs.macos-recovery.outputs.job-id != ''
     uses: ./.github/workflows/macos.yml
+    with:
+      client: ${{ needs.changes.outputs.client }}
+      client-doc: ${{ needs.changes.outputs.client-doc }}
+      server: ${{ needs.changes.outputs.server }}
+      server-doc: ${{ needs.changes.outputs.server-doc }}
+      node: ${{ needs.changes.outputs.node }}
 
   # The one required status: every job the change needs passed, and the
   # ones it does not need were skipped.
   check:
-    needs: [changes, lint, server, client-clippy, client-test, macos, windows-clippy, windows-test, bridge, macos-recovery, macos-retry]
+    needs: [changes, lint, server, client-clippy, client-test, macos, windows-client-clippy, windows-client-test, windows-server, bridge, macos-recovery, macos-retry]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}

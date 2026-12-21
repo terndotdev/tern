@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Prints the nextest filter that windows-test runs with: every test but the
-ones scripts/windows-test-skips.txt lists as not passing on Windows yet.
+"""Prints the nextest filter that the Windows CI jobs run with
+(scripts/ci-rust.sh): every test but the ones scripts/windows-test-skips.txt
+lists as not passing on Windows yet.
 
 usage: cargo nextest run --workspace -E "$(python scripts/windows-test-filter.py)"
 """
