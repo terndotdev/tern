@@ -43,8 +43,10 @@ pub struct Host {
     /// once it is answered.
     pub reset_status: fn(&App) -> Option<ResetStatus>,
     /// A window's line as the thread panel draws it: its name (the
-    /// label given), when it resets, a meter and the share used.
-    pub window_row: fn(&UsageWindow, String, &App) -> AnyElement,
+    /// label given), when it resets, a meter and the share used. The meter
+    /// marks the window's even pace when asked to, which the account card
+    /// the line opens on hover explains.
+    pub window_row: fn(&UsageWindow, String, bool, &App) -> AnyElement,
     /// An account's email, masked until the cursor is over it.
     pub email: fn(&str) -> AnyElement,
     /// Asks the active server for the limits again.
@@ -99,9 +101,9 @@ pub(crate) fn reset_status(cx: &App) -> Option<ResetStatus> {
     (host(cx)?.reset_status)(cx)
 }
 
-pub(crate) fn window_row(window: &UsageWindow, label: String, cx: &App) -> AnyElement {
+pub(crate) fn window_row(window: &UsageWindow, label: String, pace: bool, cx: &App) -> AnyElement {
     match host(cx) {
-        Some(host) => (host.window_row)(window, label, cx),
+        Some(host) => (host.window_row)(window, label, pace, cx),
         None => div().child(label).into_any_element(),
     }
 }

@@ -13,6 +13,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
+use tern_core::usage_pace::{self, Standing};
 use tern_protocol::usage::{PROVIDER_CLAUDE, PROVIDER_CODEX};
 use tern_protocol::usage_limits::{ExternalUsage, ResetCredits, UsageWindow, WindowKind};
 
@@ -175,15 +176,6 @@ pub struct ResetStatus {
     pub outcome: Option<String>,
 }
 
-/// Whether the account is spent faster, as fast, or slower than its window
-/// passes, upstream's `LimitPace`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pace {
-    Ahead,
-    On,
-    Under,
-}
-
 /// An account's part of a pool's window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Member {
@@ -217,7 +209,11 @@ pub struct PoolWindow {
     pub columns: Vec<Option<usize>>,
     pub remaining_percent: u32,
     pub used_percent: u32,
-    pub pace: Option<Pace>,
+    /// Whether the pool is spent faster, as fast, or slower than its
+    /// windows pass, upstream's `LimitPace`, over the accounts whose windows
+    /// have a pace.
+    pub pace: Option<Standing>,
+    /// The share of the windows' time left, weighted as the accounts are.
     pub pace_remaining_percent: Option<u32>,
     /// Every member's next reset, soonest first.
     pub resets: Vec<Reset>,
@@ -229,11 +225,6 @@ impl PoolWindow {
         self.resets
             .iter()
             .find(|reset| reset.at > now && reset.restores_percent > 0)
-    }
-
-    /// The reset of the member in `column`, if it has one.
-    pub fn reset_of(&self, member: usize) -> Option<&Reset> {
-        self.resets.iter().find(|reset| reset.member == member)
     }
 }
 
@@ -462,7 +453,8 @@ fn pool_windows(provider: &str, accounts: &[Account], now: Timestamp) -> Vec<Poo
                 .iter()
                 .zip(&weights)
                 .filter_map(|(m, w)| {
-                    Some((m.window.used_percent, elapsed_share(&m.window, now)?, *w))
+                    let pace = usage_pace::pace(&m.window, now)?;
+                    Some((m.window.used_percent, pace.percent, *w))
                 })
                 .collect();
             let timed_weight: f64 = timed.iter().map(|t| t.2).sum();
@@ -470,10 +462,10 @@ fn pool_windows(provider: &str, accounts: &[Account], now: Timestamp) -> Vec<Poo
                 (None, None)
             } else {
                 let used = timed.iter().map(|t| t.0 * t.2).sum::<f64>() / timed_weight;
-                let elapsed = timed.iter().map(|t| t.1 * t.2).sum::<f64>() / timed_weight;
+                let passed = timed.iter().map(|t| t.1 * t.2).sum::<f64>() / timed_weight;
                 (
-                    Some(pace_of_shares(used, elapsed)),
-                    Some(((1. - elapsed) * 100.).round() as u32),
+                    Some(usage_pace::standing(used, passed)),
+                    Some((100. - passed).round() as u32),
                 )
             };
             let mut resets: Vec<Reset> = members
@@ -517,35 +509,6 @@ pub fn remaining_percent(window: &UsageWindow) -> u32 {
 
 pub fn reset_at(window: &UsageWindow) -> Option<Timestamp> {
     window.resets_at.as_deref()?.parse().ok()
-}
-
-/// How much of `window`'s time has passed, from 0 to 1, when it has a
-/// length and a reset time.
-pub fn elapsed_share(window: &UsageWindow, now: Timestamp) -> Option<f64> {
-    let resets = reset_at(window)?;
-    let length = window.window_duration_mins? as f64 * 60_000.;
-    if length <= 0. {
-        return None;
-    }
-    let left = resets.as_millisecond() as f64 - now.as_millisecond() as f64;
-    Some(((length - left) / length).clamp(0., 1.))
-}
-
-/// Where even spending would leave `window` now, as a percent left: the
-/// bars show what is left, so even pace follows the time left.
-pub fn pace_remaining_percent(window: &UsageWindow, now: Timestamp) -> Option<u32> {
-    elapsed_share(window, now).map(|elapsed| ((1. - elapsed) * 100.).round() as u32)
-}
-
-fn pace_of_shares(used_percent: f64, elapsed: f64) -> Pace {
-    let gap = used_percent - elapsed * 100.;
-    if gap > 5. {
-        Pace::Ahead
-    } else if gap < -5. {
-        Pace::Under
-    } else {
-        Pace::On
-    }
 }
 
 /// How long until `window` resets, upstream's `resetCountdown`.

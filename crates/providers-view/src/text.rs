@@ -3,6 +3,7 @@
 //! provider cannot run. `docs/l10n.md` governs how it reads.
 
 use gpui_kit::App;
+use tern_core::usage_pace::Standing;
 use tern_l10n::Locale;
 use tern_providers_interface::provider_status::NoticeKind;
 
@@ -1287,6 +1288,12 @@ pub struct LimitsStrings {
     pub use_reset_title: &'static str,
     pub use_reset_body: &'static str,
     pub use_reset_option_body: fn(&str, &str) -> String,
+    /// A window's hover text: where even use would be by now, a whole
+    /// percent, and how far the share used runs from it.
+    pub pace: fn(u32, Standing) -> String,
+    /// Added to a window's hover text when its color comes from its use
+    /// projected at the reset rather than its share used.
+    pub runs_out_early: &'static str,
 }
 
 static EN_LIMITS: LimitsStrings = LimitsStrings {
@@ -1322,6 +1329,15 @@ static EN_LIMITS: LimitsStrings = LimitsStrings {
     use_reset_option_body: |label, description| {
         format!("{label}: {description} This cannot be undone.")
     },
+    pace: |pace, standing| {
+        let standing = match standing {
+            Standing::Ahead(points) => format!("{points}% ahead."),
+            Standing::On => "On pace.".to_owned(),
+            Standing::Behind(points) => format!("{points}% behind."),
+        };
+        format!("Even pace: {pace}% by now. {standing}")
+    },
+    runs_out_early: "At this rate it runs out before it resets.",
 };
 
 static KO_LIMITS: LimitsStrings = LimitsStrings {
@@ -1355,4 +1371,13 @@ static KO_LIMITS: LimitsStrings = LimitsStrings {
     use_reset_title: "재설정 크레딧을 사용할까요?",
     use_reset_body: "계정의 크레딧 하나를 써서 지금 한도를 재설정해요. 되돌릴 수 없어요.",
     use_reset_option_body: |label, description| format!("{label}: {description} 되돌릴 수 없어요."),
+    pace: |pace, standing| {
+        let standing = match standing {
+            Standing::Ahead(points) => format!("{points}%p 더 썼어요."),
+            Standing::On => "적정 속도로 쓰고 있어요.".to_owned(),
+            Standing::Behind(points) => format!("{points}%p 덜 썼어요."),
+        };
+        format!("지금 적정 사용량은 {pace}%예요. {standing}")
+    },
+    runs_out_early: "이 속도면 재설정 전에 바닥나요.",
 };

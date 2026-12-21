@@ -125,8 +125,9 @@ pub struct Limits {
     pub resets: &'static str,
     pub even_pace: &'static str,
     pub even_pace_value: fn(u32) -> String,
-    pub restores: &'static str,
-    pub restores_value: fn(u32) -> String,
+    /// Why a line colors before it is nearly spent: its use so far, kept up,
+    /// runs out before the reset.
+    pub runs_out_early: &'static str,
     pub cached: &'static str,
     /// The resets banked, with what they reset when the provider has
     /// several kinds.
@@ -304,8 +305,7 @@ static EN: Text = Text {
         resets: "Resets",
         even_pace: "Even pace",
         even_pace_value: |left| format!("{left}% left by now"),
-        restores: "Restores",
-        restores_value: |percent| format!("+{percent}% of the pool"),
+        runs_out_early: "At this rate it runs out before it resets.",
         cached: "Last reading kept. It may be out of date.",
         banked: |kind, count| match kind {
             Some(kind) => format!("{kind}: {count} left"),
@@ -471,10 +471,9 @@ static KO: Text = Text {
         signed_in: "로그인",
         left_label: "남은 양",
         resets: "재설정",
-        even_pace: "고르게 쓰면",
-        even_pace_value: |left| format!("지금 {left}% 남음"),
-        restores: "돌아오는 양",
-        restores_value: |percent| format!("전체의 +{percent}%"),
+        even_pace: "적정 잔량",
+        even_pace_value: |left| format!("{left}%"),
+        runs_out_early: "이 속도면 재설정 전에 바닥나요.",
         cached: "마지막으로 읽은 값이에요. 지금과 다를 수 있어요.",
         banked: |kind, count| match kind {
             Some(kind) => format!("{kind}: {count}개 남음"),

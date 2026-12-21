@@ -45,7 +45,7 @@ fn main() {
                 limit_accounts: |_| Vec::new(),
                 use_reset: |instance, _, _, _| println!("use a reset credit on {instance}"),
                 reset_status: |_| None,
-                window_row: |window, label, _| {
+                window_row: |window, label, _, _| {
                     div()
                         .child(format!("{label}: {}%", window.used_percent))
                         .into_any_element()

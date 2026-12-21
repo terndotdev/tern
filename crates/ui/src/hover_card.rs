@@ -40,6 +40,26 @@ struct HoverState {
     over_card: bool,
     closed_at: Option<Instant>,
     timer: Option<Task<()>>,
+    /// Where the open card's row is in the window, for a card that opens
+    /// under it ([`Side::BelowStart`], [`Side::BelowEnd`]). The row records
+    /// it as it draws.
+    row_bounds: Option<(ElementId, Bounds<Pixels>)>,
+}
+
+/// Where a row's card opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// To the right of the row, their tops aligned.
+    Right,
+    /// To the left of the row, their tops aligned, for a row at the
+    /// window's right edge.
+    Left,
+    /// Under the row, their left edges aligned, or over it when the window
+    /// has no room below. It never covers the row.
+    BelowStart,
+    /// Under the row, their right edges aligned, or over it when the window
+    /// has no room below. It never covers the row.
+    BelowEnd,
 }
 
 #[derive(Default)]
@@ -108,6 +128,8 @@ fn show(id: ElementId, window: &mut Window, cx: &mut App) {
     state.timer = None;
     state.open = Some(id);
     state.over_card = false;
+    // Where the row was when its card last showed may be stale.
+    state.row_bounds = None;
     window.refresh();
 }
 
@@ -223,7 +245,7 @@ pub fn hover_card_on(
     card: impl FnOnce(&App) -> Option<AnyElement>,
     cx: &App,
 ) -> Stateful<Div> {
-    hover_card_on_side(row, id.into(), on_rest, card, false, cx)
+    hover_card_on_side(row, id.into(), on_rest, card, Side::Right, cx)
 }
 
 /// Gives a row at the right edge of the window room for its card on the left.
@@ -233,15 +255,17 @@ pub fn hover_card_on_left(
     card: impl FnOnce(&App) -> Option<AnyElement>,
     cx: &App,
 ) -> Stateful<Div> {
-    hover_card_on_side(row, id.into(), None, card, true, cx)
+    hover_card_on_side(row, id.into(), None, card, Side::Left, cx)
 }
 
-fn hover_card_on_side(
+/// Gives `row` a card that opens on `side` of it, as [`hover_card_on`]
+/// does to its right.
+pub fn hover_card_on_side(
     row: Stateful<Div>,
     id: ElementId,
     on_rest: Option<OnRest>,
     card: impl FnOnce(&App) -> Option<AnyElement>,
-    left: bool,
+    side: Side,
     cx: &App,
 ) -> Stateful<Div> {
     let card = cx
@@ -271,37 +295,42 @@ fn hover_card_on_side(
     .on_mouse_down(MouseButton::Left, |_, window, cx| dismiss(window, cx))
     .on_mouse_down(MouseButton::Right, |_, window, cx| dismiss(window, cx))
     .on_scroll(|_, window, cx| dismiss(window, cx))
-    .children(card.map(|card| {
-        let (edge, anchor, offset) = if left {
-            (div().left_0(), Anchor::TopRight, -SIDE_OFFSET)
-        } else {
-            (div().right_0(), Anchor::TopLeft, SIDE_OFFSET)
-        };
-        let hover_id = id.clone();
-        // Drawn over the rest of the window and outside the list's clip.
-        let overlay = edge.absolute().top_0().child(
-            deferred(
-                anchored()
-                    .anchor(anchor)
-                    .offset(point(px(offset), px(0.)))
-                    .snap_to_window_with_margin(px(8.))
-                    .child(
-                        div()
-                            .id(ElementId::NamedChild(
-                                Arc::new(id.clone()),
-                                "hover-card".into(),
-                            ))
-                            .occlude()
-                            .on_hover(move |hovered, window, cx| {
-                                hover_card(&hover_id, *hovered, window, cx);
-                            })
-                            .child(card),
-                    ),
-            )
-            .with_priority(1),
-        );
-        WindowCard { id, overlay }
-    }))
+    .when(matches!(side, Side::BelowStart | Side::BelowEnd), |row| {
+        row.child(row_bounds_recorder(id.clone()))
+    })
+    .children(card.map(|card| WindowCard { id, side, card }))
+}
+
+/// Records where the row whose card is open sits in the window, for a card
+/// that opens under it, and draws again once it moved, so the card follows.
+fn row_bounds_recorder(id: ElementId) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let state = hover_state(window, cx);
+            if state.open.as_ref() != Some(&id) {
+                return;
+            }
+            let known = state
+                .row_bounds
+                .as_ref()
+                .is_some_and(|(row, at)| *row == id && *at == bounds);
+            if !known {
+                state.row_bounds = Some((id, bounds));
+                // A refresh while the window draws is dropped, so it waits
+                // for the next turn.
+                window
+                    .spawn(cx, async move |cx| {
+                        let _ = cx.update(|window, _| window.refresh());
+                    })
+                    .detach();
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// Rows are built with the app context, and can share IDs across windows.
@@ -309,21 +338,73 @@ fn hover_card_on_side(
 #[derive(IntoElement)]
 struct WindowCard {
     id: ElementId,
-    overlay: Div,
+    side: Side,
+    card: AnyElement,
 }
 
 impl RenderOnce for WindowCard {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, overlay } = self;
-        let shows = cx
+        let Self { id, side, card } = self;
+        let Some(state) = cx
             .try_global::<HoverStates>()
             .and_then(|states| states.0.get(&window.window_handle().window_id()))
-            .is_some_and(|state| state.open.as_ref() == Some(&id));
-        if shows {
-            overlay.into_any_element()
-        } else {
-            Empty.into_any_element()
-        }
+            .filter(|state| state.open.as_ref() == Some(&id))
+        else {
+            return Empty.into_any_element();
+        };
+        let row_bounds = state
+            .row_bounds
+            .as_ref()
+            .filter(|(row, _)| *row == id)
+            .map(|(_, bounds)| *bounds);
+        let placed = match side {
+            Side::Right => anchored()
+                .anchor(Anchor::TopLeft)
+                .offset(point(px(SIDE_OFFSET), px(0.))),
+            Side::Left => anchored()
+                .anchor(Anchor::TopRight)
+                .offset(point(px(-SIDE_OFFSET), px(0.))),
+            // Until the row has drawn once, it is not known where it is.
+            Side::BelowStart | Side::BelowEnd => {
+                let Some(row_bounds) = row_bounds else {
+                    return Empty.into_any_element();
+                };
+                let (corner, anchor) = if side == Side::BelowStart {
+                    (Anchor::BottomLeft, Anchor::TopLeft)
+                } else {
+                    (Anchor::BottomRight, Anchor::TopRight)
+                };
+                // Attached, it moves over the row when the window has no
+                // room below.
+                anchored()
+                    .attach(row_bounds, corner)
+                    .anchor(anchor)
+                    .offset(point(px(0.), px(SIDE_OFFSET)))
+            }
+        };
+        let edge = match side {
+            Side::Left => div().left_0(),
+            _ => div().right_0(),
+        };
+        let hover_id = id.clone();
+        // Drawn over the rest of the window and outside the list's clip.
+        edge.absolute()
+            .top_0()
+            .child(
+                deferred(
+                    placed.snap_to_window_with_margin(px(8.)).child(
+                        div()
+                            .id(ElementId::NamedChild(Arc::new(id), "hover-card".into()))
+                            .occlude()
+                            .on_hover(move |hovered, window, cx| {
+                                hover_card(&hover_id, *hovered, window, cx);
+                            })
+                            .child(card),
+                    ),
+                )
+                .with_priority(1),
+            )
+            .into_any_element()
     }
 }
 

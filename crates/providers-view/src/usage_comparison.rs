@@ -46,13 +46,15 @@ pub fn render(sources: &[Source], cx: &App) -> AnyElement {
                             .child(usage::provider_icon(Some(service.driver()), 16., cx))
                             .child(label),
                     )
-                    .child(
-                        h_flex()
-                            .items_stretch()
-                            .flex_wrap()
-                            .gap_3()
-                            .children(cards.map(|source| card(source, now, &zone, cx))),
-                    ),
+                    .child(h_flex().items_stretch().flex_wrap().gap_3().children(
+                        cards.enumerate().map(|(index, source)| {
+                            // Accounts share window ids, so each card
+                            // keeps its windows' hover text apart.
+                            card(source, now, &zone, cx).id(ElementId::Name(
+                                format!("usage-comparison-{}-{index}", service.driver()).into(),
+                            ))
+                        }),
+                    )),
             )
         });
     v_flex()
@@ -201,10 +203,14 @@ fn window_line(window: &UsageWindow, cx: &App) -> Div {
         Locale::English => label,
         Locale::Korean => label.replace(" · ", " / "),
     };
-    h_flex().min_h(px(26.)).px(px(10.)).child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .child(usage::window_row(window, label, locale, cx)),
-    )
+    h_flex()
+        .min_h(px(26.))
+        .px(px(10.))
+        .child(div().flex_1().min_w_0().child(usage::window_row(
+            window,
+            label,
+            usage::PaceMark::Explained,
+            locale,
+            cx,
+        )))
 }

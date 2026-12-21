@@ -4,8 +4,8 @@
 //! when it resets, a meter and the share used (the thread panel's own
 //! `window_row`, through the host). An agent with several accounts adds a
 //! line per account under each window. Resting on an account's line opens a
-//! card with its plan, where it is signed in, its reset, where even spending
-//! would be, what its reset gives back and the reset credits it can redeem.
+//! card under it with its plan, where it is signed in, its reset, where even
+//! spending would be and the reset credits it can redeem.
 //! The usage pages the agents point to follow, then the comparison of every
 //! account that Settings used to show.
 
@@ -17,6 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use tern_core::usage_pace;
 use tern_l10n::Locale;
 use tern_protocol::usage_limits::UsageWindow;
 use tern_ui::{hover_card, look};
@@ -146,14 +147,12 @@ fn window_lines(
     if window.members.len() == 1 {
         let member = &window.members[0];
         let account = &pool.accounts[member.account];
-        let restores = window.reset_of(0).map(|reset| reset.restores_percent);
         return vec![
             account_line(
                 pool,
                 account,
                 &member.window,
                 window.label.clone(),
-                restores,
                 false,
                 left_column,
                 cx,
@@ -172,16 +171,16 @@ fn window_lines(
         resets_at: next.map(|reset| reset.at.to_string()),
         window_duration_mins: None,
     };
-    std::iter::once(line(&pooled, window.label.clone(), false, cx).into_any_element())
-        .chain(window.members.iter().enumerate().map(|(index, member)| {
+    // The pool's line counts down to its next refill, not to a reset of
+    // its own, so it has no pace; each account's line below has.
+    std::iter::once(line(&pooled, window.label.clone(), false, false, cx).into_any_element())
+        .chain(window.members.iter().map(|member| {
             let account = &pool.accounts[member.account];
-            let restores = window.reset_of(index).map(|reset| reset.restores_percent);
             account_line(
                 pool,
                 account,
                 &member.window,
                 account.name.clone(),
-                restores,
                 true,
                 left_column,
                 cx,
@@ -191,8 +190,9 @@ fn window_lines(
         .collect()
 }
 
-/// A window's line as the thread panel draws it.
-fn line(window: &UsageWindow, label: String, indent: bool, cx: &App) -> Div {
+/// A window's line as the thread panel draws it, with its even pace marked
+/// when `pace` is set.
+fn line(window: &UsageWindow, label: String, indent: bool, pace: bool, cx: &App) -> Div {
     h_flex()
         .min_h(px(LINE_HEIGHT))
         .px(px(10.))
@@ -201,19 +201,19 @@ fn line(window: &UsageWindow, label: String, indent: bool, cx: &App) -> Div {
             div()
                 .flex_1()
                 .min_w_0()
-                .child(host::window_row(window, label, cx)),
+                .child(host::window_row(window, label, pace, cx)),
         )
 }
 
-/// An account's line, whose card opens as the pointer rests on it, over
-/// the other column.
-#[allow(clippy::too_many_arguments)]
+/// An account's line, whose card opens under it as the pointer rests on it,
+/// aligned with the line's own agent card: by their left edges in the left
+/// column and their right edges in the right one, so it stays clear of the
+/// other column. With no room below it opens above the line.
 fn account_line(
     pool: &Pool,
     account: &Account,
     window: &UsageWindow,
     label: String,
-    restores: Option<u32>,
     indent: bool,
     left_column: bool,
     cx: &App,
@@ -225,20 +225,21 @@ fn account_line(
         )
         .into(),
     );
-    let row = line(window, label, indent, cx)
+    let row = line(window, label, indent, true, cx)
         .id(id.clone())
         .rounded(px(look::RADIUS_LG))
         .hover(|style| style.bg(cx.theme().accent.opacity(0.5)));
     let card_of = (pool.provider.clone(), account.clone(), window.clone());
     let card = move |cx: &App| {
         let (provider, account, window) = card_of;
-        Some(segment_card(&provider, &account, &window, restores, cx).into_any_element())
+        Some(segment_card(&provider, &account, &window, cx).into_any_element())
     };
-    if left_column {
-        hover_card::hover_card_on(row, id, None, card, cx)
+    let side = if left_column {
+        hover_card::Side::BelowStart
     } else {
-        hover_card::hover_card_on_left(row, id, card, cx)
-    }
+        hover_card::Side::BelowEnd
+    };
+    hover_card::hover_card_on_side(row, id, None, card, side, cx)
 }
 
 /// What redeeming a credit from the page did, under its agent, as upstream
@@ -295,20 +296,15 @@ fn card_section(cx: &App) -> Div {
 }
 
 /// A segment's card: the account, its plan and where it is signed in, what
-/// is left, when it resets, where even spending would be and what the reset
-/// gives back, then the reset credits it can redeem.
-fn segment_card(
-    provider: &str,
-    account: &Account,
-    window: &UsageWindow,
-    restores: Option<u32>,
-    cx: &App,
-) -> Div {
+/// is left, when it resets and where even spending would be, then the reset
+/// credits it can redeem.
+fn segment_card(provider: &str, account: &Account, window: &UsageWindow, cx: &App) -> Div {
     let theme = cx.theme();
     let words = &t(cx).limits;
     let locale = tern_ui::text::locale(cx);
     let now = Timestamp::now();
     let presentation = providers::presentation(provider);
+    let pace = usage_pace::pace(window, now);
     // An account named by its email shows the agent's name over it.
     let named = account.email.is_none() || !account.name.contains('@');
     let title = if named {
@@ -430,14 +426,18 @@ fn segment_card(
                     cx,
                 ))
                 .children(resets.map(|resets| card_row(words.resets, resets, cx)))
-                .children(
-                    limits::pace_remaining_percent(window, now)
-                        .map(|left| card_row(words.even_pace, (words.even_pace_value)(left), cx)),
-                )
-                .children(
-                    restores.filter(|percent| *percent > 0).map(|percent| {
-                        card_row(words.restores, (words.restores_value)(percent), cx)
-                    }),
+                .children(pace.map(|pace| {
+                    card_row(
+                        words.even_pace,
+                        (words.even_pace_value)(pace.remaining_percent()),
+                        cx,
+                    )
+                }))
+                // The line's color came from its use projected at the
+                // reset, as the thread panel's hover text says.
+                .when(
+                    usage_pace::runs_out_early(window.used_percent, pace.as_ref()),
+                    |section| section.child(muted(words.runs_out_early, cx)),
                 )
                 .when(account.cached, |section| {
                     section.child(muted(words.cached, cx))

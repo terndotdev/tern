@@ -205,24 +205,28 @@ fn accounts_line_up_by_when_their_shortest_window_resets() {
 }
 
 #[test]
-fn pace_compares_spending_with_the_time_gone() {
+fn a_pools_pace_counts_only_the_accounts_whose_windows_have_one() {
     // 300 minutes long, 150 left: half the time is gone.
-    let ahead = pools(
-        &[account("a", "codex", None, vec![session(80., 150)])],
-        now(),
-    );
-    assert_eq!(ahead[0].windows[0].pace, Some(Pace::Ahead));
+    let timed = account("a", "codex", None, vec![session(80., 150)]);
+    let ahead = pools(std::slice::from_ref(&timed), now());
+    assert_eq!(ahead[0].windows[0].pace, Some(Standing::Ahead(30)));
     assert_eq!(ahead[0].windows[0].pace_remaining_percent, Some(50));
-    let on = pools(
-        &[account("a", "codex", None, vec![session(52., 150)])],
-        now(),
+    // An account without a length spends without a clock, so it leaves
+    // the pool's pace alone.
+    let untimed = account(
+        "b",
+        "codex",
+        None,
+        vec![window(
+            "five_hour",
+            WindowKind::Session,
+            0.,
+            Some(150),
+            None,
+        )],
     );
-    assert_eq!(on[0].windows[0].pace, Some(Pace::On));
-    let under = pools(
-        &[account("a", "codex", None, vec![session(10., 150)])],
-        now(),
-    );
-    assert_eq!(under[0].windows[0].pace, Some(Pace::Under));
+    let mixed = pools(&[timed, untimed], now());
+    assert_eq!(mixed[0].windows[0].pace, Some(Standing::Ahead(30)));
     // Without a length there is no clock to judge by.
     let untimed = account(
         "a",

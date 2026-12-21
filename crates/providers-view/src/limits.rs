@@ -18,7 +18,7 @@ use tern_providers::usage_limits::{self, LimitsState, ProviderChoices, ProviderL
 use tern_ui::look::{self, Lucide};
 
 use crate::text::{LimitsStrings, t};
-use crate::usage::{provider_icon, window_row};
+use crate::usage::{PaceMark, provider_icon, window_row};
 
 /// The driver of Claude Code providers, whose limits are the account's.
 const CLAUDE: &str = "claudeAgent";
@@ -263,12 +263,13 @@ fn limit_rows(
         let row = h_flex()
             .min_h(px(26.))
             .px(px(10.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(window_row(window, label, locale, cx)),
-            )
+            .child(div().flex_1().min_w_0().child(window_row(
+                window,
+                label,
+                PaceMark::Explained,
+                locale,
+                cx,
+            )))
             .into_any_element();
         if let Some((_, rows)) = groups.iter_mut().find(|(name, _)| name == &scope) {
             rows.push(row);
