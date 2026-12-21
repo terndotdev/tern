@@ -3,9 +3,10 @@
 //! (`Trigger::Shutdown`): which effects only a live process could finish, and so are cancelled,
 //! and which are requeued (`PROCESS_BOUND`, `REPLAY_SAFE`), which runs the provider never accepted
 //! go back to starting (`may_rewind`, `rewind`), what recovery does not port and leaves as it is
-//! (`unported`: delegated tasks, waiting runs, delegated subagent threads), the order the held
-//! queue keeps (`delivery_order`), how an open item ends (`cancelled_item`), and which run a
-//! restart cut short continues, with the effect that continues it (`continuation_run`,
+//! (`unported`: delegated tasks, waiting runs, delegated subagent threads) unless the thread is
+//! part of a local delegation (`may_be_local_child`, `local_delegation`, `delegation_owns`), the
+//! order the held queue keeps (`delivery_order`), how an open item ends (`cancelled_item`), and
+//! which run a restart cut short continues, with the effect that continues it (`continuation_run`,
 //! `replaced_continuation`, `continuation_effect`).
 //!
 //! Background work a restart cuts (a native subagent cut with its run, a tool call another run
@@ -155,6 +156,46 @@ pub fn app_owned_delegation(task: &Record) -> bool {
     text(task, "origin") == Some("app_owned")
         && (task.get("childThreadId").is_some_and(|id| !id.is_null())
             || task.contains_key("remoteChild"))
+}
+
+/// Whether the thread may be the child of a task the app delegated locally: a subagent thread
+/// the app made, forked from the task's node. Only the app-owned subagent row of that node, in
+/// the parent thread, confirms it; it is read only when this holds.
+pub fn may_be_local_child(thread: &Record) -> bool {
+    thread["lineage"]["relationshipToParent"] == "subagent"
+        && thread.get("creationSource") != Some(&json!("provider"))
+        && thread
+            .get("forkedFrom")
+            .is_some_and(|fork| fork["type"] == "node")
+}
+
+/// Whether recovery treats the thread as part of a local delegation, which keeps its task rows
+/// and completion wakes and recovers past `unported`: a confirmed local child (`local_child`) or
+/// the parent of an app-owned task that is no other subagent thread, whose tasks are each
+/// provider-native or app-owned with a child thread. A provider-native child or an incomplete
+/// imported lineage keeps the existing recovery rules.
+pub fn local_delegation(projection: &Projection, local_child: bool) -> bool {
+    let local_parent = projection
+        .subagents
+        .iter()
+        .any(|task| text(task, "origin") == Some("app_owned"));
+    (local_child || local_parent)
+        && (projection.thread["lineage"]["relationshipToParent"] != "subagent" || local_child)
+        && projection.subagents.iter().all(|task| {
+            matches!(text(task, "origin"), Some("provider_native"))
+                || (text(task, "origin") == Some("app_owned")
+                    && text(task, "childThreadId").is_some())
+        })
+}
+
+/// Whether the delegation follower owns the queued run: its message carries a delegated task's
+/// completion. In a local delegation such a run keeps its place and delivery while the
+/// interrupted provider turn is reconciled. `queued_messages` are the messages of the queued
+/// runs that were found.
+pub fn delegation_owns(run: &Record, queued_messages: &[Record]) -> bool {
+    queued_messages.iter().any(|message| {
+        message.get("id") == run.get("userMessageId") && message.contains_key("delegatedCompletion")
+    })
 }
 
 /// `awaitingProviderThreadId`.
