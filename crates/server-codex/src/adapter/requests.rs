@@ -55,7 +55,7 @@ impl Requests {
             .table
             .open(Some(turn.provider_id()), Some(&request.native));
         let events = turn.request_events(
-            session,
+            json!({ "type": "live", "providerSessionId": session }),
             &key,
             &request.item,
             &request.native,

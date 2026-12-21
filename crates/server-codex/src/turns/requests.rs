@@ -27,7 +27,7 @@ impl Turn {
 
     pub(crate) fn request_events(
         &mut self,
-        session_id: &str,
+        capability: Value,
         request_id: &str,
         native_item: &str,
         native_request: &str,
@@ -58,7 +58,7 @@ impl Turn {
         let request = json!({
             "id": request_id, "nodeId": node, "providerTurnId": self.provider_turn_id,
             "nativeRequestRef": native_ref(native_request), "kind": kind, "status": "pending",
-            "responseCapability": { "type": "live", "providerSessionId": session_id },
+            "responseCapability": capability,
             "createdAt": now, "resolvedAt": null,
         });
         let mut item = map(json!({
@@ -93,5 +93,61 @@ impl Turn {
                 runtime_request: map(request),
             },
         ]
+    }
+
+    pub(super) fn async_question(
+        &mut self,
+        item: &Value,
+        native_id: &str,
+        now: &str,
+    ) -> Option<Vec<ProviderEvent>> {
+        if item["type"] != "agentMessage" || item["delivery"] != "async" {
+            return None;
+        }
+        let questions = item["questions"]
+            .as_array()?
+            .iter()
+            .enumerate()
+            .map(|(index, question)| {
+                let title = question["title"]
+                    .as_str()
+                    .filter(|title| !title.trim().is_empty())?;
+                let options = match &question["options"] {
+                    Value::Null => Vec::new(),
+                    Value::Array(options) => options
+                        .iter()
+                        .map(|option| {
+                            let label = option.as_str().filter(|label| !label.trim().is_empty())?;
+                            Some(json!({ "label": label, "description": label }))
+                        })
+                        .collect::<Option<Vec<_>>>()?,
+                    _ => return None,
+                };
+                Some(json!({
+                    "id": format!("question-{}", index + 1), "header": "Question",
+                    "question": title, "options": options,
+                }))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        if questions.is_empty() {
+            return None;
+        }
+        let item = self.item(native_id, now);
+        if item.complete {
+            return Some(Vec::new());
+        }
+        item.complete = true;
+        let request_id = format!(
+            "runtime-request:async:{}",
+            ids::provider_item(DRIVER, native_id)
+        );
+        Some(self.request_events(
+            json!({ "type": "message" }),
+            &request_id,
+            native_id,
+            native_id,
+            "user_input",
+            json!({ "questions": questions }),
+        ))
     }
 }

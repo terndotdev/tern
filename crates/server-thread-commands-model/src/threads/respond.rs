@@ -73,10 +73,17 @@ pub fn answers<'s>(
             live.session_id
         )));
     };
-    let Some(Value::Object(given)) =
-        answers.filter(|_| text(live.request, "kind") == Some("user_input"))
-    else {
-        return Ok((session, answers.cloned()));
+    let answers = if text(live.request, "kind") == Some("user_input") {
+        question_answers(answers)?
+    } else {
+        answers.cloned()
+    };
+    Ok((session, answers))
+}
+
+pub fn question_answers(answers: Option<&Value>) -> Result<Option<Value>, Refusal> {
+    let Some(Value::Object(given)) = answers else {
+        return Ok(answers.cloned());
     };
     let mut decoded = Map::new();
     for (question, answer) in given {
@@ -100,17 +107,18 @@ pub fn answers<'s>(
         };
         decoded.insert(question.clone(), answer);
     }
-    Ok((session, Some(Value::Object(decoded))))
+    Ok(Some(Value::Object(decoded)))
 }
 
-/// What `respond` reads of a live request and what its answer settles.
+/// What `respond` reads of a request and what its answer settles.
 pub struct Respond<'a> {
     pub thread_id: &'a str,
     pub thread: &'a Thread,
     pub command_id: &'a str,
     pub request_id: &'a str,
-    pub live: Live<'a>,
-    pub session: &'a Map<String, Value>,
+    pub request: &'a Map<String, Value>,
+    /// The provider session for a live response. A message is planned separately.
+    pub delivery: Option<(&'a str, &'a Map<String, Value>)>,
     pub decision: Option<&'a str>,
     /// As `answers` decoded them.
     pub answers: Option<Value>,
@@ -130,11 +138,8 @@ pub fn respond(respond: Respond<'_>) -> Result<Plan, Refusal> {
         thread,
         command_id,
         request_id,
-        live: Live {
-            request,
-            session_id,
-        },
-        session,
+        request,
+        delivery,
         decision,
         answers,
         node,
@@ -150,8 +155,10 @@ pub fn respond(respond: Respond<'_>) -> Result<Plan, Refusal> {
     };
     let now_iso = iso(now);
     let with_session = |mut event: Event| {
-        event.driver = text(session, "driver").map(str::to_owned);
-        event.provider_instance_id = text(session, "providerInstanceId").map(str::to_owned);
+        if let Some((_, session)) = delivery {
+            event.driver = text(session, "driver").map(str::to_owned);
+            event.provider_instance_id = text(session, "providerInstanceId").map(str::to_owned);
+        }
         event
     };
     let mut resolved = request.clone();
@@ -224,7 +231,8 @@ pub fn respond(respond: Respond<'_>) -> Result<Plan, Refusal> {
             updated,
         )));
     }
-    if text(request, "kind") == Some("user_input")
+    if delivery.is_some()
+        && text(request, "kind") == Some("user_input")
         && resolved_status == "completed"
         && thread.has("snoozedUntil")
     {
@@ -234,23 +242,29 @@ pub fn respond(respond: Respond<'_>) -> Result<Plan, Refusal> {
         awake.set("updatedAt", json!(now_iso));
         events.push(thread_event("thread.unsnoozed", &awake, &now_iso)?);
     }
-    let mut effect_request = json!({
-        "type": "runtime-request.respond",
-        "providerSessionId": session_id,
-        "requestId": request_id,
-    });
-    if let Some(decision) = decision {
-        effect_request["decision"] = json!(decision);
-    }
-    if let Some(answers) = answers {
-        effect_request["answers"] = answers;
-    }
+    let effects = delivery
+        .map(|(session_id, _)| {
+            let mut effect_request = json!({
+                "type": "runtime-request.respond",
+                "providerSessionId": session_id,
+                "requestId": request_id,
+            });
+            if let Some(decision) = decision {
+                effect_request["decision"] = json!(decision);
+            }
+            if let Some(answers) = answers {
+                effect_request["answers"] = answers;
+            }
+            Effect {
+                id: format!("effect:{command_id}:runtime-request.respond:{request_id}"),
+                request: effect_request,
+            }
+        })
+        .into_iter()
+        .collect();
     Ok(Plan {
         events,
-        effects: vec![Effect {
-            id: format!("effect:{command_id}:runtime-request.respond:{request_id}"),
-            request: effect_request,
-        }],
+        effects,
         ..Plan::default()
     })
 }

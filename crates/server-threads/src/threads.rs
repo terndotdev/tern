@@ -1018,8 +1018,43 @@ impl Threads {
                 }
             }
         }
+        let message_answer = if let Kind::RuntimeRequestRespond {
+            request_id,
+            decision,
+            answers: Some(_),
+            ..
+        } = &command.kind
+            && !matches!(decision.as_deref(), Some("decline" | "cancel"))
+        {
+            let db = self.db.clone();
+            let thread_id = command.thread_id.clone();
+            let request_id = request_id.clone();
+            let lookup = tokio::task::spawn_blocking(move || {
+                db.read(|tx| control::is_message_answer(tx, &thread_id, &request_id))
+            })
+            .await;
+            match lookup {
+                Ok(Ok(is_message)) => is_message,
+                failed => {
+                    let cause = Cause::dispatch(
+                        &command,
+                        Some(format!("Unable to read the question: {failed:?}")),
+                    );
+                    return Answer::Exit(Err(dispatch_error(
+                        &command.command_id,
+                        command.kind_name(),
+                        &cause.to_json(),
+                    )));
+                }
+            }
+        } else {
+            false
+        };
         // A steer asks the provider what it can take before it is decided.
         let steer = match &command.kind {
+            Kind::RuntimeRequestRespond { .. } if message_answer => {
+                Some(self.turns.steer_facts(&command.thread_id, None, None).await)
+            }
             Kind::Message(message)
                 if message.delivery_intent.is_some() && !message.fresh_context =>
             {
@@ -1058,6 +1093,7 @@ impl Threads {
             };
             match &mut command.kind {
                 Kind::Message(message) => message.steer = facts,
+                Kind::RuntimeRequestRespond { steer, .. } => *steer = facts,
                 Kind::PromoteToSteer { facts: slot, .. } => *slot = facts,
                 _ => {}
             }
@@ -1107,6 +1143,12 @@ impl Threads {
             Ok(Outcome::Accepted(sequence)) => {
                 // What the command ended or released may let the next queued run start.
                 let started = match &command.kind {
+                    Kind::RuntimeRequestRespond { .. } if message_answer => {
+                        Some(super::turns::queue::Options {
+                            latest_run_ended: true,
+                            ..Default::default()
+                        })
+                    }
                     Kind::QueueResume { run_id } => Some(super::turns::queue::Options {
                         queued_run_id: run_id.clone(),
                         ..Default::default()
@@ -1286,13 +1328,19 @@ impl Threads {
                     request_id,
                     decision,
                     answers,
+                    steer,
                 } => control::respond(
                     transaction,
-                    command,
-                    request_id,
-                    decision.as_deref(),
-                    answers.as_ref(),
-                    now,
+                    control::Response {
+                        command,
+                        request_id,
+                        decision: decision.as_deref(),
+                        answers: answers.as_ref(),
+                        steer: steer.as_ref(),
+                        providers: self.turns.as_ref(),
+                        limit,
+                        now,
+                    },
                 )?,
                 Kind::Stop {
                     reason,

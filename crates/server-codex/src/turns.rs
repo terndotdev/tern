@@ -410,6 +410,9 @@ impl Turn {
             }
             return events;
         }
+        if let Some(events) = self.async_question(value, native_id, now) {
+            return events;
+        }
         let kind = match value["type"].as_str() {
             Some("agentMessage") => "assistant_message",
             Some("plan") => "proposed_plan",
