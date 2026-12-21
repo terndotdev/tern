@@ -297,6 +297,17 @@ pub fn setting_row(
     control: AnyElement,
     cx: &App,
 ) -> AnyElement {
+    setting_row_titled(label, help, control, cx)
+}
+
+/// A [`setting_row`] whose label is more than text, such as a label with a
+/// value beside it.
+pub fn setting_row_titled(
+    title: impl IntoElement,
+    help: Option<StyledText>,
+    control: AnyElement,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     h_flex()
         .w_full()
@@ -314,7 +325,7 @@ pub fn setting_row(
                 .flex_1()
                 .min_w_0()
                 .gap_0p5()
-                .child(div().text_sm().font_medium().child(label))
+                .child(div().text_sm().font_medium().child(title))
                 .children(help.map(|help| {
                     div()
                         .text_xs()
