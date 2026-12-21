@@ -110,6 +110,7 @@ tern-themes-view = { path = "crates/themes-view" }
 tern-l10n = { path = "crates/l10n" }
 tern-ui = { path = "crates/ui" }
 tern-updater = { path = "crates/updater" }
+tern-updater-view = { path = "crates/updater-view" }
 tern-usage = { path = "crates/usage" }
 tern-usage-view = { path = "crates/usage-view" }
 thiserror = "2"

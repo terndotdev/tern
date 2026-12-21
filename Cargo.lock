@@ -9577,6 +9577,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-updater-view"
+version = "1.20261219.1"
+dependencies = [
+ "gpui-kit",
+ "tern-l10n",
+ "tern-ui",
+ "tern-updater",
+]
+
+[[package]]
 name = "tern-usage"
 version = "1.20261219.1"
 dependencies = [
