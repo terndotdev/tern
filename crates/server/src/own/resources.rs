@@ -1,15 +1,19 @@
-//! Sample local process usage while a thread panel is following it.
+//! Share one process snapshot among the thread panel and Performance subscribers.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+use tern_protocol::performance::{self, Level, Pressure};
 use tern_protocol::thread_resources::{Sample, SharedUsage, Usage};
 use tern_server_provider::adapter::ProcessRoot;
 use tokio::sync::watch;
 
 use super::{terminals::manager::TerminalManager, turns::Turns};
+
+mod performance_sample;
+mod pressure;
 
 const INTERVAL: Duration = Duration::from_secs(2);
 
@@ -19,6 +23,8 @@ pub(super) struct Subscriptions(Mutex<Subscribers>);
 #[derive(Default)]
 struct Subscribers {
     threads: HashMap<String, watch::Sender<Sample>>,
+    usage: Option<watch::Sender<Option<performance::Sample>>>,
+    pressure: Option<watch::Sender<Pressure>>,
     running: bool,
 }
 
@@ -41,18 +47,68 @@ impl Subscriptions {
             sender.send_replace(Sample::default());
         }
         let mut receiver = sender.subscribe();
-        if !subscribers.running {
-            subscribers.running = true;
-            let this = self.clone();
-            let turns = turns.clone();
-            let terminals = terminals.clone();
-            tokio::spawn(this.run(turns, terminals));
-        }
+        self.start(&mut subscribers, turns, terminals);
         receiver.mark_changed();
         receiver
     }
 
-    fn active_threads(&self) -> Vec<String> {
+    pub(super) fn usage(
+        self: &Arc<Self>,
+        turns: &Arc<Turns>,
+        terminals: &Arc<TerminalManager>,
+    ) -> watch::Receiver<Option<performance::Sample>> {
+        let mut subscribers = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sender = subscribers
+            .usage
+            .get_or_insert_with(|| watch::Sender::new(None));
+        if sender.receiver_count() == 0 {
+            sender.send_replace(None);
+        }
+        let mut receiver = sender.subscribe();
+        receiver.mark_changed();
+        self.start(&mut subscribers, turns, terminals);
+        receiver
+    }
+
+    pub(super) fn pressure(
+        self: &Arc<Self>,
+        turns: &Arc<Turns>,
+        terminals: &Arc<TerminalManager>,
+    ) -> watch::Receiver<Pressure> {
+        let mut subscribers = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sender = subscribers
+            .pressure
+            .get_or_insert_with(|| watch::Sender::new(Pressure::default()));
+        if sender.receiver_count() == 0 {
+            sender.send_replace(Pressure::default());
+        }
+        let mut receiver = sender.subscribe();
+        receiver.mark_changed();
+        if pressure::SUPPORTED {
+            self.start(&mut subscribers, turns, terminals);
+        }
+        receiver
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        subscribers: &mut Subscribers,
+        turns: &Arc<Turns>,
+        terminals: &Arc<TerminalManager>,
+    ) {
+        if !subscribers.running {
+            subscribers.running = true;
+            tokio::spawn(self.clone().run(turns.clone(), terminals.clone()));
+        }
+    }
+
+    fn active(&self) -> (Vec<String>, bool, bool) {
         let mut subscribers = self
             .0
             .lock()
@@ -60,75 +116,78 @@ impl Subscriptions {
         subscribers
             .threads
             .retain(|_, sender| sender.receiver_count() != 0);
-        subscribers.running = !subscribers.threads.is_empty();
-        subscribers.threads.keys().cloned().collect()
+        let usage = subscribers
+            .usage
+            .as_ref()
+            .is_some_and(|sender| sender.receiver_count() != 0);
+        let pressure = pressure::SUPPORTED
+            && subscribers
+                .pressure
+                .as_ref()
+                .is_some_and(|sender| sender.receiver_count() != 0);
+        subscribers.running = !subscribers.threads.is_empty() || usage || pressure;
+        (
+            subscribers.threads.keys().cloned().collect(),
+            usage,
+            pressure,
+        )
     }
 
     async fn run(self: Arc<Self>, turns: Arc<Turns>, terminals: Arc<TerminalManager>) {
         let mut timer = tokio::time::interval(INTERVAL);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut system = None;
+        let mut sampler = performance_sample::Sampler::default();
         loop {
             timer.tick().await;
-            let ids = self.active_threads();
-            if ids.is_empty() {
+            let (ids, usage, pressure) = self.active();
+            if ids.is_empty() && !usage && !pressure {
                 return;
             }
-            let mut threads = attribute(ids, &turns.process_roots().await);
+            let sessions = turns.process_roots().await;
+            let mut threads = attribute(ids, &sessions);
             for (id, roots) in &mut threads {
-                roots
-                    .dedicated
-                    .extend(terminals.process_roots(id).into_iter().map(Pid::from_u32));
+                roots.dedicated.extend(
+                    terminals
+                        .process_roots(Some(id))
+                        .into_iter()
+                        .map(Pid::from_u32),
+                );
             }
-            if threads
-                .values()
-                .all(|roots| roots.dedicated.is_empty() && roots.shared.is_empty())
-            {
-                system = None;
-                self.publish(threads.into_keys().map(|id| (id, Sample::default())));
-                continue;
-            }
+            let terminal_roots = if usage {
+                terminals.process_roots(None)
+            } else {
+                Vec::new()
+            };
+            let readings = if pressure {
+                pressure::read().await
+            } else {
+                Default::default()
+            };
             let result = tokio::task::spawn_blocking(move || {
-                let mut next = match system {
-                    Some(system) => Some(system),
-                    None => System::new().ok(),
-                };
-                let table = next.as_mut().map(snapshot);
-                let samples: Vec<_> = threads
-                    .into_iter()
-                    .map(|(id, mut roots)| {
-                        // A root may have exited since its runtime supplied the PID.
-                        // A recycled PID from another application is outside our tree.
-                        let sample = table.as_ref().map_or_else(Sample::default, |table| {
-                            roots.dedicated.retain(|&pid| table.is_server_child(pid));
-                            roots.shared.retain(|&pid, _| table.is_server_child(pid));
-                            table.sample(roots)
-                        });
-                        (id, sample)
-                    })
-                    .collect();
-                (next, samples)
+                let frame =
+                    sampler.sample(threads, sessions, terminal_roots, readings, usage, pressure);
+                (sampler, frame)
             })
             .await;
             match result {
-                Ok((next, samples)) => {
-                    system = next;
-                    self.publish(samples);
+                Ok((next, frame)) => {
+                    sampler = next;
+                    self.publish(frame);
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "Thread resource sampler failed");
-                    system = None;
+                    tracing::warn!(%error, "Resource sampler failed");
+                    sampler = Default::default();
                 }
             }
         }
     }
 
-    fn publish(&self, samples: impl IntoIterator<Item = (String, Sample)>) {
+    fn publish(&self, frame: performance_sample::Frame) {
         let subscribers = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (id, sample) in samples {
+        for (id, sample) in frame.threads {
             if let Some(sender) = subscribers.threads.get(&id) {
                 sender.send_if_modified(|last| {
                     if *last == sample {
@@ -139,6 +198,18 @@ impl Subscriptions {
                 });
             }
         }
+        if let (Some(sender), Some(sample)) = (&subscribers.usage, frame.usage) {
+            sender.send_replace(Some(sample));
+        }
+        if let (Some(sender), Some(pressure)) = (&subscribers.pressure, frame.pressure) {
+            sender.send_if_modified(|last| {
+                if *last == pressure {
+                    return false;
+                }
+                *last = pressure;
+                true
+            });
+        }
     }
 }
 
@@ -148,10 +219,13 @@ struct Roots {
     shared: BTreeMap<Pid, usize>,
 }
 
-fn attribute(ids: Vec<String>, sessions: &[(String, ProcessRoot)]) -> HashMap<String, Roots> {
+fn attribute(
+    ids: Vec<String>,
+    sessions: &[(String, String, ProcessRoot)],
+) -> HashMap<String, Roots> {
     let mut threads: HashMap<_, _> = ids.into_iter().map(|id| (id, Roots::default())).collect();
     let mut owners = HashMap::<_, HashSet<_>>::new();
-    for (thread, root) in sessions {
+    for (thread, _, root) in sessions {
         let pid = Pid::from_u32(root.pid);
         if root.shared {
             owners.entry(pid).or_default().insert(thread);

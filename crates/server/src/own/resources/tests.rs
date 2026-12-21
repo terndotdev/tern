@@ -85,12 +85,30 @@ fn sampling_stays_active_through_the_last_subscription() {
     let state = Subscriptions(Mutex::new(Subscribers {
         running: true,
         threads: HashMap::from([("thread".to_owned(), sender)]),
+        ..Subscribers::default()
     }));
-    assert_eq!(state.active_threads(), ["thread"]);
+    assert_eq!(state.active().0, ["thread"]);
     drop(first);
-    assert_eq!(state.active_threads(), ["thread"]);
+    assert_eq!(state.active().0, ["thread"]);
     drop(second);
-    assert!(state.active_threads().is_empty());
+    assert!(state.active().0.is_empty());
+    assert!(!state.0.lock().unwrap().running);
+}
+
+#[test]
+fn closing_usage_stops_totals_even_while_pressure_stays_subscribed() {
+    let (usage, reading) = watch::channel(None);
+    let (pressure, warning) = watch::channel(Pressure::default());
+    let state = Subscriptions(Mutex::new(Subscribers {
+        usage: Some(usage),
+        pressure: Some(pressure),
+        ..Subscribers::default()
+    }));
+    assert_eq!(state.active(), (vec![], true, pressure::SUPPORTED));
+    drop(reading);
+    assert_eq!(state.active(), (vec![], false, pressure::SUPPORTED));
+    drop(warning);
+    assert_eq!(state.active(), (vec![], false, false));
     assert!(!state.0.lock().unwrap().running);
 }
 
@@ -103,11 +121,12 @@ fn shared_counts_include_threads_without_subscribers_and_deduplicate_sessions() 
     let result = attribute(
         vec!["open".into(), "elsewhere".into()],
         &[
-            ("open".into(), shared),
-            ("open".into(), shared),
-            ("closed".into(), shared),
+            ("open".into(), "codex".into(), shared),
+            ("open".into(), "codex".into(), shared),
+            ("closed".into(), "codex".into(), shared),
             (
                 "elsewhere".into(),
+                "codex".into(),
                 ProcessRoot {
                     pid: 11,
                     shared: true,
@@ -115,6 +134,7 @@ fn shared_counts_include_threads_without_subscribers_and_deduplicate_sessions() 
             ),
             (
                 "open".into(),
+                "codex".into(),
                 ProcessRoot {
                     pid: 12,
                     shared: false,

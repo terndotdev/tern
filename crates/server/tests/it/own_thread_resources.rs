@@ -107,3 +107,46 @@ async fn until(socket: &mut Socket, matches: impl Fn(&Sample) -> bool) -> TestRe
     find(&received.items)
         .ok_or_else(|| format!("expected thread resource sample: {received:?}").into())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn performance_reports_server_machine_and_pty_rows() -> TestResult {
+    use tern_protocol::performance::{Mode, SUBSCRIBE, Sample};
+
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().join("home");
+    pinned_home(&home, "/usr/bin:/bin")?;
+    let (own, address) = start_own_with(dir.path(), scratch_tools(&home)).await?;
+    let mut control = open(&address).await?;
+    let mut listener = open(&address).await?;
+    let result = async {
+        let opened = call(
+            &mut control,
+            1,
+            "terminal.open",
+            &json!({"threadId": "not-selected", "terminalId": "performance-pty", "cwd": dir.path()}),
+        ).await?;
+        assert_eq!(opened["value"]["status"], "running", "{opened}");
+        start_stream(&mut listener, 1, SUBSCRIBE, &json!(Mode::Usage)).await?;
+        let mut received = Streamed::default();
+        collect(
+            &mut listener,
+            1,
+            &mut received,
+            |items| items.len() >= 2,
+            Duration::from_secs(10),
+        ).await?;
+        assert_eq!(received.items.len(), 2, "{received:?}");
+        let first: Sample = serde_json::from_value(received.items[0].clone())?;
+        let second: Sample = serde_json::from_value(received.items[1].clone())?;
+        assert!(first.server.is_some_and(|usage| usage.resident_bytes > 0));
+        assert!(first.agents.is_empty());
+        assert!(first.terminals.resident_bytes > 0);
+        assert!(first.memory_total > 0 && first.memory_used <= first.memory_total);
+        assert!(second.cpu_percent.is_some_and(|cpu| (0. ..=100.).contains(&cpu)));
+        assert!(second.pressure_supported);
+        TestResult::Ok(())
+    }.await;
+    drop(listener);
+    own.terminals.shutdown().await;
+    result
+}

@@ -607,6 +607,39 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             })
             .await;
         }
+        tern_protocol::performance::SUBSCRIBE => {
+            use tern_protocol::performance::Mode;
+            let Some(mode) =
+                payload.and_then(|value| serde_json::from_str::<Mode>(value.get()).ok())
+            else {
+                socket
+                    .send(envelope::defect_exit(
+                        id,
+                        "Invalid performance subscription mode",
+                    ))
+                    .await;
+                return;
+            };
+            start_stream(socket, id, |socket, id, acks| async move {
+                let own = &socket.own;
+                match mode {
+                    Mode::Usage => {
+                        let samples = own.resources.usage(&own.turns, &own.terminals);
+                        performance_stream(&socket, &id, acks, samples, |sample| sample.clone())
+                            .await;
+                    }
+                    Mode::Pressure => {
+                        let samples = own.resources.pressure(&own.turns, &own.terminals);
+                        performance_stream(&socket, &id, acks, samples, |sample| {
+                            Some(sample.clone())
+                        })
+                        .await;
+                    }
+                }
+                socket.finish(&id, Ok(Value::Null)).await;
+            })
+            .await;
+        }
         tern_protocol::thread_resources::SUBSCRIBE => {
             let input = payload
                 .and_then(|payload| {
@@ -934,6 +967,24 @@ where
     Fut: Future<Output = ()> + Send + 'static,
 {
     start(socket, id, None, run(socket.clone(), id.clone())).await;
+}
+
+async fn performance_stream<T, U: serde::Serialize>(
+    socket: &Socket,
+    id: &RequestKey,
+    mut acks: mpsc::UnboundedReceiver<()>,
+    mut samples: tokio::sync::watch::Receiver<T>,
+    value: impl Fn(&T) -> Option<U>,
+) {
+    while samples.changed().await.is_ok() {
+        let sample = value(&*samples.borrow_and_update());
+        if let Some(sample) = sample.and_then(|sample| serde_json::to_value(sample).ok()) {
+            socket.send(envelope::chunk(id, &[sample])).await;
+            if acks.recv().await.is_none() {
+                break;
+            }
+        }
+    }
 }
 
 async fn start_stream<F, Fut>(socket: &Arc<Socket>, id: &RequestKey, run: F)

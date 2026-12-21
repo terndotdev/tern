@@ -117,6 +117,7 @@ mod open_in_editor;
 mod own_panel;
 mod palette;
 mod panel_agents;
+mod performance;
 mod preview_agents;
 mod previews;
 mod project_search;
@@ -320,6 +321,7 @@ pub struct Workspace {
     thread_panel_open: bool,
     thread_panel_hover: thread_panel::PanelHover,
     thread_resources: thread_panel::Resources,
+    host_pressure: performance::HostPressure,
     previous_agents: thread_panel::PreviousAgents,
     /// Where the conversation and the pinned card beside it were last laid
     /// out, in window coordinates, to tell whether the card fits.
@@ -653,6 +655,7 @@ impl Workspace {
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
             thread_panel_hover: thread_panel::PanelHover::new(cx),
             thread_resources: Default::default(),
+            host_pressure: Default::default(),
             previous_agents: Default::default(),
             thread_panel_area: std::rc::Rc::default(),
             settings: None,
@@ -1670,6 +1673,7 @@ impl Render for Workspace {
         self.remember_panel_visibility(cx);
         self.follow_beside_tab(cx);
         self.follow_thread_resources(cx);
+        self.follow_performance(cx);
         if show_workspace {
             self.restore_terminal_drawer();
             if let Some(place) = self.refocus_after_terminal.take() {

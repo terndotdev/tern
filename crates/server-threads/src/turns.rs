@@ -247,13 +247,19 @@ const MAX_PROMPT_SUGGESTIONS: usize = 256;
 impl Turns {
     /// Live provider process roots with their owning app threads. A shared
     /// root can appear more than once, including multiple sessions of one thread.
-    pub async fn process_roots(&self) -> Vec<(String, tern_server_provider::adapter::ProcessRoot)> {
+    pub async fn process_roots(
+        &self,
+    ) -> Vec<(String, String, tern_server_provider::adapter::ProcessRoot)> {
         self.sessions
             .lock()
             .await
             .values()
             .filter_map(|session| {
-                Some((session.thread_id.clone(), session.runtime.process_root()?))
+                Some((
+                    session.thread_id.clone(),
+                    session.driver.clone(),
+                    session.runtime.process_root()?,
+                ))
             })
             .collect()
     }

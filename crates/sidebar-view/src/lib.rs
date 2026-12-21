@@ -7,5 +7,6 @@ pub mod archive;
 pub mod card;
 pub mod hover_card;
 pub mod prefs;
+pub mod pressure;
 pub mod settings;
 pub mod text;

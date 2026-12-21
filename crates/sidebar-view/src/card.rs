@@ -144,6 +144,15 @@ pub struct Card<'a> {
 /// A thread's card: the lines its row layout gives, as a shelf card when
 /// `working`.
 pub fn card(card: Card<'_>, cx: &App) -> Stateful<Div> {
+    card_with_pressure(card, None, cx)
+}
+
+/// A thread card with a pressure mark at the end of its first line.
+pub fn card_with_pressure(
+    card: Card<'_>,
+    pressure: Option<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
     let Card {
         id,
         thread,
@@ -249,7 +258,8 @@ pub fn card(card: Card<'_>, cx: &App) -> Stateful<Div> {
     };
     let line_elements: Vec<AnyElement> = row_lines
         .shown()
-        .map(|items| {
+        .enumerate()
+        .map(|(index, items)| {
             // A pin shows after the project's badge, or else first on
             // the title's line.
             let pin_first = pinned
@@ -273,6 +283,13 @@ pub fn card(card: Card<'_>, cx: &App) -> Stateful<Div> {
                     )
                 })
                 .children(items.iter().filter_map(|&it| item(it, cx)))
+                .children(if index == 0 {
+                    pressure
+                        .clone()
+                        .map(|tip| crate::pressure::thread_mark(tip, cx))
+                } else {
+                    None
+                })
                 .into_any_element()
         })
         .collect();

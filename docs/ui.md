@@ -364,6 +364,10 @@ Upstream's thread details panel (`ThreadDetailsPanel.tsx`): the thread's session
 
 ### Settings
 
+- **Performance** ("성능") follows Local server. As in upstream's Diagnostics settings, it shows current values for the app, server, running providers, terminals and machine. The app row is from this computer and the other rows are from the named connected server. Resident memory uses decimal MB or GB. Process CPU is a percentage of one core, and machine CPU is a percentage of the whole machine. The two-second usage subscription runs while the section shows. An older server leaves just the app row and a message.
+- **Sidebar resource pressure:** upstream's warning appears above the footer when the connected server reports severe memory or CPU pressure. It opens Performance. The heaviest threads have warning icons whose tooltips show their agent usage. The banner and icons disappear when pressure subsides or the server disconnects.
+
+
 - **Search:** under the Back row, 8px in from the sides and the top as the thread sidebar's search row, with a `sidebar_border` line 8px below it, the same field as the thread sidebar's search (`look::search_input`). `/` focuses it.
 - **Section list:** a muted 11px heading over each group, then a row per section with its 16px icon, `px_3 py_1p5`, drawn as a thread's row: 6px corners (`RADIUS_MD`) and a 1px border that keeps its room, transparent but on the shown section in light. The shown section is `sidebar_accent` with `sidebar_accent_foreground` text in `font_medium`, ringed with `sidebar_border` at 70% in light and with no ring in dark; the rest are `sidebar_foreground` at 60% and fill with `sidebar_accent` at 50% on hover (`look::picked`, see Picked).
 - **Title row:** 48px, as tall as the Back row beside it, with Orca's breadcrumb on one line: the page in muted text, a slash, then the section.
