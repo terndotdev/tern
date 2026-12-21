@@ -44,6 +44,26 @@ fn opening_takes_the_dev_server_over_the_url_and_shows_the_tab() {
 }
 
 #[test]
+fn a_file_target_is_its_file_url() {
+    let base = tempfile::tempdir().unwrap();
+    let page = base.path().join("my site/index.html");
+    let link = url::Url::from_file_path(&page).unwrap().to_string();
+    assert!(link.contains("my%20site"), "{link}");
+    let file = json!({ "kind": "file", "path": page.to_string_lossy() });
+    for name in ["preview_open", "preview_navigate"] {
+        let address = match asked(name, json!({ "target": file })) {
+            Ok(Operation::Open { address, .. }) => address,
+            Ok(Operation::Navigate { address, .. }) => Some(address),
+            other => panic!("{name}: {other:?}"),
+        };
+        assert_eq!(address, Some(Address::Url { url: link.clone() }), "{name}");
+    }
+    let relative = json!({ "target": { "kind": "file", "path": "dist/index.html" } });
+    let why = asked("preview_navigate", relative).unwrap_err();
+    assert!(why.contains("absolute path"), "{why}");
+}
+
+#[test]
 fn navigating_takes_one_address() {
     let target = json!({ "kind": "environment-port", "port": 80 });
     assert!(asked("preview_navigate", json!({})).is_err());

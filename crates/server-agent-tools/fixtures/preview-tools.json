@@ -24,7 +24,7 @@
   {
     "name": "preview_open",
     "title": "Open browser preview",
-    "description": "Open a browser tab beside this thread, show it to the user and wait for the page to load. For a dev server, pass `target` instead of `url`. `open=false` keeps it in the background. Reuses your current tab, or the one the user has open, unless `tabId` or `reuseExistingTab=false` says otherwise. Parallel subagents in one session must each use `reuseExistingTab=false`, then their own returned `tabId`.",
+    "description": "Open a browser tab beside this thread, show it to the user and wait for the page to load. For a dev server, pass `target` instead of `url`. For an HTML file inside this thread's folder, pass its absolute path or `file://` URL as `url`, or `target:{kind:'file',path}`; its page reads that folder's files, such as its CSS, images and scripts. A file outside the folder is refused. `open=false` keeps it in the background. Reuses your current tab, or the one the user has open, unless `tabId` or `reuseExistingTab=false` says otherwise. Parallel subagents in one session must each use `reuseExistingTab=false`, then their own returned `tabId`.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -37,41 +37,67 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2048,
-          "description": "First page URL. Absolute http(s) URL, or a bare host (https; http for loopback). Omit to open a blank tab."
+          "description": "First page: an absolute http(s) URL, a bare host (https; http for loopback), or an HTML file's absolute path or file:// URL inside this thread's folder. Omit to open a blank tab."
         },
         "target": {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "enum": [
-                "environment-port"
-              ]
-            },
-            "port": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 65535,
-              "description": "Dev-server port here."
-            },
-            "protocol": {
-              "type": "string",
-              "enum": [
-                "http",
-                "https"
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "environment-port"
+                  ]
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "description": "Dev-server port here."
+                },
+                "protocol": {
+                  "type": "string",
+                  "enum": [
+                    "http",
+                    "https"
+                  ],
+                  "description": "Default http."
+                },
+                "path": {
+                  "type": "string",
+                  "description": "Path, query, and fragment, such as /settings?tab=account."
+                }
+              },
+              "required": [
+                "kind",
+                "port"
               ],
-              "description": "Default http."
+              "additionalProperties": false
             },
-            "path": {
-              "type": "string",
-              "description": "Path, query, and fragment, such as /settings?tab=account."
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "file"
+                  ]
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "Absolute path of an HTML file inside this thread's folder, such as <folder>/dist/index.html. Its page may read the files in that folder and no others."
+                }
+              },
+              "required": [
+                "kind",
+                "path"
+              ],
+              "additionalProperties": false
             }
-          },
-          "required": [
-            "kind",
-            "port"
-          ],
-          "additionalProperties": false
+          ]
         },
         "open": {
           "type": "boolean",
@@ -98,7 +124,7 @@
   {
     "name": "preview_navigate",
     "title": "Navigate browser preview",
-    "description": "Navigate the chosen tab. Pass `url` for a website, or `target:{kind:'environment-port',port}` for a dev server. Exactly one of `url` and `target`. A page that does not load is an error.",
+    "description": "Navigate the chosen tab. Pass `url` for a website, `target:{kind:'environment-port',port}` for a dev server, or `target:{kind:'file',path}` for an HTML file inside this thread's folder, which `url` also takes as an absolute path or `file://` URL. Exactly one of `url` and `target`. A page that does not load is an error.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -111,7 +137,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2048,
-          "description": "Website URL. Absolute http(s) URL, or a bare host (https; http for loopback). For public pages."
+          "description": "Website URL: an absolute http(s) URL or a bare host (https; http for loopback). Also an HTML file's absolute path or file:// URL inside this thread's folder."
         },
         "target": {
           "anyOf": [
@@ -168,6 +194,28 @@
               "required": [
                 "kind",
                 "port"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "file"
+                  ]
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "Absolute path of an HTML file inside this thread's folder, such as <folder>/dist/index.html. Its page may read the files in that folder and no others."
+                }
+              },
+              "required": [
+                "kind",
+                "path"
               ],
               "additionalProperties": false
             }

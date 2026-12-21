@@ -294,7 +294,8 @@ fn call(name: &str, input: &Value) -> Result<Call, String> {
     })
 }
 
-/// A `BrowserNavigationTarget`, none when the tool got none.
+/// A `BrowserNavigationTarget`, or tern's own file target, none when the tool
+/// got none.
 fn address(target: &Value) -> Result<Option<Address>, String> {
     if target.is_null() {
         return Ok(None);
@@ -315,7 +316,19 @@ fn address(target: &Value) -> Result<Option<Address>, String> {
                 path: own("path"),
             }))
         }
-        _ => Err("Pass target.kind as url or environment-port.".to_owned()),
+        // The app opens it as the address bar opens a `file://` URL, only
+        // inside the thread's folder. A path on this machine names it.
+        "file" => {
+            let path = own("path").ok_or("Pass target.path.")?;
+            url::Url::from_file_path(&path)
+                .map(|url| Some(Address::Url { url: url.into() }))
+                .map_err(|()| {
+                    format!(
+                        "{path:?} is not an absolute path. Pass the HTML file's absolute path, inside this thread's folder."
+                    )
+                })
+        }
+        _ => Err("Pass target.kind as url, environment-port or file.".to_owned()),
     }
 }
 
