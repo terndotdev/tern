@@ -76,6 +76,7 @@ async fn shadow_turns_require_the_registered_workspace_and_resume_the_same_threa
             release_managed: Arc::new(|_| panic!("no managed grant")),
             publish_account: Arc::new(|_, _| {}),
             skill_roots: Vec::new(),
+            hooks_root: None,
         },
         sink,
     );

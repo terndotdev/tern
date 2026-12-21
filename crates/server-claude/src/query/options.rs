@@ -194,7 +194,7 @@ pub fn mcp_query_overrides(
 }
 
 /// `withThreadSkillSettings`: `--settings` with the thread's skill switches on top, so a skill
-/// either one turns off stays off.
+/// either one turns off stays off, and with the hooks of both, the launch argument's first.
 pub fn with_thread_skill_settings(
     launch: Option<Map<String, Value>>,
     thread: Option<Map<String, Value>>,
@@ -209,11 +209,43 @@ pub fn with_thread_skill_settings(
             if let Some(Value::Object(thread_skills)) = thread.get("skillOverrides") {
                 skills.extend(thread_skills.clone());
             }
+            let mut hooks = launch
+                .get("hooks")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(Value::Object(thread_hooks)) = thread.get("hooks") {
+                for (event, groups) in thread_hooks {
+                    let added = groups.as_array().cloned().unwrap_or_default();
+                    match hooks.get_mut(event) {
+                        Some(Value::Array(launch_groups)) => launch_groups.extend(added),
+                        _ => {
+                            hooks.insert(event.clone(), Value::Array(added));
+                        }
+                    }
+                }
+            }
             launch.extend(thread);
             launch.insert("skillOverrides".into(), Value::Object(skills));
+            if !hooks.is_empty() {
+                launch.insert("hooks".into(), Value::Object(hooks));
+            }
             Some(launch)
         }
         (launch, thread) => launch.or(thread),
+    }
+}
+
+/// Adds the hooks the user writes in tern (Claude Code's `hooks` setting, from
+/// `tern_server_provider::custom_hooks`) to the flag settings a query starts with. Claude Code
+/// runs them beside the hooks of the user's and the project's settings files, and a change to
+/// them starts a new query, as they load when the CLI starts.
+pub fn with_custom_hooks(overrides: &mut McpOverrides, hooks: Option<Map<String, Value>>) {
+    if let Some(hooks) = hooks.filter(|hooks| !hooks.is_empty()) {
+        overrides
+            .sdk_settings
+            .get_or_insert_with(Map::new)
+            .insert("hooks".into(), Value::Object(hooks));
     }
 }
 
@@ -1045,6 +1077,22 @@ mod tests {
         assert_eq!(
             with_thread_skill_settings(None, object(json!({ "k": 1 }))).map(Value::Object),
             Some(json!({ "k": 1 }))
+        );
+    }
+
+    #[test]
+    fn terns_hooks_run_after_the_launch_arguments_own() {
+        let object = |value: Value| value.as_object().cloned();
+        let mut overrides = McpOverrides::default();
+        with_custom_hooks(&mut overrides, object(json!({ "Stop": ["tern"] })));
+        with_custom_hooks(&mut overrides, Some(Map::new()));
+        let merged = with_thread_skill_settings(
+            object(json!({ "hooks": { "Stop": ["own"], "PreToolUse": ["own"] } })),
+            overrides.sdk_settings,
+        );
+        assert_eq!(
+            merged.map(|merged| merged["hooks"].clone()),
+            Some(json!({ "Stop": ["own", "tern"], "PreToolUse": ["own"] }))
         );
     }
 }

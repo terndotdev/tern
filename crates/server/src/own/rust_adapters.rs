@@ -17,10 +17,10 @@ use tern_server_claude::model::catalog::{CatalogModel, CatalogModelInfo};
 use tern_server_claude::pipe::ClaudeSdk;
 use tern_server_claude::usage::limits::ScopedLimitNames;
 use tern_server_codex::{CodexAdapter, CodexHost};
-use tern_server_provider::custom_skills;
 use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_provider::mcp_sessions::{McpSessionConfig, McpSessions};
 use tern_server_provider::{EventSink, ProviderAdapter, Registry};
+use tern_server_provider::{custom_hooks, custom_skills};
 use tern_server_providers::drivers::claude::ClaudeInstance;
 use tern_server_providers::drivers::codex::adapter_hooks;
 
@@ -62,6 +62,7 @@ pub(super) fn registry(
             release_managed: hooks.release_managed,
             publish_account: hooks.publish_account,
             skill_roots: custom_skills::extra_roots(&own.state_dir()),
+            hooks_root: Some(custom_hooks::root(&own.state_dir())),
         },
         sink,
     );
@@ -146,6 +147,7 @@ fn acp_host(own: &Arc<Own>, environment: &HostEnvironment, started: &Started) ->
             attachments_dir: own.assets.attachments_dir().into(),
             server_version: crate::store::baseline::SERVER_VERSION.to_owned(),
             custom_skills_root: Some(custom_skills::root(&own.state_dir())),
+            custom_hooks_root: Some(custom_hooks::root(&own.state_dir())),
         })],
     }
 }
@@ -169,6 +171,7 @@ fn claude_host(
         homes: started.claude_homes.clone(),
         attachments_dir: own.assets.attachments_dir().into(),
         custom_skills_root: custom_skills::root(&own.state_dir()),
+        custom_hooks_root: custom_hooks::root(&own.state_dir()),
     })
 }
 
@@ -184,6 +187,7 @@ struct OwnClaude {
     homes: Arc<Homes>,
     attachments_dir: PathBuf,
     custom_skills_root: PathBuf,
+    custom_hooks_root: PathBuf,
 }
 
 impl OwnClaude {
@@ -249,6 +253,10 @@ impl ClaudeHost for OwnClaude {
 
     fn custom_skills_root(&self) -> Option<PathBuf> {
         Some(self.custom_skills_root.clone())
+    }
+
+    fn custom_hooks_root(&self) -> Option<PathBuf> {
+        Some(self.custom_hooks_root.clone())
     }
 
     fn resolve_attachment_path(&self, attachment: &Value) -> Option<String> {

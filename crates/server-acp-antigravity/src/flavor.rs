@@ -30,8 +30,8 @@ use tern_server_acp_core::rpc::AcpError;
 use tern_server_acp_core::runtime::{
     AcpRuntime, CancelBehavior, Options, ResumeMethod, RuntimeEvent, StartResult,
 };
-use tern_server_provider::custom_skills;
 use tern_server_provider::instructions::PULL_REQUEST_LINKING_INSTRUCTIONS;
+use tern_server_provider::{custom_hooks, custom_skills};
 
 use super::auth::{
     antigravity_stderr_handler, antigravity_stdout_filter, is_antigravity_sign_in_required_error,
@@ -79,6 +79,8 @@ pub(crate) struct Antigravity {
     client_version: String,
     /// [`AntigravityFlavorDriver::custom_skills_root`](super::driver::AntigravityFlavorDriver).
     custom_skills_root: Option<PathBuf>,
+    /// [`AntigravityFlavorDriver::custom_hooks_root`](super::driver::AntigravityFlavorDriver).
+    custom_hooks_root: Option<PathBuf>,
     clock: turn_outcome::Clock,
 }
 
@@ -99,6 +101,7 @@ impl Antigravity {
             attachments_dir,
             client_version,
             custom_skills_root: None,
+            custom_hooks_root: None,
             clock: turn_outcome::system_clock(),
         }
     }
@@ -106,6 +109,11 @@ impl Antigravity {
     /// The flavor handing its sessions the skills in `root`.
     pub(crate) fn with_custom_skills(mut self, root: Option<PathBuf>) -> Self {
         self.custom_skills_root = root;
+        self
+    }
+
+    pub(crate) fn with_custom_hooks(mut self, root: Option<PathBuf>) -> Self {
+        self.custom_hooks_root = root;
         self
     }
 
@@ -421,6 +429,17 @@ impl Flavor for Antigravity {
             options
                 .additional_directories
                 .push(root.display().to_string());
+        }
+        // Likewise only while it holds a hook. agy runs a workspace's hooks beside its global
+        // ones, in either mode, so nothing of the user's own folder is written.
+        if let Some(dir) = self
+            .custom_hooks_root
+            .as_deref()
+            .and_then(custom_hooks::antigravity_session_dir)
+        {
+            options
+                .additional_directories
+                .push(dir.display().to_string());
         }
         if self.instance.mode == SetupMode::Managed {
             return self.managed_runtime(options);

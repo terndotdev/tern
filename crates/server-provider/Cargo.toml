@@ -17,6 +17,9 @@ jiff.workspace = true
 regex = "1"
 serde.workspace = true
 serde_json.workspace = true
+# The hash Codex trusts a hook by (`custom_hooks`).
+sha2 = "0.11"
+tern-protocol.workspace = true
 tern-server-bridge.workspace = true
 tern-server-ids.workspace = true
 tern-server-wire.workspace = true

@@ -75,6 +75,7 @@ fn driver(host: Arc<dyn AntigravityHost>) -> AntigravityFlavorDriver {
         attachments_dir: "/attachments".into(),
         server_version: "1.2.3".into(),
         custom_skills_root: None,
+        custom_hooks_root: None,
     }
 }
 
@@ -901,6 +902,48 @@ async fn the_custom_skills_folder_goes_to_a_session_only_while_it_holds_a_skill(
         let request = opening.agent.next().await.unwrap();
         assert_eq!(request["method"], "session/new");
         let folder = json!(root.display().to_string());
+        let directories = request["params"]["additionalDirectories"]
+            .as_array()
+            .cloned();
+        assert_eq!(
+            directories.is_some_and(|directories| directories.contains(&folder)),
+            handed
+        );
+    }
+}
+
+/// The hooks written in tern reach agy as a workspace's hooks file in an additional directory,
+/// only while it holds one of Antigravity's.
+#[tokio::test]
+async fn the_custom_hooks_folder_goes_to_a_session_only_while_it_holds_a_hook() {
+    let dir = agy_folder();
+    let root = dir.path().join("hooks");
+    let stop = |agents: Value| json!({ "h": { "event": "stop", "command": "true", "timeout": 5, "agents": agents } });
+    for (hooks, handed) in [
+        (stop(json!(["claudeAgent"])), false),
+        (stop(json!(["antigravity"])), true),
+    ] {
+        tern_server_provider::custom_hooks::write(&root, &hooks).unwrap();
+        let mut driver = driver(Arc::new(NoAntigravityHost));
+        driver.custom_hooks_root = Some(root.clone());
+        let (_, flavor) = driver
+            .instance(
+                "agy",
+                &entry(dir.path(), "existing"),
+                &server_environment(dir.path()),
+            )
+            .unwrap();
+        let mut opening = Opening::start(open_input(dir.path()), flavor, host());
+        let request = opening.agent.expect("initialize").await.unwrap();
+        let answer = json!({ "protocolVersion": 1, "agentCapabilities": {} });
+        opening.agent.answer(&request, answer).await.unwrap();
+        let request = opening.agent.next().await.unwrap();
+        assert_eq!(request["method"], "session/new");
+        let folder = json!(
+            tern_server_provider::custom_hooks::antigravity_dir(&root)
+                .display()
+                .to_string()
+        );
         let directories = request["params"]["additionalDirectories"]
             .as_array()
             .cloned();
