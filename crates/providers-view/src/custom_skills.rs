@@ -393,8 +393,9 @@ fn agent_row(
 }
 
 /// What a save came to, with why it failed in the server's words: the cause
-/// of its `ServerSettingsError`, else its message.
-fn outcome(
+/// of its `ServerSettingsError`, else its message. The Hooks section reads
+/// its saves the same way.
+pub(crate) fn outcome(
     answer: Result<Result<ServerSettings, RpcError>, oneshot::error::RecvError>,
 ) -> Result<(), String> {
     match answer {
