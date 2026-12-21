@@ -91,6 +91,7 @@ jobs:
       - run: ./scripts/check-colors.sh
       - run: ./scripts/check-layers.py
       - run: ./scripts/check-schema.py
+      - run: ./scripts/protocol-ts.py --check
       - run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
   # The affected crates of tern-server and its areas on Linux: clippy with
