@@ -92,6 +92,8 @@ method terminal.clear takes terminal::ClearInput gives terminal::AttachEvent
 method terminal.close takes terminal::CloseInput
 method terminal.resize takes terminal::ResizeInput
 method terminal.write takes terminal::WriteInput
+method tern.performance.subscribe takes performance::Mode gives performance::Pressure, performance::Sample
+method tern.threadResources.subscribe takes thread_resources::SubscribeInput gives thread_resources::Sample
 method vcs.createRef takes vcs::CreateRefInput gives vcs::CreateRefResult
 method vcs.listRefs takes vcs::ListRefsInput gives vcs::ListRefsResult
 method vcs.refreshStatus takes vcs::StatusInput gives vcs::VcsStatus
@@ -1154,6 +1156,40 @@ type mcp::McpVariable (read and written) = {
   valueRedacted?: bool
   storedAs?: mcp::McpStoredAs | null (as read)
   storedAs?: mcp::McpStoredAs (as written)
+}
+type performance::HeavyAgent (read and written) = {
+  threadId: ids::ThreadId
+  provider: string
+  usage: thread_resources::Usage
+}
+type performance::Level (read and written) = one of {
+  "none"
+  "elevated"
+  "severe"
+}
+type performance::Mode (read and written) = one of {
+  "usage"
+  "pressure"
+}
+type performance::Pressure (read and written) = {
+  memory: performance::Level
+  cpu: performance::Level
+  heaviest: array<performance::HeavyAgent>
+}
+type performance::ProviderUsage (read and written) = {
+  provider: string
+  usage: thread_resources::Usage
+}
+type performance::Sample (read and written) = {
+  server?: thread_resources::Usage | null (as read)
+  server: thread_resources::Usage | null (as written)
+  agents: array<performance::ProviderUsage>
+  terminals: thread_resources::Usage
+  memoryUsed: u64
+  memoryTotal: u64
+  cpuPercent?: f32 | null (as read)
+  cpuPercent: f32 | null (as written)
+  pressureSupported: bool
 }
 type preview::AgentOwner (read) = {
   threadId: ids::ThreadId
@@ -3189,6 +3225,23 @@ type thread::subagents::SubagentStatus (read) = one of {
   "cancelled"
   "interrupted" or "rolled_back"
   "unknown" and any other
+}
+type thread_resources::Sample (read and written) = {
+  dedicated?: thread_resources::Usage | null (as read)
+  dedicated: thread_resources::Usage | null (as written)
+  shared: array<thread_resources::SharedUsage>
+}
+type thread_resources::SharedUsage (read and written) = {
+  usage: thread_resources::Usage
+  threadCount: usize
+}
+type thread_resources::SubscribeInput (read and written) = {
+  threadId: ids::ThreadId
+}
+type thread_resources::Usage (read and written) = {
+  residentBytes: u64
+  cpuPercent?: f32 | null (as read)
+  cpuPercent: f32 | null (as written)
 }
 type usage::UsageAccessRequest (read and written) = {
   instanceId: string
