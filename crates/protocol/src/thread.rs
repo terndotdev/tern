@@ -592,6 +592,12 @@ pub struct ConversationMessage {
     /// What the server stored for it, such as images.
     #[serde(default)]
     pub attachments: Vec<Value>,
+    /// The completion the server delivered from delegated work.
+    #[serde(default, deserialize_with = "present_delivery")]
+    pub delegated_completion: Option<Value>,
+    /// The automatic notification the server delivered.
+    #[serde(default, deserialize_with = "present_delivery")]
+    pub notification: Option<Value>,
     /// The scheduled task that sent it.
     #[serde(default)]
     pub scheduled_task_id: Option<ScheduledTaskId>,
@@ -607,6 +613,11 @@ pub struct ConversationMessage {
     /// Where it was sent from, such as `web` or `server`.
     #[serde(default)]
     pub creation_source: Option<String>,
+}
+
+// The server checks for the delivery key when refusing promotion.
+fn present_delivery<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
