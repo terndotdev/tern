@@ -319,6 +319,7 @@ pub struct Workspace {
     /// as a popover under the top bar's button.
     thread_panel_open: bool,
     thread_panel_hover: thread_panel::PanelHover,
+    thread_resources: thread_panel::Resources,
     previous_agents: thread_panel::PreviousAgents,
     /// Where the conversation and the pinned card beside it were last laid
     /// out, in window coordinates, to tell whether the card fits.
@@ -651,6 +652,7 @@ impl Workspace {
             providers_refreshing: false,
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
             thread_panel_hover: thread_panel::PanelHover::new(cx),
+            thread_resources: Default::default(),
             previous_agents: Default::default(),
             thread_panel_area: std::rc::Rc::default(),
             settings: None,
@@ -1667,6 +1669,7 @@ impl Render for Workspace {
         let show_workspace = self.settings.is_none() && !self.page_shows();
         self.remember_panel_visibility(cx);
         self.follow_beside_tab(cx);
+        self.follow_thread_resources(cx);
         if show_workspace {
             self.restore_terminal_drawer();
             if let Some(place) = self.refocus_after_terminal.take() {

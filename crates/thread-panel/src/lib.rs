@@ -7,3 +7,5 @@ pub mod card;
 pub mod sections;
 #[cfg(feature = "testing")]
 pub mod testing;
+
+pub mod resources;

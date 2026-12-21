@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server_bridge::codec::RpcError;
-use tern_server_provider::adapter::{Answer, Opened, Operation, SessionRuntime};
+use tern_server_provider::adapter::{Answer, Opened, Operation, ProcessRoot, SessionRuntime};
 use tern_server_provider::event::{SessionEvent, TurnTerminal};
 use tern_server_provider::{AdapterError, EventSink, ProviderEvent, ids};
 use tokio::sync::{Mutex, broadcast, oneshot};
@@ -263,6 +263,20 @@ impl SessionRuntime for Runtime {
     }
     fn opened(&self) -> &Opened {
         &self.opened
+    }
+
+    fn process_root(&self) -> Option<ProcessRoot> {
+        let process = &self.shared.process;
+        if !process.live.load(std::sync::atomic::Ordering::Acquire)
+            || !process
+                .owners()
+                .values()
+                .any(|session| session == &self.shared.id)
+        {
+            return None;
+        }
+        let pid = process.session.client().pid()?;
+        Some(ProcessRoot { pid, shared: true })
     }
 
     fn supports(&self, operation: Operation) -> bool {

@@ -9,3 +9,5 @@
 pub mod card;
 pub mod tasks;
 pub mod text;
+
+pub mod resources;

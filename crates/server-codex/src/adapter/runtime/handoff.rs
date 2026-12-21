@@ -37,6 +37,10 @@ impl SessionRuntime for RestartableSession {
     fn opened(&self) -> &Opened {
         &self.opened
     }
+    fn process_root(&self) -> Option<ProcessRoot> {
+        self.live.try_lock().ok()?.as_ref()?.process_root()
+    }
+
     fn supports(&self, op: Operation) -> bool {
         Runtime::supports_operation(op)
     }

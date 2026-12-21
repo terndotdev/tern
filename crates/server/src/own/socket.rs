@@ -607,6 +607,45 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             })
             .await;
         }
+        tern_protocol::thread_resources::SUBSCRIBE => {
+            let input = payload
+                .and_then(|payload| {
+                    serde_json::from_str::<tern_protocol::thread_resources::SubscribeInput>(
+                        payload.get(),
+                    )
+                    .ok()
+                })
+                .filter(|input| {
+                    let id = input.thread_id.as_str();
+                    let trimmed = crate::orchestration::schema::js_trim(id);
+                    !trimmed.is_empty() && trimmed.len() == id.len()
+                });
+            let Some(input) = input else {
+                socket
+                    .send(envelope::defect_exit(
+                        id,
+                        "tern.threadResources.subscribe payload does not match its schema",
+                    ))
+                    .await;
+                return;
+            };
+            start_stream(socket, id, |socket, id, mut acks| async move {
+                let own = &socket.own;
+                let mut samples =
+                    own.resources
+                        .subscribe(input.thread_id.0, &own.turns, &own.terminals);
+                while samples.changed().await.is_ok() {
+                    let sample =
+                        serde_json::to_value(&*samples.borrow_and_update()).unwrap_or_default();
+                    socket.send(envelope::chunk(&id, &[sample])).await;
+                    if acks.recv().await.is_none() {
+                        break;
+                    }
+                }
+                socket.finish(&id, Ok(Value::Null)).await;
+            })
+            .await;
+        }
         "orchestration.subscribeThread" => {
             let input = payload
                 .and_then(|payload| serde_json::from_str::<Value>(payload.get()).ok())

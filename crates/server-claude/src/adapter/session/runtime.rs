@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tern_server_bridge::RpcError;
 use tern_server_provider::AdapterError;
-use tern_server_provider::adapter::{Answer, Opened, Operation, SessionRuntime};
+use tern_server_provider::adapter::{Answer, Opened, Operation, ProcessRoot, SessionRuntime};
 
 use super::Session;
 
@@ -49,6 +49,13 @@ impl SessionRuntime for ClaudeSessionRuntime {
 
     fn opened(&self) -> &Opened {
         &self.opened
+    }
+
+    fn process_root(&self) -> Option<ProcessRoot> {
+        let state = self.session.lock();
+        let live = state.live.as_ref()?;
+        let pid = live.pid.load(std::sync::atomic::Ordering::Relaxed);
+        (pid != 0).then_some(ProcessRoot { pid, shared: false })
     }
 
     fn supports(&self, operation: Operation) -> bool {

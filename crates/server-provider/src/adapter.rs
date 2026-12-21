@@ -14,6 +14,14 @@ use serde_json::{Map, Value};
 
 use crate::error::AdapterError;
 
+/// The root of a live session's process tree.
+#[derive(Clone, Copy, Debug)]
+pub struct ProcessRoot {
+    pub pid: u32,
+    /// The process serves several app threads, even when only one is using it.
+    pub shared: bool,
+}
+
 /// An adapter's answer to one request.
 pub type Answer<T = Value> = BoxFuture<'static, Result<T, AdapterError>>;
 
@@ -140,6 +148,11 @@ pub trait SessionRuntime: Send + Sync {
 
     /// What it is.
     fn opened(&self) -> &Opened;
+
+    /// The process that runs this session, if it has one on this machine.
+    fn process_root(&self) -> Option<ProcessRoot> {
+        None
+    }
 
     /// Whether it has the operation.
     fn supports(&self, operation: Operation) -> bool;

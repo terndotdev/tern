@@ -16,6 +16,10 @@ pub struct Text {
     pub choose_thread_sections: &'static str,
     pub reset_thread_sections: &'static str,
     pub thread_panel_empty: &'static str,
+    pub section_resources: &'static str,
+    pub memory: &'static str,
+    pub shared: &'static str,
+    pub shared_threads: fn(usize) -> String,
     pub section_workspace: &'static str,
     pub section_git: &'static str,
     pub section_automations: &'static str,
@@ -35,6 +39,16 @@ static EN: Text = Text {
     reset_thread_sections: "Reset to Default",
     thread_panel_empty: "Nothing to show here.",
     section_workspace: "Workspace",
+    section_resources: "Resources",
+    memory: "Memory",
+    shared: "shared",
+    shared_threads: |count| {
+        if count == 1 {
+            "Shared Codex process used by 1 thread".to_owned()
+        } else {
+            format!("Shared Codex process used by {count} threads")
+        }
+    },
     section_git: "Git",
     section_automations: "Automations",
     section_agents: "Lineage",
@@ -53,6 +67,11 @@ static KO: Text = Text {
     reset_thread_sections: "기본값으로 되돌리기",
     thread_panel_empty: "보여 줄 항목이 없어요.",
     section_workspace: "작업 공간",
+    section_resources: "리소스",
+    memory: "메모리",
+    shared: "공유",
+    shared_threads: |count| format!("스레드 {count}개가 사용하는 Codex 공유 프로세스"),
+
     section_git: "Git",
     section_automations: "자동화",
     section_agents: "에이전트",

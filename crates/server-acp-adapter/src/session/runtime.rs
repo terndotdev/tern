@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tern_server_provider::AdapterError;
-use tern_server_provider::adapter::{Answer, Opened, Operation, SessionRuntime};
+use tern_server_provider::adapter::{Answer, Opened, Operation, ProcessRoot, SessionRuntime};
 
 use super::Session;
 
@@ -26,6 +26,11 @@ impl SessionRuntime for AcpSessionRuntime {
 
     fn opened(&self) -> &Opened {
         &self.opened
+    }
+
+    fn process_root(&self) -> Option<ProcessRoot> {
+        let pid = self.session.lock().runtime.as_ref()?.pid()?;
+        Some(ProcessRoot { pid, shared: false })
     }
 
     fn supports(&self, operation: Operation) -> bool {

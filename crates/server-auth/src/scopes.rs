@@ -57,7 +57,9 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
 /// pages needs what upstream asks of one that operates a preview.
 fn own(tag: &str) -> Option<&'static str> {
     match tag {
-        "workBoard.issues" | "macApp.status" => Some(ORCHESTRATION_READ),
+        "workBoard.issues" | "macApp.status" | "tern.threadResources.subscribe" => {
+            Some(ORCHESTRATION_READ)
+        }
         "macApp.subscribeAgentRequests" | "macApp.share" | "macApp.respond" | "macApp.control" => {
             Some(ORCHESTRATION_OPERATE)
         }

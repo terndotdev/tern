@@ -37,6 +37,10 @@ For isolated development and tests, `TERN_KEYCHAIN=off` explicitly selects `toke
 
 `tern-server` stores credentials from its settings in `<base>/userdata/secrets/`, beside the redacted `<base>/userdata/settings.json`. The desktop-launched server uses `~/Library/Application Support/tern/server` as its base. For a standalone server, the base is the directory passed to `--own`. This file store works without Secret Service or a desktop login.
 
+## Thread resource samples
+
+`tern.threadResources.subscribe` takes one thread ID and requires `orchestration:read`. One sampler reads local process trees every two seconds while any client follows them. It sums CPU and resident memory for the thread's provider and PTY roots, with a separate reading and thread count for each shared Codex app-server. The Claude bridge already supplies its CLI PID through `query.spawned`, which the server keeps with that query. The wire reports totals without process IDs, paths or command lines. Older servers refuse the method as unknown, so the client leaves the resource section out.
+
 ## Former names
 
 What tern writes, sends and shows is named tern. Until #910 much of it kept the names of T3 Code, which tern is ported from, and a name that is stored or that an older client sends is still read:

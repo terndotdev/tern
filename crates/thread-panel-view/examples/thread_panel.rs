@@ -3,16 +3,17 @@
 //!
 //! The button at the top right opens the card as a popover, and its pin
 //! keeps it beside the conversation while the window is wide enough. The
-//! card shows the work space and the fake task list; the ⋯ menu shows and
+//! card shows the workspace, fake resource readings and the fake task list; the ⋯ menu shows and
 //! hides sections, and a section's heading folds it. The choices live in
-//! memory only.
+//! memory only. Pass `--light` or `--dark` to choose the theme.
 
-use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::*;
+use tern_protocol::thread_resources::{Sample, SharedUsage, Usage};
 use tern_thread_panel::card::{self as placement, CARD_WIDTH, GAP, PanelFlags};
 use tern_thread_panel::sections::{Section, SectionChoices};
 use tern_thread_panel_view::card::{self, Host, row};
-use tern_thread_panel_view::tasks;
+use tern_thread_panel_view::{resources, tasks};
 use tern_ui::look::Lucide;
 use tern_ui::text;
 
@@ -63,6 +64,9 @@ impl Host for Example {
             .child(row(Lucide::Folder.into(), "greeter", cx))
             .into_any_element();
         let mut sections = vec![(Section::Workspace, Some("This Mac".to_owned()), workspace)];
+        if let Some((body, summary)) = resources::section(&resource_sample(), cx) {
+            sections.push((Section::Resources, Some(summary), body));
+        }
         if let Some((body, summary)) = tasks::section(tern_thread_panel::testing::task_list(), cx) {
             sections.push((Section::Tasks, Some(summary), body));
         }
@@ -70,6 +74,12 @@ impl Host for Example {
             .into_iter()
             .filter(|(section, _, _)| choices.is_visible(*section))
             .collect()
+    }
+
+    fn summary_tooltip(&self, section: Section, cx: &App) -> Option<String> {
+        (section == Section::Resources)
+            .then(|| resources::shared_tooltip(&resource_sample(), cx))
+            .flatten()
     }
 
     fn toggle_panel(&mut self, cx: &mut Context<Self>) {
@@ -157,7 +167,28 @@ impl Render for Example {
     }
 }
 
+fn resource_sample() -> Sample {
+    Sample {
+        dedicated: Some(Usage {
+            resident_bytes: 512_000_000,
+            cpu_percent: Some(12.0),
+        }),
+        shared: vec![SharedUsage {
+            thread_count: 3,
+            usage: Usage {
+                resident_bytes: 1_200_000_000,
+                cpu_percent: Some(40.0),
+            },
+        }],
+    }
+}
+
 fn main() {
+    let mode = match std::env::args().nth(1).as_deref() {
+        Some("--light") => Some(ThemeMode::Light),
+        Some("--dark") => Some(ThemeMode::Dark),
+        _ => None,
+    };
     gpui_kit::application()
         .with_assets(tern_ui::assets::AppAssets)
         .run(move |cx| {
@@ -177,10 +208,14 @@ fn main() {
             };
             gpui_kit::open_window(options, cx, |window, cx| {
                 tern_ui::theme::install(cx);
-                Theme::sync_system_appearance(Some(window), cx);
+                if let Some(mode) = mode {
+                    Theme::change(mode, Some(window), cx);
+                } else {
+                    Theme::sync_system_appearance(Some(window), cx);
+                }
                 cx.new(|cx| Example {
                     open: true,
-                    pinned: false,
+                    pinned: true,
                     area: Default::default(),
                     focus: cx.focus_handle(),
                 })

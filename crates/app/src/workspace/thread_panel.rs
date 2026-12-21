@@ -18,6 +18,8 @@ use tern_thread_panel_view::card::{self, end_text};
 use super::*;
 
 mod agents;
+mod resources;
+pub(super) use resources::Resources;
 #[cfg(test)]
 mod tests;
 pub(super) use agents::{PreviousAgents, stop_subagent_label};
@@ -210,6 +212,10 @@ impl Workspace {
             .filter_map(|section| {
                 let (body, summary) = match section {
                     Section::Workspace => self.render_workspace_section(cx)?,
+                    Section::Resources => tern_thread_panel_view::resources::section(
+                        self.thread_resources.sample.as_ref()?,
+                        cx,
+                    )?,
                     Section::Git => self.render_git_section(cx)?,
                     Section::Automations => self.render_automations_section(cx)?,
                     Section::Agents => {
@@ -320,6 +326,16 @@ impl card::Host for Workspace {
 
     fn panel_sections(&self, cx: &mut Context<Self>) -> Vec<(Section, Option<String>, AnyElement)> {
         self.thread_sections(cx)
+    }
+
+    fn summary_tooltip(&self, section: Section, cx: &App) -> Option<String> {
+        if section != Section::Resources {
+            return None;
+        }
+        tern_thread_panel_view::resources::shared_tooltip(
+            self.thread_resources.sample.as_ref()?,
+            cx,
+        )
     }
 
     fn toggle_panel(&mut self, cx: &mut Context<Self>) {
