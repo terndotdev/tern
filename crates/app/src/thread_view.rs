@@ -71,7 +71,6 @@ mod limit_recovery;
 mod menus;
 mod pages;
 mod queue;
-mod rail;
 mod requests;
 mod rewind;
 mod rows;
@@ -239,8 +238,6 @@ pub struct ThreadView {
     folder: Option<SharedString>,
     /// Redraws the working time each second while a run is under way.
     clock: Option<Task<()>>,
-    /// What the list measured as it drew, for the message rail.
-    measures: rail::Measures,
     /// How tall each user message's text is, unfolded, by row: a long one
     /// folds.
     message_heights: Rc<RefCell<HashMap<SharedString, f32>>>,
@@ -252,8 +249,6 @@ pub struct ThreadView {
     /// rows below it jumped. Kept here, each is parsed once, as its row
     /// arrives.
     texts: Texts,
-    /// The rail's tick under the pointer, whose prompt shows beside it.
-    rail_hover: Option<usize>,
     /// Turn items fetched whole, and those asked for.
     fetched: HashMap<TurnItemId, TurnItem>,
     requested: HashSet<TurnItemId>,
@@ -375,21 +370,15 @@ pub(crate) fn column_width(cx: &App) -> Option<Pixels> {
 }
 
 /// `content` centered in a column at most `width` wide, as upstream's chat
-/// lane, so lines stay short enough to read on a wide window, and in from
-/// each side by the message rail's room, which every thread keeps, so the
-/// column is as wide in a thread with a rail as in one without.
+/// lane, so lines stay short enough to read on a wide window.
 pub(crate) fn in_lane(content: impl IntoElement, width: Option<Pixels>) -> Div {
-    h_flex()
-        .w_full()
-        .px(px(tern_conversation::message_rail::LANE_INSET))
-        .justify_center()
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .when_some(width, |this, width| this.max_w(width))
-                .child(content),
-        )
+    h_flex().w_full().justify_center().child(
+        div()
+            .w_full()
+            .min_w_0()
+            .when_some(width, |this, width| this.max_w(width))
+            .child(content),
+    )
 }
 
 /// Draws the composer's controls that the workspace keeps.
@@ -580,7 +569,8 @@ impl ThreadView {
         let scrolling = cx.observe(&scroller, |this, _, cx| {
             this.load_older_near_top(cx);
             this.pages_scrolled(cx);
-            // The message rail lights the turns that scrolled into view.
+            // The jump button shows once the reader scrolls away from the
+            // newest row.
             cx.notify();
         });
         let column_of = |prefs: Prefs| (prefs.chat_width, prefs.text_size);
@@ -629,10 +619,8 @@ impl ThreadView {
             open_groups: HashSet::new(),
             folder: None,
             clock: None,
-            measures: Rc::default(),
             message_heights: Rc::default(),
             texts: Rc::default(),
-            rail_hover: None,
             fetched: HashMap::new(),
             requested: HashSet::new(),
             live_output: HashMap::new(),
@@ -785,12 +773,6 @@ impl ThreadView {
         }
     }
 
-    /// Where the composer was last drawn, in window coordinates.
-    #[cfg(test)]
-    pub fn composer_bounds(&self) -> Bounds<Pixels> {
-        self.composer_bounds.get()
-    }
-
     /// The cell the composer's place is kept in, read as it is laid out.
     pub fn composer_cell(&self) -> Rc<std::cell::Cell<Bounds<Pixels>>> {
         self.composer_bounds.clone()
@@ -880,7 +862,6 @@ impl ThreadView {
         self.reset(cx);
         // Another thread opens at its newest row, wherever the reader was in
         // the one before.
-        self.measures.borrow_mut().forget_rows();
         self.scroller
             .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
     }
@@ -1023,9 +1004,6 @@ impl Render for ThreadView {
             self.render_placeholder(Lucide::MessagesSquare, t.no_messages_yet, cx)
         };
 
-        // The rail notes what it was drawn with, if it is drawn.
-        self.measures.borrow_mut().no_rail();
-        let rail = conversation.then(|| self.render_rail(cx)).flatten();
         self.tick_while_working(cx);
         let width = column_width(cx);
         v_flex()
@@ -1054,14 +1032,7 @@ impl Render for ThreadView {
                     .min_h_0()
                     .relative()
                     .child(body)
-                    // The rail is centered on the conversation, between the
-                    // top bar and the composer, and capped by its height, so
-                    // it follows the composer as it grows with lines typed,
-                    // attachments or a banner above it.
-                    .children(rail)
-                    .children(self.render_find_bar(window, cx))
-                    // After the list, so it has laid out its rows.
-                    .child(rail::probe(&self.measures, &self.scroller, cx.entity_id())),
+                    .children(self.render_find_bar(window, cx)),
             )
             .when_some(self.closed.clone(), |this, reason| {
                 this.child(in_lane(
@@ -1075,9 +1046,8 @@ impl Render for ThreadView {
                     width,
                 ))
             })
-            // The conversation's rows sit in the list's 12px gutters and
-            // further in by the rail's room, so the composer keeps the same
-            // room and its edges line up with theirs.
+            // The conversation's rows sit in the list's 12px gutters, so the
+            // composer keeps the same room and its edges line up with theirs.
             .child(
                 div()
                     .flex_none()
