@@ -1,12 +1,13 @@
 //! The skills a Claude instance lists (`discoverClaudeSkills`, for the roots tern reads): the
 //! user's own in the instance's config folder, then the ones the user writes in tern, which every
-//! Claude session gets as an additional directory.
+//! Claude session gets as an additional directory. And the hooks of the user's own settings
+//! there, which every session runs.
 
 use std::collections::HashSet;
 use std::path::Path;
 
 use serde_json::Value;
-use tern_server_provider::custom_skills;
+use tern_server_provider::{custom_hooks, custom_skills};
 
 /// The skills of the config folder `claude_home` and of tern's folder in the server's `userdata`
 /// folder `state_dir`, by name. Where both have a name, the config folder's is the one listed, as
@@ -25,6 +26,17 @@ pub(super) fn discover(claude_home: &str, state_dir: &Path) -> Vec<Value> {
         .collect();
     skills.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
     skills
+}
+
+/// The hooks of the user's settings in the config folder `claude_home` (`settings.json`), which
+/// Claude Code runs in every folder. An account folder links the user's own file
+/// (`docs/accounts.md`), so every account lists the same.
+pub(super) fn hooks(claude_home: &str) -> Vec<Value> {
+    std::fs::read_to_string(Path::new(claude_home).join("settings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .map(|settings| custom_hooks::listed(&settings["hooks"]))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

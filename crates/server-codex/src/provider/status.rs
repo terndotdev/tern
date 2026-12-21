@@ -325,7 +325,7 @@ pub fn check(input: &CheckInput, outcome: Outcome) -> Value {
             .is_none()
             .then(|| "Codex did not return its model catalog in time.".to_owned())
     });
-    build(
+    let mut row = build(
         input.enabled,
         input.checked_at,
         listed,
@@ -347,7 +347,11 @@ pub fn check(input: &CheckInput, outcome: Outcome) -> Value {
                 .then_some(usage_limits)
                 .flatten(),
         },
-    )
+    );
+    if !snapshot.hooks.is_empty() {
+        row["hooks"] = json!(snapshot.hooks);
+    }
+    row
 }
 
 #[cfg(test)]

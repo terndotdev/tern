@@ -153,6 +153,19 @@ impl Status {
         self.lock().auth_revision
     }
 
+    /// Lists `hooks`, the ones agy runs from its global `hooks.json`, in the snapshots from now
+    /// on.
+    pub(crate) fn set_hooks(&self, hooks: Vec<Value>) {
+        let mut inner = self.lock();
+        if hooks.is_empty() {
+            if let Some(draft) = inner.draft.as_object_mut() {
+                draft.shift_remove("hooks");
+            }
+        } else {
+            inner.draft["hooks"] = Value::Array(hooks);
+        }
+    }
+
     fn sign_in_message(&self) -> String {
         if self.uses_credentials {
             format!(

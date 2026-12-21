@@ -9239,6 +9239,7 @@ dependencies = [
  "sha2 0.11.3",
  "tar",
  "tempfile",
+ "tern-protocol",
  "tern-server-acp-adapter",
  "tern-server-acp-antigravity",
  "tern-server-acp-core",

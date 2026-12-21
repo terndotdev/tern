@@ -261,3 +261,32 @@ async fn only_a_driver_that_receives_the_custom_skills_says_so() {
     );
     registry.close();
 }
+
+#[tokio::test]
+async fn only_a_driver_that_runs_terns_hooks_says_it_receives_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = json!({ "providerInstances": {
+        "codex": { "driver": "codex" }, "other": { "driver": "other" },
+    } });
+    let codex = FakeDriver::new("codex", |id, _| ready("codex", id, "t"));
+    let other = FakeDriver::new("other", |id, _| ready("other", id, "t"));
+    let registry = Registry::new(
+        host(dir.path(), &settings).unwrap(),
+        vec![Arc::new(codex), Arc::new(other)],
+    );
+    registry.start().await;
+    let list = until(&registry, |list| {
+        ["codex", "other"]
+            .iter()
+            .all(|id| row(list, id).is_some_and(|row| row["status"] == "ready"))
+    })
+    .await;
+    assert_eq!(row(&list, "codex").unwrap()["receivesCustomHooks"], true);
+    assert!(
+        row(&list, "other")
+            .unwrap()
+            .get("receivesCustomHooks")
+            .is_none()
+    );
+    registry.close();
+}

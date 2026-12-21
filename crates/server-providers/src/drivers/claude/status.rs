@@ -39,6 +39,8 @@ pub struct Lists {
     pub update_required: Vec<Value>,
     pub slash_commands: Vec<Value>,
     pub skills: Vec<Value>,
+    /// The hooks of the user's settings in the instance's config folder.
+    pub hooks: Vec<Value>,
 }
 
 /// `buildServerProvider` with Claude's presentation; the instance's identity is stamped later.
@@ -71,6 +73,9 @@ pub fn provider(enabled: bool, checked_at: &str, lists: Lists, probe: Probe) -> 
     }
     snapshot.insert("slashCommands".into(), Value::Array(lists.slash_commands));
     snapshot.insert("skills".into(), Value::Array(lists.skills));
+    if !lists.hooks.is_empty() {
+        snapshot.insert("hooks".into(), Value::Array(lists.hooks));
+    }
     if let Some(limits) = probe.usage_limits {
         snapshot.insert("usageLimits".into(), limits);
     }
