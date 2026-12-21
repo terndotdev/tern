@@ -48,7 +48,21 @@ impl Fixture {
             fs::create_dir(root.join(name))?;
         }
         let agy = root.join("bin/agy");
-        fs::write(&agy, include_str!("../fixtures/fake-agy-usage.py"))?;
+        fs::write(
+            agy.with_extension("py"),
+            include_str!("../fixtures/fake-agy-usage.py"),
+        )?;
+        // Keep Python startup out of the five-second version probe on busy macOS runners.
+        fs::write(
+            &agy,
+            r#"#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
+    printf '%s\n' '1.5.30 (fake)'
+    exit 0
+fi
+exec python3 "$0.py" "$@"
+"#,
+        )?;
         fs::set_permissions(&agy, fs::Permissions::from_mode(0o700))?;
         fs::write(
             agy.with_extension("json"),
