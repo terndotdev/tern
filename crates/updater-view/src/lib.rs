@@ -8,6 +8,7 @@
 pub mod text;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_ui::look::Lucide;
@@ -18,11 +19,37 @@ use tern_updater::{
 
 use crate::text::{Text, t};
 
-/// What the version row says under its label: the running version, then
-/// where the update stands.
-pub fn version_help(phase: &Phase, running: &str, cx: &App) -> String {
+/// The version row's title, as upstream's `AboutVersionTitle`: "Version",
+/// then the running version in a small code chip that copies it.
+pub fn version_title(running: &'static str, cx: &App) -> impl IntoElement + use<> {
     let t = t(cx);
-    format!("{} {}", (t.running)(running), status(phase, t))
+    let theme = cx.theme();
+    let (muted, foreground) = (theme.muted_foreground, theme.foreground);
+    let tooltip = t.copy_version;
+    h_flex().items_baseline().gap_2().child(t.version).child(
+        div()
+            .id("updater-copy-version")
+            .font_family(theme.mono_font_family.clone())
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(muted)
+            .cursor_pointer()
+            .hover(move |style| style.text_color(foreground))
+            .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+            .on_click(move |_, window, cx| {
+                tern_ui::copy_feedback::copy_from_menu(
+                    ClipboardItem::new_string(running.to_owned()),
+                    window,
+                    cx,
+                );
+            })
+            .child(running),
+    )
+}
+
+/// What the version row says under its title: where the update stands.
+pub fn version_help(phase: &Phase, cx: &App) -> String {
+    status(phase, t(cx))
 }
 
 /// Where the update stands, in a sentence or two.

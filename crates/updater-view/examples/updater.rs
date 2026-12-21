@@ -52,11 +52,10 @@ struct Example;
 impl Render for Example {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let label = tern_updater_view::text::t(cx).version;
         let rows = phases().into_iter().map(|phase| {
-            let help = tern_updater_view::version_help(&phase, RUNNING, cx);
-            let row = tern_ui::look::setting_row(
-                label,
+            let help = tern_updater_view::version_help(&phase, cx);
+            let row = tern_ui::look::setting_row_titled(
+                tern_updater_view::version_title(RUNNING, cx),
                 Some(StyledText::new(help)),
                 tern_updater_view::version_button(&phase, cx).into_any_element(),
                 cx,

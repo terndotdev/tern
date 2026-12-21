@@ -20,7 +20,7 @@ pub struct Text {
     pub section_help: &'static str,
     pub version: &'static str,
     pub version_keywords: &'static str,
-    pub running: fn(&str) -> String,
+    pub copy_version: &'static str,
 
     // Where the update stands, under the version.
     pub idle: &'static str,
@@ -87,11 +87,11 @@ pub static EN: Text = Text {
     section_help: "tern's version and updates",
     version: "Version",
     version_keywords: "version update upgrade release new check for updates download restart",
-    running: |version| format!("You're using tern {version}."),
+    copy_version: "Copy version",
 
     idle: "Check for a new version of tern.",
     checking: "Checking for updates…",
-    up_to_date: "It's the latest version.",
+    up_to_date: "tern is up to date.",
     available: |version| format!("tern {version} is available."),
     downloading: |version, percent| format!("Downloading tern {version} ({percent}%)…"),
     ready: |version| format!("tern {version} is downloaded. Restart tern to install it."),
@@ -152,7 +152,7 @@ pub static KO: Text = Text {
     section_help: "tern 버전과 업데이트",
     version: "버전",
     version_keywords: "버전 업데이트 새 버전 릴리스 업데이트 확인 다운받기 다시 시작 version update",
-    running: |version| format!("tern {version} 사용 중이에요."),
+    copy_version: "버전 복사",
 
     idle: "새 버전이 있는지 확인해요.",
     checking: "업데이트를 확인하고 있어요…",

@@ -1273,11 +1273,11 @@ impl SettingsPage {
             // written as it draws.
             Item::Version => {
                 let phase = crate::updater::phase(cx);
-                let help = tern_updater_view::version_help(phase, crate::updater::running(), cx);
+                let help = tern_updater_view::version_help(phase, cx);
                 let button = tern_updater_view::version_button(phase, cx)
                     .on_click(|_, window, cx| crate::updater::act(window, cx));
-                return tern_ui::look::setting_row(
-                    label,
+                return tern_ui::look::setting_row_titled(
+                    tern_updater_view::version_title(crate::updater::running(), cx),
                     Some(StyledText::new(help)),
                     button.into_any_element(),
                     cx,
