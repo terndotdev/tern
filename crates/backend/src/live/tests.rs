@@ -63,3 +63,66 @@ async fn the_same_method_on_two_backends_uses_only_the_selected_backends_queue()
     drop(held_reply);
     assert_eq!(call.await.unwrap(), Err(RpcError::Interrupted));
 }
+
+async fn exercise_latest(refuse: bool) {
+    use futures_util::SinkExt as _;
+    use serde_json::{Value, json};
+    use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+
+    let (backend, live, mut requested) = fixture();
+    advertise(&live);
+    let session = backend.session().unwrap();
+    let method = tern_protocol::thread_resources::SUBSCRIBE;
+    let mut updates = session.latest::<_, Value>(method, json!({"threadId": "test-thread"}));
+    let Some(Request::CallOn(expected, call)) = requested.recv().await else {
+        panic!("expected a stream request tied to the connection");
+    };
+    assert!(Arc::ptr_eq(&expected, &session.advertised.id));
+    let (client, server) = tokio::io::duplex(4096);
+    let connection =
+        Connection::from_socket(WebSocketStream::from_raw_socket(client, Role::Client, None).await);
+    let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+    call(&connection);
+    let frame = server.next().await.unwrap().unwrap().into_text().unwrap();
+    let request: Value = serde_json::from_str(&frame).unwrap();
+    assert_eq!(request["_tag"], "Request");
+    assert_eq!(request["tag"], method);
+    if refuse {
+        server
+            .send(
+                json!({
+                    "_tag": "Exit", "requestId": request["id"],
+                    "exit": {"_tag": "Failure", "cause": [{
+                        "_tag": "Die", "defect": format!("Unknown request tag: {method}")
+                    }]}
+                })
+                .to_string()
+                .into(),
+            )
+            .await
+            .unwrap();
+        assert!(updates.changed().await.is_err());
+        assert!(updates.borrow().is_none());
+        assert!(session.is_connected());
+    } else {
+        drop(updates);
+        let frame = server.next().await.unwrap().unwrap().into_text().unwrap();
+        let interrupt: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(interrupt["_tag"], "Interrupt");
+        assert_eq!(interrupt["requestId"], request["id"]);
+    }
+}
+
+#[tokio::test]
+async fn an_older_server_leaves_latest_unset_without_ending_the_connection() {
+    tokio::time::timeout(Duration::from_secs(5), exercise_latest(true))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn dropping_latest_interrupts_its_stream() {
+    tokio::time::timeout(Duration::from_secs(5), exercise_latest(false))
+        .await
+        .unwrap();
+}

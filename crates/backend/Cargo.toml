@@ -28,6 +28,7 @@ ureq.workspace = true
 [dev-dependencies]
 # Paused time, so the route's timeouts pass at once in tests.
 tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite.workspace = true
 
 [lints]
 workspace = true

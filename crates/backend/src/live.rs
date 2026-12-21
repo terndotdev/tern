@@ -62,6 +62,82 @@ impl Session {
         }
     }
 
+    /// Follows a stream on this connection until the receiver is dropped or the
+    /// stream ends. Slow consumers see the latest item.
+    pub fn latest<I, T>(&self, method: &'static str, input: I) -> watch::Receiver<Option<T>>
+    where
+        I: Serialize + Send + 'static,
+        T: DeserializeOwned + Send + Sync + 'static,
+    {
+        self.latest_mapped(method, input, Result::ok)
+    }
+
+    /// Like `latest`, but also delivers the RPC's terminal error.
+    pub fn latest_result<I, T>(
+        &self,
+        method: &'static str,
+        input: I,
+    ) -> watch::Receiver<Option<Result<T, RpcError>>>
+    where
+        I: Serialize + Send + 'static,
+        T: DeserializeOwned + Send + Sync + 'static,
+    {
+        self.latest_mapped(method, input, Some)
+    }
+
+    fn latest_mapped<I, T, U>(
+        &self,
+        method: &'static str,
+        input: I,
+        map: impl Fn(Result<T, RpcError>) -> Option<U> + Send + 'static,
+    ) -> watch::Receiver<Option<U>>
+    where
+        I: Serialize + Send + 'static,
+        T: DeserializeOwned + Send + Sync + 'static,
+        U: Send + Sync + 'static,
+    {
+        let (updates, receiver) = watch::channel(None);
+        let session = self.clone();
+        let call: Call = Box::new(move |connection| {
+            if updates.is_closed() {
+                return;
+            }
+            let mut stream = match connection.subscribe::<T>(method, input) {
+                Ok(stream) => stream,
+                Err(error) => {
+                    if let Some(value) = map(Err(error)) {
+                        updates.send_replace(Some(value));
+                    }
+                    return;
+                }
+            };
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = updates.closed() => break,
+                        () = session.disconnected() => break,
+                        item = stream.next() => {
+                            let Some(item) = item else { break };
+                            let failed = item.is_err();
+                            if let Some(value) = map(item) {
+                                updates.send_replace(Some(value));
+                            }
+                            if failed {
+                                break;
+                            }
+                        },
+                    }
+                }
+            });
+        });
+        let _ = self
+            .backend
+            .requests
+            .send(Request::CallOn(self.advertised.id.clone(), call));
+        receiver
+    }
+
     /// Calls on this connection only, with a deadline even if the server
     /// still answers pings. Dropping the caller interrupts an in-flight RPC.
     pub async fn call<I, O>(&self, method: &'static str, input: I) -> Result<O, RpcError>
