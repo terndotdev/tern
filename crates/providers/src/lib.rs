@@ -2,8 +2,8 @@
 //! thread with, the options last chosen for each, the model picker's lists,
 //! the AI services settings, the usage limits, the Claude Code CLI's install and
 //! sign-in, the Claude accounts tern keeps, adding an account to an agent,
-//! which Claude account tern switches to and when, and the skills the user
-//! writes in tern.
+//! which Claude account tern switches to and when, and the skills and hooks
+//! the user writes in tern.
 
 pub mod account_setup;
 pub mod accounts;
@@ -15,6 +15,7 @@ pub mod claude_sign_in;
 pub mod claude_switch;
 pub mod claude_usage;
 pub mod claude_warning;
+pub mod custom_hooks;
 pub mod custom_skills;
 pub mod google_accounts;
 pub mod model_options;
