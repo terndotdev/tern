@@ -525,6 +525,42 @@ fn a_queued_message_joins_a_running_turn_the_provider_can_steer() {
 }
 
 #[test]
+fn queued_automatic_deliveries_cannot_join_a_running_turn() {
+    for (field, value) in [
+        (
+            "delegatedCompletion",
+            serde_json::json!({ "parentRunId": "origin" }),
+        ),
+        (
+            "notification",
+            serde_json::json!({ "summary": "Checks finished." }),
+        ),
+    ] {
+        let mut thread = running_with_queue(restarts());
+        let mut payload = serde_json::json!({
+            "id": "queued-message",
+            "runId": "queued",
+            "role": "user",
+            "text": "Automatic delivery",
+            "createdBy": "agent",
+            "creationSource": "server",
+        });
+        payload[field] = value;
+        let message = serde_json::from_value(payload).unwrap();
+        let projection = thread.projection.as_mut().unwrap();
+        *projection.messages.last_mut().unwrap() = message;
+
+        let queued = thread.queued_messages();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].attribution, Some(Attribution::Server));
+        assert!(!queued[0].can_send_now(), "{field}");
+
+        thread.projection.as_mut().unwrap().runs[1].status = RunStatus::Completed;
+        assert!(thread.queued_messages()[0].can_send_now(), "{field}");
+    }
+}
+
+#[test]
 fn a_queued_message_starts_its_own_run_only_while_none_is_under_way() {
     let running = running_with_queue(restarts());
     assert!(!running.queued_messages()[0].starts_now);

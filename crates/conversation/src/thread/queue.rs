@@ -36,6 +36,8 @@ impl Thread {
                     message.creation_source.as_deref(),
                     message.scheduled_task_id.is_some(),
                 );
+                let automatic_delivery =
+                    message.delegated_completion.is_some() || message.notification.is_some();
                 Some((
                     (run.queue_position.unwrap_or(run.ordinal), run.ordinal),
                     QueuedMessage {
@@ -46,7 +48,8 @@ impl Thread {
                             .iter()
                             .filter_map(SentAttachment::from_value)
                             .collect(),
-                        steer_into: steer_target.filter(|_| !run.fresh_context),
+                        steer_into: steer_target
+                            .filter(|_| !run.fresh_context && !automatic_delivery),
                         starts_now,
                         attribution,
                         scheduled_task: message.scheduled_task_id.as_ref(),

@@ -2750,6 +2750,8 @@ type thread::ConversationMessage (read) = {
   role: thread::MessageRole
   text: string
   attachments?: array<json>
+  delegatedCompletion?: json | null (read by `present_delivery`)
+  notification?: json | null (read by `present_delivery`)
   scheduledTaskId?: ids::ScheduledTaskId | null
   senderThreadId?: ids::ThreadId | null
   linkedSender?: thread::LinkedSender | null
