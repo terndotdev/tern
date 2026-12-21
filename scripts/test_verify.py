@@ -25,50 +25,11 @@ spec.loader.exec_module(verify)
 
 # protocol <- core <- app, and leaf alone.
 CRATES = {
-    "tern-protocol": {"folder": "crates/protocol", "uses": []},
-    "tern-core": {"folder": "crates/core", "uses": ["tern-protocol"]},
-    "tern": {"folder": "crates/app", "uses": ["tern-core"]},
-    "tern-leaf": {"folder": "crates/leaf", "uses": []},
+    "tern-protocol": {"folder": "crates/protocol", "lib": True, "uses": [], "tests_use": []},
+    "tern-core": {"folder": "crates/core", "lib": True, "uses": ["tern-protocol"], "tests_use": []},
+    "tern": {"folder": "crates/app", "lib": False, "uses": ["tern-core"], "tests_use": []},
+    "tern-leaf": {"folder": "crates/leaf", "lib": True, "uses": [], "tests_use": []},
 }
-
-
-class Crates(unittest.TestCase):
-    def test_only_normal_dependencies_in_the_workspace_count(self):
-        def dependency(name, kind=None, path="/w/crates/x"):
-            return {"name": name, "kind": kind, "path": path}
-
-        def package(name, folder, dependencies=()):
-            manifest = f"/w/crates/{folder}/Cargo.toml"
-            return {"name": name, "manifest_path": manifest, "dependencies": list(dependencies)}
-
-        uses = [
-            dependency("tern-protocol"),
-            dependency("tern-fakes", "dev"),
-            dependency("tern-codegen", "build"),
-            dependency("serde", path=None),
-        ]
-        crates = verify.read_crates(
-            {
-                "workspace_root": "/w",
-                "packages": [
-                    package("tern", "app", uses),
-                    package("tern-protocol", "protocol"),
-                    package("tern-fakes", "fakes"),
-                    package("tern-codegen", "codegen"),
-                ],
-            }
-        )
-        self.assertEqual(crates["tern"], {"folder": "crates/app", "uses": ["tern-protocol"]})
-
-    def test_a_file_belongs_to_the_crate_whose_folder_holds_it(self):
-        crates = {**CRATES, "tern-server": {"folder": "crates/server", "uses": []}}
-        self.assertEqual(verify.owner("crates/server/src/lib.rs", crates), "tern-server")
-        self.assertIsNone(verify.owner("crates/server-vcs/src/lib.rs", crates))
-        self.assertIsNone(verify.owner("scripts/verify", crates))
-
-    def test_users_include_those_through_another_crate(self):
-        self.assertEqual(verify.users_of(["tern-protocol"], CRATES), ["tern", "tern-core"])
-        self.assertEqual(verify.users_of(["tern-leaf"], CRATES), [])
 
 
 class PublicSurface(unittest.TestCase):
@@ -194,7 +155,7 @@ class Verify(unittest.TestCase):
             mock.patch.object(verify, "ROOT", folder.name),
             mock.patch.object(verify, "run", self.run_command),
             mock.patch.object(verify, "has_nextest", lambda: self.nextest),
-            mock.patch.object(verify, "workspace_crates", lambda: CRATES),
+            mock.patch.object(verify, "read_workspace", lambda: CRATES),
             mock.patch.object(verify.cargo_path, "ensure"),
             # A run of these tests must not wait for the machine's own slots.
             mock.patch.object(
@@ -285,7 +246,7 @@ class Verify(unittest.TestCase):
         self.assertEqual(
             report["skipped"],
             [
-                {"what": "bridge/src/main.ts", "jobs": ["server", "bridge"]},
+                {"what": "bridge/src/main.ts", "jobs": ["server", "macos", "windows-server", "bridge"]},
                 {"what": "docs/ci.md", "jobs": []},
             ],
         )
@@ -347,14 +308,14 @@ class Cache(unittest.TestCase):
             with mock.patch.object(verify, "ROOT", folder), mock.patch.dict(
                 os.environ, target
             ), mock.patch.object(verify.subprocess, "run", return_value=asked) as run:
-                verify.workspace_crates()
-                verify.workspace_crates()
+                verify.read_workspace()
+                verify.read_workspace()
                 self.assertEqual(run.call_count, 1)
                 manifest.write_text("[package]\n")
-                verify.workspace_crates()
+                verify.read_workspace()
                 self.assertEqual(run.call_count, 2)
                 Path(folder, "target", "verify", "crates.json").write_text("{")
-                verify.workspace_crates()
+                verify.read_workspace()
                 self.assertEqual(run.call_count, 3)
 
 

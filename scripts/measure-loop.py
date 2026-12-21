@@ -51,6 +51,7 @@ sys.path.insert(0, SCRIPTS)
 import cargo_path  # noqa: E402
 import cargo_slot  # noqa: E402
 import crate_size  # noqa: E402
+import workspace_crates  # noqa: E402
 
 
 def load(name, file):
@@ -230,7 +231,7 @@ def users_first(names, crates):
     Taking an edit back makes cargo build the crate's users again, so this way
     they are done by then.
     """
-    return sorted(names, key=lambda name: (len(verify.users_of([name], crates)), name))
+    return sorted(names, key=lambda name: (len(workspace_crates.users_of([name], crates)), name))
 
 
 def machine():
@@ -298,7 +299,7 @@ def measure(only, timings):
     metadata = json.loads(
         answer([cargo, "metadata", "--no-deps", "--format-version", "1", "--locked"])
     )
-    crates, sources = verify.read_crates(metadata), roots(metadata)
+    crates, sources = workspace_crates.read_crates(metadata), roots(metadata)
     unknown = sorted(set(only) - set(crates))
     if unknown:
         raise Problem(f"No crate of this workspace is named {', '.join(unknown)}.")
