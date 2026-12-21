@@ -190,12 +190,14 @@ fn codex_hash(label: &str, hook: &CustomHook) -> String {
 /// agent runs none of them.
 pub fn write(root: &Path, hooks: &Value) -> io::Result<()> {
     let hooks = parse(hooks);
-    write_file(&root.join(CLAUDE_FILE), claude(&hooks))?;
-    write_file(&root.join(CODEX_FILE), codex(&hooks))?;
-    write_file(&antigravity_file(root), antigravity(&hooks))
+    write_file(root, &root.join(CLAUDE_FILE), claude(&hooks))?;
+    write_file(root, &root.join(CODEX_FILE), codex(&hooks))?;
+    write_file(root, &antigravity_file(root), antigravity(&hooks))
 }
 
-fn write_file(path: &Path, content: Option<Map<String, Value>>) -> io::Result<()> {
+/// Writes `content` to `path` through a temporary file in `root`, so the folder an Antigravity
+/// session gets never holds anything but its hooks file.
+fn write_file(root: &Path, path: &Path, content: Option<Map<String, Value>>) -> io::Result<()> {
     let Some(content) = content else {
         return match fs::remove_file(path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -206,10 +208,9 @@ fn write_file(path: &Path, content: Option<Map<String, Value>>) -> io::Result<()
     if fs::read_to_string(path).is_ok_and(|saved| saved == text) {
         return Ok(());
     }
-    let dir = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
+    fs::create_dir_all(path.parent().unwrap_or(root))?;
     // A whole file or none, for an agent reading it meanwhile.
-    let partial = dir.join(format!(
+    let partial = root.join(format!(
         ".{}.partial",
         path.file_name()
             .and_then(|name| name.to_str())
@@ -380,6 +381,61 @@ mod tests {
                 "tern-c": {"Stop": [{"type": "command", "command": "./done.sh", "timeout": 5}]},
             })
         );
+    }
+
+    #[test]
+    fn codex_trusts_only_the_hooks_written_in_tern() {
+        let hooks = vec![
+            ("a".to_owned(), hook(HookEvent::Stop, None, "./a.sh", &[])),
+            (
+                "b".to_owned(),
+                hook(HookEvent::Stop, None, "./b.sh", &["claudeAgent"]),
+            ),
+            (
+                "c".to_owned(),
+                hook(HookEvent::BeforeTool, Some("Bash"), "./c.sh", &["codex"]),
+            ),
+        ];
+        let config = codex(&hooks).unwrap();
+        let state = config["state"].as_object().unwrap();
+        // One trust per hook Codex gets from tern, bound to that hook's own hash, so a hook of
+        // the user's own layers, or another at the same place, is never trusted by it.
+        assert_eq!(
+            Value::Object(state.clone()),
+            json!({
+                format!("{CODEX_SESSION_SOURCE}:stop:0:0"):
+                    {"trusted_hash": codex_hash("stop", &hooks[0].1)},
+                format!("{CODEX_SESSION_SOURCE}:pre_tool_use:0:0"):
+                    {"trusted_hash": codex_hash("pre_tool_use", &hooks[2].1)},
+            })
+        );
+        let theirs = hook(HookEvent::Stop, None, "./theirs.sh", &[]);
+        assert_ne!(codex_hash("stop", &theirs), codex_hash("stop", &hooks[0].1));
+        assert!(state.keys().all(|key| key.starts_with(CODEX_SESSION_SOURCE)));
+    }
+
+    #[test]
+    fn the_antigravity_folder_holds_only_its_hooks_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path());
+        let every = json!({"h": {"event": "stop", "command": "true", "timeout": 5}});
+        write(&root, &every).unwrap();
+        let folder = antigravity_session_dir(&root).unwrap();
+        let mut files = Vec::new();
+        let mut pending = vec![folder.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    files.push(path.strip_prefix(&folder).unwrap().to_owned());
+                }
+            }
+        }
+        assert_eq!(files, [Path::new(".agents").join("hooks.json")]);
+        // The other agents' files are beside the folder, not in it.
+        assert!(root.join(CLAUDE_FILE).is_file() && root.join(CODEX_FILE).is_file());
     }
 
     #[test]
