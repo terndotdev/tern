@@ -10,6 +10,7 @@ mod custom_skills;
 mod github_star;
 mod mcp_servers;
 pub(crate) mod new_thread_defaults;
+pub(crate) mod performance;
 mod search;
 mod shortcuts;
 mod source_control;
@@ -65,6 +66,7 @@ enum Section {
     SourceControl,
     NewThreads,
     LocalServer,
+    Performance,
     ScheduledTasks,
     Providers,
     Skills,
@@ -133,7 +135,7 @@ enum Item {
 }
 
 impl Section {
-    const ALL: [Section; 17] = [
+    const ALL: [Section; 18] = [
         Section::Appearance,
         Section::Chat,
         Section::Sidebar,
@@ -144,6 +146,7 @@ impl Section {
         Section::SourceControl,
         Section::NewThreads,
         Section::LocalServer,
+        Section::Performance,
         Section::ScheduledTasks,
         Section::Providers,
         Section::Skills,
@@ -166,6 +169,7 @@ impl Section {
             Section::SourceControl => source_control::text(cx).title,
             Section::NewThreads => new_thread_defaults::text(cx).title,
             Section::LocalServer => t.section_local_server,
+            Section::Performance => t.section_performance,
             Section::ScheduledTasks => scheduled_text(cx).section,
             Section::Providers => providers_text(cx).providers.section,
             Section::Skills => custom_skills::text(cx).title,
@@ -189,6 +193,7 @@ impl Section {
             Section::SourceControl => Lucide::GitBranch,
             Section::NewThreads => Lucide::SquarePen,
             Section::LocalServer => Lucide::Server,
+            Section::Performance => Lucide::Gauge,
             Section::ScheduledTasks => Lucide::CalendarClock,
             Section::Providers => Lucide::Bot,
             Section::Skills => Lucide::BookOpen,
@@ -212,6 +217,7 @@ impl Section {
             Section::SourceControl => t.section_source_control_help,
             Section::NewThreads => new_thread_defaults::text(cx).help,
             Section::LocalServer => t.section_local_server_help,
+            Section::Performance => t.section_performance_help,
             Section::ScheduledTasks => scheduled_text(cx).section_help,
             Section::Providers => providers_text(cx).providers.section_help,
             Section::Skills => custom_skills::text(cx).help,
@@ -260,6 +266,7 @@ impl Section {
             Section::SourceControl => vec![Item::ListingsOpenOn, Item::SourceControl],
             Section::NewThreads => vec![Item::NewThreads],
             Section::LocalServer => vec![Item::NodePath],
+            Section::Performance => Vec::new(),
             Section::ScheduledTasks => vec![Item::ScheduledTasks],
             Section::Providers => vec![
                 Item::Providers,
@@ -306,6 +313,7 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
             t.group_server,
             &[
                 Section::LocalServer,
+                Section::Performance,
                 Section::NewThreads,
                 Section::SourceControl,
                 Section::ScheduledTasks,
@@ -540,6 +548,7 @@ pub struct SettingsPage {
     /// Looks again now and then while the GitHub star card waits for this
     /// Mac's server.
     star_watch: Option<Task<()>>,
+    performance: performance::Performance,
     _changes: [Subscription; 11],
 }
 
@@ -635,6 +644,7 @@ impl SettingsPage {
             scroll,
             provider_detail_scroll: ScrollHandle::new(),
             star_watch: None,
+            performance: Default::default(),
             _changes: [
                 typing,
                 prefs,
@@ -726,6 +736,17 @@ impl SettingsPage {
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.scroll.set_offset(point(px(0.), px(0.)));
         github_star::forget(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn show_performance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_theme_editor(cx);
+        self.reset_provider_detail(cx);
+        self.cancel_recording(cx);
+        self.chosen = Section::Performance;
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+        self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
 
@@ -1300,6 +1321,7 @@ impl Render for SettingsPage {
         );
         let found = search::find(&query, &searchable);
         let shown = search::shown(self.chosen, &found);
+        self.follow_performance(shown == Some(Section::Performance), cx);
         let provider_detail =
             shown == Some(Section::Providers) && self.providers.read(cx).account_page_open();
         let sections = self.render_sections(&found, shown, cx);
@@ -1321,6 +1343,8 @@ impl Render for SettingsPage {
                     .unwrap_or_default();
                 let body: Vec<AnyElement> = if section == Section::ScheduledTasks {
                     vec![self.scheduled.clone().into_any_element()]
+                } else if section == Section::Performance {
+                    vec![self.performance.render(cx)]
                 } else if section == Section::SourceControl {
                     // The pages' row as the search finds it, then the
                     // server's settings, which draw their own rows.

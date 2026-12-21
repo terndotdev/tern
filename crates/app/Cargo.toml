@@ -32,6 +32,7 @@ image.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
 tempfile = "3"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tern-backend.workspace = true
 tern-command-output = { workspace = true, features = ["view"] }
 tern-composer.workspace = true

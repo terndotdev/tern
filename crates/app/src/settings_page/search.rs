@@ -32,7 +32,7 @@ pub fn find<S: Copy, I: Copy>(query: &str, sections: &[Searchable<S, I>]) -> Vec
                 .filter(|(_, texts)| whole || matches(query, texts))
                 .map(|(item, _)| *item)
                 .collect();
-            (!items.is_empty()).then_some((section.section, items))
+            (whole || !items.is_empty()).then_some((section.section, items))
         })
         .collect()
 }
@@ -72,6 +72,17 @@ mod tests {
                 items: vec![("notifications", vec!["알림", "배너"])],
             },
         ]
+    }
+
+    #[test]
+    fn finds_a_section_without_individually_searchable_items() {
+        let sections = [Searchable::<_, ()> {
+            section: "performance",
+            texts: vec!["Performance", "Live CPU and memory use"],
+            items: vec![],
+        }];
+        assert_eq!(find("memory", &sections), vec![("performance", vec![])]);
+        assert!(find("files", &sections).is_empty());
     }
 
     #[test]

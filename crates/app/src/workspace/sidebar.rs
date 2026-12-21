@@ -486,6 +486,7 @@ impl Workspace {
             .border_color(theme.sidebar_border)
             .child(header)
             .child(div().flex_1().min_h_0().px_2().child(list))
+            .children(self.pressure_banner(cx))
             .child(self.render_sidebar_footer(cx))
     }
 
@@ -1130,7 +1131,7 @@ impl Workspace {
                 self.picked.contains(&thread.id)
             };
         let card_id = SharedString::from(format!("card-{}-{}", server.origin(), thread.id));
-        let card = card::card(
+        let card = card::card_with_pressure(
             Card {
                 id: card_id.clone(),
                 thread,
@@ -1144,6 +1145,7 @@ impl Workspace {
                 lines,
                 selected,
             },
+            active_server.then(|| self.thread_pressure(id)).flatten(),
             cx,
         );
         // The pointer resting on a row reads the branch of the folder it

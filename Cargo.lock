@@ -8259,6 +8259,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "serde_json",
+ "sysinfo 0.40.5",
  "tempfile",
  "tern-backend",
  "tern-command-output",

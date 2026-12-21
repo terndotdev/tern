@@ -57,9 +57,10 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
 /// pages needs what upstream asks of one that operates a preview.
 fn own(tag: &str) -> Option<&'static str> {
     match tag {
-        "workBoard.issues" | "macApp.status" | "tern.threadResources.subscribe" => {
-            Some(ORCHESTRATION_READ)
-        }
+        "workBoard.issues"
+        | "macApp.status"
+        | "tern.threadResources.subscribe"
+        | "tern.performance.subscribe" => Some(ORCHESTRATION_READ),
         "macApp.subscribeAgentRequests" | "macApp.share" | "macApp.respond" | "macApp.control" => {
             Some(ORCHESTRATION_OPERATE)
         }
@@ -322,6 +323,22 @@ mod tests {
             Some(PROVIDERS_MANAGE.into())
         );
         assert_eq!(missing(tag, None, &held(&[PROVIDERS_MANAGE])), None);
+    }
+
+    #[test]
+    fn performance_requires_read_access() {
+        let method = "tern.performance.subscribe";
+        for mode in ["usage", "pressure"] {
+            let payload = serde_json::json!(mode);
+            assert_eq!(
+                missing(method, Some(&payload), &[]).as_deref(),
+                Some(ORCHESTRATION_READ)
+            );
+            assert_eq!(
+                missing(method, Some(&payload), &held(&[ORCHESTRATION_READ])),
+                None
+            );
+        }
     }
 
     #[test]

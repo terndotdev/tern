@@ -79,12 +79,12 @@ pub struct TerminalManager {
 }
 
 impl TerminalManager {
-    /// Live PTY roots belonging to this thread.
-    pub fn process_roots(&self, thread_id: &str) -> Vec<u32> {
+    /// Live PTY roots, optionally restricted to one thread.
+    pub fn process_roots(&self, thread_id: Option<&str>) -> Vec<u32> {
         self.sessions
             .lock_unpoisoned()
             .values()
-            .filter(|session| session.thread_id == thread_id)
+            .filter(|session| thread_id.is_none_or(|id| session.thread_id == id))
             .filter_map(|session| session.pid)
             .collect()
     }
