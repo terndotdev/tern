@@ -3,7 +3,11 @@ window.__ternPage ??= (() => {
   const root = document.documentElement;
   let news = [];
   let wake = null;
+  // The height last told, and the width the page was laid out at for it: a
+  // web view lays its page out at a size of its own until the window places
+  // it, and the frame takes only a height measured at its own width.
   let height = 0;
+  let width = 0;
   // A web view lays a page out before it draws the page's images, so a page
   // shown at once would show its images blank for a moment. One with images
   // shows once they are decoded and two frames are drawn, or after WAIT for
@@ -25,10 +29,11 @@ window.__ternPage ??= (() => {
     // scrollHeight is never less than the web view's own height.
     const tall = root.scrollHeight > root.clientHeight ? root.scrollHeight : root.getBoundingClientRect().height;
     const now = Math.max(1, Math.ceil(tall));
-    if (now === height) return;
+    if (now === height && innerWidth === width) return;
     height = now;
+    width = innerWidth;
     shown = true;
-    say({ height: now });
+    say({ height: { height, width } });
   };
   const waitForImages = () => {
     waiting = true;

@@ -22,7 +22,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_preview::automation::{World, parse};
 use tern_preview::host::{Edit, Frame, HostEvent, Still, WebView};
-use tern_preview::page::{self, LIVE, News, ROOM, Room, Theme};
+use tern_preview::page::{self, LIVE, Measured, News, ROOM, Room, Theme};
 use tern_ui::look::{self, Lucide};
 use tokio::sync::{mpsc, oneshot};
 
@@ -162,6 +162,9 @@ pub struct PageFrame {
     state: State,
     /// How tall the page is, in CSS pixels: measured, or as it was said to be.
     height: f32,
+    /// What the page measured last, which the frame takes once the page was
+    /// measured as wide as the frame is ([`height_at`]).
+    measured: Option<Measured>,
     zoom: f32,
     /// Whether it offers the page over the whole window.
     expands: bool,
@@ -222,6 +225,7 @@ impl PageFrame {
             theme: theme(cx),
             state: State::Loading,
             height,
+            measured: None,
             zoom: 1.,
             expands: false,
             over_page: false,
@@ -443,6 +447,8 @@ impl PageFrame {
     fn load(&mut self, cx: &mut Context<Self>) {
         self.state = State::Loading;
         self.showing.clear();
+        // The page loaded anew measures itself anew.
+        self.measured = None;
         let mut view = self.view.borrow_mut();
         if PAGE_APPEARANCE {
             view.set_dark(self.theme.dark);
@@ -510,15 +516,9 @@ impl PageFrame {
 
     fn learn(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
-            News::Height(height) => {
-                // The page is drawn: it shows itself once that is on screen.
-                if matches!(self.state, State::Loading) && self.showing.is_empty() {
-                    self.show_when_presented(cx);
-                }
-                self.height = height.clamp(SHORTEST, TALLEST);
-                // A page too tall for its frame needs the wheel itself.
-                self.view.borrow_mut().share_wheel(height <= TALLEST);
-                cx.emit(FrameEvent::Resized);
+            News::Height(measured) => {
+                self.measured = Some(measured);
+                self.follow_height(cx);
             }
             News::Open(url) => {
                 if let Some(url) = page::link(&url) {
@@ -526,6 +526,28 @@ impl PageFrame {
                 }
             }
             News::Over(over) => self.over_page = over,
+        }
+        cx.notify();
+    }
+
+    /// Takes the height the page measured last, once it was measured as wide
+    /// as the frame is laid out.
+    fn follow_height(&mut self, cx: &mut Context<Self>) {
+        let width = (self.placed).map(|placed| f32::from(placed.size.width) / self.zoom);
+        let Some((measured, height)) =
+            (self.measured).and_then(|measured| Some((measured, height_at(measured, width)?)))
+        else {
+            return;
+        };
+        // The page is drawn: it shows itself once that is on screen.
+        if matches!(self.state, State::Loading) && self.showing.is_empty() {
+            self.show_when_presented(cx);
+        }
+        // A page too tall for its frame needs the wheel itself.
+        (self.view.borrow_mut()).share_wheel(measured.height <= TALLEST);
+        if height != self.height {
+            self.height = height;
+            cx.emit(FrameEvent::Resized);
         }
         cx.notify();
     }
@@ -616,7 +638,16 @@ impl PageFrame {
             (side(bounds.size.width), side(bounds.size.height))
         });
         self.view.borrow_mut().set_viewport(size, self.zoom.into());
+        let width = |bounds: Bounds<Pixels>| f32::from(bounds.size.width) / self.zoom;
+        let wider = self
+            .placed
+            .is_none_or(|placed| width(placed) != width(bounds));
         self.placed = Some(bounds);
+        // A page measured before it was laid out this wide may have been
+        // measured as wide as this.
+        if wider && self.measured.is_some() {
+            cx.defer_in(window, |this, _, cx| this.follow_height(cx));
+        }
         // Once the frame is drawn, so the web view is where it was laid out.
         if self.wants_picture && self.picturing.is_none() {
             cx.defer_in(window, |this, _, cx| {
@@ -738,6 +769,19 @@ impl Render for PageFrame {
     }
 }
 
+/// The height a frame laid out `width` CSS pixels wide takes from what its
+/// page `measured`, as tall as the page within [`SHORTEST`] and [`TALLEST`]:
+/// none until the frame is laid out, or for a page measured at another width.
+/// A web view lays its page out at a size of its own until the window places
+/// it, and does not place one out of sight, so the page measures itself first
+/// at a width the frame does not have: a page that stacks its columns in the
+/// frame's width measures shorter there.
+fn height_at(measured: Measured, width: Option<f32>) -> Option<f32> {
+    // The page lays itself out in whole pixels, the frame in fractions of one.
+    const NEAR: f32 = 1.;
+    ((measured.width - width?).abs() <= NEAR).then(|| measured.height.clamp(SHORTEST, TALLEST))
+}
+
 /// Whether a picture laid out at `place` is as large as `size`.
 fn fits(place: Size<Pixels>, size: Size<Pixels>) -> bool {
     (place.width - size.width).abs() < px(0.5) && (place.height - size.height).abs() < px(0.5)
@@ -772,10 +816,42 @@ fn paint(place: Bounds<Pixels>, image: Arc<RenderImage>, window: &mut Window) {
 
 #[cfg(test)]
 mod tests {
-    use super::{fits, holds};
+    use super::{SHORTEST, TALLEST, fits, height_at, holds};
     use gpui_kit::{px, size};
     use tern_preview::host::{Frame, Still};
-    use tern_preview::page::Room;
+    use tern_preview::page::{Measured, Room};
+
+    fn measured(height: f32, width: f32) -> Measured {
+        Measured { height, width }
+    }
+
+    #[test]
+    fn a_frame_grows_to_the_height_measured_at_its_width_each_time() {
+        // Said to be 1,900 tall: the page is 2,489 at the frame's 692.
+        assert_eq!(height_at(measured(2_489., 692.), Some(692.)), Some(2_489.));
+        // A <details> opened under it, which makes it taller again.
+        assert_eq!(height_at(measured(2_980., 692.), Some(692.)), Some(2_980.));
+        // The frame's width in fractions of a pixel, the page's in whole ones.
+        assert_eq!(height_at(measured(1_895., 692.), Some(691.5)), Some(1_895.));
+    }
+
+    #[test]
+    fn a_height_measured_at_another_width_than_the_frames_is_not_taken() {
+        // Measured at the 1,280 points a web view starts at, before the window
+        // placed it, where the page's columns sit side by side.
+        assert_eq!(height_at(measured(1_097., 1_280.), Some(692.)), None);
+        // Measured before the frame was laid out.
+        assert_eq!(height_at(measured(1_895., 692.), None), None);
+    }
+
+    #[test]
+    fn a_measured_height_is_held_between_the_least_and_the_most_a_page_is_given() {
+        assert_eq!(height_at(measured(12., 692.), Some(692.)), Some(SHORTEST));
+        assert_eq!(
+            height_at(measured(90_000., 692.), Some(692.)),
+            Some(TALLEST)
+        );
+    }
 
     const WHOLE: Frame = Frame {
         x: 0.,

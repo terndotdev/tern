@@ -53,12 +53,19 @@ pub struct Room {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum News {
-    /// How tall the page is now, in CSS pixels.
-    Height(f32),
+    /// How tall the page is now.
+    Height(Measured),
     /// The reader clicked a link to this address.
     Open(String),
     /// The pointer came over the page, or left it.
     Over(bool),
+}
+
+/// How tall a page is, as laid out at a width, both in CSS pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct Measured {
+    pub height: f32,
+    pub width: f32,
 }
 
 /// The address to open outside tern for a link the reader clicked, or none for
