@@ -43,6 +43,7 @@ pub use tern_server_projects as projects;
 pub mod providers;
 pub use tern_server_projection::reads;
 pub mod login_shell;
+mod resources;
 pub mod runtime;
 mod rust_adapters;
 pub use tern_server_scheduled as scheduled_tasks;
@@ -113,6 +114,7 @@ pub struct Own {
     pub vcs: Arc<vcs::Vcs>,
     pub source_control: Arc<source_control::SourceControl>,
     pub providers: Arc<providers::Providers>,
+    resources: Arc<resources::Subscriptions>,
     pub terminals: Arc<terminals::manager::TerminalManager>,
     pub ports: Arc<terminals::ports::PortDiscovery>,
     pub devices: Arc<tern_server_devices::DeviceService>,
@@ -336,6 +338,7 @@ impl Own {
             vcs,
             source_control,
             providers: providers::Providers::new(),
+            resources: Arc::default(),
             terminals,
             ports,
             devices,

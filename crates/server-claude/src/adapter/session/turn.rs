@@ -694,7 +694,9 @@ impl Session {
             .and_then(Value::as_str)
             .unwrap_or(&query_policy.permission_mode)
             .to_owned();
+        let pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let callbacks = Arc::new(super::live::Callbacks {
+            pid: pid.clone(),
             session: self.this.clone(),
         });
         self.report_startup_phase(&mut self.lock(), Some("launch"));
@@ -743,6 +745,7 @@ impl Session {
             };
             state.live_native_thread = Some(native_thread_id.to_owned());
             state.live = Some(LiveQuery {
+                pid,
                 number,
                 native_thread_id: native_thread_id.to_owned(),
                 control: query.control.clone(),

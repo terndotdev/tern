@@ -27,6 +27,8 @@ mod own_documents;
 mod own_git_actions;
 mod own_legacy_import;
 mod own_mac_app;
+#[cfg(target_os = "linux")]
+mod own_thread_resources;
 // The projects' fixture links a folder, which Windows makes only with Developer Mode.
 #[cfg(unix)]
 mod own_projects;

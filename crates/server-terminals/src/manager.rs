@@ -79,6 +79,16 @@ pub struct TerminalManager {
 }
 
 impl TerminalManager {
+    /// Live PTY roots belonging to this thread.
+    pub fn process_roots(&self, thread_id: &str) -> Vec<u32> {
+        self.sessions
+            .lock_unpoisoned()
+            .values()
+            .filter(|session| session.thread_id == thread_id)
+            .filter_map(|session| session.pid)
+            .collect()
+    }
+
     /// Terminals and scripts that start in this process's environment.
     pub fn new(
         logs_dir: impl Into<PathBuf>,

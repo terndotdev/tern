@@ -6,6 +6,8 @@
 pub enum Section {
     /// The machine the thread runs on and its folder.
     Workspace,
+    /// CPU and resident memory of the thread's processes.
+    Resources,
     /// The branch, its pull request, the changes and the Git actions.
     Git,
     /// The scheduled tasks that run in the thread.
@@ -21,8 +23,9 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 8] = [
         Section::Workspace,
+        Section::Resources,
         Section::Git,
         Section::Automations,
         Section::Agents,
@@ -35,6 +38,7 @@ impl Section {
     pub fn key(self) -> &'static str {
         match self {
             Section::Workspace => "workspace",
+            Section::Resources => "resources",
             Section::Git => "git",
             Section::Automations => "automations",
             Section::Agents => "agents",
@@ -158,6 +162,7 @@ mod tests {
             shown,
             [
                 Section::Workspace,
+                Section::Resources,
                 Section::Git,
                 Section::Automations,
                 Section::Agents,

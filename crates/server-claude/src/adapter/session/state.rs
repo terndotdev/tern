@@ -161,6 +161,7 @@ pub(crate) struct PendingRequest {
 
 /// The query Claude runs for one native session (`ClaudeLiveQueryContext`).
 pub(crate) struct LiveQuery {
+    pub pid: Arc<std::sync::atomic::AtomicU32>,
     /// Which query this is ([`State::next_query`]).
     pub number: u64,
     pub native_thread_id: String,

@@ -68,7 +68,7 @@ pub fn heading_summary(section: Section, summary: Option<String>, folded: bool) 
     summary.filter(|summary| {
         !summary.is_empty()
             && section != Section::Limits
-            && (folded || section != Section::Workspace)
+            && (folded || !matches!(section, Section::Workspace | Section::Resources))
     })
 }
 

@@ -15,6 +15,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -40,6 +41,10 @@ pub trait Host: Sized + 'static {
     /// The sections that show and have something to show, in order, each
     /// with its rows and the summary its heading carries when it has one.
     fn panel_sections(&self, cx: &mut Context<Self>) -> Vec<(Section, Option<String>, AnyElement)>;
+    /// A description that follows the folded summary, if it needs one.
+    fn summary_tooltip(&self, _section: Section, _cx: &App) -> Option<String> {
+        None
+    }
     /// Opens or closes the panel, as the button does.
     fn toggle_panel(&mut self, cx: &mut Context<Self>);
     /// Opens or closes the panel, as the popover asks.
@@ -237,7 +242,18 @@ fn card<H: Host>(host: &H, popover: bool, window: &mut Window, cx: &mut Context<
                 .children(sections.into_iter().enumerate().map(
                     |(index, (section, summary, body))| {
                         let is_folded = folded.is_folded(section);
-                        render_section::<H>(section, summary, body, is_folded, index > 0, cx)
+                        let tooltip = is_folded
+                            .then(|| host.summary_tooltip(section, cx))
+                            .flatten();
+                        render_section::<H>(
+                            section,
+                            summary,
+                            body,
+                            is_folded,
+                            index > 0,
+                            tooltip,
+                            cx,
+                        )
                     },
                 ))
                 .into_any_element()
@@ -267,6 +283,7 @@ fn render_section<H: Host>(
     body: AnyElement,
     folded: bool,
     divided: bool,
+    tooltip: Option<String>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -311,6 +328,9 @@ fn render_section<H: Host>(
                 )
             },
         )
+        .when_some(tooltip, |heading, tooltip| {
+            heading.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        })
         .on_click(move |_, _, cx| {
             H::update_section_choices(cx, |sections| sections.set_folded(section, !folded))
         });
@@ -341,6 +361,7 @@ fn section_title(section: Section, cx: &App) -> &'static str {
     let t = t(cx);
     match section {
         Section::Workspace => t.section_workspace,
+        Section::Resources => t.section_resources,
         Section::Git => t.section_git,
         Section::Automations => t.section_automations,
         Section::Agents => t.section_agents,

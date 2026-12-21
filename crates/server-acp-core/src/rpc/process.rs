@@ -130,7 +130,7 @@ impl AgentProcess {
     }
 
     pub fn pid(&self) -> Option<u32> {
-        self.pid
+        self.pid.filter(|_| self.exit.borrow().is_none())
     }
 
     /// The end of what the agent wrote to stderr.

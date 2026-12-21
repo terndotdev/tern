@@ -1,6 +1,7 @@
 //! The live query's frames, read in order (`openQuery`'s `querySession.messages` loop), and what
 //! the SDK asks of the session while it runs.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 
 use serde_json::Value;
@@ -16,6 +17,7 @@ use crate::usage::{limits, tokens};
 /// What the SDK asks of a query: the CLI's start, tool requests, MCP forms, dialogs and
 /// hooks, each answered by the session ([`super::requests`]).
 pub(crate) struct Callbacks {
+    pub pid: Arc<AtomicU32>,
     pub session: Weak<Session>,
 }
 
@@ -42,6 +44,9 @@ impl QueryCallbacks for Callbacks {
             .session
             .upgrade()
             .is_some_and(|session| !session.lock().closed);
+        if open {
+            self.pid.store(pid, Ordering::Relaxed);
+        }
         Box::pin(async move {
             if open {
                 tracing::debug!(pid, "Claude Code started");
