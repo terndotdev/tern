@@ -110,8 +110,11 @@ pub fn shown_percent(used_percent: f64) -> f64 {
 /// [`URGENT_PERCENT`]) and what its use projected at the reset says
 /// ([`RUNS_OUT_PERCENT`], [`RUNS_OUT_FAST_PERCENT`]). The share used is a
 /// floor, so a window nearly spent stays urgent however slowly it got there.
-/// Without a pace, or early in the window, only the share used counts. The
-/// share used goes by [`shown_percent`], so the color and the number agree.
+/// The projection counts only while use runs [`Standing::Ahead`] of the pace,
+/// so a window used about evenly, which [`Standing::On`] calls on pace, is
+/// not colored as running out. Without a pace, or early in the window, only
+/// the share used counts. The share used goes by [`shown_percent`], so the
+/// color and the number agree.
 pub fn status(used_percent: f64, pace: Option<&Pace>) -> Status {
     used_status(used_percent).max(projected_status(pace))
 }
@@ -134,7 +137,8 @@ fn used_status(used_percent: f64) -> Status {
 }
 
 fn projected_status(pace: Option<&Pace>) -> Status {
-    match pace.and_then(Pace::projected_percent) {
+    let ahead = pace.filter(|pace| matches!(pace.standing(), Standing::Ahead(_)));
+    match ahead.and_then(Pace::projected_percent) {
         Some(projected) if projected >= RUNS_OUT_FAST_PERCENT => Status::Urgent,
         Some(projected) if projected >= RUNS_OUT_PERCENT => Status::Warning,
         _ => Status::Ok,
@@ -302,8 +306,13 @@ mod tests {
             (82., 42., Status::Urgent, true),
             // 75% at the reset: room to spare.
             (41., 55., Status::Ok, false),
-            // Exactly the thresholds.
-            (50., 50., Status::Warning, true),
+            // Projected at 100% or a little over but on pace, within five
+            // points of it: used about evenly, so not running out.
+            (50., 50., Status::Ok, false),
+            (48., 45., Status::Ok, false),
+            (55., 50., Status::Ok, false),
+            // Just past the band, and exactly the urgent projection.
+            (56., 50., Status::Warning, true),
             (60., 40., Status::Urgent, true),
             (80., 90., Status::Warning, false),
             (90., 95., Status::Urgent, false),
