@@ -9,10 +9,10 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use tern_server_provider::AdapterError;
 use tern_server_provider::adapter_error::{self, Cause, Tagged};
-use tern_server_provider::custom_skills;
 use tern_server_provider::event::ProviderEvent;
 use tern_server_provider::ids;
 use tern_server_provider::model_options::ModelSelection;
+use tern_server_provider::{custom_hooks, custom_skills};
 
 use super::prompt;
 use super::state::{ActiveTurn, Assistant, LiveQuery};
@@ -489,10 +489,16 @@ impl Session {
         let cwd = runtime_policy["cwd"].as_str();
         let thread_id = input["threadId"].as_str().unwrap_or_default();
         let (mcp_session, device_tools) = self.mcp_session(thread_id);
-        let overrides = options::mcp_query_overrides(
+        let mut overrides = options::mcp_query_overrides(
             mcp_session.as_ref(),
             policy::sandbox_kind(runtime_policy) == Some("readOnly"),
             query_policy.allowed_tools.as_deref(),
+        );
+        options::with_custom_hooks(
+            &mut overrides,
+            self.host
+                .custom_hooks_root()
+                .and_then(|root| custom_hooks::read_claude(&root)),
         );
         let policy_key = policy::effective_query_policy_key(
             query_policy,

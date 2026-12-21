@@ -55,6 +55,10 @@ pub struct CodexHost {
     pub publish_account: PublishAccount,
     /// The skill folders each app-server gets beside its own (`crate::skill_roots`).
     pub skill_roots: Vec<std::path::PathBuf>,
+    /// The folder of the hooks the user writes in tern
+    /// (`tern_server_provider::custom_hooks::root`), whose Codex hooks each thread's config
+    /// carries. `None` where there is none.
+    pub hooks_root: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -270,7 +274,8 @@ impl Adapter {
         mut input: Value,
         capabilities: Value,
     ) -> Result<Arc<dyn SessionRuntime>, AdapterError> {
-        let thread_config = thread_config::ThreadConfig::from_session(&mut input);
+        let thread_config = thread_config::ThreadConfig::from_session(&mut input)
+            .with_hooks(self.host.hooks_root.clone());
         let id = required(&input, "providerSessionId")?.to_owned();
         let cwd = required(&input["runtimePolicy"], "cwd")?;
         let process = if shadow::reserved(&instance) {

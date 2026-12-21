@@ -131,6 +131,7 @@ async fn the_first_turn_after_selection_uses_the_new_registration() {
             }),
             publish_account: Arc::new(|_, _| {}),
             skill_roots: Vec::new(),
+            hooks_root: None,
         },
         sink,
     );

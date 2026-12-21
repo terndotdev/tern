@@ -205,7 +205,7 @@ fn values(value: &Value) -> impl Iterator<Item = &Value> {
 
 /// `requiredScopesForServerSettingsPatch`.
 fn settings_patch(patch: &Value) -> Vec<String> {
-    let (mut settings, mut providers, mut access) = (false, false, false);
+    let (mut settings, mut providers, mut access, mut hooks) = (false, false, false, false);
     for key in patch.as_object().into_iter().flat_map(Map::keys) {
         match key.as_str() {
             "requireConnectDeviceApproval" | "enablePreviewTunnel" => access = true,
@@ -214,6 +214,9 @@ fn settings_patch(patch: &Value) -> Vec<String> {
             "enableAgentMacAppAccess" => (settings, access) = (true, true),
             "providers" | "providerInstances" | "usageLimitSources" | "textGenerators"
             | "secretProviders" | "mcpServers" => providers = true,
+            // tern's own: a hook runs any command on this machine in every agent session, so it
+            // asks what an MCP server and a project script each ask.
+            "customHooks" => (providers, hooks) = (true, true),
             _ => settings = true,
         }
     }
@@ -242,7 +245,7 @@ fn settings_patch(patch: &Value) -> Vec<String> {
     if access {
         required.push(ACCESS_WRITE.to_owned());
     }
-    if scripts {
+    if scripts || hooks {
         required.push(ORCHESTRATION_OPERATE.to_owned());
     }
     required
@@ -341,6 +344,22 @@ mod tests {
             missing("server.updateSettings", Some(&patch), &settings),
             Some(ACCESS_WRITE.into())
         );
+    }
+
+    #[test]
+    fn hooks_need_provider_management_and_orchestration() {
+        let patch = json!({ "patch": { "customHooks": { "h": null } } });
+        let check = |scopes: &[&str]| missing("server.updateSettings", Some(&patch), &held(scopes));
+        assert_eq!(check(&[SETTINGS_WRITE]), Some(PROVIDERS_MANAGE.into()));
+        assert_eq!(
+            check(&[SETTINGS_WRITE, PROVIDERS_MANAGE]),
+            Some(ORCHESTRATION_OPERATE.into())
+        );
+        assert_eq!(
+            check(&[ORCHESTRATION_OPERATE]),
+            Some(PROVIDERS_MANAGE.into())
+        );
+        assert_eq!(check(&[PROVIDERS_MANAGE, ORCHESTRATION_OPERATE]), None);
     }
 
     #[test]

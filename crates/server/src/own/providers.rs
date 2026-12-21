@@ -15,6 +15,7 @@
 //! The registry starts with own mode ([`Providers::start`], `start`); until then the list is
 //! empty and the setup methods say so.
 
+mod hooks;
 pub(super) mod shadow;
 pub(crate) mod skills;
 mod start;

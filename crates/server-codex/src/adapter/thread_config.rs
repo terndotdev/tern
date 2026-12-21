@@ -1,7 +1,10 @@
 //! App-server configuration for one application thread. The prepared MCP
 //! session belongs to the application thread that opened this adapter session.
 
+use std::path::PathBuf;
+
 use serde_json::{Map, Value, json};
+use tern_server_provider::custom_hooks;
 use tern_server_wire::own_tools;
 
 use crate::Session;
@@ -16,6 +19,8 @@ const AGENT_TOOL_TIMEOUT_SECS: u64 = 65 * 60;
 pub(super) struct ThreadConfig {
     thread: Option<String>,
     mcp: Value,
+    /// The folder of the hooks the user writes in tern (`CodexHost::hooks_root`).
+    hooks_root: Option<PathBuf>,
 }
 
 impl ThreadConfig {
@@ -25,7 +30,16 @@ impl ThreadConfig {
             .as_object_mut()
             .and_then(|fields| fields.shift_remove("mcpSession"))
             .unwrap_or_default();
-        Self { thread, mcp }
+        Self {
+            thread,
+            mcp,
+            hooks_root: None,
+        }
+    }
+
+    pub(super) fn with_hooks(mut self, root: Option<PathBuf>) -> Self {
+        self.hooks_root = root;
+        self
     }
 
     pub(super) async fn for_thread(
@@ -41,7 +55,17 @@ impl ThreadConfig {
             .ok()
             .and_then(|value| value["config"]["mcp_servers"].as_object().cloned())
             .unwrap_or_default();
-        self.settings(thread, &stdio)
+        let mut config = self.settings(thread, &stdio);
+        // Read as each thread starts or resumes, so a new thread runs the hooks saved last. They
+        // carry the trust Codex asks of a hook, and run beside the hooks of Codex's own layers.
+        if let Some(hooks) = self
+            .hooks_root
+            .as_deref()
+            .and_then(custom_hooks::read_codex)
+        {
+            config.insert("hooks".into(), Value::Object(hooks));
+        }
+        config
     }
 
     fn settings(&self, thread: &str, stdio: &Map<String, Value>) -> Map<String, Value> {

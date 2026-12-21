@@ -468,6 +468,7 @@ impl Shared {
                 std::iter::once(probe::compact()).chain(commands.into_iter().flatten()),
             ),
             skills: skills::discover(&self.settings.claude_home, &self.host.state_dir),
+            hooks: skills::hooks(&self.settings.claude_home),
         };
         let capabilities = match found {
             Ok(capabilities) => capabilities,

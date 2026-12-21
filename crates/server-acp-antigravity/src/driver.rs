@@ -25,6 +25,11 @@ pub struct AntigravityFlavorDriver {
     /// directory while it holds one: agy reads the `.agents/skills` in it. `None` where there is
     /// none.
     pub custom_skills_root: Option<PathBuf>,
+    /// The folder of the hooks the user writes in tern
+    /// (`tern_server_provider::custom_hooks::root`), whose Antigravity folder a session takes as
+    /// an additional directory while it holds a hook: agy reads the `.agents/hooks.json` in it as
+    /// a workspace's. `None` where there is none.
+    pub custom_hooks_root: Option<PathBuf>,
 }
 
 impl FlavorDriver for AntigravityFlavorDriver {
@@ -51,7 +56,8 @@ impl FlavorDriver for AntigravityFlavorDriver {
             self.attachments_dir.display().to_string(),
             self.server_version.clone(),
         )
-        .with_custom_skills(self.custom_skills_root.clone());
+        .with_custom_skills(self.custom_skills_root.clone())
+        .with_custom_hooks(self.custom_hooks_root.clone());
         Some((local, Arc::new(flavor)))
     }
 }

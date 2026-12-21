@@ -54,7 +54,7 @@ A Claude Code process keeps the config folder it started with. So `tern-server`'
   | The user's own content, when the default home has it | `CLAUDE.md`, `settings.json`, `keybindings.json`, `skills`, `agents`, `commands`, `plugins`, `output-styles` |
   | What `--resume` reads, made in the default home when missing | `projects`, `session-env`, `file-history`, `shell-snapshots`, `todos`, `plans`, `tasks`, `paste-cache` |
 
-  The skills the user writes in tern are not in `skills`: Claude gets them as an additional directory in every folder, so tern never writes them into the default home ([server](server.md#how-tern-runs-it), "Skills").
+  The skills the user writes in tern are not in `skills`: Claude gets them as an additional directory in every folder, so tern never writes them into the default home ([server](server.md#how-tern-runs-it), "Skills"). Likewise the hooks the user writes in tern are not in `settings.json`: every query gets them in its flag settings, beside the hooks of the linked `settings.json` ([server](server.md#how-tern-runs-it), "Hooks").
 
   Everything else, `.claude.json` first, is the folder's own. So **MCP servers added with `claude mcp add` at user or local scope are not shared**: Claude Code keeps them in `.claude.json`, beside the identity. Those of a project's `.mcp.json` and of plugins are. tern links what is missing again before each switch, so content added to the default home later is shared too, and it never replaces an entry the folder has of its own.
 - **Adding an account from the app.** "계정 추가" in Claude Code's card (`tern_providers::claude_add`):

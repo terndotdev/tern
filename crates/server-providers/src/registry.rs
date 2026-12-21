@@ -33,6 +33,9 @@ struct Presentation {
     default_name: Option<&'static str>,
     /// [`Metadata::receives_custom_skills`](crate::driver::Metadata::receives_custom_skills).
     receives_custom_skills: bool,
+    /// Whether the server hands the driver's sessions the hooks written in its settings
+    /// (`customHooks`), as `tern_protocol::hooks::AGENTS` lists it.
+    receives_custom_hooks: bool,
 }
 
 const PRESENTATION_KEYS: [&str; 2] = ["displayName", "accentColor"];
@@ -55,6 +58,9 @@ impl Presentation {
         };
         if self.receives_custom_skills {
             object.insert("receivesCustomSkills".into(), Value::Bool(true));
+        }
+        if self.receives_custom_hooks {
+            object.insert("receivesCustomHooks".into(), Value::Bool(true));
         }
         for (index, key) in PRESENTATION_KEYS.iter().enumerate() {
             if self.current[index] == self.created[index] {
@@ -461,6 +467,7 @@ impl Registry {
             default_name: (!driver.metadata().snapshot_omits_display_name)
                 .then_some(driver.metadata().display_name),
             receives_custom_skills: driver.metadata().receives_custom_skills,
+            receives_custom_hooks: tern_protocol::hooks::agent(driver.kind()).is_some(),
         }));
         // Followed before it starts, so its first check is not missed.
         let follow = tokio::spawn(follow_instance(

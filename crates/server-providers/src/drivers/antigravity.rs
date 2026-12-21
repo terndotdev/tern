@@ -656,6 +656,8 @@ impl Core {
                 seconds: timeout.as_secs(),
             });
         let text_generation = matches!(probe, Probe::Ready { .. }) && self.text_generation();
+        self.status
+            .set_hooks(global_hooks(self.profile_directory()));
         let draft = self
             .status
             .apply_check(before, &probe, text_generation, defer_failure);
@@ -664,6 +666,17 @@ impl Core {
         }
         self.stamp(draft)
     }
+}
+
+/// The hooks agy runs from the global `hooks.json` of `profile`, its `--gemini-dir`, in every
+/// workspace. tern's own reach a session as a workspace's instead
+/// (`tern_server_provider::custom_hooks`), so they are not among them.
+fn global_hooks(profile: &Path) -> Vec<Value> {
+    std::fs::read_to_string(profile.join("config").join("hooks.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .map(|file| tern_server_provider::custom_hooks::listed_antigravity(&file))
+        .unwrap_or_default()
 }
 
 /// `isAntigravityTextGenerationAvailable` on `profile`.

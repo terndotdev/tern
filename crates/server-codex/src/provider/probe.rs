@@ -63,6 +63,8 @@ pub struct ProbeSnapshot {
     pub daybreak_enabled: Option<bool>,
     pub cyber_unavailable: bool,
     pub skills: Vec<Value>,
+    /// The hooks Codex runs from its own layers (`parse_hooks`).
+    pub hooks: Vec<Value>,
 }
 
 /// How a probe's app-server starts.
@@ -309,6 +311,46 @@ async fn chatgpt_models(
     }
 }
 
+/// The hooks of a `hooks/list` answer that Codex runs: on, and trusted or managed, from any layer
+/// but the session's, where tern's own go (`tern_server_provider::custom_hooks`). Each is named by
+/// its event as the hooks files write it, such as `PreToolUse`.
+pub fn parse_hooks(response: &Value) -> Vec<Value> {
+    let mut hooks: Vec<Value> = Vec::new();
+    let listed = response["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| entry["hooks"].as_array().into_iter().flatten());
+    for hook in listed {
+        let runs = hook["enabled"] != json!(false)
+            && matches!(hook["trustStatus"].as_str(), Some("trusted" | "managed"))
+            && hook["source"] != "sessionFlags";
+        let (Some(event), Some(command)) = (hook["eventName"].as_str(), hook["command"].as_str())
+        else {
+            continue;
+        };
+        if !runs || command.is_empty() {
+            continue;
+        }
+        let mut chars = event.chars();
+        let event: String = chars
+            .next()
+            .map(|first| first.to_uppercase().chain(chars).collect())
+            .unwrap_or_default();
+        let mut row = json!({ "event": event, "command": command });
+        if let Some(matcher) = hook["matcher"]
+            .as_str()
+            .filter(|matcher| !matcher.is_empty())
+        {
+            row["matcher"] = json!(matcher);
+        }
+        if !hooks.contains(&row) {
+            hooks.push(row);
+        }
+    }
+    hooks
+}
+
 /// `parseCodexSkillsListResponse`: the skills of `cwd`, else every listed folder's.
 pub fn parse_skills(response: &Value, cwd: &str) -> Vec<Value> {
     let entries = response["data"].as_array().cloned().unwrap_or_default();
@@ -409,6 +451,11 @@ pub async fn probe(
         None,
         client.request("skills/list", json!({ "cwds": [cwd_text] })),
     );
+    let hooks = within(
+        deadline,
+        None,
+        client.request("hooks/list", json!({ "cwds": [cwd_text] })),
+    );
     let codex_home = PathBuf::from(opened.initialize["codexHome"].as_str().unwrap_or_default());
     let listed = async {
         if account["account"]["type"] == "chatgpt" {
@@ -443,12 +490,21 @@ pub async fn probe(
         };
         (config, native, rate_limits)
     };
-    let (skills, listed, (config, native_usage, rate_limits)) =
-        tokio::join!(skills, listed, config_and_usage);
+    let (skills, hooks, listed, (config, native_usage, rate_limits)) =
+        tokio::join!(skills, hooks, listed, config_and_usage);
     let models = listed.map_err(failed)?;
     let skills = match skills {
         Some(Ok(response)) => parse_skills(&response, &cwd_text),
         Some(Err(error)) => return Err(failed(error)),
+        None => Vec::new(),
+    };
+    // A Codex that predates `hooks/list` only lists none.
+    let hooks = match hooks {
+        Some(Ok(response)) => parse_hooks(&response),
+        Some(Err(error)) => {
+            tracing::debug!(%error, "Codex did not list its hooks.");
+            Vec::new()
+        }
         None => Vec::new(),
     };
     let api_key = account["account"]["type"] == "apiKey";
@@ -468,6 +524,7 @@ pub async fn probe(
                 .as_ref()
                 .is_none_or(|config| config["features"]["api_key_cyber_access_programs"] == false),
         skills,
+        hooks,
         account,
     })
 }
@@ -508,6 +565,27 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_hooks_codex_runs_from_its_own_layers_are_listed() {
+        let hook = |source: &str, trust: &str, command: &str| {
+            json!({ "eventName": "preToolUse", "matcher": "^Bash$", "command": command,
+                    "source": source, "trustStatus": trust, "enabled": true })
+        };
+        let mut off = hook("user", "trusted", "off");
+        off["enabled"] = json!(false);
+        let response = json!({ "data": [{ "cwd": "/srv", "hooks": [
+            hook("user", "trusted", "a"), hook("system", "managed", "b"),
+            hook("user", "untrusted", "c"), hook("sessionFlags", "trusted", "d"), off,
+        ]}, { "cwd": "/other", "hooks": [hook("user", "trusted", "a")] }]});
+        assert_eq!(
+            parse_hooks(&response),
+            [
+                json!({ "event": "PreToolUse", "matcher": "^Bash$", "command": "a" }),
+                json!({ "event": "PreToolUse", "matcher": "^Bash$", "command": "b" }),
+            ]
+        );
+    }
 
     #[test]
     fn skills_read_from_the_asked_folder_with_their_interface_names() {

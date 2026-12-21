@@ -53,6 +53,7 @@ const APPLIED: &[&str] = &[
     "sourceControlWriterModelSelection",
     "mcpServers",
     "customSkills",
+    "customHooks",
     "defaultModelSelection",
     "fallbackModelSelection",
     "defaultRuntimeMode",
@@ -425,11 +426,12 @@ impl Settings {
             );
         }
 
-        // Each replaces its entries whole, by name, by its own rules.
+        // Each replaces its entries whole, by name or id, by its own rules.
         type Entries = fn(&Value, &Value) -> Result<Value, String>;
         for (key, apply) in [
             ("mcpServers", mcp_servers::servers as Entries),
             ("customSkills", tern_protocol::skills::apply_patch),
+            ("customHooks", tern_protocol::hooks::apply_patch),
         ] {
             if let Some(patch) = patch.get(key) {
                 let entries = apply(&current[key], patch).map_err(|cause| invalid(&cause))?;

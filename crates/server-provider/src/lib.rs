@@ -19,7 +19,8 @@
 //!   [`subagent_projection`] and
 //!   [`model_options`] (a model selection against its options); [`js`] reads strings as
 //!   JavaScript does, and [`semver`] compares versions as upstream does.
-//! - [`custom_skills`]: the skills the user writes in tern, on disk where the agents read them.
+//! - [`custom_skills`]: the skills the user writes in tern, on disk where the agents read them;
+//!   [`custom_hooks`]: the hooks the user writes in tern, in each agent's format.
 //! - [`registry`]: which adapter runs each instance, and the one that refuses a driver tern does
 //!   not run.
 
@@ -27,6 +28,7 @@ pub mod adapter;
 pub mod adapter_error;
 pub mod attachment_prompt;
 pub mod cli_args;
+pub mod custom_hooks;
 pub mod custom_skills;
 pub mod error;
 pub mod event;

@@ -152,6 +152,40 @@ async fn custom_prices_require_the_settings_scopes() -> TestResult {
 }
 
 #[tokio::test]
+async fn hooks_need_the_scopes_of_mcp_servers_and_project_scripts() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let own = Own::open(dir.path(), dir.path())?;
+    let port = serve_on_loopback(own.clone()).await?.port();
+    let patch = json!({ "patch": { "customHooks": { "log": {
+        "event": "beforeTool", "command": "true", "timeout": 30
+    }}}});
+    for (id, (scopes, missing)) in (1..).zip([
+        (&["settings:write"][..], "providers:manage"),
+        (&["providers:manage"][..], "orchestration:operate"),
+        (&["orchestration:operate"][..], "providers:manage"),
+    ]) {
+        let scopes: Vec<String> = scopes.iter().map(|&scope| scope.to_owned()).collect();
+        let mut socket = open(&own, port, &scopes).await?;
+        let failure = call(&mut socket, id, UPDATE_SETTINGS, &patch).await?;
+        assert_eq!(failure["_tag"], "Failure", "{failure}");
+        assert_eq!(
+            failure["cause"][0]["error"]["requiredPermission"], missing,
+            "{failure}"
+        );
+    }
+    assert_eq!(own.settings.current()["customHooks"], json!({}));
+    let scopes = [
+        "providers:manage".to_owned(),
+        "orchestration:operate".to_owned(),
+    ];
+    let mut socket = open(&own, port, &scopes).await?;
+    let updated = call(&mut socket, 9, UPDATE_SETTINGS, &patch).await?;
+    assert_eq!(updated["_tag"], "Success", "{updated}");
+    assert_eq!(updated["value"]["customHooks"]["log"]["command"], "true");
+    Ok(())
+}
+
+#[tokio::test]
 async fn refuses_what_upstream_refuses() -> TestResult {
     let fixture: Fixture = serde_json::from_str(FIXTURE)?;
     assert!(!fixture.cases.is_empty(), "scopes.json holds no cases");

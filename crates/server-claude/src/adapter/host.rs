@@ -64,6 +64,13 @@ pub trait ClaudeHost: Send + Sync {
         None
     }
 
+    /// The folder of the hooks the user writes in tern
+    /// (`tern_server_provider::custom_hooks::root`), whose Claude hooks every query starts with.
+    /// `None` where there is none.
+    fn custom_hooks_root(&self) -> Option<PathBuf> {
+        None
+    }
+
     /// `resolveAttachmentPath`: a saved attachment's file, or `None` when its id does not
     /// resolve inside the attachments folder.
     fn resolve_attachment_path(&self, attachment: &Value) -> Option<String>;
