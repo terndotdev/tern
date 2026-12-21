@@ -803,10 +803,11 @@ fn fits(place: Size<Pixels>, size: Size<Pixels>) -> bool {
 
 /// Whether a still asked for `part` of a page `tall` CSS pixels tall holds
 /// that part as the page is drawn: the web view gave all of it, had the page
-/// laid out over all of it as it was taken (`room`), at that height, with its
-/// images in. A still taken before the web view caught up with the page's
-/// height holds the page down to where the web view ended, and is blank
-/// below.
+/// laid out over all of it as it was taken (`room`), as wide as the part, at
+/// that height, with its images in. A still taken before the web view caught
+/// up with the page's height holds the page down to where the web view ended,
+/// and is blank below. One taken before it caught up with the frame's width
+/// holds the page as laid out at another width, cut to this one.
 fn holds(part: Frame, still: &Still, room: &Room, tall: f32) -> bool {
     // The page measures itself in whole pixels, rounded up from where it
     // lays itself out, in fractions of one.
@@ -817,7 +818,7 @@ fn holds(part: Frame, still: &Still, room: &Room, tall: f32) -> bool {
         && near(given.y, part.y)
         && near(given.width, part.width)
         && near(given.height, part.height)
-        && part.x + part.width <= room.width + NEAR
+        && near(part.x + part.width, room.width)
         && part.y + part.height <= room.height + NEAR
         && near(room.page.clamp(SHORTEST, TALLEST), tall)
         && room.drawn
@@ -920,6 +921,17 @@ mod tests {
             ..room(1_221., 1_221.)
         };
         assert!(!holds(WHOLE, &still(WHOLE), &loading, 1_221.));
+    }
+
+    #[test]
+    fn a_still_of_the_page_laid_out_at_another_width_holds_no_page() {
+        // The web view still had the page at the 1,280 points it starts at,
+        // where its columns sit side by side and it is as tall as the frame.
+        let wide = Room {
+            width: 1_280.,
+            ..room(1_221., 1_221.)
+        };
+        assert!(!holds(WHOLE, &still(WHOLE), &wide, 1_221.));
     }
 
     #[test]
