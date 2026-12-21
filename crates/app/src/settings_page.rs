@@ -76,6 +76,7 @@ enum Section {
     Ai,
     UsageLimits,
     Shortcuts,
+    About,
 }
 
 /// One setting, or one row of the shortcuts.
@@ -136,10 +137,13 @@ enum Item {
     ClaudeAccounts,
     /// The command at this index of [`crate::keymap::SHORTCUTS`].
     Shortcut(usize),
+    /// tern's version and its update button, which `tern-updater-view`
+    /// draws.
+    Version,
 }
 
 impl Section {
-    const ALL: [Section; 19] = [
+    const ALL: [Section; 20] = [
         Section::Appearance,
         Section::Chat,
         Section::Sidebar,
@@ -159,6 +163,7 @@ impl Section {
         Section::Ai,
         Section::UsageLimits,
         Section::Shortcuts,
+        Section::About,
     ];
 
     fn title(self, cx: &App) -> &'static str {
@@ -183,6 +188,7 @@ impl Section {
             Section::Ai => t.section_ai,
             Section::UsageLimits => t.section_usage_limits,
             Section::Shortcuts => t.section_shortcuts,
+            Section::About => tern_updater_view::text::t(cx).section,
         }
     }
 
@@ -208,6 +214,7 @@ impl Section {
             Section::Ai => Lucide::Sparkles,
             Section::UsageLimits => Lucide::Gauge,
             Section::Shortcuts => Lucide::Keyboard,
+            Section::About => Lucide::Info,
         }
     }
 
@@ -233,6 +240,7 @@ impl Section {
             Section::Ai => t.section_ai_help,
             Section::UsageLimits => t.section_usage_limits_help,
             Section::Shortcuts => t.section_shortcuts_help,
+            Section::About => tern_updater_view::text::t(cx).section_help,
         }
     }
 
@@ -299,6 +307,7 @@ impl Section {
             Section::Shortcuts => (0..crate::keymap::SHORTCUTS.len())
                 .map(Item::Shortcut)
                 .collect(),
+            Section::About => vec![Item::Version],
         }
     }
 }
@@ -334,7 +343,7 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
                 Section::UsageLimits,
             ],
         ),
-        (t.group_help, &[Section::Shortcuts]),
+        (t.group_help, &[Section::Shortcuts, Section::About]),
     ]
 }
 
@@ -503,6 +512,10 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
         Item::Hooks => {
             let t = custom_hooks::text(cx);
             [t.title, t.help, t.keywords]
+        }
+        Item::Version => {
+            let t = tern_updater_view::text::t(cx);
+            [t.version, t.section_help, t.version_keywords]
         }
         Item::AutoSwitchClaude => [
             providers_text(cx).accounts.auto_switch,
@@ -1256,6 +1269,20 @@ impl SettingsPage {
             Item::GitCli => return self.git_cli.clone().into_any_element(),
             Item::DockerCli => return self.docker_cli.clone().into_any_element(),
             Item::NodePath => return self.node.clone().into_any_element(),
+            // Where the update stands changes under it, so its help is
+            // written as it draws.
+            Item::Version => {
+                let phase = crate::updater::phase(cx);
+                let help = tern_updater_view::version_help(phase, crate::updater::running(), cx);
+                let button = tern_updater_view::version_button(phase, cx)
+                    .on_click(|_, window, cx| crate::updater::act(window, cx));
+                return tern_ui::look::setting_row(
+                    label,
+                    Some(StyledText::new(help)),
+                    button.into_any_element(),
+                    cx,
+                );
+            }
             // The sections draw these themselves.
             Item::Shortcut(_)
             | Item::ScheduledTasks

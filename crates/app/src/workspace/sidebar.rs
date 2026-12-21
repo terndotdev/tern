@@ -793,6 +793,15 @@ impl Workspace {
                 .disabled(!connected)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_archive(window, cx))),
             )
+            // Upstream's update pill, at the row's end once there is a
+            // release to get.
+            .children(
+                tern_updater_view::sidebar_button(crate::updater::phase(cx), cx).map(|button| {
+                    div()
+                        .ml_auto()
+                        .child(button.on_click(|_, window, cx| crate::updater::act(window, cx)))
+                }),
+            )
     }
 
     /// Upstream's Back button on a utility page (`SidebarMenuButton`): the
