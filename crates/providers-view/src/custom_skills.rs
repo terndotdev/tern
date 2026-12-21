@@ -329,17 +329,6 @@ fn agent_row(
 ) -> AnyElement {
     let t = text(cx);
     let theme = cx.theme();
-    let name = provider
-        .display_name
-        .clone()
-        .unwrap_or_else(|| provider.instance_id.clone());
-    let (status, color) = if !provider.enabled {
-        (t.turned_off, theme.muted_foreground)
-    } else if receives(provider) {
-        (t.reaches, theme.success)
-    } else {
-        (t.does_not_reach, theme.muted_foreground)
-    };
     let skills = listed(provider, saved);
     let count = if !skills.is_empty() {
         (t.skill_count)(skills.len())
@@ -348,48 +337,27 @@ fn agent_row(
     } else {
         t.no_skills.to_owned()
     };
-    h_flex()
-        .w_full()
-        .min_h(px(56.))
-        .gap_3()
-        .py_2p5()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().text_sm().font_medium().truncate().child(name))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(count),
-                        ),
-                )
-                .children((!skills.is_empty()).then(|| {
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .font_family(theme.mono_font_family.clone())
-                        .line_clamp(3)
-                        .child(skills.join(", "))
-                })),
-        )
-        .child(
-            div()
-                .flex_none()
-                .self_start()
-                .text_xs()
-                .text_color(color)
-                .child(status),
-        )
-        .into_any_element()
+    let names = (!skills.is_empty()).then(|| {
+        div()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .font_family(theme.mono_font_family.clone())
+            .line_clamp(3)
+            .child(skills.join(", "))
+            .into_any_element()
+    });
+    crate::agent_row::agent_row(
+        provider,
+        receives(provider),
+        crate::agent_row::Status {
+            turned_off: t.turned_off,
+            reaches: t.reaches,
+            does_not_reach: t.does_not_reach,
+        },
+        count,
+        names,
+        cx,
+    )
 }
 
 /// What a save came to, with why it failed in the server's words: the cause

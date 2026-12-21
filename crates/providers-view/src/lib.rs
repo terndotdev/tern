@@ -4,6 +4,7 @@
 //! the settings page's New threads, Skills and Hooks sections, and account emails
 //! masked until the cursor is over them.
 
+mod agent_row;
 pub mod custom_hooks;
 pub mod custom_skills;
 pub mod email;

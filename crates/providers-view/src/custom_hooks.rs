@@ -379,17 +379,6 @@ fn agents(cx: &App) -> AnyElement {
 fn agent_row(provider: &ServerProvider, cx: &App) -> AnyElement {
     let t = text(cx);
     let theme = cx.theme();
-    let name = provider
-        .display_name
-        .clone()
-        .unwrap_or_else(|| provider.instance_id.clone());
-    let (status, color) = if !provider.enabled {
-        (t.turned_off, theme.muted_foreground)
-    } else if receives(provider) {
-        (t.reaches, theme.success)
-    } else {
-        (t.does_not_reach, theme.muted_foreground)
-    };
     let count = if provider.hooks.is_empty() {
         t.no_hooks.to_owned()
     } else {
@@ -421,43 +410,16 @@ fn agent_row(provider: &ServerProvider, cx: &App) -> AnyElement {
                 .into_any_element()
         })
         .collect();
-    h_flex()
-        .w_full()
-        .min_h(px(56.))
-        .gap_3()
-        .py_2p5()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(
-                    // The status shares the name's line, so it lines up with the
-                    // name whether or not hooks follow under it.
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_sm()
-                                .font_medium()
-                                .truncate()
-                                .child(name),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(count),
-                        )
-                        .child(div().flex_1())
-                        .child(div().flex_none().text_xs().text_color(color).child(status)),
-                )
-                .children(own),
-        )
-        .into_any_element()
+    crate::agent_row::agent_row(
+        provider,
+        receives(provider),
+        crate::agent_row::Status {
+            turned_off: t.turned_off,
+            reaches: t.reaches,
+            does_not_reach: t.does_not_reach,
+        },
+        count,
+        own,
+        cx,
+    )
 }
