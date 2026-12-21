@@ -149,5 +149,6 @@
   "usageModelAliases": {},
   "mcpServers": {},
   "disabledSkills": [],
-  "customSkills": {}
+  "customSkills": {},
+  "customHooks": {}
 }
