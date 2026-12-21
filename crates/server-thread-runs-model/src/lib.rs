@@ -6,8 +6,9 @@
 //! (`turns::sessions`), when a streaming message reaches storage (`turns::stream`), what recovery
 //! decides of a thread's records after a restart or shutdown, with the cut work it notes and the
 //! events its reconcile builds (`turns::recovery`, `turns::recovery::reconcile`,
-//! `turns::restart_note`), and what rewinding a thread to a checkpoint decides
-//! (`turns::rollback`).
+//! `turns::restart_note`), whether and how a run a restart cut short is continued and when a
+//! continuation that failed to start starts again (`turns::continuation`), and what rewinding a
+//! thread to a checkpoint decides (`turns::rollback`).
 //!
 //! They build on the thread commands' decisions (`threads::plan`, `threads::decide`,
 //! `threads::stop`) and the turn shapes those hold (`turns::domain`, `turns::schemas`,

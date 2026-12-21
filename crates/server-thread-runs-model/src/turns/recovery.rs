@@ -488,7 +488,7 @@ pub fn cancelled_item(item: &Record, now: &str) -> Record {
 }
 
 /// The restart continuation effect of a run.
-fn continuation_id(run_id: &str) -> String {
+pub fn continuation_id(run_id: &str) -> String {
     format!("effect:restart-continuation:{run_id}")
 }
 
