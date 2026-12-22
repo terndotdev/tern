@@ -517,6 +517,12 @@ impl Accounts {
         self.accounts.iter().find(|account| account.id == id)
     }
 
+    /// The account `id` as the switch log names it.
+    pub fn name_of(&self, id: &str) -> String {
+        self.get(id)
+            .map_or_else(|| id.to_owned(), |account| account.name().to_owned())
+    }
+
     /// The accounts Claude can be switched to, those signed in to a folder,
     /// in the user's order.
     pub fn switchable(&self) -> Vec<Account> {

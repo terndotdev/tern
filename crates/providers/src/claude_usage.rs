@@ -9,9 +9,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tern_protocol::usage_limits::ClaudeCheckFailure;
+use tern_protocol::usage_limits::{CheckedClaudeAccount, ClaudeCheckFailure, UsageLimits};
 
 use crate::claude_accounts::{Account, Accounts};
+use crate::usage_limits;
 
 /// Why an account's limits could not be checked. None of them carries
 /// Claude Code's or the server's words, so nothing private reaches the
@@ -43,6 +44,24 @@ impl From<ClaudeCheckFailure> for CheckFailure {
     }
 }
 
+/// What the server's `answer` about `account` says, or why its limits were
+/// not read. Limits of another account are not this one's.
+pub fn checked_limits(
+    account: &Account,
+    answer: CheckedClaudeAccount,
+) -> Result<UsageLimits, CheckFailure> {
+    if let Some(failure) = answer.failure {
+        return Err(failure.into());
+    }
+    let other = |email: &String| {
+        (account.email.as_ref()).is_some_and(|kept| !kept.eq_ignore_ascii_case(email))
+    };
+    if answer.email.as_ref().is_some_and(other) {
+        return Err(CheckFailure::SignedOut);
+    }
+    answer.limits.ok_or(CheckFailure::Unavailable)
+}
+
 /// The accounts a refresh checks: every account signed in to a folder, in
 /// the user's order, but the one Claude runs with, `in_use`, which the
 /// server reads anyway.
@@ -61,6 +80,15 @@ struct Failed {
     failure: CheckFailure,
     /// When the reading the account had then was taken, if it had one.
     reading_at: Option<String>,
+}
+
+/// What came of taking in one account's check.
+#[derive(Debug, Default, PartialEq)]
+pub struct Taken {
+    /// The account with its new reading, to save.
+    pub save: Option<Account>,
+    /// What the switch log says of a check that failed.
+    pub log: Option<String>,
 }
 
 /// The checks a refresh runs: one per account per press, never two at once.
@@ -103,6 +131,52 @@ impl Checks {
             }
             None => {
                 self.failed.remove(id);
+            }
+        }
+    }
+
+    /// Takes in account `id`'s check with `in_use` the account Claude runs
+    /// with: records its limits in `accounts`, or notes why it failed, which
+    /// leaves its last reading showing as old.
+    pub fn take(
+        &mut self,
+        accounts: &mut Accounts,
+        in_use: Option<&str>,
+        id: &str,
+        result: Result<UsageLimits, CheckFailure>,
+    ) -> Taken {
+        match result {
+            Ok(limits) => {
+                // `record` leaves out a reading older than the one kept.
+                let mut changed = accounts.record(id, &limits);
+                changed |= accounts.record_comparison(id, &limits);
+                // One with windows for some models only says nothing new of
+                // what the row shows.
+                let measured = limits
+                    .windows
+                    .iter()
+                    .any(|window| usage_limits::scope(window).is_none());
+                let failure = (!measured).then_some(CheckFailure::Unavailable);
+                self.finished(id, accounts.get(id), failure);
+                Taken {
+                    save: changed.then(|| accounts.get(id).cloned()).flatten(),
+                    log: None,
+                }
+            }
+            // It became the one in use, which the server reads.
+            Err(_) if in_use == Some(id) => {
+                self.finished(id, accounts.get(id), None);
+                Taken::default()
+            }
+            Err(failure) => {
+                self.finished(id, accounts.get(id), Some(failure));
+                Taken {
+                    save: None,
+                    log: Some(format!(
+                        "checking the limits of {} failed: {failure:?}",
+                        accounts.name_of(id)
+                    )),
+                }
             }
         }
     }

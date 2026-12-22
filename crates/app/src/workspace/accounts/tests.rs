@@ -21,11 +21,14 @@ use tern_providers::claude_usage::CheckFailure;
 use tokio::sync::oneshot;
 
 use super::{
-    AccountError, Accounts, CLAUDE, Choice, Home, Phase, add, add_claude_account,
-    check_claude_accounts, finish_adding_claude, logic, profiles, store, switch_claude_account,
+    AccountError, Accounts, Choice, Home, Phase, add, add_claude_account, check_claude_accounts,
+    finish_adding_claude, logic, profiles, store, switch_claude_account,
 };
 use crate::prefs;
 use crate::workspace::{Links, Server, Workspace, test_support};
+
+/// The driver of Claude Code providers.
+const CLAUDE: &str = "claudeAgent";
 
 #[test]
 fn switching_moves_claude_to_the_accounts_folder() {

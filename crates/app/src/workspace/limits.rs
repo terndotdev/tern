@@ -441,7 +441,7 @@ const ANTIGRAVITY: &str = "antigravity";
 pub(super) fn watch_claude_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
     use tern_providers::claude_sign_in::{self, SignInWatch};
     cx.spawn(async move |this, cx| {
-        let mut watched: Option<super::accounts::Watched> = None;
+        let mut watched: Option<tern_providers::claude_homes::Watched> = None;
         let mut watch = SignInWatch::default();
         // The default home's account, read again when its file changes, and
         // `None` until it reads.

@@ -14,7 +14,9 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
+use tern_core::dirs;
 
+use crate::claude_accounts::AccountError;
 use crate::claude_sign_in;
 
 /// The folder in tern's folder that holds the accounts' folders.
@@ -118,6 +120,18 @@ pub fn valid_folder(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// Account folder `name` in `profiles`, refusing a name that is not one tern
+/// makes. `profiles` is `None` when the user's home folder is not known.
+pub fn profile_path(profiles: Option<&Path>, name: &str) -> Result<PathBuf, AccountError> {
+    if !valid_folder(name) {
+        return Err(AccountError::Failed(format!(
+            "{name} is not an account folder"
+        )));
+    }
+    let profiles = profiles.ok_or_else(|| AccountError::Failed(dirs::UNKNOWN.to_owned()))?;
+    Ok(profiles.join(name))
 }
 
 /// A name for a new folder, from when it is made.
