@@ -591,7 +591,9 @@ fn start(
     payload: Value,
 ) -> Result<stream::Start, stream::Stop> {
     let input = stream::Input::read(&payload).ok_or(stream::Stop::Input)?;
-    store.view(|snapshot| stream::start(snapshot, enrichment, &input))?
+    store
+        .view(|snapshot| stream::start(snapshot, enrichment, &input))
+        .map_err(|_| stream::Stop::Store)?
 }
 
 impl Upstream {

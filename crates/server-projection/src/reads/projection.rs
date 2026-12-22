@@ -21,7 +21,7 @@ use super::js;
 use crate::shell::rows::presented_shell_run_id;
 
 pub use tern_server_projection_model::projection::{
-    Projected, Projection, Record, Snapshot, fork_marker, inherited_fork, sort_messages_with,
+    Projected, Projection, Record, Snapshot, inherited_fork, sort_messages_with,
 };
 
 /// Why a projection cannot be read.

@@ -7,9 +7,9 @@
 use rusqlite::{OptionalExtension, Transaction};
 
 use tern_server_projection_model::thread_events::event;
-pub use tern_server_projection_model::thread_events::{
-    Event, MAX_REPLAY_BYTES, MAX_REPLAY_EVENTS, coalesce, encoded_bytes,
-};
+use tern_server_projection_model::thread_stream::ReplayStats;
+
+pub use tern_server_projection_model::thread_events::{Event, MAX_REPLAY_EVENTS, coalesce};
 
 /// `READ_PAGE_SIZE`.
 const PAGE: i64 = 500;
@@ -120,12 +120,6 @@ pub fn pruned_through(transaction: &Transaction<'_>) -> rusqlite::Result<i64> {
 }
 
 /// `getAgentReplayStats`.
-pub struct ReplayStats {
-    pub event_count: i64,
-    pub raw_payload_bytes: i64,
-    pub has_create_event: bool,
-}
-
 pub fn replay_stats(
     transaction: &Transaction<'_>,
     thread_id: &str,

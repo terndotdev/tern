@@ -4,7 +4,8 @@
 //!
 //! The stream reads a [`Feed`], own mode's database. Where Rust cannot answer exactly, the
 //! stream [`Stop`]s, and its [`Link`] ends the call with upstream's error for the reason
-//! (`own::shell::stream_end`).
+//! (`own::shell::stream_end`). The payload it reads, whether a resume can be replayed, the
+//! project shells it sends and why it stops are `tern-server-projection-model`'s `shell::stream`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -17,98 +18,18 @@ use super::events::{self, Aggregate, Event};
 use super::items::{self, Buffer, Dedupe, ProjectShell, Skip};
 use super::project::{self, Project};
 use super::rows::{self, Filter, Location};
-use super::thread::Unported;
 use crate::enrich::{Available, Change, Enrichment};
+use tern_server_projection_model::shell::stream::{
+    can_resume, found_identities, known_shells, refreshed,
+};
 use tern_server_store::db::Database;
 use tern_server_store::{ReadError, Snapshot, Source};
 
-/// `SHELL_RESUME_MAX_GAP`.
-const RESUME_MAX_GAP: i64 = 1_000;
-/// `SHELL_REPLAY_PAYLOAD_BUDGET_BYTES`.
-const REPLAY_PAYLOAD_BUDGET: i64 = 8 * 1024 * 1024;
+pub use tern_server_projection_model::shell::stream::{Input, Stop};
+
 /// `Stream.groupedWithin(64, Duration.millis(25))` over enrichment changes.
 const REFRESH_GROUP: usize = 64;
 const REFRESH_WINDOW: Duration = Duration::from_millis(25);
-
-/// `OrchestrationV2SubscribeShellInput`, as far as Rust answers it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Input {
-    pub after_sequence: Option<i64>,
-    pub http_snapshot_fallback: bool,
-    pub known_project_identities: Option<String>,
-    pub request_completion_marker: bool,
-}
-
-impl Input {
-    /// `None` for a payload upstream refuses, and for the trims Rust does not port
-    /// (`omitIdleSubagents`, `omitOlderSettled`).
-    pub fn read(payload: &Value) -> Option<Self> {
-        let object = payload.as_object()?;
-        let after_sequence = match object.get("afterSequence") {
-            None => None,
-            // `NonNegativeInt`: a safe integer, zero or more.
-            Some(value) => Some(
-                value
-                    .as_i64()
-                    .filter(|n| (0..=9_007_199_254_740_991).contains(n))?,
-            ),
-        };
-        let http_snapshot_fallback = match object.get("httpSnapshotFallback") {
-            None => false,
-            Some(Value::Bool(true)) => true,
-            Some(_) => return None,
-        };
-        let known_project_identities = match object.get("knownProjectIdentities") {
-            None => None,
-            Some(Value::String(known)) => Some(known.clone()),
-            Some(_) => return None,
-        };
-        let request_completion_marker = match object.get("requestCompletionMarker") {
-            None => false,
-            Some(Value::Bool(marker)) => *marker,
-            Some(_) => return None,
-        };
-        for trim in ["omitIdleSubagents", "omitOlderSettled"] {
-            match object.get(trim) {
-                None | Some(Value::Bool(false)) => {}
-                Some(_) => return None,
-            }
-        }
-        Some(Self {
-            after_sequence,
-            http_snapshot_fallback,
-            known_project_identities,
-            request_completion_marker,
-        })
-    }
-}
-
-/// Why the stream stops before the client ends it.
-#[derive(Debug)]
-pub enum Stop {
-    /// A payload Rust does not read: one upstream refuses, or a trim Rust does not port.
-    Input,
-    /// A row needs a feature Rust does not port.
-    Row(Unported),
-    /// An identity upstream's source control providers could refine.
-    Enrichment,
-    /// A read failed.
-    Store,
-    /// The client fell further behind than upstream's live budget allows.
-    Overflow,
-}
-
-impl From<Unported> for Stop {
-    fn from(why: Unported) -> Self {
-        Self::Row(why)
-    }
-}
-
-impl From<ReadError> for Stop {
-    fn from(_: ReadError) -> Self {
-        Self::Store
-    }
-}
 
 type Read<T> = Result<T, Stop>;
 
@@ -167,7 +88,12 @@ pub fn start(
     };
     if let Some(after) = input.after_sequence {
         let high = rows::application_sequence(snapshot)?;
-        if can_resume(snapshot, after, high)? {
+        if can_resume(
+            after,
+            high,
+            || events::pruned_through(snapshot),
+            || events::replay_payload_bytes(snapshot, after, high),
+        )? {
             return resume(snapshot, enrichment, input, after, high, marker());
         }
         if input.http_snapshot_fallback {
@@ -203,21 +129,6 @@ pub fn start(
         cursor: sequence,
         subagents,
     }))
-}
-
-/// `canResumeShellFrom`.
-fn can_resume(snapshot: &Snapshot<'_>, after: i64, high: i64) -> rusqlite::Result<bool> {
-    if after == high {
-        return Ok(true);
-    }
-    let gap = high - after;
-    if !(0..=RESUME_MAX_GAP).contains(&gap) {
-        return Ok(false);
-    }
-    if after < events::pruned_through(snapshot)? {
-        return Ok(false);
-    }
-    Ok(events::replay_payload_bytes(snapshot, after, high)? <= REPLAY_PAYLOAD_BUDGET)
 }
 
 /// A resume: the marked projects snapshot, the replayed updates, then the marker.
@@ -281,32 +192,14 @@ fn resume(
     }))
 }
 
-/// `enrichProjectShells`: each project with its identity, and the roots a lookup resolved.
+/// The project shells with what enrichment has for each (`known_shells`).
 fn enrich(enrichment: &Enrichment, projects: &[Project]) -> Read<(Vec<ProjectShell>, Vec<String>)> {
     // Every root is asked for before any answer decides the read, as upstream asks for each.
-    let available: Vec<Available> = projects
+    let available = projects
         .iter()
         .map(|project| enrichment.get_available(&project.workspace_root))
         .collect();
-    let mut shells = Vec::with_capacity(projects.len());
-    let mut resolved = Vec::new();
-    for (project, available) in projects.iter().zip(available) {
-        let Available::Known {
-            identity,
-            resolved: found,
-        } = available
-        else {
-            return Err(Stop::Enrichment);
-        };
-        if found {
-            resolved.push(project.workspace_root.clone());
-        }
-        shells.push(ProjectShell {
-            workspace_root: project.workspace_root.clone(),
-            shell: project.shell(&identity),
-        });
-    }
-    Ok((shells, resolved))
+    known_shells(projects, available)
 }
 
 /// `projectShellItems`: the items of one group of events, each aggregate read once.
@@ -373,36 +266,16 @@ pub fn group(
 
 /// The enrichment refresh for a group of finished lookups.
 pub fn refresh(snapshot: &Snapshot<'_>, changes: &[Change]) -> rusqlite::Result<Read<Value>> {
-    let mut identities: HashMap<&str, &Value> = HashMap::new();
-    for change in changes {
-        match &change.identity {
-            Available::Known { identity, .. } => {
-                identities.insert(&change.workspace_root, identity);
-            }
-            Available::Unsure => return Ok(Err(Stop::Enrichment)),
-        }
-    }
+    let identities = match found_identities(changes) {
+        Ok(identities) => identities,
+        Err(why) => return Ok(Err(why)),
+    };
     let sequence = rows::application_sequence(snapshot)?;
     let projects = match super::projects(snapshot)? {
         Ok(projects) => projects,
         Err(why) => return Ok(Err(why.into())),
     };
-    let changed: Vec<ProjectShell> = projects
-        .iter()
-        .filter_map(|project| {
-            identities
-                .get(project.workspace_root.as_str())
-                .map(|identity| ProjectShell {
-                    workspace_root: project.workspace_root.clone(),
-                    shell: project.shell(identity),
-                })
-        })
-        .collect();
-    let roots: Vec<String> = changes
-        .iter()
-        .map(|change| change.workspace_root.clone())
-        .collect();
-    Ok(Ok(items::refresh(sequence, &changed, &roots)))
+    Ok(Ok(refreshed(sequence, &projects, changes, &identities)))
 }
 
 /// What the live tail keeps between reads.
@@ -490,7 +363,7 @@ pub async fn run<F: Feed>(
         tokio::task::spawn_blocking(move || {
             match store.view(|snapshot| start(snapshot, &enrichment, &input)) {
                 Ok(read) => read,
-                Err(error) => Err(error.into()),
+                Err(ReadError::Sqlite(_)) => Err(Stop::Store),
             }
         })
         .await
@@ -589,7 +462,7 @@ pub async fn run<F: Feed>(
                     }
                 }
                 Ok(Err(why)) => stop = Some(why),
-                Err(error) => stop = Some(error.into()),
+                Err(ReadError::Sqlite(_)) => stop = Some(Stop::Store),
             }
             if stop.is_some() {
                 buffer = Buffer::default();
@@ -638,61 +511,13 @@ pub async fn run<F: Feed>(
                 match read {
                     Ok(Ok(Ok(item))) => refreshes.push(item),
                     Ok(Ok(Err(why))) => stop = Some(why),
-                    Ok(Err(error)) => stop = Some(error.into()),
+                    Ok(Err(ReadError::Sqlite(_))) => stop = Some(Stop::Store),
                     Err(error) => stop = Some(interrupted(error)),
                 }
                 if stop.is_some() {
                     buffer = Buffer::default();
                 }
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn rust_reads_the_inputs_it_ports_and_refuses_the_rest() {
-        let read = |payload: Value| Input::read(&payload);
-        assert_eq!(
-            read(json!({ "requestCompletionMarker": true })),
-            Some(Input {
-                after_sequence: None,
-                http_snapshot_fallback: false,
-                known_project_identities: None,
-                request_completion_marker: true,
-            })
-        );
-        assert_eq!(
-            read(json!({
-                "afterSequence": 4,
-                "httpSnapshotFallback": true,
-                "knownProjectIdentities": "x",
-                "omitIdleSubagents": false,
-            })),
-            Some(Input {
-                after_sequence: Some(4),
-                http_snapshot_fallback: true,
-                known_project_identities: Some("x".to_owned()),
-                request_completion_marker: false,
-            })
-        );
-        for refused in [
-            json!(null),
-            json!([]),
-            json!({ "afterSequence": -1 }),
-            json!({ "afterSequence": 1.5 }),
-            json!({ "httpSnapshotFallback": false }),
-            json!({ "requestCompletionMarker": "yes" }),
-            json!({ "knownProjectIdentities": 1 }),
-            json!({ "omitIdleSubagents": true }),
-            json!({ "omitOlderSettled": true }),
-        ] {
-            assert_eq!(read(refused.clone()), None, "{refused}");
         }
     }
 }

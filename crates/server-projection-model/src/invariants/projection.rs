@@ -14,7 +14,7 @@ use crate::projection::{
     through_run, visibility_item, with_inherited, with_pending_cards,
 };
 
-const RUNS: &[&str] = &["r0", "r1", "r2", "r3"];
+pub(super) const RUNS: &[&str] = &["r0", "r1", "r2", "r3"];
 const RUN_STATUSES: &[&str] = &["completed", "running", "queued", "cancelled", "rolled_back"];
 const ATTEMPT_STATUSES: &[&str] = &["completed", "superseded", "cancelled", "running"];
 const NODES: &[&str] = &["n0", "n1"];
@@ -39,7 +39,7 @@ fn str_of<'a>(record: &'a Record, key: &str) -> Option<&'a str> {
 
 /// A thread's runs, each once with an ordinal, its attempts and its items, from small sets where
 /// visibility branches.
-fn projection(draw: &mut Draw, thread: &str) -> Projection {
+pub(super) fn projection(draw: &mut Draw, thread: &str) -> Projection {
     let kept: Vec<(usize, &&str)> = RUNS
         .iter()
         .enumerate()
