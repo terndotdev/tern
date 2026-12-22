@@ -6,7 +6,7 @@
 //! again, and which events settle a thread sooner.
 //!
 //! What reads or writes stays there: the rows, the host's summary and stack, when each group is
-//! due (`tern_server_vcs::pull_requests::sync`) and the commands it dispatches.
+//! due (`pull_request_snapshot`) and the commands it dispatches.
 
 use std::collections::{HashMap, HashSet};
 

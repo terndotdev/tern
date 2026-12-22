@@ -20,6 +20,10 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
+use tern_server_threads_model::threads::pull_request_snapshot::{
+    Entry, Memory, is_due, next_backoff, same_layer_numbers, snapshot_fields,
+    snapshot_fields_equal, stacks_equal, with_known_mergeability,
+};
 use tern_server_threads_model::threads::pull_request_sync::{
     CloseCommands, FOLLOWED, Group, checks_answered, checks_reopen_id, created_link, group_key,
     groups, native_stack, native_stack_key, pause_key, settles_soon, synced_links, unlinked_layers,
@@ -31,10 +35,6 @@ use super::command::{Command, Kind};
 use super::thread::iso;
 use super::watches::LinkSync;
 use super::{Answer, Threads};
-use tern_server_vcs::pull_requests::sync::{
-    Entry, Memory, is_due, next_backoff, same_layer_numbers, snapshot_fields,
-    snapshot_fields_equal, stacks_equal, with_known_mergeability,
-};
 use tern_server_vcs::pull_requests::{Key, shell};
 use tern_server_vcs::source_control::{ReadFailure, SourceControl};
 

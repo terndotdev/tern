@@ -13,8 +13,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 use tern_server_projection_model::pull_requests::Key;
-use tern_server_wire::time::parse_millis;
 
+use super::pull_request_snapshot::date_parse;
 use super::pull_request_sync::{LinkedThread, visible};
 
 /// How many reads in a row may fail before a watch gives up.
@@ -23,11 +23,6 @@ pub const READ_FAILURE_LIMIT: u32 = 8;
 pub const QUIET_REREAD_MS: f64 = 10.0 * 60_000.0;
 /// Reread despite unchanged fingerprints; they miss review-thread comment edits.
 pub const FINGERPRINT_REREAD_MS: f64 = 30.0 * 60_000.0;
-
-/// `Date.parse` of an ISO time, NaN when it does not read.
-fn date_parse(text: &str) -> f64 {
-    parse_millis(text).map_or(f64::NAN, |millis| millis as f64)
-}
 
 /// The watch a read saw: a thread's, from when it started.
 pub fn watch_key(thread_id: &str, started_at: &str) -> String {
