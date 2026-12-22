@@ -2,9 +2,11 @@ use gpui_kit::{Context, TestAppContext};
 use serde_json::json;
 use tern_backend::{Backend, Event};
 use tern_core::panel::PanelTab;
+use tern_l10n::Locale;
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 
+use crate::prefs::{self, Language};
 use crate::workspace::test_support::{self, SERVER, open_window};
 use crate::workspace::{Pane, ServerKey, Target, Workspace};
 
@@ -136,6 +138,45 @@ fn controls_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(this.settings_target_in(Pane::Beside), None);
         });
     });
+}
+
+#[test]
+fn the_composer_beside_the_thread_follows_the_language() {
+    run("language_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn language_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.update(|_, cx| prefs::set_language(Language::English, cx));
+    for tab in [
+        PanelTab::SideChat(id("side")),
+        subagent("one"),
+        PanelTab::NewSubagent,
+    ] {
+        cx.update(|_, cx| {
+            workspace.update(cx, |this, cx| {
+                this.select(Some(id("a")), cx);
+                this.panel.tabs.open(tab.clone(), &Default::default());
+                this.sync_beside_view(cx);
+            })
+        });
+        for (language, locale) in [
+            (Language::Korean, Locale::Korean),
+            (Language::English, Locale::English),
+        ] {
+            cx.update(|_, cx| prefs::set_language(language, cx));
+            let expected = tern_composer_view::text::text(locale).composer_placeholder;
+            workspace.read_with(cx, |this, cx| {
+                assert_eq!(this.beside_shown(cx).as_ref(), Some(&tab));
+                for view in [&this.thread_view, &this.side_view] {
+                    let shown = view.read(cx).shown_placeholder(cx);
+                    assert_eq!(shown, expected, "{tab:?} in {locale:?}");
+                }
+            });
+        }
+    }
 }
 
 #[test]

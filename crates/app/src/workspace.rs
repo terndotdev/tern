@@ -959,8 +959,11 @@ impl Workspace {
         for picker in [&self.model_picker, &self.side_model_picker] {
             picker.update(cx, |picker, cx| picker.relocalize(locale, window, cx));
         }
-        self.thread_view
-            .update(cx, |view, cx| view.relocalize(locale, window, cx));
+        // The one beside the thread shows its side chat, a subagent of it or
+        // the new subagent it starts.
+        for view in [&self.thread_view, &self.side_view] {
+            view.update(cx, |view, cx| view.relocalize(locale, window, cx));
+        }
         cx.notify();
     }
 
