@@ -3,8 +3,10 @@
 //! `tern-server-threads`' `switch` reads and hands in: whether a message switches provider
 //! instance, the root provider thread the run goes to, the runs the handoff covers and how
 //! (`full_thread_summary` for a target with no native conversation, else
-//! `delta_since_target_last_seen`), whether the target instance can take that handoff, and the
-//! source point a run is cited by.
+//! `delta_since_target_last_seen`), whether the target instance can take that handoff, the source
+//! point a run is cited by, and whether the message switches between isolated accounts of one
+//! provider, which starts a new conversation instead (`account_switch`) and refuses a handoff
+//! prepared before it (`handoff_refusal`).
 //!
 //! What reads the store or asks a provider stays there: the runs, provider threads and provider
 //! turns, the boundary, the target's capabilities and the handoff the bridge prepares.
@@ -263,4 +265,159 @@ pub fn source_point(
         point.insert("providerTurnRef".into(), reference.clone());
     }
     Value::Object(point)
+}
+
+/// An isolated account switch starts a new conversation even when returning to an
+/// instance that already has a native thread. Check the stored conversation,
+/// not the most recent selection (which can change twice before a send).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountSwitch {
+    pub codex: bool,
+    pub source: String,
+    pub target: String,
+}
+
+const UNVERIFIED: &str =
+    "Could not verify the Codex account switch. Check the selected provider and try again.";
+
+const ACCOUNT_CHANGED: &str =
+    "The selected Google account changed. Check the account and try again.";
+
+impl AccountSwitch {
+    /// Why a message is refused once the switch it was prepared for no longer holds.
+    pub fn changed(&self) -> &'static str {
+        if self.codex {
+            UNVERIFIED
+        } else {
+            ACCOUNT_CHANGED
+        }
+    }
+
+    /// Why a message that `resumes` a turn cannot make the switch: a turn stays with the account
+    /// it ran on.
+    pub fn refusal(&self, resumes: bool) -> Option<&'static str> {
+        resumes.then_some(if self.codex {
+            "A turn cannot resume in a different Codex home. Send a new message."
+        } else {
+            "A turn cannot resume on a different Google account. Send a new message."
+        })
+    }
+}
+
+/// The switch between isolated accounts a message makes, from the provider thread its
+/// conversation continues on (`active`) to the instance `target`, or why it cannot be verified.
+/// `None` for any other change of instance. A Google account counts only for a `manual` message:
+/// a scheduled one keeps its handoff.
+///
+/// `shadow` says whether an id is one tern gives an isolated Codex account, and `driver_of` the
+/// driver an instance runs on now.
+pub fn account_switch(
+    active: &Record,
+    target: &str,
+    target_driver: Option<&str>,
+    manual: bool,
+    shadow: fn(&str) -> bool,
+    driver_of: impl FnOnce(&str) -> Option<String>,
+) -> Result<Option<AccountSwitch>, String> {
+    match codex_switch(active, target, target_driver, shadow, driver_of)? {
+        None if manual => google_switch(active, target, target_driver),
+        change => Ok(change),
+    }
+}
+
+/// Why a message that hands its conversation over from `active` to the instance `target` is
+/// refused: the selection became a switch between accounts after the handoff was prepared, so
+/// what `account_switch` would start fresh must not be delivered. The arguments are its own.
+pub fn handoff_refusal(
+    active: &Record,
+    target: &str,
+    target_driver: &str,
+    manual: bool,
+    shadow: fn(&str) -> bool,
+    driver_of: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    match codex_switch(active, target, Some(target_driver), shadow, driver_of) {
+        Ok(None) => {}
+        Ok(Some(change)) => return Some(change.changed().to_owned()),
+        Err(reason) => return Some(reason),
+    }
+    let google = manual && !matches!(google_switch(active, target, Some(target_driver)), Ok(None));
+    google.then(|| ACCOUNT_CHANGED.to_owned())
+}
+
+fn codex_switch(
+    active: &Record,
+    target: &str,
+    target_driver: Option<&str>,
+    shadow: fn(&str) -> bool,
+    driver_of: impl FnOnce(&str) -> Option<String>,
+) -> Result<Option<AccountSwitch>, String> {
+    let source = text(active, "providerInstanceId").filter(|s| !s.is_empty());
+    if source == Some(target) || !(shadow(target) || source.is_some_and(shadow)) {
+        return Ok(None);
+    }
+    let source = source.ok_or(UNVERIFIED)?;
+    let driver = text(active, "driver").ok_or(UNVERIFIED)?;
+    let target_driver = target_driver.ok_or(UNVERIFIED)?;
+    // Reserved IDs are filtered from ordinary settings by the store. Verify
+    // the live rows as well as the driver recorded on the conversation.
+    if (shadow(source) && driver != "codex")
+        || (shadow(target) && target_driver != "codex")
+        || driver_of(source).as_deref() != Some(driver)
+    {
+        return Err(UNVERIFIED.into());
+    }
+    Ok(
+        (driver == "codex" && target_driver == "codex").then(|| AccountSwitch {
+            codex: true,
+            source: source.into(),
+            target: target.into(),
+        }),
+    )
+}
+
+fn google_switch(
+    active: &Record,
+    target: &str,
+    target_driver: Option<&str>,
+) -> Result<Option<AccountSwitch>, String> {
+    let source = text(active, "providerInstanceId").filter(|id| !id.is_empty());
+    let driver = text(active, "driver").filter(|driver| !driver.is_empty());
+    if source == Some(target)
+        || (driver != Some("antigravity") && target_driver != Some("antigravity"))
+    {
+        return Ok(None);
+    }
+    match (source, driver, target_driver) {
+        (Some(source), Some("antigravity"), Some("antigravity")) => {
+            Ok(Some(AccountSwitch { codex: false, source: source.to_owned(), target: target.to_owned() }))
+        }
+        (Some(_), Some(_), Some(_)) => Ok(None),
+        _ => Err("Could not verify the Google account switch. Check the selected provider and try again.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_drivers_only_block_a_possible_google_switch() {
+        let mut source = Record::new();
+        source.insert("providerInstanceId".into(), json!("first"));
+        assert!(google_switch(&source, "other", Some("antigravity")).is_err());
+        assert!(matches!(google_switch(&source, "other", None), Ok(None)));
+        source.insert("driver".into(), json!("antigravity"));
+        assert!(google_switch(&source, "other", None).is_err());
+        assert!(matches!(google_switch(&source, "first", None), Ok(None)));
+        assert!(matches!(
+            google_switch(&source, "other", Some("codex")),
+            Ok(None)
+        ));
+        source.insert("driver".into(), json!("codex"));
+        assert!(matches!(
+            google_switch(&source, "other", Some("antigravity")),
+            Ok(None)
+        ));
+    }
 }

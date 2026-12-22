@@ -978,27 +978,20 @@ pub(crate) fn decide_message(
     };
 
     let switching = instance_changed && !fresh;
-    // Never deliver an ordinary handoff after the destination changed to
-    // another Codex home, including on a scheduled or retried dispatch.
-    if switching && let Some(active) = &dispatched {
-        match super::switch::codex_switch(active, &instance, Some(&driver), providers) {
-            Ok(None) => (),
-            Ok(Some(change)) => return Ok(Err(Refusal::Dispatch(change.changed().into()))),
-            Err(reason) => return Ok(Err(Refusal::Dispatch(reason))),
-        }
-    }
-    // The selection may have changed while an ordinary handoff was being prepared.
+    // The selection may have changed while an ordinary handoff was being prepared. Never deliver
+    // it to another account, whose conversation starts fresh.
     if switching
-        && message.scheduled_task_id.is_none()
         && let Some(active) = &dispatched
-        && !matches!(
-            super::switch::google_switch(active, &instance, Some(&driver)),
-            Ok(None)
+        && let Some(refusal) = tern_server_threads_model::turns::switch::handoff_refusal(
+            active,
+            &instance,
+            &driver,
+            message.scheduled_task_id.is_none(),
+            super::switch::shadow,
+            |source| providers.driver(source).ok(),
         )
     {
-        return Ok(Err(Refusal::Dispatch(
-            super::switch::ACCOUNT_CHANGED.into(),
-        )));
+        return Ok(Err(Refusal::Dispatch(refusal)));
     }
     // `legacyImportRecoveryHandoff`: the switch path hands an imported transcript over too.
     if switching && super::imported::before_first_completed_run(transaction, thread_id)? {

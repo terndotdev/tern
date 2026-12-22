@@ -932,7 +932,12 @@ impl Threads {
         }
         self.db.write(|transaction| {
             if let Some(change) = account_switch
-                && !change.still_selected(transaction, &command.thread_id, self.turns.as_ref())?
+                && !super::turns::switch::still_selected(
+                    change,
+                    transaction,
+                    &command.thread_id,
+                    self.turns.as_ref(),
+                )?
                 && read_receipt(transaction, &command.command_id)?.is_none()
             {
                 return Ok(Outcome::Failed(
