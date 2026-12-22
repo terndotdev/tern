@@ -12,6 +12,7 @@ use gpui_kit::*;
 use tern_command_output::CommandOutput;
 use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::{self, Drafts};
+use tern_composer::queued_edit::QueuedEdit;
 use tern_composer_view::text as composer_text;
 use tern_conversation::mcp::{MutedNotices, Notices, sign_in_requests};
 use tern_conversation::questions::{self, ActiveQuestion, Answering};
@@ -266,7 +267,7 @@ pub struct ThreadView {
     /// Why the last attachment was turned away, until the next comes in.
     attach_error: Option<SharedString>,
     /// The queued message the composer holds for editing.
-    queued_edit: Option<queue::QueuedEdit>,
+    queued_edit: Option<QueuedEdit<Staged<attach::Preview>>>,
     /// Whether a long queue shows all its messages.
     queue_show_all: bool,
     /// The folded queued messages the user opened, by the run they start.
