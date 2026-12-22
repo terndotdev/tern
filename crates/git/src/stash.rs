@@ -9,17 +9,45 @@
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
+use tern_core::cli::candidates;
 use tern_protocol::vcs::VcsStatus;
 
 use crate::git_actions::Reason;
 
-/// Where Homebrew and the Command Line Tools put `git`, for a Mac where it
-/// is not on `PATH`, as when tern starts from Finder.
-const KNOWN_BINARIES: [&str; 3] = [
-    "/opt/homebrew/bin/git",
-    "/usr/local/bin/git",
-    "/usr/bin/git",
-];
+#[cfg(unix)]
+mod platform {
+    use std::path::PathBuf;
+
+    /// Where Homebrew and the Command Line Tools put `git`, for a Mac where
+    /// it is not on `PATH`, as when tern starts from Finder.
+    pub(super) fn known_binaries() -> Vec<PathBuf> {
+        [
+            "/opt/homebrew/bin/git",
+            "/usr/local/bin/git",
+            "/usr/bin/git",
+        ]
+        .map(PathBuf::from)
+        .into()
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::path::PathBuf;
+
+    use tern_core::dirs;
+
+    /// Where Git for Windows puts `git`, installed for everyone or for one
+    /// user.
+    pub(super) fn known_binaries() -> Vec<PathBuf> {
+        let programs = dirs::local_app_data().map(|folder| folder.join("Programs"));
+        [Some(dirs::program_files()), programs]
+            .into_iter()
+            .flatten()
+            .map(|folder| folder.join(r"Git\cmd\git.exe"))
+            .collect()
+    }
+}
 
 /// The places to look for the `git` CLI, in the order to try them: the path
 /// the user chose, then each folder on `PATH`, then where the usual
@@ -29,29 +57,7 @@ pub fn git_candidates(
     path: Option<&str>,
     home: Option<&Path>,
 ) -> Vec<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    let mut add = |candidate: PathBuf| {
-        if !candidates.contains(&candidate) {
-            candidates.push(candidate);
-        }
-    };
-    if let Some(chosen) = chosen.map(str::trim).filter(|chosen| !chosen.is_empty()) {
-        match (chosen.strip_prefix("~/"), home) {
-            (Some(rest), Some(home)) => add(home.join(rest)),
-            _ => add(PathBuf::from(chosen)),
-        }
-    }
-    for folder in path.unwrap_or_default().split(':') {
-        // An empty entry means the working folder, which is no place to look
-        // for a tool.
-        if folder.starts_with('/') {
-            add(Path::new(folder).join("git"));
-        }
-    }
-    for known in KNOWN_BINARIES {
-        add(PathBuf::from(known));
-    }
-    candidates
+    candidates("git", chosen, path, home, platform::known_binaries())
 }
 
 /// Reads `git --version`: "git version 2.39.5 (Apple Git-154)" is

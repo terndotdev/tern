@@ -121,7 +121,11 @@ static EN: Text = Text {
     no_folders: "No folders here.",
     loading_folders: "Loading folders…",
     setting_node: "Node path",
-    setting_node_help: "The node command tern's server runs the agents with. Leave it empty to look on PATH, in Homebrew and in mise, nvm and Volta.",
+    setting_node_help: if cfg!(windows) {
+        "The node command tern's server runs the agents with. Leave it empty to look on PATH, where Node.js installs itself and in mise, nvm and Volta."
+    } else {
+        "The node command tern's server runs the agents with. Leave it empty to look on PATH, in Homebrew and in mise, nvm and Volta."
+    },
     setting_node_keywords: "node nodejs path binary command local server tern-server bridge agents",
     node_found: |version, path| format!("Found Node {version} at {path}."),
     node_too_old: |version, path| {
@@ -189,7 +193,11 @@ static KO: Text = Text {
     no_folders: "폴더가 없어요.",
     loading_folders: "폴더를 불러오는 중…",
     setting_node: "Node 경로",
-    setting_node_help: "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 Homebrew, mise, nvm, Volta에서 찾아요.",
+    setting_node_help: if cfg!(windows) {
+        "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 Node.js 기본 설치 위치, mise, nvm, Volta에서 찾아요."
+    } else {
+        "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 Homebrew, mise, nvm, Volta에서 찾아요."
+    },
     setting_node_keywords: "node nodejs 경로 명령 실행 파일 로컬 서버 tern-server 에이전트",
     node_found: |version, path| format!("{path}에서 Node {version} 버전을 찾았어요."),
     node_too_old: |version, path| {

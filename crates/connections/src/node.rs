@@ -9,67 +9,114 @@ use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use tern_core::cli::{CheckError, error_text, is_executable};
+use tern_core::cli::{self, CheckError, error_text, is_executable};
+use tern_core::dirs;
 
 /// How long `node --version` may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Where installers put Node.
-const KNOWN_BINARIES: [&str; 2] = ["/opt/homebrew/bin/node", "/usr/local/bin/node"];
+/// The places to look for Node besides `PATH`.
+struct Places {
+    /// Where installers put it.
+    binaries: Vec<PathBuf>,
+    /// The version managers' folders of installed versions, each holding
+    /// [`platform::IN_VERSION`] in a folder per version.
+    versions: Vec<PathBuf>,
+}
 
-/// The version managers' folders of installed versions, under the home
-/// folder, each holding `<version>/bin/node`.
-const VERSION_FOLDERS: [&str; 3] = [
-    ".local/share/mise/installs/node",
-    ".nvm/versions/node",
-    ".volta/tools/image/node",
-];
+#[cfg(unix)]
+mod platform {
+    use std::path::{Path, PathBuf};
+
+    use super::Places;
+
+    /// Node in a version's folder.
+    pub(super) const IN_VERSION: &str = "bin/node";
+
+    pub(super) fn places(home: Option<&Path>) -> Places {
+        let managers = [
+            ".local/share/mise/installs/node",
+            ".nvm/versions/node",
+            ".volta/tools/image/node",
+        ];
+        Places {
+            binaries: ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
+                .map(PathBuf::from)
+                .into(),
+            versions: home
+                .into_iter()
+                .flat_map(|home| managers.map(|folder| home.join(folder)))
+                .collect(),
+        }
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::path::{Path, PathBuf};
+
+    use tern_core::dirs::{self, variable};
+
+    use super::Places;
+
+    /// Node in a version's folder.
+    pub(super) const IN_VERSION: &str = "node.exe";
+
+    /// Node's own installer, then mise, nvm-windows and Volta. nvm-windows
+    /// says where it is in `NVM_HOME`, and links the version in use at
+    /// `NVM_SYMLINK`.
+    pub(super) fn places(home: Option<&Path>) -> Places {
+        let local = dirs::local_app_data();
+        let roaming = variable("APPDATA").or_else(|| Some(home?.join("AppData").join("Roaming")));
+        let under = |base: &Option<PathBuf>, folder: &str| Some(base.as_ref()?.join(folder));
+        Places {
+            binaries: [
+                variable("NVM_SYMLINK"),
+                Some(dirs::program_files().join("nodejs")),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|folder| folder.join("node.exe"))
+            .collect(),
+            versions: [
+                under(&local, r"mise\installs\node"),
+                variable("NVM_HOME"),
+                under(&local, "nvm"),
+                under(&roaming, "nvm"),
+                under(&local, r"Volta\tools\image\node"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        }
+    }
+}
 
 /// The places to look for Node, in the order to try them: the path the user
 /// chose, each folder on `PATH`, where installers put it, then the newest
 /// version each version manager holds. `versions` lists a version folder's
 /// entries. A place named twice is tried once.
-pub fn candidates(
+fn candidates(
     chosen: Option<&str>,
     path: Option<&str>,
     home: Option<&Path>,
+    places: Places,
     versions: impl Fn(&Path) -> Vec<String>,
 ) -> Vec<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    let mut add = |candidate: PathBuf| {
-        if !candidates.contains(&candidate) {
-            candidates.push(candidate);
-        }
-    };
-    if let Some(chosen) = chosen.map(str::trim).filter(|chosen| !chosen.is_empty()) {
-        match (chosen.strip_prefix("~/"), home) {
-            (Some(rest), Some(home)) => add(home.join(rest)),
-            _ => add(PathBuf::from(chosen)),
-        }
-    }
-    for folder in path.unwrap_or_default().split(':') {
-        if folder.starts_with('/') {
-            add(Path::new(folder).join("node"));
-        }
-    }
-    for known in KNOWN_BINARIES {
-        add(PathBuf::from(known));
-    }
-    let Some(home) = home else {
-        return candidates;
-    };
-    for folder in VERSION_FOLDERS {
-        let folder = home.join(folder);
-        let mut found: Vec<(Version, String)> = versions(&folder)
+    let newest = places.versions.into_iter().filter_map(|folder| {
+        let (_, newest) = versions(&folder)
             .into_iter()
             .filter_map(|name| Some((parse_version(&name)?, name)))
-            .collect();
-        found.sort();
-        if let Some((_, newest)) = found.last() {
-            add(folder.join(newest).join("bin/node"));
-        }
-    }
-    candidates
+            .max()?;
+        Some(folder.join(newest).join(platform::IN_VERSION))
+    });
+    cli::candidates(
+        "node",
+        chosen,
+        path,
+        home,
+        places.binaries.into_iter().chain(newest),
+    )
 }
 
 /// A Node version, as `node --version` prints it or a version folder is named.
@@ -103,18 +150,16 @@ pub fn runs_bridge(version: Version) -> bool {
 /// The Node to run: the `chosen` path when it can run, else the first found.
 pub fn locate(chosen: Option<&str>) -> Option<PathBuf> {
     let path = std::env::var("PATH").ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    candidates(chosen, path.as_deref(), home.as_deref(), list)
+    let home = dirs::home();
+    let places = platform::places(home.as_deref());
+    candidates(chosen, path.as_deref(), home.as_deref(), places, list)
         .into_iter()
         .find(|candidate| is_executable(candidate))
 }
 
 /// The path the user chose, as tern reads it, `~/` included.
 pub fn chosen_path(chosen: &str) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    candidates(Some(chosen), None, home.as_deref(), |_| Vec::new())
-        .into_iter()
-        .next()
+    cli::chosen_path(chosen, dirs::home().as_deref())
 }
 
 /// Why a Node cannot run the bridge.
@@ -209,6 +254,7 @@ fn list(folder: &Path) -> Vec<String> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn node_is_looked_for_where_it_is_usually_installed() {
         let home = Path::new("/Users/me");
@@ -224,6 +270,7 @@ mod tests {
                 Some("~/bin/node"),
                 Some("/opt/homebrew/bin::relative:/usr/bin"),
                 Some(home),
+                platform::places(Some(home)),
                 versions,
             ),
             [
@@ -236,6 +283,36 @@ mod tests {
             ]
             .map(PathBuf::from)
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn node_is_looked_for_where_it_is_usually_installed() {
+        let home = Path::new(r"C:\Users\Jo");
+        let nvm = dirs::local_app_data().unwrap().join("nvm");
+        let found = candidates(
+            Some(r"~\bin\node.exe"),
+            Some(r"D:\Tools\node;relative"),
+            Some(home),
+            platform::places(Some(home)),
+            |folder| match folder == nvm {
+                true => vec!["v9.0.0".into(), "v22.16.0".into(), "settings.txt".into()],
+                false => Vec::new(),
+            },
+        );
+        let place = |path: &Path| found.iter().position(|found| found == path);
+        let places = [
+            place(Path::new(r"C:\Users\Jo\bin\node.exe")),
+            place(Path::new(r"D:\Tools\node\node.exe")),
+            place(&dirs::program_files().join(r"nodejs\node.exe")),
+            place(&nvm.join(r"v22.16.0\node.exe")),
+        ];
+        assert!(
+            places.iter().all(Option::is_some) && places.is_sorted(),
+            "{places:?} in {found:?}"
+        );
+        assert_eq!(places[0], Some(0));
+        assert_eq!(place(&nvm.join(r"v9.0.0\node.exe")), None);
     }
 
     #[test]

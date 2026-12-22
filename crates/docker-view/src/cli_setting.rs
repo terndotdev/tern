@@ -4,8 +4,9 @@
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
-use tern_core::cli::CheckError;
-use tern_docker::{self as docker, Version};
+use tern_core::cli::{self, CheckError};
+use tern_core::dirs;
+use tern_docker::Version;
 use tern_ui::look::{self, PathSetting};
 
 use crate::docker_panel::choose_cli;
@@ -83,12 +84,7 @@ impl DockerCliSetting {
         self.check = DockerCheck::Checking;
         let check = cx.background_spawn(async move {
             let path = match chosen {
-                Some(chosen) => {
-                    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-                    docker::binary_candidates(Some(&chosen), None, home.as_deref())
-                        .into_iter()
-                        .next()
-                }
+                Some(chosen) => cli::chosen_path(&chosen, dirs::home().as_deref()),
                 None => tern_docker::cli::locate(None),
             };
             let Some(path) = path else {
