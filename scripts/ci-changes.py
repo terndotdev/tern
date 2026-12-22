@@ -11,6 +11,12 @@ change to `tern-protocol` the server's crates that use it too. A path no rule
 below knows selects every crate and every job, so a new kind of file is checked
 until a rule says what it can break.
 
+A pull request runs macos only when it changes a file that holds code only macOS
+builds (scripts/macos_code.py), a dependency from outside the repository, the
+toolchain, what the job itself runs, or a path no rule knows: GitHub's macOS
+runners are scarce, and the merge queue runs macos for every change that affects
+a crate before it lands.
+
 It prints, as GitHub Actions takes outputs:
 
   lint, bridge, web, macos    true or false: whether that job runs
@@ -40,6 +46,7 @@ usage: scripts/ci-changes.py --event
 """
 
 import fnmatch
+import functools
 import json
 import os
 import re
@@ -47,6 +54,7 @@ import subprocess
 import sys
 
 import cargo_path
+import macos_code
 import workspace_crates
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -64,10 +72,17 @@ CRATE = "crate"
 WINDOWS = "windows"
 # Every crate on every platform.
 EVERY = "every"
-EVERYTHING = (LINT, BRIDGE, WEB, NODE, EVERY)
+# The macOS job on a pull request too. A merge queue entry runs it whenever a
+# crate is selected.
+MACOS = "macos"
+EVERY_CRATE = (LINT, BRIDGE, WEB, NODE, EVERY)
+EVERYTHING = (*EVERY_CRATE, MACOS)
 
 # The crate whose tests need Node and whose smoke run the bridge job makes.
 SERVER = "tern-server"
+
+# The workspace's own files, which name its crates and what they use.
+WORKSPACE = ("Cargo.toml", "Cargo.lock")
 
 # The first rule a path matches says what it needs. Patterns are fnmatch's,
 # where `*` also matches `/`.
@@ -139,22 +154,31 @@ RULES = [
         ),
         (LINT,),
     ),
-    # The workspace, the toolchain, CI itself and how it selects: everything.
+    # The toolchain, CI itself and how it selects: everything.
     (
         (
-            "Cargo.toml",
-            "Cargo.lock",
             "rust-toolchain.toml",
             ".cargo/*",
             "clippy.toml",
-            "rustfmt.toml",
-            ".github/workflows/*",
+            ".github/workflows/ci.yml",
+            ".github/workflows/macos.yml",
             "scripts/ci-changes.py",
             "scripts/ci-rust.sh",
+            "scripts/macos_code.py",
             "scripts/workspace_crates.py",
-            "scripts/ci-gpui-packages.sh",
         ),
         EVERYTHING,
+    ),
+    # The same, but for what the macOS job does not read, and the workspace's own
+    # files, which need it when `changes_macos_code` says so.
+    (
+        (
+            *WORKSPACE,
+            "rustfmt.toml",
+            ".github/workflows/*",
+            "scripts/ci-gpui-packages.sh",
+        ),
+        EVERY_CRATE,
     ),
 ]
 
@@ -171,11 +195,12 @@ def is_server(name):
     return fnmatch.fnmatchcase(name, "tern-server*")
 
 
-def select(paths, graph):
+def select(paths, graph, sides=None):
     """What `paths` need: the jobs that build no crate, and the crates each
     platform checks. `graph` returns the workspace's crates
     (`workspace_crates.read_crates`) and is called only when a crate is
-    selected."""
+    selected. `sides`, for a pull request, read a file before and after the
+    change, and macos is then left to the merge queue unless a path needs it."""
     needs, changed = set(), set()
     for path in paths:
         path = path.strip()
@@ -190,8 +215,29 @@ def select(paths, graph):
                 need = set(EVERYTHING)
             else:
                 changed.add(name)
+        if sides and changes_macos_code(path, need, *sides):
+            need.add(MACOS)
         needs |= need
-    return resolve(needs, changed, graph)
+    selection = resolve(needs, changed, graph)
+    if sides and MACOS not in needs:
+        selection["macos"] = False
+    return selection
+
+
+def changes_macos_code(path, need, before, after):
+    """Whether the change to `path`, which needs `need`, is to code only macOS
+    builds or to a dependency from outside the repository. `before` and `after`
+    return a file's text on each side of the change, or None where it is not."""
+    if path not in WORKSPACE and CRATE not in need:
+        return False
+    old, new = before(path), after(path)
+    if old is None and new is None:
+        # Neither side reads as a file, so nothing says what changed.
+        return True
+    if path in WORKSPACE:
+        return macos_code.outside(path, old or "") != macos_code.outside(path, new or "")
+    # Before the change too, for code it removes or a `cfg` it takes off.
+    return any(macos_code.touches(path, read) for read in (before, after))
 
 
 def resolve(needs, changed, graph):
@@ -210,6 +256,7 @@ def resolve(needs, changed, graph):
         "bridge": BRIDGE in needs or SERVER in crates,
         "node": NODE in needs or SERVER in crates,
         "windows-node": NODE in needs or SERVER in windows,
+        "macos": bool(crates) or NODE in needs,
         "crates": crates,
         "windows": windows,
     }
@@ -246,7 +293,7 @@ def outputs(selection, crates):
         ("lint", flag(selection["lint"])),
         ("web", flag(selection["web"])),
         ("bridge", flag(selection["bridge"])),
-        ("macos", flag(selection["crates"] or selection["node"])),
+        ("macos", flag(selection["macos"])),
         ("node", flag(selection["node"])),
         *sides(selection["crates"]),
         ("windows-node", flag(selection["windows-node"])),
@@ -256,7 +303,8 @@ def outputs(selection, crates):
 
 def job_names(selection):
     """The ci.yml jobs a selection runs, besides `changes` and `check`. A push
-    to `main` skips macos all the same."""
+    to `main` skips macos all the same, and a pull request's own selection may
+    leave it to the merge queue."""
     client = [name for name in selection["crates"] if not is_server(name)]
     server = [name for name in selection["crates"] if is_server(name)]
     windows_client = [name for name in selection["windows"] if not is_server(name)]
@@ -266,7 +314,7 @@ def job_names(selection):
         ("server", server or selection["node"]),
         ("client-clippy", client),
         ("client-test", client),
-        ("macos", selection["crates"] or selection["node"]),
+        ("macos", selection["macos"]),
         ("windows-client-clippy", windows_client),
         ("windows-client-test", windows_client),
         ("windows-server", windows_server or selection["windows-node"]),
@@ -352,6 +400,23 @@ def changed_paths(base, head):
     return git("diff", "--name-only", base, head, capture=True).splitlines()
 
 
+def reader(commit):
+    """Returns what reads a file's text as `commit` has it, or None where it has
+    none. It keeps what it read, since the files of a folder share the ones that
+    declare their module."""
+
+    @functools.lru_cache(maxsize=None)
+    def read(path):
+        result = subprocess.run(
+            ["git", "cat-file", "blob", f"{commit}:{path}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        return result.stdout.decode("utf-8", "replace") if result.returncode == 0 else None
+
+    return read
+
+
 def read_event():
     event_path = os.environ.get("GITHUB_EVENT_PATH")
     if not event_path:
@@ -373,7 +438,12 @@ def select_for_event(graph):
     if version_bump_only(paths, version_diff(*commits)):
         print("Only the release version changed; the release workflow tests it on its tag", file=sys.stderr)
         return nothing()
-    return select(paths, graph)
+    if event_name != "pull_request":
+        return select(paths, graph)
+    selection = select(paths, graph, [reader(commit) for commit in commits])
+    if (selection["crates"] or selection["node"]) and not selection["macos"]:
+        print("No code only macOS builds changed, so macos runs in the merge queue", file=sys.stderr)
+    return selection
 
 
 def version_diff(base, head):

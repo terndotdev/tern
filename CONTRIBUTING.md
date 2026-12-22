@@ -164,7 +164,7 @@ Split commits into logical steps, refactors first. Each commit builds and passes
 
 ### Flow
 
-1. Commit locally in logical steps and run the checks below locally. Do not push after each commit: every push to an open pull request runs the full Linux and macOS CI matrix.
+1. Commit locally in logical steps and run the checks below locally. Do not push after each commit: every push to an open pull request runs CI again on Linux and Windows, and on macOS when it changes code only macOS builds.
 2. Push once and open the pull request as a draft: `gh pr create --draft --assignee @me`.
 3. When `check` passes and the base is `main`, run `gh pr ready`. This starts the first Codex review.
 4. Fix every finding together locally, re-run the checks, and push once.
@@ -200,7 +200,7 @@ CI's `lint` job runs the format check, the colors, the layers, the wire schema a
 `tern-server`'s tests that need Node are `#[ignore]`, so plain `cargo test` skips them, and CI's `server` job runs them with Node. A test that runs turns without a model uses the provider in the test process (`crates/server/tests/it/common/fake_provider.rs`), which needs no Node.
 
 - **Waiting:** wait on conditions, such as a row, a frame or a file, never on fixed sleeps.
-- **macOS code:** CI compiles and tests `cfg(target_os = "macos")` code on macOS. If you work on Linux, check CI's `macos` result.
+- **macOS code:** CI compiles and tests `cfg(target_os = "macos")` code on macOS. A pull request runs `macos` only when it changes a file that holds such code, a dependency or the job itself, and the merge queue runs it for every change to a crate ([docs/ci.md](docs/ci.md#macos-on-a-pull-request)). If you work on Linux or Windows, check its result on the pull request when it runs, and in the queue when it does not.
 
 ## Code
 

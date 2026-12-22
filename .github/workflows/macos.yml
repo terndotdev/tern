@@ -7,8 +7,10 @@ name: macOS
 # Claude adapter changed: the same checks as on Linux and Windows
 # (scripts/ci-rust.sh, docs/ci.md).
 #
-# CI (ci.yml) calls it for pull requests and merge queue entries, with the
-# crates scripts/ci-changes.py selected. A push to main does not run it,
+# CI (ci.yml) calls it with the crates scripts/ci-changes.py selected: for
+# every merge queue entry that affects a crate, and for a pull request that
+# changes code only macOS builds, a dependency or this job. The other pull
+# requests leave it to the queue. A push to main does not run it,
 # because the queue already checked the same tree, so it runs on main by
 # itself once a day, and by hand after a change to it, on the whole
 # workspace, to save the Rust cache that pull requests and queue entries

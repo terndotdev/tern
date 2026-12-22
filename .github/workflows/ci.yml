@@ -35,8 +35,9 @@ jobs:
   # the change affects, each changed crate and every crate that uses it, the
   # same on Linux, macOS and Windows, split into the client's and the
   # server's (`client`, `server`, `-doc` for those with doc tests). An empty
-  # side skips its jobs. A push to main selects every crate and job, and
-  # still skips macos.
+  # side skips its jobs. A pull request selects macos only when it changes
+  # code only macOS builds, a dependency or the job itself. A push to main
+  # selects every crate and job, and still skips macos.
   changes:
     runs-on: ubuntu-latest
     permissions:
@@ -180,9 +181,10 @@ jobs:
   # The affected crates of both sides on macOS, in one job (macos.yml), with
   # the same checks as on Linux, which compile every cfg(target_os = "macos")
   # block. GitHub's macOS runners are scarce, so it takes one runner instead
-  # of three, and a push to main skips it: the merge queue already checked
-  # the same tree. macos.yml runs on main by itself once a day to save its
-  # cache.
+  # of three, a pull request that changes no code only macOS builds leaves it
+  # to the merge queue (docs/ci.md, "macOS on a pull request"), and a push to
+  # main skips it: the queue already checked the same tree. macos.yml runs on
+  # main by itself once a day to save its cache.
   macos:
     needs: changes
     if: needs.changes.outputs.macos == 'true' && github.event_name != 'push'
