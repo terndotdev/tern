@@ -8,6 +8,10 @@ use std::collections::{BTreeMap, HashMap};
 use tern_protocol::command::UserInputAnswer;
 use tern_protocol::thread::UserInputQuestion;
 
+mod answering;
+
+pub use answering::{ActiveQuestion, Answering};
+
 /// The user's answer to one question so far.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Draft {

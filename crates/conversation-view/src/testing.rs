@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use gpui_kit::{Image, ImageFormat, SharedString};
 use tern_conversation::mcp::NoticeState;
+use tern_conversation::questions::ActiveQuestion;
 use tern_conversation::timeline::{Tone, WorkStatus};
 use tern_conversation::user_message::{Attribution, SteerMark};
 use tern_conversation::work_log::Action;
@@ -24,7 +25,6 @@ use tern_protocol::thread::{
 use crate::chip_text::{ChipText, MessageChip};
 use crate::images::{SentImage, SentImageRef, SentImages};
 use crate::message_chips::chip_link;
-use crate::question_banner::ActiveQuestion;
 use crate::sent_images::ratio;
 
 use crate::steps::{

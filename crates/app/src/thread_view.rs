@@ -14,7 +14,7 @@ use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::{self, Drafts};
 use tern_composer_view::text as composer_text;
 use tern_conversation::mcp::{MutedNotices, Notices, sign_in_requests};
-use tern_conversation::questions::{self, Draft};
+use tern_conversation::questions::{self, ActiveQuestion, Answering};
 use tern_conversation::timeline::{Detail, Work};
 use tern_conversation::user_message::{self, Attribution, SteerMark};
 use tern_conversation::work_log;
@@ -30,7 +30,7 @@ use tern_protocol::mcp::McpSignInStartInput;
 use tern_protocol::thread::McpStartupFailure;
 use tern_protocol::thread::{
     ApprovalDecision, CommandOutputFrame, PromptSuggestion, ThreadHistoryPage, ThreadStreamItem,
-    TurnItem, UserInputQuestion,
+    TurnItem,
 };
 
 use crate::l10n;
@@ -50,7 +50,7 @@ use tern_conversation_view::changes as changes_card;
 use tern_conversation_view::chip_text::ChipText;
 use tern_conversation_view::find_marks::RowMarks;
 use tern_conversation_view::images;
-use tern_conversation_view::question_banner::{self, ActiveQuestion};
+use tern_conversation_view::question_banner;
 use tern_conversation_view::steps::{
     self, CommandText, Group, GroupShape, Need, Step, StepDetail, StepInput, StepRetry, StepSignIn,
 };
@@ -285,9 +285,6 @@ pub struct ThreadView {
     outbox: tern_conversation::outbox::Outbox<sending::Restore>,
     /// The new thread the draft on screen sent its first message to.
     launching: Option<ThreadId>,
-    /// The files attached to the answers of questions not on screen, by
-    /// request and question id. The question on screen has the composer's.
-    question_attachments: HashMap<(RuntimeRequestId, String), Vec<Staged<attach::Preview>>>,
     /// Where the composer's draft belongs.
     place: Option<Place>,
     /// The provider's guess at the next prompt for the open thread.
@@ -310,14 +307,9 @@ pub struct ThreadView {
     /// The run a retry went out for, until its notice no longer offers one
     /// or the server refuses it.
     retrying: Option<RunId>,
-    /// The answers given so far to each pending request's questions, by
-    /// question id.
-    question_drafts: HashMap<RuntimeRequestId, HashMap<String, Draft>>,
-    /// The question shown of each pending request, by index: they go one at
-    /// a time, as upstream's.
-    question_index: HashMap<RuntimeRequestId, usize>,
-    /// The question whose banner is folded to its header line.
-    question_folded: Option<(RuntimeRequestId, usize)>,
+    /// The question shown of the pending requests, and the answers given so
+    /// far with the files attached to them.
+    answering: Answering<Staged<attach::Preview>>,
     /// Moves on after a single choice is picked, as upstream does 200ms on.
     _question_advance: Option<Task<()>>,
     /// The question banner's focus, which a click on it takes from the
@@ -639,13 +631,10 @@ impl ThreadView {
             pages: pages::Pages::default(),
             outbox: Default::default(),
             launching: None,
-            question_attachments: HashMap::new(),
             responding: HashSet::new(),
             stopping: false,
             retrying: None,
-            question_drafts: HashMap::new(),
-            question_index: HashMap::new(),
-            question_folded: None,
+            answering: Answering::default(),
             _question_advance: None,
             question_focus: cx.focus_handle(),
             _composer_events: composer_events,
@@ -807,15 +796,7 @@ impl ThreadView {
         // The failed command may be an answer, so let the user answer again,
         // with the files attached to it back in the composer.
         self.responding.clear();
-        if let Some(active) = self.active_question()
-            && self.attachments.is_empty()
-        {
-            self.show_question_attachments(&active.request, &active.question.id);
-            let typed = self.typed_answer(&active.request, active.index);
-            if !typed.is_empty() && self.composer.read(cx).value().is_empty() {
-                self.restore = Some(typed);
-            }
-        }
+        self.restore_answer(cx);
         cx.notify();
     }
 
@@ -873,10 +854,7 @@ impl ThreadView {
         self.responding.clear();
         self.stopping = false;
         self.retrying = None;
-        self.question_drafts.clear();
-        self.question_index.clear();
-        self.question_attachments.clear();
-        self.question_folded = None;
+        self.answering = Answering::default();
         self.expanded = Rc::default();
         self.open_turns.clear();
         self.open_groups.clear();
@@ -922,12 +900,7 @@ impl ThreadView {
             )
             .collect();
         self.responding.retain(|request| pending.contains(request));
-        self.question_drafts
-            .retain(|request, _| pending.contains(request));
-        self.question_index
-            .retain(|request, _| pending.contains(request));
-        self.question_attachments
-            .retain(|(request, _), _| pending.contains(request));
+        self.answering.retain(&pending);
         if snapshot {
             self.set_rows(cx);
             crate::perf::mark_with(|| format!("thread snapshot, {} rows", self.rows.len()));

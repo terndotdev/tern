@@ -214,7 +214,7 @@ impl ThreadView {
         if let Some(staged) = self
             .drafts
             .attachments_mut()
-            .chain(self.question_attachments.values_mut().flatten())
+            .chain(self.answering.attached_mut())
             .find(|staged| staged.id == id)
         {
             staged.complete(result, preview);
