@@ -266,6 +266,19 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Says the open find's placeholder in the language the window shows now.
+    fn relocalize_find(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(find) = &self.find else {
+            return;
+        };
+        let placeholder = crate::text::t(cx).find_in_terminal;
+        if find.input.read(cx).presentation().placeholder().as_ref() != placeholder {
+            find.input.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx)
+            });
+        }
+    }
+
     /// Closes find and gives the keys back to the shell.
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.take().is_some() {
@@ -810,6 +823,7 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The appearance may have changed since the last frame.
         self.emulator.set_palette(palette(cx));
+        self.relocalize_find(window, cx);
         let theme = cx.theme();
         let chrome = Chrome {
             foreground: theme.foreground,
@@ -1266,6 +1280,24 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         view.read_with(cx, |view, _| assert!(view.find.is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn an_open_find_follows_the_language(cx: &mut TestAppContext) {
+        let (host, cx) = host(cx);
+        let view = host.read_with(cx, |host, _| host.view.clone());
+        cx.update(|window, cx| view.update(cx, |view, cx| view.open_find(window, cx)));
+        for locale in [tern_l10n::Locale::Korean, tern_l10n::Locale::English] {
+            cx.update(|window, cx| {
+                cx.set_global(text::ChosenLocale(Some(locale)));
+                window.draw(cx).clear(cx);
+            });
+            view.read_with(cx, |view, cx| {
+                let find = view.find.as_ref().expect("the find bar stays open");
+                let shown = find.input.read(cx).presentation().placeholder().clone();
+                assert_eq!(shown, crate::text::text(locale).find_in_terminal);
+            });
+        }
     }
 
     /// Tells the view the PTY has `size`, as the server does.

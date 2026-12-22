@@ -24,6 +24,8 @@ tern-l10n.workspace = true
 tern-ui.workspace = true
 
 [dev-dependencies]
+# The tests draw the Changes tab in a test window.
+gpui-kit = { workspace = true, features = ["test-support"] }
 # The examples show the Changes tab on a recorded thread's changes, the Source
 # Control tab on a fake folder's stashes, the new thread's branch line on a
 # fake project's branches, and the Source Control section on a fake server's

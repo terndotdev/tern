@@ -16,7 +16,6 @@ use tern_git_view::stash as git_stash;
 use tern_git_view::stash_list;
 
 use super::*;
-use tern_git_view::text::t;
 
 /// The stashes of the thread's folder, and the command running on them.
 #[derive(Default)]
@@ -248,7 +247,6 @@ impl Workspace {
         let Some(panel) = self.panel.changes.as_ref().map(|(panel, _)| panel.clone()) else {
             return;
         };
-        let label = (t(cx).stash_scope)(&git_stash::title(picked, cx));
         let oid = picked.oid.clone();
         let actions: tern_git_view::changes_panel::StashActions = {
             let (workspace, picked) = (cx.weak_entity(), picked.clone());
@@ -260,7 +258,7 @@ impl Workspace {
         };
         self.panel.stash_folder = Some(folder.clone());
         panel.update(cx, |panel, cx| {
-            panel.show_stash(oid.clone(), label, actions, cx)
+            panel.show_stash(picked.clone(), actions, cx)
         });
         let read = {
             let oid = oid.clone();
