@@ -1,25 +1,18 @@
 //! Messages waiting for the run under way, as upstream's
 //! `QueuedRunsControl`: sending one now, editing it in the composer and
 //! removing it, and the composer's Resume thread for a queue a stop held.
-//! `tern_conversation_view::queue` draws them.
+//! `tern_conversation_view::queue` draws them, and
+//! `tern_composer::queued_edit` keeps the edit under way.
 
 use super::*;
 use crate::keymap;
 use tern_composer::command;
+use tern_composer::queued_edit::{Overtaken, QueuedEdit};
 use tern_composer_view::text::t;
 use tern_conversation_view::queue;
 
 #[cfg(test)]
 mod tests;
-
-/// A queued message the composer holds for editing, with what the composer
-/// held before, which comes back once the edit is saved or cancelled.
-pub(super) struct QueuedEdit {
-    pub run: RunId,
-    /// The message's text when the edit began, to tell whether it changed.
-    original: String,
-    stash: drafts::Draft<Staged<attach::Preview>>,
-}
 
 impl ThreadView {
     /// Lets a queue a stop held go on: the composer's Resume thread.
@@ -68,21 +61,18 @@ impl ThreadView {
             return;
         };
         self.finish_composer_history();
-        let stash = match self.queued_edit.take() {
-            // Moving to another message keeps the composer's own draft.
-            Some(edit) => edit.stash,
-            None => drafts::Draft {
-                text: self
-                    .restore
-                    .take()
-                    .unwrap_or_else(|| self.composer.read(cx).value().to_string()),
-                attachments: self.attachments.take(),
-            },
-        };
-        self.queued_edit = Some(QueuedEdit {
-            run,
-            original: text.clone(),
-            stash,
+        self.queued_edit = Some(match self.queued_edit.take() {
+            Some(edit) => edit.switch_to(run, text.clone()),
+            None => {
+                let held = drafts::Draft {
+                    text: self
+                        .restore
+                        .take()
+                        .unwrap_or_else(|| self.composer.read(cx).value().to_string()),
+                    attachments: self.attachments.take(),
+                };
+                QueuedEdit::new(run, text.clone(), held)
+            }
         });
         self.queue_notice = None;
         let end = text.len();
@@ -98,15 +88,16 @@ impl ThreadView {
     /// Ends the edit and gives the composer back what it held before.
     pub(super) fn cancel_queued_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(edit) = self.queued_edit.take() {
-            self.restore_stash(edit.stash);
+            self.hold(edit.cancel());
             self.remeasure_queue(cx);
             cx.notify();
         }
     }
 
-    fn restore_stash(&mut self, stash: drafts::Draft<Staged<attach::Preview>>) {
-        self.attachments = attach::Attachments::from_items(stash.attachments);
-        self.restore = Some(stash.text);
+    /// Puts `draft` in the composer.
+    fn hold(&mut self, draft: drafts::Draft<Staged<attach::Preview>>) {
+        self.attachments = attach::Attachments::from_items(draft.attachments);
+        self.restore = Some(draft.text);
     }
 
     /// Saves the edit with the composer's text, as the composer's Update
@@ -116,16 +107,12 @@ impl ThreadView {
             return;
         };
         let text = self.composer.read(cx).value().to_string();
-        if let Some(thread) = self.open.clone() {
-            let queued = self.thread.queued_messages();
-            if let Some(message) = queued.iter().find(|message| *message.run == edit.run)
-                && let Some(command) = command::edit_queued(thread, message, &text)
-            {
-                self.command_error = None;
-                cx.emit(ThreadViewEvent::Dispatch(command));
-            }
+        let (command, held) = edit.save(self.open.clone(), &self.thread.queued_messages(), &text);
+        if let Some(command) = command {
+            self.command_error = None;
+            cx.emit(ThreadViewEvent::Dispatch(command));
         }
-        self.restore_stash(edit.stash);
+        self.hold(held);
         self.remeasure_queue(cx);
         cx.notify();
     }
@@ -134,40 +121,23 @@ impl ThreadView {
     /// a changed text stays in the composer, as upstream's, and an
     /// unchanged one gives the composer back what it held.
     pub(super) fn end_stale_queued_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(run) = self.queued_edit.as_ref().map(|edit| edit.run.clone()) else {
-            return;
-        };
-        if self
-            .thread
-            .queued_messages()
-            .iter()
-            .any(|message| *message.run == run)
-        {
-            return;
-        }
-        let Some(edit) = self.queued_edit.take() else {
+        let Some(edit) = self
+            .queued_edit
+            .take_if(|edit| !edit.waits_in(&self.thread.queued_messages()))
+        else {
             return;
         };
         let text = self
             .restore
             .clone()
             .unwrap_or_else(|| self.composer.read(cx).value().to_string());
-        let kept = text != edit.original && !text.trim().is_empty();
         let t = t(cx);
-        if kept {
-            // The draft the edit set aside follows the kept edit.
-            let draft = edit.stash.text.trim();
-            self.restore = Some(if draft.is_empty() {
-                text
-            } else {
-                format!("{text}\n\n{draft}")
-            });
-            self.attachments = attach::Attachments::from_items(edit.stash.attachments);
-            self.queue_notice = Some(t.edit_kept.into());
-        } else {
-            self.restore_stash(edit.stash);
-            self.queue_notice = Some(t.edit_discarded.into());
-        }
+        let (draft, notice) = match edit.overtaken(text) {
+            Overtaken::Kept(draft) => (draft, t.edit_kept),
+            Overtaken::Discarded(draft) => (draft, t.edit_discarded),
+        };
+        self.hold(draft);
+        self.queue_notice = Some(notice.into());
         cx.notify();
     }
 
@@ -270,7 +240,7 @@ impl ThreadView {
             queued: self.thread.queued_messages(),
             sending,
             show_all: self.queue_show_all,
-            editing: self.queued_edit.as_ref().map(|edit| edit.run.clone()),
+            editing: self.queued_edit.as_ref().map(|edit| edit.run().clone()),
             blocked: self.edit_blocked(cx),
             open: &self.queue_open,
             steer_shortcut: keymap::symbols_for("thread.steerQueuedMessage", cx),

@@ -28,10 +28,10 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex}
 use gpui_kit::*;
 use tern_conversation::Author;
 use tern_conversation::file_links::{self, LinkItem};
-use tern_conversation::questions::{self, Draft};
+use tern_conversation::questions::{self, ActiveQuestion, Draft};
 use tern_conversation_view::images::{ImageHost, Items, SentImages};
 use tern_conversation_view::message_menu::{self, MessageTarget};
-use tern_conversation_view::question_banner::{self, ActiveQuestion};
+use tern_conversation_view::question_banner;
 use tern_conversation_view::testing::{self, Queued, UserMessage};
 use tern_conversation_view::user_messages::{self, ScheduleLabels};
 use tern_conversation_view::{answers, older, queue, rewind_dialog};

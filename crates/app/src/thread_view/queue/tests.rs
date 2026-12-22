@@ -97,8 +97,8 @@ fn long_queued_rows_follow_the_tail_and_leave_room_to_read_history(cx: &mut Test
     view.update_in(cx, |view, window, cx| {
         view.edit_last_queued(&crate::EditQueued, window, cx);
         assert_eq!(
-            view.queued_edit.as_ref().unwrap().run,
-            RunId("run-3".into())
+            view.queued_edit.as_ref().unwrap().run(),
+            &RunId("run-3".into())
         );
         assert!(view.composer.focus_handle(cx).is_focused(window));
     });

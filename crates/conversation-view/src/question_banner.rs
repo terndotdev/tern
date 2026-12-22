@@ -6,9 +6,8 @@
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_conversation::questions::{self, Draft};
+use tern_conversation::questions::{self, ActiveQuestion, Draft};
 use tern_protocol::ids::RuntimeRequestId;
-use tern_protocol::thread::UserInputQuestion;
 use tern_ui::look::{self, Lucide};
 
 use crate::text::t;
@@ -19,15 +18,6 @@ const BANNER_TUCK: f32 = 17.;
 /// How far in from the composer card's sides the question banner sits,
 /// upstream's `--chat-composer-drawer-inset`.
 const BANNER_INSET: f32 = 22.;
-
-/// The question shown and where it is among its request's questions.
-pub struct ActiveQuestion {
-    pub request: RuntimeRequestId,
-    pub index: usize,
-    pub count: usize,
-    pub question: UserInputQuestion,
-    pub can_respond: bool,
-}
 
 /// The view the banner shows in: it folds the banner, picks an option and
 /// takes a digit for one.

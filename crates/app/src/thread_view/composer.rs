@@ -501,9 +501,7 @@ impl ThreadView {
                 previous_label: t.previous_question,
                 label,
                 responding,
-                can_advance: !responding
-                    && active.can_respond
-                    && self.question_can_advance(&active),
+                can_advance: !responding && active.can_respond && self.question_can_advance(),
                 working: self.thread.is_working(),
             }
         } else if stop {
