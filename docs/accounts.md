@@ -111,6 +111,8 @@ The default Google instance on the server the desktop app starts uses the user's
 
 The version check assumes agy honors the file storage option. If a CLI reports a supported version but ignores the option, it could use or sign out the system account. If you suspect that happened, stop using that instance and check the CLI installation before signing in or out. For a missing sign-in, update agy and sign in again from the same instance’s card. Keep the profile and thread history. tern does not import credentials from the system keyring.
 
+**Signing out.** For a managed personal Google account, tern checks that agy removed all known local sign-in files before reporting success. If any remain, even an empty file, or tern cannot check them, sign-out reports a failure. This check does not confirm remote revocation.
+
 **Verification scope.** Isolated Linux x86-64 checks used synthetic data. The account and sign-out tests used a stand-in for agy. Checks with the official CLI did not establish real account behavior, the format written after sign-in, or Unified credential compatibility. macOS and Windows have not been verified.
 
 **Switching.** Choose the instance in the model picker. Claude's automatic switching rules do not apply. The picker asks before switching away from the Google instance that ran the conversation. If tern cannot verify the switch, it leaves the selection alone.
@@ -121,7 +123,7 @@ The version check assumes agy honors the file storage option. If a CLI reports a
 
 **Account names.** The picker uses the configured instance name. tern does not verify a managed profile's Google email address or plan through ACP. It does not detect duplicate Google accounts or sign them out automatically.
 
-**Removing.** Removing a Google instance clears its saved settings. The default instance returns to its defaults and an added instance disappears from the list. Neither action signs out of `agy`, deletes the profile or erases thread history. The profile key comes from the instance ID. Adding the same name again can reuse that ID and its previous sign-in.
+**Removing.** Removing a Google instance clears its saved settings. The default instance returns to its defaults and an added instance disappears from the list. Neither action signs out of `agy`, deletes the profile or erases thread history. Adding an account gives it a fresh instance ID even if the name is the same. The server rejects a new added Google instance whose ID still has a profile on disk. Existing accounts keep their IDs.
 
 ## Switching ahead of the warning
 

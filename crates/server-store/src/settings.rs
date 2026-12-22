@@ -475,24 +475,31 @@ impl Settings {
                 Some(Value::Object(stored)) => stored,
                 _ => Map::new(),
             };
+            let create = matches!(mutation, Mutation::Create { .. });
             match mutation {
                 Mutation::Create {
                     instance_id,
                     instance,
+                }
+                | Mutation::Upsert {
+                    instance_id,
+                    instance,
                 } => {
-                    if instances.contains_key(&instance_id) {
+                    let previous = instances.get(&instance_id);
+                    // Older clients can reuse a name-derived ID after removal.
+                    // Preserve existing entries and the built-in default profile.
+                    let new_google = instance["driver"] == "antigravity"
+                        && instance_id != "antigravity"
+                        && previous.is_none_or(|old| old["driver"] != "antigravity");
+                    if (create && previous.is_some())
+                        || (new_google && !google_profile_available(&self.path, &instance_id))
+                    {
                         return Err(self.error(
                             "create-provider-instance",
                             None,
                             Some(&instance_id),
                         ));
                     }
-                    stored.insert(instance_id, instance);
-                }
-                Mutation::Upsert {
-                    instance_id,
-                    instance,
-                } => {
                     stored.insert(instance_id, instance);
                 }
                 Mutation::AllowUsageAccessIfUnchanged {
@@ -770,6 +777,25 @@ impl Settings {
         }
         error
     }
+}
+
+/// Match the profile key in server-providers' antigravity::settings::instance_directories.
+/// Only a missing path is available. Never follow a link or open a previous sign-in.
+fn google_profile_available(settings: &Path, id: &str) -> bool {
+    let Some(state) = settings.parent() else {
+        return false;
+    };
+    let mut path = state.to_owned();
+    for component in ["providers", "antigravity"] {
+        path.push(component);
+        match path.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+            _ => return false,
+        }
+    }
+    path.push(tern_server_wire::encoding::sha256_hex(id.as_bytes()));
+    matches!(path.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// The file's settings, `{}` when it does not exist.
@@ -1663,6 +1689,69 @@ mod tests {
             changes.try_recv(),
             Err(broadcast::error::TryRecvError::Empty)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_removed_google_profile_cannot_be_claimed_again() {
+        let (_dir, settings) = settings();
+        let id = "antigravity_work";
+        let save = |operation: &str, id: &str| {
+            json!({
+                "providerInstanceMutation": {
+                    "operation": operation, "instanceId": id,
+                    "instance": {"driver":"antigravity", "config":{"setupMode":"managed"}}
+                }
+            })
+        };
+        settings.update(&save("create", id)).await.unwrap();
+        let profile = settings
+            .path()
+            .parent()
+            .unwrap()
+            .join("providers/antigravity")
+            .join(tern_server_wire::encoding::sha256_hex(id.as_bytes()));
+        std::fs::create_dir_all(&profile).unwrap();
+        let marker = profile.join("preserved");
+        std::fs::write(&marker, "old").unwrap();
+        settings.update(&save("upsert", id)).await.unwrap();
+        settings
+            .update(&json!({
+                "providerInstanceMutation": {"operation":"remove", "instanceId": id}
+            }))
+            .await
+            .unwrap();
+        let reopened = Settings::open(settings.path());
+        for operation in ["create", "upsert"] {
+            let err = reopened.update(&save(operation, id)).await.unwrap_err();
+            assert_eq!(err["providerInstanceId"], id);
+            assert!(reopened.current()["providerInstances"].get(id).is_none());
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), "old");
+        }
+        reopened
+            .update(&save("create", "antigravity_fresh"))
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn google_profile_checks_refuse_an_unreadable_layout() {
+        let (_dir, settings) = settings();
+        let state = settings.path().parent().unwrap();
+        std::fs::create_dir_all(state).unwrap();
+        std::fs::write(state.join("providers"), "not a directory").unwrap();
+        assert!(!google_profile_available(settings.path(), "work"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn google_profile_checks_never_follow_a_link_to_an_empty_folder() {
+        let (dir, settings) = settings();
+        let state = settings.path().parent().unwrap();
+        std::fs::create_dir_all(state).unwrap();
+        let target = dir.path().join("empty");
+        std::fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, state.join("providers")).unwrap();
+        assert!(!google_profile_available(settings.path(), "work"));
     }
 
     #[tokio::test]
