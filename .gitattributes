@@ -1,0 +1,13 @@
+# Exclude generated protocol bindings from GitHub language stats and collapse
+# noisy generated diffs in pull requests.
+web/src/protocol/generated.ts linguist-generated=true
+
+# Exclude test fixtures, fixture recorders, and standalone example pages from
+# GitHub language stats without hiding their diffs in pull requests.
+crates/*/tests/fixtures/* linguist-detectable=false
+crates/*/tests/fixtures/**/* linguist-detectable=false
+crates/*/examples/**/*.html linguist-detectable=false
+crates/updater/make-fixtures.sh linguist-detectable=false
+bridge/test/fixtures/* linguist-detectable=false
+scripts/record-*.ts linguist-detectable=false
+scripts/record-*.mjs linguist-detectable=false
