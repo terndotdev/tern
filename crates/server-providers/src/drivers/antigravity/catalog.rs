@@ -60,6 +60,7 @@ impl Latch {
 pub(crate) struct Disposable {
     pub runtime: AcpRuntime,
     pub events: Option<UnboundedReceiver<RuntimeEvent>>,
+    pub(super) google_account: Option<super::identity::Account>,
     refused: Arc<std::sync::Mutex<Option<String>>>,
     /// Taken by whichever closes it first: [`Disposable::close`] or the drop.
     leftovers: Option<Leftovers>,
@@ -150,6 +151,7 @@ impl Drop for Disposable {
 pub(crate) enum Purpose {
     /// A model refresh, a sign-in, a sign-out or a version check.
     Setup,
+    Logout,
     /// A text generation (`AntigravityTextGeneration.ts`), whose conversation is removed after in
     /// either mode.
     Text,
@@ -177,11 +179,11 @@ pub(crate) async fn disposable_with(
             "tern-antigravity-text-",
             "Antigravity text generation failed.",
         ),
-        Purpose::Setup if managed => (
+        Purpose::Setup | Purpose::Logout if managed => (
             "tern-antigravity-setup-",
             "Could not create an Antigravity setup workspace.",
         ),
-        Purpose::Setup => (
+        Purpose::Setup | Purpose::Logout => (
             "tern-agy-local-",
             "Could not create a temporary workspace for agy.",
         ),
@@ -194,10 +196,29 @@ pub(crate) async fn disposable_with(
     let settings = &core.settings;
     let (launch, prepared) = if managed {
         let prepared = core.prepare(&settings.environment).await?;
+        let mut env = prepared.env.clone();
+        if purpose == Purpose::Logout && settings.managed_google() {
+            // Keep GEMINI_HOME and the explicit ACP path. A fallback to CLI defaults
+            // must not lead to the desktop user's home or Secret Service.
+            let isolated = cwd.path().display().to_string();
+            for key in [
+                "HOME",
+                "USERPROFILE",
+                "APPDATA",
+                "LOCALAPPDATA",
+                "XDG_CONFIG_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_DATA_HOME",
+                "XDG_RUNTIME_DIR",
+            ] {
+                env.insert(key.into(), isolated.clone());
+            }
+            env.insert("DBUS_SESSION_BUS_ADDRESS".into(), "disabled:".into());
+        }
         let launch = SetupLaunch {
             command: prepared.command.clone(),
             args: prepared.args.clone(),
-            env: prepared.env.clone(),
+            env,
             cwd: cwd.path().to_path_buf(),
             auth_method: Some(settings.auth.method.clone()),
             client_version: core.shared.options.client_version.clone(),
@@ -247,14 +268,16 @@ pub(crate) async fn disposable_with(
             )
         }));
     }
+    let google_account = super::identity::account(core);
     let (runtime, events) = AcpRuntime::spawn(options, handler).map_err(Failure::Acp)?;
     let profile = match purpose {
         Purpose::Text => Some(core.profile_directory().to_path_buf()),
-        Purpose::Setup => managed.then(|| settings.profile.clone()),
+        Purpose::Setup | Purpose::Logout => managed.then(|| settings.profile.clone()),
     };
     Ok(Disposable {
         runtime,
         events: Some(events),
+        google_account,
         refused,
         leftovers: Some(Leftovers {
             cwd,
@@ -282,6 +305,7 @@ pub(crate) async fn publish(
         &started.session_setup_result,
         None,
         false,
+        disposable.google_account.as_ref(),
     );
     core.signed_in_elsewhere();
     let consumer = disposable.events.take().map(|mut events| {

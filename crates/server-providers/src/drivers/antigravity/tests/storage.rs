@@ -123,6 +123,15 @@ async fn first_request(fixture: &Fixture, id: &str) -> Value {
     );
     let (runtime, _events) = AcpRuntime::spawn(options, Arc::new(NoClient)).unwrap();
     let started = runtime.start().await.unwrap();
+    sessions.session_started(
+        id,
+        json!({
+            "initializeResult": started.initialize_result,
+            "sessionSetupResult": started.session_setup_result,
+        }),
+        ".",
+        false,
+    );
     let response = runtime
         .request(
             "session/prompt",
@@ -155,6 +164,14 @@ async fn lifecycle(mut fixture: Fixture) {
     login(&b, "B").await;
     for (id, instance) in [("A", a), ("B", b)] {
         assert_eq!(first_request(&fixture, id).await, id);
+        let snapshot = instance.snapshot().get();
+        assert_eq!(snapshot["auth"]["email"], format!("{id}@example.invalid"));
+        let tier = if id == "A" {
+            "Google AI Pro"
+        } else {
+            "Google AI Ultra"
+        };
+        assert_eq!(snapshot["auth"]["label"], tier);
         system_untouched(&fixture);
         instance.close();
         instance.snapshot().close();
