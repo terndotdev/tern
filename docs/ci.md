@@ -130,11 +130,11 @@ Linux, macOS and Windows check the same crates for the same change. A change to 
 | --- | --- |
 | `docs/`, Markdown files (the issue and pull request templates too), the README's images in `.github/readme/`, `LICENSE`, `.github/dependabot.yml`, `.gitignore` | none; `check` passes at once |
 | a crate's folder (`crates/*`) | common-lint, and the crates it affects; when they include `tern-server`, common-bridge and the tests that need Node too |
-| `scripts/windows-test-skips.txt`, `scripts/windows-test-filter.py` | common-lint, and every crate on Windows only, with the tests that need Node |
+| `scripts/windows-test-skips.txt`, `scripts/windows-test-filter.py` | common-lint, and every crate on Windows only |
 | `scripts/bundle-windows.sh`, `scripts/smoke-windows.py` | common-lint, which runs the check's tests in `scripts/test_smoke_windows.py`; `windows-zip.yml` runs both |
 | `web/`, `assets/icons/tern-*.svg` | common-web and common-bridge, and common-lint for `web/src/protocol/generated.ts` |
 | `crates/protocol/schema/` | common-web and common-bridge in addition to the crate checks above |
-| `bridge/` | common-bridge, and the tests that need Node on each platform (linux-server, macos, windows-server-test) |
+| `bridge/` | common-bridge, and the tests that need Node on each platform (linux-server, macos, and windows-server-test once Windows [runs one](#tests-that-need-node)) |
 | `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | common-bridge |
 | `scripts/bundle-web.sh`, `scripts/bundle-macos.sh`, `scripts/bundle-linux.sh`, `scripts/check-linux-installation.sh`, `scripts/check-linux-packages.sh`, `packaging/linux/` | common-bridge, which smoke-tests a staged web build beside the server. The native package checks run in the platform release workflows |
 | `scripts/fetch-upstream.sh`, `UPSTREAM_REF` | none; only porting reads them |
@@ -201,7 +201,7 @@ The optional Claude Code platform packages are never installed. The adapter runs
 
 ## Tests that need Node
 
-A few of `tern-server`'s tests run Node: the Rust Codex client, its sessions and own mode's Codex controls on a fake app-server (`tests/it/codex_app_server.rs`), the Claude adapter's pipe (`tests/it/claude_pipe.rs`), and the terminals scenario, whose local server runs on Node (`tests/it/terminals.rs`). Some attach the Claude adapter from source, so they need its packages in `bridge/`. They are `#[ignore]`, so `cargo test` and the first `cargo nextest` skip them, and the `linux-server`, `macos` and `windows-server-test` jobs run them after they install Node and the packages (`scripts/ci-rust.sh node`, which runs only `tern-server`'s ignored tests, with the crates the job already built). They run when `tern-server` is affected or `bridge/` changed. On Windows the ones that run the adapter's pipe and a terminal are left out until #1219 (`scripts/windows-test-skips.txt`).
+A few of `tern-server`'s tests run Node: the Rust Codex client, its sessions and own mode's Codex controls on a fake app-server (`tests/it/codex_app_server.rs`), the Claude adapter's pipe (`tests/it/claude_pipe.rs`), and the terminals scenario, whose local server runs on Node (`tests/it/terminals.rs`). Some attach the Claude adapter from source, so they need its packages in `bridge/`. They are `#[ignore]`, so `cargo test` and the first `cargo nextest` skip them, and the `linux-server`, `macos` and `windows-server-test` jobs run them after they install Node and the packages (`scripts/ci-rust.sh node`, which runs only `tern-server`'s ignored tests, with the crates the job already built). They run when `tern-server` is affected or `bridge/` changed. On Windows the ones that run the adapter's pipe and a terminal are left out until #1219 (`scripts/windows-test-skips.txt`), and the others build on Unix alone. While that list leaves out every one Windows builds, `windows-server-test` installs neither Node nor the packages, and a change to `bridge/` alone does not start it. Once a line leaves the list, `scripts/ci-changes.py` turns those steps on again by itself.
 
 Tests that run turns without a model and need nothing else use a provider in the test process (`crates/server/tests/it/common/fake_provider.rs`) instead, and run everywhere `cargo test` does: worktree launches, tracked folders, settlement and terminals (`tests/it/workspace.rs`), and idle session release and launch titles (`tests/it/sessions.rs`).
 

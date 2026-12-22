@@ -333,12 +333,15 @@ class Selection(unittest.TestCase):
         self.assertEqual(outputs["server"], "")
         self.assertEqual((outputs["node"], outputs["bridge"]), ("false", "false"))
 
-    def test_the_adapter_runs_the_node_tests_on_every_platform_without_a_crate(self):
-        selection = ci_changes.select(["bridge/src/claude/main.ts"], fake_graph)
-        self.assertEqual(selection["crates"], set())
-        self.assertEqual(
-            ci_changes.job_names(selection), ["common-bridge", "linux-server", "macos", "windows-server-test"]
-        )
+    def test_the_adapter_runs_the_node_tests_without_a_crate(self):
+        # On Windows only once the list of tests it leaves out lets one run.
+        for windows, jobs in ((False, []), (True, ["windows-server-test"])):
+            with patch.object(ci_changes, "windows_runs_node_tests", return_value=windows):
+                selection = ci_changes.select(["bridge/src/claude/main.ts"], fake_graph)
+            self.assertEqual(selection["crates"], set())
+            self.assertEqual(
+                ci_changes.job_names(selection), ["common-bridge", "linux-server", "macos", *jobs]
+            )
 
     def test_a_folder_no_crate_claims_selects_everything(self):
         selection = ci_changes.select(["crates/gone/src/lib.rs"], fake_graph)
@@ -416,6 +419,39 @@ class PullRequest(unittest.TestCase):
     def test_a_change_no_crate_reads_does_not_run_it(self):
         read = {"docs/ci.md": "CI"}.get
         self.assertFalse(ci_changes.select(["docs/ci.md"], fake_graph, [read, read])["macos"])
+
+
+class WindowsNode(unittest.TestCase):
+    """Whether the Windows jobs need Node, from the list of tests they leave out."""
+
+    def runs(self, left_out):
+        with tempfile.TemporaryDirectory() as folder:
+            skips = Path(folder, "skips.txt")
+            skips.write_text(
+                "".join(f"binary_id(tern-server::it) & test(={name})\n" for name in left_out)
+            )
+            with patch.object(ci_changes, "WINDOWS_SKIPS", str(skips)):
+                return ci_changes.windows_runs_node_tests()
+
+    def test_windows_needs_node_once_one_of_the_tests_is_not_left_out(self):
+        names = ci_changes.WINDOWS_NODE_TESTS
+        self.assertFalse(self.runs(names))
+        for name in names:
+            self.assertTrue(self.runs(set(names) - {name}), name)
+
+    def test_the_names_are_the_servers_tests_that_need_node_and_build_on_windows(self):
+        tests = Path(__file__).parents[1] / "crates/server/tests/it"
+        modules = (tests / "main.rs").read_text(encoding="utf-8")
+        unix = set(re.findall(r"#\[cfg\(unix\)\]\nmod (\w+);", modules))
+        found = set()
+        for path in tests.rglob("*.rs"):
+            text = path.read_text(encoding="utf-8")
+            module = path.relative_to(tests).with_suffix("").parts
+            if module[0] in unix or "#![cfg(unix)]" in text:
+                continue
+            for name in re.findall(r'#\[ignore = "needs Node[^"]*"\]\n(?:async )?fn (\w+)', text):
+                found.add("::".join((*module, name)))
+        self.assertEqual(found, set(ci_changes.WINDOWS_NODE_TESTS))
 
 
 class Workflow(unittest.TestCase):
@@ -498,7 +534,7 @@ class Workspace(unittest.TestCase):
             self.assertEqual(selection["crates"], set(), path)
             self.assertEqual(selection["windows"], self.crates, path)
             self.assertFalse(selection["node"])
-            self.assertTrue(selection["windows-node"])
+            self.assertEqual(selection["windows-node"], ci_changes.windows_runs_node_tests())
             self.assertEqual(
                 ci_changes.job_names(selection),
                 [

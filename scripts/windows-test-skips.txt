@@ -174,7 +174,9 @@ binary_id(tern-preview) & test(=session::tests::the_tab_is_named_by_title_then_h
 
 # tern-server's tests that need Node look for `node` on PATH without its
 # `.exe`, and they run the Claude adapter's pipe and a terminal, which
-# Windows does not run yet. (#1219)
+# Windows does not run yet. (#1219) While all of them are here, the Windows
+# jobs do not install Node (scripts/ci-changes.py, WINDOWS_NODE_TESTS); once
+# one leaves, they do again by themselves.
 binary_id(tern-server::it) & test(=claude_pipe::node_pipe)
 binary_id(tern-server::it) & test(=claude_pipe::the_adapter_runs_the_sdk_the_server_installed)
 binary_id(tern-server::it) & test(=terminals::terminals)
