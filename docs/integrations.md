@@ -4,7 +4,7 @@ tern works with tools and SDKs installed outside it, such as the Docker CLI, Xco
 
 ## Finding a tool
 
-1. **Look on its own.** Use the tool's usual signals first: an environment variable the tool documents (`DOCKER_HOST`, `DEVELOPER_DIR`, `ANDROID_HOME`), its own selector (`xcode-select -p`), then `PATH`, then the places installers put it (an app bundle, Homebrew under `/opt/homebrew` or `/usr/local`, Claude Code's installer under `~/.local/bin`).
+1. **Look on its own.** Use the tool's usual signals first: an environment variable the tool documents (`DOCKER_HOST`, `DEVELOPER_DIR`, `ANDROID_HOME`), its own selector (`xcode-select -p`), then `PATH`, then the places installers put it (an app bundle, Homebrew under `/opt/homebrew` or `/usr/local`, `%ProgramFiles%` and `%LOCALAPPDATA%\Programs` on Windows, Claude Code's installer under `~/.local/bin`). On Windows a tool is any of its names with an extension from `PATHEXT` that starts a program. `tern_core::cli::candidates` makes the list, and the feature gives the places installers use.
 2. **Let the user point at it.** Every tool tern depends on has a path setting on the settings page:
    - a text field, a "Choose…" button that opens a file or folder picker, and "Reset to automatic"
    - the path is saved in `settings.json`
@@ -29,7 +29,7 @@ The hub, `adb`, the emulator and the local `agent-device` daemon then run with `
 
 tern does not ship `@anthropic-ai/claude-agent-sdk`. Claude Code's adapter finds it in this order:
 
-1. The version tern-server installed, in `tools/claude-agent-sdk/<version>` under the server's base folder (`~/Library/Application Support/tern/server` for this Mac's server). tern-server names it to the adapter in `TERN_CLAUDE_SDK`.
+1. The version tern-server installed, in `tools/claude-agent-sdk/<version>` under the server's base folder (`server` in [tern's folder](server.md#where-tern-keeps-its-files) for this computer's server). tern-server names it to the adapter in `TERN_CLAUDE_SDK`.
 2. A `node_modules/@anthropic-ai/claude-agent-sdk` beside the adapter, as a source checkout has after `npm ci --omit=optional` in `bridge/`. The card then shows no SDK row, with nothing to install or remove.
 
 With neither, Claude Code still shows as usable. The SDK's row on its card in the settings offers the install, and the first message to Claude asks for it in a dialog. Once the SDK is installed, with nothing under way and nothing the server said about it, the card leaves the row out (`claude_sdk_settled`), and the removal of the server's own copy moves to a trash button in the card's header, as Google's card has ([UI](ui.md)); a failed removal or another word from the server brings the row back. The install downloads the version `bridge/package-lock.json` pins from `https://registry.npmjs.org` and checks it against the lockfile before unpacking. It needs no npm of its own, only the network. The person cannot choose another version or path, because the adapter is checked against the pinned one ([server orchestration](server-orchestration.md#where-it-lives-and-how-it-ships)).

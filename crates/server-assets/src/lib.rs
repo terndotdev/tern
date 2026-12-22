@@ -190,7 +190,9 @@ impl Assets {
         let attachments_dir = state_dir.join("attachments");
         // Upstream makes the folder when it starts.
         let _ = std::fs::create_dir_all(&attachments_dir);
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = std::env::home_dir()
+            .and_then(|home| home.into_os_string().into_string().ok())
+            .unwrap_or_default();
         Arc::new(Self {
             attachments_dir: attachments_dir.to_string_lossy().into_owned(),
             signer: Signer::new(state_dir),

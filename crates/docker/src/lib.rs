@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 
 use tern_command_output::{CommandOutput, Line};
+use tern_core::cli::candidates;
 use tern_core::tone::Tone;
 
 /// The label compose puts on a container with the project it belongs to.
@@ -30,15 +31,64 @@ pub const CONFIG_FILES_LABEL: &str = "com.docker.compose.project.config_files";
 /// separated by commas.
 pub const ENV_FILE_LABEL: &str = "com.docker.compose.project.environment_file";
 
-/// Where Docker Desktop, Homebrew, OrbStack and Rancher Desktop put the CLI,
-/// for a Mac where it is not on `PATH`, as when tern starts from Finder.
-const KNOWN_BINARIES: [&str; 3] = [
-    "/Applications/Docker.app/Contents/Resources/bin/docker",
-    "/opt/homebrew/bin/docker",
-    "/usr/local/bin/docker",
-];
-/// The same, under the user's home folder.
-const KNOWN_HOME_BINARIES: [&str; 2] = [".orbstack/bin/docker", ".rd/bin/docker"];
+#[cfg(unix)]
+mod platform {
+    use std::path::{Path, PathBuf};
+
+    /// Where Docker Desktop, Homebrew, OrbStack and Rancher Desktop put the
+    /// CLI, for a Mac where it is not on `PATH`, as when tern starts from
+    /// Finder.
+    const KNOWN_BINARIES: [&str; 3] = [
+        "/Applications/Docker.app/Contents/Resources/bin/docker",
+        "/opt/homebrew/bin/docker",
+        "/usr/local/bin/docker",
+    ];
+    /// The same, under the user's home folder.
+    const KNOWN_HOME_BINARIES: [&str; 2] = [".orbstack/bin/docker", ".rd/bin/docker"];
+
+    pub(super) fn known_binaries(home: Option<&Path>) -> Vec<PathBuf> {
+        let under_home = home
+            .into_iter()
+            .flat_map(|home| KNOWN_HOME_BINARIES.map(|known| home.join(known)));
+        KNOWN_BINARIES
+            .into_iter()
+            .map(PathBuf::from)
+            .chain(under_home)
+            .collect()
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::path::{Path, PathBuf};
+
+    use tern_core::dirs;
+
+    /// Where Docker Desktop and Rancher Desktop put the CLI, installed for
+    /// everyone or for one user.
+    pub(super) fn known_binaries(_home: Option<&Path>) -> Vec<PathBuf> {
+        let programs = dirs::local_app_data().map(|folder| folder.join("Programs"));
+        let known = [
+            (
+                Some(dirs::program_files()),
+                r"Docker\Docker\resources\bin\docker.exe",
+            ),
+            (programs.clone(), r"DockerDesktop\resources\bin\docker.exe"),
+            (
+                Some(dirs::program_files()),
+                r"Rancher Desktop\resources\resources\win32\bin\docker.exe",
+            ),
+            (
+                programs,
+                r"Rancher Desktop\resources\resources\win32\bin\docker.exe",
+            ),
+        ];
+        known
+            .into_iter()
+            .filter_map(|(folder, binary)| Some(folder?.join(binary)))
+            .collect()
+    }
+}
 
 /// The places to look for the `docker` CLI, in the order to try them: the
 /// path the user chose, then each folder on `PATH`, then where the usual
@@ -48,34 +98,7 @@ pub fn binary_candidates(
     path: Option<&str>,
     home: Option<&Path>,
 ) -> Vec<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    let mut add = |candidate: PathBuf| {
-        if !candidates.contains(&candidate) {
-            candidates.push(candidate);
-        }
-    };
-    if let Some(chosen) = chosen.map(str::trim).filter(|chosen| !chosen.is_empty()) {
-        match (chosen.strip_prefix("~/"), home) {
-            (Some(rest), Some(home)) => add(home.join(rest)),
-            _ => add(PathBuf::from(chosen)),
-        }
-    }
-    for folder in path.unwrap_or_default().split(':') {
-        // An empty entry means the working folder, which is no place to
-        // look for a tool.
-        if folder.starts_with('/') {
-            add(Path::new(folder).join("docker"));
-        }
-    }
-    for known in KNOWN_BINARIES {
-        add(PathBuf::from(known));
-    }
-    if let Some(home) = home {
-        for known in KNOWN_HOME_BINARIES {
-            add(home.join(known));
-        }
-    }
-    candidates
+    candidates("docker", chosen, path, home, platform::known_binaries(home))
 }
 
 /// What `docker version --format json` says.
@@ -1046,6 +1069,7 @@ mod tests {
         assert_eq!(log_lines(&log), ["한글", "\u{fffd} ok"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_chosen_cli_comes_first_then_path_then_known_places() {
         let home = Path::new("/Users/me");
@@ -1076,6 +1100,25 @@ mod tests {
             ))
         );
         assert_eq!(automatic.len(), 3);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_chosen_cli_comes_first_then_path_then_known_places() {
+        let desktop =
+            tern_core::dirs::program_files().join(r"Docker\Docker\resources\bin\docker.exe");
+        let found = binary_candidates(
+            Some(r"~\bin\docker.exe"),
+            Some(r"D:\Tools\docker;relative"),
+            Some(Path::new(r"C:\Users\Jo")),
+        );
+        assert_eq!(found[0], Path::new(r"C:\Users\Jo\bin\docker.exe"));
+        let place = |path: &Path| found.iter().position(|found| found == path);
+        let on_path = place(Path::new(r"D:\Tools\docker\docker.exe"));
+        assert!(on_path.is_some() && on_path < place(&desktop), "{found:?}");
+        // With nothing chosen, the automatic places alone.
+        let automatic = binary_candidates(Some("  "), None, None);
+        assert_eq!(automatic.first(), Some(&desktop));
     }
 
     #[test]

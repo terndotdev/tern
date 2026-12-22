@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use tern_core::cli::{CheckError, is_executable};
+use tern_core::cli::{self, CheckError, is_executable};
+use tern_core::dirs;
 
 use crate::stash::{self, Done, Failure, Op, Stash};
 
@@ -21,18 +22,14 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 /// found on `PATH` or where the usual installers put it.
 pub fn locate(chosen: Option<&str>) -> Option<PathBuf> {
     let path = std::env::var("PATH").ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    stash::git_candidates(chosen, path.as_deref(), home.as_deref())
+    stash::git_candidates(chosen, path.as_deref(), dirs::home().as_deref())
         .into_iter()
         .find(|candidate| is_executable(candidate))
 }
 
 /// The path a typed setting names, `~/` read as the home folder.
 pub fn chosen_path(chosen: &str) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    stash::git_candidates(Some(chosen), None, home.as_deref())
-        .into_iter()
-        .next()
+    cli::chosen_path(chosen, dirs::home().as_deref())
 }
 
 /// Checks the CLI at `path` with `git --version`, as the settings show it.

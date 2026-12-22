@@ -18,11 +18,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use tern_core::dirs;
+
 use crate::local_server;
 
 /// The server's executable, beside tern's own: in `tern.app/Contents/MacOS`,
-/// and in cargo's target folder in development.
-pub const BINARY: &str = "tern-server";
+/// beside `tern.exe` on Windows, and in cargo's target folder in development.
+pub const BINARY: &str = if cfg!(windows) {
+    "tern-server.exe"
+} else {
+    "tern-server"
+};
 /// Where the server listens: loopback, on a port the system picks, so it
 /// never takes one another program wants.
 pub const LISTEN: &str = "127.0.0.1:0";
@@ -60,18 +66,18 @@ pub fn own_args(base_dir: &Path) -> Vec<OsString> {
 
 /// tern's own folder the server serves, beside its other files.
 pub fn own_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/tern/server"))
+    Some(dirs::data()?.join("server"))
 }
 
-/// The packed provider bridge beside tern's executable `exe`. Linux installs
-/// it next to the binaries. In `tern.app` it lives in `Contents/Resources/bridge`.
+/// The packed provider bridge beside tern's executable `exe`: next to the
+/// binaries on Linux and Windows, and in `tern.app` in
+/// `Contents/Resources/bridge`.
 pub fn bridge_beside(exe: &Path) -> Option<PathBuf> {
     let bin = exe.parent()?;
-    let folder = if cfg!(target_os = "linux") {
-        bin.join("bridge")
-    } else {
+    let folder = if cfg!(target_os = "macos") {
         bin.parent()?.join("Resources/bridge")
+    } else {
+        bin.join("bridge")
     };
     folder.join("bin.mjs").is_file().then_some(folder)
 }
@@ -126,8 +132,7 @@ pub fn plan(situation: &Situation) -> Plan {
 
 /// Where the server writes its log.
 pub fn log_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/tern/tern-server.log"))
+    Some(dirs::data()?.join("tern-server.log"))
 }
 
 /// The server tern runs. It stops when dropped.
@@ -420,11 +425,15 @@ mod tests {
 
     #[test]
     fn the_server_sits_beside_tern() {
+        let folder = Path::new("/Applications/tern.app/Contents/MacOS");
+        let server = if cfg!(windows) {
+            "tern-server.exe"
+        } else {
+            "tern-server"
+        };
         assert_eq!(
-            binary_beside(Path::new("/Applications/tern.app/Contents/MacOS/tern")),
-            Some(PathBuf::from(
-                "/Applications/tern.app/Contents/MacOS/tern-server"
-            ))
+            binary_beside(&folder.join("tern")),
+            Some(folder.join(server))
         );
     }
 

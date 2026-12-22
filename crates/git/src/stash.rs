@@ -9,17 +9,45 @@
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
+use tern_core::cli::candidates;
 use tern_protocol::vcs::VcsStatus;
 
 use crate::git_actions::Reason;
 
-/// Where Homebrew and the Command Line Tools put `git`, for a Mac where it
-/// is not on `PATH`, as when tern starts from Finder.
-const KNOWN_BINARIES: [&str; 3] = [
-    "/opt/homebrew/bin/git",
-    "/usr/local/bin/git",
-    "/usr/bin/git",
-];
+#[cfg(unix)]
+mod platform {
+    use std::path::PathBuf;
+
+    /// Where Homebrew and the Command Line Tools put `git`, for a Mac where
+    /// it is not on `PATH`, as when tern starts from Finder.
+    pub(super) fn known_binaries() -> Vec<PathBuf> {
+        [
+            "/opt/homebrew/bin/git",
+            "/usr/local/bin/git",
+            "/usr/bin/git",
+        ]
+        .map(PathBuf::from)
+        .into()
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::path::PathBuf;
+
+    use tern_core::dirs;
+
+    /// Where Git for Windows puts `git`, installed for everyone or for one
+    /// user.
+    pub(super) fn known_binaries() -> Vec<PathBuf> {
+        let programs = dirs::local_app_data().map(|folder| folder.join("Programs"));
+        [Some(dirs::program_files()), programs]
+            .into_iter()
+            .flatten()
+            .map(|folder| folder.join(r"Git\cmd\git.exe"))
+            .collect()
+    }
+}
 
 /// The places to look for the `git` CLI, in the order to try them: the path
 /// the user chose, then each folder on `PATH`, then where the usual
@@ -29,29 +57,7 @@ pub fn git_candidates(
     path: Option<&str>,
     home: Option<&Path>,
 ) -> Vec<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    let mut add = |candidate: PathBuf| {
-        if !candidates.contains(&candidate) {
-            candidates.push(candidate);
-        }
-    };
-    if let Some(chosen) = chosen.map(str::trim).filter(|chosen| !chosen.is_empty()) {
-        match (chosen.strip_prefix("~/"), home) {
-            (Some(rest), Some(home)) => add(home.join(rest)),
-            _ => add(PathBuf::from(chosen)),
-        }
-    }
-    for folder in path.unwrap_or_default().split(':') {
-        // An empty entry means the working folder, which is no place to look
-        // for a tool.
-        if folder.starts_with('/') {
-            add(Path::new(folder).join("git"));
-        }
-    }
-    for known in KNOWN_BINARIES {
-        add(PathBuf::from(known));
-    }
-    candidates
+    candidates("git", chosen, path, home, platform::known_binaries())
 }
 
 /// Reads `git --version`: "git version 2.39.5 (Apple Git-154)" is
@@ -608,6 +614,7 @@ mod tests {
         assert_eq!(not_repo.push_blocked(), Some(Blocked::NotRepo));
     }
 
+    #[cfg(unix)]
     #[test]
     fn git_is_looked_for_where_chosen_then_on_path_then_where_installers_put_it() {
         let home = Path::new("/Users/me");
@@ -627,6 +634,28 @@ mod tests {
             ]
             .map(PathBuf::from)
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn git_is_looked_for_where_chosen_then_on_path_then_where_installers_put_it() {
+        let installed = tern_core::dirs::program_files().join(r"Git\cmd\git.exe");
+        let found = git_candidates(
+            Some(r"~\bin\git.exe"),
+            Some(r"D:\Tools\git;relative"),
+            Some(Path::new(r"C:\Users\Jo")),
+        );
+        assert_eq!(found[0], Path::new(r"C:\Users\Jo\bin\git.exe"));
+        let place = |path: &Path| found.iter().position(|found| found == path);
+        let on_path = place(Path::new(r"D:\Tools\git\git.exe"));
+        assert!(
+            on_path.is_some() && on_path < place(&installed),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn the_version_is_read_from_what_git_prints() {
         assert_eq!(
             parse_version("git version 2.39.5 (Apple Git-154)\n").as_deref(),
             Some("2.39.5 (Apple Git-154)")

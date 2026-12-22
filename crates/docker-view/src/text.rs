@@ -91,7 +91,11 @@ static EN: Text = Text {
     docker: "Docker",
     toggle_docker: "Toggle Docker",
     docker_not_found: "Docker CLI not found",
-    docker_not_found_body: "tern runs the docker command line tool, and looks for it on PATH and where Docker Desktop, Homebrew, OrbStack and Rancher Desktop install it. Install Docker Desktop, or choose where docker is.",
+    docker_not_found_body: if cfg!(windows) {
+        "tern runs the docker command line tool, and looks for it on PATH and where Docker Desktop and Rancher Desktop install it. Install Docker Desktop, or choose where docker is."
+    } else {
+        "tern runs the docker command line tool, and looks for it on PATH and where Docker Desktop, Homebrew, OrbStack and Rancher Desktop install it. Install Docker Desktop, or choose where docker is."
+    },
     docker_choose_path: "Choose Path…",
     docker_choose_prompt: "Choose the docker command line tool",
     docker_get: "Get Docker Desktop",
@@ -150,7 +154,11 @@ static EN: Text = Text {
     },
     docker_take_down: "Take Down",
     setting_docker_cli: "Docker CLI path",
-    setting_docker_cli_help: "The docker command the Docker tab runs. Leave it empty to look on PATH and where Docker Desktop, Homebrew, OrbStack and Rancher Desktop install it.",
+    setting_docker_cli_help: if cfg!(windows) {
+        "The docker command the Docker tab runs. Leave it empty to look on PATH and where Docker Desktop and Rancher Desktop install it."
+    } else {
+        "The docker command the Docker tab runs. Leave it empty to look on PATH and where Docker Desktop, Homebrew, OrbStack and Rancher Desktop install it."
+    },
     setting_docker_cli_keywords: "docker cli path binary compose container",
     docker_cli_found: |version, path, running| {
         let engine = if running {
@@ -179,7 +187,11 @@ static KO: Text = Text {
     docker: "Docker",
     toggle_docker: "Docker 보기/숨기기",
     docker_not_found: "Docker CLI를 찾을 수 없어요",
-    docker_not_found_body: "tern은 docker 명령줄 도구를 PATH와 Docker Desktop, Homebrew, OrbStack, Rancher Desktop의 설치 위치에서 찾아요. Docker Desktop을 설치하거나 docker 위치를 직접 선택하세요.",
+    docker_not_found_body: if cfg!(windows) {
+        "tern은 docker 명령줄 도구를 PATH와 Docker Desktop, Rancher Desktop의 설치 위치에서 찾아요. Docker Desktop을 설치하거나 docker 위치를 직접 선택하세요."
+    } else {
+        "tern은 docker 명령줄 도구를 PATH와 Docker Desktop, Homebrew, OrbStack, Rancher Desktop의 설치 위치에서 찾아요. Docker Desktop을 설치하거나 docker 위치를 직접 선택하세요."
+    },
     docker_choose_path: "경로 선택…",
     docker_choose_prompt: "docker 명령줄 도구를 선택하세요",
     docker_get: "Docker Desktop 받기",
@@ -238,7 +250,11 @@ static KO: Text = Text {
     },
     docker_take_down: "제거",
     setting_docker_cli: "Docker CLI 경로",
-    setting_docker_cli_help: "Docker 탭에서 실행할 docker 명령의 위치예요. 비워 두면 PATH와 Docker Desktop, Homebrew, OrbStack, Rancher Desktop 설치 위치에서 찾아요.",
+    setting_docker_cli_help: if cfg!(windows) {
+        "Docker 탭에서 실행할 docker 명령의 위치예요. 비워 두면 PATH와 Docker Desktop, Rancher Desktop 설치 위치에서 찾아요."
+    } else {
+        "Docker 탭에서 실행할 docker 명령의 위치예요. 비워 두면 PATH와 Docker Desktop, Homebrew, OrbStack, Rancher Desktop 설치 위치에서 찾아요."
+    },
     setting_docker_cli_keywords: "도커 docker cli 경로 compose 컨테이너",
     docker_cli_found: |version, path, running| {
         let engine = if running {

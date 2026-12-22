@@ -409,7 +409,11 @@ static EN: Text = Text {
     drop_stash_title: "Drop this stash?",
     drop_stash_body: |title| format!("“{title}” will be deleted. This can't be undone."),
     setting_git_cli: "Git CLI path",
-    setting_git_cli_help: "The git command the Source Control tab runs for stashes. Leave it empty to look on PATH, in Homebrew and in /usr/bin.",
+    setting_git_cli_help: if cfg!(windows) {
+        "The git command the Source Control tab runs for stashes. Leave it empty to look on PATH and where Git for Windows installs it."
+    } else {
+        "The git command the Source Control tab runs for stashes. Leave it empty to look on PATH, in Homebrew and in /usr/bin."
+    },
     setting_git_cli_keywords: "git cli path binary stash source control",
     git_cli_found: |version, path| format!("Git {version} at {path}."),
     git_cli_none: "No git command found. Install the Xcode Command Line Tools, or choose where git is.",
@@ -646,7 +650,11 @@ static KO: Text = Text {
     drop_stash_title: "이 스태시를 삭제할까요?",
     drop_stash_body: |title| format!("“{title}” 스태시가 삭제돼요. 되돌릴 수 없어요."),
     setting_git_cli: "Git CLI 경로",
-    setting_git_cli_help: "소스 제어 탭이 스태시를 다룰 때 쓰는 git 명령의 위치예요. 비워 두면 PATH와 Homebrew, /usr/bin에서 찾아요.",
+    setting_git_cli_help: if cfg!(windows) {
+        "소스 제어 탭이 스태시를 다룰 때 쓰는 git 명령의 위치예요. 비워 두면 PATH와 Git for Windows 설치 위치에서 찾아요."
+    } else {
+        "소스 제어 탭이 스태시를 다룰 때 쓰는 git 명령의 위치예요. 비워 두면 PATH와 Homebrew, /usr/bin에서 찾아요."
+    },
     setting_git_cli_keywords: "git cli 경로 명령 실행 파일 stash 스태시 소스 제어",
     git_cli_found: |version, path| format!("{path}에서 Git {version}을 찾았어요."),
     git_cli_none: "git 명령을 찾지 못했어요. Xcode Command Line Tools를 설치하거나 git 위치를 직접 선택하세요.",

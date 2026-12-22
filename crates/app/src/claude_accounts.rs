@@ -15,13 +15,14 @@ pub use tern_providers::claude_accounts::AccountError;
 use tern_providers::claude_accounts::{self as logic, Account, Accounts, Added, Identity};
 
 use tern_connections::saved::{self, TokenStore};
+use tern_core::dirs;
 
 use crate::claude_profiles::{
     discard_folder, identity_in, identity_read, profile_path, profiles_dir,
 };
 
 fn list_path() -> Option<PathBuf> {
-    Some(saved::dir()?.join("claude-accounts.json"))
+    Some(dirs::data()?.join("claude-accounts.json"))
 }
 
 static ACCOUNT_WRITES: Mutex<()> = Mutex::new(());
@@ -42,7 +43,7 @@ pub fn load() -> Accounts {
 }
 
 pub fn save(accounts: &Accounts) -> Result<(), AccountError> {
-    let path = list_path().ok_or_else(|| AccountError::Failed("HOME is not set".to_owned()))?;
+    let path = list_path().ok_or_else(|| AccountError::Failed(dirs::UNKNOWN.to_owned()))?;
     let _write = begin_write(&ACCOUNT_WRITES)?;
     let mut accounts = accounts.clone();
     if let Some(saved) = read_accounts(&path) {
@@ -66,7 +67,7 @@ pub fn drop_old_sign_ins(accounts: &mut Accounts) -> Result<(), AccountError> {
     if accounts.old_sign_ins_removed {
         return Ok(());
     }
-    let dir = saved::dir().ok_or_else(|| AccountError::Failed("HOME is not set".to_owned()))?;
+    let dir = dirs::data().ok_or_else(|| AccountError::Failed(dirs::UNKNOWN.to_owned()))?;
     let list = dir.join("claude-accounts.json");
     if !list.exists() {
         // tern never kept an account here, so there is nothing to delete.
@@ -117,7 +118,7 @@ fn drop_from(
 
 /// Merges a background reading into the saved account as it is now.
 pub fn save_usage(reading: &Account) -> Result<(), AccountError> {
-    let path = list_path().ok_or_else(|| AccountError::Failed("HOME is not set".to_owned()))?;
+    let path = list_path().ok_or_else(|| AccountError::Failed(dirs::UNKNOWN.to_owned()))?;
     let _write = begin_write(&ACCOUNT_WRITES)?;
     let Some(mut accounts) = read_accounts(&path) else {
         return Ok(());

@@ -7,6 +7,7 @@ pub mod activity;
 pub mod cli;
 pub mod command;
 mod connection;
+pub mod dirs;
 pub mod file_picker;
 pub mod label_text;
 pub mod menus;

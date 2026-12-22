@@ -1081,7 +1081,7 @@ Orchestration does not record sessions: events carry `createdBy` and `creationSo
 
 ## Decided: own mode starts fresh
 
-**The user decided on 2026-12-03 that tern copies nothing from T3 Code.** `tern-server --own` starts on tern's own folder (`~/Library/Application Support/tern/server`) and, when the folder holds no database, makes one with the baseline schema (`own::db::Database::open`). PR 17a removed the copy (`--copy-from`, `own::copy` and the bridge's settings check) and every read of `~/.t3`, `T3CODE_HOME` or T3 Code's server files from tern and `tern-server`.
+**The user decided on 2026-12-03 that tern copies nothing from T3 Code.** `tern-server --own` starts on tern's own folder ([where it is](server.md#where-tern-keeps-its-files)) and, when the folder holds no database, makes one with the baseline schema (`own::db::Database::open`). PR 17a removed the copy (`--copy-from`, `own::copy` and the bridge's settings check) and every read of `~/.t3`, `T3CODE_HOME` or T3 Code's server files from tern and `tern-server`.
 
 - tern and T3 Code share nothing: no database, settings, secrets, environment id, attachments or automations. Threads made in one app do not show in the other.
 - tern's baseline no longer has to follow the user's T3 Code version; only tern's own database has to match tern's baseline.

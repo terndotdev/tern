@@ -587,7 +587,9 @@ impl Inner {
 }
 
 fn home_directory() -> String {
-    std::env::var("HOME").unwrap_or_default()
+    std::env::home_dir()
+        .and_then(|home| home.into_os_string().into_string().ok())
+        .unwrap_or_default()
 }
 
 /// The connection's handler: `session/update` is the runtime's, the rest the client handler's.

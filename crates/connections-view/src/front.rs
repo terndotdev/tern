@@ -4,13 +4,13 @@
 //! runs. What to do is decided in `tern_connections::front`.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use tern_backend::Route;
 use tern_connections::front::{self as decide, Front, Own, Plan, Situation};
 use tern_connections::local_server::{self, Restarts};
+use tern_core::dirs;
 use tokio::sync::{oneshot, watch};
 
 use crate::host::Host;
@@ -122,7 +122,10 @@ fn decide_route<H: Host>(origin: String, delay: Duration, cx: &mut Context<H>) {
             match entry.restarts.after_exit(started_at.elapsed()) {
                 Some(wait) => decide_route(key, wait, cx),
                 None => {
-                    this.show_notice((t(cx).own_stopped)(&status).into());
+                    let log = decide::log_path()
+                        .map(|log| dirs::shown(&log))
+                        .unwrap_or_default();
+                    this.show_notice((t(cx).own_stopped)(&status, &log).into());
                     cx.notify();
                 }
             }
@@ -156,11 +159,11 @@ fn start_own(
     .filter(|node| tern_connections::node::check(node).is_ok())
     .ok_or_else(|| no_node.to_owned())?;
     let own = Own {
-        base_dir: decide::own_dir().ok_or_else(|| "the home folder is unknown".to_owned())?,
+        base_dir: decide::own_dir().ok_or_else(|| dirs::UNKNOWN.to_owned())?,
         node,
         bridge: decide::bridge_beside(&exe),
     };
-    let log = decide::log_path().unwrap_or_else(|| PathBuf::from("/dev/null"));
+    let log = decide::log_path().ok_or_else(|| dirs::UNKNOWN.to_owned())?;
     Front::start(&binary, &own, &log, move |status| {
         let _ = exits.send(status);
     })

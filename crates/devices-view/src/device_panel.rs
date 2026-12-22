@@ -1029,8 +1029,7 @@ impl DevicePanel {
                 Ok(png) => {
                     saving
                         .spawn(async move {
-                            let downloads = std::env::var_os("HOME")
-                                .map(std::path::PathBuf::from)
+                            let downloads = tern_core::dirs::home()
                                 .unwrap_or_default()
                                 .join("Downloads");
                             std::fs::create_dir_all(&downloads)

@@ -658,14 +658,14 @@ pub fn packed_bridge(node: &Path, folder: &Path) -> bridge::Command {
     bridge::Command::new(node).arg(folder.join(PACKED_BRIDGE_ENTRY))
 }
 
-/// The packed Node program next to the installed Linux binaries or in
+/// The packed Node program next to the binaries on Linux and Windows, or in
 /// `tern.app/Contents/Resources/bridge`.
 pub fn packed_bridge_beside(exe: &Path) -> Option<PathBuf> {
     let bin = exe.parent()?;
-    let folder = if cfg!(target_os = "linux") {
-        bin.join("bridge")
-    } else {
+    let folder = if cfg!(target_os = "macos") {
         bin.parent()?.join("Resources/bridge")
+    } else {
+        bin.join("bridge")
     };
     folder.join(PACKED_BRIDGE_ENTRY).is_file().then_some(folder)
 }

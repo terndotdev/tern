@@ -4,6 +4,11 @@
 # pinned Claude Agent SDK's package folder in TERN_SMOKE_CLAUDE_SDK, which the
 # package does not ship: it goes where tern-server installs it, so the adapter
 # probes the fake Claude through it.
+#
+# A home with tern's folder from before the XDG ones must keep using it, and one
+# without must use the XDG folders.
+#
+# usage: smoke-linux-installed.sh <fake Claude> [<home> [<installer> <version tag>]]
 set -euo pipefail
 
 if ((EUID == 0)); then
@@ -50,14 +55,21 @@ export XDG_STATE_HOME="$scratch/state" XDG_CACHE_HOME="$scratch/cache"
 export XDG_RUNTIME_DIR="$scratch/runtime" TERN_KEYCHAIN=off
 export PATH="$scratch/bin:/usr/bin:/bin"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
-profile="$HOME/Library/Application Support/tern"
-mkdir -p "$profile" "$scratch/bin"
-if [[ ! -e "$profile/settings.json" ]]; then
-	printf '%s\n' '{"localServerPort":3774,"localServersDismissed":["ws://127.0.0.1:3773"]}' > "$profile/settings.json"
+former="$HOME/Library/Application Support/tern"
+if [[ -e "$former" ]]; then
+	config="$former"
+	data="$former"
+else
+	config="$XDG_CONFIG_HOME/tern"
+	data="$XDG_DATA_HOME/tern"
+fi
+mkdir -p "$HOME" "$config" "$data" "$scratch/bin"
+if [[ ! -e "$config/settings.json" ]]; then
+	printf '%s\n' '{"localServerPort":3774,"localServersDismissed":["ws://127.0.0.1:3773"]}' > "$config/settings.json"
 fi
 sdk="${TERN_SMOKE_CLAUDE_SDK:?pass the Claude Agent SDK package folder in TERN_SMOKE_CLAUDE_SDK}"
 sdk_version="$(/usr/bin/node -p 'require(process.argv[1]).version' "$sdk/package.json")"
-installed_sdk="$profile/server/tools/claude-agent-sdk/$sdk_version"
+installed_sdk="$data/server/tools/claude-agent-sdk/$sdk_version"
 rm -rf "$installed_sdk"
 mkdir -p "$(dirname "$installed_sdk")"
 cp -R "$sdk" "$installed_sdk"
@@ -120,4 +132,9 @@ xdotool key alt+F4
 wait_for all_closed
 wait "$app"
 app=
-echo 'smoke: the launcher, server and adapter all exited'
+test -s "$data/server/userdata/statev2.sqlite"
+test -f "$data/tern-server.log"
+if [[ "$data" != "$former" ]]; then
+	test ! -e "$former"
+fi
+echo "smoke: the launcher, server and adapter all exited, with their files in $data"

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::{self as docker, ComposeAction, Container, ContainerAction, Project, Version};
 use tern_core::cli::{CheckError, error_text, is_executable};
+use tern_core::dirs;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -614,7 +615,7 @@ async fn list(binary: &Path) -> Result<Vec<Container>, String> {
 /// first found on `PATH` or where the usual installers put it.
 pub fn locate(chosen: Option<&str>) -> Option<PathBuf> {
     let path = std::env::var("PATH").ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = dirs::home();
     docker::binary_candidates(chosen, path.as_deref(), home.as_deref())
         .into_iter()
         .find(|candidate| is_executable(candidate))

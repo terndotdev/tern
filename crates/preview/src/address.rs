@@ -149,18 +149,12 @@ pub fn file_path(input: &str) -> Option<PathBuf> {
         return Some(PathBuf::from(input));
     }
     if let Some(rest) = input.strip_prefix("~/") {
-        return Some(home()?.join(rest));
+        return Some(tern_core::dirs::home()?.join(rest));
     }
     if scheme(input).as_deref() == Some("file") {
         return Url::parse(input).ok()?.to_file_path().ok();
     }
     None
-}
-
-fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
 }
 
 /// The web address `input` opens, or the search for it.

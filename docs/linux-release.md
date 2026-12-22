@@ -118,7 +118,10 @@ with the newer tag and the independently published fingerprint for that release.
 To reinstall, use the same tag. Uninstall
 with `sudo apt remove tern-desktop` on Ubuntu or `sudo pacman -R tern-desktop` on
 Arch Linux and CachyOS. Close tern before removal. Package operations leave
-your user profile, threads, attachments and settings in your home directory.
+your user profile, threads, attachments and settings in your home directory:
+`~/.config/tern` and `~/.local/share/tern`, or
+`~/Library/Application Support/tern` if you installed tern before 1.20261226
+([where tern keeps its files](server.md#where-tern-keeps-its-files)).
 
 ## Build and signing
 
@@ -126,7 +129,8 @@ your user profile, threads, attachments and settings in your home directory.
 24.04 x86_64 and checks the installed packages on Ubuntu 24.04 and 26.04 and
 Arch Linux. These checks use fake Claude on a private loopback, exercise an
 upgrade from a synthetic lower package revision and check that an existing
-profile survives an upgrade, reinstall and removal. A build-only call keeps
+profile survives an upgrade, reinstall and removal, and that a new one uses
+the XDG folders. A build-only call keeps
 the packages on its runner and returns an empty artifact ID.
 
 Neither package carries the Claude Agent SDK. tern-server downloads it from

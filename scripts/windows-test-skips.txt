@@ -100,8 +100,6 @@ binary_id(tern-server-vcs) & test(=status::tests::stopped_reader_fails_status_wi
 # Commands are looked for in POSIX places (/usr/bin, /opt/homebrew, ~/.nvm)
 # and test paths are POSIX, so the lists and the absolute path checks differ
 # on Windows. (#1219)
-binary_id(tern-connections) & test(=node::tests::node_is_looked_for_where_it_is_usually_installed)
-binary_id(tern-docker) & test(=tests::the_chosen_cli_comes_first_then_path_then_known_places)
 binary_id(tern-providers) & test(=provider_settings::tests::a_path_is_checked_before_the_server_runs_it)
 binary_id(tern-server) & test(=own::editors::tests::a_payload_is_trimmed_and_its_home_expanded)
 binary_id(tern-server) & test(=own::editors::tests::an_editor_is_available_when_its_command_is_on_path)

@@ -2,9 +2,11 @@
 //! launches, and keeping one light while macOS is dark.
 //!
 //! The recent apps are tern's own, like its settings, so they live in
-//! `~/Library/Application Support/tern/recent-mac-apps.json`.
+//! `recent-mac-apps.json` in tern's folder.
 
 use std::path::{Path, PathBuf};
+
+use tern_core::dirs;
 
 /// How many apps the picker remembers.
 pub const RECENT_KEPT: usize = 8;
@@ -18,8 +20,7 @@ pub const LAUNCH_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 pub struct RecentApps(Vec<PathBuf>);
 
 fn path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/tern/recent-mac-apps.json"))
+    Some(dirs::data()?.join("recent-mac-apps.json"))
 }
 
 impl RecentApps {
@@ -67,7 +68,7 @@ impl RecentApps {
 
     fn save(&self) {
         let save = || -> std::io::Result<()> {
-            let path = path().ok_or_else(|| std::io::Error::other("HOME is not set"))?;
+            let path = path().ok_or_else(|| std::io::Error::other(dirs::UNKNOWN))?;
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }

@@ -309,6 +309,10 @@ class Workspace(unittest.TestCase):
             self.assertEqual(selection["windows"], self.crates, path)
             self.assertTrue(selection["node"] and selection["bridge"] and selection["lint"])
 
+    def test_the_windows_zip_is_checked_by_its_own_workflow(self):
+        for path in ("scripts/bundle-windows.sh", "scripts/smoke-windows.py"):
+            self.assertEqual(ci_changes.job_names(self.select(path)), ["lint"], path)
+
     def test_the_windows_skip_list_selects_every_crate_on_windows_only(self):
         for path in ("scripts/windows-test-skips.txt", "scripts/windows-test-filter.py"):
             selection = self.select(path)

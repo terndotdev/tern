@@ -1877,7 +1877,7 @@ impl ProvidersView {
             .as_ref()
             .is_none_or(|(path, _)| path != &saved)
         {
-            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            let home = tern_core::dirs::home();
             let check = settings::check_path(
                 saved.as_deref().unwrap_or_default(),
                 home.as_deref(),

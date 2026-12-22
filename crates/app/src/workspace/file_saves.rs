@@ -748,9 +748,7 @@ impl Workspace {
             return;
         };
         let (name, text) = (file.name().to_string(), file.text(cx));
-        let home = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_default();
+        let home = tern_core::dirs::home().unwrap_or_default();
         let downloads = home.join("Downloads");
         let directory = if downloads.is_dir() { downloads } else { home };
         let chosen = cx.prompt_for_new_path(&directory, Some(&name));

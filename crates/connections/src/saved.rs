@@ -1,8 +1,9 @@
 //! The servers tern paired with, kept between launches.
 //!
-//! Their origins live in `~/Library/Application Support/tern/server.json`, in
-//! the order they were added, with the one the window showed last. Each
-//! session token is keyed by the server's origin in the platform store.
+//! Their origins live in `server.json` in tern's folder
+//! (`tern_core::dirs::config`), in the order they were added, with the one the
+//! window showed last. Each session token is keyed by the server's origin in
+//! the platform store.
 //!
 //! Older versions kept one server, as `{"origin": …}`, and before that its
 //! token in the file too. Loading turns that into a list of one and moves the
@@ -15,7 +16,7 @@ use std::sync::Mutex;
 
 use crate::servers::{ServerKey, Servers};
 use serde_json::{Value, json};
-use tern_core::Endpoint;
+use tern_core::{Endpoint, dirs};
 
 #[cfg(target_os = "linux")]
 mod secret_service;
@@ -114,7 +115,9 @@ mod token_file {
 
     use serde_json::{Map, Value};
 
-    use super::{StoreError, TokenStore, dir, write_private};
+    use tern_core::dirs;
+
+    use super::{StoreError, TokenStore, write_private};
 
     /// The file, by its name in tern's folder.
     pub struct TokenFile(pub &'static str);
@@ -130,7 +133,7 @@ mod token_file {
     static CHANGES: Mutex<()> = Mutex::new(());
 
     fn path(name: &str) -> Option<PathBuf> {
-        Some(dir()?.join(name))
+        Some(dirs::data()?.join(name))
     }
 
     fn read_at(path: &Path) -> Result<Map<String, Value>, StoreError> {
@@ -169,7 +172,7 @@ mod token_file {
         }
 
         fn set(&self, origin: &str, token: &str) -> Result<(), StoreError> {
-            let path = path(self.0).ok_or_else(|| StoreError("HOME is not set".to_owned()))?;
+            let path = path(self.0).ok_or_else(|| StoreError(dirs::UNKNOWN.to_owned()))?;
             update_at(&path, |tokens| {
                 tokens.insert(origin.to_owned(), Value::from(token));
                 true
@@ -270,14 +273,8 @@ pub fn secrets(_kind: &str, file: &'static str) -> Box<dyn TokenStore> {
     Box::new(token_file::TokenFile(file))
 }
 
-/// tern's folder in Application Support.
-pub fn dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/tern"))
-}
-
 fn path() -> Option<PathBuf> {
-    Some(dir()?.join("server.json"))
+    Some(dirs::config()?.join("server.json"))
 }
 
 /// Writes `text` to `path`, readable only by the user. It goes to a file
@@ -390,7 +387,7 @@ fn read_file() -> std::io::Result<Option<(SavedFile, bool)>> {
 }
 
 fn write_file(file: &SavedFile) -> std::io::Result<()> {
-    let path = path().ok_or_else(|| std::io::Error::other("HOME is not set"))?;
+    let path = path().ok_or_else(|| std::io::Error::other(dirs::UNKNOWN))?;
     write_private(&path, &format(file))
 }
 
@@ -628,6 +625,30 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    /// A profile folder can have any name, and Windows refuses a path past
+    /// 260 characters to a program that does not ask for it.
+    #[test]
+    fn a_file_is_kept_in_a_long_folder_with_spaces_and_any_script() {
+        let scratch = std::env::temp_dir().join(format!("tern long {}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let mut folder = scratch.clone();
+        while folder.as_os_str().len() < 400 {
+            folder.push("김 조의 폴더 with spaces");
+        }
+        let path = folder.join("server.json");
+        write_private(&path, "one").unwrap();
+        write_private(&path, "two").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+        // The file is all that is left: none of the ones it was written to.
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        if cfg!(windows) {
+            write_private(&folder.join("SERVER.JSON"), "three").unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), "three");
+            assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        }
+        let _ = fs::remove_dir_all(&scratch);
+    }
 
     #[test]
     fn token_file_changes_at_once_keep_every_token() {

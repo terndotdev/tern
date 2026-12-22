@@ -529,9 +529,7 @@ fn file_name_for(item: &ViewerItem, loaded: &Loaded) -> String {
 
 /// Asks where to save the image, in Downloads first, and writes it there.
 fn save_image(item: &ViewerItem, loaded: Loaded, cx: &mut App) {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
+    let home = tern_core::dirs::home().unwrap_or_default();
     let downloads = home.join("Downloads");
     let directory = if downloads.is_dir() { downloads } else { home };
     let name = file_name_for(item, &loaded);

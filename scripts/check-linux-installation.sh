@@ -69,10 +69,11 @@ assert.ok(fs.readdirSync(attachments).some((name) => name.endsWith(".txt") &&
 JS
 }
 
+# Runs the installed app on the home folder given.
 launch() {
 	as_test_user timeout 210s xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- \
 		/check/scripts/smoke-linux-installed.sh /check/bridge/test/fixtures/fake-claude.mjs \
-		"$profile_home" /check/scripts/install-linux.sh "v$version"
+		"$1" /check/scripts/install-linux.sh "v$version"
 }
 
 cd "$scratch"
@@ -82,7 +83,7 @@ check_no_sdk
 as_test_user env TERN_NODE=/usr/bin/node /check/node /check/scripts/smoke-server.mjs \
 	"$lib/tern-server" - "$scratch/profile-check" --seed-linux-profile
 check_profile
-launch
+launch "$profile_home"
 test "$(installed_version)" = "$previous"
 
 install_package
@@ -90,7 +91,8 @@ test "$(installed_version)" = "$expected"
 check_owner
 check_no_sdk
 check_profile
-launch
+launch "$profile_home"
+launch "$scratch/new/home"
 
 install_package
 test "$(installed_version)" = "$expected"
