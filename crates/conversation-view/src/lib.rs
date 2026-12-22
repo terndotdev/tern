@@ -8,11 +8,11 @@
 //! message, the user's messages, the card of what a turn changed, the
 //! approvals and the question the provider waits on, the notice while a usage
 //! limit holds the run, the queue, a message's menu and the dialog that asks
-//! how to rewind, the MCP sign-in dialog, the status of older rows, the
-//! thread panel's context section, the rows all of these show in, and the
-//! conversation's text. The thread view itself, which keeps the thread and
-//! what is open and answers what the rows ask, stays in the app, where it
-//! meets the composer (see `docs/crates.md`).
+//! how to rewind, the question before edits not saved go, the MCP sign-in
+//! dialog, the status of older rows, the thread panel's context section, the
+//! rows all of these show in, and the conversation's text. The thread view
+//! itself, which keeps the thread and what is open and answers what the rows
+//! ask, stays in the app, where it meets the composer (see `docs/crates.md`).
 
 pub mod answers;
 pub mod approvals;
@@ -45,5 +45,6 @@ pub mod steps;
 pub mod testing;
 pub mod text;
 pub mod turns;
+pub mod unsaved;
 pub mod user_messages;
 pub mod viewer;
