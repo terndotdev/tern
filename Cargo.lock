@@ -9314,6 +9314,7 @@ dependencies = [
  "tern-server-projection-model",
  "tern-server-wire",
  "unicode-properties",
+ "url",
 ]
 
 [[package]]

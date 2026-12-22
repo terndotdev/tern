@@ -4,7 +4,12 @@
 
 use serde_json::{Map, Value, json};
 
-use super::date_parse;
+use tern_server_wire::time::parse_millis;
+
+/// `Date.parse` of an ISO time, NaN when it does not read.
+pub(super) fn date_parse(text: &str) -> f64 {
+    parse_millis(text).map_or(f64::NAN, |millis| millis as f64)
+}
 
 /// `SLOW_SYNC_INTERVAL_MS`.
 pub const SLOW_SYNC_INTERVAL_MS: f64 = 15.0 * 60.0 * 1_000.0;

@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-thread-plan-model"
-description = "tern-server's thread command decisions the others build on, as pure functions: what a command decides, what each thread command does from the state read for it, what the queue commands decide, what the pull request watch and link commands decide and which queued wakes stay current, what the pull request sync and watches decide of the links they read, what thread.create and a dispatch's queue and steering decide, what a steer into a running turn writes and what promoting a queued message to steer checks, the domain event, the commands' and schemas' shapes and the palette visit a thread open records, with no I/O"
+description = "tern-server's thread command decisions the others build on, as pure functions: what a command decides, what each thread command does from the state read for it, what the queue commands decide, what the pull request watch and link commands decide and which queued wakes stay current, how a linked pull request's snapshot follows its host and what the pull request sync and watches decide of the links they read, what thread.create and a dispatch's queue and steering decide, what a steer into a running turn writes and what promoting a queued message to steer checks, the domain event, the commands' and schemas' shapes and the palette visit a thread open records, with no I/O"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -21,6 +21,8 @@ serde_json.workspace = true
 tern-server-projection-model.workspace = true
 tern-server-wire.workspace = true
 unicode-properties.workspace = true
+# An avatar's URL without its rotating token.
+url.workspace = true
 
 [lints]
 workspace = true

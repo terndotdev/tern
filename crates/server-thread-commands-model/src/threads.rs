@@ -8,12 +8,13 @@
 //! `issues`, `pull_requests`). What a command decides (`plan`), what each
 //! thread command does (`decide`, `work`), the queue commands (`control`), the pull request
 //! watch and link commands (`watches`), the pull request sync and watches
-//! (`pull_request_sync`, `pull_request_watch`) and the palette visit a thread open records
-//! (`opens`) are `tern-server-thread-plan-model`'s, re-exported here where they were.
+//! (`pull_request_snapshot`, `pull_request_sync`, `pull_request_watch`) and the palette visit a
+//! thread open records (`opens`) are `tern-server-thread-plan-model`'s, re-exported here where
+//! they were.
 
 pub use tern_server_thread_plan_model::threads::{
-    continuations, control, decide, opens, plan, pull_request_sync, pull_request_watch, watches,
-    work,
+    continuations, control, decide, opens, plan, pull_request_snapshot, pull_request_sync,
+    pull_request_watch, watches, work,
 };
 
 pub mod agents;

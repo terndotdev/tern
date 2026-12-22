@@ -7,13 +7,14 @@
 //! a thread (`metadata`) and what its new threads, issue links and pull request links decide
 //! (`batch_creation`, `issues`, `pull_requests`) are its own, and what a command decides
 //! (`plan`), what each thread command does (`decide`, `work`), the queue commands (`control`),
-//! the pull request watches (`watches`, `pull_request_sync`, `pull_request_watch`) and the
-//! palette visit a thread open records (`opens`) are `tern-server-thread-plan-model`'s.
+//! the pull request watches (`watches`, `pull_request_snapshot`, `pull_request_sync`,
+//! `pull_request_watch`) and the palette visit a thread open records (`opens`) are
+//! `tern-server-thread-plan-model`'s.
 
 pub use tern_server_thread_commands_model::threads::{
     agents, batch_creation, continuations, control, decide, delegation, issues, launch,
-    limit_recovery, metadata, opens, plan, pull_request_sync, pull_request_watch, pull_requests,
-    respond, settlement, stop, watches, work, workspace,
+    limit_recovery, metadata, opens, plan, pull_request_snapshot, pull_request_sync,
+    pull_request_watch, pull_requests, respond, settlement, stop, watches, work, workspace,
 };
 
 pub mod titles;

@@ -8,7 +8,8 @@
 //! until the read at its end; a synced watch reads at once only when no watch of it lived; and a
 //! pass's wakes go out once per thread, in order; a pass reads only the visible watched links it
 //! names and groups each watch once by project and pull request; and a watch whose remarks ran
-//! out ends keeping what the pass saw.
+//! out ends keeping what the pass saw. What a pass does with a watch it evaluated or could not read
+//! is in `pull_request_passes`.
 
 use std::collections::{HashMap, HashSet};
 

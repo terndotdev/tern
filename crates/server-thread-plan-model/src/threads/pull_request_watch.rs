@@ -1,10 +1,12 @@
 //! What the pull request watches (`PullRequestWatchReactor.ts`) decide from the watches
 //! `tern-server-threads`' `pull_request_watch` reads and the host's answers it hands in: which
 //! watches end without a read, what a group of watches reads this pass and what it remembers of
-//! the read, what a failed detail read does, the wake a watch that gives up sends, which review
-//! thread tails a read reuses and when a tail is complete, which merge and close commands are the
-//! agent's own, which new watches read at once, which links a pass reads and how it groups them,
-//! what a watch with changes records, and how a pass's wakes go out by thread.
+//! the read, what a failed detail read does and when failures in a row give a watch up
+//! (`ReadFailures`), the wake a watch that gives up sends, what an evaluated watch does with the
+//! pass (`settle_report`), how long a watch lived (`Lives`), which review thread tails a read
+//! reuses and when a tail is complete, which merge and close commands are the agent's own, which
+//! new watches read at once, which links a pass reads and how it groups them, what a watch with
+//! changes records, and how a pass's wakes go out by thread.
 //!
 //! What reads or writes stays there: the rows, the host's reads, what a read evaluates
 //! (`tern_server_vcs::pull_requests::watch`) and the commands it dispatches.
@@ -13,8 +15,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 use tern_server_projection_model::pull_requests::Key;
-use tern_server_wire::time::parse_millis;
 
+use super::pull_request_snapshot::date_parse;
 use super::pull_request_sync::{LinkedThread, visible};
 
 /// How many reads in a row may fail before a watch gives up.
@@ -23,11 +25,6 @@ pub const READ_FAILURE_LIMIT: u32 = 8;
 pub const QUIET_REREAD_MS: f64 = 10.0 * 60_000.0;
 /// Reread despite unchanged fingerprints; they miss review-thread comment edits.
 pub const FINGERPRINT_REREAD_MS: f64 = 30.0 * 60_000.0;
-
-/// `Date.parse` of an ISO time, NaN when it does not read.
-fn date_parse(text: &str) -> f64 {
-    parse_millis(text).map_or(f64::NAN, |millis| millis as f64)
-}
 
 /// The watch a read saw: a thread's, from when it started.
 pub fn watch_key(thread_id: &str, started_at: &str) -> String {
@@ -142,6 +139,55 @@ pub fn held_watch(
         (None, Some(next), Some("comment-limit"))
     } else {
         (Some(next), None, None)
+    }
+}
+
+/// Whether two watches, as `Watch::to_value` writes them, say the same (`watchesEqual`): an
+/// absent list is an empty one and an absent announcement is none.
+pub fn watches_equal(left: &Value, right: &Value) -> bool {
+    let said = |watch: &Value| {
+        let mut watch = watch.as_object().cloned().unwrap_or_default();
+        watch.retain(|key, value| match key.as_str() {
+            "owedChecks" | "awaitingApproval" => {
+                value.as_array().is_none_or(|list| !list.is_empty())
+            }
+            "approvalAnnounced" => *value != false,
+            _ => true,
+        });
+        watch
+    };
+    said(left) == said(right)
+}
+
+/// What a pass does with a watch it evaluated.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Settled {
+    /// It found changes: its wake waits for the pass's end, with what `held_watch` records.
+    Hold {
+        next: Option<Value>,
+        ended_watch: Option<Value>,
+        reason: Option<&'static str>,
+    },
+    /// Nothing moved, so nothing is written.
+    Unchanged,
+    /// Nothing to wake for, and the watch as it now stands is recorded.
+    Record(Value),
+}
+
+/// What an evaluation that left `next` of the watch `saved` does, `changed` when it found
+/// anything to wake for and `exhausted` when its remarks ran out.
+pub fn settle_report(changed: bool, exhausted: bool, next: Value, saved: &Value) -> Settled {
+    if changed {
+        let (next, ended_watch, reason) = held_watch(next, exhausted);
+        Settled::Hold {
+            next,
+            ended_watch,
+            reason,
+        }
+    } else if watches_equal(&next, saved) {
+        Settled::Unchanged
+    } else {
+        Settled::Record(next)
     }
 }
 
@@ -387,6 +433,128 @@ pub fn detail_failure(failure: &Failure<'_>) -> DetailFailure {
 /// Whether `failures` reads in a row end a watch.
 pub fn gives_up(failures: u32) -> bool {
     failures >= READ_FAILURE_LIMIT
+}
+
+/// What a pass does after a failed detail read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailedRead {
+    /// The host's rate limit holds, which is no failure of the watch's.
+    Wait,
+    /// The watch stays, and the failure is reported.
+    Keep,
+    /// It failed too often in a row: the watch gives up.
+    GiveUp,
+}
+
+/// Each group's failed detail reads in a row, by `group_key`.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ReadFailures(HashMap<String, u32>);
+
+impl ReadFailures {
+    /// A detail read of the group failed. A group that gives up keeps its count until `clear`, so
+    /// one whose watches could not be ended gives up again at its next failure.
+    pub fn failed(&mut self, group_key: &str, failure: &Failure<'_>) -> FailedRead {
+        match detail_failure(failure) {
+            DetailFailure::Wait => FailedRead::Wait,
+            DetailFailure::Keep => {
+                self.clear(group_key);
+                FailedRead::Keep
+            }
+            DetailFailure::Count => {
+                let failures = self.0.entry(group_key.to_owned()).or_insert(0);
+                *failures += 1;
+                if gives_up(*failures) {
+                    FailedRead::GiveUp
+                } else {
+                    FailedRead::Keep
+                }
+            }
+        }
+    }
+
+    /// The group was read, or its watches ended.
+    pub fn clear(&mut self, group_key: &str) {
+        self.0.remove(group_key);
+    }
+
+    /// Forgets the groups a full pass no longer finds.
+    pub fn retain(&mut self, present: impl Fn(&str) -> bool) {
+        self.0.retain(|key, _| present(key));
+    }
+}
+
+/// A watch's life, logged when it ends.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Life {
+    pub thread_id: String,
+    pub pull_request: String,
+    pub started_at: f64,
+    pub wakes: u32,
+    pub reads: u32,
+}
+
+impl Life {
+    /// How many minutes it has lasted at `now`, to the nearest one.
+    pub fn minutes(&self, now: f64) -> f64 {
+        ((now - self.started_at) / 60_000.0).round().max(0.0)
+    }
+}
+
+/// The lives of the watches seen since the server started, by `life_key`.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Lives(HashMap<String, Life>);
+
+impl Lives {
+    /// The watch's life, which begins when it is first seen.
+    pub fn of(&mut self, thread_id: &str, key: &Key, started_at: &str) -> &mut Life {
+        self.0
+            .entry(life_key(thread_id, key, started_at))
+            .or_insert_with(|| Life {
+                thread_id: thread_id.to_owned(),
+                pull_request: key.text(),
+                started_at: date_parse(started_at),
+                wakes: 0,
+                reads: 0,
+            })
+    }
+
+    /// Whether a watch with this `life_key` was seen and has not ended.
+    pub fn lived(&self, life_key: &str) -> bool {
+        self.0.contains_key(life_key)
+    }
+
+    /// The watch ended: its life, forgotten here.
+    pub fn end(&mut self, thread_id: &str, key: &Key, started_at: &str) -> Life {
+        let life = self.of(thread_id, key, started_at).clone();
+        self.0.remove(&life_key(thread_id, key, started_at));
+        life
+    }
+
+    /// The lives a full pass no longer finds in `present`, by `life_key`, forgotten here: their
+    /// watches were stopped.
+    pub fn stopped(&mut self, present: &HashSet<String>) -> Vec<Life> {
+        let gone: Vec<String> = self
+            .0
+            .keys()
+            .filter(|key| !present.contains(*key))
+            .cloned()
+            .collect();
+        gone.iter().filter_map(|key| self.0.remove(key)).collect()
+    }
+}
+
+/// `readThreadWatches`' pull requests: the watched links of `linked`, each with its `group_key`
+/// and its key's text.
+pub fn watched_groups(linked: &[LinkedThread]) -> Vec<(String, String)> {
+    linked
+        .iter()
+        .flat_map(|thread| {
+            thread.pull_requests.iter().filter_map(|link| {
+                let pull_request = watched_link(link, None)?.0.text();
+                Some((group_key(&thread.project_id, &pull_request), pull_request))
+            })
+        })
+        .collect()
 }
 
 /// `giveUp`'s wake, its text and notification: a host the server cannot use says why in the

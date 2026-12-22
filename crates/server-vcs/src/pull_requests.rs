@@ -1,14 +1,14 @@
 //! What own mode decides about the pull requests linked to threads, ported from upstream's
-//! orchestration: the link keys (`threadPullRequests.ts`, kept in `tern-server-projection-model`), what a watch makes of a read and the
-//! wake it sends (`pullRequestWatch.ts`), how a link's snapshot follows the host
-//! (`PullRequestSyncReactor.ts`), and which shell commands open, push or merge a pull request.
+//! orchestration: the link keys (`threadPullRequests.ts`, kept in
+//! `tern-server-projection-model`), what a watch makes of a read and the wake it sends
+//! (`pullRequestWatch.ts`), and which shell commands open, push or merge a pull request. How a link's snapshot follows the host is
+//! `tern-server-thread-plan-model`'s (`threads::pull_request_snapshot`).
 //!
 //! GitHub reads live in `source_control`. The reactors that read and dispatch live with
 //! the threads (`tern-server-threads`, `threads::pull_request_sync` and `threads::pull_request_watch`).
 
 pub mod markup;
 pub mod shell;
-pub mod sync;
 pub mod watch;
 
 use serde_json::Value;
