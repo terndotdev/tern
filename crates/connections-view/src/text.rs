@@ -47,8 +47,9 @@ pub struct Text {
     pub local_pair_refused: &'static str,
     /// tern's server would not start, with why.
     pub own_not_started: fn(&str) -> String,
-    /// tern's server keeps stopping, with how it last exited.
-    pub own_stopped: fn(&str) -> String,
+    /// tern's server keeps stopping, with how it last exited and where its
+    /// log is.
+    pub own_stopped: fn(&str, &str) -> String,
     /// No Node to run tern's server.
     pub own_no_node: &'static str,
     pub add_project: &'static str,
@@ -108,11 +109,9 @@ static EN: Text = Text {
         let computer = local_copy("this Mac", "this computer");
         format!("tern's server on {computer} didn't start: {reason}")
     },
-    own_stopped: |status| {
+    own_stopped: |status, log| {
         let computer = local_copy("this Mac", "this computer");
-        format!(
-            "tern's server on {computer} keeps stopping ({status}). Its log is in ~/Library/Application Support/tern/tern-server.log."
-        )
+        format!("tern's server on {computer} keeps stopping ({status}). Its log is in {log}.")
     },
     own_no_node: "Node isn't installed or is too old. Install Node 18.14 or later, or choose it under ‘Local server’ in Settings",
     add_project: "Add project",
@@ -178,11 +177,9 @@ static KO: Text = Text {
         let computer = local_copy("이 Mac", "이 컴퓨터");
         format!("{computer}에서 tern 서버를 시작하지 못했어요: {reason}")
     },
-    own_stopped: |status| {
+    own_stopped: |status, log| {
         let computer = local_copy("이 Mac", "이 컴퓨터");
-        format!(
-            "{computer}의 tern 서버가 계속 멈춰요({status}). 로그는 ~/Library/Application Support/tern/tern-server.log에 있어요."
-        )
+        format!("{computer}의 tern 서버가 계속 멈춰요({status}). 로그는 {log}에 있어요.")
     },
     own_no_node: "Node가 없거나 너무 오래된 버전이에요. Node 18.14 이상을 설치하거나 설정의 ‘로컬 서버’에서 위치를 선택하세요",
     add_project: "프로젝트 추가",

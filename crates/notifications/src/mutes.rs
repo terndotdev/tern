@@ -1,20 +1,21 @@
 //! The threads whose notifications the user muted, kept between launches.
 //!
 //! Notifications are tern's own, not the server's, so this lives beside
-//! tern's settings in `~/Library/Application Support/tern/muted-threads.json`,
-//! each thread named by its key (`ServerThread::key` in `tern-connections`),
-//! since ids repeat across servers.
+//! tern's settings, in `muted-threads.json` (`tern_core::dirs::config`), each
+//! thread named by its key (`ServerThread::key` in `tern-connections`), since
+//! ids repeat across servers.
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
+use tern_core::dirs;
+
 #[derive(Debug, Default)]
 pub struct Mutes(HashSet<String>);
 
 fn path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/tern/muted-threads.json"))
+    Some(dirs::config()?.join("muted-threads.json"))
 }
 
 pub fn load() -> Mutes {
@@ -25,7 +26,7 @@ pub fn load() -> Mutes {
 }
 
 fn save(mutes: &Mutes) -> std::io::Result<()> {
-    let path = path().ok_or_else(|| std::io::Error::other("HOME is not set"))?;
+    let path = path().ok_or_else(|| std::io::Error::other(dirs::UNKNOWN))?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }

@@ -19,11 +19,11 @@ use jiff::Timestamp;
 use tern_providers::claude_accounts::{self as logic, AccountError, Identity};
 use tern_providers::claude_folders::{self as folders, Share};
 
-use tern_connections::saved;
+use tern_core::dirs;
 
 /// The folder that holds the accounts' folders.
 pub fn profiles_dir() -> Option<PathBuf> {
-    Some(saved::dir()?.join(folders::PROFILES))
+    Some(dirs::data()?.join(folders::PROFILES))
 }
 
 /// Account folder `name`, refusing a name that is not one tern makes.
@@ -33,7 +33,7 @@ pub fn profile_path(name: &str) -> Result<PathBuf, AccountError> {
             "{name} is not an account folder"
         )));
     }
-    let dir = profiles_dir().ok_or_else(|| AccountError::Failed("HOME is not set".to_owned()))?;
+    let dir = profiles_dir().ok_or_else(|| AccountError::Failed(dirs::UNKNOWN.to_owned()))?;
     Ok(dir.join(name))
 }
 
@@ -131,8 +131,7 @@ pub fn share(folder: &Path, default_home: &Path) -> Result<(), AccountError> {
 /// Makes a new account folder that shares from `default_home`, readable
 /// only by the user. Returns its name.
 pub fn make_folder(default_home: &Path) -> Result<String, AccountError> {
-    let profiles =
-        profiles_dir().ok_or_else(|| AccountError::Failed("HOME is not set".to_owned()))?;
+    let profiles = profiles_dir().ok_or_else(|| AccountError::Failed(dirs::UNKNOWN.to_owned()))?;
     platform::private_dir().recursive(true).create(&profiles)?;
     let mut name = folders::new_folder(Timestamp::now());
     let mut tries = 0;
@@ -223,9 +222,7 @@ pub fn logout(folder: &Path, binary: &str) -> Result<(), AccountError> {
 }
 
 fn home() -> Result<PathBuf, AccountError> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| AccountError::Failed("HOME is not set".to_owned()))
+    dirs::home().ok_or_else(|| AccountError::Failed(dirs::UNKNOWN.to_owned()))
 }
 
 /// Signs folder `name` out with Claude Code and removes it. A folder that

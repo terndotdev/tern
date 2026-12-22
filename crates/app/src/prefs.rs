@@ -1,6 +1,6 @@
 //! The user's settings for this Mac, kept between launches.
 //!
-//! They live in `~/Library/Application Support/tern/settings.json`, beside
+//! They live in `settings.json` in tern's folder (`tern_core::dirs`), beside
 //! the saved server.
 
 pub mod panels;
@@ -20,6 +20,7 @@ use serde_json::json;
 use tern_composer::dispatch::FollowUp;
 use tern_conversation::file_links::OpenWith;
 use tern_conversation::mcp::MutedNotices;
+use tern_core::dirs;
 use tern_core::panel::{ToolLayout, ToolTab};
 use tern_explorer::kept::Kept;
 use tern_l10n::Locale;
@@ -334,8 +335,7 @@ impl Appearance {
 impl Global for Prefs {}
 
 fn path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/tern/settings.json"))
+    Some(dirs::config()?.join("settings.json"))
 }
 
 pub fn load() -> Prefs {
@@ -624,7 +624,7 @@ fn written(prefs: &Prefs) -> String {
 }
 
 fn save(prefs: &Prefs) -> io::Result<()> {
-    let path = path().ok_or_else(|| io::Error::other("HOME is not set"))?;
+    let path = path().ok_or_else(|| io::Error::other(dirs::UNKNOWN))?;
     save_at(&path, prefs)
 }
 
