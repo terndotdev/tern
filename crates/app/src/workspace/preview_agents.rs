@@ -11,6 +11,7 @@ use tern_preview::automation::{self, Ask};
 use tern_preview::page::Theme;
 use tern_preview_view::panel::PreviewPanel;
 use tern_preview_view::render::render;
+use tern_protocol::attachments::CreateAssetUrlInput;
 use tern_protocol::preview_automation::{
     ColorScheme, Operation, Readiness, ReportInput, ReportedTab, Request, RequestItem, Size,
     Status, Tab,
@@ -43,6 +44,18 @@ enum Done {
 
 type Doing = Task<Result<Done, String>>;
 
+/// The browser tab a request is about, and what it has to work with.
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    thread: &'a ThreadId,
+    /// The tab it names, or none for the one the agent works in.
+    tab: Option<&'a str>,
+    /// Where the server serves the file the request opens, when that is on
+    /// another computer.
+    served: Option<&'a str>,
+    deadline: Instant,
+}
+
 impl Workspace {
     /// Applies what `from`'s server sent about its agents' browser tabs.
     pub(super) fn receive_preview_request(
@@ -66,10 +79,11 @@ impl Workspace {
             return;
         };
         let (window, active) = (self.window, self.servers.is_active(from));
+        let from = from.clone();
         cx.spawn(async move |this, cx| {
             let id = request.request_id.clone();
             let outcome = if active {
-                carry_out(this, window, request, cx).await
+                carry_out(this, window, (&from, &backend), request, cx).await
             } else {
                 Err(OTHER_SERVER.to_owned())
             };
@@ -172,17 +186,21 @@ impl Workspace {
             .map(|(_, panel, _)| panel.clone())
     }
 
-    /// Starts `operation` on `thread`'s browser tab `asked`. Answers the tab it
+    /// Starts `operation` on the browser tab `asked` names. Answers the tab it
     /// is on, and the work, which answers something only for a snapshot.
     fn start_preview_request(
         &mut self,
-        thread: &ThreadId,
-        asked: Option<&str>,
+        asked: Asked<'_>,
         operation: Operation,
-        deadline: Instant,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(Option<u64>, Doing), String> {
+        let Asked {
+            thread,
+            tab: asked,
+            served,
+            deadline,
+        } = asked;
         let found = self.agents_tab(thread, asked)?;
         let done = || Task::ready(Ok(Done::Seen));
         let (address, readiness, tab) = match operation {
@@ -216,7 +234,7 @@ impl Workspace {
             } => {
                 // Nothing opens for an address that will not.
                 let address = address
-                    .map(|address| self.reachable(thread, &address))
+                    .map(|address| self.reachable(thread, &address, served))
                     .transpose()?;
                 let kept = found.filter(|_| reuse);
                 let tab = self.open_agents_preview(thread, kept, show, window, cx)?;
@@ -228,7 +246,7 @@ impl Workspace {
             }
             Operation::Navigate { address, readiness } => {
                 let tab = found.ok_or(NO_TAB)?;
-                (self.reachable(thread, &address)?, readiness, tab)
+                (self.reachable(thread, &address, served)?, readiness, tab)
             }
             Operation::Close => {
                 let tab = found.ok_or(NO_TAB)?;
@@ -258,11 +276,12 @@ impl Workspace {
 
     /// What `address` opens here, for `thread` of the server on screen. A
     /// file is read inside that thread's folder, which need not be the one
-    /// on screen.
+    /// on screen, or comes from where the server `served` it.
     fn reachable(
         &self,
         thread: &ThreadId,
         address: &tern_protocol::preview_automation::Address,
+        served: Option<&str>,
     ) -> Result<tern_preview::address::Target, String> {
         let surroundings = self.preview_surroundings();
         let folder = self
@@ -278,6 +297,7 @@ impl Workspace {
                 folder,
                 this_mac: surroundings.this_mac,
             },
+            served,
         };
         automation::target(address, reach)
     }
@@ -425,10 +445,33 @@ fn in_tab(
     cx.background_spawn(async move { done.await.map(|()| Done::Seen) })
 }
 
-/// Does `request` and answers what the tabs are then, or the page it read.
+/// Asks the server of `thread` where it serves the file at `path` on its own
+/// computer. Nothing when it serves no files.
+async fn ask_served(
+    backend: &Backend,
+    thread: &ThreadId,
+    path: &str,
+    deadline: Instant,
+    cx: &AsyncApp,
+) -> Result<Option<String>, String> {
+    let asset = CreateAssetUrlInput::workspace_file(thread.as_str(), path);
+    let answer = backend.asset_url(asset);
+    let left = deadline.saturating_duration_since(Instant::now());
+    let timer = cx.background_executor().timer(left);
+    tokio::select! {
+        answer = answer => automation::served(path, answer.map_err(|_| GONE)?),
+        () = timer => Err(format!(
+            "This thread's server did not say in time where it serves {path}. Try again."
+        )),
+    }
+}
+
+/// Does `request` of the server `from` and answers what the tabs are then, or
+/// the page it read.
 async fn carry_out(
     this: WeakEntity<Workspace>,
     window: AnyWindowHandle,
+    (from, backend): (&ServerKey, &Backend),
     request: Request,
     cx: &mut AsyncApp,
 ) -> Result<Value, String> {
@@ -450,17 +493,40 @@ async fn carry_out(
         return Err(UNSUPPORTED.to_owned());
     }
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let elsewhere = match &operation {
+        Operation::Open {
+            address: Some(address),
+            ..
+        }
+        | Operation::Navigate { address, .. } => this
+            .read_with(cx, |this, _| {
+                let place = tern_preview::address::Place {
+                    folder: None,
+                    this_mac: this.on_this_mac(),
+                };
+                automation::file_elsewhere(address, place)
+            })
+            .map_err(|_| GONE)?,
+        _ => None,
+    };
+    let served = match elsewhere {
+        Some(path) => ask_served(backend, &thread, &path, deadline, cx).await?,
+        None => None,
+    };
     let (tab, doing) = window
         .update(cx, |_, window, cx| {
             this.update(cx, |this, cx| {
-                this.start_preview_request(
-                    &thread,
-                    asked.as_deref(),
-                    operation,
+                // The window may have gone to another server while this one answered.
+                if !this.servers.is_active(from) {
+                    return Err(OTHER_SERVER.to_owned());
+                }
+                let asked = Asked {
+                    thread: &thread,
+                    tab: asked.as_deref(),
+                    served: served.as_deref(),
                     deadline,
-                    window,
-                    cx,
-                )
+                };
+                this.start_preview_request(asked, operation, window, cx)
             })
         })
         .and_then(|started| started)

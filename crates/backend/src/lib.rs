@@ -757,6 +757,23 @@ impl Backend {
         answer
     }
 
+    /// Asks the server for the URL of an asset, once a connection is up: the
+    /// whole address, which a web view loads with no sign-in of its own.
+    pub fn asset_url(
+        &self,
+        input: CreateAssetUrlInput,
+    ) -> oneshot::Receiver<Result<String, RpcError>> {
+        let (reply, answer) = oneshot::channel();
+        let work: Work = Box::new(move |_, connection, endpoint, _| {
+            let (connection, endpoint) = (connection.clone(), endpoint.clone());
+            tokio::spawn(async move {
+                let _ = reply.send(asset_url(&connection, &endpoint, input).await);
+            });
+        });
+        let _ = self.requests.send(Request::With(work));
+        answer
+    }
+
     /// Follows `method`'s stream on this connection and on each one after
     /// it. Each item goes to `item` on the backend's thread, with the
     /// feature's state `S`, which can send it on to the UI. A stream the
@@ -1270,7 +1287,9 @@ async fn session(
                     let endpoint = endpoint.clone();
                     tokio::spawn(async move {
                         let input = CreateAssetUrlInput::media_file(thread.as_str(), &path);
-                        let url = asset_url(&connection, &endpoint, input).await;
+                        let url = asset_url(&connection, &endpoint, input)
+                            .await
+                            .map_err(|error| error.to_string());
                         let event = if bytes {
                             let result = match url {
                                 Ok(url) => asset_bytes(url, &endpoint, MEDIA_LIMIT).await,
@@ -1791,7 +1810,9 @@ async fn attachment_bytes(
     endpoint: &Endpoint,
     id: &str,
 ) -> Result<Vec<u8>, String> {
-    let url = asset_url(connection, endpoint, CreateAssetUrlInput::attachment(id)).await?;
+    let url = asset_url(connection, endpoint, CreateAssetUrlInput::attachment(id))
+        .await
+        .map_err(|error| error.to_string())?;
     asset_bytes(url, endpoint, ATTACHMENT_LIMIT).await
 }
 
@@ -1800,11 +1821,8 @@ async fn asset_url(
     connection: &Connection,
     endpoint: &Endpoint,
     input: CreateAssetUrlInput,
-) -> Result<String, String> {
-    let url: AssetUrl = connection
-        .call(CREATE_ASSET_URL, input)
-        .await
-        .map_err(|error| error.to_string())?;
+) -> Result<String, RpcError> {
+    let url: AssetUrl = connection.call(CREATE_ASSET_URL, input).await?;
     Ok(format!(
         "{}{}",
         http_origin(&endpoint.origin),

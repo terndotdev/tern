@@ -8609,6 +8609,7 @@ dependencies = [
 name = "tern-preview"
 version = "1.20261219.1"
 dependencies = [
+ "percent-encoding",
  "serde",
  "serde_json",
  "tempfile",

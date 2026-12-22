@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use percent_encoding::percent_decode_str;
 use url::{Host, Url};
 
 /// Where upstream's address bar searches by default.
@@ -155,6 +156,28 @@ pub fn file_path(input: &str) -> Option<PathBuf> {
         return Url::parse(input).ok()?.to_file_path().ok();
     }
     None
+}
+
+/// The path `input` names on another computer, whose OS may not be this one's:
+/// an absolute path of either kind, one from the home folder there, or a
+/// `file://` URL. A `file://` URL with a host names a file on neither.
+pub fn path_elsewhere(input: &str) -> Option<String> {
+    if input.starts_with(['/', '\\']) || input.starts_with("~/") || is_drive_path(input) {
+        return Some(input.to_owned());
+    }
+    if scheme(input).as_deref() != Some("file") {
+        return None;
+    }
+    let url = Url::parse(input).ok().filter(|url| url.host().is_none())?;
+    let path = percent_decode_str(url.path()).decode_utf8().ok()?;
+    // `file:///C:/site` names `C:/site`.
+    let drive = path.strip_prefix('/').filter(|path| is_drive_path(path));
+    Some(drive.unwrap_or(&path).to_owned())
+}
+
+/// `C:\…` or `C:/…`.
+fn is_drive_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
 }
 
 /// The web address `input` opens, or the search for it.
@@ -372,6 +395,31 @@ mod tests {
                 matches!(web(input), Err(AddressError::Unsupported(_))),
                 "{input} was let through"
             );
+        }
+    }
+
+    #[test]
+    fn a_file_on_another_computer_is_named_as_that_computer_names_it() {
+        for (input, path) in [
+            ("/home/me/my site/a.html", "/home/me/my site/a.html"),
+            (
+                "file:///home/me/my%20site/a.html",
+                "/home/me/my site/a.html",
+            ),
+            ("file://localhost/home/me/a.html#top", "/home/me/a.html"),
+            ("~/site/a.html", "~/site/a.html"),
+            (r"C:\site\a.html", r"C:\site\a.html"),
+            ("file:///C:/my%20site/a.html", "C:/my site/a.html"),
+        ] {
+            assert_eq!(path_elsewhere(input).as_deref(), Some(path), "{input}");
+        }
+        for input in [
+            "file://server/share/a.html",
+            "https://example.com/a.html",
+            "localhost:5173",
+            "site/a.html",
+        ] {
+            assert_eq!(path_elsewhere(input), None, "{input}");
         }
     }
 
