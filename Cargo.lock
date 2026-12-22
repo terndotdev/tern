@@ -8304,6 +8304,7 @@ version = "1.20261219.1"
 dependencies = [
  "gpui-kit",
  "image",
+ "serde_json",
  "tern-composer",
  "tern-composer-view",
  "tern-core",

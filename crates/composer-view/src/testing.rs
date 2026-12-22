@@ -1,17 +1,18 @@
 //! What the composer holds, with no thread behind it, for tests and the
 //! examples: attachments in each of their states, attachments with their
-//! chips in the text, and the rows of the `@` and `/` menu. Behind the
-//! `testing` feature.
+//! chips in the text, and the files, commands and skills its menu lists.
+//! Behind the `testing` feature.
 
 use std::io::Cursor;
 
 use tern_composer::attachments::{self, AttachError};
 use tern_composer::composer_attachments::ComposerAttachments;
-use tern_composer::composer_menu::{CommandAction, CommandItem, file_link};
-use tern_core::file_picker::FileMatch;
+use tern_composer::composer_menu::file_link;
+use tern_protocol::project::{EntryKind, ProjectEntry, SearchEntriesResult};
+use tern_protocol::server::{ProviderSkill, ProviderSlashCommand};
 
+use crate::catalog::CommandCatalog;
 use crate::intake::{self, Preview};
-use crate::menu::Row;
 
 /// A gradient `width` by `height` in the hue of `blue`, as a PNG.
 fn gradient(width: u32, height: u32, blue: u8) -> Vec<u8> {
@@ -101,9 +102,9 @@ pub fn chipped() -> (ComposerAttachments<Preview>, String) {
     (staged, text)
 }
 
-/// The files the `@` menu lists for an empty query.
-pub fn file_rows() -> Vec<Row> {
-    [
+/// The files a project has for the `@` menu, as the server answers `query`.
+pub fn files(query: &str) -> SearchEntriesResult {
+    let entries = [
         "src/main.rs",
         "src/report/totals.rs",
         "src/report/mod.rs",
@@ -111,49 +112,40 @@ pub fn file_rows() -> Vec<Row> {
         "docs/report.md",
     ]
     .into_iter()
-    .map(|path| {
-        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        Row::File(FileMatch {
-            path: path.to_owned(),
-            name: name.to_owned(),
-            name_matches: Vec::new(),
-            folder: folder.to_owned(),
-        })
+    .filter(|path| path.to_lowercase().contains(&query.to_lowercase()))
+    .map(|path| ProjectEntry {
+        path: path.to_owned(),
+        kind: EntryKind::File,
+        ignored: false,
     })
-    .collect()
+    .collect();
+    SearchEntriesResult {
+        entries,
+        truncated: false,
+    }
 }
 
-/// The commands the `/` menu lists: the model, the side chat, a provider
-/// command with a description and one without, and a skill.
-pub fn command_rows() -> Vec<Row> {
-    let row = |action, label: &str, description: Option<&str>| {
-        Row::Command(CommandItem {
-            action,
-            label: label.to_owned(),
-            description: description.map(str::to_owned),
-        })
+/// What a provider offers in the `/` and `$` menus: a command with a
+/// description and one without, and a skill.
+pub fn catalog() -> CommandCatalog {
+    let command = |name: &str, description: Option<&str>| ProviderSlashCommand {
+        name: name.to_owned(),
+        description: description.map(str::to_owned),
+        input: None,
     };
-    vec![
-        row(
-            CommandAction::Model,
-            "/model",
-            Some("Change the model of this thread"),
-        ),
-        row(
-            CommandAction::SideChat("/side"),
-            "/side",
-            Some("Ask in a side chat"),
-        ),
-        row(
-            CommandAction::Provider("review".to_owned()),
-            "/review",
-            Some("Review the changes on this branch"),
-        ),
-        row(CommandAction::Provider("init".to_owned()), "/init", None),
-        row(
-            CommandAction::Skill("release-notes".to_owned()),
-            "$release-notes",
-            Some("Write the release notes"),
-        ),
-    ]
+    CommandCatalog {
+        commands: vec![
+            command("review", Some("Review the changes on this branch")),
+            command("init", None),
+        ],
+        skills: vec![ProviderSkill {
+            name: "release-notes".to_owned(),
+            description: Some("Write the release notes".to_owned()),
+            scope: None,
+            enabled: true,
+            display_name: None,
+            short_description: None,
+            user_invocable: None,
+        }],
+    }
 }

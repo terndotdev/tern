@@ -7,10 +7,11 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_conversation::questions::{self, ActiveQuestion, Draft};
+use tern_l10n::Locale;
 use tern_protocol::ids::RuntimeRequestId;
 use tern_ui::look::{self, Lucide};
 
-use crate::text::t;
+use crate::text::{t, text};
 
 /// How far the question banner reaches under the composer card.
 const BANNER_TUCK: f32 = 17.;
@@ -32,6 +33,35 @@ pub trait Host: Sized + 'static {
     /// Takes a key pressed while the banner has focus, which picks an option
     /// by its digit.
     fn question_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>);
+}
+
+/// What the composer's button says while `active` waits: that it moves on to
+/// the next question, sends the answers after the last, or is sending them
+/// when `responding`.
+pub fn next_label(active: &ActiveQuestion, responding: bool, cx: &App) -> &'static str {
+    let t = t(cx);
+    let last = active.index + 1 == active.count;
+    if responding {
+        t.submitting
+    } else if !last {
+        t.next_question
+    } else if active.index > 0 {
+        t.submit_answers
+    } else {
+        t.submit_answer
+    }
+}
+
+/// The composer's placeholder while `active` waits for its answer there.
+pub fn placeholder(active: &ActiveQuestion, locale: Locale) -> &'static str {
+    let t = text(locale);
+    if active.question.allow_custom_answer == Some(false) {
+        t.choose_option_above
+    } else if active.question.options.is_empty() {
+        t.type_your_answer
+    } else {
+        t.own_answer_placeholder
+    }
 }
 
 /// The question shown, as a banner attached above the composer: upstream's

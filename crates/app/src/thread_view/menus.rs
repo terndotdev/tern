@@ -1,11 +1,9 @@
-//! Right-click menus in the conversation: the message menu open over it,
-//! which `tern_conversation_view::message_menu` builds, and the composer's.
-//! A command step's menu is drawn with its step, in
-//! `tern_conversation_view::steps`.
+//! The message menu open over the conversation, which
+//! `tern_conversation_view::message_menu` builds. A command step's menu is
+//! drawn with its step, in `tern_conversation_view::steps`, and the
+//! composer's with its text, in `tern_composer_view::field`.
 
-use gpui_kit::component::input;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::native_menu::NativeMenu;
 use tern_conversation::file_links::LinkItem;
 use tern_conversation_view::message_menu::{self, MessageTarget};
 
@@ -59,15 +57,4 @@ impl ThreadView {
             .with_priority(super::viewer::PRIORITY + 1),
         )
     }
-}
-
-/// The composer's menu, in tern's language. Its text is plain already, so
-/// Paste pastes plain text.
-pub(super) fn composer_menu(menu: NativeMenu, selected: bool, cx: &App) -> NativeMenu {
-    let t = l10n::t(cx);
-    menu.menu_with_disabled(t.cut, !selected, Box::new(input::Cut))
-        .menu_with_disabled(t.copy, !selected, Box::new(input::Copy))
-        .menu(t.paste, Box::new(input::Paste))
-        .separator()
-        .menu(t.select_all, Box::new(input::SelectAll))
 }

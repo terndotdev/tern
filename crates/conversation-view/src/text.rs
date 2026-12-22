@@ -6,6 +6,7 @@
 //! governs how it reads.
 
 use gpui_kit::App;
+use tern_conversation::side_chat::Blocked;
 use tern_l10n::Locale;
 
 /// The conversation's text in the language the window shows.
@@ -289,6 +290,19 @@ pub struct Text {
     pub permission_approval: (&'static str, &'static str),
     pub app_access_approval: (&'static str, &'static str),
     pub other_approval: (&'static str, &'static str),
+}
+
+impl Text {
+    /// Why the thread on screen starts no side chat.
+    pub fn side_chat_blocked(&self, blocked: Blocked) -> &'static str {
+        match blocked {
+            Blocked::SideChat => self.side_chat_in_side_chat,
+            Blocked::Subagent => self.side_chat_in_subagent,
+            Blocked::NotReady => self.side_chat_not_ready,
+            Blocked::Unsupported => self.side_chat_unsupported,
+            Blocked::NotStarted => self.side_chat_before_first_message,
+        }
+    }
 }
 
 pub static EN: Text = Text {

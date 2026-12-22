@@ -1,12 +1,10 @@
-//! The composer: sending, stopping, images, drafts, and the suggested prompt.
-//! `tern_composer_view::card` draws it.
+//! The composer: sending, stopping, side chats, drafts, and the suggested
+//! prompt. `tern_composer_view::card` draws it.
 
-use gpui_kit::component::input::{Enter, Escape};
+use gpui_kit::component::input::Escape;
 use tern_composer::command;
-use tern_composer::dispatch::{self, DispatchMode, FollowUp};
-use tern_composer::list_continuation;
+use tern_composer::dispatch::{self, DispatchMode};
 use tern_composer_view::card::{self, SendButton};
-use tern_composer_view::{attachments, links};
 use tern_protocol::thread::ApprovalDecision;
 
 use crate::{SendAlternate, keymap};
@@ -216,13 +214,7 @@ impl ThreadView {
             )
         };
         let (Some(parent), None) = (self.open.clone(), blocked) else {
-            let reason = match blocked {
-                Some(Blocked::SideChat) => t.side_chat_in_side_chat,
-                Some(Blocked::Subagent) => t.side_chat_in_subagent,
-                Some(Blocked::NotReady) => t.side_chat_not_ready,
-                Some(Blocked::Unsupported) => t.side_chat_unsupported,
-                Some(Blocked::NotStarted) | None => t.side_chat_before_first_message,
-            };
+            let reason = t.side_chat_blocked(blocked.unwrap_or(Blocked::NotStarted));
             self.command_error = Some((Attempt::Message, reason.into()));
             cx.notify();
             return;
@@ -421,17 +413,10 @@ impl ThreadView {
     /// away never moves anything. The placeholder shows only while the
     /// composer is empty, which is when the suggestion is offered.
     pub(super) fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let strings = conversation_text::text(self.locale);
         // While a question waits, the composer takes the typed answer.
-        let question = self.active_question().map(|active| {
-            if active.question.allow_custom_answer == Some(false) {
-                strings.choose_option_above
-            } else if active.question.options.is_empty() {
-                strings.type_your_answer
-            } else {
-                strings.own_answer_placeholder
-            }
-        });
+        let question = self
+            .active_question()
+            .map(|active| question_banner::placeholder(&active, self.locale));
         let approvals = self
             .thread
             .pending_approvals(self.locale)
@@ -458,118 +443,27 @@ impl ThreadView {
         }
     }
 
-    /// Ported in shape from the composer every chat app shares, as
-    /// `docs/ui.md` describes it: one card with the text on top and its
-    /// controls along the bottom, which `tern_composer_view::card` draws.
+    /// The composer, as `tern_composer_view::card` draws it.
     pub(super) fn render_composer(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        // Web links in the text show as the conversation shows a link.
-        let link_color = cx.theme().link;
-        self.composer.update(cx, |composer, cx| {
-            let decorations = links::decorations(&composer.value(), link_color);
-            composer.set_decorations(decorations, cx);
-        });
-        let empty = self.composer.read(cx).value().trim().is_empty() && self.attachments.is_empty();
-        let somewhere = self.open.is_some() || self.draft.is_some();
-        let focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
-        let t = t(cx);
-        let composer_t = composer_text::t(cx);
-        let suggestion = self.offered_suggestion(cx).is_some();
-        let attachments = attachments::strip(self.attachments.items(), self.locale, cx);
-        // While a run goes and there is nothing to send, the button stops
-        // it. Anything typed meanwhile is sent, and queues behind the run.
-        let stop = self.thread.is_working() && empty;
-        let send = if let Some(active) = self.active_question() {
-            // While a question waits, the button moves on to the next one or
-            // sends the answers, with a way back, as upstream's.
-            let responding = self.responding.contains(&active.request);
-            let last = active.index + 1 == active.count;
-            let label = if responding {
-                t.submitting
-            } else if !last {
-                t.next_question
-            } else if active.index > 0 {
-                t.submit_answers
-            } else {
-                t.submit_answer
-            };
-            SendButton::Question {
-                previous: active.index > 0,
-                previous_label: t.previous_question,
-                label,
-                responding,
-                can_advance: !responding && active.can_respond && self.question_can_advance(),
-                working: self.thread.is_working(),
-            }
-        } else if stop {
-            SendButton::Stop
-        } else if self.shows_resume(empty) {
-            // A queue a stop held goes on from here, as upstream's Resume
-            // thread.
-            SendButton::Resume
-        } else if self.queued_edit.is_some() && !empty {
-            SendButton::UpdateQueued
-        } else if empty || !somewhere || self.attachments.preparing() {
-            SendButton::Idle
-        } else {
-            // During a run the button shows what a click does, steer or
-            // queue, and flips while the primary modifier is held.
-            let running = self.thread.run_under_way();
-            let (icon, tooltip): (Lucide, SharedString) = if running {
-                let mode = self.dispatch_mode(keymap::primary_modifier(window.modifiers()), cx);
-                let icon = if mode == DispatchMode::Queue {
-                    Lucide::ListPlus
-                } else {
-                    Lucide::CornerUpRight
-                };
-                let tooltip = if self.thread.can_steer() {
-                    let shortcut = keymap::symbols_for("composer.sendAlternate", cx);
-                    match prefs::get(cx).follow_up.alternate() {
-                        FollowUp::Queue => (composer_t.click_to_steer)(shortcut.as_deref()),
-                        FollowUp::Steer => (composer_t.click_to_queue)(shortcut.as_deref()),
-                    }
-                } else {
-                    composer_t.follow_up_queue.to_owned()
-                };
-                (icon, tooltip.into())
-            } else {
-                (Lucide::ArrowUp, composer_t.send.into())
-            };
-            SendButton::Send { icon, tooltip }
-        };
         let parts = self
             .composer_controls
             .as_ref()
             .map(|controls| controls(cx))
             .unwrap_or_default();
-        let composer = self.composer.clone();
-        let text = Textarea::new(&self.composer)
-            .appearance(false)
-            .token(tern_composer_view::chips::token_renderer(
-                &self.attachments,
-                self.locale,
-            ))
-            .on_paste(tern_composer_view::intake::paste_handler(cx.weak_entity()))
-            .context_menu(move |menu, _, cx| {
-                let selected = !composer.read(cx).selected_range().is_empty();
-                menus::composer_menu(menu, selected, cx)
-            });
         let composer = card::Composer {
-            text: text.into_any_element(),
-            field: self.composer.clone(),
+            field: &self.composer,
             link_hover: self.composer_link_hover.clone(),
-            focused,
-            somewhere,
+            somewhere: self.can_attach(),
             stopping: self.stopping,
-            suggestion,
-            send,
-            attachments,
+            send: self.send_button(window, cx),
+            attachments: &self.attachments,
+            locale: self.locale,
             mode: parts.mode,
             model: parts.model,
-            menu: self.render_mention_menu(window, cx),
             limit_banner: self.render_limit_banner(cx),
             question_banner: self.render_question_banner(cx),
             bounds: self.composer_bounds.clone(),
@@ -579,17 +473,54 @@ impl ThreadView {
             command_error: self.command_error.clone(),
         };
         card::composer(
+            self,
             composer,
             |column, cx| {
-                let column = column
+                column
                     .on_action(cx.listener(Self::send_alternate))
                     .on_action(cx.listener(Self::edit_last_queued))
                     // The send button previews what a modified click does.
-                    .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()));
-                self.menu_keys(column, cx)
+                    .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             },
+            window,
             cx,
         )
+    }
+
+    /// The button at the end of the composer's controls.
+    fn send_button(&self, window: &Window, cx: &App) -> SendButton {
+        if let Some(active) = self.active_question() {
+            // While a question waits, the button moves on to the next one or
+            // sends the answers, with a way back, as upstream's.
+            let responding = self.responding.contains(&active.request);
+            return SendButton::Question {
+                previous: active.index > 0,
+                previous_label: t(cx).previous_question,
+                label: question_banner::next_label(&active, responding, cx),
+                responding,
+                can_advance: !responding && active.can_respond && self.question_can_advance(),
+                working: self.thread.is_working(),
+            };
+        }
+        let empty = self.composer.read(cx).value().trim().is_empty() && self.attachments.is_empty();
+        let sending = card::Sending {
+            empty,
+            working: self.thread.is_working(),
+            resumes: self.shows_resume(empty),
+            editing: self.queued_edit.is_some(),
+            ready: self.can_attach() && !self.attachments.preparing(),
+        };
+        let follow = || {
+            self.thread.run_under_way().then(|| card::Follow {
+                mode: self.dispatch_mode(keymap::primary_modifier(window.modifiers()), cx),
+                alternate: self
+                    .thread
+                    .can_steer()
+                    .then(|| prefs::get(cx).follow_up.alternate()),
+                shortcut: keymap::symbols_for("composer.sendAlternate", cx),
+            })
+        };
+        SendButton::for_message(sending, follow, composer_text::t(cx))
     }
 }
 
@@ -627,62 +558,22 @@ impl card::Host for ThreadView {
         ThreadView::pick_attachments(self, window, cx);
     }
 
-    /// Replaces the textarea's newline with one Markdown list edit.
-    fn continue_list(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>) {
-        // The composer submits on Enter. Only the textarea's newline gesture
-        // reaches the list rule, so either send action keeps its normal path.
-        if !action.shift || action.secondary || !prefs::get(cx).continue_markdown_lists {
-            return;
-        }
-        let edited = self.composer.update(cx, |composer, cx| {
-            if !composer.is_editable() || composer.marked_text_range(window, cx).is_some() {
-                return false;
-            }
-            let Some(edit) =
-                list_continuation::at_newline(&composer.value(), composer.selected_range())
-            else {
-                return false;
-            };
-            // The input records one undo step and restores the original caret.
-            let text = composer.text();
-            let range = text.offset_to_offset_utf16(edit.range.start)
-                ..text.offset_to_offset_utf16(edit.range.end);
-            composer.replace_text_in_range(Some(range), &edit.replacement, window, cx);
-            true
-        });
-        if edited {
-            cx.stop_propagation();
-        }
+    fn continues_lists(cx: &App) -> bool {
+        prefs::get(cx).continue_markdown_lists
     }
 
-    /// Takes the suggestion with Right Arrow, or puts it away with Escape,
-    /// before the composer sees the key. Tab stays for moving focus.
-    fn suggestion_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let keystroke = &event.keystroke;
-        if keystroke.modifiers.modified() {
-            return;
+    fn suggestion(&self, cx: &App) -> Option<String> {
+        self.offered_suggestion(cx)
+            .map(|suggestion| suggestion.text.clone())
+    }
+
+    fn dismiss_suggestion(&mut self, cx: &App) {
+        if let Some(run) = self
+            .offered_suggestion(cx)
+            .map(|suggestion| suggestion.run_id.clone())
+        {
+            self.dismissed_suggestion = Some(run);
         }
-        let Some(suggestion) = self.offered_suggestion(cx).cloned() else {
-            return;
-        };
-        match keystroke.key.as_str() {
-            "right" => {
-                let end = suggestion.text.len();
-                self.composer.update(cx, |composer, cx| {
-                    composer.set_value(suggestion.text, window, cx);
-                    composer.set_selected_range(end..end, cx);
-                });
-            }
-            "escape" => self.dismissed_suggestion = Some(suggestion.run_id),
-            _ => return,
-        }
-        cx.stop_propagation();
-        cx.notify();
     }
 
     /// Escape closes find while it is open, else stops the run going, as the

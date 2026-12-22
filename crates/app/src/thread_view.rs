@@ -4,14 +4,14 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::{self, Drafts};
 use tern_composer::queued_edit::QueuedEdit;
-use tern_composer_view::text as composer_text;
+use tern_composer_view::{menu, text as composer_text};
 use tern_conversation::mcp::{MutedNotices, Notices, sign_in_requests};
 use tern_conversation::questions::{self, ActiveQuestion, Answering};
 use tern_conversation::work_log;
@@ -29,10 +29,9 @@ use tern_protocol::thread::{
     TurnItem,
 };
 
-use crate::l10n;
 use crate::prefs::{self, ChatWidth, Prefs, TextSize};
 use crate::workspace::McpSignIns;
-use tern_conversation_view::text::{self as conversation_text, t};
+use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
 use tern_ui::look::{self, Lucide};
 use tern_ui::scroller::ScrollerState;
@@ -195,10 +194,8 @@ pub struct ThreadView {
     /// Draws the composer's mode and model controls, which the workspace
     /// keeps.
     composer_controls: Option<ComposerControls>,
-    /// Reads the provider's commands for the `/` menu.
-    command_catalog: Option<CatalogSource>,
-    /// The `@` and `/` menu over the composer.
-    mention_menu: composer_menu::MenuState,
+    /// The `@`, `/` and `$` menu over the composer.
+    mention_menu: menu::Menu,
     /// Redraws the MCP notices when a sign-in moves on.
     _mcp_sign_ins: Subscription,
     /// The image viewer open over the window, with the focus to give back
@@ -361,13 +358,8 @@ impl ThreadView {
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = text::locale(cx);
-        let composer = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(2, 10)
-                .submit_on_enter(true)
-                .placeholder(composer_text::text(locale).composer_placeholder)
-        });
-        // Enter sends and Shift+Enter adds a line, as in other chat clients.
+        let composer = tern_composer_view::field::new(window, cx);
+        let mention_menu = menu::Menu::new(composer.clone());
         let composer_events =
             cx.subscribe_in(
                 &composer,
@@ -498,8 +490,7 @@ impl ThreadView {
             muted_notices: prefs::get(cx).muted_mcp_notices,
             _prefs: prefs_changes,
             composer_controls: None,
-            command_catalog: None,
-            mention_menu: composer_menu::MenuState::default(),
+            mention_menu,
             _mcp_sign_ins: mcp_sign_ins,
             viewer: None,
             find: None,
@@ -558,7 +549,7 @@ impl ThreadView {
     /// `project`.
     pub fn start_draft(&mut self, project: SharedString, cx: &mut Context<Self>) {
         self.open(None, cx);
-        self.reset_menu();
+        self.mention_menu.reset();
         self.launching = None;
         self.draft = Some(NewThread::InProject(project));
         self.move_draft(cx);
@@ -589,7 +580,7 @@ impl ThreadView {
             return;
         }
         self.open(None, cx);
-        self.reset_menu();
+        self.mention_menu.reset();
         self.launching = None;
         self.draft = Some(NewThread::Subagent { parent, title });
         self.move_draft(cx);
@@ -691,7 +682,7 @@ impl ThreadView {
         self.command_error = None;
         self.suggestion = None;
         self.dismissed_suggestion = None;
-        self.reset_menu();
+        self.mention_menu.reset();
         self.move_draft(cx);
         self.reset(cx);
         // Another thread opens at its newest row, wherever the reader was in
@@ -802,7 +793,7 @@ impl Render for ThreadView {
                 )
             });
         }
-        self.sync_menu(window, cx);
+        menu::sync(self, window, cx);
         self.sync_placeholder(window, cx);
         self.prepare_questions();
         let t = t(cx);

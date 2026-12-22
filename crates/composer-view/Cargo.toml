@@ -1,6 +1,6 @@
 [package]
 name = "tern-composer-view"
-description = "The composer's views: its card, what is attached, the `@` `/` `$` menu with its catalog, what it takes in to attach and what a paste attaches, the chips and links in its text, where the caret browses sent prompts, and its text"
+description = "The composer's views: its card and text field, what is attached, the `@` `/` `$` menu with its catalog, what it takes in to attach and what a paste attaches, the chips and links in its text, where the caret browses sent prompts, and its text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,7 +13,7 @@ feature = "composer"
 part = "view"
 
 [features]
-# Attachments in each of their states and the menu's rows, with no thread
+# Attachments in each of their states and what the menu lists, with no thread
 # behind them, for tests and the examples.
 testing = []
 
@@ -27,7 +27,9 @@ tern-l10n.workspace = true
 tern-ui.workspace = true
 
 [dev-dependencies]
-# The composer example shows the fakes.
+gpui-kit = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
+# The examples show the fakes.
 tern-composer-view = { path = ".", features = ["testing"] }
 
 [lints]
