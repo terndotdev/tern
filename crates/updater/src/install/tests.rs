@@ -137,7 +137,9 @@ mod macos {
         let app = super::super::macos::unpack(&archive, &staging).unwrap();
         assert_eq!(marker(&app), "new");
         assert_eq!(
-            super::super::macos::bundle_version(&app).as_deref(),
+            super::super::macos::bundle_version(&app)
+                .unwrap()
+                .as_deref(),
             Some("1.20261226.0")
         );
     }

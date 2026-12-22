@@ -34,6 +34,9 @@ pub enum Unavailable {
     NotBundled,
     /// The app is not signed with tern's Developer ID, as a local build is.
     NotReleased,
+    /// The app's signature could not be read, such as when `codesign` did not
+    /// finish. The next launch tries again.
+    Unchecked(String),
     /// tern cannot write the folder the app is in, such as a disk image or
     /// a folder macOS moved the app to before it opened.
     ReadOnly(PathBuf),
@@ -51,6 +54,10 @@ pub enum InstallError {
     Version { expected: Version, found: String },
     #[error("the update is not signed with tern's Developer ID")]
     Signature,
+    /// A tool that checks the update did not answer, which says nothing
+    /// about the update itself.
+    #[error("could not check the update: {0}")]
+    Unchecked(String),
     #[error("could not put the update in place of {path}: {message}")]
     Replace { path: PathBuf, message: String },
     #[error("could not start tern again: {0}")]
@@ -131,6 +138,8 @@ pub fn swap(bundle: &Path, new_app: &Path, staging: &Path) -> Result<(), Install
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod tool;
 #[cfg(target_os = "macos")]
 pub use macos::{availability, install, relaunch};
 
