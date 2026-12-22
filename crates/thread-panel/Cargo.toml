@@ -1,6 +1,6 @@
 [package]
 name = "tern-thread-panel"
-description = "The thread panel's rules: which sections show and which the user folded, and where its card shows"
+description = "The thread panel's rules: which sections show and which the user folded, where its card shows, and the subagents its agents section lists"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,11 +13,18 @@ feature = "thread-panel"
 part = "logic"
 
 [features]
-# A fake task list, for other crates' tests and examples.
-testing = []
+# A fake task list and fake subagents, for other crates' tests and examples.
+testing = ["dep:serde_json"]
 
 [dependencies]
+jiff.workspace = true
+serde_json = { workspace = true, optional = true }
+tern-core.workspace = true
 tern-protocol.workspace = true
+tern-providers-interface.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

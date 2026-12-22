@@ -322,7 +322,7 @@ pub struct Workspace {
     thread_panel_hover: thread_panel::PanelHover,
     thread_resources: thread_panel::Resources,
     host_pressure: performance::HostPressure,
-    previous_agents: thread_panel::PreviousAgents,
+    previous_agents: tern_thread_panel::agents::PreviousAgents,
     /// Where the conversation and the pinned card beside it were last laid
     /// out, in window coordinates, to tell whether the card fits.
     thread_panel_area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,

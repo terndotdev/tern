@@ -3,12 +3,11 @@
 //! conversation and composer the side chat uses, while the main view keeps
 //! the thread. This departs from upstream, which opens the subagent's
 //! thread in the main view (`docs/ui.md`, "Lineage").
+//! `tern_thread_panel_view::subagent_tab` draws the tab's header.
 
-use gpui_kit::component::button::Button;
 use tern_core::panel::PanelTab;
-use tern_ui::look::Lucide;
+use tern_thread_panel_view::subagent_tab;
 
-use super::thread_panel::stop_subagent_label;
 use super::*;
 
 #[cfg(test)]
@@ -134,95 +133,27 @@ impl Workspace {
         }
     }
 
-    /// The subagent's tab: a header with its title, its status and what
-    /// can be done with it, over its conversation.
+    /// The subagent's tab: its header over its conversation.
     pub(super) fn render_subagent_tab(
         &self,
         child: &ThreadId,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let summary = self.subagent_summary(child, cx);
-        let strings = t(cx);
-        let theme = cx.theme();
-        let status = summary.status.map(|status| {
-            div()
-                .flex_none()
-                .text_xs()
-                .text_color(if summary.failed {
-                    theme.danger
-                } else {
-                    theme.muted_foreground
-                })
-                .child(status)
+        subagent_tab::tab(child, summary, self.side_view.clone(), cx)
+    }
+}
+
+impl subagent_tab::Host for Workspace {
+    fn show_in_main_view(&mut self, child: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+        self.open_subagent_in_main_view(child, cx);
+    }
+
+    fn close_subagent(&mut self, child: Option<&ThreadId>, cx: &mut Context<Self>) {
+        let tab = child.map_or(PanelTab::NewSubagent, |child| {
+            PanelTab::Subagent(child.clone())
         });
-        let stop = summary.stop.map(|command| {
-            Button::new("stop-subagent-tab")
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(Lucide::Square).size_3().text_color(theme.danger))
-                .tooltip(stop_subagent_label(self.locale))
-                .on_click(cx.listener(move |this, _, _, cx| this.send(command.clone(), cx)))
-        });
-        let main_view = {
-            let child = child.clone();
-            Button::new("open-subagent-in-main-view")
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(Lucide::SquareArrowOutUpRight).size_3p5())
-                .tooltip(strings.open_subagent_in_main_view)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.focus_handle.focus(window, cx);
-                    this.open_subagent_in_main_view(child.clone(), cx);
-                }))
-        };
-        let close = {
-            let tab = PanelTab::Subagent(child.clone());
-            Button::new("close-subagent-tab")
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(IconName::Close).size_3p5())
-                .tooltip(strings.close_subagent)
-                .on_click(cx.listener(move |this, _, _, cx| this.close_panel_tab(&tab, cx)))
-        };
-        let header = h_flex()
-            .h(px(36.))
-            .flex_none()
-            .items_center()
-            .gap_1p5()
-            .pl_3()
-            .pr_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex_none()
-                    .child(tern_providers_view::usage::provider_icon(
-                        summary.driver.as_deref(),
-                        14.,
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .font_medium()
-                    .child(summary.title),
-            )
-            .children(status)
-            .child(
-                h_flex()
-                    .flex_none()
-                    .children(stop)
-                    .child(main_view)
-                    .child(close),
-            );
-        v_flex()
-            .size_full()
-            .child(header)
-            .child(div().flex_1().min_h_0().child(self.side_view.clone()))
-            .into_any_element()
+        self.close_panel_tab(&tab, cx);
     }
 }

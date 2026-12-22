@@ -1,8 +1,8 @@
 //! The thread panel: the thread's session in one card, as upstream's
 //! `ThreadDetailsPanel` holds it. `tern_thread_panel_view::card` draws the
 //! card and its features' crates draw its sections; the workspace keeps
-//! whether it is open, closes the popover as the pointer leaves it, reads
-//! what each section shows, and still gives the agents section's rows.
+//! whether it is open, closes the popover as the pointer leaves it, and reads
+//! what each section shows.
 
 use std::time::Duration;
 
@@ -12,8 +12,7 @@ use tern_protocol::git::StackedAction;
 use tern_scheduled_view::host::ScheduledState;
 use tern_thread_panel::card::{self as placement, CARD_WIDTH, GAP, PanelFlags};
 use tern_thread_panel::sections::{Section, SectionChoices};
-pub(super) use tern_thread_panel_view::card::row;
-use tern_thread_panel_view::card::{self, end_text};
+use tern_thread_panel_view::card;
 
 use super::*;
 
@@ -22,7 +21,6 @@ mod resources;
 pub(super) use resources::Resources;
 #[cfg(test)]
 mod tests;
-pub(super) use agents::{PreviousAgents, stop_subagent_label};
 
 /// Time to move between the title bar button and its card.
 const CLOSE_GRACE: Duration = Duration::from_millis(100);
