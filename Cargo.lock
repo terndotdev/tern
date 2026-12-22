@@ -9229,6 +9229,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-server-settings-secrets"
+version = "1.20261219.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tern-server-wire",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "tern-server-store"
 version = "1.20261219.1"
 dependencies = [
@@ -9242,10 +9253,10 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tern-protocol",
+ "tern-server-settings-secrets",
  "tern-server-wire",
  "tokio",
  "tracing",
- "url",
  "uuid",
 ]
 

@@ -12,7 +12,7 @@ pub mod purge;
 pub mod secret_reference;
 pub mod secrets;
 pub mod settings;
-pub mod settings_secrets;
+pub use tern_server_settings_secrets as settings_secrets;
 
 use std::ops::Deref;
 use std::sync::Arc;
