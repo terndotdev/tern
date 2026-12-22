@@ -14,8 +14,8 @@ until a rule says what it can break.
 A pull request runs macos only when it changes a file that holds code only macOS
 builds (scripts/macos_code.py), a dependency from outside the repository, the
 toolchain, what the job itself runs, or a path no rule knows: GitHub's macOS
-runners are scarce, and the merge queue runs macos for every change that affects
-a crate before it lands.
+runners are scarce, so ci.yml skips macos in the merge queue and runs it
+post-merge on pushes to main instead.
 
 It prints, as GitHub Actions takes outputs:
 
@@ -72,8 +72,8 @@ CRATE = "crate"
 WINDOWS = "windows"
 # Every crate on every platform.
 EVERY = "every"
-# The macOS job on a pull request too. A merge queue entry runs it whenever a
-# crate is selected.
+# The macOS job on a pull request too. `ci.yml` skips macos on `merge_group`
+# and runs it post-merge on pushes to `main`.
 MACOS = "macos"
 EVERY_CRATE = (LINT, BRIDGE, WEB, NODE, EVERY)
 EVERYTHING = (*EVERY_CRATE, MACOS)
@@ -200,7 +200,7 @@ def select(paths, graph, sides=None):
     platform checks. `graph` returns the workspace's crates
     (`workspace_crates.read_crates`) and is called only when a crate is
     selected. `sides`, for a pull request, read a file before and after the
-    change, and macos is then left to the merge queue unless a path needs it."""
+    change, and macos is then skipped unless a path needs it."""
     needs, changed = set(), set()
     for path in paths:
         path = path.strip()
@@ -442,7 +442,7 @@ def select_for_event(graph):
         return select(paths, graph)
     selection = select(paths, graph, [reader(commit) for commit in commits])
     if (selection["crates"] or selection["node"]) and not selection["macos"]:
-        print("No code only macOS builds changed, so macos runs in the merge queue", file=sys.stderr)
+        print("No code only macOS builds changed, so macos runs after merge on main", file=sys.stderr)
     return selection
 
 
