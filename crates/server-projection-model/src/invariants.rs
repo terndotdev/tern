@@ -16,6 +16,7 @@ mod search;
 mod shell_threads;
 mod stream;
 mod thread_events;
+mod thread_stream;
 mod tool_output;
 mod wire;
 

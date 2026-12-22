@@ -5,7 +5,8 @@
 //! Ported from `ws.ts` (`subscribeOrchestrationV2Thread`), `ThreadStream.ts`,
 //! `threadHistoryPaging.ts`, `WireProjection.ts`, `ThreadLiveEventCoalescer.ts`,
 //! `ThreadViewers.ts` and the reads of `ProjectionStore.ts` and `OrchestrationEventStore.ts`
-//! they make.
+//! they make. The payload a subscription reads, whether it resumes and with which events, and
+//! the errors it fails with are `tern-server-projection-model`'s `thread_stream`.
 
 mod events;
 mod history;
@@ -21,77 +22,21 @@ use std::sync::{Arc, Mutex};
 
 use rusqlite::Transaction;
 use serde_json::{Map, Value, json};
+use tern_server_projection_model::thread_stream::{
+    self, LIVE_MAX_ITEMS, Unread, holds_cursor, mark_undefined, projection_error, read_cause,
+    replay, wire_item,
+};
 
 use crate::legacy::Legacy;
 use tern_server_store::db::Database;
-use tern_server_wire::schema::js_trim;
 
 pub use history::PageError;
 pub use projection::ReadError;
 pub use projection::fork_source_run_ids;
+pub use tern_server_projection_model::thread_stream::{Opening, SubscribeInput, overflow};
 pub use tern_server_projection_model::tool_output::{
     command_indicates_failure, rendered_attachment_id,
 };
-
-/// `THREAD_RESUME_MAX_REPLAY_EVENTS`, `LIVE_STREAM_MAX_ITEMS` and the byte budget a client may
-/// fall behind by before its stream fails (`LiveStreamBudget.ts`).
-const LIVE_MAX_ITEMS: i64 = 1_000;
-const LIVE_MAX_BYTES: usize = 8 * 1024 * 1024;
-
-/// What tern sends to `orchestration.subscribeThread` (`OrchestrationV2SubscribeThreadInput`).
-/// The other `accept*` flags opt in to encodings a server may leave out, and own mode does.
-#[derive(Debug, Clone)]
-pub struct SubscribeInput {
-    pub thread_id: String,
-    pub after_sequence: Option<i64>,
-    pub completion_marker: bool,
-    pub bounded: bool,
-}
-
-impl SubscribeInput {
-    /// `None` for a payload the schema refuses.
-    pub fn read(payload: &Value) -> Option<Self> {
-        let object = payload.as_object()?;
-        let thread_id = js_trim(object.get("threadId")?.as_str()?);
-        if thread_id.is_empty() {
-            return None;
-        }
-        let flag = |key: &str| match object.get(key) {
-            None => Some(false),
-            Some(Value::Bool(value)) => Some(*value),
-            Some(_) => None,
-        };
-        for key in [
-            "acceptDeferredWork",
-            "acceptCompactTurnItems",
-            "acceptDedupedBodies",
-            "acceptCompactIds",
-        ] {
-            flag(key)?;
-        }
-        let after_sequence = match object.get("afterSequence") {
-            None => None,
-            Some(value) => Some(
-                value
-                    .as_f64()
-                    .filter(|value| value.fract() == 0.0 && *value >= 0.0)
-                    .map(|value| value as i64)?,
-            ),
-        };
-        Some(Self {
-            thread_id: thread_id.to_owned(),
-            after_sequence,
-            completion_marker: flag("requestCompletionMarker")?,
-            bounded: flag("acceptBoundedSnapshot")?,
-        })
-    }
-}
-
-/// How a subscription opens: the items to send first, and the sequence its live tail follows.
-pub struct Opening {
-    pub items: Vec<Value>,
-    pub cursor: i64,
-}
 
 /// The threads clients view (`ThreadViewers`), which the provider commit batcher ranks first
 /// once turns run in own mode (PR 9a).
@@ -151,43 +96,6 @@ pub struct Reads {
     pub viewers: Arc<Viewers>,
 }
 
-/// `OrchestrationV2GetThreadProjectionError`.
-fn projection_error(thread_id: &str, message: String, cause: Option<Value>) -> Value {
-    let mut error = Map::new();
-    error.insert(
-        "_tag".into(),
-        "OrchestrationV2GetThreadProjectionError".into(),
-    );
-    error.insert("threadId".into(), thread_id.into());
-    error.insert("message".into(), message.into());
-    if let Some(cause) = cause {
-        error.insert("cause".into(), cause);
-    }
-    Value::Object(error)
-}
-
-/// The cause upstream gives a projection read that failed, wrapped by the orchestrator.
-fn read_cause(thread_id: &str, error: &projection::ReadError) -> Value {
-    let inner = match error {
-        projection::ReadError::NotFound => json!({
-            "name": "ProjectionStoreThreadNotFoundError",
-            "message": format!("No orchestration projection exists for thread {thread_id}."),
-        }),
-        projection::ReadError::Unsupported(what) => {
-            Value::String(format!("tern-server does not read {what} yet."))
-        }
-        projection::ReadError::Payload | projection::ReadError::Sqlite(_) => json!({
-            "name": "ProjectionStoreReadError",
-            "message": format!("Failed to read orchestration projection for thread {thread_id}."),
-        }),
-    };
-    json!({
-        "name": "OrchestratorProjectionError",
-        "message": format!("Failed to load orchestration projection for thread {thread_id}."),
-        "cause": inner,
-    })
-}
-
 /// `getThreadProjection` as the wire carries it (`projectThreadProjectionForWire`), which a
 /// launch answers with.
 pub fn wire_projection(db: &Database, thread_id: &str) -> Result<Value, String> {
@@ -245,23 +153,6 @@ pub fn full_projection(db: &Database, thread_id: &str) -> Result<Value, String> 
     Ok(value)
 }
 
-/// A read the agent tools make, failed: upstream's tagged store error, which the bridge reads.
-fn store_error(thread_id: &str, error: ReadError) -> Value {
-    match error {
-        ReadError::NotFound => json!({
-            "_tag": "ProjectionStoreThreadNotFoundError",
-            "threadId": thread_id,
-            "message": format!("Thread {thread_id} was not found."),
-        }),
-        other => json!({
-            "_tag": "ProjectionStoreReadError",
-            "threadId": thread_id,
-            "message": format!("Failed to read thread {thread_id}."),
-            "cause": format!("{other:?}"),
-        }),
-    }
-}
-
 /// `getThreadRecords` for the agent tools (`records`): the thread and the `fields` asked for,
 /// filtered by `filter`, as stored.
 pub fn thread_records(
@@ -272,14 +163,14 @@ pub fn thread_records(
 ) -> Result<Value, Value> {
     db.snapshot(|transaction| records::thread_records(transaction, thread_id, fields, filter))
         .map(Value::Object)
-        .map_err(|error| store_error(thread_id, error))
+        .map_err(|error| store_error(thread_id, &error))
 }
 
 /// `getRunCount`.
 pub fn run_count(db: &Database, thread_id: &str) -> Result<Value, Value> {
     db.snapshot(|transaction| records::run_count(transaction, thread_id))
         .map(|count| json!(count))
-        .map_err(|error| store_error(thread_id, ReadError::Sqlite(error)))
+        .map_err(|error| store_error(thread_id, &ReadError::Sqlite(error)))
 }
 
 /// `getTimelinePage` for `tern_thread_read` (`records`).
@@ -289,7 +180,7 @@ pub fn timeline_page(
     options: &Map<String, Value>,
 ) -> Result<Value, Value> {
     db.snapshot(|transaction| records::timeline_page(transaction, thread_id, options))
-        .map_err(|error| store_error(thread_id, error))
+        .map_err(|error| store_error(thread_id, &error))
 }
 
 /// `listActiveThreads`, of one project or every one (`listing`).
@@ -302,6 +193,20 @@ pub fn active_threads(db: &Database, project_id: Option<&str>) -> Result<Value, 
 pub fn active_shell_index(db: &Database) -> Result<Value, String> {
     db.snapshot(listing::active_shell_index)
         .map_err(|error| error.to_string())
+}
+
+/// Why a projection was not read, as the answers tell the reasons apart.
+fn unread(error: &ReadError) -> Unread {
+    match error {
+        ReadError::NotFound => Unread::NotFound,
+        ReadError::Unsupported(what) => Unread::Unsupported(what),
+        ReadError::Payload | ReadError::Sqlite(_) => Unread::Failed,
+    }
+}
+
+/// A read the agent tools make, failed, with the error's own text as its cause.
+fn store_error(thread_id: &str, error: &ReadError) -> Value {
+    thread_stream::store_error(thread_id, unread(error), &format!("{error:?}"))
 }
 
 /// What a read inside one transaction ends with.
@@ -397,45 +302,6 @@ impl Reads {
     }
 }
 
-/// `LiveStreamBufferError` once the items a subscription has not sent pass
-/// `LiveStreamBudget`'s limits.
-pub fn overflow(thread_id: &str, pending: &[Value]) -> Option<Value> {
-    let bytes: usize = pending.iter().map(js::json_bytes).sum();
-    (pending.len() as i64 > LIVE_MAX_ITEMS || bytes > LIVE_MAX_BYTES).then(|| {
-        projection_error(
-            thread_id,
-            format!("Failed while streaming orchestration V2 thread {thread_id}"),
-            Some(json!({
-                "_tag": "LiveStreamBufferError",
-                "message": "The live event buffer is full. Resume from the last received sequence.",
-            })),
-        )
-    })
-}
-
-/// Puts an `undefined` key back where the thread schema has it.
-fn mark_undefined(payload: &mut Map<String, Value>, key: &str) {
-    if payload.contains_key(key) {
-        return;
-    }
-    let order: Vec<&str> = crate::thread::field_order().collect();
-    let Some(position) = order.iter().position(|field| *field == key) else {
-        return;
-    };
-    let index = order[..position]
-        .iter()
-        .rev()
-        .find_map(|previous| payload.keys().position(|key| key == previous))
-        .map_or(0, |index| index + 1);
-    payload.shift_insert(index, key.to_owned(), js::undefined());
-}
-
-fn wire_item(event: events::Event) -> Value {
-    let mut item = event.item;
-    js::to_wire(&mut item);
-    item
-}
-
 /// `snapshotThenLive`: the snapshot, then the tail after its sequence.
 fn snapshot_opening(transaction: &Transaction<'_>, input: &SubscribeInput) -> Read<Opening> {
     let thread_id = input.thread_id.as_str();
@@ -460,7 +326,7 @@ fn snapshot_opening(transaction: &Transaction<'_>, input: &SubscribeInput) -> Re
         Err(error) => Read::Failed(projection_error(
             thread_id,
             format!("Failed to load orchestration V2 thread {thread_id}"),
-            Some(read_cause(thread_id, &error)),
+            Some(read_cause(thread_id, unread(&error))),
         )),
     }
 }
@@ -475,14 +341,11 @@ fn resume(
     let thread_id = input.thread_id.as_str();
     let high_water = events::latest_sequence(transaction, thread_id)?;
     let pruned = events::pruned_through(transaction)?;
-    // An idle thread's cursor sits at its own high-water: nothing was missed.
-    if after > high_water || (after < high_water && after < pruned) {
+    if !holds_cursor(after, high_water, pruned) {
         return Ok(snapshot_opening(transaction, input));
     }
     let stats = events::replay_stats(transaction, thread_id, after, high_water)?;
-    if stats.event_count > events::MAX_REPLAY_EVENTS
-        || stats.raw_payload_bytes > events::MAX_REPLAY_BYTES
-    {
+    if stats.passes_limits() {
         return Ok(snapshot_opening(transaction, input));
     }
     // Retained creation events may describe deleted threads; a snapshot replaces the replay
@@ -497,17 +360,9 @@ fn resume(
         high_water,
         events::MAX_REPLAY_EVENTS + 1,
     )?;
-    // A deleted thread reads as gone: its replay starts at the deletion.
-    let start = replayed
-        .iter()
-        .rposition(|event| event.kind == "thread.deleted")
-        .unwrap_or(0);
-    let replay = events::coalesce(replayed.into_iter().skip(start).collect());
-    if replay.len() as i64 > events::MAX_REPLAY_EVENTS
-        || events::encoded_bytes(&replay) > events::MAX_REPLAY_BYTES
-    {
+    let Some(replay) = replay(replayed) else {
         return Ok(snapshot_opening(transaction, input));
-    }
+    };
     Ok(Read::Done(Opening {
         items: replay.into_iter().map(wire_item).collect(),
         cursor: high_water,
