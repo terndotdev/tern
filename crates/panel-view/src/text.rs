@@ -36,6 +36,9 @@ pub struct Text {
     pub close_tab: &'static str,
     /// The "+" after the panel's tabs.
     pub add_panel_tool: &'static str,
+    /// The top bar's button that brings the panel back or puts it away.
+    pub show_right_panel: &'static str,
+    pub hide_right_panel: &'static str,
 }
 
 static EN: Text = Text {
@@ -54,6 +57,8 @@ static EN: Text = Text {
     close: "Close",
     close_tab: "Close Tab",
     add_panel_tool: "Add to panel",
+    show_right_panel: "Show Panel",
+    hide_right_panel: "Hide Panel",
 };
 
 static KO: Text = Text {
@@ -72,4 +77,6 @@ static KO: Text = Text {
     close: "닫기",
     close_tab: "탭 닫기",
     add_panel_tool: "패널에 추가",
+    show_right_panel: "패널 펼치기",
+    hide_right_panel: "패널 접기",
 };

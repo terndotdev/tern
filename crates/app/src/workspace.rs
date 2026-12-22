@@ -138,7 +138,6 @@ mod threads;
 mod title_bar;
 mod unsaved;
 mod usage;
-pub use title_bar::TRAFFIC_LIGHT_POSITION;
 
 use dialogs::*;
 use menus::FileAction;

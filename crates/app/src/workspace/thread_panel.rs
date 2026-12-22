@@ -304,7 +304,7 @@ impl Workspace {
 }
 
 impl card::Host for Workspace {
-    const BUTTON_SIZE: f32 = title_bar::BAR_BUTTON;
+    const BUTTON_SIZE: f32 = tern_panel_view::top_bar::BAR_BUTTON;
 
     fn toggle_action() -> Box<dyn Action> {
         Box::new(ToggleThreadPanel)

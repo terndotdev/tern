@@ -1,11 +1,13 @@
 //! The panel beside the conversation, upstream's right panel: the strip of
 //! its tabs with the header row that holds it (`tabs`), its launcher
 //! (`launcher`), which shows in the panel with no tab open and as the menu
-//! of the "+" after its tabs, and the panel's text. Which tabs the panel
-//! has and what the launcher offers are `tern_core::panel`; the workspace
-//! keeps the panel, names its tabs, and opens what the launcher picks (see
-//! `docs/crates.md`).
+//! of the "+" after its tabs, the window's top bar (`top_bar`), which holds
+//! the panel's buttons and the tabs of a wide right panel, and the text of
+//! these. Which tabs the panel has and what the launcher offers are
+//! `tern_core::panel`; the workspace keeps the panel, names its tabs, and
+//! opens what the launcher picks (see `docs/crates.md`).
 
 pub mod launcher;
 pub mod tabs;
 pub mod text;
+pub mod top_bar;

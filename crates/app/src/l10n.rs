@@ -187,8 +187,6 @@ pub struct Strings {
     pub shortcut_group_view: &'static str,
 
     // The tool panel and terminal drawer.
-    pub show_right_panel: &'static str,
-    pub hide_right_panel: &'static str,
     pub dock_right: &'static str,
     pub dock_right_when_wide: &'static str,
     pub dock_bottom: &'static str,
@@ -412,8 +410,6 @@ pub static EN: Strings = Strings {
     shortcut_group_threads: "Threads",
     shortcut_group_view: "View",
 
-    show_right_panel: "Show Panel",
-    hide_right_panel: "Hide Panel",
     dock_right: "Dock Right",
     dock_right_when_wide: "Dock Right on Wider Windows",
     dock_bottom: "Dock Bottom",
@@ -633,8 +629,6 @@ pub static KO: Strings = Strings {
     shortcut_group_threads: "스레드",
     shortcut_group_view: "보기",
 
-    show_right_panel: "패널 펼치기",
-    hide_right_panel: "패널 접기",
     dock_right: "오른쪽에 배치",
     dock_right_when_wide: "창이 넓을 때 오른쪽에 배치",
     dock_bottom: "아래에 배치",
