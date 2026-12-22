@@ -18,6 +18,7 @@ pub(super) use tern_composer_view::intake::Preview;
 use tern_composer_view::intake::{self, Source, file_sources, prepare, preview};
 use tern_composer_view::text::t;
 pub(super) use tern_conversation_view::images::{SentImage, SentImages};
+use tern_conversation_view::rows::{preload_opened, unfetched};
 use tern_conversation_view::sent_images::ratio;
 use tern_protocol::attachments::Attachment;
 
@@ -247,46 +248,11 @@ impl ThreadView {
     /// Asks for the images of the rows and the queue that are not fetched
     /// yet, and reads the images steps opened.
     pub(super) fn load_sent_images(&mut self, cx: &mut Context<Self>) {
-        let mut wanted = Vec::new();
-        {
-            let mut images = self.sent_images.borrow_mut();
-            let rows = self.rows.iter().flat_map(|row| match row {
-                Row::Message { images: refs, .. } => {
-                    refs.iter().map(|image| image.id.to_string()).collect()
-                }
-                _ => Vec::new(),
-            });
-            // Queued messages show their images too, before they are sent.
-            let queued = self
-                .thread
-                .queued_messages()
-                .into_iter()
-                .flat_map(|message| message.attachments)
-                .filter(|sent| sent.image)
-                .map(|sent| sent.id.to_owned());
-            for id in rows.chain(queued) {
-                if let std::collections::hash_map::Entry::Vacant(entry) =
-                    images.entry(SharedString::from(id.clone()))
-                {
-                    entry.insert(SentImage::Loading);
-                    wanted.push(id);
-                }
-            }
-        }
-        for id in wanted {
+        let queued = self.thread.queued_messages();
+        for id in unfetched(&self.rows, &queued, &self.sent_images) {
             cx.emit(ThreadViewEvent::LoadAttachment(id));
         }
-        // The images steps opened are read for their thumbnails, once each.
-        let folder = self.folder.clone();
-        for row in self.rows.iter() {
-            if let Row::Work(group) = row {
-                for path in group.images.iter() {
-                    if let Some(path) = steps::image_path(path, folder.as_deref()) {
-                        images::preload(&images::ViewerItem::file(path), cx);
-                    }
-                }
-            }
-        }
+        preload_opened(&self.rows, self.folder.as_deref(), cx);
     }
 
     /// Takes the bytes of a sent image or a page, or why they did not load.

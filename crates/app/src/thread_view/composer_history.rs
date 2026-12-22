@@ -2,6 +2,7 @@
 
 use tern_composer::history::{recalled_text, with_staged_chips};
 use tern_composer_view::history::at_boundary;
+use tern_conversation_view::rows::sent_prompts;
 
 use super::*;
 
@@ -49,21 +50,7 @@ impl ThreadView {
         }
 
         if self.composer_history.is_none() {
-            let entries: Vec<_> = self
-                .rows
-                .iter()
-                .filter_map(|row| match row {
-                    Row::Message {
-                        author: Author::User,
-                        attribution: None,
-                        scheduled_task: None,
-                        sender: None,
-                        text,
-                        ..
-                    } if !text.trim().is_empty() => Some(text.clone()),
-                    _ => None,
-                })
-                .collect();
+            let entries = sent_prompts(&self.rows);
             if entries.is_empty() {
                 return;
             }
