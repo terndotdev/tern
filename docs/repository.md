@@ -37,7 +37,7 @@ Branches and release tags are guarded by repository rulesets, not by classic bra
 
 | Ruleset | Applies to | Rules |
 | --- | --- | --- |
-| `main` | the default branch, `main` | No deletion and no force push. Changes come through a pull request, which needs no approving review, since Codex reviews instead, and merges by squash. The statuses `check` (CI) and `codex-review` (from GitHub Actions) must pass, without the branch being up to date. Merges go through the merge queue: squash, every entry must pass, up to five entries built and merged at once, no wait for a fuller group, and a 60-minute limit for statuses. |
+| `main` | the default branch, `main` | No deletion and no force push. Changes come through a pull request, which needs no approving review, since Codex reviews instead, and merges by squash. The statuses `check` (CI) and `codex-review` (from GitHub Actions) must pass, without the branch being up to date. Merges go through the merge queue: squash, every entry must pass, up to two entries built at a time and up to five merged together, no wait for a fuller group, and a 60-minute limit for statuses. |
 | `branch names` | every branch but the ones listed | Blocks creating a branch, so only `main`, `feat/**`, `fix/**`, `refactor/**`, `chore/**`, `dependabot/**`, `crate-map` and the merge queue's `gh-readonly-queue/main/**` can be created. |
 | `linear history` | `feat/**`, `fix/**`, `refactor/**`, `chore/**` | No merge commits. Bring a branch up to date with a rebase, not a merge. |
 | `release tags` | tags `v1.*` | No update and no deletion, with no bypass, so a release tag stays on the commit that was tested and signed ([Releases](release.md#branches-and-tags)). |
