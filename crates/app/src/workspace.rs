@@ -82,7 +82,7 @@ use tern_sidebar_view::text::t as sidebar_text;
 use tern_terminal_view::{
     CloseTerminal, NewTerminal, NextTerminal, PreviousTerminal, ToggleTerminal,
 };
-use tern_ui::look::{self, Lucide, Spinner};
+use tern_ui::look::{self, Lucide};
 use tern_ui::text;
 
 mod accounts;
