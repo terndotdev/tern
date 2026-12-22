@@ -1,0 +1,27 @@
+[package]
+name = "tern-updater"
+description = "The macOS in-app updater: which release is newer, the checks a downloaded release must pass, and putting it in place of the running app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md.
+[package.metadata.tern]
+layer = "feature"
+feature = "updater"
+part = "logic"
+
+[dependencies]
+base64.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -26,6 +26,9 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+# Ed25519, SHA-256 and the SHA-1 of an OpenPGP fingerprint for the updater.
+# rustls already builds it for ureq, so it adds nothing to the build.
+ring = "0.17"
 quick-xml = { version = "0.41", features = ["escape-html"] }
 serde = { version = "1", features = ["derive"] }
 # One feature set for every crate, client and server alike, so `-p tern` and
@@ -106,6 +109,7 @@ tern-thread-panel-view = { path = "crates/thread-panel-view" }
 tern-themes-view = { path = "crates/themes-view" }
 tern-l10n = { path = "crates/l10n" }
 tern-ui = { path = "crates/ui" }
+tern-updater = { path = "crates/updater" }
 tern-usage = { path = "crates/usage" }
 tern-usage-view = { path = "crates/usage-view" }
 thiserror = "2"
