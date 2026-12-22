@@ -74,6 +74,28 @@ pub fn blocked(thread: Option<&ThreadShell>, supported: Option<bool>) -> Option<
     }
 }
 
+/// Why the thread `open`, listed by the shell as `shell`, cannot start a
+/// side chat, or `None` when it can. The pane beside the main view, `pane`,
+/// shows a side chat, which the shell lists, or a subagent, and starts none.
+pub fn blocked_on_screen(
+    open: Option<&ThreadId>,
+    shell: Option<&ThreadShell>,
+    pane: bool,
+    supported: Option<bool>,
+) -> Option<Blocked> {
+    if pane {
+        let side_chat = shell.is_some_and(|shell| shell.lineage.side_chat == Some(true));
+        return Some(if side_chat {
+            Blocked::SideChat
+        } else {
+            Blocked::Subagent
+        });
+    }
+    // A thread the shell does not list yet, such as a new one, has nothing
+    // to fork.
+    blocked(shell.filter(|shell| Some(&shell.id) == open), supported)
+}
+
 /// A side chat on its way: forked, and waiting for the shell to list it.
 #[derive(Debug, Clone, PartialEq)]
 struct Starting<M> {

@@ -5,7 +5,6 @@ use tern_conversation::outbox::Intent;
 use tern_protocol::ids::{MessageId, ThreadId};
 
 use super::ThreadView;
-use crate::thread_view::Place;
 
 fn thread<'a>(
     messages: &[&str],
@@ -17,7 +16,7 @@ fn thread<'a>(
     view.update(cx, |view, cx| {
         let thread = ThreadId("history".into());
         view.open = Some(thread.clone());
-        view.place = Some(Place::Thread(thread.clone()));
+        view.move_draft(cx);
         for (index, message) in messages.iter().enumerate() {
             view.show_sent(
                 thread.clone(),
@@ -38,7 +37,7 @@ fn thread<'a>(
 fn input(view: &Entity<ThreadView>, cx: &mut VisualTestContext, text: &str, caret: usize) {
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.composer.update(cx, |composer, cx| {
+            view.held.field.update(cx, |composer, cx| {
                 composer.set_value(
                     tern_composer_view::chips::with_mention_chips(text.to_owned()),
                     window,
@@ -46,7 +45,7 @@ fn input(view: &Entity<ThreadView>, cx: &mut VisualTestContext, text: &str, care
                 );
                 composer.set_selected_range(caret..caret, cx);
             });
-            view.composer.focus_handle(cx).focus(window, cx);
+            view.held.field.focus_handle(cx).focus(window, cx);
             cx.notify();
         })
     });
@@ -54,11 +53,11 @@ fn input(view: &Entity<ThreadView>, cx: &mut VisualTestContext, text: &str, care
 }
 
 fn value(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
-    view.read_with(cx, |view, cx| view.composer.read(cx).value().to_string())
+    view.read_with(cx, |view, cx| view.held.field.read(cx).value().to_string())
 }
 
 fn caret(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> usize {
-    view.read_with(cx, |view, cx| view.composer.read(cx).cursor())
+    view.read_with(cx, |view, cx| view.held.field.read(cx).cursor())
 }
 
 #[gpui_kit::test]
@@ -131,7 +130,7 @@ fn history_waits_for_the_first_wrapped_line(cx: &mut TestAppContext) {
     let draft = "A long draft with words that wrap in the editor. ".repeat(8);
     input(&view, cx, &draft, draft.len());
     assert!(view.read_with(cx, |view, cx| {
-        view.composer.read(cx).display_map().wrap_row_count() > 1
+        view.held.field.read(cx).display_map().wrap_row_count() > 1
     }));
     cx.simulate_keystrokes("up");
     assert_eq!(value(&view, cx), draft);
@@ -147,7 +146,7 @@ fn composer_menus_take_arrows_before_history(cx: &mut TestAppContext) {
         input(&view, cx, trigger, trigger.len());
         cx.simulate_keystrokes("up down");
         assert_eq!(value(&view, cx), trigger);
-        assert!(view.read_with(cx, |view, _| !view.composer_history.is_open()));
+        assert!(view.read_with(cx, |view, _| !view.held.history.is_open()));
     }
 }
 
@@ -156,14 +155,14 @@ fn history_leaves_ime_preedit_in_the_composer(cx: &mut TestAppContext) {
     let (view, cx) = thread(&["Prior prompt"], cx);
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.composer.update(cx, |composer, cx| {
+            view.held.field.update(cx, |composer, cx| {
                 composer.replace_and_mark_text_in_range(None, "한", Some(1..1), window, cx);
             });
         })
     });
     cx.simulate_keystrokes("up");
     assert_eq!(value(&view, cx), "한");
-    assert!(view.read_with(cx, |view, _| !view.composer_history.is_open()));
+    assert!(view.read_with(cx, |view, _| !view.held.history.is_open()));
 }
 
 #[gpui_kit::test]
@@ -173,14 +172,14 @@ fn history_keeps_draft_attachments_and_recalls_only_old_text(cx: &mut TestAppCon
         cx,
     );
     let chip = view.update(cx, |view, _| {
-        view.attachments.begin("draft.txt", true).chip()
+        view.held.attachments.begin("draft.txt", true).chip()
     });
     let draft = format!("My {chip} draft");
     input(&view, cx, &draft, 0);
     cx.simulate_keystrokes("up");
     assert_eq!(value(&view, cx), format!("Look at old.png {chip}"));
     assert_eq!(
-        view.read_with(cx, |view, _| view.attachments.items().len()),
+        view.read_with(cx, |view, _| view.held.attachments.items().len()),
         1
     );
     cx.simulate_keystrokes("down");

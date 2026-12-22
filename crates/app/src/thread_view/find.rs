@@ -33,7 +33,8 @@ impl ThreadView {
     /// Closes find and puts the caret back in the composer.
     pub(super) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.conversation.drop_find() {
-            self.composer
+            self.held
+                .field
                 .update(cx, |composer, cx| composer.focus(window, cx));
             cx.notify();
         }

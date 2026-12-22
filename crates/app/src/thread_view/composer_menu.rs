@@ -25,17 +25,6 @@ impl ThreadView {
             cx.notify();
         }
     }
-
-    /// Whether the `/` menu offers `/side` and `/btw`: in the main view, on
-    /// a thread that can start a side chat.
-    fn offers_side_chat(&self) -> bool {
-        !self.side_pane
-            && self.shell_thread.as_ref().is_some_and(|shell| {
-                Some(&shell.id) == self.open.as_ref()
-                    && tern_conversation::side_chat::blocked(Some(shell), self.side_chat_support)
-                        .is_none()
-            })
-    }
 }
 
 /// What the menu asks of the thread view.
@@ -49,14 +38,14 @@ impl menu::Host for ThreadView {
     }
 
     fn opens_menu(&self) -> bool {
-        (self.open.is_some() || self.draft.is_some()) && !self.composer_history.shows_sent()
+        (self.open.is_some() || self.draft.is_some()) && !self.held.history.shows_sent()
     }
 
     fn menu_scope(&self, cx: &App) -> Scope {
         Scope {
-            attached: !self.attachments.is_empty(),
+            attached: !self.held.attachments.is_empty(),
             skills_in_commands: prefs::get(cx).skills_in_slash_menu,
-            side_chat: self.offers_side_chat(),
+            side_chat: self.side_chat_blocked().is_none(),
         }
     }
 

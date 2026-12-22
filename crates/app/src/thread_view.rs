@@ -7,9 +7,9 @@ use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_composer::composer_attachments::Staged;
-use tern_composer::drafts::{self, Drafts};
+use tern_composer::drafts;
 use tern_composer::queued_edit::QueuedEdit;
-use tern_composer_view::history::History;
+use tern_composer_view::held::Held;
 use tern_composer_view::{intake, menu, text as composer_text};
 use tern_conversation::questions::{self, ActiveQuestion, Answering};
 use tern_core::command::{self, Attempt};
@@ -83,9 +83,9 @@ pub struct ThreadView {
     conversation: Conversation,
     /// Redraws the working time each second while a run is under way.
     clock: Option<Task<()>>,
-    composer: Entity<TextareaState>,
-    /// The sent prompts the user browses in the composer.
-    composer_history: History,
+    /// The composer's text and files, with the drafts of the threads, and
+    /// new threads, not on screen.
+    held: Held<Place>,
     /// The open thread as the shell has it, for the usage-limit notice.
     shell_thread: Option<tern_protocol::shell::ThreadShell>,
     /// Redraws the usage-limit notice when its reset or resume time comes.
@@ -99,10 +99,6 @@ pub struct ThreadView {
     queued_edit: Option<QueuedEdit<Staged<attach::Preview>>>,
     /// What became of an edit whose message left the queue.
     queue_notice: Option<SharedString>,
-    /// Images and files to send with the next message.
-    attachments: attach::Attachments,
-    /// The drafts of the threads, and new threads, not on screen.
-    drafts: Drafts<Place, Staged<attach::Preview>>,
     /// The images sent messages carry, as fetched.
     sent_images: attach::SentImages,
     /// The pages agents show in the conversation.
@@ -111,8 +107,6 @@ pub struct ThreadView {
     outbox: tern_conversation::outbox::Outbox<sending::Restore>,
     /// The new thread the draft on screen sent its first message to.
     launching: Option<ThreadId>,
-    /// Where the composer's draft belongs.
-    place: Option<Place>,
     /// The provider's guess at the next prompt for the open thread.
     suggestion: Option<PromptSuggestion>,
     /// The run whose suggestion the user put away.
@@ -122,9 +116,6 @@ pub struct ThreadView {
     placeholder: SharedString,
     /// Whether the thread's provider can rewind a conversation.
     rewind_supported: bool,
-    /// Text to put in the composer at the next render, which has the window
-    /// setting it needs.
-    restore: Option<String>,
     /// Approvals answered and not yet resolved. Their buttons stay disabled,
     /// so a second click does not send a second answer.
     responding: HashSet<RuntimeRequestId>,
@@ -307,7 +298,7 @@ impl ThreadView {
 
     /// Puts the caret in the composer.
     pub fn focus_composer(&self, window: &mut Window, cx: &mut App) {
-        self.composer.focus_handle(cx).focus(window, cx);
+        self.held.field.focus_handle(cx).focus(window, cx);
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -340,9 +331,9 @@ impl ThreadView {
                     // An attachment follows its chip, and the send button
                     // whether there is anything to send.
                     InputEvent::Change => {
-                        this.composer_history.text_changed();
-                        let text = this.composer.read(cx).value();
-                        this.attachments.reconcile(&text);
+                        this.held.history.text_changed();
+                        let text = this.held.field.read(cx).value();
+                        this.held.attachments.reconcile(&text);
                         // While a question waits, what is typed is its answer.
                         this.type_answer(&text, cx);
                         cx.notify();
@@ -394,24 +385,19 @@ impl ThreadView {
             composer_bounds: Rc::default(),
             composer_link_hover: Rc::default(),
             draft: None,
-            drafts: Drafts::default(),
-            place: None,
             suggestion: None,
             dismissed_suggestion: None,
             placeholder: composer_text::text(locale).composer_placeholder.into(),
             rewind_supported: true,
-            restore: None,
             conversation,
             clock: None,
-            composer,
-            composer_history: History::default(),
+            held: Held::new(composer),
             shell_thread: None,
             _limit_tick: None,
             command_error: None,
             attach_error: None,
             queued_edit: None,
             queue_notice: None,
-            attachments: attach::Attachments::default(),
             sent_images: attach::SentImages::default(),
             pages,
             outbox: Default::default(),
@@ -470,7 +456,7 @@ impl ThreadView {
         self.conversation.locale = locale;
         let strings = composer_text::text(locale);
         self.placeholder = strings.composer_placeholder.into();
-        self.composer.update(cx, |composer, cx| {
+        self.held.field.update(cx, |composer, cx| {
             composer.set_placeholder(strings.composer_placeholder, window, cx)
         });
         self.conversation.relocalize_find(locale, window, cx);
@@ -705,18 +691,10 @@ impl ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.composer_history.is_open() && self.active_question().is_some() {
-            self.finish_composer_history();
+        if self.held.history.is_open() && self.active_question().is_some() {
+            self.held.end_browsing();
         }
-        if let Some(text) = self.restore.take() {
-            self.composer.update(cx, |composer, cx| {
-                composer.set_value(
-                    tern_composer_view::chips::with_mention_chips(text),
-                    window,
-                    cx,
-                )
-            });
-        }
+        self.held.show_waiting(window, cx);
         menu::sync(self, window, cx);
         self.sync_placeholder(window, cx);
         self.prepare_questions();

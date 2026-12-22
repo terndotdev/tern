@@ -46,7 +46,8 @@ impl ThreadView {
             .active(&pending)
             .filter(|active| active.request == request)
         {
-            self.answering.put_away(&active, self.attachments.take());
+            self.answering
+                .put_away(&active, self.held.attachments.take());
         }
         // The files attached to each answer go with it, as upstream's
         // `attachmentsByQuestionId`.
@@ -70,7 +71,7 @@ impl ThreadView {
     pub(super) fn prepare_questions(&mut self) {
         self.answering.prepare(
             &self.conversation.thread.pending_questions(),
-            self.attachments.any_ready(),
+            self.held.attachments.any_ready(),
         );
     }
 
@@ -103,8 +104,9 @@ impl ThreadView {
         }
         self.answering.pick(&active, value);
         cx.notify();
-        if !self.composer.read(cx).value().is_empty() {
-            self.composer
+        if !self.held.field.read(cx).value().is_empty() {
+            self.held
+                .field
                 .update(cx, |composer, cx| composer.set_value("", window, cx));
         }
         if active.question.multi_select == Some(true) {
@@ -132,7 +134,7 @@ impl ThreadView {
     pub(super) fn advance_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pending = self.conversation.thread.pending_questions();
         self.answering
-            .set_attached(&pending, self.attachments.any_ready());
+            .set_attached(&pending, self.held.attachments.any_ready());
         match self.answering.advance(&pending) {
             questions::Advance::Next(next) => self.show_question(next, window, cx),
             questions::Advance::Submit => {
@@ -140,7 +142,8 @@ impl ThreadView {
                     return;
                 };
                 self.answer(active.request, cx);
-                self.composer
+                self.held
+                    .field
                     .update(cx, |composer, cx| composer.set_value("", window, cx));
                 cx.notify();
             }
@@ -162,15 +165,16 @@ impl ThreadView {
     /// Shows the question at `index` of the request the user is on, with
     /// what was typed and attached for it in the composer.
     fn show_question(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let mut items = self.attachments.take();
+        let mut items = self.held.attachments.take();
         let typed = self.answering.show(
             &self.conversation.thread.pending_questions(),
             index,
             &mut items,
         );
-        self.attachments = attach::Attachments::from_items(items);
+        self.held.attachments = attach::Attachments::from_items(items);
         if let Some(typed) = typed {
-            self.composer
+            self.held
+                .field
                 .update(cx, |composer, cx| composer.set_value(typed, window, cx));
         }
         cx.notify();
@@ -180,13 +184,13 @@ impl ThreadView {
     /// composer, as when its answer failed.
     pub(super) fn restore_answer(&mut self, cx: &App) {
         if let Some(active) = self.active_question()
-            && self.attachments.is_empty()
+            && self.held.attachments.is_empty()
         {
             let items = self.answering.bring_back(&active);
-            self.attachments = attach::Attachments::from_items(items);
+            self.held.attachments = attach::Attachments::from_items(items);
             let typed = self.answering.typed(&active);
-            if !typed.is_empty() && self.composer.read(cx).value().is_empty() {
-                self.restore = Some(typed);
+            if !typed.is_empty() && self.held.field.read(cx).value().is_empty() {
+                self.held.put_text(typed);
             }
         }
     }
@@ -208,7 +212,7 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         if event.keystroke.modifiers.modified()
-            || self.composer.read(cx).focus_handle(cx).is_focused(window)
+            || self.held.field.read(cx).focus_handle(cx).is_focused(window)
         {
             return;
         }

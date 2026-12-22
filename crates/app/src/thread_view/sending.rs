@@ -51,7 +51,7 @@ impl ThreadView {
         intent: Intent,
         cx: &mut Context<Self>,
     ) {
-        let Some(place) = self.place.clone() else {
+        let Some(place) = self.held.place().cloned() else {
             return;
         };
         self.show_sent_at(
@@ -168,32 +168,10 @@ impl ThreadView {
         }
         self.command_error = Some((Attempt::Message, reason.into()));
         let Restore { place, draft } = sent.restore;
-        self.give_back(place, draft, cx);
+        self.held.give_back(place, draft, cx);
         self.set_rows(cx);
         cx.notify();
         true
-    }
-
-    /// Gives `draft` back to the composer of `place`: to the composer on
-    /// screen unless something was typed there since, or to the drafts the
-    /// place keeps while another shows.
-    pub(super) fn give_back(
-        &mut self,
-        place: Place,
-        draft: drafts::Draft<Staged<attach::Preview>>,
-        cx: &App,
-    ) {
-        if self.place.as_ref() == Some(&place) {
-            let empty = self.restore.is_none()
-                && self.composer.read(cx).value().trim().is_empty()
-                && self.attachments.is_empty();
-            if empty {
-                self.restore = Some(draft.text);
-                self.attachments = attach::Attachments::from_items(draft.attachments);
-            }
-        } else {
-            self.drafts.put_back(place, draft);
-        }
     }
 }
 

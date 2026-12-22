@@ -11,7 +11,7 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::ThreadShell;
 
-use super::super::{Place, SideChatDraft, ThreadView, ThreadViewEvent};
+use super::super::{SideChatDraft, ThreadView, ThreadViewEvent};
 
 /// The events the view sent, as `(side chat draft, message command)`.
 type Seen = Rc<RefCell<(Option<SideChatDraft>, Option<Command>)>>;
@@ -41,7 +41,7 @@ fn view_on<'a>(
     let thread = ThreadId(thread.into());
     view.update(cx, |view, cx| {
         view.open = Some(thread.clone());
-        view.place = Some(Place::Thread(thread.clone()));
+        view.move_draft(cx);
         view.shell_thread = Some(shell(&thread.0));
         view.set_side_chat_support(Some(true));
         let seen = seen.clone();
@@ -58,7 +58,8 @@ fn view_on<'a>(
 fn type_and_send(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.composer
+            view.held
+                .field
                 .update(cx, |composer, cx| composer.set_value(text, window, cx));
             view.send(window, cx);
         })
@@ -67,7 +68,7 @@ fn type_and_send(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestConte
 }
 
 fn value(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
-    view.read_with(cx, |view, cx| view.composer.read(cx).value().to_string())
+    view.read_with(cx, |view, cx| view.held.field.read(cx).value().to_string())
 }
 
 #[gpui_kit::test]
@@ -121,10 +122,14 @@ fn a_first_message_the_server_refuses_goes_back_to_the_side_chat(cx: &mut TestAp
         .detach();
         side
     });
-    side.update(cx, |view, cx| {
-        view.open = Some(side_thread.clone());
-        view.place = Some(Place::Thread(side_thread.clone()));
-        view.send_side_chat_question(side_thread.clone(), draft, cx);
+    cx.update(|window, cx| {
+        side.update(cx, |view, cx| {
+            view.open = Some(side_thread.clone());
+            view.move_draft(cx);
+            // No window draws this view.
+            view.held.show_waiting(window, cx);
+            view.send_side_chat_question(side_thread.clone(), draft, cx);
+        })
     });
     cx.run_until_parked();
     let Some(Command::MessageDispatch {
@@ -145,7 +150,10 @@ fn a_first_message_the_server_refuses_goes_back_to_the_side_chat(cx: &mut TestAp
     assert!(shown, "the side chat's pane took the refusal");
     // The composer takes it at its next draw, as any refused message.
     assert_eq!(
-        side.read_with(cx, |view, _| view.restore.clone()),
+        side.read_with(cx, |view, cx| view
+            .held
+            .text_waits()
+            .then(|| view.held.text(cx))),
         Some("용어가 뭐였지?".into())
     );
     // The main thread's composer stays as the user left it.
