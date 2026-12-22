@@ -15,6 +15,12 @@ use gpui_kit::*;
 const RADIUS: f32 = 16.;
 /// A dialog's widest, `max-w-lg`.
 const DIALOG_WIDTH: f32 = 512.;
+/// The space around a dialog's title, body and footer, the kit's own.
+const DIALOG_PADDING: Pixels = px(16.);
+/// The room a dialog's body keeps above and below what it holds, and a
+/// scrolled form on every side. Both clip what leaves their edges, and the
+/// kit draws a focused field's ring 3px outside the field.
+const RING_ROOM: Pixels = px(4.);
 /// A palette's widest, `max-w-xl`.
 const PALETTE_WIDTH: f32 = 576.;
 /// A palette's tallest, `max-h-105`, its field and list together.
@@ -68,14 +74,42 @@ pub fn unfilled<E: Styled>(content: E) -> E {
     content.bg(transparent_black())
 }
 
-/// `dialog` centered on the window both ways, fading in.
-pub fn dialog(dialog: Dialog, cx: &App) -> Dialog {
-    dialog
+/// `dialog` centered on the window both ways, fading in, with `title` over
+/// `body`.
+///
+/// The kit's dialog clips its body, so a body gets [`RING_ROOM`] here: the
+/// focus ring of a field at its top or bottom shows whole. The room comes out
+/// of the gaps to the title and the footer, so nothing moves. All a dialog
+/// holds goes in `body`, since a child added to the result has no such room.
+pub fn dialog(dialog: Dialog, title: impl IntoElement, body: impl IntoElement, cx: &App) -> Dialog {
+    dialog_padding(dialog, DIALOG_PADDING, true, cx)
         .centered()
         .w(px(DIALOG_WIDTH))
         .entrance(DialogEntrance::Fade)
         .rounded(px(RADIUS))
         .bg(cx.theme().popover)
+        .title(div().mb(-RING_ROOM).child(title))
+        .child(div().py(RING_ROOM).child(body))
+}
+
+/// A dialog from [`dialog`] with a `padding` of its own, or with no `footer`.
+/// Setting only the padding would leave the body's [`RING_ROOM`] on top of it.
+pub fn dialog_padding(
+    dialog: Dialog,
+    padding: impl Into<AbsoluteLength>,
+    footer: bool,
+    cx: &App,
+) -> Dialog {
+    let padding = padding.into();
+    // What follows the body, the gap to the footer or the dialog's own edge,
+    // gives the body its room.
+    let after_body = padding.to_pixels(cx.theme().font_size) - RING_ROOM;
+    let dialog = dialog.p(padding).gap(after_body);
+    if footer {
+        dialog
+    } else {
+        dialog.pb(after_body)
+    }
 }
 
 /// `alert` placed and shown as [`dialog`] does.
@@ -99,8 +133,8 @@ pub fn form_body(
         .max_h(window.viewport_size().height * 0.7)
         .overflow_y_scroll()
         // Leave room for the focus ring without shifting the fields.
-        .m(px(-4.))
-        .p_1()
+        .m(-RING_ROOM)
+        .p(RING_ROOM)
         .gap_3()
         .children(fields)
         .into_any_element()
@@ -151,3 +185,6 @@ pub fn dialog_cancel(label: &'static str) -> Button {
         .label(label)
         .on_click(|_, window, cx| window.close_dialog(cx))
 }
+
+#[cfg(test)]
+mod tests;

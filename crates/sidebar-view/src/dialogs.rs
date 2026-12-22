@@ -60,9 +60,7 @@ fn rename(
             window.close_dialog(cx);
         };
         let on_button = confirm.clone();
-        tern_ui::surfaces::dialog(dialog, cx)
-            .title(heading)
-            .child(field)
+        tern_ui::surfaces::dialog(dialog, heading, field, cx)
             // A plain dialog draws no buttons of its own, but Enter confirms it.
             .on_ok(move |_, window, cx| {
                 confirm(window, cx);

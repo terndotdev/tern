@@ -1260,23 +1260,20 @@ fn open_form_dialog(form: Entity<TaskForm>, window: &mut Window, cx: &mut App) {
             .is_some_and(|task| matches!(task.schedule, Schedule::Webhook | Schedule::Other));
         let saving = state.saving;
         let save = form.clone();
-        tern_ui::surfaces::dialog(dialog, cx)
-            .title(title)
-            .child(form.clone())
-            .footer(
-                DialogFooter::new()
-                    .child(tern_ui::surfaces::dialog_cancel(t.cancel))
-                    .child(
-                        Button::new("save-task")
-                            .primary()
-                            .label(confirm)
-                            .loading(saving)
-                            .disabled(read_only || saving)
-                            .on_click(move |_, window, cx| {
-                                save.update(cx, |form, cx| form.save(window, cx))
-                            }),
-                    ),
-            )
+        tern_ui::surfaces::dialog(dialog, title, form.clone(), cx).footer(
+            DialogFooter::new()
+                .child(tern_ui::surfaces::dialog_cancel(t.cancel))
+                .child(
+                    Button::new("save-task")
+                        .primary()
+                        .label(confirm)
+                        .loading(saving)
+                        .disabled(read_only || saving)
+                        .on_click(move |_, window, cx| {
+                            save.update(cx, |form, cx| form.save(window, cx))
+                        }),
+                ),
+        )
     });
 }
 

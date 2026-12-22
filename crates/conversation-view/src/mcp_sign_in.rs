@@ -114,9 +114,7 @@ pub fn open(
                     act.update(cx, |dialog, cx| dialog.finish(window, cx))
                 })
         };
-        tern_ui::surfaces::dialog(modal, cx)
-            .title(title.clone())
-            .child(dialog.clone())
+        tern_ui::surfaces::dialog(modal, title.clone(), dialog.clone(), cx)
             .on_ok(move |_, window, cx| {
                 confirm.update(cx, |dialog, cx| dialog.finish(window, cx));
                 false

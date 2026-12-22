@@ -141,10 +141,8 @@ fn open(folder: PathBuf, reports: Vec<Report>, window: &mut Window, cx: &mut App
     window.open_dialog(cx, move |dialog, _, cx| {
         let t = t(cx);
         let (copied, filed) = (shown.clone(), shown.clone());
-        tern_ui::surfaces::dialog(dialog, cx)
+        tern_ui::surfaces::dialog(dialog, t.title, shown.clone(), cx)
             .w(px(600.))
-            .title(t.title)
-            .child(shown.clone())
             .footer(
                 DialogFooter::new()
                     .child(tern_ui::surfaces::dialog_cancel(t.close))

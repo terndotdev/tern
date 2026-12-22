@@ -158,10 +158,8 @@ pub fn add_server<H: Host>(this: &mut H, window: &mut Window, cx: &mut Context<H
             this.update(cx, |this, cx| pair(this, window, cx));
         };
         let on_button = submit.clone();
-        tern_ui::surfaces::dialog(dialog, cx)
+        tern_ui::surfaces::dialog(dialog, t.add_server_heading, fields, cx)
             .w(px(460.))
-            .title(t.add_server_heading)
-            .child(fields)
             .on_ok(move |_, window, cx| {
                 submit(window, cx);
                 false

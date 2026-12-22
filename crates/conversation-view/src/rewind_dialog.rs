@@ -47,18 +47,15 @@ pub fn ask<V: Host>(
                 window.close_dialog(cx);
             })
         };
-        tern_ui::surfaces::dialog(dialog, cx)
-            .title(t.rewind_title)
-            .child(t.rewind_body)
-            .footer(
-                DialogFooter::new()
-                    .child(tern_ui::surfaces::dialog_cancel(t.cancel))
-                    .when(files, |footer| {
-                        footer.child(
-                            choice("rewind-files", t.rewind_conversation_and_files, true).outline(),
-                        )
-                    })
-                    .child(choice("rewind-conversation", t.rewind_conversation, false).danger()),
-            )
+        tern_ui::surfaces::dialog(dialog, t.rewind_title, t.rewind_body, cx).footer(
+            DialogFooter::new()
+                .child(tern_ui::surfaces::dialog_cancel(t.cancel))
+                .when(files, |footer| {
+                    footer.child(
+                        choice("rewind-files", t.rewind_conversation_and_files, true).outline(),
+                    )
+                })
+                .child(choice("rewind-conversation", t.rewind_conversation, false).danger()),
+        )
     });
 }

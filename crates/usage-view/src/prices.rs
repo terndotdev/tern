@@ -64,14 +64,12 @@ pub(crate) fn open(
     let content = cx.new(|cx| Editor::new(page, model, cx));
     window.open_dialog(cx, move |dialog, _, cx| {
         let saving = content.read(cx).saving;
-        tern_ui::surfaces::dialog(dialog, cx)
+        let dialog = tern_ui::surfaces::dialog(dialog, t(cx).title, content.clone(), cx);
+        tern_ui::surfaces::dialog_padding(dialog, rems(1.25), false, cx)
             .w(px(928.))
-            .p_5()
             .close_button(false)
             .keyboard(!saving)
             .overlay_closable(!saving)
-            .title(t(cx).title)
-            .child(content.clone())
     });
 }
 

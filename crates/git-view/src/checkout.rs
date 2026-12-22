@@ -49,9 +49,7 @@ pub fn open(
         let ready = state.found().is_some() && state.preparing.is_none();
         let preparing = state.preparing;
         let (local, worktree, confirm) = (dialog.clone(), dialog.clone(), dialog.clone());
-        tern_ui::surfaces::dialog(modal, cx)
-            .title(t.checkout_pull_request_title)
-            .child(dialog.clone())
+        tern_ui::surfaces::dialog(modal, t.checkout_pull_request_title, dialog.clone(), cx)
             .on_ok(move |_, window, cx| {
                 confirm.update(cx, |dialog, cx| {
                     dialog.check_out(PrepareMode::Worktree, window, cx)

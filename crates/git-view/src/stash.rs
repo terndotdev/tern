@@ -41,38 +41,34 @@ pub fn ask(stash: Run, window: &mut Window, cx: &mut App) {
             }
         };
         let toggle = untracked.clone();
-        tern_ui::surfaces::dialog(dialog, cx)
-            .title(t.stash_changes_title)
+        let body = v_flex()
+            .gap_3()
             .child(
-                v_flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(t.stash_changes_body),
-                    )
-                    .child(Input::new(&field))
-                    .child(
-                        Checkbox::new("stash-untracked")
-                            .label(t.stash_include_untracked)
-                            .checked(untracked.get())
-                            .on_click(move |checked, window, _| {
-                                toggle.set(*checked);
-                                window.refresh();
-                            }),
-                    ),
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t.stash_changes_body),
             )
-            .footer(
-                DialogFooter::new()
-                    .child(tern_ui::surfaces::dialog_cancel(t.cancel))
-                    .child(
-                        Button::new("stash")
-                            .primary()
-                            .label(t.stash_confirm)
-                            .on_click(stash),
-                    ),
-            )
+            .child(Input::new(&field))
+            .child(
+                Checkbox::new("stash-untracked")
+                    .label(t.stash_include_untracked)
+                    .checked(untracked.get())
+                    .on_click(move |checked, window, _| {
+                        toggle.set(*checked);
+                        window.refresh();
+                    }),
+            );
+        tern_ui::surfaces::dialog(dialog, t.stash_changes_title, body, cx).footer(
+            DialogFooter::new()
+                .child(tern_ui::surfaces::dialog_cancel(t.cancel))
+                .child(
+                    Button::new("stash")
+                        .primary()
+                        .label(t.stash_confirm)
+                        .on_click(stash),
+                ),
+        )
     });
 }
 

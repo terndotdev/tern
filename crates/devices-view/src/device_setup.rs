@@ -66,10 +66,8 @@ pub fn open_dialog(setup: Entity<DeviceSetup>, window: &mut Window, cx: &mut App
             })
             .disabled(!footer.next_enabled)
             .on_click(move |_, _, cx| next.update(cx, |setup, cx| setup.next(cx)));
-        tern_ui::surfaces::dialog(dialog, cx)
+        tern_ui::surfaces::dialog(dialog, strings.setup_title, setup.clone(), cx)
             .w(px(SETUP_WIDTH))
-            .title(strings.setup_title)
-            .child(setup.clone())
             .footer(DialogFooter::new().child(leading).child(action))
     });
 }
