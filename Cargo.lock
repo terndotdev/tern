@@ -8377,6 +8377,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "jiff",
+ "serde_json",
  "tempfile",
  "tern-command-output",
  "tern-conversation",
