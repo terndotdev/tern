@@ -408,7 +408,7 @@ fn render_images<V: Host>(
 
 /// Where an image a step opened is on this computer: its path, under the
 /// thread's folder when relative, or `None` when it is not there.
-pub fn image_path(path: &str, folder: Option<&str>) -> Option<std::path::PathBuf> {
+pub(crate) fn image_path(path: &str, folder: Option<&str>) -> Option<std::path::PathBuf> {
     let path = std::path::Path::new(path);
     let path = if path.is_absolute() {
         path.to_path_buf()

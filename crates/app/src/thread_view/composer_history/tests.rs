@@ -147,7 +147,7 @@ fn composer_menus_take_arrows_before_history(cx: &mut TestAppContext) {
         input(&view, cx, trigger, trigger.len());
         cx.simulate_keystrokes("up down");
         assert_eq!(value(&view, cx), trigger);
-        assert!(view.read_with(cx, |view, _| view.composer_history.is_none()));
+        assert!(view.read_with(cx, |view, _| !view.composer_history.is_open()));
     }
 }
 
@@ -163,7 +163,7 @@ fn history_leaves_ime_preedit_in_the_composer(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("up");
     assert_eq!(value(&view, cx), "한");
-    assert!(view.read_with(cx, |view, _| view.composer_history.is_none()));
+    assert!(view.read_with(cx, |view, _| !view.composer_history.is_open()));
 }
 
 #[gpui_kit::test]

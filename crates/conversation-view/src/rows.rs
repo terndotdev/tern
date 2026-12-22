@@ -28,10 +28,12 @@ use crate::{
 };
 
 mod build;
+mod images;
 mod relayout;
 mod texts;
 
 pub use build::{LiveOutput, Source, build};
+pub use images::{preload_opened, unfetched};
 pub use relayout::{Relayout, relayout};
 pub use texts::Texts;
 
@@ -204,6 +206,25 @@ impl Row {
             Self::Work(_) => px(8.),
         }
     }
+}
+
+/// What the user themselves wrote in `rows`, the oldest first, for the
+/// composer to browse: not what a schedule, another thread's agent or
+/// another person sent.
+pub fn sent_prompts(rows: &[Row]) -> Vec<SharedString> {
+    rows.iter()
+        .filter_map(|row| match row {
+            Row::Message {
+                author: Author::User,
+                attribution: None,
+                scheduled_task: None,
+                sender: None,
+                text,
+                ..
+            } if !text.trim().is_empty() => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What the list of rows draws.

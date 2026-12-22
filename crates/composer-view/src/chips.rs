@@ -1,16 +1,20 @@
 //! The chips in the composer's text: an attachment's, as upstream's
 //! `ImageChipButton` and `FileChip`, and a file mention's, what draws them in
-//! the text field, and the text with its chips in place.
+//! the text field, the text with its chips in place, and what puts one in the
+//! text or takes it out.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::input::{InlineToken, InlineTokenContext, InputContent, InputToken};
+use gpui_kit::component::input::{
+    InlineToken, InlineTokenContext, InputContent, InputToken, TextareaState,
+};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_composer::attachments::format_size;
-use tern_composer::composer_attachments::{ComposerAttachments, Kind, State};
+use tern_composer::composer_attachments::{ComposerAttachments, Kind, State, chip_links};
 use tern_composer::composer_menu;
 use tern_core::label_text::composed;
 use tern_l10n::Locale;
@@ -100,7 +104,7 @@ pub fn with_mention_chips(text: String) -> InputContent {
             let label = composer_menu::file_label(&mention.path);
             (mention.range, mention.path, label)
         });
-    let attachments = tern_composer::composer_attachments::chip_links(&text)
+    let attachments = chip_links(&text)
         .into_iter()
         .map(|chip| (chip.range, chip.context_id, chip.label));
     let mut tokens: Vec<_> = mentions.chain(attachments).collect();
@@ -156,4 +160,95 @@ pub fn token_renderer(
             mention_chip(token, window, cx).into_any_element()
         }
     }
+}
+
+/// Puts `token` in the place of `range`, with the caret after the space that
+/// follows it, which it gets where the text has none.
+pub(crate) fn put(
+    field: &mut TextareaState,
+    range: Range<usize>,
+    token: InlineToken,
+    window: &mut Window,
+    cx: &mut Context<TextareaState>,
+) {
+    let spaced = field.value()[range.end..].starts_with(' ');
+    let end = range.start + token.text().len();
+    if field
+        .replace_range_with_token(range, token, window, cx)
+        .is_err()
+    {
+        return;
+    }
+    if spaced {
+        field.set_selected_range(end + 1..end + 1, cx);
+    } else {
+        field.set_selected_range(end..end, cx);
+        field.insert(" ", window, cx);
+    }
+}
+
+/// Puts `chips` at the caret of `field`, each spaced from the words around
+/// it.
+pub(crate) fn insert(
+    field: &Entity<TextareaState>,
+    chips: Vec<InlineToken>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if chips.is_empty() {
+        return;
+    }
+    field.update(cx, |field, cx| {
+        for chip in chips {
+            let start = field.selected_range().start;
+            let text = field.value();
+            if !text[..start].is_empty() && !text[..start].ends_with(char::is_whitespace) {
+                field.replace(" ", window, cx);
+            }
+            put(field, field.selected_range(), chip, window, cx);
+        }
+    });
+}
+
+/// Takes the chips of the attachment `context_id` out of `field`, with a
+/// space beside each.
+pub(crate) fn remove(
+    field: &Entity<TextareaState>,
+    context_id: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    field.update(cx, |field, cx| {
+        let text = field.value().to_string();
+        let ranges: Vec<Range<usize>> = chip_links(&text)
+            .into_iter()
+            .filter(|chip| chip.context_id == context_id)
+            .map(|chip| chip.range)
+            .collect();
+        for mut range in ranges.into_iter().rev() {
+            if text[range.end..].starts_with(' ') {
+                range.end += 1;
+            } else if text[..range.start].ends_with(' ') {
+                range.start -= 1;
+            }
+            field.set_selected_range(range, cx);
+            field.replace("", window, cx);
+        }
+    });
+}
+
+/// The chip that mentions the project's file at `path`, sent as a link.
+pub(crate) fn file_token(path: &str) -> InlineToken {
+    InlineToken::new(path.to_owned(), composer_menu::file_link(path))
+        .with_label(composer_menu::file_label(path))
+}
+
+/// Puts a mention of the project's file at `path` at the end of `field`, as
+/// upstream's "Add to chat" in its file tree does, with the caret after it.
+pub fn mention_file(field: &Entity<TextareaState>, path: &str, window: &mut Window, cx: &mut App) {
+    field.update(cx, |field, cx| {
+        let end = field.value().len();
+        field.set_selected_range(end..end, cx);
+    });
+    insert(field, vec![file_token(path)], window, cx);
 }

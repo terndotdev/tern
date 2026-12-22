@@ -33,8 +33,8 @@ pub const CONTEXT: &str = "Composer";
 
 /// The view the composer shows in: it sends, stops, answers the question
 /// waiting, goes on with a held queue, saves a queued message's edit,
-/// attaches, offers a suggested prompt and opens a link in the text.
-pub trait Host: attachments::Host + intake::Host + menu::Host {
+/// offers a suggested prompt and opens a link in the text.
+pub trait Host: attachments::Host + menu::Host {
     /// Puts the caret in the composer.
     fn focus_composer(&self, window: &mut Window, cx: &mut App);
 
@@ -56,9 +56,6 @@ pub trait Host: attachments::Host + intake::Host + menu::Host {
     /// Sends what the composer holds, as a click on the send button with
     /// `modifiers` held does.
     fn send_clicked(&mut self, modifiers: Modifiers, window: &mut Window, cx: &mut Context<Self>);
-
-    /// Asks for files and attaches them.
-    fn pick_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>);
 
     /// Whether a newline at the end of a Markdown list item goes on with the
     /// list, as the setting says.
@@ -183,8 +180,6 @@ impl SendButton {
 
 /// What the composer shows.
 pub struct Composer<'a> {
-    /// The text field, as [`field::new`] makes it.
-    pub field: &'a Entity<TextareaState>,
     /// Whether the pointer is over a link in the text while ⌘ is held.
     pub link_hover: Rc<Cell<bool>>,
     /// Whether there is a thread or a new thread to attach to.
@@ -271,7 +266,7 @@ pub fn composer<V: Host>(
     cx: &mut Context<V>,
 ) -> Div {
     let composer_t = t(cx);
-    let field = composer.field.clone();
+    let field = view.field().clone();
     let focused = field.read(cx).focus_handle(cx).is_focused(window);
     let attachments = attachments::strip(composer.attachments.items(), composer.locale, cx);
     let text = field::render(&field, composer.attachments, composer.locale, cx);
@@ -444,9 +439,7 @@ pub fn composer<V: Host>(
                 .child(
                     look::icon_button("attach", Lucide::Plus, composer_t.attach_tooltip)
                         .disabled(!composer.somewhere)
-                        .on_click(cx.listener(|this: &mut V, _, window, cx| {
-                            this.pick_attachments(window, cx)
-                        })),
+                        .on_click(cx.listener(|_: &mut V, _, window, cx| intake::pick(window, cx))),
                 )
                 .children(composer.mode)
                 .child(
