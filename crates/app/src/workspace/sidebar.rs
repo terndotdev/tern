@@ -798,12 +798,12 @@ impl Workspace {
             // 24px, so it reaches 4px into the padding to line its icon up
             // with theirs.
             .children(
-                tern_updater_view::sidebar_button(crate::updater::phase(cx), cx).map(|button| {
-                    div()
-                        .ml_auto()
-                        .mr(px(-4.))
-                        .child(button.on_click(|_, window, cx| crate::updater::act(window, cx)))
-                }),
+                tern_updater_view::sidebar_button(
+                    crate::updater::phase(cx),
+                    cx,
+                    crate::updater::act,
+                )
+                .map(|button| div().ml_auto().mr(px(-4.)).child(button)),
             )
     }
 

@@ -57,7 +57,7 @@ impl Render for Example {
             let row = tern_ui::look::setting_row_titled(
                 tern_updater_view::version_title(RUNNING, cx),
                 Some(StyledText::new(help)),
-                tern_updater_view::version_button(&phase, cx).into_any_element(),
+                tern_updater_view::version_control(&phase, cx, |_, _| {}),
                 cx,
             );
             let footer = h_flex()
@@ -69,7 +69,7 @@ impl Render for Example {
                 .border_1()
                 .border_color(theme.sidebar_border)
                 .children(
-                    tern_updater_view::sidebar_button(&phase, cx)
+                    tern_updater_view::sidebar_button(&phase, cx, |_, _| {})
                         .map(|button| div().ml_auto().child(button)),
                 );
             h_flex()

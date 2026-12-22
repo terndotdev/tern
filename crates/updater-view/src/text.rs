@@ -81,7 +81,7 @@ pub struct Text {
     pub confirm_title: fn(&str) -> String,
     pub confirm_body: &'static str,
     pub confirm_ok: &'static str,
-    pub cancel: &'static str,
+    pub later: &'static str,
 }
 
 pub static EN: Text = Text {
@@ -148,7 +148,7 @@ pub static EN: Text = Text {
     confirm_title: |version| format!("Restart to install tern {version}?"),
     confirm_body: "Running agents stop when tern restarts. Make sure nothing is running first.",
     confirm_ok: "Restart",
-    cancel: "Cancel",
+    later: "Later",
 };
 
 pub static KO: Text = Text {
@@ -221,5 +221,5 @@ pub static KO: Text = Text {
     confirm_title: |version| format!("다시 시작해서 tern {version} 업데이트를 설치할까요?"),
     confirm_body: "tern을 다시 시작하면 실행 중인 에이전트가 멈춰요. 진행 중인 작업이 없는지 먼저 확인하세요.",
     confirm_ok: "다시 시작",
-    cancel: "취소",
+    later: "나중에",
 };

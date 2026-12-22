@@ -1274,12 +1274,11 @@ impl SettingsPage {
             Item::Version => {
                 let phase = crate::updater::phase(cx);
                 let help = tern_updater_view::version_help(phase, cx);
-                let button = tern_updater_view::version_button(phase, cx)
-                    .on_click(|_, window, cx| crate::updater::act(window, cx));
+                let control = tern_updater_view::version_control(phase, cx, crate::updater::act);
                 return tern_ui::look::setting_row_titled(
                     tern_updater_view::version_title(crate::updater::running(), cx),
                     Some(StyledText::new(help)),
-                    button.into_any_element(),
+                    control,
                     cx,
                 );
             }

@@ -10,9 +10,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use tern_updater::openpgp::{self, PublicKey};
 use tern_updater::{Action, Check, Failure, Phase, Release, Unavailable, Version, Web};
+use tern_updater_view::Asked;
 
 /// Where the update stands, for every window.
 pub struct Updater {
@@ -109,26 +111,27 @@ pub fn act(window: &mut Window, cx: &mut App) {
         Action::Check => check(cx),
         Action::Download => {
             if let Some(release) = phase.release() {
-                download(release.clone(), cx);
+                download(release.clone(), window.window_handle(), cx);
             }
         }
-        Action::Install => {
-            let Some(release) = phase.release().cloned() else {
-                return;
-            };
-            let archive = match &phase {
-                Phase::Ready { archive, .. } | Phase::Failed(Failure::Install { archive, .. }) => {
-                    archive.clone()
-                }
-                _ => return,
-            };
-            let version = release.version.to_string();
-            tern_updater_view::confirm_install(&version, window, cx, move |_, cx| {
-                install(release.clone(), archive.clone(), cx)
-            });
-        }
+        Action::Install => ask_to_install(Asked::ByPerson, window, cx),
         Action::None => {}
     }
+}
+
+/// Asks whether to restart and install the release that is ready.
+fn ask_to_install(asked: Asked, window: &mut Window, cx: &mut App) {
+    let (Phase::Ready { release, archive }
+    | Phase::Failed(Failure::Install {
+        release, archive, ..
+    })) = phase(cx).clone()
+    else {
+        return;
+    };
+    let version = release.version.to_string();
+    tern_updater_view::confirm_install(&version, asked, window, cx, move |_, cx| {
+        install(release.clone(), archive.clone(), cx)
+    });
 }
 
 fn check(cx: &mut App) {
@@ -163,7 +166,9 @@ fn check(cx: &mut App) {
     .detach();
 }
 
-fn download(release: Release, cx: &mut App) {
+/// Downloads `release` and, once it is ready, asks in `window` whether to
+/// restart, since the person asked for the update there.
+fn download(release: Release, window: AnyWindowHandle, cx: &mut App) {
     let Some(folder) = tern_updater::download_folder() else {
         set(Phase::Unavailable(Unavailable::NotBundled), cx);
         return;
@@ -215,11 +220,22 @@ fn download(release: Release, cx: &mut App) {
     cx.spawn(async move |cx| {
         let archive = task.await;
         cx.update(|cx| {
-            let phase = match archive {
-                Ok(archive) => Phase::Ready { release, archive },
-                Err(error) => Phase::Failed(Failure::Download { release, error }),
+            let archive = match archive {
+                Ok(archive) => archive,
+                Err(error) => {
+                    set(Phase::Failed(Failure::Download { release, error }), cx);
+                    return;
+                }
             };
-            set(phase, cx);
+            set(Phase::Ready { release, archive }, cx);
+            // A window closed meanwhile has nobody to ask.
+            let _ = window.update(cx, |_, window, cx| {
+                // Another dialog waits for an answer of its own; the restart
+                // button still offers the update after it.
+                if !window.has_active_dialog(cx) {
+                    ask_to_install(Asked::ByItself, window, cx);
+                }
+            });
         });
     })
     .detach();
