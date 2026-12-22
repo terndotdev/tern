@@ -6,8 +6,9 @@
 //! steps the agent took, the lines a turn opens with, the Markdown of
 //! answers and plans, an answer's row and what shows under a message, the
 //! user's messages, the card of what a turn changed, the approvals and the
-//! question the provider waits on, the queue, a message's menu and the
-//! dialog that asks how to rewind, the status of older rows, the thread
+//! question the provider waits on, the notice while a usage limit holds the
+//! run, the queue, a message's menu and the dialog that asks how to rewind,
+//! the MCP sign-in dialog, the status of older rows, the thread
 //! panel's context section, and the conversation's text. The thread view
 //! itself, which builds the rows and answers the requests, stays in the
 //! app, where it meets the composer (see `docs/crates.md`).
