@@ -35,10 +35,11 @@ use super::launch::{self, Failure, Launch, Strategy, commit_internal, record};
 use super::thread::{self, iso};
 use super::{Answer, Threads};
 use crate::turns::intake::WORKSPACE_PREPARATION_INPUT;
-use crate::turns::{ids, schemas, stores, write};
+use crate::turns::{ids, stores};
 use tern_server_threads_model::threads::launch::not_waiting;
 use tern_server_threads_model::threads::workspace::{
-    self as decided, ErrorItem, Expected, Preparing, awaits_preparation, failure_detail, text,
+    self as decided, BranchNaming, ErrorItem, Expected, Placed, Preparing, Step,
+    awaits_preparation, failure_detail, text,
 };
 
 /// The agent waits for its branch name; a rate-limited provider would hold it for minutes.
@@ -336,15 +337,6 @@ impl Threads {
             return Ok(());
         };
         let command_id = command_id.unwrap_or_default();
-        let wrap = |message: Value, cause: Value| {
-            Answer::Exit(Err(json!({
-                "_tag": "OrchestrationV2ThreadLaunchError",
-                "commandId": command_id,
-                "projectId": project_id,
-                "message": message,
-                "cause": cause,
-            })))
-        };
         let checked = async {
             let plan = self.task_plan(&project, strategy).await?;
             if plan.is_some_and(|plan| !plan.project_is_repository()) {
@@ -357,7 +349,12 @@ impl Threads {
         match checked {
             Ok(()) => Ok(()),
             Err(error) if command_id.is_empty() => Err(Answer::Exit(Err(error.tagged()))),
-            Err(error) => Err(wrap(json!(error.message), error.cause())),
+            Err(error) => Err(Answer::Exit(Err(decided::base_refusal(
+                command_id,
+                project_id,
+                &error.message,
+                error.cause(),
+            )))),
         }
     }
 
@@ -455,11 +452,10 @@ impl Threads {
                 );
                 if let Some(run_id) = &preparation.run_id {
                     let (thread_id, run_id) = (preparation.thread_id.clone(), run_id.clone());
-                    let failed = format!("{}:fail", preparation.command_id);
                     if let Err(error) = this
                         .commit_step(
-                            failed,
-                            "prepared-run.fail",
+                            &preparation.command_id,
+                            Step::Fail,
                             &preparation.thread_id,
                             move |transaction| fail(transaction, &thread_id, &run_id, &message),
                         )
@@ -474,22 +470,28 @@ impl Threads {
         });
     }
 
-    /// Commits one of the preparation's commands off the async threads.
+    /// Commits one of the commands of `command_id`'s preparation off the async threads.
     async fn commit_step(
         self: &Arc<Self>,
-        command_id: String,
-        command_type: &'static str,
+        command_id: &str,
+        step: Step,
         thread_id: &str,
         decide: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<Result<Plan, Refusal>>
         + Send
         + 'static,
     ) -> Result<i64, String> {
         let db = self.db.clone();
-        let thread_id = thread_id.to_owned();
+        let (command_id, thread_id) = (step.command_id(command_id), thread_id.to_owned());
         tokio::task::spawn_blocking(move || {
             db.write(|transaction| {
                 let decided = decide(transaction)?;
-                commit_internal(transaction, &command_id, &thread_id, command_type, decided)
+                commit_internal(
+                    transaction,
+                    &command_id,
+                    &thread_id,
+                    step.command_type(),
+                    decided,
+                )
             })
         })
         .await
@@ -510,7 +512,7 @@ impl Threads {
         let db = self.db.clone();
         let id = project_id.clone();
         let thread = thread_id.clone();
-        let workspace_command = format!("{command_id}:workspace");
+        let workspace_command = Step::Workspace.command_id(command_id);
         let new_worktree = matches!(strategy, Strategy::Worktree { .. });
         let (project, resumed_task_path) = tokio::task::spawn_blocking(move || {
             db.read(|transaction| {
@@ -537,9 +539,8 @@ impl Threads {
         let update = |failure: String| Failure::new("update-thread", failure);
         let mut task_folder = None;
 
-        // Where the thread works, the branch it records, and whether that branch is a
-        // temporary one to rename.
-        let (worktree_path, recorded_branch, renamed_branch, created) = match strategy {
+        // Where the thread works, and the worktree made for it outside a task folder.
+        let (placed, created) = match strategy {
             Strategy::Root { branch } => {
                 let branch = match branch {
                     Some(branch) => Some(branch.clone()),
@@ -551,30 +552,33 @@ impl Threads {
                             .flatten()
                     }
                 };
-                (None, branch, None, None)
+                (Placed::root(branch), None)
             }
             Strategy::ExistingWorktree {
                 worktree_path,
                 branch,
             } => {
-                // An existing worktree launched without a branch records its checkout's, which
-                // is not renamed.
-                let recorded = match branch {
-                    Some(branch) => Some(branch.clone()),
+                let checked_out = match branch {
+                    Some(_) => None,
                     None => self.worktrees.current_branch(worktree_path).await,
                 };
-                let renamed = branch.clone().filter(|branch| is_temporary_branch(branch));
-                (Some(worktree_path.clone()), recorded, renamed, None)
+                let placed = Placed::existing(
+                    worktree_path,
+                    branch.as_deref(),
+                    checked_out,
+                    is_temporary_branch,
+                );
+                (placed, None)
             }
             Strategy::Worktree { .. } if resumed_task_path.is_some() => {
-                (resumed_task_path.clone(), None, None, None)
+                (Placed::resumed(resumed_task_path.clone()), None)
             }
             Strategy::Worktree { .. } => {
                 if let Some(run_id) = run_id {
                     let (thread, run) = (thread_id.clone(), run_id.clone());
                     self.commit_step(
-                        format!("{command_id}:progress:worktree"),
-                        "prepared-run.progress",
+                        command_id,
+                        Step::MakingWorktree,
                         thread_id,
                         move |transaction| progress(transaction, &thread, &run, true),
                     )
@@ -596,12 +600,14 @@ impl Threads {
                         .create_task_folder(&project.vcs(), &plan, &base, &self.turns.settings())
                         .await
                         .map_err(|error| Failure::new("provision-worktree", error.describe()))?;
-                    let branch = created.branch.clone();
-                    let path = created.record.project_path.clone();
-                    let renamed =
-                        (created.temporary || is_temporary_branch(&branch)).then(|| branch.clone());
+                    let temporary = created.temporary || is_temporary_branch(&created.branch);
+                    let placed = Placed::created(
+                        created.record.project_path.clone(),
+                        created.branch.clone(),
+                        temporary,
+                    );
                     task_folder = Some(created);
-                    (Some(path), Some(branch), renamed, None)
+                    (placed, None)
                 } else {
                     let worktrees::Created {
                         path,
@@ -612,18 +618,18 @@ impl Threads {
                         .create(&project.vcs(), &base, &self.turns.settings())
                         .await
                         .map_err(|error| Failure::new("provision-worktree", error.describe()))?;
-                    let renamed =
-                        (temporary || is_temporary_branch(&branch)).then(|| branch.clone());
-                    (
-                        Some(path.clone()),
-                        Some(branch.clone()),
-                        renamed,
-                        Some((path, branch)),
-                    )
+                    let temporary = temporary || is_temporary_branch(&branch);
+                    let placed = Placed::created(path.clone(), branch.clone(), temporary);
+                    (placed, Some((path, branch)))
                 }
             }
         };
 
+        let Placed {
+            worktree_path,
+            branch: recorded_branch,
+            renamed: renamed_branch,
+        } = placed;
         let recorded = if let Some(task) = &task_folder {
             self.record_task_workspace(preparation, &project, task)
                 .await
@@ -635,20 +641,15 @@ impl Threads {
                 recorded_branch.clone(),
                 worktree_path.clone(),
             );
-            self.commit_step(
-                format!("{command_id}:workspace"),
-                "thread.metadata.update",
-                thread_id,
-                move |transaction| {
-                    metadata_update(
-                        transaction,
-                        &thread,
-                        branch.as_deref(),
-                        path.as_deref(),
-                        &Expected::default(),
-                    )
-                },
-            )
+            self.commit_step(command_id, Step::Workspace, thread_id, move |transaction| {
+                metadata_update(
+                    transaction,
+                    &thread,
+                    branch.as_deref(),
+                    path.as_deref(),
+                    &Expected::default(),
+                )
+            })
             .await
             .map(drop)
         };
@@ -699,8 +700,8 @@ impl Threads {
             if let Some(run_id) = run_id {
                 let (thread, run) = (thread_id.clone(), run_id.clone());
                 self.commit_step(
-                    format!("{command_id}:progress:setup"),
-                    "prepared-run.progress",
+                    command_id,
+                    Step::StartingSetup,
                     thread_id,
                     move |transaction| progress(transaction, &thread, &run, false),
                 )
@@ -740,14 +741,10 @@ impl Threads {
         }
         if let Some(run_id) = run_id {
             let (thread, run) = (thread_id.clone(), run_id.clone());
-            let released = format!("{command_id}:release");
-            let id = released.clone();
-            self.commit_step(
-                released,
-                "prepared-run.release",
-                thread_id,
-                move |transaction| launch::release(transaction, &id, &thread, &run),
-            )
+            let id = Step::Release.command_id(command_id);
+            self.commit_step(command_id, Step::Release, thread_id, move |transaction| {
+                launch::release(transaction, &id, &thread, &run)
+            })
             .await
             .map_err(|error| Failure::new("release-run", error))?;
         }
@@ -773,7 +770,7 @@ impl Threads {
                     run_id,
                     ..
                 } = preparation;
-                let command = format!("{command_id}:workspace");
+                let command = Step::Workspace.command_id(&command_id);
                 let workspace_decided = super::read_receipt(transaction, &command)?.is_some();
                 let thread = thread::read(transaction, &thread_id)?.and_then(Result::ok);
                 let current = read_project(transaction, &project_id)?;
@@ -811,7 +808,7 @@ impl Threads {
                     transaction,
                     &command,
                     &thread_id,
-                    "thread.metadata.update",
+                    Step::Workspace.command_type(),
                     plan,
                 )
                 .map(|result| result.map(drop))
@@ -839,8 +836,8 @@ impl Threads {
         let thread = thread_id.to_owned();
         let _ = self
             .commit_step(
-                format!("{command_id}:cancel-workspace"),
-                "thread.metadata.update",
+                command_id,
+                Step::CancelWorkspace,
                 thread_id,
                 move |transaction| {
                     metadata_update(
@@ -889,8 +886,8 @@ impl Threads {
                 );
                 if let Err(error) = self
                     .commit_step(
-                        format!("{}:branch-rename", preparation.command_id),
-                        "thread.metadata.update",
+                        &preparation.command_id,
+                        Step::BranchRename,
                         &preparation.thread_id,
                         move |transaction| {
                             metadata_update(
@@ -932,18 +929,12 @@ impl Threads {
     ) -> Result<(String, bool), String> {
         let settings = self.turns.settings();
         let setting = |key| worktrees::project_setting(&settings, project_id, key);
-        let mode = setting("branchNamingMode").clone();
-        let input = json!({
-            "naming": {
-                "mode": mode,
-                "prefix": setting("branchNamePrefix"),
-                "instructions": setting("branchNameInstructions"),
-            },
-            "cwd": cwd,
-            "message": text,
-            "attachments": attachments,
-            "projectId": project_id,
-        });
+        let naming = BranchNaming {
+            mode: setting("branchNamingMode"),
+            prefix: setting("branchNamePrefix"),
+            instructions: setting("branchNameInstructions"),
+        };
+        let input = naming.input(project_id, cwd, text, attachments);
         let generation = self.text_generation.generate(Operation::BranchName, input);
         let generated = match tokio::time::timeout(BRANCH_NAME_TIMEOUT, generation).await {
             Ok(generated) => generated,
@@ -952,10 +943,7 @@ impl Threads {
             )),
         };
         match generated {
-            Ok(result) => Ok((
-                result["branch"].as_str().unwrap_or_default().to_owned(),
-                mode == "custom",
-            )),
+            Ok(result) => Ok(naming.generated(&result)),
             Err(GenerationError::Generation(error)) => Err(format!(
                 "Text generation failed in {}: {}",
                 error.operation, error.detail
@@ -974,37 +962,14 @@ impl Threads {
     ) {
         let db = self.db.clone();
         let (thread_id, run_id) = (thread_id.to_owned(), run_id.to_owned());
-        let message =
-            format!("Could not rename the worktree branch, so it stays {branch}. {detail}");
+        let (branch, detail) = (branch.to_owned(), detail.to_owned());
         let written = tokio::task::spawn_blocking(move || {
             db.write(|transaction| {
                 let now = iso(Timestamp::now().as_millisecond());
-                let item = schemas::ordered(&[
-                    ("id", json!(ids::run_signal_item(&run_id, "branch-rename"))),
-                    ("threadId", json!(thread_id)),
-                    ("runId", json!(run_id)),
-                    ("nodeId", Value::Null),
-                    ("providerThreadId", Value::Null),
-                    ("providerTurnId", Value::Null),
-                    ("nativeItemRef", Value::Null),
-                    ("parentItemId", Value::Null),
-                    ("ordinal", json!(0)),
-                    ("status", json!("completed")),
-                    ("title", json!("Branch not renamed")),
-                    ("startedAt", json!(now)),
-                    ("completedAt", json!(now)),
-                    ("updatedAt", json!(now)),
-                    ("type", json!("system_notice")),
-                    ("message", json!(message)),
-                ]);
-                let mut events = [write::Domain {
-                    kind: "turn-item.updated",
-                    thread_id: thread_id.clone(),
-                    run_id: Some(run_id.clone()),
-                    occurred_at: now,
-                    payload: item,
-                    ..write::Domain::default()
-                }];
+                let item_id = ids::run_signal_item(&run_id, "branch-rename");
+                let mut events = [decided::rename_notice(
+                    &thread_id, &run_id, &item_id, &branch, &detail, &now,
+                )];
                 crate::turns::write_server_events(transaction, &mut events)
             })
         })
