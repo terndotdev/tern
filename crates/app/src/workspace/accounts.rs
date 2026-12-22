@@ -5,26 +5,25 @@
 
 use std::collections::{HashMap, HashSet};
 
-use std::path::PathBuf;
 use tern_core::dirs;
 use tern_protocol::ids::RunId;
-use tern_protocol::server::{AuthStatus, ServerProvider};
-use tern_protocol::usage_limits::{CheckClaudeAccountInput, CheckedClaudeAccount, UsageLimits};
+use tern_protocol::server::ServerProvider;
+use tern_protocol::usage_limits::{CheckClaudeAccountInput, UsageLimits};
 
 use tern_providers::claude_accounts::{
     self as logic, Account, Accounts, AutoSwitch, Home, Identity, LimitedRuns, ShownName,
 };
 use tern_providers::claude_add::{self as add, AddClaude, Choice, Phase};
 use tern_providers::claude_folders as folders;
+use tern_providers::claude_homes::{self, Homes, Watched};
 use tern_providers::claude_sign_in;
 use tern_providers::claude_switch::{
     self as switching, Ahead, Mode, Next, Pending, Reason, ReturnToHigher, Situation,
 };
-use tern_providers::claude_usage::{CheckFailure, Checks};
+use tern_providers::claude_usage::{self, CheckFailure, Checks};
 use tern_providers::claude_warning as warning;
 use tern_providers::provider_settings::{self, Service};
 use tern_providers::usage_comparison::{self, Source};
-use tern_providers::usage_limits;
 
 use super::claude_install::home_or_root;
 use super::*;
@@ -43,9 +42,6 @@ const SETTLE_AFTER_CANCEL: std::time::Duration = std::time::Duration::from_milli
 /// How long tern takes the home it wrote as the one in use before the
 /// server's settings show it, after which the server's settings win.
 const HOME_WRITTEN_FOR: jiff::SignedDuration = jiff::SignedDuration::from_secs(30);
-
-/// The driver of Claude Code providers.
-pub(super) const CLAUDE: &str = "claudeAgent";
 
 type ClaudeRun = (ServerKey, ThreadId, RunId);
 
@@ -181,196 +177,15 @@ fn reached(past: &warning::Past) -> String {
     format!("its {} window reached its threshold", past.kind)
 }
 
-/// Whether `thread` runs on a Claude provider of `config`.
-fn is_claude(thread: &ThreadShell, config: Option<&ServerConfig>) -> bool {
-    config
-        .and_then(|config| claude_provider(thread, config))
-        .is_some()
-}
-
-fn claude_provider<'a>(
-    thread: &ThreadShell,
-    config: &'a ServerConfig,
-) -> Option<&'a ServerProvider> {
-    let instance = thread
-        .provider_instance_id
-        .as_deref()
-        .or_else(|| thread.model_selection.0.get("instanceId")?.as_str())?;
-    provider_settings::provider(&config.providers, instance)
-        .filter(|provider| provider.driver.as_deref() == Some(CLAUDE))
-}
-
-/// Where the Claude homes are on this Mac: the user's home folder, the
-/// folder of tern's account folders, and the home the user set for the
-/// default account, `None` for Claude Code's own.
-#[derive(Debug, Clone, Default)]
-pub(super) struct Homes {
-    home: PathBuf,
-    profiles: Option<PathBuf>,
-    default_home: Option<String>,
-}
-
-impl Homes {
-    fn here(list: Option<&Accounts>) -> Self {
-        Self {
-            home: dirs::home().unwrap_or_default(),
-            profiles: profiles::profiles_dir(),
-            default_home: list.and_then(|list| list.default_home.clone()),
-        }
+/// Where the Claude homes are on this Mac, with the home the user set for
+/// the default account in `list`.
+fn homes_here(list: Option<&Accounts>) -> Homes {
+    Homes {
+        home: dirs::home().unwrap_or_default(),
+        profiles: profiles::profiles_dir(),
+        default_home: list.and_then(|list| list.default_home.clone()),
+        config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
     }
-
-    /// The account folder `home_path` names, when it names one tern made.
-    fn profile(&self, home_path: &str) -> Option<String> {
-        folders::profile_of(home_path, &self.home, self.profiles.as_deref()?)
-    }
-
-    /// Whether a Claude instance saved as `saved` runs in the accounts'
-    /// homes, so switching moves it: in the default home, as the user set
-    /// it, or in a folder tern made. An instance with a home of its own, or
-    /// one its environment sets, keeps it.
-    fn follows(&self, saved: Option<&serde_json::Value>) -> bool {
-        let environment = saved.is_some_and(|saved| {
-            saved["environment"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|variable| {
-                    matches!(
-                        variable["name"].as_str(),
-                        Some("HOME" | "CLAUDE_CONFIG_DIR" | "CLAUDE_SECURESTORAGE_CONFIG_DIR")
-                    )
-                })
-        });
-        if environment {
-            return false;
-        }
-        match provider_settings::home_path(saved) {
-            None => self.default_home.is_none(),
-            Some(path) => {
-                self.profile(&path).is_some()
-                    || self.default_home.as_deref().map(str::trim) == Some(path.as_str())
-            }
-        }
-    }
-
-    /// The default home's folder, which account folders share from.
-    fn default_dir(&self) -> PathBuf {
-        let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR");
-        folders::default_home(
-            &self.home,
-            self.default_home.as_deref(),
-            config_dir.as_deref(),
-        )
-    }
-
-    /// The default home's `.claude.json`.
-    fn default_config(&self) -> PathBuf {
-        let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR");
-        folders::default_config(
-            &self.home,
-            self.default_home.as_deref(),
-            config_dir.as_deref(),
-        )
-    }
-
-    /// The `.claude.json` Claude runs with when the instance's home is
-    /// `home_path`.
-    fn config_for(&self, home_path: Option<&str>) -> PathBuf {
-        match home_path.map(str::trim).filter(|path| !path.is_empty()) {
-            None => {
-                let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR");
-                claude_sign_in::config_path(&self.home, config_dir.as_deref())
-            }
-            Some(path) => folders::expand(path, &self.home).join(".claude.json"),
-        }
-    }
-
-    /// The home to write for an account in `home`.
-    fn home_path(&self, home: &Home) -> Result<Option<String>, AccountError> {
-        match home {
-            Home::Default => Ok(self.default_home.clone()),
-            Home::Profile { folder } => Ok(Some(
-                profiles::profile_path(folder)?
-                    .to_string_lossy()
-                    .into_owned(),
-            )),
-            Home::SignedOut => Err(AccountError::NeedsSignIn),
-        }
-    }
-}
-
-/// The config files the sign-in watch reads: the folder Claude runs with,
-/// and the default home.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct Watched {
-    pub in_use: PathBuf,
-    pub default: PathBuf,
-}
-
-/// Whether this Claude instance runs in the accounts' homes, so a switch
-/// moves it.
-fn shares_claude_sign_in(
-    thread: &ThreadShell,
-    config: Option<&ServerConfig>,
-    homes: &Homes,
-) -> bool {
-    let Some(config) = config else {
-        return false;
-    };
-    let Some(provider) = claude_provider(thread, config) else {
-        return false;
-    };
-    uses_shared_claude_sign_in(provider, config, homes)
-}
-
-fn uses_shared_claude_sign_in(
-    provider: &ServerProvider,
-    config: &ServerConfig,
-    homes: &Homes,
-) -> bool {
-    let saved = config
-        .settings
-        .provider_instances
-        .get(&provider.instance_id);
-    homes.follows(saved)
-        && !matches!(
-            provider.auth.as_ref().and_then(|auth| auth.kind.as_deref()),
-            Some("apiKey" | "bedrock" | "customEndpoint")
-        )
-}
-
-/// The Claude instance whose settings the accounts are checked with: one that
-/// runs in the accounts' homes, the original first.
-fn checking_instance(config: &ServerConfig, homes: &Homes) -> Option<String> {
-    let checks = |provider: &&ServerProvider| {
-        let saved = config
-            .settings
-            .provider_instances
-            .get(&provider.instance_id);
-        provider.driver.as_deref() == Some(CLAUDE) && provider.enabled && homes.follows(saved)
-    };
-    provider_settings::provider(&config.providers, Service::Claude.default_instance())
-        .filter(checks)
-        .or_else(|| config.providers.iter().find(checks))
-        .map(|provider| provider.instance_id.clone())
-}
-
-/// What the server's `answer` about `account` says, or why its limits were
-/// not read. Limits of another account are not this one's.
-fn checked_limits(
-    account: &Account,
-    answer: CheckedClaudeAccount,
-) -> Result<UsageLimits, CheckFailure> {
-    if let Some(failure) = answer.failure {
-        return Err(failure.into());
-    }
-    let other = |email: &String| {
-        (account.email.as_ref()).is_some_and(|kept| !kept.eq_ignore_ascii_case(email))
-    };
-    if answer.email.as_ref().is_some_and(other) {
-        return Err(CheckFailure::SignedOut);
-    }
-    answer.limits.ok_or(CheckFailure::Unavailable)
 }
 
 /// Reads `account`'s limits with Claude Code in its folder, through
@@ -402,7 +217,7 @@ async fn check_claude_account(
     let Ok(Ok(answer)) = answer else {
         return Err(CheckFailure::Unavailable);
     };
-    let limits = checked_limits(&account, answer)?;
+    let limits = claude_usage::checked_limits(&account, answer)?;
     named()?;
     Ok(limits)
 }
@@ -412,13 +227,6 @@ async fn check_claude_account(
 #[cfg(test)]
 #[cfg(unix)]
 mod tests;
-
-/// The Claude providers of `config` that sent limits.
-fn claude_limits(config: &ServerConfig) -> impl Iterator<Item = &ServerProvider> {
-    config.providers.iter().filter(|provider| {
-        provider.driver.as_deref() == Some(CLAUDE) && provider.usage_limits.is_some()
-    })
-}
 
 impl Workspace {
     /// Binds an instance to a saved account only when the app's own server
@@ -434,33 +242,13 @@ impl Workspace {
         }
         let id = self.claude.signed_in.as_deref()?;
         let list = self.claude.list.as_ref()?;
-        let email = list.get(id)?.email.as_deref()?;
-        if list.accounts.iter().any(|account| {
-            account.id != id
-                && account
-                    .email
-                    .as_deref()
-                    .is_some_and(|other| other.eq_ignore_ascii_case(email))
-        }) {
-            return None;
-        }
-        let config = server.config.as_ref()?;
-        let instance = Service::Claude.default_instance();
-        let provider = provider_settings::provider(&config.providers, instance)?;
-        let auth = provider.auth.as_ref()?;
-        (provider.enabled
-            && provider.driver.as_deref() == Some(CLAUDE)
-            && auth.status == AuthStatus::Authenticated
-            && auth
-                .email
-                .as_deref()
-                .is_some_and(|reported| reported.eq_ignore_ascii_case(email))
-            && uses_shared_claude_sign_in(provider, config, &Homes::here(Some(list)))
-            && server
-                .usage_reports
-                .get(instance)
-                .is_none_or(|limits| self.claude.auto.fresh(&limits.checked_at)))
-        .then_some(provider)
+        let provider =
+            homes_here(Some(list)).signed_in_provider(list, id, server.config.as_ref()?)?;
+        server
+            .usage_reports
+            .get(&provider.instance_id)
+            .is_none_or(|limits| self.claude.auto.fresh(&limits.checked_at))
+            .then_some(provider)
     }
 
     pub(crate) fn usage_comparison(&self, cx: &App) -> Vec<Source> {
@@ -633,11 +421,7 @@ impl Workspace {
     pub(super) fn claude_watched(&mut self) -> Option<Watched> {
         self.claude.list.as_ref()?;
         let home_path = self.claude_home_in_use();
-        let homes = Homes::here(self.claude.list.as_ref());
-        Some(Watched {
-            in_use: homes.config_for(home_path.as_deref()),
-            default: homes.default_config(),
-        })
+        Some(homes_here(self.claude.list.as_ref()).watched(home_path.as_deref()))
     }
 
     /// Takes in what the sign-in watch found: the account the folder in use
@@ -712,7 +496,7 @@ impl Workspace {
             Some(_) => None,
             None => self.claude_server_home(),
         };
-        let homes = Homes::here(None);
+        let homes = homes_here(None);
         let Some(list) = self.claude.list.as_mut() else {
             return;
         };
@@ -872,7 +656,7 @@ impl Workspace {
             terminal: None,
             _watch: None,
         });
-        let default_dir = Homes::here(claude.list.as_ref()).default_dir();
+        let default_dir = homes_here(claude.list.as_ref()).default_dir();
         self.account_step(
             move |_| Ok(profiles::make_folder(&default_dir)),
             |this, made, cx| match made {
@@ -1129,7 +913,7 @@ impl Workspace {
     /// turn runs there, and notes it as the home in use until their
     /// settings show it.
     fn write_claude_home(&mut self, home: &Home) -> Result<(), AccountError> {
-        let homes = Homes::here(self.claude.list.as_ref());
+        let homes = homes_here(self.claude.list.as_ref());
         let path = homes.home_path(home)?;
         let mut wrote = false;
         for (key, server) in self.servers.iter() {
@@ -1141,21 +925,18 @@ impl Workspace {
             let Some(config) = server.config.as_ref() else {
                 continue;
             };
-            for provider in config
-                .providers
-                .iter()
-                .filter(|provider| provider.driver.as_deref() == Some(CLAUDE))
-            {
-                if !uses_shared_claude_sign_in(provider, config, &homes) {
-                    continue;
-                }
+            for provider in homes.instances(config) {
                 let saved = config
                     .settings
                     .provider_instances
                     .get(&provider.instance_id);
                 server.backend.save_provider_instance(
                     &provider.instance_id,
-                    provider_settings::with_home_path(saved, CLAUDE, path.as_deref()),
+                    provider_settings::with_home_path(
+                        saved,
+                        Service::Claude.driver(),
+                        path.as_deref(),
+                    ),
                 );
                 wrote = true;
             }
@@ -1185,7 +966,7 @@ impl Workspace {
     ) {
         let target = id.clone();
         let active = self.claude.signed_in.clone();
-        let default_dir = Homes::here(self.claude.list.as_ref()).default_dir();
+        let default_dir = homes_here(self.claude.list.as_ref()).default_dir();
         self.account_step(
             move |list| {
                 let home = logic::switch_home(list, active.as_deref(), &target)?;
@@ -1284,7 +1065,7 @@ impl Workspace {
     /// Collects held runs also when auto-switch is off or the shell arrived
     /// before the provider config. Records live run IDs for the late-stop window.
     fn manual_switch_runs(&self, stopped: &mut Vec<ClaudeRun>) -> HashSet<ClaudeRun> {
-        let homes = Homes::here(self.claude.list.as_ref());
+        let homes = homes_here(self.claude.list.as_ref());
         let mut running = HashSet::new();
         for (key, server) in self.servers.iter() {
             if !local_server::is_loopback(key.origin())
@@ -1293,7 +1074,7 @@ impl Workspace {
                 continue;
             }
             for thread in &server.shell.threads {
-                if !shares_claude_sign_in(thread, server.config.as_ref(), &homes) {
+                if !homes.moves(thread, server.config.as_ref()) {
                     continue;
                 }
                 if let Some(run) = LimitedRuns::stopped_run(thread) {
@@ -1350,7 +1131,7 @@ impl Workspace {
 
     /// Resumes each run of `resume` still stopped by its limit.
     fn resume_claude_runs(&self, resume: Vec<ClaudeRun>, manual: bool) {
-        let homes = Homes::here(self.claude.list.as_ref());
+        let homes = homes_here(self.claude.list.as_ref());
         for (key, thread, run) in resume {
             let Some(server) = self.servers.get(&key) else {
                 continue;
@@ -1362,7 +1143,7 @@ impl Workspace {
                 server.shell.threads.iter().any(|row| {
                     row.id == thread
                         && LimitedRuns::stopped_run(row) == Some(&run)
-                        && shares_claude_sign_in(row, server.config.as_ref(), &homes)
+                        && homes.moves(row, server.config.as_ref())
                 })
             } else {
                 server.limited_runs.still_limited(&thread, &run)
@@ -1497,7 +1278,7 @@ impl Workspace {
                         .iter()
                         .filter(|thread| {
                             switching::turn_running([*thread], |thread| {
-                                is_claude(thread, server.config.as_ref())
+                                claude_homes::is_claude(thread, server.config.as_ref())
                             })
                         })
                         .map(|thread| thread.id.as_str())
@@ -1539,8 +1320,7 @@ impl Workspace {
         self.claude
             .list
             .as_ref()
-            .and_then(|list| list.get(id))
-            .map_or_else(|| id.to_owned(), |account| account.name().to_owned())
+            .map_or_else(|| id.to_owned(), |list| list.name_of(id))
     }
 
     /// Writes `line` to the switch log as the state of `kind`, once until it
@@ -1577,8 +1357,8 @@ impl Workspace {
         {
             return;
         }
-        let homes = Homes::here(self.claude.list.as_ref());
-        let Some(instance) = checking_instance(config, &homes) else {
+        let homes = homes_here(self.claude.list.as_ref());
+        let Some(instance) = homes.checking_instance(config) else {
             return;
         };
         let backend = server.backend.clone();
@@ -1647,38 +1427,18 @@ impl Workspace {
             claude.checks.finished(id, None, result.err());
             return;
         };
-        match result {
-            Ok(limits) => {
-                // `record` leaves out a reading older than the one kept.
-                let mut changed = list.record(id, &limits);
-                changed |= list.record_comparison(id, &limits);
-                // One with windows for some models only says nothing new of
-                // what the row shows.
-                let measured = limits
-                    .windows
-                    .iter()
-                    .any(|window| usage_limits::scope(window).is_none());
-                let failure = (!measured).then_some(CheckFailure::Unavailable);
-                claude.checks.finished(id, list.get(id), failure);
-                if changed && let Some(reading) = list.get(id).cloned() {
-                    Self::save_account_update(
-                        claude.signed_in.clone(),
-                        move || store::save_usage(&reading),
-                        cx,
-                    );
-                }
-            }
-            // It became the one in use, which the server reads.
-            Err(_) if claude.signed_in.as_deref() == Some(id) => {
-                claude.checks.finished(id, list.get(id), None);
-            }
-            Err(failure) => {
-                let name = list.get(id).map_or(id, Account::name).to_owned();
-                claude.checks.finished(id, list.get(id), Some(failure));
-                switch_log::write(&format!(
-                    "checking the limits of {name} failed: {failure:?}"
-                ));
-            }
+        let taken = claude
+            .checks
+            .take(list, claude.signed_in.as_deref(), id, result);
+        if let Some(line) = taken.log {
+            switch_log::write(&line);
+        }
+        if let Some(reading) = taken.save {
+            Self::save_account_update(
+                claude.signed_in.clone(),
+                move || store::save_usage(&reading),
+                cx,
+            );
         }
         self.show_accounts(cx);
         // Another account's room may settle a switch owed. Every account's is
@@ -1707,19 +1467,13 @@ impl Workspace {
             let provider = self.shared_claude_for_comparison(from, server, cx)?;
             server.usage_reports.get(&provider.instance_id).cloned()
         });
-        let fresh: Vec<UsageLimits> = claude_limits(config)
+        let fresh: Vec<UsageLimits> = claude_homes::with_limits(config)
             .filter_map(|provider| provider.usage_limits.clone())
             .filter(|limits| self.claude.auto.fresh(&limits.checked_at))
             .collect();
         // The plan the server reads for the account in use, which tern can
         // no longer read from a sign-in.
-        let homes = Homes::here(self.claude.list.as_ref());
-        let plan =
-            provider_settings::provider(&config.providers, Service::Claude.default_instance())
-                .filter(|provider| uses_shared_claude_sign_in(provider, config, &homes))
-                .and_then(|provider| provider.auth.as_ref())
-                .filter(|auth| auth.status == AuthStatus::Authenticated)
-                .and_then(|auth| auth.kind.clone());
+        let plan = homes_here(self.claude.list.as_ref()).plan_in_use(config);
         if !self.claude.busy
             && let (Some(id), Some(list)) = (&self.claude.signed_in, self.claude.list.as_mut())
             && list.note_plan(id, plan.as_deref())
@@ -1776,7 +1530,9 @@ impl Workspace {
         let before = server.limited_runs.runs().count();
         let stopped = server
             .limited_runs
-            .observe(&server.shell.threads, |thread| is_claude(thread, config));
+            .observe(&server.shell.threads, |thread| {
+                claude_homes::is_claude(thread, config)
+            });
         let after = server.limited_runs.runs().count();
         if self.servers.is_active(from) && (before != after || !stopped.is_empty()) {
             self.show_accounts(cx);

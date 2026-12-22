@@ -28,13 +28,7 @@ pub fn profiles_dir() -> Option<PathBuf> {
 
 /// Account folder `name`, refusing a name that is not one tern makes.
 pub fn profile_path(name: &str) -> Result<PathBuf, AccountError> {
-    if !folders::valid_folder(name) {
-        return Err(AccountError::Failed(format!(
-            "{name} is not an account folder"
-        )));
-    }
-    let dir = profiles_dir().ok_or_else(|| AccountError::Failed(dirs::UNKNOWN.to_owned()))?;
-    Ok(dir.join(name))
+    folders::profile_path(profiles_dir().as_deref(), name)
 }
 
 /// The account the Claude Code config file `config` names, `None` when it
