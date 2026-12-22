@@ -1,22 +1,17 @@
 //! The conversation of the open thread.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::*;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::{self, Drafts};
 use tern_composer::queued_edit::QueuedEdit;
 use tern_composer_view::history::History;
 use tern_composer_view::{intake, menu, text as composer_text};
-use tern_conversation::mcp::{MutedNotices, Notices, sign_in_requests};
 use tern_conversation::questions::{self, ActiveQuestion, Answering};
-use tern_conversation::work_log;
-use tern_conversation::{Author, Thread};
 use tern_core::command::{self, Attempt};
 use tern_core::outgoing::Outgoing;
 use tern_git::changes::{self, TurnChanges};
@@ -34,21 +29,17 @@ use crate::prefs::{self, ChatWidth, Prefs, TextSize};
 use crate::workspace::McpSignIns;
 use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
-use tern_ui::look::{self, Lucide};
-use tern_ui::scroller::ScrollerState;
 use tern_ui::text;
 
-#[cfg(debug_assertions)]
-pub use rows::debug_mcp::{
-    PROVIDER_THREAD as DEBUG_MCP_PROVIDER_THREAD, skills as debug_mcp_skills,
-};
 pub use tern_composer_view::catalog::{CatalogSource, CommandCatalog};
+use tern_conversation_view::blank::{self, Blank};
 use tern_conversation_view::changes as changes_card;
+use tern_conversation_view::conversation::{self, Conversation};
 use tern_conversation_view::images;
 use tern_conversation_view::question_banner;
+use tern_conversation_view::rows::Row;
 pub(crate) use tern_conversation_view::rows::in_lane;
-use tern_conversation_view::rows::{LiveOutput, Row, Texts};
-use tern_conversation_view::steps::{self, Need, StepRetry};
+use tern_conversation_view::steps::{self, Need};
 use tern_conversation_view::{
     answers, approvals, message_menu, older, turns, user_messages, viewer,
 };
@@ -87,38 +78,11 @@ pub struct ThreadView {
     composer_link_hover: Rc<std::cell::Cell<bool>>,
     /// With no thread open, the new thread the first message starts.
     draft: Option<NewThread>,
-    thread: Thread,
-    /// Why the thread's stream ended, if it did.
-    closed: Option<SharedString>,
-    rows: Rc<[Row]>,
-    /// Whether stream items changed the thread since the rows were built.
-    /// Items that arrive together rebuild them once, in `flush_rows`.
-    rows_stale: bool,
-    /// How full the model's context is, read from the thread with its rows,
-    /// as reading it walks the whole conversation.
-    context: Option<tern_conversation::context::ContextUsage>,
-    /// The steps opened to show their detail.
-    expanded: Rc<HashSet<SharedString>>,
-    /// The finished turns opened to show their work, by turn key.
-    open_turns: HashSet<String>,
-    /// The groups of steps opened to show each step, by their first step.
-    open_groups: HashSet<String>,
-    /// The thread's folder, which paths in step labels show relative to and
-    /// images a step opened are found in.
-    folder: Option<SharedString>,
+    /// The thread on screen as its stream builds it, with its rows and what
+    /// is open in them.
+    conversation: Conversation,
     /// Redraws the working time each second while a run is under way.
     clock: Option<Task<()>>,
-    /// How tall each user message's text is, unfolded, by row: a long one
-    /// folds.
-    message_heights: Rc<RefCell<HashMap<SharedString, f32>>>,
-    /// The parsed text of each answer and plan in the rows.
-    texts: Texts,
-    /// Turn items fetched whole, and those asked for.
-    fetched: HashMap<TurnItemId, TurnItem>,
-    requested: HashSet<TurnItemId>,
-    /// The output of running commands opened to show it, as it streams.
-    live_output: LiveOutput,
-    scroller: Entity<ScrollerState>,
     composer: Entity<TextareaState>,
     /// The sent prompts the user browses in the composer.
     composer_history: History,
@@ -133,10 +97,6 @@ pub struct ThreadView {
     attach_error: Option<SharedString>,
     /// The queued message the composer holds for editing.
     queued_edit: Option<QueuedEdit<Staged<attach::Preview>>>,
-    /// Whether a long queue shows all its messages.
-    queue_show_all: bool,
-    /// The folded queued messages the user opened, by the run they start.
-    queue_open: HashSet<RunId>,
     /// What became of an edit whose message left the queue.
     queue_notice: Option<SharedString>,
     /// Images and files to send with the next message.
@@ -170,9 +130,6 @@ pub struct ThreadView {
     responding: HashSet<RuntimeRequestId>,
     /// Whether a stop went out and the run has not ended yet.
     stopping: bool,
-    /// The run a retry went out for, until its notice no longer offers one
-    /// or the server refuses it.
-    retrying: Option<RunId>,
     /// The question shown of the pending requests, and the answers given so
     /// far with the files attached to them.
     answering: Answering<Staged<attach::Preview>>,
@@ -184,12 +141,8 @@ pub struct ThreadView {
     _composer_events: Subscription,
     /// Loads older rows when the user scrolls near the top.
     _scrolling: Subscription,
-    /// The language the rows were built in.
-    locale: Locale,
     /// The chat width and text size the rows were measured at.
     column: (ChatWidth, TextSize),
-    /// The MCP startup notices the user hid, which the rows leave out.
-    muted_notices: MutedNotices,
     /// Remeasures the rows when the column changes, and rebuilds them when
     /// the hidden notices do.
     _prefs: Subscription,
@@ -207,8 +160,6 @@ pub struct ThreadView {
         Subscription,
         Option<FocusHandle>,
     )>,
-    /// Find, while it is open over the conversation.
-    find: Option<tern_conversation_view::find::Find>,
     /// The right-click menu open over the conversation, where it opened.
     menu: Option<(
         Entity<gpui_kit::component::menu::PopupMenu>,
@@ -347,7 +298,8 @@ pub fn init(cx: &mut App) {
 
 impl ThreadView {
     pub(super) fn subagents(&self) -> &[tern_protocol::thread::Subagent] {
-        self.thread
+        self.conversation
+            .thread
             .projection
             .as_ref()
             .map_or(&[], |projection| projection.subagents.as_slice())
@@ -398,13 +350,13 @@ impl ThreadView {
                     _ => {}
                 },
             );
-        let scroller = cx.new(|cx| ScrollerState::new(0, cx));
-        let pages = Pages::new(scroller.clone());
+        let conversation = Conversation::new(locale, prefs::get(cx).muted_mcp_notices, cx);
+        let pages = Pages::new(conversation.scroller().clone());
         // The scroller tells its observers of every scroll and of rows that
         // no longer fill it, which is the moment to see whether the top is
         // near or older rows are wanted to fill the view.
-        let scrolling = cx.observe(&scroller, |this, _, cx| {
-            this.load_older_near_top(cx);
+        let scrolling = cx.observe(conversation.scroller(), |this, _, cx| {
+            conversation::load_older_near_top(this, cx);
             this.pages.scrolled(cx);
             // The jump button shows once the reader scrolls away from the
             // newest row.
@@ -413,8 +365,10 @@ impl ThreadView {
         let column_of = |prefs: Prefs| (prefs.chat_width, prefs.text_size);
         let prefs_changes = cx.observe_global::<Prefs>(move |this: &mut Self, cx| {
             let prefs = prefs::get(cx);
-            if prefs.muted_mcp_notices != this.muted_notices {
-                this.muted_notices = prefs.muted_mcp_notices.clone();
+            if this
+                .conversation
+                .set_muted_notices(&prefs.muted_mcp_notices)
+            {
                 this.set_rows(cx);
                 cx.notify();
             }
@@ -422,7 +376,8 @@ impl ThreadView {
             if column != this.column {
                 this.column = column;
                 // The rows wrap anew at another width or text size.
-                this.scroller
+                this.conversation
+                    .scroller()
                     .update(cx, |scroller, cx| scroller.remeasure(cx));
                 cx.notify();
             }
@@ -446,22 +401,8 @@ impl ThreadView {
             placeholder: composer_text::text(locale).composer_placeholder.into(),
             rewind_supported: true,
             restore: None,
-            thread: Thread::default(),
-            closed: None,
-            rows: Rc::from([]),
-            rows_stale: false,
-            context: None,
-            expanded: Rc::default(),
-            open_turns: HashSet::new(),
-            open_groups: HashSet::new(),
-            folder: None,
+            conversation,
             clock: None,
-            message_heights: Rc::default(),
-            texts: Texts::default(),
-            fetched: HashMap::new(),
-            requested: HashSet::new(),
-            live_output: LiveOutput::default(),
-            scroller,
             composer,
             composer_history: History::default(),
             shell_thread: None,
@@ -469,8 +410,6 @@ impl ThreadView {
             command_error: None,
             attach_error: None,
             queued_edit: None,
-            queue_show_all: false,
-            queue_open: HashSet::new(),
             queue_notice: None,
             attachments: attach::Attachments::default(),
             sent_images: attach::SentImages::default(),
@@ -479,21 +418,17 @@ impl ThreadView {
             launching: None,
             responding: HashSet::new(),
             stopping: false,
-            retrying: None,
             answering: Answering::default(),
             _question_advance: None,
             question_focus: cx.focus_handle(),
             _composer_events: composer_events,
             _scrolling: scrolling,
-            locale,
             column: column_of(prefs::get(cx)),
-            muted_notices: prefs::get(cx).muted_mcp_notices,
             _prefs: prefs_changes,
             composer_controls: None,
             mention_menu,
             _mcp_sign_ins: mcp_sign_ins,
             viewer: None,
-            find: None,
             menu: None,
         }
     }
@@ -519,13 +454,11 @@ impl ThreadView {
         &self,
         id: &ThreadId,
     ) -> Option<&tern_protocol::thread::ThreadProjection> {
-        if self.open.as_ref() != Some(id) || self.closed.is_some() || !self.thread.synchronized {
+        let Conversation { thread, closed, .. } = &self.conversation;
+        if self.open.as_ref() != Some(id) || closed.is_some() || !thread.synchronized {
             return None;
         }
-        self.thread
-            .projection
-            .as_ref()
-            .filter(|p| &p.thread.id == id)
+        thread.projection.as_ref().filter(|p| &p.thread.id == id)
     }
 
     pub fn set_composer_controls(&mut self, controls: ComposerControls) {
@@ -534,13 +467,13 @@ impl ThreadView {
 
     /// Shows tern's text in `locale`, rebuilding what was built in another.
     pub fn relocalize(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<Self>) {
-        self.locale = locale;
+        self.conversation.locale = locale;
         let strings = composer_text::text(locale);
         self.placeholder = strings.composer_placeholder.into();
         self.composer.update(cx, |composer, cx| {
             composer.set_placeholder(strings.composer_placeholder, window, cx)
         });
-        self.relocalize_find(locale, window, cx);
+        self.conversation.relocalize_find(locale, window, cx);
         self.set_rows(cx);
         cx.notify();
     }
@@ -613,7 +546,8 @@ impl ThreadView {
 
     /// What the open thread's turns changed, latest first.
     pub fn turn_changes(&self) -> Vec<TurnChanges> {
-        self.thread
+        self.conversation
+            .thread
             .projection
             .as_ref()
             .map(|projection| changes::turns(&projection.checkpoints))
@@ -623,19 +557,22 @@ impl ThreadView {
     /// A key that changes each time the agent may have changed the open
     /// thread's files.
     pub fn folder_change_key(&self) -> Option<String> {
-        tern_conversation::folder_changes::key(self.thread.projection.as_ref()?)
+        tern_conversation::folder_changes::key(self.conversation.thread.projection.as_ref()?)
     }
 
     /// The provider's own id of the open thread's conversation, once known.
     pub fn provider_session_id(&self) -> Option<String> {
-        self.thread.provider_session_id().map(str::to_owned)
+        self.conversation
+            .thread
+            .provider_session_id()
+            .map(str::to_owned)
     }
 
     /// Shows why the server refused the last command, `attempt`.
     pub fn command_failed(&mut self, attempt: Attempt, reason: String, cx: &mut Context<Self>) {
         self.command_error = Some((attempt, reason.into()));
         self.stopping = false;
-        if self.retrying.take().is_some() {
+        if self.conversation.end_retry() {
             self.set_rows(cx);
         }
         // The failed command may be an answer, so let the user answer again,
@@ -652,10 +589,9 @@ impl ThreadView {
         let Some(thread) = self.open.clone() else {
             return;
         };
-        if self.retrying.is_some() {
+        if !self.conversation.begin_retry(run.clone()) {
             return;
         }
-        self.retrying = Some(run.clone());
         self.command_error = None;
         cx.emit(ThreadViewEvent::Dispatch(command::continue_restarted_run(
             thread, run,
@@ -673,10 +609,10 @@ impl ThreadView {
         // with the thread it was typed in.
         self.cancel_queued_edit(cx);
         self.queue_notice = None;
-        self.queue_show_all = false;
-        self.queue_open.clear();
+        self.conversation.queue_show_all = false;
+        self.conversation.queue_open.clear();
         // Find belongs to the thread it was opened in.
-        self.drop_find();
+        self.conversation.drop_find();
         self.open = thread;
         self.draft = None;
         self.command_error = None;
@@ -687,38 +623,31 @@ impl ThreadView {
         self.reset(cx);
         // Another thread opens at its newest row, wherever the reader was in
         // the one before.
-        self.scroller
+        self.conversation
+            .scroller()
             .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
     }
 
     /// Forgets what the thread held. After a reconnect the server sends a new
     /// snapshot, and until then the old conversation may be out of date.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
-        self.thread = Thread::default();
-        self.closed = None;
+        self.conversation.reset();
         self.responding.clear();
         self.stopping = false;
-        self.retrying = None;
         self.answering = Answering::default();
-        self.expanded = Rc::default();
-        self.open_turns.clear();
-        self.open_groups.clear();
-        self.fetched.clear();
-        self.requested.clear();
-        self.live_output.clear();
         self.set_rows(cx);
         cx.notify();
     }
 
     /// The active thread's context usage, if the provider reported it.
     pub(crate) fn context_usage(&self) -> Option<&tern_conversation::context::ContextUsage> {
-        self.context.as_ref()
+        self.conversation.context_usage()
     }
 
     /// The agent's newest task list in the open thread, for the thread panel.
     pub(crate) fn task_list(&self) -> Option<Vec<tern_protocol::thread::PlanStep>> {
         self.open.as_ref()?;
-        self.thread.task_list().map(<[_]>::to_vec)
+        self.conversation.thread.task_list().map(<[_]>::to_vec)
     }
 
     pub fn apply(&mut self, thread: &ThreadId, item: ThreadStreamItem, cx: &mut Context<Self>) {
@@ -727,18 +656,20 @@ impl ThreadView {
         }
         let _span = crate::perf::span("thread item");
         let snapshot = matches!(item, ThreadStreamItem::Snapshot { .. });
-        self.thread.apply(item);
-        if !self.thread.is_working() {
+        let conversation = &mut self.conversation;
+        conversation.thread.apply(item);
+        if !conversation.thread.is_working() {
             self.stopping = false;
         }
         // What was given for a request that no longer waits is of no more use.
-        let pending: HashSet<RuntimeRequestId> = self
+        let pending: HashSet<RuntimeRequestId> = conversation
             .thread
-            .pending_approvals(self.locale)
+            .pending_approvals(conversation.locale)
             .into_iter()
             .map(|approval| approval.request_id.clone())
             .chain(
-                self.thread
+                conversation
+                    .thread
                     .pending_questions()
                     .into_iter()
                     .map(|pending| pending.request_id.clone()),
@@ -748,34 +679,27 @@ impl ThreadView {
         self.answering.retain(&pending);
         if snapshot {
             self.set_rows(cx);
-            crate::perf::mark_with(|| format!("thread snapshot, {} rows", self.rows.len()));
+            crate::perf::mark_with(|| {
+                format!("thread snapshot, {} rows", self.conversation.rows().len())
+            });
         } else {
-            self.rows_stale = true;
+            self.conversation.stale = true;
         }
         cx.notify();
     }
 
     /// Rebuilds the rows after the stream items that arrived together.
     pub fn flush_rows(&mut self, cx: &mut Context<Self>) {
-        if self.rows_stale {
+        if self.conversation.stale {
             self.set_rows(cx);
         }
     }
 
     pub fn close(&mut self, thread: &ThreadId, reason: String, cx: &mut Context<Self>) {
         if self.open.as_ref() == Some(thread) {
-            self.closed = Some(reason.into());
+            self.conversation.closed = Some(reason.into());
             cx.notify();
         }
-    }
-
-    fn render_placeholder(
-        &self,
-        icon: Lucide,
-        text: impl Into<SharedString>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        look::empty_state(icon, text, None, cx).into_any_element()
     }
 }
 
@@ -796,33 +720,25 @@ impl Render for ThreadView {
         menu::sync(self, window, cx);
         self.sync_placeholder(window, cx);
         self.prepare_questions();
-        let t = t(cx);
+        let width = column_width(cx);
         // A message just sent shows at once, before the thread has loaded
         // or, for a new thread, before it exists.
-        let conversation = self.sending_here()
-            || (!matches!((&self.open, &self.draft), (None, Some(_)))
-                && self.thread.projection.is_some()
-                && !self.rows.is_empty());
-        let body = if conversation {
-            self.render_conversation(cx)
-        } else if let (None, Some(draft)) = (&self.open, &self.draft) {
-            let text = match draft {
-                NewThread::InProject(project) => (t.start_thread_in)(project),
-                NewThread::Subagent { title, .. } => (t.start_subagent_of)(title),
-            };
-            self.render_placeholder(Lucide::MessagesSquare, text, cx)
-        } else if self.thread.projection.is_none() {
-            // The stream's first item is the snapshot, so this lasts a moment.
-            match &self.closed {
-                Some(_) => self.render_placeholder(Lucide::CircleAlert, t.thread_not_loaded, cx),
-                None => div().into_any_element(),
+        let blank = match (&self.open, &self.draft) {
+            _ if self.sending_here() => None,
+            (None, Some(NewThread::InProject(project))) => Some(Blank::NewThread(project)),
+            (None, Some(NewThread::Subagent { title, .. })) => Some(Blank::NewSubagent(title)),
+            _ => self.conversation.blank(),
+        };
+        let body = match blank {
+            Some(blank) => blank::blank(blank, cx),
+            None => {
+                let this = cx.entity();
+                let painter = self.pages.render_painter(&this, cx);
+                conversation::body(self, width, painter, cx)
             }
-        } else {
-            self.render_placeholder(Lucide::MessagesSquare, t.no_messages_yet, cx)
         };
 
         self.tick_while_working(cx);
-        let width = column_width(cx);
         v_flex()
             .id("thread-view")
             .group(tern_composer_view::attachments::drop_group())
@@ -831,7 +747,7 @@ impl Render for ThreadView {
             .min_h_0()
             .on_action(
                 cx.listener(|this, _: &gpui_kit::component::input::Escape, window, cx| {
-                    if this.find_open() {
+                    if this.conversation.find_open() {
                         this.close_find(window, cx);
                     } else {
                         cx.propagate();
@@ -851,18 +767,12 @@ impl Render for ThreadView {
                     .child(body)
                     .children(self.render_find_bar(window, cx)),
             )
-            .when_some(self.closed.clone(), |this, reason| {
-                this.child(in_lane(
-                    div()
-                        .flex_none()
-                        .px_4()
-                        .py_2()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(reason),
-                    width,
-                ))
-            })
+            .children(
+                self.conversation
+                    .closed
+                    .clone()
+                    .map(|reason| blank::closed_line(reason, width, cx)),
+            )
             // The conversation's rows sit in the list's 12px gutters, so the
             // composer keeps the same room and its edges line up with theirs.
             .child(

@@ -29,7 +29,10 @@ impl ThreadView {
     /// typed, nothing running, and messages held, as upstream's
     /// `canResume && !hasSendableContent`.
     pub(super) fn shows_resume(&self, empty: bool) -> bool {
-        empty && self.queued_edit.is_none() && !self.working() && self.thread.queue_held()
+        empty
+            && self.queued_edit.is_none()
+            && !self.working()
+            && self.conversation.thread.queue_held()
     }
 
     /// Why queued messages cannot be edited now, if they cannot: an open
@@ -52,6 +55,7 @@ impl ThreadView {
             return;
         }
         let Some(text) = self
+            .conversation
             .thread
             .queued_messages()
             .into_iter()
@@ -81,7 +85,7 @@ impl ThreadView {
             composer.set_selected_range(end..end, cx);
         });
         self.composer.focus_handle(cx).focus(window, cx);
-        self.remeasure_queue(cx);
+        self.conversation.remeasure_queue(cx);
         cx.notify();
     }
 
@@ -89,7 +93,7 @@ impl ThreadView {
     pub(super) fn cancel_queued_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(edit) = self.queued_edit.take() {
             self.hold(edit.cancel());
-            self.remeasure_queue(cx);
+            self.conversation.remeasure_queue(cx);
             cx.notify();
         }
     }
@@ -107,13 +111,17 @@ impl ThreadView {
             return;
         };
         let text = self.composer.read(cx).value().to_string();
-        let (command, held) = edit.save(self.open.clone(), &self.thread.queued_messages(), &text);
+        let (command, held) = edit.save(
+            self.open.clone(),
+            &self.conversation.thread.queued_messages(),
+            &text,
+        );
         if let Some(command) = command {
             self.command_error = None;
             cx.emit(ThreadViewEvent::Dispatch(command));
         }
         self.hold(held);
-        self.remeasure_queue(cx);
+        self.conversation.remeasure_queue(cx);
         cx.notify();
     }
 
@@ -123,7 +131,7 @@ impl ThreadView {
     pub(super) fn end_stale_queued_edit(&mut self, cx: &mut Context<Self>) {
         let Some(edit) = self
             .queued_edit
-            .take_if(|edit| !edit.waits_in(&self.thread.queued_messages()))
+            .take_if(|edit| !edit.waits_in(&self.conversation.thread.queued_messages()))
         else {
             return;
         };
@@ -150,13 +158,14 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         let last = self
+            .conversation
             .thread
             .queued_messages()
             .last()
             .map(|message| message.run.clone());
         match last {
             Some(run) if self.queued_edit.is_none() && self.edit_blocked(cx).is_none() => {
-                self.queue_show_all = true;
+                self.conversation.queue_show_all = true;
                 self.begin_queued_edit(run, window, cx);
             }
             _ => cx.propagate(),
@@ -167,6 +176,7 @@ impl ThreadView {
     /// `thread.steerQueuedMessage` does, when it can go.
     pub fn steer_next(&mut self, cx: &mut Context<Self>) {
         let first = self
+            .conversation
             .thread
             .queued_messages()
             .first()
@@ -182,7 +192,7 @@ impl ThreadView {
         let Some(thread) = self.open.clone() else {
             return;
         };
-        let queued = self.thread.queued_messages();
+        let queued = self.conversation.thread.queued_messages();
         let Some(message) = queued.iter().find(|message| message.run == run) else {
             return;
         };
@@ -206,18 +216,7 @@ impl ThreadView {
 
     pub(super) fn has_queued_rows(&self) -> bool {
         self.outbox.queued(self.shown_thread()).next().is_some()
-            || !self.thread.queued_messages().is_empty()
-    }
-
-    /// Local changes to the queue can change the footer's height before the
-    /// next server update.
-    fn remeasure_queue(&self, cx: &mut Context<Self>) {
-        if matches!(self.rows.last(), Some(Row::Queue)) {
-            let end = self.rows.len();
-            self.scroller.update(cx, |scroller, cx| {
-                scroller.remeasure_items(end - 1..end, cx);
-            });
-        }
+            || !self.conversation.thread.queued_messages().is_empty()
     }
 
     /// The messages waiting behind the run in the timeline footer.
@@ -237,12 +236,12 @@ impl ThreadView {
             })
             .collect();
         let queue = queue::Queue {
-            queued: self.thread.queued_messages(),
+            queued: self.conversation.thread.queued_messages(),
             sending,
-            show_all: self.queue_show_all,
+            show_all: self.conversation.queue_show_all,
             editing: self.queued_edit.as_ref().map(|edit| edit.run().clone()),
             blocked: self.edit_blocked(cx),
-            open: &self.queue_open,
+            open: &self.conversation.queue_open,
             steer_shortcut: keymap::symbols_for("thread.steerQueuedMessage", cx),
             edit_shortcut: keymap::symbols_for("thread.editQueuedMessage", cx),
         };
@@ -269,17 +268,13 @@ impl queue::Host for ThreadView {
     }
 
     fn toggle_queued_fold(&mut self, run: &RunId, cx: &mut Context<Self>) {
-        if !self.queue_open.remove(run) {
-            self.queue_open.insert(run.clone());
-            self.scroller.read(cx).pause_following_tail();
-        }
-        self.remeasure_queue(cx);
+        self.conversation.toggle_queued(run, cx);
         cx.notify();
     }
 
     fn toggle_show_all(&mut self, cx: &mut Context<Self>) {
-        self.queue_show_all = !self.queue_show_all;
-        self.remeasure_queue(cx);
+        self.conversation.queue_show_all = !self.conversation.queue_show_all;
+        self.conversation.remeasure_queue(cx);
         cx.notify();
     }
 

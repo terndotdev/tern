@@ -9,7 +9,8 @@ impl ThreadView {
     /// Tells the pages which rows show one, as the rows change.
     pub(super) fn load_pages(&mut self, cx: &mut Context<Self>) {
         let rows = self
-            .rows
+            .conversation
+            .rows()
             .iter()
             .enumerate()
             .filter_map(|(at, row)| match row {

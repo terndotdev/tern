@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tern_protocol::ids::{ThreadId, TurnItemId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage, ThreadStreamItem};
 
-use super::super::{ThreadView, ThreadViewEvent};
+use super::super::{ThreadView, ThreadViewEvent, conversation};
 
 /// Prompts named `{name}-{n}` for `n` in `range`, each `lines` lines long.
 fn prompts(name: &str, range: std::ops::Range<usize>, lines: usize) -> Vec<Value> {
@@ -100,7 +100,7 @@ fn answer(
 }
 
 fn shows_status(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> bool {
-    view.update(cx, |view, cx| view.render_older_status(cx).is_some())
+    view.update(cx, |view, cx| view.conversation.older_status(cx).is_some())
 }
 
 #[gpui_kit::test]
@@ -125,7 +125,7 @@ fn a_short_newest_page_fills_with_earlier_pages_one_at_a_time(cx: &mut TestAppCo
     );
     assert_eq!(*asked.borrow(), ["c1", "c2"]);
 
-    let scroller = view.read_with(cx, |view, _| view.scroller.clone());
+    let scroller = view.read_with(cx, |view, _| view.conversation.scroller().clone());
     scroller.read_with(cx, |state, _| {
         assert!(!state.falls_short());
         // The view stayed at the newest message.
@@ -151,13 +151,13 @@ fn a_page_that_failed_waits_for_the_retry(cx: &mut TestAppContext) {
     answer(&view, "c1", Err("offline".into()), cx);
     assert!(shows_status(&view, cx));
     // The rows still fall short, and a new layout does not ask again.
-    let scroller = view.read_with(cx, |view, _| view.scroller.clone());
+    let scroller = view.read_with(cx, |view, _| view.conversation.scroller().clone());
     scroller.update(cx, |state, cx| state.remeasure(cx));
     cx.run_until_parked();
     assert!(scroller.read_with(cx, |state, _| state.falls_short()));
     assert_eq!(*asked.borrow(), ["c1"]);
     // The button asks once more.
-    view.update(cx, |view, cx| view.load_older(cx));
+    view.update(cx, conversation::load_older);
     cx.run_until_parked();
     assert_eq!(*asked.borrow(), ["c1", "c1"]);
 }
@@ -195,7 +195,8 @@ fn shown(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
     use tern_conversation_view::rows::Row;
     use tern_conversation_view::steps::GroupShape;
     view.read_with(cx, |view, _| {
-        view.rows
+        view.conversation
+            .rows()
             .iter()
             .map(|row| match row {
                 Row::Message { id, .. } => id.to_string(),
@@ -309,7 +310,7 @@ fn what_a_turn_changed_shows_after_its_last_row_folded_or_open(cx: &mut TestAppC
         shown(&view, cx),
         ["u1", "turn open=false", "a1", "1 files", "u2"]
     );
-    view.update(cx, |view, cx| view.toggle_turn("run-1".into(), cx));
+    view.update(cx, |view, cx| conversation::toggle_turn(view, "run-1", cx));
     assert_eq!(
         shown(&view, cx),
         [
@@ -334,7 +335,7 @@ fn a_running_command_shows_its_output_as_it_streams(cx: &mut TestAppContext) {
     running["item"]["exitCode"] = json!(null);
     let (view, _asked, _subscription, cx) = thread(cx, vec![running], None);
     let output = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, _| match &view.rows[..] {
+        view.read_with(cx, |view, _| match &view.conversation.rows()[..] {
             [Row::Work(group)] => match &group.steps[0].detail {
                 Some(StepDetail::Command { output, .. }) => {
                     output.as_ref().map(|output| output.text.to_string())

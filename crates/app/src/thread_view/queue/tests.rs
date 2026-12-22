@@ -70,8 +70,11 @@ fn thread(
 fn long_queued_rows_follow_the_tail_and_leave_room_to_read_history(cx: &mut TestAppContext) {
     let (view, cx) = thread(cx, history(28), 4);
     let (scroller, footer) = view.read_with(cx, |view, _| {
-        assert!(matches!(view.rows.last(), Some(Row::Queue)));
-        (view.scroller.clone(), view.rows.len() - 1)
+        assert!(matches!(view.conversation.rows().last(), Some(Row::Queue)));
+        (
+            view.conversation.scroller().clone(),
+            view.conversation.rows().len() - 1,
+        )
     });
     scroller.read_with(cx, |state, _| {
         assert!(state.is_following_tail());
@@ -113,8 +116,8 @@ fn long_queued_rows_follow_the_tail_and_leave_room_to_read_history(cx: &mut Test
 fn alternate_send_waits_for_ime_composition(cx: &mut TestAppContext) {
     let (view, cx) = thread(cx, Vec::new(), 1);
     view.update_in(cx, |view, window, cx| {
-        view.thread.projection.as_mut().unwrap().runs[0].status = RunStatus::Running;
-        assert!(view.thread.run_under_way());
+        view.conversation.thread.projection.as_mut().unwrap().runs[0].status = RunStatus::Running;
+        assert!(view.conversation.thread.run_under_way());
         view.focus_composer(window, cx);
         view.composer.update(cx, |composer, cx| {
             composer.replace_and_mark_text_in_range(None, "한", Some(1..1), window, cx);
@@ -146,7 +149,7 @@ fn a_long_server_message_can_expand_and_collapse_again(cx: &mut TestAppContext) 
     history[1]["item"]["createdBy"] = json!("agent");
     history[1]["item"]["creationSource"] = json!("server");
     let (view, cx) = thread(cx, history, 0);
-    let scroller = view.read_with(cx, |view, _| view.scroller.clone());
+    let scroller = view.read_with(cx, |view, _| view.conversation.scroller().clone());
     let bounds = |cx: &mut VisualTestContext, index| {
         scroller.read_with(cx, |state, _| state.item_bounds(index).unwrap())
     };
@@ -183,7 +186,7 @@ fn reassigning_alternate_send_frees_the_secondary_enter(cx: &mut TestAppContext)
     let (view, cx) = thread(cx, Vec::new(), 1);
     let sent = Rc::new(RefCell::new(Vec::new()));
     view.update(cx, |view, cx| {
-        view.thread.projection.as_mut().unwrap().runs[0].status = RunStatus::Running;
+        view.conversation.thread.projection.as_mut().unwrap().runs[0].status = RunStatus::Running;
         let sent = sent.clone();
         cx.subscribe_self(move |_, event: &super::super::ThreadViewEvent, _| {
             if let super::super::ThreadViewEvent::Send(

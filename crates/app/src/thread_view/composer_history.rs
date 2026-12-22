@@ -29,7 +29,7 @@ impl ThreadView {
             down,
             &self.composer,
             &self.attachments,
-            || sent_prompts(&self.rows),
+            || sent_prompts(self.conversation.rows()),
             window,
             cx,
         );
