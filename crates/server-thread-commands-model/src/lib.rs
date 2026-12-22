@@ -4,8 +4,10 @@
 //! (`threads::settlement`), whether a usage-limited thread is armed or resumed
 //! (`threads::limit_recovery`), what a delegated task's request, progress, result and delivery
 //! decide (`threads::delegation`), what a thread launch and its workspace preparation decide of
-//! what they read (`threads::launch`, `threads::workspace`), and what the thread tools agents
-//! call decide of what they read (`threads::agents`).
+//! what they read (`threads::launch`, `threads::workspace`), what the thread tools agents call
+//! decide of what they read (`threads::agents`), whether an agent may change a thread
+//! (`threads::metadata`), and what its new threads, issue links and pull request links decide
+//! (`threads::batch_creation`, `threads::issues`, `threads::pull_requests`).
 //!
 //! What these build on, from what a command decides (`threads::plan`) and what each thread
 //! command does from the state read for it (`threads::decide`) to the queue, the pull request

@@ -1,15 +1,16 @@
-//! Authority for GitHub issue writes and durable changes to a thread's issue links.
+//! Authority for GitHub issue writes and durable changes to a thread's issue links. Who may write
+//! and what a change does to the links is `tern-server-threads-model`'s `threads::issues`; this
+//! module checks the credentials, reads the threads, sessions and projects, and commits.
 
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use rusqlite::{Transaction, params};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tern_server_mcp::ThreadCaller;
+use tern_server_threads_model::threads::issues::{self as model, Snapshot};
 use tern_server_vcs::source_control::{IssueLinkMetadata, ProjectIssue};
-use tern_server_wire::schema::js_trim;
 
-use super::decide::{Plan, thread_event};
 use super::launch::commit_internal;
 use super::metadata::{UpdateError, authorize};
 use super::{Threads, thread};
@@ -36,17 +37,6 @@ pub struct IssueWriteAccess {
     pub thread_project_id: Option<String>,
 }
 
-fn same_issue(left: &Value, right: &Value) -> bool {
-    left["tracker"] == right["tracker"]
-        && ["host", "scope"].into_iter().all(|key| {
-            left[key]
-                .as_str()
-                .zip(right[key].as_str())
-                .is_some_and(|(a, b)| js_trim(a).eq_ignore_ascii_case(js_trim(b)))
-        })
-        && left["key"].as_str().map(js_trim) == right["key"].as_str().map(js_trim)
-}
-
 fn client_can_write(
     tx: &Transaction<'_>,
     session_id: &str,
@@ -71,60 +61,26 @@ fn authorize_write(
     project_id: &str,
     workspace_root: Option<&str>,
 ) -> rusqlite::Result<Result<(), UpdateError>> {
-    match &access.caller {
+    let allowed = match &access.caller {
         IssueCaller::Thread(owner) => {
             if !mcp.is_live(owner) {
-                return Ok(Err(UpdateError::new(
-                    "capability_denied",
-                    "The calling thread credential is no longer active.",
-                )));
+                return Ok(Err(model::credential_ended()));
             }
             if let Err(error) = authorize(tx, &owner.thread_id, &access.limit, Some(owner))? {
                 return Ok(Err(error));
             }
-            let Some(Ok(caller)) = thread::read(tx, &owner.thread_id)? else {
-                return Ok(Err(UpdateError::new(
-                    "thread_not_found",
-                    "The calling thread was not found.",
-                )));
-            };
-            if caller.text("interactionMode") != Some("default") {
-                return Ok(Err(UpdateError::new(
-                    "interaction_mode_escalation_denied",
-                    "GitHub issue writes require Default mode.",
-                )));
-            }
-            if caller.text("projectId") != access.thread_project_id.as_deref()
-                || caller
-                    .get("linkOrigin")
-                    .is_some_and(|origin| !origin.is_null())
-            {
-                return Ok(Err(UpdateError::new(
-                    "capability_denied",
-                    "This thread no longer has access to change GitHub issues.",
-                )));
-            }
+            let caller = thread::read(tx, &owner.thread_id)?;
+            model::thread_may_write(caller, access.thread_project_id.as_deref())
         }
         IssueCaller::Client { session_id } => {
             let now = thread::iso(tern_server_mcp::now_ms());
-            if !client_can_write(tx, session_id, &now, true)? {
-                return Ok(Err(UpdateError::new(
-                    "capability_denied",
-                    "This MCP client needs current source-control write access.",
-                )));
-            }
-            if access.limit.interaction_mode != "default" {
-                return Ok(Err(UpdateError::new(
-                    "interaction_mode_escalation_denied",
-                    "GitHub issue writes require Default mode.",
-                )));
-            }
+            model::client_may_write(client_can_write(tx, session_id, &now, true)?, &access.limit)
         }
-    }
-    if let Err(error) = check_project(tx, project_id, workspace_root)? {
+    };
+    if let Err(error) = allowed {
         return Ok(Err(error));
     }
-    Ok(Ok(()))
+    check_project(tx, project_id, workspace_root)
 }
 
 fn check_project(
@@ -139,14 +95,7 @@ fn check_project(
         params![project_id, workspace_root],
         |row| row.get::<_, bool>(0),
     )?;
-    Ok(if present {
-        Ok(())
-    } else {
-        Err(UpdateError::new(
-            "capability_denied",
-            "The project is unavailable or its workspace changed.",
-        ))
-    })
+    Ok(model::project_available(present))
 }
 
 fn change(
@@ -157,30 +106,23 @@ fn change(
     request: IssueChange,
 ) -> rusqlite::Result<Result<Value, UpdateError>> {
     let now = thread::iso(tern_server_mcp::now_ms());
-    let owner = match caller {
-        IssueCaller::Thread(owner) => {
-            if owner.thread_id != request.thread_id || !mcp.is_live(owner) {
-                return Ok(Err(UpdateError::new(
-                    "capability_denied",
-                    "The calling thread credential can no longer change these issue links.",
-                )));
-            }
-            Some(owner)
-        }
-        IssueCaller::Client { session_id } => {
-            if !client_can_write(tx, session_id, &now, false)? {
-                return Ok(Err(UpdateError::new(
-                    "capability_denied",
-                    "This MCP client no longer has write access.",
-                )));
-            }
-            None
-        }
+    let (owner, allowed) = match caller {
+        IssueCaller::Thread(owner) => (
+            Some(owner),
+            model::thread_may_link(&owner.thread_id, &request.thread_id, || mcp.is_live(owner)),
+        ),
+        IssueCaller::Client { session_id } => (
+            None,
+            model::client_may_link(client_can_write(tx, session_id, &now, false)?),
+        ),
     };
+    if let Err(error) = allowed {
+        return Ok(Err(error));
+    }
     if let Err(error) = authorize(tx, &request.thread_id, limit, owner)? {
         return Ok(Err(error));
     }
-    let Some(Ok(mut thread)) = thread::read(tx, &request.thread_id)? else {
+    let Some(Ok(thread)) = thread::read(tx, &request.thread_id)? else {
         return Ok(Err(UpdateError::new(
             "thread_not_found",
             "The thread was not found.",
@@ -192,59 +134,29 @@ fn change(
         params![request.issue.project_id(), request.issue.workspace_root()],
         |row| row.get::<_, bool>(0),
     )?;
-    if thread.text("projectId") != Some(&request.thread_project_id) || !bound {
-        return Ok(Err(UpdateError::new(
-            "capability_denied",
-            "The project or its workspace changed while resolving the issue.",
-        )));
+    if let Err(error) = model::resolved_in(&thread, &request.thread_project_id, bound) {
+        return Ok(Err(error));
     }
-
-    let mut result = request.issue.identity();
-    let links = match thread.get("issues") {
-        Some(Value::Array(links)) => links.as_slice(),
-        None => &[],
-        Some(_) => {
-            return Ok(Err(UpdateError::new(
-                "orchestration_error",
-                "The stored issue links are invalid.",
-            )));
-        }
-    };
-    let existing = links.iter().position(|link| same_issue(link, &result));
-    let (command, links) = if let Some(metadata) = request.metadata {
-        let url = request.requested_url.unwrap_or(metadata.url);
-        result["url"] = json!(url);
-        result["alreadyLinked"] = json!(existing.is_some());
-        if existing.is_some() {
-            return Ok(Ok(result));
-        }
-        let mut link = request.issue.identity();
-        link["url"] = json!(url);
-        link["source"] = json!("agent");
-        link["linkedAt"] = json!(now);
-        link["displayKey"] = json!(format!("#{}", result["key"].as_str().unwrap_or_default()));
-        link["title"] = json!(metadata.title);
-        let mut links = links.to_vec();
-        links.push(link);
-        ("thread.issue.link", links)
-    } else {
-        result["wasLinked"] = json!(existing.is_some());
-        let Some(index) = existing else {
-            if let Some(url) = request.requested_url {
-                result["url"] = json!(url);
-            }
-            return Ok(Ok(result));
-        };
-        let mut links = links.to_vec();
-        result["url"] = links.remove(index)["url"].clone();
-        ("thread.issue.unlink", links)
-    };
-    thread.set("issues", json!(links));
-    thread.set("updatedAt", json!(now));
-    let plan = thread_event("thread.issue-synced", &thread, &now).map(|event| Plan {
-        events: vec![event],
-        ..Plan::default()
+    let snapshot = request.metadata.map(|metadata| Snapshot {
+        url: metadata.url,
+        title: metadata.title,
     });
+    let changed = model::change(
+        &thread,
+        request.issue.identity(),
+        request.requested_url,
+        snapshot,
+        &now,
+    );
+    let (result, command, links) = match changed {
+        Ok(model::Change {
+            result,
+            links: Some((command, links)),
+        }) => (result, command, links),
+        Ok(unchanged) => return Ok(Ok(unchanged.result)),
+        Err(error) => return Ok(Err(error)),
+    };
+    let plan = model::synced(thread, links, &now);
     let command_id = format!("mcp:{}", uuid::Uuid::new_v4());
     Ok(
         commit_internal(tx, &command_id, &request.thread_id, command, plan)?
