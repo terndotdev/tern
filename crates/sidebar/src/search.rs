@@ -60,6 +60,25 @@ pub fn message_matches<'a>(
     listed
 }
 
+/// The threads to list for their messages under `query`: those of
+/// `searched`, the last search the server answered and what it found, once it
+/// is the one for `query`.
+pub fn found<'a>(
+    shell: &'a Shell,
+    query: &str,
+    searched: Option<&'a (String, Vec<ThreadSearchMatch>)>,
+) -> Vec<&'a ThreadShell> {
+    match (searched, server_query(query)) {
+        (Some((searched, matches)), Some(current)) if *searched == current => {
+            message_matches(shell, query, matches)
+                .into_iter()
+                .map(|(thread, _)| thread)
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
