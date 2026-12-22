@@ -7,9 +7,9 @@ use tern_sidebar::hover_card::{self as hover_facts, Checkout};
 use tern_sidebar::rows::{self, Listed};
 use tern_sidebar::{View, width};
 use tern_sidebar_view::card::card_lines;
+use tern_sidebar_view::edge;
 use tern_sidebar_view::hover_card::{AgentModel, branch_label};
 use tern_sidebar_view::list::{self, Frame, HoverFacts, SidebarList};
-use tern_ui::resize::{NoDragImage, column_edge};
 
 use super::*;
 
@@ -47,10 +47,6 @@ pub(super) fn footer_row(shown: Shown) -> Option<FooterRow> {
         Shown::Settings => None,
     }
 }
-
-/// Dragged to resize the sidebar.
-#[derive(Clone)]
-pub(super) struct SidebarResize;
 
 impl Workspace {
     /// The width the sidebar has now, as dragged or as set.
@@ -208,8 +204,7 @@ impl Workspace {
         list::sidebar(self, frame, cx)
     }
 
-    /// The sidebar's right edge, drawn after the pane beside it so presses on
-    /// its overlap stop here before reaching what lies on either side.
+    /// The sidebar's right edge.
     pub(super) fn render_sidebar_edge(
         &self,
         window: &Window,
@@ -217,15 +212,11 @@ impl Workspace {
     ) -> Stateful<Div> {
         let width = self.sidebar_width(window, cx);
         let dragging = self.dragged_sidebar_width.is_some();
-        column_edge("sidebar-edge", dragging, cx)
-            .left(px(width - 3.))
-            .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| NoDragImage))
-            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                if event.click_count() == 2 {
-                    this.dragged_sidebar_width = None;
-                    prefs::set_sidebar_width(width::DEFAULT, cx);
-                }
-            }))
+        let reset = |this: &mut Self, cx: &mut Context<Self>| {
+            this.dragged_sidebar_width = None;
+            prefs::set_sidebar_width(width::DEFAULT, cx);
+        };
+        edge::edge(width, dragging, reset, cx)
     }
 
     /// What shows in place of the conversation.

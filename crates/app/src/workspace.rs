@@ -48,6 +48,7 @@ use tern_sidebar::title::{self, Outcome};
 use tern_sidebar::undo::{self, Undos};
 use tern_sidebar::visits::{Visit, VisitTracker};
 use tern_sidebar::{ShellSidebar as _, pin_order, search};
+use tern_sidebar_view::edge::SidebarResize;
 use tern_sidebar_view::list::SidebarList;
 
 use crate::l10n::{self, t};
@@ -1972,11 +1973,11 @@ impl Render for Workspace {
                             cx.notify();
                         }))
                         .on_drag_move(cx.listener(
-                            |this, event: &DragMoveEvent<sidebar::SidebarResize>, window, cx| {
+                            |this, event: &DragMoveEvent<SidebarResize>, window, cx| {
                                 this.drag_sidebar_edge(event.event.position.x, window, cx)
                             },
                         ))
-                        .on_drop(cx.listener(|this, _: &sidebar::SidebarResize, window, cx| {
+                        .on_drop(cx.listener(|this, _: &SidebarResize, window, cx| {
                             this.end_sidebar_drag(window, cx)
                         }))
                         .on_drag_move(cx.listener(
