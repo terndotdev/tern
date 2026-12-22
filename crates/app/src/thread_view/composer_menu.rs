@@ -49,7 +49,7 @@ impl menu::Host for ThreadView {
     }
 
     fn opens_menu(&self) -> bool {
-        (self.open.is_some() || self.draft.is_some()) && !self.browsing_history()
+        (self.open.is_some() || self.draft.is_some()) && !self.composer_history.shows_sent()
     }
 
     fn menu_scope(&self, cx: &App) -> Scope {

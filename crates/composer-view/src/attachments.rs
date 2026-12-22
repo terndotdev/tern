@@ -1,8 +1,7 @@
 //! What is attached, at the top of the composer card, as upstream's
 //! `ComposerAttachmentStrip.tsx`: the images' thumbnails and the files'
 //! rows, each with its ×, and the card lit while files are dragged over the
-//! view. The thread view keeps what is attached, removes it and opens an
-//! image in the viewer; it gives them through [`Host`].
+//! view. The thread view opens an image in the viewer, through [`Host`].
 
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
@@ -14,7 +13,7 @@ use tern_core::label_text::composed;
 use tern_l10n::Locale;
 use tern_ui::look::{self, Lucide, Spinner};
 
-use crate::intake::Preview;
+use crate::intake::{self, Preview};
 use crate::text::t;
 
 /// A thumbnail's side in the composer, upstream's `size-16`.
@@ -22,9 +21,9 @@ const TILE: f32 = 64.;
 /// The group the whole view is, which a file dragged over lights the card for.
 const DROP_GROUP: &str = "thread-drop";
 
-/// The view the strip shows in: it removes an attachment, and opens the
-/// images that have a thumbnail in the viewer.
-pub trait Host: Sized + 'static {
+/// The view the strip shows in: it opens the images that have a thumbnail in
+/// the viewer.
+pub trait Host: intake::Host {
     /// What the viewer steps through: the images that have a thumbnail.
     type Gallery;
 
@@ -39,9 +38,6 @@ pub trait Host: Sized + 'static {
         index: usize,
         view: &WeakEntity<Self>,
     ) -> Stateful<Div>;
-
-    /// Removes the attachment `id`, as its × does, with its chip.
-    fn remove_attachment(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>);
 }
 
 /// What is attached, as upstream's `ComposerAttachmentMediaRow` and
@@ -205,9 +201,9 @@ fn remove_button<V: Host>(staged: &Staged<Preview>, cx: &mut Context<V>) -> impl
         .cursor_pointer()
         .child(Icon::new(Lucide::X).size_3())
         .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-        .on_click(cx.listener(move |this, _, window, cx| {
+        .on_click(cx.listener(move |view: &mut V, _, window, cx| {
             cx.stop_propagation();
-            this.remove_attachment(&id, window, cx);
+            intake::remove(view, &id, window, cx);
         }))
 }
 
@@ -271,9 +267,9 @@ fn file<V: Host>(
                 Lucide::X,
                 (t.remove_named)(&staged.name),
             )
-            .on_click(cx.listener(move |this: &mut V, _, window, cx| {
+            .on_click(cx.listener(move |view: &mut V, _, window, cx| {
                 cx.stop_propagation();
-                this.remove_attachment(&id, window, cx)
+                intake::remove(view, &id, window, cx)
             })),
         )
 }

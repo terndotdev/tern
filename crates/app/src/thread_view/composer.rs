@@ -158,7 +158,7 @@ impl ThreadView {
             }
             None => return,
         };
-        self.composer_history = None;
+        self.composer_history.clear();
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         self.command_error = None;
@@ -235,7 +235,7 @@ impl ThreadView {
             items,
             message,
         };
-        self.composer_history = None;
+        self.composer_history.clear();
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         self.command_error = None;
@@ -455,7 +455,6 @@ impl ThreadView {
             .map(|controls| controls(cx))
             .unwrap_or_default();
         let composer = card::Composer {
-            field: &self.composer,
             link_hover: self.composer_link_hover.clone(),
             somewhere: self.can_attach(),
             stopping: self.stopping,
@@ -552,10 +551,6 @@ impl card::Host for ThreadView {
 
     fn send_clicked(&mut self, modifiers: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
         self.send_with(keymap::primary_modifier(modifiers), window, cx)
-    }
-
-    fn pick_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        ThreadView::pick_attachments(self, window, cx);
     }
 
     fn continues_lists(cx: &App) -> bool {

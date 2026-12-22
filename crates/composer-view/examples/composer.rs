@@ -6,7 +6,9 @@
 //! in the app: typing `@`, `/` or `$` opens the menu and the keys work it,
 //! Shift+Enter goes on with a Markdown list, Right Arrow and Escape take and
 //! put away the suggestion, holding ⌘ (Ctrl on Linux) flips what a message
-//! does during a run, and Cmd-V of copied files or an image attaches them.
+//! does during a run, Up and Down browse what was sent, and the + button,
+//! Cmd-V of copied files or an image, and files dropped on the window attach
+//! them.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -20,7 +22,8 @@ use gpui_kit::*;
 use tern_composer::composer_attachments::{ComposerAttachments, Staged};
 use tern_composer::dispatch::{self, FollowUp};
 use tern_composer_view::card::{self, Composer, Follow, SendButton, Sending};
-use tern_composer_view::intake::{self, Preview, Source};
+use tern_composer_view::history::History;
+use tern_composer_view::intake::{self, Intake, Preview};
 use tern_composer_view::menu::{self, Menu, Scope};
 use tern_composer_view::text::t;
 use tern_composer_view::{attachments, field, testing};
@@ -62,6 +65,11 @@ struct Example {
     link_hover: Rc<Cell<bool>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     attachments: ComposerAttachments<Preview>,
+    /// Why the last file was turned away.
+    attach_error: Option<SharedString>,
+    /// What was sent, the oldest first, and where the user browses it.
+    sent: Vec<SharedString>,
+    history: History,
     /// Whether the suggested prompt was put away.
     dismissed: bool,
     placeholder: SharedString,
@@ -77,6 +85,7 @@ impl Example {
                 InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
                 // An attachment leaves with its chip.
                 InputEvent::Change => {
+                    this.history.text_changed();
                     let text = field.read(cx).value();
                     this.attachments.reconcile(&text);
                     cx.notify();
@@ -93,6 +102,12 @@ impl Example {
             link_hover: Rc::default(),
             bounds: Rc::default(),
             attachments: ComposerAttachments::default(),
+            attach_error: None,
+            sent: vec![
+                "Sum the totals.".into(),
+                "Now round them,\nand test it.".into(),
+            ],
+            history: History::default(),
             dismissed: false,
             placeholder: SharedString::default(),
             stopping: false,
@@ -108,6 +123,9 @@ impl Example {
         self.stopping = false;
         self.dismissed = false;
         self.menu.reset();
+        self.history.clear();
+        self.attach_error = (scene == Scene::Attachments)
+            .then(|| "scan.tiff is not an image type a provider takes".into());
         self.attachments = match scene {
             Scene::Attachments => testing::attachments(),
             Scene::Images => testing::images(),
@@ -129,11 +147,17 @@ impl Example {
         cx.notify();
     }
 
-    /// Empties the composer, as sending what it holds does.
+    /// Keeps what the composer holds as sent, and empties it.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.field.read(cx).value();
+        if !text.trim().is_empty() {
+            self.sent.push(text);
+        }
+        self.history.clear();
         self.field
             .update(cx, |field, cx| field.set_value("", window, cx));
         self.attachments = ComposerAttachments::default();
+        self.attach_error = None;
         cx.notify();
     }
 
@@ -193,23 +217,32 @@ impl attachments::Host for Example {
     fn viewable(tile: Stateful<Div>, _: &(), _: usize, _: &WeakEntity<Self>) -> Stateful<Div> {
         tile
     }
-
-    fn remove_attachment(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
-        self.attachments.remove(id);
-        cx.notify();
-    }
 }
 
 impl intake::Host for Example {
-    /// Reads each of `sources` at once, as the example's are small.
-    fn attach(&mut self, sources: Vec<Source>, _: &mut Window, cx: &mut Context<Self>) {
-        for source in sources {
-            let name = source.name();
-            let id = self.attachments.begin(&name, false).id.clone();
-            let (result, preview) = intake::prepare(&name, source);
-            self.attachments.finish(&id, result, preview);
-        }
-        cx.notify();
+    fn field(&self) -> &Entity<TextareaState> {
+        &self.field
+    }
+
+    fn attachments(&mut self) -> &mut ComposerAttachments<Preview> {
+        &mut self.attachments
+    }
+
+    fn intake(&self) -> Intake {
+        Intake::Open
+    }
+
+    fn clear_errors(&mut self) {
+        self.attach_error = None;
+    }
+
+    fn set_attach_error(&mut self, reason: Option<SharedString>) {
+        self.attach_error = reason;
+    }
+
+    /// The example keeps no drafts.
+    fn put_away(&mut self, _: &str) -> Option<&mut Staged<Preview>> {
+        None
     }
 }
 
@@ -254,8 +287,15 @@ impl menu::Host for Example {
     /// The example has no model menu.
     fn open_model_menu(_: &mut Window, _: &mut Context<Self>) {}
 
-    /// It has no sent messages to browse either.
-    fn arrow(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) {}
+    fn arrow(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let sent = || self.sent.clone();
+        if self
+            .history
+            .browse(down, &self.field, &self.attachments, sent, window, cx)
+        {
+            cx.notify();
+        }
+    }
 }
 
 impl card::Host for Example {
@@ -280,10 +320,6 @@ impl card::Host for Example {
 
     fn send_clicked(&mut self, _: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
         self.send(window, cx);
-    }
-
-    fn pick_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(Scene::Attachments, window, cx);
     }
 
     fn continues_lists(_: &App) -> bool {
@@ -312,8 +348,6 @@ impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         menu::sync(self, window, cx);
         self.sync_placeholder(window, cx);
-        let attach_error = (self.scene == Scene::Attachments)
-            .then(|| SharedString::from("scan.tiff is not an image type a provider takes"));
         let command_error = (self.scene == Scene::Question).then(|| {
             (
                 Attempt::Message,
@@ -323,7 +357,6 @@ impl Render for Example {
         let queue_notice = (self.scene == Scene::Running)
             .then(|| SharedString::from("The message you were editing was already sent."));
         let composer = Composer {
-            field: &self.field,
             link_hover: self.link_hover.clone(),
             somewhere: true,
             stopping: self.stopping,
@@ -337,7 +370,7 @@ impl Render for Example {
             bounds: self.bounds.clone(),
             notice: None,
             queue_notice,
-            attach_error,
+            attach_error: self.attach_error.clone(),
             command_error,
         };
         let composer = card::composer(
@@ -361,9 +394,13 @@ impl Render for Example {
             .p_4()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .group(attachments::drop_group())
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                intake::drop_files(this, paths, window, cx)
+            }))
             .child(h_flex().gap_1().flex_wrap().children(buttons))
             .child(div().flex_1())
-            .child(div().group(attachments::drop_group()).child(composer))
+            .child(composer)
     }
 }
 

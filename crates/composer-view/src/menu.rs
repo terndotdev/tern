@@ -11,9 +11,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::input::{
-    Enter, Escape, IndentInline, InlineToken, MoveDown, MoveUp, TextareaState,
-};
+use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -23,6 +21,7 @@ use tern_protocol::project::{ProjectEntry, SearchEntriesResult};
 use tern_ui::look::{self, Lucide};
 
 use crate::catalog::{CatalogSource, CommandCatalog};
+use crate::chips;
 use crate::text::t;
 
 #[cfg(test)]
@@ -359,31 +358,15 @@ fn choose<V: Host>(
     cx: &mut Context<V>,
 ) {
     let field = view.menu().field.clone();
-    let text = field.read(cx).value().to_string();
     match row {
         Row::File(file) => {
-            let link = composer_menu::file_link(&file.path);
-            let token = InlineToken::new(file.path.clone(), link.clone())
-                .with_label(composer_menu::file_label(&file.path));
-            let range = trigger.range.clone();
-            let spaced = text[range.end..].starts_with(' ');
-            let end = range.start + link.len();
+            let token = chips::file_token(&file.path);
             field.update(cx, |field, cx| {
-                if field
-                    .replace_range_with_token(range, token, window, cx)
-                    .is_err()
-                {
-                    return;
-                }
-                if spaced {
-                    field.set_selected_range(end + 1..end + 1, cx);
-                } else {
-                    field.set_selected_range(end..end, cx);
-                    field.insert(" ", window, cx);
-                }
+                chips::put(field, trigger.range, token, window, cx)
             });
         }
         Row::Command(item) => {
+            let text = field.read(cx).value();
             let replacement = item.action.text().unwrap_or_default();
             let range = composer_menu::replacement_range(&text, &trigger, &replacement);
             field.update(cx, |field, cx| {

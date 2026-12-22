@@ -11,7 +11,8 @@ use gpui_kit::*;
 use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::{self, Drafts};
 use tern_composer::queued_edit::QueuedEdit;
-use tern_composer_view::{menu, text as composer_text};
+use tern_composer_view::history::History;
+use tern_composer_view::{intake, menu, text as composer_text};
 use tern_conversation::mcp::{MutedNotices, Notices, sign_in_requests};
 use tern_conversation::questions::{self, ActiveQuestion, Answering};
 use tern_conversation::work_log;
@@ -119,7 +120,8 @@ pub struct ThreadView {
     live_output: LiveOutput,
     scroller: Entity<ScrollerState>,
     composer: Entity<TextareaState>,
-    composer_history: Option<composer_history::History>,
+    /// The sent prompts the user browses in the composer.
+    composer_history: History,
     /// The open thread as the shell has it, for the usage-limit notice.
     shell_thread: Option<tern_protocol::shell::ThreadShell>,
     /// Redraws the usage-limit notice when its reset or resume time comes.
@@ -386,9 +388,7 @@ impl ThreadView {
                     // An attachment follows its chip, and the send button
                     // whether there is anything to send.
                     InputEvent::Change => {
-                        if let Some(history) = &mut this.composer_history {
-                            history.edited = true;
-                        }
+                        this.composer_history.text_changed();
                         let text = this.composer.read(cx).value();
                         this.attachments.reconcile(&text);
                         // While a question waits, what is typed is its answer.
@@ -463,7 +463,7 @@ impl ThreadView {
             live_output: LiveOutput::default(),
             scroller,
             composer,
-            composer_history: None,
+            composer_history: History::default(),
             shell_thread: None,
             _limit_tick: None,
             command_error: None,
@@ -781,7 +781,7 @@ impl ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.composer_history.is_some() && self.active_question().is_some() {
+        if self.composer_history.is_open() && self.active_question().is_some() {
             self.finish_composer_history();
         }
         if let Some(text) = self.restore.take() {
@@ -841,7 +841,7 @@ impl Render for ThreadView {
             // Files dropped anywhere on the conversation are attached, as
             // upstream takes them.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.drop_files(paths, window, cx)
+                intake::drop_files(this, paths, window, cx)
             }))
             .child(
                 div()
