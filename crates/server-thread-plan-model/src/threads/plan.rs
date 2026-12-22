@@ -45,6 +45,33 @@ pub struct Plan {
     pub system: Vec<Event>,
 }
 
+/// The command an event of the server's own (`makeSystemEvent`) is named for: none.
+pub const SYSTEM_EVENT: &str = "";
+
+impl Plan {
+    /// Whether the command changes nothing of its thread, as a visit that finds everything read: its
+    /// receipt still records it, with nothing committed under it.
+    pub fn changes_nothing(&self) -> bool {
+        self.events.is_empty() && self.effects.is_empty()
+    }
+
+    /// The events in the order they are written, each with the command it is named for when that is
+    /// not the plan's own: the side chats' follow the command's own events, each named for the
+    /// command upstream derives for its thread, and the server's own come last.
+    pub fn written(&self) -> Vec<(&Event, Option<&str>)> {
+        let own = self.events.iter().map(|event| (event, None));
+        let side_chats = self.cascade.iter().flat_map(|cascade| {
+            cascade
+                .plan
+                .events
+                .iter()
+                .map(|event| (event, Some(cascade.command_id.as_str())))
+        });
+        let system = self.system.iter().map(|event| (event, Some(SYSTEM_EVENT)));
+        own.chain(side_chats).chain(system).collect()
+    }
+}
+
 /// A side chat a delete, archive or unarchive of its parent takes with it: the plan of the
 /// command upstream derives for it (`<command id>:side-chat:<thread id>`), whose events and
 /// effects that command and thread name. The receipt stays the parent command's.

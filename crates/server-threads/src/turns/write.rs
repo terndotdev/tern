@@ -16,12 +16,8 @@ use super::ids;
 use crate::db::Database;
 use crate::threads::thread::{self, iso};
 
+pub use tern_server_threads_model::threads::plan::SYSTEM_EVENT;
 pub use tern_server_threads_model::turns::domain::Domain;
-
-/// The `event_command_id` of an event a command commits whose id names no command, as
-/// upstream's `makeSystemEvent` writes one: the marker a delegated task's cancel commits with the
-/// child's Stop.
-pub const SYSTEM_EVENT: &str = "";
 
 /// Who wrote a set of events, which their ids and rows name.
 #[derive(Debug, Clone, Copy, Default)]

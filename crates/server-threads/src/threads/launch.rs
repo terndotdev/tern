@@ -596,14 +596,11 @@ pub(crate) fn commit_internal(
     plan: Result<Plan, Refusal>,
 ) -> rusqlite::Result<Result<i64, String>> {
     if let Some(receipt) = read_receipt(transaction, command_id)? {
-        return Ok(match receipt.status.as_str() {
-            "accepted" => Ok(receipt.result_sequence),
-            _ => Err(receipt.error.unwrap_or_default()),
-        });
+        return Ok(receipt.outcome());
     }
     let now = iso(Timestamp::now().as_millisecond());
     let message = match plan {
-        Ok(plan) if plan.events.is_empty() && plan.effects.is_empty() => {
+        Ok(plan) if plan.changes_nothing() => {
             let sequence = records::latest_sequence(transaction, thread_id)?;
             insert_receipt(
                 transaction,
@@ -843,16 +840,13 @@ impl Threads {
                 )
             })
         });
-        if pending_uploads && launch.thread_id.is_empty() {
-            let error = json!({
-                "name": "AttachmentClaimError",
-                "message": "Uploaded attachments need a thread id at launch.",
-            });
-            return Answer::Exit(Err(decided::launch_refusal(
-                &launch.command_id,
-                &launch.project_id,
-                error,
-            )));
+        if let Some(refusal) = decided::uploads_refusal(
+            &launch.command_id,
+            &launch.project_id,
+            &launch.thread_id,
+            pending_uploads,
+        ) {
+            return Answer::Exit(Err(refusal));
         }
         // The thread and message ids a launch names none of: those its receipt recorded, or new.
         let this = self.clone();
@@ -976,14 +970,12 @@ impl Threads {
             }
         }
         self.run_effects_later(&launch.thread_id);
-        let mut answer = Map::new();
-        answer.insert("threadId".into(), json!(launch.thread_id));
-        answer.insert("projection".into(), projection);
-        answer.insert("resumed".into(), json!(launched.replayed));
-        if launch.message.is_some() {
-            answer.insert("sequence".into(), json!(launched.sequence));
-        }
-        Answer::Exit(Ok(Value::Object(answer)))
+        Answer::Exit(Ok(decided::launched_answer(
+            &launch.thread_id,
+            projection,
+            launched.replayed,
+            launch.message.is_some().then_some(launched.sequence),
+        )))
     }
 
     /// The project's folder when it is the No project's, this base dir's `scratch`.
@@ -1012,7 +1004,7 @@ impl Threads {
                 let Some(receipt) = read_receipt(transaction, &launch.command_id)? else {
                     return Ok(None);
                 };
-                if receipt.status != "accepted" {
+                if !receipt.accepted() {
                     return Ok(Some(None));
                 }
                 let thread = thread::read(transaction, &receipt.thread_id)?;
@@ -1049,19 +1041,16 @@ impl Threads {
             }
             let mut thread_id = launch.thread_id.clone();
             if thread_id.is_empty() {
-                let receipt = read_receipt(transaction, &launch.command_id)?.filter(|receipt| {
-                    receipt.status == "accepted" && receipt.command_type == "thread.create"
-                });
-                thread_id = match receipt {
-                    Some(receipt) => {
-                        let thread =
-                            thread::read(transaction, &receipt.thread_id)?.and_then(Result::ok);
+                let receipt = read_receipt(transaction, &launch.command_id)?;
+                thread_id = match decided::recorded_thread(receipt) {
+                    Some(recorded) => {
+                        let thread = thread::read(transaction, &recorded)?.and_then(Result::ok);
                         if let Err(failure) =
                             decided::receipt_thread(thread.as_ref(), &launch.project_id)
                         {
                             return Ok(Err(failure));
                         }
-                        receipt.thread_id
+                        recorded
                     }
                     None => crate::turns::ids::allocate_thread(&launch.project_id),
                 };
@@ -1085,21 +1074,16 @@ impl Threads {
             };
             let receipt = read_receipt(transaction, &launch.command_id)?;
             let claim = match receipt {
-                Some(receipt) if receipt.status != "accepted" => {
-                    return Ok(Err(decided::previously_rejected(
-                        if launch.reuse {
-                            "update-thread"
-                        } else {
-                            "create-thread"
+                Some(receipt) => {
+                    let step = decided::claim_step(launch.reuse);
+                    match decided::replayed(step, &launch.command_id, receipt) {
+                        Ok(sequence) => Claim {
+                            sequence,
+                            replayed: true,
                         },
-                        &launch.command_id,
-                        receipt.error,
-                    )));
+                        Err(failure) => return Ok(Err(failure)),
+                    }
                 }
-                Some(receipt) => Claim {
-                    sequence: receipt.result_sequence,
-                    replayed: true,
-                },
                 None => {
                     // A new No project launch works in a folder of its own, which
                     // `scratch_folder` made; without one it would share the folder of them all.
@@ -1136,15 +1120,13 @@ impl Threads {
             if let Some(run) = command_run(transaction, &launch.command_id)? {
                 return Ok(Ok(Launched::with_run(claim.sequence, claim.replayed, run)));
             }
-            let message_command = format!("{}:initial-message", launch.command_id);
+            let message_command = decided::initial_message_command(&launch.command_id);
             let (sequence, replayed) = match read_receipt(transaction, &message_command)? {
-                Some(receipt) if receipt.status == "accepted" => (receipt.result_sequence, true),
                 Some(receipt) => {
-                    return Ok(Err(decided::previously_rejected(
-                        "dispatch-message",
-                        &message_command,
-                        receipt.error,
-                    )));
+                    match decided::replayed("dispatch-message", &message_command, receipt) {
+                        Ok(sequence) => (sequence, true),
+                        Err(failure) => return Ok(Err(failure)),
+                    }
                 }
                 None => {
                     // An agent's launch can land on a thread a concurrent launch made with broader

@@ -5,13 +5,15 @@
 //! what a delegated task's progress, result and delivery decide in `delegation`, what a thread
 //! launch and its workspace preparation decide of what they read in `launch` and `workspace`,
 //! what the thread tools agents call decide in `agents`, whether an agent may change a thread in
-//! `metadata`, and what its new threads, issue links and pull request links decide in
-//! `batch_creation`, `issues` and `pull_requests`. The invariants of the decisions these build on
-//! are `tern-server-thread-plan-model`'s.
+//! `metadata`, what its new threads, issue links and pull request links decide in
+//! `batch_creation`, `issues` and `pull_requests`, and what dispatching a command decides around
+//! it in `dispatch`. The invariants of the decisions these build on are
+//! `tern-server-thread-plan-model`'s.
 
 mod agents;
 mod batch_creation;
 mod delegation;
+mod dispatch;
 mod issues;
 mod launch;
 mod limit_recovery;

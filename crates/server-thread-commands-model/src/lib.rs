@@ -6,8 +6,10 @@
 //! decide (`threads::delegation`), what a thread launch and its workspace preparation decide of
 //! what they read (`threads::launch`, `threads::workspace`), what the thread tools agents call
 //! decide of what they read (`threads::agents`), whether an agent may change a thread
-//! (`threads::metadata`), and what its new threads, issue links and pull request links decide
-//! (`threads::batch_creation`, `threads::issues`, `threads::pull_requests`).
+//! (`threads::metadata`), what its new threads, issue links and pull request links decide
+//! (`threads::batch_creation`, `threads::issues`, `threads::pull_requests`), and what dispatching a
+//! command decides around it: its receipt's answer, its error and what follows it
+//! (`threads::dispatch`).
 //!
 //! What these build on, from what a command decides (`threads::plan`) and what each thread
 //! command does from the state read for it (`threads::decide`) to the queue, the pull request

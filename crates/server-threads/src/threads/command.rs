@@ -5,6 +5,8 @@
 use serde_json::{Map, Value};
 
 use crate::turns::intake::{self, Create, Message};
+use tern_server_threads_model::threads::dispatch::{Cause, Named, failed_error};
+use tern_server_wire::Answer;
 use tern_server_wire::schema::js_trim;
 
 /// A decoded command for one thread.
@@ -204,6 +206,25 @@ impl Command {
             Kind::PullRequestWatchChecksReopen => "thread.pull-request-watch.checks-reopen",
             Kind::PullRequestLinkSync(_) => "thread.pull-request-link.sync",
         }
+    }
+
+    /// As its receipt names it.
+    pub(crate) fn named(&self) -> Named<'_> {
+        Named {
+            command_id: &self.command_id,
+            command_type: self.kind_name(),
+            thread_id: &self.thread_id,
+        }
+    }
+
+    /// The error it fails with, and why.
+    pub(crate) fn cause(&self, why: Option<String>) -> Cause {
+        Cause::dispatch(&self.command_id, self.kind_name(), why.map(Value::String))
+    }
+
+    /// The answer when it fails before it is decided.
+    pub(crate) fn failed(&self, why: String) -> Answer {
+        Answer::Exit(Err(failed_error(&self.command_id, self.kind_name(), why)))
     }
 
     /// The message the command dispatches: a message's own, or the wake a watch sync sends.
