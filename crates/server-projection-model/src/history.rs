@@ -3,7 +3,9 @@
 //! results need, the subagents it names, and the page as `OrchestrationV2ThreadHistoryPage`
 //! encodes it.
 //!
-//! `tern-server-projection` reads the timeline index and the items and hands them in.
+//! `tern-server-projection` reads the timeline index (`index`) and the items and hands them in.
+
+pub mod index;
 
 use serde_json::{Map, Value, json};
 

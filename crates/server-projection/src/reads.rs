@@ -15,7 +15,7 @@ mod projection;
 mod records;
 
 pub use tern_server_projection_model::visibility;
-use tern_server_projection_model::{bounded, js, paging, wire};
+use tern_server_projection_model::{bounded, js, paging};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

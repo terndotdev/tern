@@ -5,6 +5,7 @@ mod answers;
 mod bounded;
 mod enrich;
 mod history;
+mod history_index;
 mod identity;
 mod js;
 mod legacy;
