@@ -13,7 +13,7 @@ until a rule says what it can break.
 
 It prints, as GitHub Actions takes outputs:
 
-  lint, bridge, macos    true or false: whether that job runs
+  lint, bridge, web, macos    true or false: whether that job runs
   node                   true or false: whether tern-server's tests that need
                          Node run, which they do when tern-server is affected or
                          the Claude adapter changed
@@ -55,6 +55,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # the ones that build crates run when a crate is selected.
 LINT = "lint"
 BRIDGE = "bridge"
+WEB = "web"
 # tern-server's tests that need Node (docs/ci.md, "Tests that need Node").
 NODE = "node"
 # The crate whose folder holds the path, and the crates that use it.
@@ -63,7 +64,7 @@ CRATE = "crate"
 WINDOWS = "windows"
 # Every crate on every platform.
 EVERY = "every"
-EVERYTHING = (LINT, BRIDGE, NODE, EVERY)
+EVERYTHING = (LINT, BRIDGE, WEB, NODE, EVERY)
 
 # The crate whose tests need Node and whose smoke run the bridge job makes.
 SERVER = "tern-server"
@@ -71,6 +72,9 @@ SERVER = "tern-server"
 # The first rule a path matches says what it needs. Patterns are fnmatch's,
 # where `*` also matches `/`.
 RULES = [
+    (("web/src/protocol/generated.ts",), (LINT, WEB)),
+    (("web/*", "assets/icons/tern-*.svg"), (WEB,)),
+    (("crates/protocol/schema/*",), (LINT, CRATE, WEB)),
     # Text and images no build reads, such as the README's screenshots.
     (
         ("docs/*", "*.md", "LICENSE", ".github/dependabot.yml", ".github/readme/*", ".gitignore"),
@@ -108,7 +112,6 @@ RULES = [
             "scripts/wire_compat.py",
             "scripts/wire_schema.py",
             "scripts/protocol-ts.py",
-            "web/src/protocol/generated.ts",
             # What agents run before a push, and the hook that points them at it.
             "scripts/verify",
             "scripts/cargo-slot",
@@ -203,6 +206,7 @@ def resolve(needs, changed, graph):
     windows = set(graph()) if every or WINDOWS in needs else crates
     return {
         "lint": LINT in needs,
+        "web": WEB in needs,
         "bridge": BRIDGE in needs or SERVER in crates,
         "node": NODE in needs or SERVER in crates,
         "windows-node": NODE in needs or SERVER in windows,
@@ -240,6 +244,7 @@ def outputs(selection, crates):
     flag = lambda value: "true" if value else "false"  # noqa: E731
     return [
         ("lint", flag(selection["lint"])),
+        ("web", flag(selection["web"])),
         ("bridge", flag(selection["bridge"])),
         ("macos", flag(selection["crates"] or selection["node"])),
         ("node", flag(selection["node"])),
@@ -265,6 +270,7 @@ def job_names(selection):
         ("windows-client-clippy", windows_client),
         ("windows-client-test", windows_client),
         ("windows-server", windows_server or selection["windows-node"]),
+        ("web", selection["web"]),
         ("bridge", selection["bridge"]),
     ]
     return [job for job, runs in jobs if runs]

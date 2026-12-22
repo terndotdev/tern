@@ -419,7 +419,7 @@ def left_to_ci(owned, others, changed, nextest, crates):
     skipped = []
     if changed:
         jobs = ci_jobs(owned, crates)
-        compiling = [job for job in jobs if job not in ("lint", "bridge")]
+        compiling = [job for job in jobs if job not in ("lint", "bridge", "web")]
         skipped.append({"what": "clippy and tests of the crates that use them", "jobs": compiling})
         skipped.append({"what": "code only another platform compiles", "jobs": compiling})
         if nextest:
@@ -428,6 +428,8 @@ def left_to_ci(owned, others, changed, nextest, crates):
             node = [job for job in compiling if job in ("server", "macos", "windows-server")]
             skipped.append({"what": "tern-server's tests that need Node", "jobs": node})
         skipped.append({"what": "colors, crate layers and the wire schema", "jobs": ["lint"]})
+        if "web" in jobs:
+            skipped.append({"what": "web client checks and build", "jobs": ["web"]})
         if "bridge" in jobs:
             skipped.append({"what": "tern-server started with the adapter", "jobs": ["bridge"]})
     groups = {}

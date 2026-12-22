@@ -56,7 +56,7 @@ tern runs the Codex, Claude Code and Antigravity installed on your computer, wit
 
 ## Code map
 
-Built with Rust and [GPUI](https://gpui.rs). The [Rust server](docs/server.md) manages threads, Git and terminals, and runs Codex and Antigravity. Claude Code runs through a [Node.js adapter](bridge/) on the [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk).
+Built with Rust and [GPUI](https://gpui.rs). The [Rust server](docs/server.md) manages threads, Git and terminals, and runs Codex and Antigravity. Claude Code runs through a [Node.js adapter](bridge/) on the [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk). The [web client](web/) uses React and TypeScript.
 
 [![tern code map](https://raw.githubusercontent.com/terndotdev/tern/crate-map/crate-map.svg)](https://raw.githubusercontent.com/terndotdev/tern/crate-map/crate-map.svg)
 
