@@ -7,6 +7,7 @@
 //! session, which authenticates with the configured credentials; a link it prints instead goes
 //! to the person as a browser step.
 
+use std::io::ErrorKind;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -23,6 +24,7 @@ use tokio::sync::oneshot;
 
 use super::catalog::{disposable, publish};
 use super::sessions::Failure;
+use super::settings::GOOGLE_TOKEN_FILES;
 use super::{Core, lock};
 use crate::auth::flow::{Complete, FlowTexts, Respond};
 use crate::auth::{Authenticator, FlowContext, SetupError};
@@ -37,6 +39,8 @@ const NO_RESPONSE: &str = "Antigravity has not reached Google after 30 seconds. 
 const UNREACHABLE: &str = "Antigravity could not reach Google. Check this machine's network connection, then start sign-in again.";
 const EXPIRED: &str = "Google sign-in expired. Start sign-in again.";
 const LOGOUT_FAILED: &str = "Antigravity sign-out failed. Try again.";
+const GOOGLE_LOGOUT_UNVERIFIED: &str =
+    "Antigravity could not confirm Google sign-out. Try again or update the provider.";
 const CODE_LINK_PREFIX: &str = "https://accounts.google.com/";
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(10);
 const FORWARDING_FAILED: &str = "Could not deliver the sign-in response. Start sign-in again.";
@@ -520,6 +524,10 @@ async fn code_login(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
 /// The sign-out's work: agy forgets the sign-in, then the account goes from the status.
 async fn logout(core: &Arc<Core>) -> Result<(), Failure> {
     ensure_current(core, "logout")?;
+    let managed_google = core.settings.managed_google();
+    if managed_google {
+        google_store_present(core).await?;
+    }
     let runtime = disposable(core, None).await?;
     let result = async {
         let initialized = runtime.runtime.initialize().await.map_err(Failure::Acp)?;
@@ -535,12 +543,47 @@ async fn logout(core: &Arc<Core>) -> Result<(), Failure> {
             .request("logout", json!({}))
             .await
             .map_err(Failure::Acp)?;
-        core.clear_account();
         Ok(())
     }
     .await;
     runtime.close().await;
-    result
+    result?;
+    if managed_google {
+        // agy can acknowledge logout even when it couldn't clear the store.
+        if google_store_present(core).await? {
+            return Err(Failure::setup("logout", GOOGLE_LOGOUT_UNVERIFIED));
+        }
+        ensure_current(core, "logout")?;
+    }
+    core.clear_account();
+    Ok(())
+}
+
+/// Walk the managed directories below the server's state root before looking up a token.
+/// A dangling link or a non-directory must not make a nested path appear absent.
+async fn google_store_present(core: &Core) -> Result<bool, Failure> {
+    let failed = || Failure::setup("logout", GOOGLE_LOGOUT_UNVERIFIED);
+    let root = &core.host.state_dir;
+    let directory = core.settings.profile.join("antigravity-acp");
+    let relative = directory.strip_prefix(root).map_err(|_| failed())?;
+    let mut current = root.clone();
+    for part in relative {
+        current.push(part);
+        match tokio::fs::symlink_metadata(&current).await {
+            Ok(metadata) if metadata.is_dir() => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            _ => return Err(failed()),
+        }
+    }
+    let mut present = false;
+    for name in GOOGLE_TOKEN_FILES {
+        match tokio::fs::symlink_metadata(directory.join(name)).await {
+            Ok(metadata) if metadata.is_file() => present = true,
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            _ => return Err(failed()),
+        }
+    }
+    Ok(present)
 }
 
 /// JavaScript's truthiness, which upstream's capability check reads.

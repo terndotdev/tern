@@ -115,6 +115,12 @@ fn user_home(environment: &HashMap<String, String>, home: &Path) -> PathBuf {
     set("HOME").map_or_else(|| home.to_path_buf(), PathBuf::from)
 }
 
+pub(super) const GOOGLE_TOKEN_FILES: [&str; 3] = [
+    "antigravity-oauth-token",
+    "antigravity-oauth-token-unified",
+    "antigravity-oauth-token-unified-session",
+];
+
 pub(super) enum GoogleStorage {
     Single(PathBuf),
     UnifiedOrMixed,
@@ -133,11 +139,7 @@ impl Settings {
             return None;
         }
         let mut storage = None;
-        for name in [
-            "antigravity-oauth-token",
-            "antigravity-oauth-token-unified",
-            "antigravity-oauth-token-unified-session",
-        ] {
+        for name in GOOGLE_TOKEN_FILES {
             let path = directory.join(name);
             match path.symlink_metadata() {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,

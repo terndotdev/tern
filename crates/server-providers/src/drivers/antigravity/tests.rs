@@ -76,7 +76,15 @@ for line in sys.stdin:
             print(json.dumps({"jsonrpc": "2.0", "id": message["id"],
                               "error": {"code": -32603, "message": "fake refusal"}}), flush=True)
             continue
-        os.remove(token)
+        if os.path.exists(os.path.join(home, "keep-logout-token")):
+            pass
+        elif os.path.exists(os.path.join(home, "truncate-logout-token")):
+            with open(token, "w"):
+                pass
+        else:
+            os.remove(token)
+            if os.path.exists(os.path.join(home, "link-after-logout")):
+                os.symlink("missing", token)
     elif method == "session/new":
         result = {"sessionId": "6f1c2a52-8a1e-4d7a-9c2b-1d2e3f4a5b6c", "configOptions": config(),
                   "modes": {"currentModeId": "default",

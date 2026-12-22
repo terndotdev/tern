@@ -91,6 +91,106 @@ async fn a_failed_sign_out_keeps_both_profiles_and_a_retry_only_signs_out_its_ow
 }
 
 #[tokio::test]
+async fn a_successful_acp_logout_requires_all_google_stores_to_be_absent() {
+    for (marker, name, remaining) in [
+        ("keep-logout-token", "antigravity-oauth-token", "original"),
+        ("truncate-logout-token", "antigravity-oauth-token", "empty"),
+        ("link-after-logout", "antigravity-oauth-token", "link"),
+        ("", "antigravity-oauth-token-unified", "synthetic"),
+        ("", "antigravity-oauth-token-unified-session", "synthetic"),
+    ] {
+        let fixture = Fixture::new();
+        let instance = fixture
+            .instance(json!({ "binaryPath": fixture.agy() }))
+            .await;
+        sign_in(&instance).await;
+        let snapshot = instance.snapshot();
+        let before = snapshot.get();
+        let profile = antigravity_instance(&instance).unwrap().profile_directory();
+        let directory = profile.join("antigravity-acp");
+        let token = directory.join("antigravity-oauth-token");
+        let original = std::fs::read(&token).unwrap();
+        let leftover = directory.join(name);
+        if marker.is_empty() {
+            std::fs::write(&leftover, remaining).unwrap();
+        } else {
+            std::fs::write(profile.join(marker), "").unwrap();
+        }
+
+        let flow = instance.auth().unwrap();
+        let error = flow.logout(no_sessions()).await.unwrap_err();
+        assert!(error.detail.contains("could not confirm Google sign-out"));
+        assert_eq!(fixture.count("acp:logout"), 1);
+        assert_eq!(flow.current()["phase"], "failed");
+        assert_eq!(snapshot.get()["auth"], before["auth"]);
+        assert_eq!(snapshot.get()["models"], before["models"]);
+        match remaining {
+            "link" => assert_eq!(std::fs::read_link(&leftover).unwrap(), Path::new("missing")),
+            "original" => assert_eq!(std::fs::read(&leftover).unwrap(), original),
+            "empty" => assert!(std::fs::read(&leftover).unwrap().is_empty()),
+            text => {
+                assert_eq!(std::fs::read_to_string(&leftover).unwrap(), text);
+                assert!(!token.exists());
+            }
+        }
+        instance.close();
+        snapshot.close();
+    }
+}
+
+#[tokio::test]
+async fn a_linked_token_cannot_send_acp_logout() {
+    let fixture = Fixture::new();
+    let instance = fixture
+        .instance(json!({ "binaryPath": fixture.agy() }))
+        .await;
+    sign_in(&instance).await;
+    let profile = antigravity_instance(&instance).unwrap().profile_directory();
+    let token = profile.join("antigravity-acp/antigravity-oauth-token");
+    let target = fixture.dir.path().join("preserved");
+    std::fs::rename(&token, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &token).unwrap();
+    let before = std::fs::read(&target).unwrap();
+    assert!(
+        instance
+            .auth()
+            .unwrap()
+            .logout(no_sessions())
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.count("acp:logout"), 0);
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+    assert!(token.is_symlink());
+    instance.close();
+    instance.snapshot().close();
+}
+
+#[tokio::test]
+async fn a_linked_managed_profile_cannot_send_acp_logout() {
+    let fixture = Fixture::new();
+    let instance = fixture
+        .instance(json!({ "binaryPath": fixture.agy() }))
+        .await;
+    sign_in(&instance).await;
+    let profile = antigravity_instance(&instance).unwrap().profile_directory();
+    let target = fixture.dir.path().join("linked-profile");
+    std::fs::rename(&profile, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &profile).unwrap();
+    let token = target.join("antigravity-acp/antigravity-oauth-token");
+    let before = std::fs::read(&token).unwrap();
+
+    let flow = instance.auth().unwrap();
+    let error = flow.logout(no_sessions()).await.unwrap_err();
+    assert!(error.detail.contains("could not confirm Google sign-out"));
+    assert_eq!(fixture.count("acp:logout"), 0);
+    assert_eq!(std::fs::read(&token).unwrap(), before);
+    assert_eq!(instance.snapshot().get()["auth"]["status"], "authenticated");
+    instance.close();
+    instance.snapshot().close();
+}
+
+#[tokio::test]
 async fn an_instance_retired_while_sessions_stop_cannot_sign_out_its_successor() {
     let fixture = Arc::new(Fixture::new());
     let config = json!({"setupMode": "managed", "binaryPath": fixture.agy()});
