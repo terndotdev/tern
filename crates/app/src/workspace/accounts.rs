@@ -16,7 +16,6 @@ use tern_providers::claude_add::{self as add, AddClaude, Choice, Phase};
 use tern_providers::claude_auto_switch::{
     AutoSwitching, Held, Late, Look, Reached, Rules, Run, Seen, Step, Why,
 };
-use tern_providers::claude_folders as folders;
 use tern_providers::claude_homes::{self, HomeWritten, Homes, Watched};
 use tern_providers::claude_sign_in;
 use tern_providers::claude_switch::{self as switching, Reason};
@@ -496,13 +495,7 @@ impl Workspace {
             .iter()
             .filter(|(key, _)| local_server::is_loopback(key.origin()))
             .find_map(|(_, server)| server.config.as_ref())
-            .and_then(|config| {
-                let instance = Service::Claude.default_instance();
-                provider_settings::run_binary(
-                    config.settings.provider_instances.get(instance),
-                    provider_settings::provider(&config.providers, instance),
-                )
-            })
+            .and_then(claude_homes::binary)
             .unwrap_or_else(|| "claude".to_owned())
     }
 
@@ -555,17 +548,8 @@ impl Workspace {
             let server = self.servers.active()?;
             let config = server.config.as_ref();
             let instance = Service::Claude.default_instance();
-            let saved = config.and_then(|config| config.settings.provider_instances.get(instance));
-            let found = provider_settings::provider(
-                config
-                    .map(|config| config.providers.as_slice())
-                    .unwrap_or_default(),
-                instance,
-            );
-            let binary = provider_settings::run_binary(saved, found);
-            let login = provider_settings::login_command(Service::Claude, binary.as_deref())?;
             let path = profiles::profile_path(folder).ok()?;
-            let command = folders::in_folder(&path, &login);
+            let command = add::sign_in_command(config, &path)?;
             let cwd = config
                 .and_then(|config| config.cwd.clone())
                 .unwrap_or_else(home_or_root);
@@ -726,12 +710,7 @@ impl Workspace {
         let terminal = adding.terminal.take();
         self.close_add_terminal(terminal);
         self.show_accounts(cx);
-        // Still making it, the folder goes once made; named already, the
-        // account is being kept.
-        if *adding.flow.phase() != Phase::SigningIn {
-            return;
-        }
-        let Some(folder) = adding.flow.folder().map(str::to_owned) else {
+        let Some(folder) = adding.flow.cancelled() else {
             return;
         };
         let binary = self.claude_binary();

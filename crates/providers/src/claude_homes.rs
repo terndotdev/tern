@@ -278,6 +278,16 @@ pub fn saved_home(config: &ServerConfig) -> Option<String> {
     provider_settings::home_path(config.settings.provider_instances.get(instance))
 }
 
+/// The Claude Code binary of the original instance of `config`: the one the
+/// user set, else the one the server found.
+pub fn binary(config: &ServerConfig) -> Option<String> {
+    let instance = Service::Claude.default_instance();
+    provider_settings::run_binary(
+        config.settings.provider_instances.get(instance),
+        provider_settings::provider(&config.providers, instance),
+    )
+}
+
 fn is_claude_provider(provider: &ServerProvider) -> bool {
     provider.driver.as_deref() == Some(Service::Claude.driver())
 }

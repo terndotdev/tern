@@ -9,9 +9,25 @@
 //! whether to switch to the new account. The design is in
 //! `docs/accounts.md`.
 
+use std::path::Path;
+
+use tern_protocol::server::ServerConfig;
+
+use crate::claude_folders;
+use crate::claude_homes;
+use crate::provider_settings::{self, Service};
+
 /// The thread the sign-in terminal belongs to on the server, the one
 /// upstream's onboarding opens its sign-in terminal under.
 pub const TERMINAL_THREAD: &str = "onboarding-agent-setup";
+
+/// What the terminal runs to sign the account folder `folder` in, with the
+/// binary of the server whose settings are `config`, once it sent them.
+pub fn sign_in_command(config: Option<&ServerConfig>, folder: &Path) -> Option<String> {
+    let binary = config.and_then(claude_homes::binary);
+    let login = provider_settings::login_command(Service::Claude, binary.as_deref())?;
+    Some(claude_folders::in_folder(folder, &login))
+}
 
 /// Where adding an account is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +115,14 @@ impl AddClaude {
         }
     }
 
+    /// Stops adding, and returns the folder to settle: kept when it names an
+    /// account by then, else removed. `None` while it is still being made,
+    /// since it goes once made, and once it named an account, since that one
+    /// is being kept.
+    pub fn cancelled(self) -> Option<String> {
+        self.folder.filter(|_| self.phase == Phase::SigningIn)
+    }
+
     /// Whether the finish asks to switch: Claude runs with another account
     /// than the one added, `active`.
     pub fn can_switch(&self, active: Option<&str>) -> bool {
@@ -142,6 +166,18 @@ mod tests {
         assert!(!add.can_switch(Some("a")), "not kept yet");
         add.kept();
         assert_eq!(add.phase(), &Phase::Finished { added: "b".into() });
+    }
+
+    #[test]
+    fn cancelling_settles_only_a_folder_still_signing_in() {
+        let mut add = AddClaude::start(None);
+        assert_eq!(add.clone().cancelled(), None);
+        add.prepared("account-1".into());
+        assert_eq!(add.clone().cancelled(), Some("account-1".into()));
+        add.signed_in(Some("b"));
+        assert_eq!(add.clone().cancelled(), None);
+        add.kept();
+        assert_eq!(add.cancelled(), None);
     }
 
     #[test]
