@@ -39,16 +39,29 @@ on:
         description: Whether tern-server's tests that need Node run ("true" or "false").
         type: string
         default: "false"
+      runner:
+        description: Hosted macOS runner label to use.
+        type: string
+        default: macos-15
   schedule:
     - cron: "17 19 * * *"
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Hosted macOS runner label to warm and check.
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-latest
 
 jobs:
   # One job, not one for clippy and one for the tests: GitHub's macOS runners
   # are scarce, and a run that waits for two of them fails when either never
-  # comes.
+  # comes. Defaults to `macos-15` to avoid `macos-latest` pool congestion; CI's
+  # `macos-retry` falls back to `macos-latest` so retries try a separate pool.
   macos:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     defaults:
       run:
         shell: bash
@@ -60,11 +73,12 @@ jobs:
       # PlistBuddy, so lint on Linux skips them. They take seconds and build
       # nothing; a change to scripts/install-macos.sh selects this job.
       - run: python3 -B scripts/test_macos_installer.py
-      # Only main saves, as in ci.yml. The shared key keeps the cache the
-      # same whether CI calls this workflow or it runs on its own.
+      # Only main saves, as in ci.yml. Keying by runner keeps `macos-15` and
+      # `macos-latest` caches separate while sharing the cache between CI calls
+      # and standalone runs on the same runner.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: macos
+          shared-key: ${{ inputs.runner || 'macos-15' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:

@@ -380,7 +380,9 @@ jobs:
         run: python3 -I scripts/ci-macos-retry.py retry >> "$GITHUB_OUTPUT"
 
   # Call the same macOS checks on the same queue commit before reporting
-  # check. The queue would evict this entry as soon as check failed.
+  # check, using the `macos-latest` pool so a retry tries a separate pool from
+  # the primary `macos-15` run. The queue would evict this entry as soon as
+  # check failed.
   macos-retry:
     needs: [changes, macos-recovery]
     if: >-
@@ -393,6 +395,7 @@ jobs:
       server: ${{ needs.changes.outputs.server }}
       server-doc: ${{ needs.changes.outputs.server-doc }}
       node: ${{ needs.changes.outputs.node }}
+      runner: macos-latest
 
   # The one required status: every job the change needs passed, and the
   # ones it does not need were skipped.
