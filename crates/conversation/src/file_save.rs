@@ -48,6 +48,14 @@ impl SaveTarget {
             relative_path: relative_path.to_owned(),
         })
     }
+
+    /// The file's name, without the folders above it.
+    pub fn file_name(&self) -> &str {
+        self.relative_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&self.relative_path)
+    }
 }
 
 /// What the queue asks for next.

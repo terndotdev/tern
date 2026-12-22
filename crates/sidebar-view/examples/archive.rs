@@ -3,9 +3,8 @@
 //!
 //! The page lists three archived threads of one project and two of another,
 //! and leaves out a subagent as the app does. Restoring a thread, or deleting
-//! it from its menu, takes it off the fake server's archive at once, without
-//! the question the app asks first. Esc, which goes back in the app, does
-//! nothing here.
+//! it from its menu once the question is answered, takes it off the fake
+//! server's archive. Esc, which goes back in the app, does nothing here.
 
 use std::rc::Rc;
 
@@ -15,6 +14,7 @@ use jiff::Timestamp;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::{ArchivedShellSnapshot, ProjectShell};
 use tern_sidebar_view::archive::{Answer, ArchivePage, Host};
+use tern_sidebar_view::dialogs;
 use tern_ui::text;
 use tokio::sync::oneshot;
 
@@ -66,8 +66,10 @@ impl Host for FakeHost {
         FakeServer::remove(&thread, cx);
     }
 
-    fn delete(&self, thread: ThreadId, _: SharedString, _: &mut Window, cx: &mut App) {
-        FakeServer::remove(&thread, cx);
+    fn delete(&self, thread: ThreadId, title: SharedString, window: &mut Window, cx: &mut App) {
+        dialogs::delete_thread(title, window, cx, move |cx| {
+            FakeServer::remove(&thread, cx);
+        });
     }
 
     fn close(&self, _: &mut Window, _: &mut App) {}

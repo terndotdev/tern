@@ -1,6 +1,6 @@
 [package]
 name = "tern-sidebar-view"
-description = "The sidebar's views: its thread cards, their badges and status, the archive page, the Sidebar settings section's rows, and the sidebar's text"
+description = "The sidebar's views: its thread cards, their badges and status, the archive page, the dialogs that rename and remove threads and projects, the Sidebar settings section's rows, and the sidebar's text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

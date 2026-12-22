@@ -1,7 +1,7 @@
 //! The sidebar's text, in English and Korean: its list, cards and footer,
-//! its settings, a thread's menu, the archive, and the sidebar's commands in
-//! the menu bar, the key map and the palette. `docs/l10n.md` governs how it
-//! reads.
+//! its settings, a thread's menu, the dialogs that rename and remove threads
+//! and projects, the archive, and the sidebar's commands in the menu bar, the
+//! key map and the palette. `docs/l10n.md` governs how it reads.
 
 use gpui_kit::App;
 use tern_core::timestamps::Ago;
@@ -134,6 +134,18 @@ pub struct Text {
     pub settle_count: fn(usize) -> String,
     pub archive_count: fn(usize) -> String,
     pub clear_selection: &'static str,
+
+    // The dialogs that rename and remove threads and projects.
+    pub rename_thread: &'static str,
+    pub rename_project: &'static str,
+    pub remove_project_title: &'static str,
+    pub remove_project_body: fn(&str) -> String,
+    pub delete_thread_title: &'static str,
+    pub delete_thread_body: fn(&str) -> String,
+    pub save: &'static str,
+    pub remove: &'static str,
+    pub delete: &'static str,
+    pub cancel: &'static str,
 
     // A thread's hover card.
     pub branch_checking: &'static str,
@@ -278,6 +290,23 @@ static EN: Text = Text {
     archive_count: |count| format!("Archive {count}"),
     clear_selection: "Clear Selection",
 
+    rename_thread: "Rename thread",
+    rename_project: "Rename project",
+    remove_project_title: "Remove project?",
+    remove_project_body: |title| {
+        format!(
+            "“{title}” and its threads will be removed from the server. Its folder stays on disk."
+        )
+    },
+    delete_thread_title: "Delete thread?",
+    delete_thread_body: |title| {
+        format!("“{title}” and its history will be deleted. This cannot be undone.")
+    },
+    save: "Save",
+    remove: "Remove",
+    delete: "Delete",
+    cancel: "Cancel",
+
     branch_checking: "Checking branch…",
     branch_detached: "Detached HEAD",
     branch_unavailable: "Branch unavailable",
@@ -420,6 +449,21 @@ static KO: Text = Text {
     settle_count: |count| format!("{count}개 완료로 표시"),
     archive_count: |count| format!("{count}개 보관"),
     clear_selection: "선택 해제",
+
+    rename_thread: "스레드 이름 변경",
+    rename_project: "프로젝트 이름 변경",
+    remove_project_title: "프로젝트를 제거할까요?",
+    remove_project_body: |title| {
+        format!("“{title}” 프로젝트와 스레드가 서버에서 제거돼요. 폴더는 디스크에 그대로 남아요.")
+    },
+    delete_thread_title: "스레드를 삭제할까요?",
+    delete_thread_body: |title| {
+        format!("“{title}” 스레드와 대화 기록이 삭제돼요. 되돌릴 수 없어요.")
+    },
+    save: "저장",
+    remove: "제거",
+    delete: "삭제",
+    cancel: "취소",
 
     branch_checking: "브랜치 확인 중…",
     branch_detached: "분리된 HEAD",

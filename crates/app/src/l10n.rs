@@ -93,16 +93,6 @@ pub struct Strings {
 
     // Dialogs.
     pub cancel: &'static str,
-    pub save: &'static str,
-    pub rename_thread: &'static str,
-    pub rename_project: &'static str,
-    pub remove_project_title: &'static str,
-    pub remove_project_body: fn(&str) -> String,
-    pub remove_server_title: &'static str,
-    pub remove_server_body: fn(&str) -> String,
-    pub remove: &'static str,
-    pub delete_thread_title: &'static str,
-    pub delete_thread_body: fn(&str) -> String,
     pub delete: &'static str,
 
     // The main area.
@@ -295,26 +285,6 @@ pub static EN: Strings = Strings {
     select_all: "Select All",
 
     cancel: "Cancel",
-    save: "Save",
-    rename_thread: "Rename thread",
-    rename_project: "Rename project",
-    remove_server_title: "Remove server?",
-    remove_server_body: |name| {
-        format!(
-            "tern forgets its session with {name} and stops connecting to it. Its projects and threads stay on the server. Pair again to use it."
-        )
-    },
-    remove_project_title: "Remove project?",
-    remove_project_body: |title| {
-        format!(
-            "“{title}” and its threads will be removed from the server. Its folder stays on disk."
-        )
-    },
-    remove: "Remove",
-    delete_thread_title: "Delete thread?",
-    delete_thread_body: |title| {
-        format!("“{title}” and its history will be deleted. This cannot be undone.")
-    },
     delete: "Delete",
 
     add_a_project: "Add a project to start a thread in it.",
@@ -516,24 +486,6 @@ pub static KO: Strings = Strings {
     select_all: "모두 선택",
 
     cancel: "취소",
-    save: "저장",
-    rename_thread: "스레드 이름 변경",
-    rename_project: "프로젝트 이름 변경",
-    remove_project_title: "프로젝트를 제거할까요?",
-    remove_server_title: "서버를 제거할까요?",
-    remove_server_body: |name| {
-        format!(
-            "“{name}” 서버의 세션을 지우고 더 이상 연결하지 않아요. 프로젝트와 스레드는 서버에 그대로 남아요. 다시 쓰려면 다시 페어링하세요."
-        )
-    },
-    remove_project_body: |title| {
-        format!("“{title}” 프로젝트와 스레드가 서버에서 제거돼요. 폴더는 디스크에 그대로 남아요.")
-    },
-    remove: "제거",
-    delete_thread_title: "스레드를 삭제할까요?",
-    delete_thread_body: |title| {
-        format!("“{title}” 스레드와 대화 기록이 삭제돼요. 되돌릴 수 없어요.")
-    },
     delete: "삭제",
 
     add_a_project: "프로젝트를 추가하면 스레드를 시작할 수 있어요.",
