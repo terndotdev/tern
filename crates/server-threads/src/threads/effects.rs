@@ -368,7 +368,9 @@ pub fn run(
                 })?;
                 if let Some(message) = message {
                     dispatch(&Command {
-                        command_id: format!("command:restart-continuation:{source}"),
+                        command_id: tern_server_threads_model::turns::continuation::command_id(
+                            &source,
+                        ),
                         thread_id: thread_id.to_owned(),
                         kind: Kind::Message(Box::new(message)),
                     });

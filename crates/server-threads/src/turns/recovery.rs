@@ -37,8 +37,8 @@ use tern_server_threads_model::turns::recovery::reconcile::{
     self, Prompts, Reconcile, left_queued, under_way, unsent_resume_runs,
 };
 use tern_server_threads_model::turns::recovery::{
-    LostWork, Projection, REPLAY_SAFE, continuation_effect, continuation_run, may_rewind,
-    replaced_continuation, rewind, unported,
+    LostWork, Projection, REPLAY_SAFE, continuation_effect, continuation_run, delegation_owns,
+    local_delegation, may_be_local_child, may_rewind, replaced_continuation, rewind, unported,
 };
 
 use super::ids;
@@ -420,12 +420,7 @@ fn reconcile(
     let live: Vec<&Record> = runs.iter().collect();
     // Only recover local app-owned tasks. A provider-native child or an
     // incomplete imported lineage must keep its existing recovery rules.
-    let local_child = projection.thread["lineage"]["relationshipToParent"] == "subagent"
-        && projection.thread.get("creationSource") != Some(&json!("provider"))
-        && projection
-            .thread
-            .get("forkedFrom")
-            .is_some_and(|fork| fork["type"] == "node")
+    let local_child = may_be_local_child(&projection.thread)
         && transaction
             .prepare_cached(
                 "SELECT 1 FROM orchestration_v2_projection_subagents
@@ -436,17 +431,7 @@ fn reconcile(
                 thread_id,
                 projection.thread["forkedFrom"]["nodeId"].as_str()
             ])?;
-    let local_parent = projection
-        .subagents
-        .iter()
-        .any(|task| text(task, "origin") == Some("app_owned"));
-    let local = (local_child || local_parent)
-        && (projection.thread["lineage"]["relationshipToParent"] != "subagent" || local_child)
-        && projection.subagents.iter().all(|task| {
-            matches!(text(task, "origin"), Some("provider_native"))
-                || (text(task, "origin") == Some("app_owned")
-                    && text(task, "childThreadId").is_some())
-        });
+    let local = local_delegation(&projection, local_child);
     if !local && let Some(what) = unported(&projection, &live) {
         tracing::warn!(
             thread = thread_id,
@@ -478,12 +463,7 @@ fn reconcile(
     // The delegation follower owns queued completions. Leave their position and
     // delivery intact while reconciling the interrupted provider turn.
     if local {
-        queued.retain(|run| {
-            !queued_messages.iter().any(|message| {
-                message.get("id") == run.get("userMessageId")
-                    && message.contains_key("delegatedCompletion")
-            })
-        });
+        queued.retain(|run| !delegation_owns(run, &queued_messages));
     }
     if let Some(what) = left_queued(
         trigger,

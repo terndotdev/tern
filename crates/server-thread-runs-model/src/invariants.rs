@@ -3,14 +3,16 @@
 //! end and what a single subagent's Stop requires is in `subagents`, what an adapter event
 //! becomes in `ingest`, what a run decides while its events are ingested and when it settles in
 //! `run`, what letting go of a provider session decides in `sessions`, what recovery decides
-//! after a restart or shutdown, with the cut work it notes, in `recovery`, the events its
-//! reconcile builds in `reconcile`, and what rewinding a thread to a checkpoint decides in
-//! `rollback`. A streaming message's are here.
+//! after a restart or shutdown, with the cut work it notes, in `recovery`, whether and how a run
+//! a restart cut short is continued, and which threads are a local delegation, in
+//! `continuation`, the events its reconcile builds in `reconcile`, and what rewinding a thread
+//! to a checkpoint decides in `rollback`. A streaming message's are here.
 
 use serde_json::{Value, json};
 
 use crate::turns::stream::{Filter, Mode};
 
+mod continuation;
 mod ingest;
 mod reconcile;
 mod recovery;
