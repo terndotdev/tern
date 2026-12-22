@@ -17,10 +17,12 @@ breaks a rule fails the check too.
 
 A crate has a budget of non-test lines under src/ (scripts/crate_size.py): it
 warns above 12,000 and fails above 20,000. A hub, a crate that 10 or more
-others depend on, fails above 5,000, and scripts/hubs.txt lists every hub. The
-crates over budget today are in scripts/sizes-allowed.txt, one `crate #issue`
-per line. That list only shrinks as well: a crate back in budget fails, and so
-does one the base branch does not list.
+others depend on, fails above 5,000, and scripts/hubs.txt lists every hub.
+tern-ui is a hub with the budget of any other crate, as the design system grows
+by a component at a time. The crates over budget today are in
+scripts/sizes-allowed.txt, one `crate #issue` per line. That list only shrinks
+as well: a crate back in budget fails, and so does one the base branch does not
+list.
 
 A pure crate holds decisions without I/O, so its invariants are tested without
 a server: it depends on no tokio or rusqlite, on no workspace crate that is not
@@ -51,6 +53,9 @@ WARN_LINES = 12_000
 MAX_LINES = 20_000
 HUB_DEPENDENTS = 10
 HUB_LINES = 5_000
+# A hub whose budget is any other crate's: its components belong together, however
+# many there are and however few views use one of them.
+DESIGN_SYSTEM = "tern-ui"
 
 RANK = {"foundation": 0, "core": 1, "feature": 2, "app": 3}
 LAYERS = set(RANK) | {"server"}
@@ -285,8 +290,9 @@ def check_sizes(lines, dependents, hubs, allowed, base):
                 f"{name} is listed in scripts/hubs.txt but has only {users} dependents; "
                 "delete the line"
             )
-        budget = HUB_LINES if hub else MAX_LINES
-        what = "a hub's budget" if hub else "the budget"
+        small = hub and name != DESIGN_SYSTEM
+        budget = HUB_LINES if small else MAX_LINES
+        what = "a hub's budget" if small else "the budget"
         if size > budget:
             if name not in allowed:
                 problems.append(

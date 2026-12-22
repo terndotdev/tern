@@ -1,6 +1,6 @@
 # Crates that 10 or more workspace crates depend on (docs/crates.md, "Budgets").
-# An edit to one rebuilds all of them, so a hub has a smaller size budget, and
-# scripts/check-layers.py fails until a new hub is listed here.
+# An edit to one rebuilds all of them, so a hub other than tern-ui has a smaller
+# size budget, and scripts/check-layers.py fails until a new hub is listed here.
 tern-backend
 tern-core
 tern-l10n
