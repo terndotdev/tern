@@ -22,6 +22,7 @@ mod desktop;
 pub mod file_panel;
 pub mod find_marks;
 pub mod images;
+pub mod limit_banner;
 pub mod markdown_style;
 pub mod mcp_servers;
 pub mod mermaid;
