@@ -1,6 +1,6 @@
 [package]
 name = "tern-sidebar-view"
-description = "The sidebar's views: its thread cards, their badges and status, the archive page, the dialogs that rename and remove threads and projects, the Sidebar settings section's rows, and the sidebar's text"
+description = "The sidebar's views: its search and list, its thread cards, their badges and status, the archive page, the dialogs that rename and remove threads and projects, the Sidebar settings section's rows, and the sidebar's text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -23,6 +23,7 @@ tern-ui.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
 # The examples show the list and the archive on a fake server's threads.
 tern-sidebar = { workspace = true, features = ["testing"] }
 

@@ -39,6 +39,11 @@ pub struct Text {
     pub loading_archive: &'static str,
     pub retry_archive: &'static str,
     pub no_thread_matches: &'static str,
+    /// The buttons beside the search, and a project group's.
+    pub add_project: &'static str,
+    pub new_thread: &'static str,
+    /// A server's menu, over its threads.
+    pub remove_server: &'static str,
     pub archived_threads: &'static str,
     /// The sidebar footer's way back from a page, as upstream's.
     pub pressure_memory: &'static str,
@@ -179,6 +184,9 @@ static EN: Text = Text {
     loading_archive: "Loading archived threads…",
     retry_archive: "Try again",
     no_thread_matches: "No thread matches.",
+    add_project: "Add project",
+    new_thread: "New thread",
+    remove_server: "Remove server…",
     archived_threads: "Archived threads",
     pressure_memory: "High memory pressure",
     pressure_cpu: "High CPU pressure",
@@ -342,6 +350,9 @@ static KO: Text = Text {
     loading_archive: "보관된 스레드를 불러오는 중…",
     retry_archive: "다시 시도",
     no_thread_matches: "일치하는 스레드가 없어요.",
+    add_project: "프로젝트 추가",
+    new_thread: "새 스레드",
+    remove_server: "서버 제거…",
     archived_threads: "보관된 스레드",
     pressure_memory: "메모리가 부족해요",
     pressure_cpu: "CPU가 과부하 상태예요",
