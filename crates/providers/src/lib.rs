@@ -1,10 +1,10 @@
 //! The providers feature's logic, GPUI-free: the models a user can start a
 //! thread with, the options last chosen for each, the model picker's lists,
-//! the AI services settings, the usage limits, the Claude Code CLI's install and
-//! sign-in, the Claude accounts tern keeps, adding an account to an agent,
-//! which Claude account tern switches to and when, which picks change a
-//! thread's Google account or Codex home, and the skills and hooks the user
-//! writes in tern.
+//! the AI services settings, the usage limits and the access to read them,
+//! the Claude Code CLI's install and sign-in, the Claude accounts tern keeps,
+//! adding an account to an agent, which Claude account tern switches to and
+//! when, which picks change a thread's Google account or Codex home, and the
+//! skills and hooks the user writes in tern.
 
 pub mod account_setup;
 pub mod account_switch;
@@ -26,5 +26,6 @@ pub mod models;
 pub mod provider_settings;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod usage_access;
 pub mod usage_comparison;
 pub mod usage_limits;

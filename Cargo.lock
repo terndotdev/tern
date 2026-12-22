@@ -8667,6 +8667,7 @@ dependencies = [
  "tern-protocol",
  "tern-providers-interface",
  "thiserror 2.0.21",
+ "tokio",
  "unicode-properties",
  "uuid",
 ]
