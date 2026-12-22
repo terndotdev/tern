@@ -19,7 +19,7 @@ Two pull requests that pass CI on their own can break `main` together. `main` ta
 - A new push to a queued pull request takes it out of the queue; turn auto-merge on again if it is off.
 - Each entry has a ref of its own, named by its pull request and base, so CI's `concurrency` group, which cancels a ref's older run, never cancels one entry for another.
 
-The queue's settings live in the `main` ruleset: squash merges, every entry must pass before it merges (`ALLGREEN`), up to five entries built and merged at a time, and no wait for a fuller group. Nobody bypasses it, so `gh pr merge --admin` does not merge around it either.
+The queue's settings live in the `main` ruleset: squash merges, every entry must pass before it merges (`ALLGREEN`), up to two entries built at a time and up to five merged together, and no wait for a fuller group. Nobody bypasses it, so `gh pr merge --admin` does not merge around it either.
 
 `ALLGREEN` has to stay as long as an entry's jobs come from its own pull request alone. The other strategy, `HEADGREEN`, merges a group of entries once the last one passes, and that run skips every job that only the pull requests ahead of it need: with a change to `tern-server` ahead of one to `docs/`, the last entry runs nothing. Before a change to `HEADGREEN`, `scripts/ci-changes.py` would have to compare an entry with `main` instead of `base_sha`, and each entry would run the jobs of every one ahead of it again.
 
@@ -218,7 +218,7 @@ A pull request's CI is the wall clock from its push to `check` passing. Jobs tha
 - Jobs build only the crates a change affects ([When jobs run](#when-jobs-run)). The caches hold dependencies only, so compiling and linking tern's own crates is most of what a job spends, and a change to one view builds that view and `tern` instead of the whole workspace.
 - Tests run with `cargo nextest`, which runs test binaries side by side.
 - Clippy and the tests of the client run as separate jobs on Linux and Windows, so neither waits for the other's build.
-- macOS runs clippy and the tests of both sides in one job. One job for each of the merge queue's five entries fits the five concurrent standard macOS jobs GitHub's Free plan allows, as long as pull requests take none. The runs a rebuilt entry left behind are cancelled ([Runs of destroyed entries](#runs-of-destroyed-entries)). See [macOS runner shortages](#macos-runner-shortages) for recovery.
+- macOS runs clippy and the tests of both sides in one job. Keeping it to one job stays within the five concurrent standard macOS jobs GitHub's Free plan allows; merge queue entries now skip it (and the queue builds at most two entries at a time), and any runs a rebuilt entry leaves behind are cancelled ([Runs of destroyed entries](#runs-of-destroyed-entries)). See [macOS runner shortages](#macos-runner-shortages) for recovery.
 - A change that selects every crate and runs **macos**, such as one to a dependency or `ci.yml`, waits on it (about 15 minutes) instead of the Windows tests. That is a deliberate trade (#1245): macOS runs the same checks on the same crates as Linux and Windows, where it used to test seven crates, and a change to one crate waits less on every platform.
 
 Job times before and after #1245, with the caches `main` saved. Before is `main` at the time: #1243's pull request for one change to the client (which ran the whole client side, and the whole workspace on Windows), and #1237's for every crate. After is #1246 with `crates/usage-view` alone selected, and #1246 itself, which selects every crate.
