@@ -30,6 +30,34 @@ pub const ROLLBACK_FAILED_MESSAGE: &str = "The provider could not roll back this
 /// `SHARED_WORKSPACE_RESTORE_MESSAGE`.
 pub const SHARED_WORKSPACE_RESTORE_MESSAGE: &str = "File restore requires an isolated worktree. This workspace may contain changes from another thread or a side chat. Rewind the conversation without restoring files instead, or delete side chats you no longer need.";
 
+/// Why a rollback did not run, and the message the thread shows for it
+/// (`rollbackFailureClientMessage`): the restore's own when it has one, such as Git's index lock,
+/// anything else the generic one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub cause: String,
+    pub message: String,
+}
+
+impl Failed {
+    /// A restore that failed, as the restore tells it.
+    pub fn restore(cause: Option<String>, message: Option<String>) -> Self {
+        Self {
+            cause: cause.unwrap_or_else(|| "the restore failed".to_owned()),
+            message: message.unwrap_or_else(|| ROLLBACK_FAILED_MESSAGE.to_owned()),
+        }
+    }
+}
+
+impl From<String> for Failed {
+    fn from(cause: String) -> Self {
+        Self {
+            cause,
+            message: ROLLBACK_FAILED_MESSAGE.to_owned(),
+        }
+    }
+}
+
 /// A stored record's payload.
 pub type Record = Map<String, Value>;
 
@@ -176,9 +204,12 @@ pub fn ensure_rollback(capabilities: &Value) -> Option<(&'static str, &'static s
 }
 
 /// Whether a provider session with these capabilities truncates its conversation on a rollback,
-/// rather than rolling back into a fresh native session (ACP's).
-pub fn truncates_conversation(capabilities: &Value) -> bool {
-    capabilities["checkpointing"]["providerCanRollbackConversation"] == true
+/// rather than rolling back into a fresh native session (ACP's). One that left no record counts
+/// as truncating, so its conversation is not replaced.
+pub fn truncates_conversation(capabilities: Option<&Value>) -> bool {
+    capabilities.is_none_or(|capabilities| {
+        capabilities["checkpointing"]["providerCanRollbackConversation"] == true
+    })
 }
 
 /// Whether a checkpoint with `status` can be rewound to. A ready one always can; a missing or
@@ -188,6 +219,43 @@ pub fn restorable(status: &str, restore_files: bool, missing_restores: bool) -> 
     status == "ready"
         || (status == "error" && !restore_files)
         || (status == "missing" && (!restore_files || missing_restores))
+}
+
+/// The active provider thread a rollback goes back in and its session, or why there is none.
+pub fn rollback_session(provider_thread: Option<&Record>) -> Result<(&str, &str), String> {
+    let Some(provider_thread) = provider_thread else {
+        return Err("No active provider thread exists for rollback.".to_owned());
+    };
+    let id = text(provider_thread, "id").unwrap_or_default();
+    match text(provider_thread, "providerSessionId") {
+        Some(session) => Ok((id, session)),
+        None => Err(format!("Provider thread {id} has no provider session.")),
+    }
+}
+
+/// What `checkpoint.rollback` refuses of the session's capabilities ([`ensure_rollback`]).
+pub fn capability_refusal(
+    capabilities: &Value,
+    instance_id: &str,
+    command_id: &str,
+) -> Option<String> {
+    ensure_rollback(capabilities).map(|(capability, detail)| {
+        format!("{instance_id} cannot satisfy {capability} for command {command_id}: {detail}")
+    })
+}
+
+/// What `checkpoint.rollback` refuses of the target checkpoint's snapshot: one that cannot be
+/// restored as asked ([`restorable`]). Missing or failed snapshots otherwise support a
+/// conversation rewind only.
+pub fn checkpoint_refusal(
+    checkpoint_id: &str,
+    target: &Record,
+    restore_files: bool,
+    restores_repositories: bool,
+) -> Option<String> {
+    let status = text(target, "status").unwrap_or_default();
+    (!restorable(status, restore_files, restores_repositories))
+        .then(|| format!("Checkpoint {checkpoint_id} is {status} and cannot be restored."))
 }
 
 /// What `checkpoint.rollback` refuses of the target checkpoint's scope: one the command did not
@@ -352,6 +420,93 @@ pub fn kept_turns_replaced(
     keeps_history && replaced
 }
 
+/// The checkpoint a `provider-thread.rollback` effect goes back to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Request<'a> {
+    pub provider_thread_id: &'a str,
+    pub checkpoint_id: &'a str,
+    pub scope_id: &'a str,
+    /// Files go back too unless the request says not to.
+    pub restore_files: bool,
+}
+
+impl<'a> Request<'a> {
+    pub fn of(request: &'a Value) -> Self {
+        let field = |key: &str| request[key].as_str().unwrap_or_default();
+        Self {
+            provider_thread_id: field("providerThreadId"),
+            checkpoint_id: field("checkpointId"),
+            scope_id: field("scopeId"),
+            restore_files: request["restoreFiles"] != false,
+        }
+    }
+}
+
+/// A folder a file restore writes to, which must still be there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Checkout<'a> {
+    pub path: &'a str,
+    /// It is a Git checkout, so it must hold a `.git`.
+    pub repository: bool,
+}
+
+/// The folders a file restore writes to, in the order they are checked: the thread's worktree,
+/// which is no repository when it is a linked project folder, then its task folder's
+/// repositories.
+pub fn checkouts<'a>(
+    worktree: &'a str,
+    repositories: &'a [String],
+    linked_project_folder: bool,
+) -> Vec<Checkout<'a>> {
+    let worktree = Checkout {
+        path: worktree,
+        repository: !linked_project_folder,
+    };
+    std::iter::once(worktree)
+        .chain(repositories.iter().map(|path| Checkout {
+            path,
+            repository: true,
+        }))
+        .collect()
+}
+
+/// What a rewind restores beside the conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Restores {
+    /// The thread's own files go back to the checkpoint, which has a snapshot of them.
+    pub files: bool,
+    /// The task folder's repositories go back with them.
+    pub repositories: bool,
+}
+
+/// What a rewind to `checkpoint` restores, or `None` when it was asked to restore files and there
+/// is nothing to restore, which is refused before the conversation changes. A task folder's
+/// repositories are read first.
+pub fn restores(restore_files: bool, checkpoint: &Record, task_folder: bool) -> Option<Restores> {
+    let restores = Restores {
+        files: restore_files && text(checkpoint, "status") == Some("ready"),
+        repositories: restore_files && task_folder,
+    };
+    (!restore_files || restores.files || restores.repositories).then_some(restores)
+}
+
+/// What the session is sent to roll its conversation back (`rollbackThread`).
+pub fn rollback_input(provider_thread: &Record, target: &Value, turns: &[Record]) -> Value {
+    json!({
+        "providerThread": provider_thread,
+        "target": target,
+        "providerThreadTurns": turns,
+    })
+}
+
+/// The provider thread a rollback's snapshot returned.
+pub fn rolled_thread(snapshot: &Value) -> Record {
+    snapshot["providerThread"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// Why `provider-thread.rollback` refuses a target it cannot rewind to.
 pub fn invalid_message(checkpoint_id: &str, provider_thread_id: &str, thread_id: &str) -> String {
     format!(
@@ -386,6 +541,20 @@ pub fn provider_changed(
     thread.text("activeProviderThreadId") != Some(provider_thread_id)
         || provider_thread["providerInstanceId"]
             != thread.get("modelSelection").cloned().unwrap_or(Value::Null)["instanceId"]
+}
+
+/// Why a rewind stops when [`provider_changed`].
+pub fn provider_changed_message(checkpoint_id: &str, thread_id: &str) -> String {
+    format!(
+        "Active provider changed before rollback target {checkpoint_id} could execute on thread {thread_id}."
+    )
+}
+
+/// Why a rewind stops when the target run's provider turn is gone ([`target_turn`]).
+pub fn turn_unavailable_message(checkpoint_id: &str, provider_thread_id: &str) -> String {
+    format!(
+        "Provider turn for rollback target {checkpoint_id} is unavailable on provider thread {provider_thread_id}."
+    )
 }
 
 /// The rewind's target when it goes back to the thread's start.

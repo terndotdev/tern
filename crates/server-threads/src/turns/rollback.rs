@@ -30,14 +30,15 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use tern_server_threads_model::turns::rollback::{
-    Accepted, SHARED_WORKSPACE_RESTORE_MESSAGE, Sharing, any_repository_rewinds,
-    discarded_ordinals, ensure_rollback, failed, invalid_message, kept_provider_turns,
-    kept_turns_replaced, linked_project_folder, overlaps, provider_changed, provider_turn_target,
-    repository_name, requested, restorable, rewind_repositories, rewound, runtime_policy,
+    Accepted, Request, SHARED_WORKSPACE_RESTORE_MESSAGE, Sharing, any_repository_rewinds,
+    capability_refusal, checkouts, checkpoint_refusal, discarded_ordinals, failed, invalid_message,
+    kept_provider_turns, kept_turns_replaced, linked_project_folder, overlaps, provider_changed,
+    provider_changed_message, provider_turn_target, repository_name, requested, restores,
+    rewind_repositories, rewound, rollback_input, rollback_session, rolled_thread, runtime_policy,
     scope_refusal, sharing, stale_in_scope, target_turn, task_repositories, thread_start_target,
-    truncates_conversation, turn_refusal, unrestored, valid_target,
+    truncates_conversation, turn_refusal, turn_unavailable_message, unrestored, valid_target,
 };
 
 use super::Turns;
@@ -47,7 +48,7 @@ use super::write::Writer;
 use crate::threads::decide::{Plan, Refusal, load, not_applied};
 use crate::threads::thread::{Thread, iso};
 
-pub use tern_server_threads_model::turns::rollback::ROLLBACK_FAILED_MESSAGE;
+pub use tern_server_threads_model::turns::rollback::{Failed, ROLLBACK_FAILED_MESSAGE};
 
 type Record = Map<String, Value>;
 type Decided = Result<Plan, Refusal>;
@@ -317,14 +318,10 @@ pub fn dispatch(
         )?,
         None => None,
     };
-    let Some(provider_thread) = provider_thread else {
-        return dispatch("No active provider thread exists for rollback.".to_owned());
-    };
-    let provider_thread_id = text(&provider_thread, "id").unwrap_or_default().to_owned();
-    let Some(provider_session_id) = text(&provider_thread, "providerSessionId") else {
-        return dispatch(format!(
-            "Provider thread {provider_thread_id} has no provider session."
-        ));
+    let (provider_thread_id, provider_session_id) = match rollback_session(provider_thread.as_ref())
+    {
+        Ok(session) => session,
+        Err(refusal) => return dispatch(refusal),
     };
     let model_selection = thread.get("modelSelection").cloned().unwrap_or(Value::Null);
     let instance_id = model_selection["instanceId"]
@@ -337,10 +334,8 @@ pub fn dispatch(
             "not ported",
         )));
     };
-    if let Some((capability, detail)) = ensure_rollback(&capabilities) {
-        return dispatch(format!(
-            "{instance_id} cannot satisfy {capability} for command {command_id}: {detail}"
-        ));
+    if let Some(refusal) = capability_refusal(&capabilities, &instance_id, command_id) {
+        return dispatch(refusal);
     }
     let Some(target) = checkpoint(transaction, thread_id, checkpoint_id)? else {
         return dispatch(format!("Checkpoint {checkpoint_id} was not found."));
@@ -356,12 +351,10 @@ pub fn dispatch(
         let checkpoints = repository_checkpoints(transaction, thread_id)?;
         any_repository_rewinds(&checkpoints, target["appRunOrdinal"].as_i64().unwrap_or(0))
     };
-    let status = text(&target, "status").unwrap_or_default();
-    // Missing or failed snapshots otherwise support conversation rewind only.
-    if !restorable(status, !keeps_files, restores_repositories) {
-        return dispatch(format!(
-            "Checkpoint {checkpoint_id} is {status} and cannot be restored."
-        ));
+    if let Some(refusal) =
+        checkpoint_refusal(checkpoint_id, &target, !keeps_files, restores_repositories)
+    {
+        return dispatch(refusal);
     }
     let target_scope_id = text(&target, "scopeId").unwrap_or_default();
     let Some(target_scope) = scope(transaction, thread_id, target_scope_id)? else {
@@ -394,7 +387,7 @@ pub fn dispatch(
             }
             _ => None,
         };
-        if let Some(refusal) = turn_refusal(checkpoint_id, &provider_thread_id, turn.as_ref()) {
+        if let Some(refusal) = turn_refusal(checkpoint_id, provider_thread_id, turn.as_ref()) {
             return dispatch(refusal);
         }
     }
@@ -404,7 +397,7 @@ pub fn dispatch(
         command_id,
         instance_id,
         restore_files,
-        &provider_thread_id,
+        provider_thread_id,
         scope_id,
         checkpoint_id,
         now,
@@ -438,12 +431,11 @@ pub(crate) fn native_session_misses_kept_turns(
     let Some(native_id) = provider_thread["nativeThreadRef"]["nativeId"].as_str() else {
         return Ok(false);
     };
-    let truncates = match text(provider_thread, "providerSessionId") {
-        Some(id) => session_capabilities(transaction, id)?
-            .is_none_or(|capabilities| truncates_conversation(&capabilities)),
-        None => true,
+    let capabilities = match text(provider_thread, "providerSessionId") {
+        Some(id) => session_capabilities(transaction, id)?,
+        None => None,
     };
-    if truncates {
+    if truncates_conversation(capabilities.as_ref()) {
         return Ok(false);
     }
     let thread_id = text(thread, "id").unwrap_or_default();
@@ -516,34 +508,17 @@ struct Context {
     invalid_message: String,
 }
 
-/// Why a rollback did not run, and the message the thread shows for it
-/// (`rollbackFailureClientMessage`): Git's index lock explained, anything else the generic one.
-#[derive(Debug)]
-pub struct Failed {
-    pub cause: String,
-    pub message: String,
-}
-
-impl From<String> for Failed {
-    fn from(cause: String) -> Self {
-        Self {
-            cause,
-            message: ROLLBACK_FAILED_MESSAGE.to_owned(),
-        }
-    }
-}
-
 fn read(
     transaction: &Transaction<'_>,
     thread_id: &str,
     request: &Value,
 ) -> rusqlite::Result<Result<Option<Context>, String>> {
-    let field = |key: &str| request[key].as_str().unwrap_or_default();
-    let (provider_thread_id, checkpoint_id, scope_id) = (
-        field("providerThreadId"),
-        field("checkpointId"),
-        field("scopeId"),
-    );
+    let Request {
+        provider_thread_id,
+        checkpoint_id,
+        scope_id,
+        restore_files,
+    } = Request::of(request);
     let thread = match load(transaction, thread_id)? {
         Ok(thread) => thread,
         Err(_) => return Ok(Err(format!("thread {thread_id} is missing"))),
@@ -560,7 +535,6 @@ fn read(
     .map(|stored| super::schemas::provider_thread(&stored).unwrap_or(stored));
     let checkpoint = checkpoint(transaction, thread_id, checkpoint_id)?;
     let scope = scope(transaction, thread_id, scope_id)?;
-    let restore_files = request["restoreFiles"] != false;
     let invalid = || {
         Ok(Err(invalid_message(
             checkpoint_id,
@@ -584,12 +558,9 @@ fn read(
     ) {
         return invalid();
     }
-    let status = text(&checkpoint, "status").unwrap_or_default();
     let model_selection = thread.get("modelSelection").cloned().unwrap_or(Value::Null);
     if provider_changed(&thread, provider_thread_id, &provider_thread) {
-        return Ok(Err(format!(
-            "Active provider changed before rollback target {checkpoint_id} could execute on thread {thread_id}."
-        )));
+        return Ok(Err(provider_changed_message(checkpoint_id, thread_id)));
     }
     let target_ordinal = checkpoint["appRunOrdinal"].as_i64().unwrap_or(0);
     let target_attempt: Option<(String, Option<String>, String)> = transaction
@@ -666,8 +637,9 @@ fn read(
             attempt_turn_id,
             provider_thread_id,
         ) else {
-            return Ok(Err(format!(
-                "Provider turn for rollback target {checkpoint_id} is unavailable on provider thread {provider_thread_id}."
+            return Ok(Err(turn_unavailable_message(
+                checkpoint_id,
+                provider_thread_id,
             )));
         };
         let message = match &target_attempt {
@@ -688,19 +660,18 @@ fn read(
     // hand is gone.
     let repositories = task_repositories(task_folder.as_ref());
     if restore_files && let Some(worktree) = thread.text("worktreePath") {
-        let checkouts = repositories.iter().map(String::as_str);
-        let gone = if linked_project_folder {
-            std::iter::once(worktree)
-                .filter(|path| !std::path::Path::new(path).exists())
-                .chain(checkouts.filter(|path| !std::path::Path::new(path).join(".git").exists()))
-                .next()
-        } else {
-            std::iter::once(worktree)
-                .chain(checkouts)
-                .find(|path| !std::path::Path::new(path).join(".git").exists())
-        };
+        let gone = checkouts(worktree, &repositories, linked_project_folder)
+            .into_iter()
+            .find(|checkout| {
+                let path = std::path::Path::new(checkout.path);
+                if checkout.repository {
+                    !path.join(".git").exists()
+                } else {
+                    !path.exists()
+                }
+            });
         if let Some(gone) = gone {
-            return Ok(Err(format!("The worktree {gone} is gone.")));
+            return Ok(Err(format!("The worktree {} is gone.", gone.path)));
         }
     }
     if restore_files
@@ -715,17 +686,16 @@ fn read(
     }
     // A rewind with nothing to restore is refused before the conversation changes; a task
     // folder's repositories are read first (`restore_targets`).
-    let restore = (restore_files && status == "ready").then(|| checkpoint.clone());
-    if restore_files && restore.is_none() && task_folder.is_none() {
+    let Some(restores) = restores(restore_files, &checkpoint, task_folder.is_some()) else {
         return invalid();
-    }
+    };
     let stores = super::stores::for_thread(
         transaction,
         thread.text("projectId").unwrap_or_default(),
         thread.text("worktreePath"),
         false,
     )?;
-    let repository_checkpoints = if restore_files && task_folder.is_some() {
+    let repository_checkpoints = if restores.repositories {
         repository_checkpoints(transaction, thread_id)?
     } else {
         Vec::new()
@@ -735,7 +705,7 @@ fn read(
     let runtime_policy = runtime_policy(&thread, &scope);
     let invalid_message = invalid_message(checkpoint_id, provider_thread_id, thread_id);
     Ok(Ok(Some(Context {
-        restores_repositories: restore_files && task_folder.is_some(),
+        restores_repositories: restores.repositories,
         stores,
         repository_checkpoints,
         invalid_message,
@@ -753,7 +723,7 @@ fn read(
         provider_thread_turns,
         stale,
         target_ordinal,
-        restore,
+        restore: restores.files.then_some(checkpoint),
     })))
 }
 
@@ -860,19 +830,14 @@ impl Turns {
                 .runtime
                 .run(
                     tern_server_provider::Operation::RollbackThread,
-                    json!({
-                        "providerThread": context.provider_thread,
-                        "target": context.target,
-                        "providerThreadTurns": context.provider_thread_turns,
-                    }),
+                    rollback_input(
+                        &context.provider_thread,
+                        &context.target,
+                        &context.provider_thread_turns,
+                    ),
                 )
                 .await
-                .map(|snapshot| {
-                    snapshot["providerThread"]
-                        .as_object()
-                        .cloned()
-                        .unwrap_or_default()
-                })
+                .map(|snapshot| rolled_thread(&snapshot))
                 .map_err(|error| error.to_string())
         };
         if session.consumers.load(std::sync::atomic::Ordering::SeqCst) == 0 {
@@ -884,14 +849,7 @@ impl Turns {
             scopes.extend(repositories.iter().cloned());
             let restored = self.checkpoints.restore(&restore_targets, &scopes).await;
             if !restored.restored {
-                return Err(Failed {
-                    cause: restored
-                        .cause
-                        .unwrap_or_else(|| "the restore failed".to_owned()),
-                    message: restored
-                        .message
-                        .unwrap_or_else(|| ROLLBACK_FAILED_MESSAGE.to_owned()),
-                });
+                return Err(Failed::restore(restored.cause, restored.message));
             }
         }
         let scoped = stale_in_scope(&context.stale, &context.scope);

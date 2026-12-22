@@ -7,7 +7,9 @@
 //! every discarded run and stales every later checkpoint, and a native session misses kept turns
 //! only once it was replaced while the thread keeps a conversation. A file restore counts every
 //! live thread but an idle side chat in its worktree that never worked, and a folder shares the
-//! restore only inside or around one it reaches.
+//! restore only inside or around one it reaches. A refusal names what stands in the way, a
+//! rewind that was asked for files restores some or is refused, every folder it writes to is
+//! checked, and a failure without a message of its own shows the generic one.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -19,10 +21,13 @@ use tern_server_wire::time::iso;
 use super::{CASES, Draw};
 use crate::threads::plan::Refusal;
 use crate::turns::rollback::{
-    Accepted, Sharing, any_repository_rewinds, discarded_ordinals, ensure_rollback, failed,
-    kept_provider_turns, kept_turns_replaced, overlaps, provider_turn_target, repository_name,
-    repository_rewind_checkpoint, requested, restorable, rewind_repositories, rewound,
-    scope_refusal, sharing, stale_in_scope, target_turn, turn_refusal, unrestored, valid_target,
+    Accepted, Checkout, Failed, ROLLBACK_FAILED_MESSAGE, Request, Restores, Sharing,
+    any_repository_rewinds, capability_refusal, checkouts, checkpoint_refusal, discarded_ordinals,
+    ensure_rollback, failed, kept_provider_turns, kept_turns_replaced, overlaps,
+    provider_changed_message, provider_turn_target, repository_name, repository_rewind_checkpoint,
+    requested, restorable, restores, rewind_repositories, rewound, rollback_input,
+    rollback_session, rolled_thread, scope_refusal, sharing, stale_in_scope, target_turn,
+    truncates_conversation, turn_refusal, turn_unavailable_message, unrestored, valid_target,
 };
 
 const STORED: &str = r#"{"createdBy":"user","creationSource":"web","id":"t1","projectId":"p1","title":"One","providerInstanceId":"codex","modelSelection":{"instanceId":"codex","model":"gpt-5.5"},"runtimeMode":"full-access","interactionMode":"default","branch":null,"worktreePath":null,"pullRequests":[],"activeProviderThreadId":null,"lineage":{"parentThreadId":null,"relationshipToParent":null,"rootThreadId":"t1"},"forkedFrom":null,"createdAt":"2026-12-02T07:56:46.080Z","updatedAt":"2026-12-02T07:56:46.080Z","archivedAt":null,"settledOverride":null,"settledAt":null,"snoozedUntil":null,"snoozedAt":null,"lastVisitedAt":null,"deletedAt":null}"#;
@@ -809,4 +814,201 @@ fn invariant_a_folder_overlaps_a_restore_only_inside_or_around_a_folder_it_reach
         }
         assert!(restored.is_empty() || overlaps(&restored, &restored[0]));
     }
+}
+
+#[test]
+fn invariant_a_rollback_goes_back_only_on_a_provider_thread_with_a_session() {
+    assert_eq!(
+        rollback_session(None),
+        Err("No active provider thread exists for rollback.".to_owned())
+    );
+    for session in [json!("s1"), Value::Null, json!(1)] {
+        let provider_thread = map(json!({ "id": "pt1", "providerSessionId": session }));
+        let expected = if session == "s1" {
+            Ok(("pt1", "s1"))
+        } else {
+            Err("Provider thread pt1 has no provider session.".to_owned())
+        };
+        assert_eq!(rollback_session(Some(&provider_thread)), expected);
+    }
+}
+
+#[test]
+fn invariant_a_refusal_names_the_capability_or_the_snapshot_in_the_way() {
+    let mut draw = Draw::new(0x2011_0050);
+    for _ in 0..CASES {
+        let flag = |draw: &mut Draw| draw.below(3) > 0;
+        let truncates = flag(&mut draw);
+        let capabilities = json!({
+            "threads": { "canRollbackThread": flag(&mut draw) },
+            "checkpointing": {
+                "providerCanRollbackConversation": truncates,
+                "providerRollbackReturnsSnapshot": flag(&mut draw),
+            },
+            "context": { "canConsumeHandoffSummaries": flag(&mut draw) },
+        });
+        assert_eq!(
+            capability_refusal(&capabilities, "codex", "c1"),
+            ensure_rollback(&capabilities).map(|(capability, detail)| format!(
+                "codex cannot satisfy {capability} for command c1: {detail}"
+            ))
+        );
+        assert_eq!(truncates_conversation(Some(&capabilities)), truncates);
+
+        let status = *draw.pick(SNAPSHOTS);
+        let (files, repositories) = (flag(&mut draw), flag(&mut draw));
+        let checkpoint = map(json!({ "id": "k1", "status": status }));
+        let refusal = checkpoint_refusal("k1", &checkpoint, files, repositories);
+        if restorable(status, files, repositories) {
+            assert_eq!(refusal, None);
+        } else {
+            assert_eq!(
+                refusal,
+                Some(format!("Checkpoint k1 is {status} and cannot be restored."))
+            );
+        }
+    }
+    // A session that left no record keeps its conversation; one that says nothing of it does not.
+    assert!(truncates_conversation(None));
+    assert!(!truncates_conversation(Some(&json!({}))));
+    assert_eq!(
+        provider_changed_message("k1", "t1"),
+        "Active provider changed before rollback target k1 could execute on thread t1."
+    );
+    assert_eq!(
+        turn_unavailable_message("k1", "pt1"),
+        "Provider turn for rollback target k1 is unavailable on provider thread pt1."
+    );
+}
+
+#[test]
+fn invariant_a_request_restores_files_unless_it_says_not_to() {
+    for restore_files in [
+        None,
+        Some(Value::Null),
+        Some(json!(true)),
+        Some(json!(false)),
+    ] {
+        let mut request = json!({
+            "providerThreadId": "pt1", "checkpointId": "k1", "scopeId": "scope1",
+        });
+        if let Some(restore_files) = &restore_files {
+            request["restoreFiles"] = restore_files.clone();
+        }
+        assert_eq!(
+            Request::of(&request),
+            Request {
+                provider_thread_id: "pt1",
+                checkpoint_id: "k1",
+                scope_id: "scope1",
+                restore_files: restore_files != Some(json!(false)),
+            }
+        );
+    }
+    let empty = json!({});
+    let empty = Request::of(&empty);
+    assert_eq!(
+        [
+            empty.provider_thread_id,
+            empty.checkpoint_id,
+            empty.scope_id
+        ],
+        ["", "", ""]
+    );
+}
+
+#[test]
+fn invariant_every_folder_a_restore_writes_to_is_checked_the_worktree_first() {
+    let mut draw = Draw::new(0x2011_0051);
+    for _ in 0..CASES {
+        let repositories: Vec<String> = (0..draw.below(4))
+            .map(|index| format!("/task/repo{index}"))
+            .collect();
+        let linked = draw.below(2) == 0;
+        let checked = checkouts("/task", &repositories, linked);
+        let paths: Vec<&str> = checked.iter().map(|checkout| checkout.path).collect();
+        let expected: Vec<&str> = std::iter::once("/task")
+            .chain(repositories.iter().map(String::as_str))
+            .collect();
+        assert_eq!(paths, expected);
+        // Only a linked project's own folder may be without a repository.
+        assert_eq!(
+            checked[0],
+            Checkout {
+                path: "/task",
+                repository: !linked,
+            }
+        );
+        assert!(checked[1..].iter().all(|checkout| checkout.repository));
+    }
+}
+
+#[test]
+fn invariant_a_rewind_asked_for_files_restores_some_or_is_refused() {
+    for status in SNAPSHOTS {
+        let checkpoint = map(json!({ "status": status }));
+        for task_folder in [false, true] {
+            // A conversation rewind restores nothing and is never refused for it.
+            assert_eq!(
+                restores(false, &checkpoint, task_folder),
+                Some(Restores {
+                    files: false,
+                    repositories: false,
+                })
+            );
+            let files = *status == "ready";
+            assert_eq!(
+                restores(true, &checkpoint, task_folder),
+                (files || task_folder).then_some(Restores {
+                    files,
+                    repositories: task_folder,
+                })
+            );
+        }
+    }
+}
+
+#[test]
+fn invariant_a_rollback_sends_the_turns_it_keeps_and_takes_the_thread_it_gets_back() {
+    let provider_thread = map(json!({ "id": "pt1", "nativeThreadRef": { "nativeId": "n1" } }));
+    let target = json!({ "type": "provider_turn", "providerTurnId": "turn1" });
+    let turns = [
+        map(json!({ "id": "turn1", "ordinal": 1 })),
+        map(json!({ "id": "turn2", "ordinal": 2 })),
+    ];
+    assert_eq!(
+        rollback_input(&provider_thread, &target, &turns),
+        json!({
+            "providerThread": provider_thread,
+            "target": target,
+            "providerThreadTurns": turns,
+        })
+    );
+    assert_eq!(
+        rolled_thread(&json!({ "providerThread": provider_thread, "turns": [] })),
+        provider_thread
+    );
+    assert!(rolled_thread(&json!({ "turns": [] })).is_empty());
+}
+
+#[test]
+fn invariant_a_failure_shows_the_restores_message_or_the_generic_one() {
+    let mut draw = Draw::new(0x2011_0052);
+    for _ in 0..CASES {
+        let cause = (draw.below(2) == 0).then(|| "index.lock exists".to_owned());
+        let message = (draw.below(2) == 0).then(|| "Git is busy.".to_owned());
+        let failed = Failed::restore(cause.clone(), message.clone());
+        assert_eq!(
+            failed.cause,
+            cause.as_deref().unwrap_or("the restore failed")
+        );
+        assert_eq!(
+            failed.message,
+            message.as_deref().unwrap_or(ROLLBACK_FAILED_MESSAGE)
+        );
+    }
+    // The cause of any other failure is logged, never shown.
+    let failed = Failed::from("socket closed".to_owned());
+    assert_eq!(failed.cause, "socket closed");
+    assert_eq!(failed.message, ROLLBACK_FAILED_MESSAGE);
 }
