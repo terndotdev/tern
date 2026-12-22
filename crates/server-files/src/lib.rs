@@ -192,6 +192,21 @@ pub fn real_path(path: &str) -> std::io::Result<String> {
     std::fs::canonicalize(path).map(|path| path.to_string_lossy().into_owned())
 }
 
+/// Opens the regular file at `real`, a path with its links followed, and not
+/// one a link put there since. It never waits on a pipe.
+pub fn open_resolved(real: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    let file = platform::open_no_follow(real)?;
+    let metadata = file.metadata()?;
+    // A folder on the way may have become a link as well.
+    if !metadata.is_file() || std::fs::canonicalize(real)? != real {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is no longer a file", real.display()),
+        ));
+    }
+    Ok((file, metadata))
+}
+
 /// Answers one read, off the async threads since each one blocks on the
 /// disk or on Git.
 pub async fn answer(

@@ -18,7 +18,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use tern_protocol::preview_automation::{ColorScheme, Operation, Rendered};
 use tern_server_assets::names;
-use tern_server_files::ServerPaths;
+use tern_server_files::{ServerPaths, open_resolved};
 
 use super::{AgentTools, ToolResult, text};
 
@@ -231,7 +231,7 @@ impl Files {
         if !named {
             return Err(unreadable());
         }
-        let (file, metadata) = open(&real).ok_or_else(unreadable)?;
+        let (file, metadata) = open_resolved(&real).map_err(|_| unreadable())?;
         // Any file could have an .html name through a second link to it.
         match platform::single_name(&metadata) {
             Ok(true) => {}
@@ -270,7 +270,7 @@ impl Files {
             .and_then(|url| url.to_file_path().ok());
         let opened = std::iter::once(PathBuf::from(path))
             .chain(decoded)
-            .find_map(|path| open(&self.real(&path)?));
+            .find_map(|path| open_resolved(&self.real(&path)?).ok());
         let Some((file, metadata)) = opened else {
             return Ok(None);
         };
@@ -302,29 +302,9 @@ impl Files {
     }
 }
 
-/// The regular file at `real`, not one a link put there since, and without
-/// waiting on a pipe.
-fn open(real: &Path) -> Option<(std::fs::File, std::fs::Metadata)> {
-    let file = platform::open_no_follow(real).ok()?;
-    let metadata = file.metadata().ok()?;
-    // A folder on the way may have become a link as well.
-    let still = std::fs::canonicalize(real).is_ok_and(|now| now == real);
-    (metadata.is_file() && still).then_some((file, metadata))
-}
-
 #[cfg(unix)]
 mod platform {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    use std::path::Path;
-
-    /// Opens a file without following a link at its last name or waiting on a pipe.
-    pub(super) fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
-        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(flags.bits() as i32)
-            .open(path)
-    }
+    use std::os::unix::fs::MetadataExt;
 
     /// Whether the file has one name only.
     pub(super) fn single_name(metadata: &std::fs::Metadata) -> Result<bool, &'static str> {
@@ -334,28 +314,6 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::path::Path;
-
-    /// Opens a link itself instead of what it points to.
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-
-    /// Opens a file without following a link at its last name: the link
-    /// itself is opened and refused. Windows has no FIFOs among files.
-    pub(super) fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        if file.metadata()?.file_type().is_symlink() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("{} is a link", path.display()),
-            ));
-        }
-        Ok(file)
-    }
-
     /// Windows counts a file's names only through an API stable Rust does
     /// not have yet, so it cannot tell (#1219).
     pub(super) fn single_name(_metadata: &std::fs::Metadata) -> Result<bool, &'static str> {
