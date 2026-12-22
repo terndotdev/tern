@@ -36,7 +36,7 @@ tern-server --listen 127.0.0.1:0 --own <dir> --exit-with-stdin --no-dev-session 
 
 ### Where tern keeps its files
 
-`tern_core::dirs` gives each OS its own place. `config` holds what the user chose: `settings.json`, `server.json` and `muted-threads.json`. `data` holds the rest: `server`, `tern-server.log`, `window.json`, the Claude accounts' folders and list, and tokens kept in a file.
+`tern_core::dirs` gives each OS its own place. `config` holds what the user chose: `settings.json`, `server.json` and `muted-threads.json`. `data` holds the rest: `server`, `tern-server.log`, `window.json`, `crashes` ([crash reports](crash-reports.md)), the Claude accounts' folders and list, and tokens kept in a file.
 
 | | `config` | `data` |
 | --- | --- | --- |

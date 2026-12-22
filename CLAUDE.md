@@ -40,6 +40,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 - External tools and SDKs are found automatically, and the user can always set their path. See `docs/integrations.md`.
 - Claude accounts and switching between them are in `docs/accounts.md`. Never touch the real Claude credential while testing.
 - When a thread sounds, notifies and counts on the Dock icon is in `docs/notifications.md`.
+- What a crash leaves for the next launch and what a crash report may hold are in `docs/crash-reports.md`.
 - Korean text reads as a Korean app would say it, not as a translation. The rules are in `docs/l10n.md`.
 
 ## Commands

@@ -4,6 +4,7 @@
 
 - Keep real API keys, access tokens, passwords, session cookies, and private keys out of source code, configuration examples, and test fixtures. Use clearly fake values in examples and fixtures. Load real credentials through the existing credential store or deployment secret mechanism.
 - Keep credentials out of logs, error messages, diagnostics, and test artifacts. If a real secret was committed or exposed, revoke or rotate it and notify the maintainers privately.
+- A crash report is made to be posted in public. It never holds a credential, a token, anything from a conversation or a home folder's path. What it may hold is in [docs/crash-reports.md](docs/crash-reports.md#what-a-report-holds).
 - Use isolated data directories and fake credentials in tests. Use `TERN_KEYCHAIN=off` where the test would otherwise reach the login Keychain.
 
 ## Trust boundaries
