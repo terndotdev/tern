@@ -2,12 +2,14 @@
 //! sizes the screens agree on. The colors are the theme's, T3 Code's, in
 //! `crates/ui/themes/tern.json`.
 
+use std::f32::consts::PI;
 use std::ops::Range;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::plot::shape::{Arc, ArcData};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, IconNamed as _, Sizable, Size,
@@ -297,14 +299,14 @@ pub fn setting_row(
     control: AnyElement,
     cx: &App,
 ) -> AnyElement {
-    setting_row_titled(label, help, control, cx)
+    setting_row_titled(label, help.map(IntoElement::into_any_element), control, cx)
 }
 
-/// A [`setting_row`] whose label is more than text, such as a label with a
-/// value beside it.
+/// A [`setting_row`] whose label or help is more than text, such as a label
+/// with a value beside it.
 pub fn setting_row_titled(
     title: impl IntoElement,
-    help: Option<StyledText>,
+    help: Option<AnyElement>,
     control: AnyElement,
     cx: &App,
 ) -> AnyElement {
@@ -401,6 +403,115 @@ impl RenderOnce for Spinner {
             Size::Large => icon.size_6(),
         })
     }
+}
+
+/// Text that ends in dots counting ".", "..", "..." while something runs, for
+/// a line that already says how far it is and needs no spinner or arc. The
+/// dots stand still for a person who asked for less motion.
+#[derive(IntoElement)]
+pub struct RunningText {
+    id: ElementId,
+    text: SharedString,
+}
+
+impl RunningText {
+    /// `text` comes without dots of its own.
+    pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+        }
+    }
+}
+
+/// How many dots a [`RunningText`] shows, counted while it is on screen.
+struct Dots {
+    shown: usize,
+    _count: Task<()>,
+}
+
+impl RenderOnce for RunningText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        const STEP: Duration = Duration::from_millis(500);
+        const MOST: usize = 3;
+        let shown = if cx.reduce_motion() {
+            MOST
+        } else {
+            let dots = window.use_keyed_state(self.id, cx, |_, cx| Dots {
+                shown: 1,
+                _count: cx.spawn(async move |dots, cx| {
+                    loop {
+                        cx.background_executor().timer(STEP).await;
+                        let counted = dots.update(cx, |dots: &mut Dots, cx| {
+                            dots.shown = dots.shown % MOST + 1;
+                            cx.notify();
+                        });
+                        if counted.is_err() {
+                            return;
+                        }
+                    }
+                }),
+            });
+            dots.read(cx).shown
+        };
+        SharedString::from(format!("{}{}", self.text, ".".repeat(shown)))
+    }
+}
+
+/// The diameter of a [`download_arc`], a small [`Spinner`]'s size.
+pub const DOWNLOAD_ARC_SIZE: f32 = 14.;
+
+/// How far a download is: an arc of a small spinner's size that fills with
+/// `share` (0 to 1), in the center of a square `side` wide, with `label` as
+/// its tooltip and accessible name. It stands in for a spinner where tern
+/// knows a download's size and no text beside it gives the percentage; a line
+/// that does is a [`RunningText`]. Upstream's `DesktopUpdateDownloadingIcon` draws a
+/// full circle around an icon; the arc is empty and open at the top, as the
+/// maintainer asked, so where it starts and ends shows.
+pub fn download_arc(
+    id: impl Into<ElementId>,
+    side: f32,
+    share: f32,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> AnyElement {
+    const LINE: f32 = 2.;
+    /// An eighth of a turn stays open, centered at the top. The arc runs
+    /// clockwise from its right end, and an angle of 0 points up.
+    const OPEN: f32 = 0.25 * PI;
+    const START: f32 = OPEN / 2.;
+    const SWEEP: f32 = 2. * PI - OPEN;
+    let share = share.clamp(0., 1.);
+    let label = label.into();
+    let tooltip = label.clone();
+    let color = cx.theme().foreground;
+    let arc = canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let arc = Arc::new()
+                .inner_radius(DOWNLOAD_ARC_SIZE / 2. - LINE)
+                .outer_radius(DOWNLOAD_ARC_SIZE / 2.);
+            for (index, share, color) in [(0, 1., color.opacity(0.22)), (1, share, color)] {
+                if share > 0. {
+                    let data = ArcData::new(&(), index, share, START, START + share * SWEEP);
+                    arc.paint(&data, color, &bounds, window);
+                }
+            }
+        },
+    )
+    .size_full();
+    gpui_kit::base::Progress::new(id)
+        .value(share * 100.)
+        .accessibility_label(label)
+        .child(
+            div()
+                .id("arc")
+                .flex_none()
+                .size(px(side))
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .child(arc),
+        )
+        .into_any_element()
 }
 
 /// The outline a piece of content leaves while its first read is under way.

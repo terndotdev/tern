@@ -56,7 +56,7 @@ impl Render for Example {
             let help = tern_updater_view::version_help(&phase, cx);
             let row = tern_ui::look::setting_row_titled(
                 tern_updater_view::version_title(RUNNING, cx),
-                Some(StyledText::new(help)),
+                Some(help),
                 tern_updater_view::version_control(&phase, cx, |_, _| {}),
                 cx,
             );

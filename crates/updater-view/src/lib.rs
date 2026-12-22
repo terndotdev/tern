@@ -7,16 +7,14 @@
 
 pub mod text;
 
-use std::f32::consts::PI;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::plot::shape::{Arc, ArcData};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_ui::look::{Lucide, Spinner};
+use tern_ui::look::{Lucide, RunningText, download_arc};
 use tern_updater::{
     Action, CheckError, DownloadError, Failure, FetchError, InstallError, Phase, ReleaseError,
     Unavailable,
@@ -52,9 +50,16 @@ pub fn version_title(running: &'static str, cx: &App) -> impl IntoElement + use<
     )
 }
 
-/// What the version row says under its title: where the update stands.
-pub fn version_help(phase: &Phase, cx: &App) -> String {
-    status(phase, t(cx))
+/// What the version row says under its title: where the update stands. A
+/// download's percentage is in it, so counting dots show that it runs.
+pub fn version_help(phase: &Phase, cx: &App) -> AnyElement {
+    let status = status(phase, t(cx));
+    match phase {
+        Phase::Downloading { .. } => {
+            RunningText::new("updater-version-status", status).into_any_element()
+        }
+        _ => status.into_any_element(),
+    }
 }
 
 /// Where the update stands, in a sentence or two.
@@ -153,7 +158,8 @@ pub fn reason(failure: &Failure, t: &Text) -> String {
 
 /// The version row's button, an outline one as upstream's. Its label
 /// follows the step it takes, or the step under way while it is disabled.
-/// While a release downloads, the arc beside it fills. `act` runs on a click.
+/// A download has no spinner, as [`version_help`] says how far it is. `act`
+/// runs on a click.
 pub fn version_control(
     phase: &Phase,
     cx: &App,
@@ -171,24 +177,13 @@ pub fn version_control(
         (Action::Install, _) => t.restart,
         (Action::None, _) => t.check,
     };
-    // A download has its spinner in the arc.
-    let busy = matches!(phase, Phase::Checking | Phase::Installing { .. });
-    h_flex()
-        .gap_3()
-        .children(
-            phase.progress().map(|share| {
-                download_gauge("updater-version-progress", share, status(phase, t), cx)
-            }),
-        )
-        .child(
-            Button::new("updater-version")
-                .outline()
-                .small()
-                .label(label)
-                .loading(busy)
-                .disabled(phase.action() == Action::None)
-                .on_click(move |_, window, cx| act(window, cx)),
-        )
+    Button::new("updater-version")
+        .outline()
+        .small()
+        .label(label)
+        .loading(matches!(phase, Phase::Checking | Phase::Installing { .. }))
+        .disabled(phase.action() == Action::None)
+        .on_click(move |_, window, cx| act(window, cx))
         .into_any_element()
 }
 
@@ -206,12 +201,11 @@ pub fn sidebar_button(
     let version = release.version.to_string();
     let (icon, tooltip) = match phase {
         Phase::Downloading { .. } => {
-            return Some(download_gauge(
-                "updater-sidebar-progress",
-                phase.progress().unwrap_or(0.),
-                (t.tip_downloading)(&version, percent(phase)),
-                cx,
-            ));
+            let share = phase.progress().unwrap_or(0.);
+            let tooltip = (t.tip_downloading)(&version, percent(phase));
+            // The button's square, so the footer keeps its shape.
+            let id = "updater-sidebar-progress";
+            return Some(download_arc(id, 32., share, tooltip, cx));
         }
         Phase::Ready { .. } | Phase::Installing { .. } | Phase::Installed { .. } => {
             (Lucide::RefreshCw, (t.tip_ready)(&version))
@@ -236,55 +230,6 @@ pub fn sidebar_button(
             .on_click(move |_, window, cx| act(window, cx))
             .into_any_element(),
     )
-}
-
-/// A download under way: a spinner inside an arc that fills with `share`
-/// (0 to 1). Upstream's `DesktopUpdateDownloadingIcon` draws a full circle;
-/// the arc is open at the bottom, as the maintainer asked, so where it
-/// starts and ends shows. There is nothing to click, so it is no button.
-fn download_gauge(id: &'static str, share: f32, tooltip: String, cx: &App) -> AnyElement {
-    /// Upstream's circle, in a 32px square.
-    const RADIUS: f32 = 14.;
-    const LINE: f32 = 2.;
-    /// Three quarters of a turn, from the lower left over the top to the
-    /// lower right. An angle of 0 points up.
-    const SWEEP: f32 = 1.5 * PI;
-    let color = cx.theme().foreground;
-    let label = SharedString::from(tooltip.clone());
-    let arc = canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let arc = Arc::new()
-                .inner_radius(RADIUS - LINE / 2.)
-                .outer_radius(RADIUS + LINE / 2.);
-            for (index, share, color) in [(0, 1., color.opacity(0.22)), (1, share, color)] {
-                if share > 0. {
-                    let start = -SWEEP / 2.;
-                    let data = ArcData::new(&(), index, share, start, start + share * SWEEP);
-                    arc.paint(&data, color, &bounds, window);
-                }
-            }
-        },
-    )
-    .absolute()
-    .size_full();
-    gpui_kit::base::Progress::new(id)
-        .value(share * 100.)
-        .accessibility_label(label)
-        .child(
-            div()
-                .id("arc")
-                .relative()
-                .size(px(32.))
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-                .child(arc)
-                .child(Spinner::new().small().color(color)),
-        )
-        .into_any_element()
 }
 
 /// Who opened the dialog before restarting.

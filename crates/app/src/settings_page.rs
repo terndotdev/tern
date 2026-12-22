@@ -1277,7 +1277,7 @@ impl SettingsPage {
                 let control = tern_updater_view::version_control(phase, cx, crate::updater::act);
                 return tern_ui::look::setting_row_titled(
                     tern_updater_view::version_title(crate::updater::running(), cx),
-                    Some(StyledText::new(help)),
+                    Some(help),
                     control,
                     cx,
                 );
