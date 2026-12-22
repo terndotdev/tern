@@ -17,7 +17,7 @@ use tern_providers::claude_auto_switch::{
     AutoSwitching, Held, Late, Look, Reached, Rules, Run, Seen, Step, Why,
 };
 use tern_providers::claude_folders as folders;
-use tern_providers::claude_homes::{self, Homes, Watched};
+use tern_providers::claude_homes::{self, HomeWritten, Homes, Watched};
 use tern_providers::claude_sign_in;
 use tern_providers::claude_switch::{self as switching, Reason};
 use tern_providers::claude_usage::{self, CheckFailure, Checks};
@@ -38,9 +38,6 @@ const KEEP_ADDED_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long tern waits after ending the sign-in before reading the folder,
 /// so a sign-in that was finishing has finished.
 const SETTLE_AFTER_CANCEL: std::time::Duration = std::time::Duration::from_millis(500);
-/// How long tern takes the home it wrote as the one in use before the
-/// server's settings show it, after which the server's settings win.
-const HOME_WRITTEN_FOR: jiff::SignedDuration = jiff::SignedDuration::from_secs(30);
 
 /// What the workspace keeps of the accounts.
 #[derive(Default)]
@@ -52,9 +49,9 @@ pub(super) struct ClaudeAccounts {
     signed_in: Option<String>,
     /// Whether the watch looked yet.
     watched: bool,
-    /// The home tern wrote to the Claude instances on this Mac for a switch
-    /// ("" for the default home's), and when, until their settings show it.
-    home_written: Option<(String, Timestamp)>,
+    /// The home tern wrote to the Claude instances on this Mac for a switch,
+    /// until their settings show it.
+    home_written: HomeWritten,
     /// A step on its way, which the controls wait for.
     busy: bool,
     error: Option<AccountError>,
@@ -303,42 +300,20 @@ impl Workspace {
             .iter()
             .filter(|(key, _)| local_server::is_loopback(key.origin()))
             .find_map(|(_, server)| server.config.as_ref())?;
-        Some(provider_settings::home_path(
-            config
-                .settings
-                .provider_instances
-                .get(Service::Claude.default_instance()),
-        ))
-    }
-
-    /// The home Claude runs with on this Mac, `None` for the instance's
-    /// own: the one tern wrote for a switch, until the server's settings
-    /// show it, else the server's, else the one tern last saw.
-    fn claude_home_in_use(&mut self) -> Option<String> {
-        let server = self.claude_server_home();
-        if let Some((written, at)) = &self.claude.home_written {
-            let shown = server
-                .as_ref()
-                .is_some_and(|home| home.as_deref().unwrap_or("") == written);
-            if !shown && Timestamp::now().duration_since(*at) < HOME_WRITTEN_FOR {
-                return (!written.is_empty()).then(|| written.clone());
-            }
-            self.claude.home_written = None;
-        }
-        server.unwrap_or_else(|| {
-            self.claude
-                .list
-                .as_ref()
-                .and_then(|list| list.home_in_use.clone())
-        })
+        Some(claude_homes::saved_home(config))
     }
 
     /// The config files the sign-in watch reads now, once the accounts are
     /// read.
     pub(super) fn claude_watched(&mut self) -> Option<Watched> {
-        self.claude.list.as_ref()?;
-        let home_path = self.claude_home_in_use();
-        Some(homes_here(self.claude.list.as_ref()).watched(home_path.as_deref()))
+        let server = self.claude_server_home();
+        let list = self.claude.list.as_ref()?;
+        let last = list.home_in_use.as_deref();
+        let home_path = self
+            .claude
+            .home_written
+            .in_use(server, last, Timestamp::now());
+        Some(homes_here(Some(list)).watched(home_path.as_deref()))
     }
 
     /// Takes in what the sign-in watch found: the account the folder in use
@@ -398,9 +373,10 @@ impl Workspace {
         if self.claude.busy {
             return;
         }
-        let server_home = match self.claude.home_written {
-            Some(_) => None,
-            None => self.claude_server_home(),
+        let server_home = if self.claude.home_written.waits() {
+            None
+        } else {
+            self.claude_server_home()
         };
         let homes = homes_here(None);
         let Some(list) = self.claude.list.as_mut() else {
@@ -408,20 +384,7 @@ impl Workspace {
         };
         let mut changed = list.default_signed_in(default);
         if let Some(home_path) = server_home {
-            // The instance's home is the user's own unless it is a folder
-            // tern made.
-            if home_path
-                .as_deref()
-                .is_none_or(|path| homes.profile(path).is_none())
-                && list.default_home != home_path
-            {
-                list.default_home.clone_from(&home_path);
-                changed = true;
-            }
-            if list.home_in_use != home_path {
-                list.home_in_use = home_path;
-                changed = true;
-            }
+            changed |= homes.home_seen(list, home_path);
         }
         // The default account is known now, so those left need signing in to.
         let told = list.tell_sign_in_again;
@@ -855,7 +818,7 @@ impl Workspace {
         if let Some(list) = self.claude.list.as_mut() {
             list.home_in_use.clone_from(&path);
         }
-        self.claude.home_written = Some((path.unwrap_or_default(), Timestamp::now()));
+        self.claude.home_written.wrote(path, Timestamp::now());
         Ok(())
     }
 
