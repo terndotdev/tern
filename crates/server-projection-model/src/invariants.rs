@@ -9,6 +9,7 @@ mod history_index;
 mod identity;
 mod js;
 mod legacy;
+mod limit_recovery;
 mod paging;
 mod project;
 mod projection;

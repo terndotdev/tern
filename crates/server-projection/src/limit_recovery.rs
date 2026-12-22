@@ -3,13 +3,11 @@
 //! and the recovery a thread arms are `tern-server-projection-model`'s, re-exported here.
 
 use rusqlite::params;
-use serde_json::{Map, Value};
 use tern_server_store::Snapshot;
 use tern_server_wire::time::iso;
 
+use tern_server_projection_model::limit_recovery::earliest_wake;
 pub use tern_server_projection_model::limit_recovery::{Candidate, LimitRecovery};
-
-use crate::shell::thread::{error_summary, failure};
 
 const CANDIDATES_SQL: &str = "
 SELECT t.payload_json, r.run_id, r.completed_at,
@@ -120,10 +118,6 @@ FROM (
 )
 ";
 
-fn opt_str(map: &Map<String, Value>, key: &str) -> Option<String> {
-    map.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
 /// `ProjectionStore.getLimitRecoveryCandidates`.
 pub fn candidates(
     snapshot: &Snapshot<'_>,
@@ -142,40 +136,13 @@ pub fn candidates(
         let failure_payload_json: String = row.get(3)?;
         let last_error: Option<String> = row.get(4)?;
 
-        let Ok(Value::Object(thread)) = serde_json::from_str(&payload_json) else {
-            continue;
-        };
-        let (Some(id), Some(updated_at)) = (opt_str(&thread, "id"), opt_str(&thread, "updatedAt"))
-        else {
-            continue;
-        };
-        let Ok(failure_item) = failure(&failure_payload_json) else {
-            continue;
-        };
-        let [_last_error, class, _code, reset_at] =
-            error_summary(failure_item.as_ref(), last_error.as_deref());
-        if class.as_str() != Some("usage_limit") {
-            continue;
-        }
-        let limit_recovery = match thread.get("limitRecovery") {
-            None | Some(Value::Null) => None,
-            Some(value) => match LimitRecovery::parse(value) {
-                Some(parsed) => Some(parsed),
-                None => continue,
-            },
-        };
-        candidates.push(Candidate {
-            id,
-            last_error_class: "usage_limit".to_owned(),
-            usage_limit_reset_at: reset_at.as_str().map(str::to_owned),
-            latest_run_id: run_id,
-            latest_run_completed_at: completed_at,
-            updated_at,
-            archived_at: opt_str(&thread, "archivedAt"),
-            settled_override: opt_str(&thread, "settledOverride"),
-            limit_recovery,
-            snoozed_until: opt_str(&thread, "snoozedUntil"),
-        });
+        candidates.extend(Candidate::read(
+            &payload_json,
+            run_id,
+            completed_at,
+            &failure_payload_json,
+            last_error.as_deref(),
+        ));
     }
     Ok(candidates)
 }
@@ -187,14 +154,13 @@ pub fn wake_at(snapshot: &Snapshot<'_>, now_ms: i64) -> rusqlite::Result<Option<
         snapshot
             .prepare_cached(WAKE_AT_SQL)?
             .query_row(params![now_iso], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    let earliest = [reset_ms, snooze_ms].into_iter().flatten().reduce(f64::min);
-    Ok(earliest.map(|ms| ms.round() as i64))
+    Ok(earliest_wake(reset_ms, snooze_ms))
 }
 
 #[cfg(test)]
 mod tests {
     use rusqlite::params;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use tern_server_store::db::Database;
 
     use super::*;
