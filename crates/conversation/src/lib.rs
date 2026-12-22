@@ -3,13 +3,15 @@
 //! servers settings' form as a draft, Markdown,
 //! rewinds, questions, the chips in a user message's text, finding text in it, the messages on their way to the server, the context meter, the image
 //! viewer, links to files and where they open, links to threads, which files show as a picture, the HTML images of a Markdown file, its Mermaid diagrams, when the agent may
-//! have changed the thread's files, side chats, and the commands
-//! the conversation sends.
+//! have changed the thread's files, side chats, the commands
+//! the conversation sends, and made-up MCP rows for a debug build.
 //!
 //! It knows nothing about the UI, so its tests run without GPUI.
 
 pub mod command;
 pub mod context;
+#[cfg(debug_assertions)]
+pub mod debug_mcp;
 pub mod file_links;
 pub mod file_open;
 pub mod file_preview;

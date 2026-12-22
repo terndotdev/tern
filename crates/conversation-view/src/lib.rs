@@ -1,6 +1,7 @@
-//! The conversation's views that stand apart from the thread view: the
-//! images it shows and their menu, the images a sent message carries, a
-//! sent message's text with its chips, the image viewer, code blocks,
+//! The conversation's views, with the state of the open thread's
+//! conversation (`conversation`): what shows in its place while it has none
+//! (`blank`), the images it shows and their menu, the images a sent message
+//! carries, a sent message's text with its chips, the image viewer, code blocks,
 //! Mermaid diagrams, find with its bar and the marks it leaves in the text,
 //! the file panel, the notice that a file could not open, the MCP servers
 //! settings section, the steps the agent took, the lines a turn opens with,
@@ -11,16 +12,18 @@
 //! how to rewind, the question before edits not saved go, the MCP sign-in
 //! dialog, the status of older rows, the thread panel's context section, the
 //! rows all of these show in, a side chat's tab, and the conversation's text.
-//! The thread view itself, which keeps the thread and what is open and answers
-//! what the rows ask, stays in the app, where it meets the composer (see
-//! `docs/crates.md`).
+//! The thread view itself, which holds the conversation and answers what it
+//! asks of the server and the workspace, stays in the app, where it meets the
+//! composer (see `docs/crates.md`).
 
 pub mod answers;
 pub mod approvals;
+pub mod blank;
 pub mod changes;
 pub mod chip_text;
 pub mod code_block;
 pub mod context_usage;
+pub mod conversation;
 mod desktop;
 pub mod file_panel;
 pub mod find;

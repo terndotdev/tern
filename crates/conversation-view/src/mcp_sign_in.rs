@@ -14,10 +14,11 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_conversation::mcp::{Attempt, Notices, Outcome, Phase, SignIn};
+use tern_conversation::mcp::{Attempt, Notices, Outcome, Phase, SignIn, sign_in_requests};
 use tern_protocol::mcp::{
     McpSignInCompleteInput, McpSignInCompleteResult, McpSignInStartInput, McpSignInStartResult,
 };
+use tern_protocol::thread::ProjectedTurnItem;
 use tern_ui::look::{Lucide, Spinner};
 use tokio::sync::oneshot;
 
@@ -50,6 +51,29 @@ impl Global for McpSignIns {}
 /// Changes where the MCP sign-ins are. The notices and the settings redraw.
 pub fn update_notices(cx: &mut App, change: impl FnOnce(&mut Notices)) {
     cx.update_default_global::<McpSignIns, _>(|sign_ins, _| change(&mut sign_ins.0));
+}
+
+/// Where the MCP sign-ins are, with the notices of a thread's `items` that
+/// ask for one kept as the latest for their servers, which the settings sign
+/// in from.
+pub(crate) fn note_requests(items: &[ProjectedTurnItem], cx: &mut App) -> Notices {
+    let mut notices = cx
+        .try_global::<McpSignIns>()
+        .map(|sign_ins| sign_ins.0.clone())
+        .unwrap_or_default();
+    let mut changed = false;
+    for request in sign_in_requests(items) {
+        changed |= notices.ask(request);
+    }
+    #[cfg(debug_assertions)]
+    for request in sign_in_requests(tern_conversation::debug_mcp::items()) {
+        changed |= notices.ask(request);
+    }
+    // Only a change is told, so the redraw it brings settles here.
+    if changed {
+        cx.set_global(McpSignIns(notices.clone()));
+    }
+    notices
 }
 
 /// Opens the sign-in for `target`, from the notice raised at `notice_at`,

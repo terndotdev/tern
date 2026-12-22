@@ -1,7 +1,7 @@
 //! A whole conversation, with find over it and no server behind it:
 //! `cargo run -p tern-conversation-view --example conversation`.
 //!
-//! Its rows are read from thread items as the thread view reads them: a
+//! It runs on the same state as the thread view, over a snapshot it holds: a
 //! finished turn folded under its line with the card of what it changed, a
 //! message whose text holds a thread's chip, a plan, a long message, a page,
 //! the steps of the turn under way and an approval. A click opens a turn, a
@@ -12,39 +12,38 @@
 //! sign-in or a code block's Run would do prints, as there is no thread to
 //! do it in.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
-use std::rc::Rc;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use serde_json::{Value, json};
+use tern_conversation::Author;
 use tern_conversation::file_links::{self, LinkItem};
-use tern_conversation::mcp::Notices;
-use tern_conversation::{Author, PendingApproval, timeline, work_log};
+use tern_conversation::mcp::MutedNotices;
+use tern_conversation_view::conversation::{self, Conversation, Given};
 use tern_conversation_view::find::{self, Find};
 use tern_conversation_view::images::{ImageHost, Items, SentImages};
 use tern_conversation_view::message_menu::{self, MessageTarget};
-use tern_conversation_view::rows::{self, Changes, List, LiveOutput, Row, Source, Texts};
+use tern_conversation_view::rows::{self, Changes, Row};
 use tern_conversation_view::steps::{self, Need};
-use tern_conversation_view::testing::{self, Approval};
 use tern_conversation_view::user_messages::{self, ScheduleLabels};
-use tern_conversation_view::{answers, approvals, changes, chip_text, turns};
+use tern_conversation_view::{answers, approvals, changes, chip_text, older, testing, turns};
 use tern_l10n::Locale;
 use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId, TurnItemId};
 use tern_protocol::mcp::McpSignInStartInput;
-use tern_protocol::thread::{ApprovalDecision, McpStartupFailure, ProjectedTurnItem, Run};
-use tern_ui::scroller::ScrollerState;
+use tern_protocol::thread::{
+    ApprovalDecision, McpStartupFailure, ThreadProjection, ThreadStreamItem,
+};
 use tern_ui::text;
 
 /// How far below the top the selected match's row lands, clear of the bar.
 const MARGIN: Pixels = px(96.);
 
 /// The conversation's items, in the order they came.
-fn items() -> serde_json::Result<Vec<ProjectedTurnItem>> {
+fn items() -> Vec<Value> {
     let (sender, title) = testing::SENDER;
     let log = (1..=16)
         .map(|line| format!("Line {line} of a log the user pasted."))
@@ -121,12 +120,7 @@ fn items() -> serde_json::Result<Vec<ProjectedTurnItem>> {
 }
 
 /// The item `id` of `run`, with its own `content`.
-fn item(
-    position: usize,
-    run: &str,
-    id: &str,
-    content: Value,
-) -> serde_json::Result<ProjectedTurnItem> {
+fn item(position: usize, run: &str, id: &str, content: Value) -> Value {
     let mut item = json!({
         "id": id, "threadId": "thread", "runId": run, "ordinal": position,
         "status": "completed", "updatedAt": format!("2026-12-01T09:00:{position:02}Z"),
@@ -134,16 +128,16 @@ fn item(
     for (key, value) in content.as_object().into_iter().flatten() {
         item[key] = value.clone();
     }
-    serde_json::from_value(json!({
+    json!({
         "position": position, "visibility": "local",
         "sourceThreadId": "thread", "sourceItemId": id, "item": item,
-    }))
+    })
 }
 
 /// The turns: one that added the helper, one that planned, and the one under
 /// way.
-fn runs() -> serde_json::Result<Vec<Run>> {
-    serde_json::from_value(json!([
+fn runs() -> Value {
+    json!([
         {
             "id": "run-1", "ordinal": 1, "status": "completed", "userMessageId": "asked",
             "startedAt": "2026-12-01T09:00:00Z", "completedAt": "2026-12-01T09:00:48Z",
@@ -156,83 +150,48 @@ fn runs() -> serde_json::Result<Vec<Run>> {
             "id": "run-3", "ordinal": 3, "status": "running", "userMessageId": "long",
             "startedAt": testing::working_since().as_ref(),
         },
-    ]))
+    ])
 }
 
-/// The conversation, what is open in it, and find while it is open over it.
-struct Example {
-    items: Vec<ProjectedTurnItem>,
-    runs: Vec<Run>,
-    approvals: Vec<Approval>,
-    rows: Rc<[Row]>,
-    texts: Texts,
-    open_turns: HashSet<String>,
-    open_groups: HashSet<String>,
-    expanded: Rc<HashSet<SharedString>>,
-    find: Option<Find>,
-    scroller: Entity<ScrollerState>,
-    heights: Rc<RefCell<HashMap<SharedString, f32>>>,
-    sent: SentImages,
+/// The thread as the server sends it, with an approval that waits.
+fn snapshot() -> serde_json::Result<ThreadStreamItem> {
+    let mut approval = item(
+        10,
+        "run-3",
+        "asks",
+        json!({
+            "type": "approval_request", "requestId": "request-1", "requestKind": "command",
+            "prompt": "cargo test --workspace",
+            "reason": "Run the tests to check the new helper.",
+        }),
+    );
+    serde_json::from_value(json!({
+        "kind": "snapshot", "snapshotSequence": 0, "hasMoreHistory": false,
+        "projection": {
+            "thread": { "id": "thread" }, "runs": runs(), "attempts": [], "messages": [],
+            "visibleTurnItems": items(), "turnItems": [approval["item"].take()],
+            "runtimeRequests": [{
+                "id": "request-1", "kind": "command", "status": "pending",
+                "responseCapability": { "type": "live" },
+            }],
+        },
+    }))
 }
 
-impl Example {
-    fn new(
-        items: Vec<ProjectedTurnItem>,
-        runs: Vec<Run>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut example = Self {
-            items,
-            runs,
-            approvals: testing::approvals().into_iter().take(1).collect(),
-            rows: Rc::from([]),
-            texts: Texts::default(),
-            open_turns: HashSet::new(),
-            open_groups: HashSet::new(),
-            expanded: Rc::default(),
-            find: None,
-            scroller: cx.new(|cx| ScrollerState::new(0, cx)),
-            heights: Rc::default(),
-            sent: SentImages::default(),
-        };
-        example.open_find(window, cx);
-        example
-    }
-
-    /// Reads the rows again, as the thread view does once anything in them
-    /// changed.
-    fn set_rows(&mut self, cx: &mut Context<Self>) {
-        let locale = text::locale(cx);
-        let fetched = HashMap::new();
-        let entries = timeline::entries(&self.items, &fetched, None, locale);
-        let closing = work_log::closing_answers(&entries);
-        if let Some(find) = &mut self.find {
-            find.read_rows::<Self>(&entries, locale);
-        }
-        let shown = work_log::rows(
-            entries,
-            work_log::Context {
-                runs: &self.runs,
-                working: true,
-                open_turns: &self.open_turns,
-                open_groups: &self.open_groups,
-                locale,
-            },
-        );
-        if let Some(find) = &mut self.find {
-            find.set_folds(shown.iter().filter_map(|row| match row {
-                work_log::Row::Turn(turn) => Some(turn),
-                _ => None,
-            }));
-        }
-        let testing::TurnChanges {
-            turn_count,
-            files,
-            additions,
-            deletions,
-        } = testing::CHANGES;
-        let answered = TurnItemId("answered".to_owned());
+/// What the first turn changed, for the card after its last row.
+fn turn_changes(projection: &ThreadProjection) -> HashMap<&TurnItemId, Changes> {
+    let testing::TurnChanges {
+        turn_count,
+        files,
+        additions,
+        deletions,
+    } = testing::CHANGES;
+    let last = projection
+        .visible_turn_items
+        .iter()
+        .map(|row| &row.item.id)
+        .find(|id| id.0 == "answered");
+    last.map(|last| {
         let changes = Changes {
             id: "changes-run-1".into(),
             turn_count,
@@ -240,62 +199,33 @@ impl Example {
             additions,
             deletions,
         };
-        let rows: Rc<[Row]> = rows::build::<Self>(
-            shown,
-            Source {
-                old: &self.rows,
-                rewinds: &HashMap::new(),
-                closing: &closing,
-                notices: &Notices::default(),
-                retry: None,
-                live: &LiveOutput::default(),
-                changes: &HashMap::from([(&answered, changes)]),
-                approvals: self
-                    .approvals
-                    .iter()
-                    .map(|approval| PendingApproval {
-                        request_id: &approval.request,
-                        item: None,
-                        kind: approval.kind,
-                        prompt: approval.prompt.as_deref(),
-                        server: approval.server,
-                        reason: approval.reason.as_deref(),
-                        options: approval.options.clone(),
-                        can_respond: approval.can_respond,
-                    })
-                    .collect(),
-                queue: false,
-                locale,
-            },
-        )
-        .into();
-        let relayout = rows::relayout(&self.rows, &rows);
-        self.rows = rows;
-        self.texts.keep(&self.rows, cx);
-        self.scroller.update(cx, |scroller, cx| {
-            if let Some((gone, count)) = relayout.spliced {
-                scroller.splice(gone, count, cx);
-            }
-            if let Some(resized) = relayout.resized {
-                scroller.remeasure_items(resized, cx);
-            }
-        });
-        cx.notify();
-    }
+        (last, changes)
+    })
+    .into_iter()
+    .collect()
+}
 
-    /// Opens or closes `key`, a step or a long message in the row `row`.
-    fn toggle_open(&mut self, key: SharedString, row: usize, cx: &mut Context<Self>) {
-        let expanded = Rc::make_mut(&mut self.expanded);
-        if !expanded.remove(&key) {
-            expanded.insert(key);
-        }
-        user_messages::Host::remeasure_row(self, row, cx);
+/// The conversation, with no composer under it.
+struct Example {
+    conversation: Conversation,
+    sent: SentImages,
+}
+
+impl Example {
+    fn new(snapshot: ThreadStreamItem, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut example = Self {
+            conversation: Conversation::new(text::locale(cx), MutedNotices::default(), cx),
+            sent: SentImages::default(),
+        };
+        example.conversation.thread.apply(snapshot);
+        example.open_find(window, cx);
+        example
     }
 
     fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.find = Some(Find::new(window, cx));
-        self.set_rows(cx);
-        if let Some(find) = &mut self.find {
+        self.conversation.find = Some(Find::new(window, cx));
+        conversation::Host::set_rows(self, cx);
+        if let Some(find) = &mut self.conversation.find {
             find.set_query("clamp".to_owned(), None, window, cx);
             find.focus(window, cx);
         }
@@ -303,7 +233,7 @@ impl Example {
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
-        if let Some(find) = &mut self.find {
+        if let Some(find) = &mut self.conversation.find {
             find.search(None, cx);
         }
         self.show_hit(cx);
@@ -313,33 +243,89 @@ impl Example {
     /// Opens what hides the selected match, its turn or its long message,
     /// and scrolls to its row.
     fn show_hit(&mut self, cx: &mut Context<Self>) {
-        let Some((id, turn)) = self.find.as_ref().and_then(Find::hit_row) else {
+        let Some((id, turn)) = self.conversation.find.as_ref().and_then(Find::hit_row) else {
             return;
         };
         if let Some(turn) = turn.cloned()
-            && self.open_turns.insert(turn)
+            && self.conversation.open_turn(turn)
         {
-            self.set_rows(cx);
+            conversation::Host::set_rows(self, cx);
         }
-        let Some(index) = self.rows.iter().position(|row| row.id() == &id) else {
+        let rows = self.conversation.rows();
+        let Some(index) = rows.iter().position(|row| row.id() == &id) else {
             return;
         };
-        let asked = matches!(
-            &self.rows[index],
+        if matches!(
+            &rows[index],
             Row::Message {
                 author: Author::User,
                 ..
             }
-        );
-        let opened = asked
-            && Rc::make_mut(&mut self.expanded).insert(SharedString::from(format!("full-{id}")));
-        self.scroller.update(cx, |scroller, cx| {
-            if opened {
-                scroller.remeasure_items(index..index + 1, cx);
-            }
+        ) {
+            self.conversation.open_message(index, cx);
+        }
+        self.conversation.scroller().update(cx, |scroller, cx| {
             scroller.scroll_to_item_below(index, MARGIN, cx);
         });
         cx.notify();
+    }
+}
+
+impl conversation::Host for Example {
+    fn conversation(&self) -> &Conversation {
+        &self.conversation
+    }
+
+    fn conversation_mut(&mut self) -> &mut Conversation {
+        &mut self.conversation
+    }
+
+    fn working(&self) -> bool {
+        self.conversation.thread.is_working()
+    }
+
+    fn set_rows(&mut self, cx: &mut Context<Self>) {
+        let given = Given {
+            sent: Vec::new(),
+            working: self.conversation.thread.is_working(),
+            queue: false,
+            rewinds: false,
+            changes: turn_changes,
+        };
+        self.conversation.read::<Self>(given, cx);
+        if let Some(find) = &mut self.conversation.find {
+            find.refresh(cx);
+        }
+    }
+
+    // The snapshot holds the whole thread, and the items all their details,
+    // so there is none to ask a server for.
+    fn fetch_older(&mut self, _: String, _: &mut Context<Self>) {}
+
+    fn fetch_step(&mut self, _: TurnItemId, _: Need, _: &mut Context<Self>) {}
+}
+
+impl find::Host for Example {
+    fn find_typed(&mut self, cx: &mut Context<Self>) {
+        self.search(cx);
+    }
+
+    fn find_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let find = self.conversation.find.as_mut();
+        if find.is_some_and(|find| find.step(delta)) {
+            self.show_hit(cx);
+        }
+    }
+
+    fn close_find(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.conversation.drop_find();
+        cx.notify();
+    }
+}
+
+impl older::Host for Example {
+    fn load_older(&mut self, cx: &mut Context<Self>) {
+        conversation::load_older(self, cx);
     }
 }
 
@@ -374,10 +360,7 @@ impl rows::Host for Example {
 
 impl turns::Host for Example {
     fn toggle_turn(&mut self, key: SharedString, cx: &mut Context<Self>) {
-        if !self.open_turns.remove(key.as_ref()) {
-            self.open_turns.insert(key.to_string());
-        }
-        self.set_rows(cx);
+        conversation::toggle_turn(self, &key, cx);
     }
 
     fn stopping(&self) -> bool {
@@ -386,16 +369,12 @@ impl turns::Host for Example {
 }
 
 impl steps::Host for Example {
-    // The items hold all their details, so there is none to ask a server for.
-    fn toggle_step(&mut self, step: SharedString, _: Need, row: usize, cx: &mut Context<Self>) {
-        self.toggle_open(step, row, cx);
+    fn toggle_step(&mut self, step: SharedString, need: Need, row: usize, cx: &mut Context<Self>) {
+        conversation::toggle_step(self, step, need, row, cx);
     }
 
     fn toggle_group(&mut self, group: SharedString, cx: &mut Context<Self>) {
-        if !self.open_groups.remove(group.as_ref()) {
-            self.open_groups.insert(group.to_string());
-        }
-        self.set_rows(cx);
+        conversation::toggle_group(self, &group, cx);
     }
 
     fn retry_restarted_run(&mut self, run: RunId, _: &mut Context<Self>) {
@@ -448,9 +427,12 @@ impl approvals::Host for Example {
         cx: &mut Context<Self>,
     ) {
         println!("Answer {} with {decision:?}", request.0);
-        self.approvals
-            .retain(|approval| approval.request != request);
-        self.set_rows(cx);
+        if let Some(projection) = &mut self.conversation.thread.projection {
+            projection
+                .runtime_requests
+                .retain(|pending| pending.id != request);
+        }
+        conversation::Host::set_rows(self, cx);
     }
 }
 
@@ -477,23 +459,6 @@ impl message_menu::Host for Example {
     }
 }
 
-impl find::Host for Example {
-    fn find_typed(&mut self, cx: &mut Context<Self>) {
-        self.search(cx);
-    }
-
-    fn find_step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.find.as_mut().is_some_and(|find| find.step(delta)) {
-            self.show_hit(cx);
-        }
-    }
-
-    fn close_find(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.find = None;
-        cx.notify();
-    }
-}
-
 impl ImageHost for Example {
     // No message or step here holds an image, so there is none to open.
     fn open_viewer(&mut self, _: Items, _: usize, _: &mut Window, _: &mut Context<Self>) {}
@@ -516,17 +481,15 @@ impl ImageHost for Example {
 
 impl user_messages::Host for Example {
     fn toggle(&mut self, key: SharedString, row: usize, cx: &mut Context<Self>) {
-        self.toggle_open(key, row, cx);
+        conversation::toggle_step(self, key, Need::Nothing, row, cx);
     }
 
     fn pause_following_tail(&self, cx: &App) {
-        self.scroller.read(cx).pause_following_tail();
+        self.conversation.pause_following_tail(cx);
     }
 
     fn remeasure_row(&mut self, row: usize, cx: &mut Context<Self>) {
-        self.scroller.update(cx, |scroller, cx| {
-            scroller.remeasure_items(row..row + 1, cx)
-        });
+        self.conversation.remeasure_row(row, cx);
         cx.notify();
     }
 
@@ -600,7 +563,7 @@ impl answers::Host for Example {
     }
 
     fn kept_text(&self, id: &SharedString) -> Option<Entity<TextViewState>> {
-        self.texts.get(id)
+        self.conversation.kept_text(id)
     }
 
     fn run_in_terminal(&mut self, command: String, _: &mut Context<Self>) {
@@ -622,24 +585,9 @@ impl answers::Host for Example {
 
 impl Render for Example {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let list = rows::list(
-            List {
-                rows: self.rows.clone(),
-                scroller: self.scroller.clone(),
-                expanded: self.expanded.clone(),
-                heights: self.heights.clone(),
-                images: self.sent.clone(),
-                find: self.find.as_ref().and_then(|find| find.paint(cx)),
-                width: Some(px(680.)),
-            },
-            cx.weak_entity(),
-        )
-        .size_full();
-        let bar = self
-            .find
-            .as_ref()
-            .map(|find| find::bar(find, false, Empty, cx));
-        let open = self.find.is_none().then(|| {
+        let body = conversation::body(self, Some(px(680.)), None, cx);
+        let bar = self.conversation.find_bar(Empty, cx);
+        let open = (!self.conversation.find_open()).then(|| {
             h_flex().p_2().child(
                 Button::new("open-find")
                     .xsmall()
@@ -656,7 +604,7 @@ impl Render for Example {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(list)
+                    .child(body)
                     .children(bar),
             )
             .children(open)
@@ -664,8 +612,8 @@ impl Render for Example {
 }
 
 fn main() {
-    let (items, runs) = match items().and_then(|items| Ok((items, runs()?))) {
-        Ok(conversation) => conversation,
+    let snapshot = match snapshot() {
+        Ok(snapshot) => snapshot,
         Err(error) => {
             eprintln!("Could not read the example's conversation. Check its format: {error}");
             std::process::exit(1);
@@ -689,7 +637,7 @@ fn main() {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
                 tern_ui::surfaces::apply_backdrop(cx);
-                cx.new(|cx| Example::new(items, runs, window, cx))
+                cx.new(|cx| Example::new(snapshot, window, cx))
             })
             .unwrap_or_else(|error| {
                 eprintln!(
