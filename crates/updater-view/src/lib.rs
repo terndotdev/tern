@@ -8,13 +8,14 @@
 pub mod text;
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_ui::look::{DownloadArc, Lucide, RunningText};
+use tern_ui::look::{DownloadArc, Lucide};
 use tern_updater::{
     Action, CheckError, DownloadError, Failure, FetchError, InstallError, Phase, ReleaseError,
     Unavailable,
@@ -59,6 +60,59 @@ pub fn version_help(phase: &Phase, cx: &App) -> AnyElement {
             RunningText::new("updater-version-status", status).into_any_element()
         }
         _ => status.into_any_element(),
+    }
+}
+
+/// Text that ends in dots counting ".", "..", "..." while something runs, for
+/// a line that already says how far it is and needs no spinner or arc. The
+/// dots stand still for a person who asked for less motion.
+#[derive(IntoElement)]
+struct RunningText {
+    id: ElementId,
+    text: SharedString,
+}
+
+impl RunningText {
+    /// `text` comes without dots of its own.
+    fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+        }
+    }
+}
+
+/// How many dots a [`RunningText`] shows, counted while it is on screen.
+struct Dots {
+    shown: usize,
+    _count: Task<()>,
+}
+
+impl RenderOnce for RunningText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        const STEP: Duration = Duration::from_millis(500);
+        const MOST: usize = 3;
+        let shown = if cx.reduce_motion() {
+            MOST
+        } else {
+            let dots = window.use_keyed_state(self.id, cx, |_, cx| Dots {
+                shown: 1,
+                _count: cx.spawn(async move |dots, cx| {
+                    loop {
+                        cx.background_executor().timer(STEP).await;
+                        let counted = dots.update(cx, |dots: &mut Dots, cx| {
+                            dots.shown = dots.shown % MOST + 1;
+                            cx.notify();
+                        });
+                        if counted.is_err() {
+                            return;
+                        }
+                    }
+                }),
+            });
+            dots.read(cx).shown
+        };
+        SharedString::from(format!("{}{}", self.text, ".".repeat(shown)))
     }
 }
 
@@ -303,8 +357,8 @@ mod tests {
 
     use gpui_kit::component::{Root, Theme, WindowExt as _};
     use gpui_kit::{
-        AppContext as _, Background, Context, Hsla, IntoElement, Modifiers, ParentElement as _,
-        Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, rgb,
+        AppContext as _, Background, Context, IntoElement, Modifiers, ParentElement as _, Render,
+        Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
     };
 
     use super::{Asked, confirm_install, reason, sidebar_button, status, text};
@@ -451,12 +505,13 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_sidebar_buttons_tooltip_closes_when_its_text_changes(cx: &mut TestAppContext) {
-        // Only the tooltip is painted in this color.
-        let tooltip = Hsla::from(rgb(0x007a_135e));
-        cx.update(|cx| {
+        let tooltip = cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
-            Theme::global_mut(cx).tokens.popover = tooltip.into();
+            // A color nothing else here is painted in marks the tooltip.
+            let theme = Theme::global_mut(cx);
+            theme.tokens.popover = theme.magenta.into();
+            theme.magenta
         });
         let sidebar = cx.new(|_| Sidebar(Phase::Available(release())));
         let content = sidebar.clone();

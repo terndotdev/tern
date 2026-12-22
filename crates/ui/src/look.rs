@@ -405,66 +405,13 @@ impl RenderOnce for Spinner {
     }
 }
 
-/// Text that ends in dots counting ".", "..", "..." while something runs, for
-/// a line that already says how far it is and needs no spinner or arc. The
-/// dots stand still for a person who asked for less motion.
-#[derive(IntoElement)]
-pub struct RunningText {
-    id: ElementId,
-    text: SharedString,
-}
-
-impl RunningText {
-    /// `text` comes without dots of its own.
-    pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            text: text.into(),
-        }
-    }
-}
-
-/// How many dots a [`RunningText`] shows, counted while it is on screen.
-struct Dots {
-    shown: usize,
-    _count: Task<()>,
-}
-
-impl RenderOnce for RunningText {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        const STEP: Duration = Duration::from_millis(500);
-        const MOST: usize = 3;
-        let shown = if cx.reduce_motion() {
-            MOST
-        } else {
-            let dots = window.use_keyed_state(self.id, cx, |_, cx| Dots {
-                shown: 1,
-                _count: cx.spawn(async move |dots, cx| {
-                    loop {
-                        cx.background_executor().timer(STEP).await;
-                        let counted = dots.update(cx, |dots: &mut Dots, cx| {
-                            dots.shown = dots.shown % MOST + 1;
-                            cx.notify();
-                        });
-                        if counted.is_err() {
-                            return;
-                        }
-                    }
-                }),
-            });
-            dots.read(cx).shown
-        };
-        SharedString::from(format!("{}{}", self.text, ".".repeat(shown)))
-    }
-}
-
 /// The diameter of a [`DownloadArc`], a small [`Spinner`]'s size.
 const DOWNLOAD_ARC_SIZE: f32 = 14.;
 
 /// How far a download is: an arc of a small spinner's size that fills with
 /// `share` (0 to 1), with `label` as its tooltip and accessible name. It
 /// stands in for a spinner where tern knows a download's size and no text
-/// beside it gives the percentage; a line that does is a [`RunningText`].
+/// beside it gives the percentage.
 /// Upstream's `DesktopUpdateDownloadingIcon` draws a full circle around an
 /// icon; the arc is empty and open at the top, as the maintainer asked, so
 /// where it starts and ends shows.
