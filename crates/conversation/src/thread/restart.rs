@@ -17,6 +17,7 @@ use tern_protocol::thread::{
 
 use super::Thread;
 use super::queue::stop_requested;
+use crate::limit_recovery::is_without_end;
 use crate::timeline;
 
 /// The notice to offer a retry on, and the run the retry continues.
@@ -74,11 +75,9 @@ impl Thread {
 /// `restartContinuationBlocked`, for a run the restart cancelled.
 fn blocked(projection: &ThreadProjection, source: &Run, now: Timestamp) -> bool {
     let thread = &projection.thread;
-    let snoozed = thread
-        .snoozed_until
-        .as_deref()
-        .and_then(|until| until.parse::<Timestamp>().ok())
-        .is_some_and(|until| until > now);
+    let snoozed = thread.snoozed_until.as_deref().is_some_and(|until| {
+        is_without_end(until) || until.parse::<Timestamp>().is_ok_and(|until| until > now)
+    });
     if thread.archived_at.is_some()
         || thread.deleted_at.is_some()
         || thread.settled_override.as_deref() == Some("settled")
