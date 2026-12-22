@@ -15,6 +15,7 @@ use tern_conversation::find::{self, Finder, Hit, Occurrence, Place, Segment};
 use tern_conversation::markdown::composed_link_labels;
 use tern_conversation::message_context::{answer_text, display_text};
 use tern_conversation::timeline::Entry;
+use tern_conversation_view::chip_text;
 use tern_conversation_view::code_block::CodeFind;
 use tern_conversation_view::find_marks::{self, Marks, RowMarks};
 use tern_notifications_view::toast;
@@ -530,7 +531,7 @@ impl Find {
                 }
                 let segments = match entry {
                     Entry::Message(message) if message.author == Author::User => {
-                        match chips::chip_text(
+                        match chip_text::chip_text::<ThreadView>(
                             message.text,
                             message.context,
                             &message.attachments,

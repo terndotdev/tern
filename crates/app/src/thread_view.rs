@@ -47,6 +47,7 @@ pub use rows::debug_mcp::{
 };
 pub use tern_composer_view::catalog::{CatalogSource, CommandCatalog};
 use tern_conversation_view::changes as changes_card;
+use tern_conversation_view::chip_text::ChipText;
 use tern_conversation_view::find_marks::RowMarks;
 use tern_conversation_view::images;
 use tern_conversation_view::question_banner::{self, ActiveQuestion};
@@ -60,7 +61,6 @@ use tern_conversation_view::{
 pub const COMPOSER_INPUT_CONTEXT: &str = "Composer > Input";
 
 mod attach;
-mod chips;
 mod composer;
 mod composer_history;
 mod composer_menu;
@@ -90,7 +90,7 @@ enum Row {
         text: SharedString,
         /// For a user message whose context links show as chips, its text
         /// with them.
-        chips: Option<chips::ChipText>,
+        chips: Option<ChipText>,
         streaming: bool,
         /// The names of the files that came with it, less those its chips
         /// stand for.

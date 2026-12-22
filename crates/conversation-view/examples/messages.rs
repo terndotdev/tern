@@ -36,6 +36,7 @@ use tern_conversation_view::testing::{self, Queued, UserMessage};
 use tern_conversation_view::user_messages::{self, ScheduleLabels};
 use tern_conversation_view::{answers, older, queue, rewind_dialog};
 use tern_conversation_view::{chip_text, sent_images};
+use tern_l10n::Locale;
 use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId};
 use tern_ui::text;
 
@@ -218,6 +219,11 @@ impl chip_text::Host for Example {
     fn open_link(href: &str, other_way: bool, _: &mut Window, _: &mut App) {
         let way = if other_way { " the other way" } else { "" };
         println!("Open the link {href}{way}");
+    }
+
+    /// The size in kilobytes, as the composer's words are another feature's.
+    fn size_label(bytes: u64, _: Locale) -> String {
+        format!("{} KB", bytes.div_ceil(1024))
     }
 }
 

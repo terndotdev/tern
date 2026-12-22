@@ -667,9 +667,12 @@ pub(super) fn row(
                 _ => None,
             };
             let chips = match message.author {
-                Author::User => {
-                    chips::chip_text(message.text, message.context, &message.attachments, locale)
-                }
+                Author::User => chip_text::chip_text::<ThreadView>(
+                    message.text,
+                    message.context,
+                    &message.attachments,
+                    locale,
+                ),
                 Author::Assistant => None,
             };
             Row::Message {
@@ -1064,6 +1067,21 @@ impl user_messages::Host for ThreadView {
 
     fn show_mentions(text: &str) -> (String, Vec<Range<usize>>) {
         tern_composer::composer_menu::show_mentions(text)
+    }
+}
+
+/// What a sent message's chips ask of the thread view.
+impl chip_text::Host for ThreadView {
+    fn open_attachment(&mut self, attachment: String, file_name: String, cx: &mut Context<Self>) {
+        cx.emit(ThreadViewEvent::OpenAttachment(attachment, file_name));
+    }
+
+    fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App) {
+        crate::workspace::open_link(href, other_way, window, cx)
+    }
+
+    fn size_label(bytes: u64, locale: Locale) -> String {
+        tern_composer::attachments::format_size(bytes, locale)
     }
 }
 
