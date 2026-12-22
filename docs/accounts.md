@@ -8,7 +8,9 @@ tern keeps several Claude accounts, each signed in with Claude Code's own `claud
 | What a folder shares, and the folders' names | `crates/providers/src/claude_folders.rs` |
 | Adding an account from the app | `crates/providers/src/claude_add.rs` |
 | Which account to switch to and when | `crates/providers/src/claude_switch.rs` |
+| The switch tern owes, the runs that wait for it, and what the log says of it | `crates/providers/src/claude_auto_switch.rs` |
 | Which Claude instances a switch moves, and the files the sign-in watch reads | `crates/providers/src/claude_homes.rs` |
+| Asking the servers, telling the user, and the timers | `crates/app/src/workspace/accounts.rs` |
 | Checking the limits of the accounts not in use | `crates/providers/src/claude_usage.rs`, `crates/server-providers/src/drivers/claude/accounts.rs` |
 | What runs in each Claude home on the server | `crates/server-claude/src/homes.rs` |
 | The thresholds ahead of the CLI's limit warning | `crates/providers/src/claude_warning.rs` |

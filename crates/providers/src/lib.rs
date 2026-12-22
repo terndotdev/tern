@@ -11,6 +11,7 @@ pub mod account_switch;
 pub mod accounts;
 pub mod claude_accounts;
 pub mod claude_add;
+pub mod claude_auto_switch;
 pub mod claude_folders;
 pub mod claude_homes;
 pub mod claude_install;
