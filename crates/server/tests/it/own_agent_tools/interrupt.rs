@@ -49,6 +49,30 @@ pub(super) async fn wait_run(
     }
 }
 
+/// Waits until each thread's provider turn is stored. A run turns `running` before its
+/// provider's first event is stored. Until then an interrupt ends the run without asking the
+/// provider, and the event still changes the thread's records, its `updatedAt` too.
+pub(super) async fn turns_stored(own: &Own, threads: &[&str]) -> TestResult {
+    for thread in threads {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !own.db.read(|tx| {
+                tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_turns \
+                     WHERE thread_id = ?1)",
+                    [thread],
+                    |row| row.get::<_, bool>(0),
+                )
+            })? {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            TestResult::Ok(())
+        })
+        .await
+        .map_err(|_| format!("{thread}'s provider turn was not stored"))??;
+    }
+    Ok(())
+}
+
 async fn enqueue(socket: &mut Socket, target: &str, number: usize) -> TestResult {
     let mut message = replay::message(target, number);
     message["dispatchMode"] = json!({"type": "queue_after_active"});
@@ -109,6 +133,7 @@ async fn interrupt_targets_the_run_and_stop_holds_the_queue_and_ends_the_watch()
     let target = "target";
     dispatch(&mut socket, replay::message(target, 0)).await?;
     let first = wait_run(&own, target, 1, "running").await?;
+    turns_stored(&own, &[target]).await?;
     enqueue(&mut socket, target, 1).await?;
     let queued = wait_run(&own, target, 2, "queued").await?;
     let cancel = client
