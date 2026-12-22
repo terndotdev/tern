@@ -8,8 +8,8 @@
 //! holds, stay with the host.
 
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_ui::resize::{NoDragImage, column_edge};
 
 use crate::panel::FilesPanel;
 
@@ -96,7 +96,7 @@ pub fn render<H: Host>(
             .child(panel.clone())
             .child(
                 // The tree's left edge, dragged to resize it.
-                resize_edge("files-pane-edge", dragging, cx)
+                column_edge("files-pane-edge", dragging, cx)
                     .left(px(-3.))
                     .on_drag(FilesPaneResize, |_, _, _, cx| cx.new(|_| NoDragImage))
                     .on_click(cx.listener(move |this: &mut H, event: &ClickEvent, _, cx| {
@@ -131,41 +131,4 @@ pub fn render<H: Host>(
             )
             .into_any_element(),
     )
-}
-
-/// An edge to drag to resize what it borders on its left: a few pixels
-/// wide, showing the resize cursor, with a thin line while the pointer is on
-/// it or it is dragged, as the panel's own edges are drawn.
-fn resize_edge(id: &'static str, dragging: bool, cx: &App) -> Stateful<Div> {
-    let line = cx.theme().primary.opacity(0.6);
-    div()
-        .id(id)
-        .group(id)
-        .absolute()
-        .flex()
-        .justify_center()
-        .top_0()
-        .w(px(6.))
-        .h_full()
-        .cursor_col_resize()
-        // Keep presses on the overlap from reaching selectable text behind
-        // the edge. The drag and double-click listeners still get the press.
-        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .w(px(2.))
-                .h_full()
-                .when(dragging, |this| this.bg(line))
-                .group_hover(id, |this| this.bg(line)),
-        )
-}
-
-/// What shows under the pointer while the edge is dragged: nothing, as the
-/// edge itself moves.
-struct NoDragImage;
-
-impl Render for NoDragImage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
 }

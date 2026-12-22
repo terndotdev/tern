@@ -21,6 +21,7 @@ use gpui_kit::*;
 use tern_devices::mini_player::{self, Edge, Players, Source};
 use tern_protocol::ids::ThreadId;
 use tern_ui::look::{self, Lucide};
+use tern_ui::resize::NoDragImage;
 
 use crate::device_panel::DevicePanel;
 #[cfg(target_os = "macos")]
@@ -806,16 +807,6 @@ fn render_handle<H: Host>(
         )
         .on_drag(PlayerDrag, |_, _, _, cx| cx.new(|_| NoDragImage))
         .into_any_element()
-}
-
-/// What a drag on the player draws under the pointer: nothing, as the card
-/// itself follows the pointer.
-struct NoDragImage;
-
-impl Render for NoDragImage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
 }
 
 /// A screen alone, as big as fits: the player's, or a separate window's.
