@@ -1200,45 +1200,38 @@ impl Render for TaskForm {
                         cx.notify();
                     })),
             );
-        // The dialog stays within the window; its fields scroll.
-        let height = window.viewport_size().height * 0.7;
-        v_flex()
-            .id("task-form")
-            .max_h(height)
-            .overflow_y_scroll()
-            // Room for a focused field's ring, which the scroll clips, with the
-            // fields still lined up with the dialog's title.
-            .m(px(-4.))
-            .p_1()
-            .gap_3()
-            .when(read_only, |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.warning)
-                        .child(st.webhook_read_only),
-                )
-            })
-            .child(section(st.name, Input::new(&self.name).into_any_element()))
-            .child(section(
-                st.prompt,
-                Textarea::new(&self.prompt).into_any_element(),
-            ))
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap_3()
-                    .child(div().flex_1().min_w_0().child(section(st.project, project)))
-                    .child(div().flex_none().child(section(st.workspace, place))),
-            )
-            .child(section(st.model, model))
-            .child(section(st.schedule, schedule))
-            .child(enabled)
-            .children(
-                self.error
-                    .clone()
-                    .map(|error| div().text_xs().text_color(theme.danger).child(error)),
-            )
+        let note = read_only.then(|| {
+            div()
+                .text_xs()
+                .text_color(theme.warning)
+                .child(st.webhook_read_only)
+                .into_any_element()
+        });
+        let error = self.error.clone().map(|error| {
+            div()
+                .text_xs()
+                .text_color(theme.danger)
+                .child(error)
+                .into_any_element()
+        });
+        let fields = [
+            section(st.name, Input::new(&self.name).into_any_element()),
+            section(st.prompt, Textarea::new(&self.prompt).into_any_element()),
+            h_flex()
+                .items_start()
+                .gap_3()
+                .child(div().flex_1().min_w_0().child(section(st.project, project)))
+                .child(div().flex_none().child(section(st.workspace, place))),
+            section(st.model, model),
+            section(st.schedule, schedule),
+            enabled,
+        ]
+        .map(IntoElement::into_any_element);
+        tern_ui::surfaces::form_body(
+            "task-form",
+            note.into_iter().chain(fields).chain(error),
+            window,
+        )
     }
 }
 
