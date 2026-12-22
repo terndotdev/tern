@@ -1,31 +1,20 @@
 //! Asking before edits not saved go out of sight, with auto save off:
 //! closing the last tab of a file, switching servers and quitting ask
 //! whether to save the edits, discard them or stay. T3 Code saves every
-//! edit on its own and has no such question (`docs/ui.md`).
+//! edit on its own and has no such question (`docs/ui.md`). The question is
+//! `tern_conversation_view::unsaved`'s; which files it is about and what goes
+//! on after it are here.
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use tern_conversation::file_save::SaveTarget;
+use tern_conversation_view::unsaved::{self, Answer};
 use tern_core::panel::PanelTab;
 
 use super::*;
 
 /// What goes on once the user answered to save or discard.
 type Then = Box<dyn FnOnce(&mut Workspace, &mut Context<Workspace>)>;
-
-/// The files a question is about and what goes on after it, taken by the
-/// first answer.
-type Asked = Rc<RefCell<Option<(Vec<SaveTarget>, Then)>>>;
-
-/// What the user chose for edits not saved. Cancel leaves everything as
-/// it was.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Answer {
-    Save,
-    Discard,
-}
 
 impl Workspace {
     /// Every file with edits not saved, with auto save off: what quitting
@@ -93,21 +82,40 @@ impl Workspace {
             then(self, cx);
             return;
         }
-        let t = conversation_text(cx);
-        let title = match targets.as_slice() {
-            [one] => (t.unsaved_one_title)(file_name(one)),
-            many => (t.unsaved_many_title)(many.len()),
-        };
-        let asked: Asked = Rc::new(RefCell::new(Some((targets, Box::new(then)))));
         let workspace = cx.weak_entity();
         let handle = self.window;
         // The window can be borrowed while it handles the click or key that
         // asked.
         cx.defer(move |cx| {
             let _ = handle.update(cx, move |_, window, cx| {
-                unsaved_dialog(title, asked, workspace, window, cx)
+                unsaved::ask(targets, window, cx, move |targets, answer, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.answered(targets, answer, Box::new(then), cx)
+                    });
+                })
             });
         });
+    }
+
+    /// The user answered about `targets`: their edits are saved or
+    /// discarded, then what waited goes on.
+    fn answered(
+        &mut self,
+        targets: Vec<SaveTarget>,
+        answer: Answer,
+        then: Then,
+        cx: &mut Context<Self>,
+    ) {
+        for target in &targets {
+            match answer {
+                Answer::Save => self.save_file(target, cx),
+                Answer::Discard => self.discard_file(target, cx),
+            }
+        }
+        match answer {
+            Answer::Save => self.when_saved(targets, then, cx),
+            Answer::Discard => then(self, cx),
+        }
     }
 
     /// Goes on with `then` once the saves of `targets` the user asked for
@@ -140,21 +148,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Saves or discards the edits of `targets`, as the user answered.
-    pub(super) fn answer_unsaved(
-        &mut self,
-        targets: &[SaveTarget],
-        answer: Answer,
-        cx: &mut Context<Self>,
-    ) {
-        for target in targets {
-            match answer {
-                Answer::Save => self.save_file(target, cx),
-                Answer::Discard => self.discard_file(target, cx),
-            }
-        }
-    }
-
     /// Makes `key` the active server, then runs `then`, asking first about
     /// the edits not saved of the files the panels show, which close.
     pub(super) fn switch_server(
@@ -183,84 +176,6 @@ impl Workspace {
             cx,
         );
     }
-}
-
-/// The name of the file a question is about.
-fn file_name(target: &SaveTarget) -> &str {
-    target
-        .relative_path
-        .rsplit('/')
-        .next()
-        .unwrap_or(&target.relative_path)
-}
-
-/// The question about edits not saved: Save, Don't Save or Cancel, as
-/// desktop editors ask it. Enter saves.
-fn unsaved_dialog(
-    title: String,
-    asked: Asked,
-    workspace: WeakEntity<Workspace>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let t = conversation_text(cx);
-        let answer = |answer: Answer| {
-            let (asked, workspace) = (asked.clone(), workspace.clone());
-            move |window: &mut Window, cx: &mut App| {
-                window.close_dialog(cx);
-                answered(&workspace, &asked, answer, cx);
-            }
-        };
-        let (save, enter, discard) = (
-            answer(Answer::Save),
-            answer(Answer::Save),
-            answer(Answer::Discard),
-        );
-        tern_ui::surfaces::dialog(dialog, cx)
-            .title(title.clone())
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t.unsaved_body),
-            )
-            .on_ok(move |_, window, cx| {
-                enter(window, cx);
-                false
-            })
-            .footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("unsaved-discard")
-                            .outline()
-                            .label(t.dont_save)
-                            .on_click(move |_, window, cx| discard(window, cx)),
-                    )
-                    .child(tern_ui::surfaces::dialog_cancel(t.cancel))
-                    .child(
-                        Button::new("unsaved-save")
-                            .primary()
-                            .label(t.save)
-                            .on_click(move |_, window, cx| save(window, cx)),
-                    ),
-            )
-    });
-}
-
-/// The user answered the question `asked`: the edits are saved or
-/// discarded, then what waited goes on, once.
-fn answered(workspace: &WeakEntity<Workspace>, asked: &Asked, answer: Answer, cx: &mut App) {
-    let Some((targets, then)) = asked.borrow_mut().take() else {
-        return;
-    };
-    let _ = workspace.update(cx, |this, cx| {
-        this.answer_unsaved(&targets, answer, cx);
-        match answer {
-            Answer::Save => this.when_saved(targets, then, cx),
-            Answer::Discard => then(this, cx),
-        }
-    });
 }
 
 #[cfg(test)]
