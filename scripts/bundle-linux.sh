@@ -28,6 +28,10 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 target="$("$cargo" metadata --format-version 1 --no-deps --locked |
 	python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+# A crash report names the commit (docs/crash-reports.md). Outside a checkout it
+# leaves it out.
+TERN_COMMIT="$(git rev-parse HEAD 2>/dev/null || true)"
+export TERN_COMMIT
 "$cargo" build --release --locked -p tern -p tern-server
 
 app_id=io.github.terndotdev.tern

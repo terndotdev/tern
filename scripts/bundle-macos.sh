@@ -21,6 +21,10 @@ target="$(cargo metadata --format-version 1 --no-deps --manifest-path "$root/Car
 	python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
 app="$target/release/tern.app"
 
+# A crash report names the commit (docs/crash-reports.md). Outside a checkout it
+# leaves it out.
+TERN_COMMIT="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
+export TERN_COMMIT
 cargo build --release --locked -p tern -p tern-server --manifest-path "$root/Cargo.toml"
 
 rm -rf "$app"
