@@ -8416,6 +8416,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-crash-reports"
+version = "1.20261219.1"
+dependencies = [
+ "jiff",
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "sysinfo 0.40.5",
+ "tempfile",
+ "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "tern-devices"
 version = "1.20261219.1"
 dependencies = [
