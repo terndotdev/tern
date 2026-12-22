@@ -8,6 +8,7 @@ mod identity;
 mod js;
 mod legacy;
 mod paging;
+mod project;
 mod projection;
 mod records;
 mod search;

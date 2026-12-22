@@ -1,5 +1,5 @@
 //! The read model's decisions, apart from the database they are read from: a shell row turned
-//! into the thread shell upstream sends and the items the shell stream sends for the
+//! into the thread or project shell upstream sends and the items the shell stream sends for the
 //! events it follows (`shell`), how thread search folds, tokenizes, grades, cuts and ranks a
 //! message and scores a thread's title (`search`), a message's composer context as it is stored
 //! and as the provider reads it (`composer_context`), the usage-limit recovery a thread arms and
