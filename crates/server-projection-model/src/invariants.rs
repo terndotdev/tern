@@ -12,6 +12,7 @@ mod project;
 mod projection;
 mod records;
 mod search;
+mod shell_threads;
 mod thread_events;
 mod tool_output;
 mod wire;
