@@ -2,14 +2,17 @@
 //! failure names the input and runs again the same way.
 
 mod bounded;
+mod enrich;
 mod history;
 mod identity;
 mod js;
 mod legacy;
 mod paging;
+mod project;
 mod projection;
 mod records;
 mod search;
+mod shell_threads;
 mod thread_events;
 mod tool_output;
 mod wire;
