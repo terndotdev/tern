@@ -1,0 +1,59 @@
+name: Windows zip
+
+# Builds tern for Windows as a folder that runs where it is unpacked, checks
+# it, and keeps it as an artifact for a try on a Windows PC (docs/windows.md).
+# It is no release: the installer is #1221. A release build takes much longer
+# than CI's jobs, so it runs by hand on the branch to try (`gh workflow run
+# windows-zip.yml --ref <branch>`), and by itself only for a pull request that
+# changes how the zip is made.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".cargo/config.toml"
+      - ".github/workflows/windows-zip.yml"
+      - "crates/app/build.rs"
+      - "crates/app/windows/**"
+      - "scripts/bundle-windows.sh"
+      - "scripts/smoke-windows.py"
+
+concurrency:
+  group: windows-zip-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  zip:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-zip
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - run: ./scripts/bundle-windows.sh "$RUNNER_TEMP/tern-windows-x86_64"
+      - run: python scripts/smoke-windows.py "$RUNNER_TEMP/tern-windows-x86_64"
+        env:
+          PYTHONUTF8: "1"
+      # GitHub hands an artifact out as a zip of its files, so the folder goes
+      # up as it is.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tern-windows-x86_64
+          path: ${{ runner.temp }}/tern-windows-x86_64
+          if-no-files-found: error
+          retention-days: 14

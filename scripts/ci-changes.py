@@ -122,6 +122,9 @@ RULES = [
     ),
     # The macOS release bundle runs on v* tags in release-macos.yml, not in ci.yml.
     (("scripts/bundle-macos.sh",), ()),
+    # The Windows zip and its check run in windows-zip.yml, not in ci.yml. Lint
+    # runs the check's own tests.
+    (("scripts/bundle-windows.sh", "scripts/smoke-windows.py"), (LINT,)),
     # The release contract: lint runs test_release_workflow.py on the platform
     # table, the signing scripts and the version bump the Cut release workflow runs.
     (

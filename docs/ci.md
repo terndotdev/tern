@@ -58,6 +58,7 @@ Each job says what it guarantees once it passes.
 	- `tern-server --own` starts on a scratch base folder with the pack, takes the app's session, and the provider registry answers `server.refreshProviders` with Claude checked through the adapter: once with no SDK installed, where Claude's check says to install it, and once with the SDK copied into the base folder's install folder, against the adapter tests' fake Claude Code (`scripts/smoke-server.mjs`);
 	- the pack answers its handshake again on Node 18.14.0, the SDK's floor and tern's.
 - **build** (`.github/workflows/release-macos.yml`, called by `release.yml`): `scripts/bundle-macos.sh` builds `tern.app` in release, as it ships, signed ad hoc with the hardened runtime, `tern.app` holds no file of `@anthropic-ai/claude-agent-sdk`, and the bundled `tern-server` and Claude adapter start and answer with the SDK installed as a person installs it (`scripts/stage-claude-sdk.sh` fetches it before the smoke, which then reaches no registry; `scripts/smoke-server.mjs`).
+- **zip** (`.github/workflows/windows-zip.yml`), not part of `check`: a release build of tern for Windows with the packed adapter, as a folder to try on a PC ([Windows](windows.md)). Neither program needs a Visual C++ runtime DLL, and `tern.exe`, started from a folder with a space and Hangul in its path on a scratch profile, starts its server, keeps its files in `%LOCALAPPDATA%\tern`, and takes the server down with it (`scripts/smoke-windows.py`). A release build takes much longer than the jobs `check` waits for, so it runs by hand on a branch, and by itself only when a pull request changes how the folder is made. #1221 makes it part of a release.
 - **check**: the required status above.
 
 Every job that builds crates runs its checks through `scripts/ci-rust.sh` (`clippy`, `test`, `doc`, `node`), so Linux, macOS and Windows run the same commands. All Rust jobs build with `--locked`, and clippy runs with `-D warnings`.
@@ -110,12 +111,13 @@ Linux, macOS and Windows check the same crates for the same change. A change to 
 | `docs/`, Markdown files (the issue and pull request templates too), the README's images in `.github/readme/`, `LICENSE`, `.github/dependabot.yml`, `.gitignore`, `scripts/bundle-macos.sh` | none; `check` passes at once |
 | a crate's folder (`crates/*`) | lint, and the crates it affects; when they include `tern-server`, bridge and the tests that need Node too |
 | `scripts/windows-test-skips.txt`, `scripts/windows-test-filter.py` | lint, and every crate on Windows only, with the tests that need Node |
+| `scripts/bundle-windows.sh`, `scripts/smoke-windows.py` | lint, which runs the check's tests in `scripts/test_smoke_windows.py`; `windows-zip.yml` runs both |
 | `bridge/` | bridge, and the tests that need Node on each platform (server, macos, windows-server) |
 | `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | bridge |
 | `scripts/fetch-upstream.sh`, `UPSTREAM_REF` | none; only porting reads them |
 | `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `web/src/protocol/generated.ts`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `.claude/` | lint |
 | `.github/release-platforms.json`, `scripts/sign-macos-release.sh`, `scripts/sign-release-checksums.sh`, `scripts/bump-version.sh` | lint, which runs their tests in `scripts/test_release_workflow.py` |
-| `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-rust.sh`, `scripts/workspace_crates.py`, `scripts/ci-gpui-packages.sh` | every crate and every job |
+| `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-rust.sh`, `scripts/workspace_crates.py`, `scripts/ci-gpui-packages.sh` | every crate and every job |
 | a folder in `crates/` no crate claims, anything else | every crate and every job |
 
 `changes` runs `cargo metadata` only when it selects a crate, and the first run of cargo installs the pinned toolchain, which takes about 10 seconds.
