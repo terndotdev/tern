@@ -9462,6 +9462,7 @@ dependencies = [
  "tern-core",
  "tern-l10n",
  "tern-protocol",
+ "tern-providers-interface",
  "unicode-properties",
  "unicode-script",
  "uuid",
@@ -9528,7 +9529,11 @@ dependencies = [
 name = "tern-thread-panel"
 version = "1.20261219.1"
 dependencies = [
+ "jiff",
+ "serde_json",
+ "tern-core",
  "tern-protocol",
+ "tern-providers-interface",
 ]
 
 [[package]]
@@ -9536,6 +9541,8 @@ name = "tern-thread-panel-view"
 version = "1.20261219.1"
 dependencies = [
  "gpui-kit",
+ "jiff",
+ "tern-core",
  "tern-l10n",
  "tern-protocol",
  "tern-thread-panel",

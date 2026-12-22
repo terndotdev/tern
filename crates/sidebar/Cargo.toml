@@ -21,6 +21,7 @@ jiff.workspace = true
 serde_json.workspace = true
 tern-core.workspace = true
 tern-protocol.workspace = true
+tern-providers-interface.workspace = true
 tern-l10n.workspace = true
 unicode-properties.workspace = true
 unicode-script.workspace = true

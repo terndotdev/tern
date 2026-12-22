@@ -6,7 +6,6 @@
 //! Stop, and its tab turns into the subagent's once the shell lists it.
 //! tern's own: upstream's subagents come only from the agent (#1171).
 
-use gpui_kit::component::button::Button;
 use tern_core::panel::{PanelTab, owners::Owner};
 use tern_protocol::command::{
     CreatedBy, CreationSource, started_subagent_message, started_subagent_thread,
@@ -159,45 +158,15 @@ impl Workspace {
     pub(super) fn render_new_subagent_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         // The provider of the model it starts on, as its tab in the strip.
         let driver = self.tab_driver(&PanelTab::NewSubagent, cx);
-        let logo = tern_providers_view::usage::provider_icon(driver.as_deref(), 14., cx);
-        let theme = cx.theme();
-        let title = tern_panel_view::text::t(cx).surface_subagent;
         let parent = self
             .selected_thread()
             .map(|thread| SharedString::from(thread.title.clone()));
-        let close = Button::new("close-new-subagent-tab")
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(IconName::Close).size_3p5())
-            .tooltip(t(cx).close_subagent)
-            .on_click(
-                cx.listener(|this, _, _, cx| this.close_panel_tab(&PanelTab::NewSubagent, cx)),
-            );
-        let header = h_flex()
-            .h(px(36.))
-            .flex_none()
-            .items_center()
-            .gap_1p5()
-            .pl_3()
-            .pr_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(div().flex_none().child(logo))
-            .child(div().flex_none().text_xs().font_medium().child(title))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .children(parent),
-            )
-            .child(close);
-        v_flex()
-            .size_full()
-            .child(header)
-            .child(div().flex_1().min_h_0().child(self.side_view.clone()))
-            .into_any_element()
+        tern_thread_panel_view::subagent_tab::new_tab(
+            tern_panel_view::text::t(cx).surface_subagent,
+            driver.as_deref(),
+            parent,
+            self.side_view.clone(),
+            cx,
+        )
     }
 }

@@ -2,6 +2,8 @@
 //! how it reads.
 
 use gpui_kit::App;
+use tern_core::timestamps::Elapsed;
+use tern_protocol::thread::SubagentStatus;
 
 /// The thread panel's text in the language the window shows.
 pub fn t(cx: &App) -> &'static Text {
@@ -28,6 +30,20 @@ pub struct Text {
     pub usage_limits: &'static str,
     pub section_context: &'static str,
     pub tasks_done: fn(usize, usize) -> String,
+
+    // The agents section and a subagent's tab.
+    /// A subagent with no name.
+    pub subagent: &'static str,
+    pub subagent_status: fn(SubagentStatus) -> &'static str,
+    /// How long a subagent worked.
+    pub elapsed: fn(Elapsed) -> String,
+    pub agents_running: fn(usize) -> String,
+    pub agents_failed: fn(usize) -> String,
+    pub previous_agents: &'static str,
+    pub show_more_agents: fn(usize) -> String,
+    pub stop_subagent: &'static str,
+    pub open_subagent_in_main_view: &'static str,
+    pub close_subagent: &'static str,
 }
 
 static EN: Text = Text {
@@ -56,6 +72,31 @@ static EN: Text = Text {
     usage_limits: "Usage Limits",
     section_context: "Context",
     tasks_done: |done, total| format!("{done}/{total}"),
+
+    subagent: "Subagent",
+    subagent_status: |status| match status {
+        SubagentStatus::Idle => "Idle",
+        SubagentStatus::Pending => "Pending",
+        SubagentStatus::Running => "Running",
+        SubagentStatus::Waiting => "Waiting",
+        SubagentStatus::Completed => "Completed",
+        SubagentStatus::Failed => "Failed",
+        SubagentStatus::Cancelled => "Cancelled",
+        SubagentStatus::Interrupted => "Stopped",
+        SubagentStatus::Unknown => "Unknown",
+    },
+    elapsed: |elapsed| match elapsed {
+        Elapsed::Seconds(seconds) => format!("{seconds}s"),
+        Elapsed::Minutes(minutes) => format!("{minutes}m"),
+        Elapsed::HoursMinutes(hours, minutes) => format!("{hours}h {minutes}m"),
+    },
+    agents_running: |running| format!("{running} running"),
+    agents_failed: |failed| format!("{failed} failed"),
+    previous_agents: "Subagents",
+    show_more_agents: |count| format!("Show {count} more"),
+    stop_subagent: "Stop subagent",
+    open_subagent_in_main_view: "Open in main view",
+    close_subagent: "Close subagent",
 };
 
 static KO: Text = Text {
@@ -79,4 +120,29 @@ static KO: Text = Text {
     usage_limits: "사용량 한도",
     section_context: "컨텍스트",
     tasks_done: |done, total| format!("{done}/{total}"),
+
+    subagent: "서브에이전트",
+    subagent_status: |status| match status {
+        SubagentStatus::Idle => "대기 중",
+        SubagentStatus::Pending => "준비 중",
+        SubagentStatus::Running => "실행 중",
+        SubagentStatus::Waiting => "응답 대기 중",
+        SubagentStatus::Completed => "완료",
+        SubagentStatus::Failed => "실패",
+        SubagentStatus::Cancelled => "취소됨",
+        SubagentStatus::Interrupted => "중지됨",
+        SubagentStatus::Unknown => "상태 모름",
+    },
+    elapsed: |elapsed| match elapsed {
+        Elapsed::Seconds(seconds) => format!("{seconds}초"),
+        Elapsed::Minutes(minutes) => format!("{minutes}분"),
+        Elapsed::HoursMinutes(hours, minutes) => format!("{hours}시간 {minutes}분"),
+    },
+    agents_running: |running| format!("{running}개 실행 중"),
+    agents_failed: |failed| format!("{failed}개 실패"),
+    previous_agents: "서브에이전트",
+    show_more_agents: |count| format!("{count}개 더 보기"),
+    stop_subagent: "서브에이전트 중지",
+    open_subagent_in_main_view: "대화 화면에서 열기",
+    close_subagent: "서브에이전트 닫기",
 };
