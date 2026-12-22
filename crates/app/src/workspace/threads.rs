@@ -152,7 +152,7 @@ impl Workspace {
             let view = tern_sidebar::View {
                 settings: &prefs.sidebar,
                 query: &query,
-                shelves: self.shelves_shown(&query),
+                shelves: tern_sidebar::rows::shelves_shown(self.shelves, &query),
                 collapsed: &prefs.collapsed_groups,
                 now: Timestamp::now(),
             };

@@ -1,19 +1,16 @@
 //! The sidebar: a search, the threads as cards under their project groups
 //! and shelves, the settled threads last, and a footer with the app's pages.
 //!
-//! The list draws only the rows on screen. Its rows are plain data, worked
-//! out again only when what they depend on changes, and a change splices in
-//! only the rows that differ, so the rows around keep their place.
+//! `tern_sidebar::rows` works out the list's rows, and
+//! `tern_sidebar_view::list` keeps them.
 
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui_kit::component::menu::ContextMenuExt as _;
-use tern_l10n::Locale;
-use tern_protocol::server::{OptionDescriptor, OptionKind};
-use tern_providers::model_picker;
+use tern_providers_view::effort;
 use tern_sidebar::hover_card as hover_facts;
-use tern_sidebar::{Entry, Group, Heading, SidebarSettings, View, width};
+use tern_sidebar::rows::{self, Listed, Row};
+use tern_sidebar::{Entry, Group, Heading, View, width};
 use tern_sidebar_view::card::{
     self, Card, GROUP_GAP, ROW_INSET, card_height, card_lines, heading_row,
 };
@@ -24,35 +21,6 @@ use super::*;
 
 #[cfg(test)]
 mod tests;
-
-/// The chosen effort, using the same choice labels as the composer. A
-/// selection can outlive its model's catalog or include a newer value.
-fn hover_effort(
-    selection: &ModelSelection,
-    options: &[OptionDescriptor],
-    locale: Locale,
-) -> Option<String> {
-    let reasoning = model_picker::layout(options).reasoning;
-    models::set_options(selection)
-        .into_iter()
-        .find_map(|(id, value)| {
-            let value = value.as_str()?;
-            if let Some(option) = reasoning.filter(|option| option.id == id)
-                && let OptionKind::Select { options, .. } = &option.kind
-            {
-                return Some(
-                    options
-                        .iter()
-                        .find(|choice| choice.id == value)
-                        .map_or_else(
-                            || value.to_owned(),
-                            |choice| crate::l10n::choice_name_in(locale, &id, value, &choice.label),
-                        ),
-                );
-            }
-            model_picker::is_reasoning_id(&id).then(|| value.to_owned())
-        })
-}
 
 /// What shows in place of the conversation, as the sidebar's footer sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,61 +62,6 @@ fn header_actions() -> Stateful<Div> {
         .on_click(|_, _, cx| cx.stop_propagation())
 }
 
-/// One row of the sidebar's list, apart from how it draws, so a list that
-/// did not change keeps its rows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Row {
-    /// A server's name, while more than one is followed.
-    Server(ServerKey),
-    /// Why a server lists nothing yet.
-    ServerNote(ServerKey),
-    /// What the server's list holds. `lines` is how many lines a thread's
-    /// card shows, which sets its height.
-    Entry {
-        server: ServerKey,
-        entry: Entry,
-        lines: usize,
-    },
-    /// The heading over the threads the server found by their messages.
-    FoundHeading,
-    Found {
-        id: ThreadId,
-        lines: usize,
-    },
-}
-
-/// What the rows depend on beyond the servers' news, which bumps
-/// [`Workspace::sidebar_epoch`].
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct RowsKey {
-    epoch: u64,
-    active: Option<ServerKey>,
-    query: String,
-    shelves: Shelves,
-    settings: SidebarSettings,
-    collapsed: BTreeSet<String>,
-    found: Vec<ThreadId>,
-    /// The minute, for snoozes that end.
-    minute: i64,
-}
-
-/// The sidebar's list and what it shows.
-pub(super) struct SidebarList {
-    pub state: ListState,
-    pub rows: Rc<Vec<Row>>,
-    key: Option<RowsKey>,
-}
-
-impl Default for SidebarList {
-    fn default() -> Self {
-        Self {
-            state: ListState::new(0, ListAlignment::Top, px(200.)),
-            rows: Rc::default(),
-            key: None,
-        }
-    }
-}
-
 /// Dragged to resize the sidebar.
 #[derive(Clone)]
 pub(super) struct SidebarResize;
@@ -179,20 +92,9 @@ impl Workspace {
     }
 
     /// A line under the search when the list below it would be empty.
-    pub(super) fn sidebar_note(&self, cx: &App) -> Option<&'static str> {
-        let query = self.search.read(cx).value();
-        let searching = !query.trim().is_empty();
-        let none_match = !self.sidebar.rows.iter().any(|row| {
-            matches!(
-                row,
-                Row::Found { .. }
-                    | Row::Entry {
-                        entry: Entry::Working(_) | Entry::Thread { .. },
-                        ..
-                    }
-            )
-        });
-        (searching && none_match).then_some(sidebar_text(cx).no_thread_matches)
+    fn sidebar_note(&self, cx: &App) -> Option<&'static str> {
+        rows::none_match(&self.sidebar.rows, &self.search.read(cx).value())
+            .then_some(sidebar_text(cx).no_thread_matches)
     }
 
     /// Asks the server for the threads whose messages match the search, once
@@ -252,29 +154,8 @@ impl Workspace {
     }
 
     /// The threads to list for their messages under the current search.
-    pub(super) fn found_in_messages(&self, query: &str) -> Vec<&ThreadShell> {
-        match (&self.message_search, search::server_query(query)) {
-            (Some((searched, matches)), Some(current)) if *searched == current => {
-                search::message_matches(self.shell(), query, matches)
-                    .into_iter()
-                    .map(|(thread, _)| thread)
-                    .collect()
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    /// The shelves the list opens: those the user opened, or every one while
-    /// searching, since their threads stay searchable.
-    pub(super) fn shelves_shown(&self, query: &str) -> Shelves {
-        if query.trim().is_empty() {
-            self.shelves
-        } else {
-            Shelves {
-                snoozed: true,
-                settled: true,
-            }
-        }
+    fn found_in_messages(&self, query: &str) -> Vec<&ThreadShell> {
+        search::found(self.shell(), query, self.message_search.as_ref())
     }
 
     /// The active server's list as the sidebar shows it now, for the
@@ -285,21 +166,14 @@ impl Workspace {
         self.shell().sidebar(&View {
             settings: &prefs.sidebar,
             query: &query,
-            shelves: self.shelves_shown(&query),
+            shelves: rows::shelves_shown(self.shelves, &query),
             collapsed: &prefs.collapsed_groups,
             now: Timestamp::now(),
         })
     }
 
-    pub(super) fn sidebar_shows_branches(cx: &App) -> bool {
-        use tern_sidebar::row_layout::{Item, Line};
-
-        prefs::get(cx).sidebar.row_layout.line_of(Item::Branch) != Line::Hidden
-    }
-
-    /// Works the rows out again when what they depend on changed, and
-    /// splices into the list only those that differ.
-    pub(super) fn sync_sidebar(&mut self, cx: &App) {
+    /// Works the rows out again when what they depend on changed.
+    fn sync_sidebar(&mut self, cx: &App) {
         let prefs = prefs::get(cx);
         let query = self.search.read(cx).value().to_string();
         let now = Timestamp::now();
@@ -308,7 +182,7 @@ impl Workspace {
             .into_iter()
             .map(|thread| thread.id.clone())
             .collect();
-        let key = RowsKey {
+        let key = rows::Key {
             epoch: self.sidebar_epoch,
             active: self.servers.active_key().cloned(),
             query,
@@ -318,104 +192,27 @@ impl Workspace {
             found,
             minute: now.as_second() / 60,
         };
-        if self.sidebar.key.as_ref() == Some(&key) {
+        if self.sidebar.is_of(&key) {
             return;
         }
-        if Self::sidebar_shows_branches(cx) {
+        if key.settings.shows_branches() {
             self.read_sidebar_branches(Reread::Never);
         }
-        let shelves = self.shelves_shown(&key.query);
-        let several = self.servers.len() > 1;
-        let mut rows = Vec::new();
-        for (server_key, server) in self.servers.iter() {
-            if several {
-                rows.push(Row::Server(server_key.clone()));
-            }
-            // With one server, the footer already says how its connection is.
-            let waiting =
-                !matches!(server.status, ConnectionStatus::Connected) || !server.shell.synchronized;
-            if several && waiting {
-                rows.push(Row::ServerNote(server_key.clone()));
-            }
-            let listing = server.shell.sidebar(&View {
-                settings: &key.settings,
-                query: &key.query,
-                shelves,
-                collapsed: &key.collapsed,
-                now,
-            });
-            let find = |id: &ThreadId| server.shell.threads.iter().find(|thread| &thread.id == id);
-            let has_branch = |thread: &ThreadShell| {
-                branch_label(
-                    thread,
-                    self.checkout_for(thread, self.servers.is_active(server_key)),
-                    cx,
-                )
-                .is_some()
-            };
-            for entry in listing.entries {
-                let lines = match &entry {
-                    Entry::Working(id) => find(id)
-                        .map(|thread| card_lines(&key.settings, thread, has_branch(thread), false)),
-                    Entry::Thread { id, grouped } => find(id).map(|thread| {
-                        card_lines(&key.settings, thread, has_branch(thread), *grouped)
-                    }),
-                    _ => Some(0),
-                };
-                rows.push(Row::Entry {
-                    server: server_key.clone(),
-                    entry,
-                    lines: lines.unwrap_or(0),
-                });
-            }
-        }
-        if !key.found.is_empty() {
-            rows.push(Row::FoundHeading);
-            for id in &key.found {
-                let lines = self
-                    .shell()
-                    .threads
-                    .iter()
-                    .find(|thread| &thread.id == id)
-                    .map_or(0, |thread| {
-                        let has_branch =
-                            branch_label(thread, self.checkout_for(thread, true), cx).is_some();
-                        card_lines(&key.settings, thread, has_branch, false)
-                    });
-                rows.push(Row::Found {
-                    id: id.clone(),
-                    lines,
-                });
-            }
-        }
-        let old = &self.sidebar.rows;
-        let prefix = old.iter().zip(&rows).take_while(|(a, b)| a == b).count();
-        let rest = old.len().min(rows.len()) - prefix;
-        let suffix = old
+        let servers: Vec<_> = self
+            .servers
             .iter()
-            .rev()
-            .zip(rows.iter().rev())
-            .take(rest)
-            .take_while(|(a, b)| a == b)
-            .count();
-        if prefix != old.len() || old.len() != rows.len() {
-            // The list keeps the row at its top in view, so rows put in
-            // above it would scroll the list down. A list at its top stays
-            // there instead, as does one that was empty.
-            let top = ListOffset {
-                item_ix: 0,
-                offset_in_item: px(0.),
-            };
-            let at_top = old.is_empty() || self.sidebar.state.logical_scroll_top() == top;
-            self.sidebar
-                .state
-                .splice(prefix..old.len() - suffix, rows.len() - prefix - suffix);
-            if at_top {
-                self.sidebar.state.scroll_to(top);
-            }
-        }
-        self.sidebar.rows = Rc::new(rows);
-        self.sidebar.key = Some(key);
+            .map(|(key, server)| Listed {
+                server: key,
+                shell: &server.shell,
+                connected: matches!(server.status, ConnectionStatus::Connected),
+            })
+            .collect();
+        let rows = key.rows(&servers, now, |server, thread, grouped| {
+            let checkout = self.checkout_for(thread, self.servers.is_active(server));
+            let has_branch = branch_label(thread, checkout, cx).is_some();
+            card_lines(&key.settings, thread, has_branch, grouped)
+        });
+        self.sidebar.show(key, rows);
     }
 
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -544,7 +341,7 @@ impl Workspace {
                 .map_or(&[][..], |capabilities| {
                     capabilities.option_descriptors.as_slice()
                 });
-            let effort = hover_effort(&thread.model_selection, options, tern_ui::text::locale(cx));
+            let effort = effort::chosen(&thread.model_selection, options, text::locale(cx));
             let instance = provider
                 .display_name
                 .as_ref()
