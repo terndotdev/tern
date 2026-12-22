@@ -9,11 +9,15 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::notification::{Notification, NotificationDelivery};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::server::ServerProvider;
-use tern_protocol::usage_limits::{UsageLimits, UsageWindow};
+use tern_protocol::usage_limits::{
+    ConsumeResetCreditResult, ResetOutcome, UsageLimits, UsageWindow,
+};
+use tern_providers::usage_access::Notice;
 use tern_providers::usage_limits::{self, LimitsState, ProviderChoices, ProviderLimits};
 use tern_ui::look::{self, Lucide};
 
@@ -447,6 +451,23 @@ pub fn use_reset_dialog(
     });
 }
 
+/// What redeeming a reset credit did, with the server's warning if it gave
+/// one.
+pub fn reset_notice(result: &ConsumeResetCreditResult, cx: &App) -> String {
+    let text = t(cx).limits;
+    let outcome = match result.outcome {
+        ResetOutcome::Reset => text.reset_done,
+        ResetOutcome::NothingToReset => text.reset_nothing,
+        ResetOutcome::NoCredit => text.reset_no_credit,
+        ResetOutcome::AlreadyRedeemed => text.reset_already_used,
+        ResetOutcome::Other => text.reset_answered,
+    };
+    match &result.warning {
+        Some(warning) => format!("{outcome} {warning}"),
+        None => outcome.to_owned(),
+    }
+}
+
 /// Asks before letting a server read the sign-in of the provider `name`,
 /// and calls `on_ok` once the user allowed it. The Usage page asks with it
 /// too.
@@ -472,4 +493,16 @@ pub fn allow_access_dialog(
                 true
             })
     });
+}
+
+/// Tells the user that the access they allowed may not be saved, and what to
+/// do.
+pub fn show_access_notice(notice: Notice, window: &mut Window, cx: &mut App) {
+    let text = t(cx).limits;
+    let note = match notice {
+        Notice::Changed => Notification::warning(text.access_changed),
+        Notice::OldServer => Notification::error(text.access_old_server),
+        Notice::Unconfirmed => Notification::error(text.access_unconfirmed),
+    };
+    window.push_notification(note.delivery(NotificationDelivery::InApp), cx);
 }
