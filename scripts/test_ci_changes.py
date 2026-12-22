@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -252,7 +253,7 @@ class Rules(unittest.TestCase):
     def test_web_build_includes_generated_types_and_their_schema(self):
         for path in ("web/src/main.tsx", "web/package-lock.json", "assets/icons/tern-dark.svg"):
             selection = ci_changes.select([path], fake_graph)
-            self.assertEqual(ci_changes.job_names(selection), ["web", "bridge"])
+            self.assertEqual(ci_changes.job_names(selection), ["common-bridge", "common-web"])
             self.assertEqual(dict(ci_changes.outputs(selection, fake_graph))["web"], "true")
         self.assertEqual(ci_changes.needs_of("web/src/protocol/generated.ts"), {"web", "lint", "bridge"})
         for path in ("protocol.txt", "server-wire.txt"):
@@ -270,7 +271,7 @@ class Rules(unittest.TestCase):
             "packaging/linux/PKGBUILD",
         ):
             with self.subTest(path=path):
-                self.assertEqual(ci_changes.job_names(ci_changes.select([path], fake_graph)), ["bridge"])
+                self.assertEqual(ci_changes.job_names(ci_changes.select([path], fake_graph)), ["common-bridge"])
 
     def test_the_scripts_tests_run_in_lint(self):
         self.assertEqual(ci_changes.needs_of("scripts/test_ci_changes.py"), {"lint"})
@@ -336,7 +337,7 @@ class Selection(unittest.TestCase):
         selection = ci_changes.select(["bridge/src/claude/main.ts"], fake_graph)
         self.assertEqual(selection["crates"], set())
         self.assertEqual(
-            ci_changes.job_names(selection), ["server", "macos", "windows-server", "bridge"]
+            ci_changes.job_names(selection), ["common-bridge", "linux-server", "macos", "windows-server"]
         )
 
     def test_a_folder_no_crate_claims_selects_everything(self):
@@ -417,6 +418,27 @@ class PullRequest(unittest.TestCase):
         self.assertFalse(ci_changes.select(["docs/ci.md"], fake_graph, [read, read])["macos"])
 
 
+class Workflow(unittest.TestCase):
+    """The jobs in ci.yml, which the script and scripts/verify name."""
+
+    WORKFLOW = Path(__file__).parents[1] / ".github/workflows/ci.yml"
+    # The selector, the retry of a macOS job no runner took, and the required status.
+    OTHERS = {"changes", "macos-recovery", "macos-retry", "check"}
+
+    def setUp(self):
+        _, text = self.WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n")
+        parts = re.split(r"^  ([\w-]+):\n", text, flags=re.MULTILINE)
+        self.jobs = dict(zip(parts[1::2], parts[2::2]))
+
+    def test_the_script_names_every_job(self):
+        names = ci_changes.job_names(ci_changes.everything(fake_graph))
+        self.assertEqual(sorted(names), sorted(set(self.jobs) - self.OTHERS))
+
+    def test_the_required_status_needs_every_other_job(self):
+        needs = re.search(r"^    needs: \[(.*)\]$", self.jobs["check"], flags=re.MULTILINE)
+        self.assertEqual(sorted(needs[1].split(", ")), sorted(set(self.jobs) - {"check"}))
+
+
 class Workspace(unittest.TestCase):
     """The selections docs/ci.md promises, on this workspace's own crates."""
 
@@ -468,7 +490,7 @@ class Workspace(unittest.TestCase):
 
     def test_the_windows_zip_is_checked_by_its_own_workflow(self):
         for path in ("scripts/bundle-windows.sh", "scripts/smoke-windows.py"):
-            self.assertEqual(ci_changes.job_names(self.select(path)), ["lint"], path)
+            self.assertEqual(ci_changes.job_names(self.select(path)), ["common-lint"], path)
 
     def test_the_windows_skip_list_selects_every_crate_on_windows_only(self):
         for path in ("scripts/windows-test-skips.txt", "scripts/windows-test-filter.py"):
@@ -479,7 +501,7 @@ class Workspace(unittest.TestCase):
             self.assertTrue(selection["windows-node"])
             self.assertEqual(
                 ci_changes.job_names(selection),
-                ["lint", "windows-client-clippy", "windows-client-test", "windows-server"],
+                ["common-lint", "windows-client-clippy", "windows-client-test", "windows-server"],
             )
 
 

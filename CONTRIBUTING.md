@@ -195,9 +195,9 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'  # when a script chang
 
 `--workspace` runs are CI's job ([docs/ci.md](docs/ci.md)): do not repeat them locally. In Claude Code, a hook (`.claude/settings.json`) denies them, along with `cargo clean` and a `RUSTFLAGS` or `CARGO_PROFILE_` variable set in front of a command, which rebuild everything. When one is really needed, put `TERN_FULL=1` in front of the command.
 
-CI's `lint` job runs the format check, the colors, the layers, the wire schema and the scripts' tests on every change that needs it. Its `bridge` job also packs the Claude adapter, starts `tern-server` with the pack, and checks the pack on Node 18.14.0 ([docs/ci.md](docs/ci.md)). Run `actionlint` when a workflow changes.
+CI's `common-lint` job runs the format check, the colors, the layers, the wire schema and the scripts' tests on every change that needs it. Its `common-bridge` job also packs the Claude adapter, starts `tern-server` with the pack, and checks the pack on Node 18.14.0 ([docs/ci.md](docs/ci.md)). Run `actionlint` when a workflow changes.
 
-`tern-server`'s tests that need Node are `#[ignore]`, so plain `cargo test` skips them, and CI's `server` job runs them with Node. A test that runs turns without a model uses the provider in the test process (`crates/server/tests/it/common/fake_provider.rs`), which needs no Node.
+`tern-server`'s tests that need Node are `#[ignore]`, so plain `cargo test` skips them, and CI's `linux-server` job runs them with Node. A test that runs turns without a model uses the provider in the test process (`crates/server/tests/it/common/fake_provider.rs`), which needs no Node.
 
 - **Waiting:** wait on conditions, such as a row, a frame or a file, never on fixed sleeps.
 - **macOS code:** CI compiles and tests `cfg(target_os = "macos")` code on macOS. A pull request runs `macos` only when it changes a file that holds such code, a dependency or the job itself; the merge queue skips `macos`, and pushes to `main` run it post-merge across the whole workspace ([docs/ci.md](docs/ci.md#macos-on-a-pull-request)). If you work on Linux or Windows, check its result on the pull request when it runs, and on `main` after merge when it does not.

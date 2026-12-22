@@ -57,16 +57,16 @@ Enable automatic code review for the repository in Codex settings with the trigg
 
 ## Jobs
 
-Each job says what it guarantees once it passes.
+Each job says what it guarantees once it passes. Its name starts with the platform it checks (`linux-`, `macos`, `windows-`), or with `common-` when no platform makes a difference. `check` and `changes` have no prefix: the ruleset requires `check` by that name, and `changes` only selects the others.
 
 - **changes** decides which jobs the change needs and which crates they check, from the paths it touches (`scripts/ci-changes.py`; see [When jobs run](#when-jobs-run)).
-- **lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), crates depend on lower layers only and stay within their size budgets and build one integration test binary each (`scripts/check-layers.py`, [crates](crates.md#budgets)), the wire schema is current and the change keeps the protocol compatible (`scripts/check-schema.py`, [The wire schema](#the-wire-schema)), the generated TypeScript types match the wire schema (`scripts/protocol-ts.py --check`), and the scripts' own tests pass (`scripts/test_*.py`, with `unittest`). Nothing compiles.
-- **server**: the affected crates of `tern-server` and its `tern-server-*` areas pass clippy with `-D warnings`, their tests (`cargo nextest`) and their doc tests on Linux, and then, when `tern-server` is affected or the Claude adapter changed, `tern-server`'s tests that need Node pass with Node 26.13.1 and the adapter's packages installed in `bridge/` ([Tests that need Node](#tests-that-need-node)). They do not use GPUI, so this job needs no system libraries.
-- **client-clippy** and **client-test**: the affected crates of the client do the same on Linux, as two jobs side by side, with the system libraries GPUI's Linux backend links against (`scripts/ci-gpui-packages.sh`, which installs them while the cache restores).
+- **common-lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), crates depend on lower layers only and stay within their size budgets and build one integration test binary each (`scripts/check-layers.py`, [crates](crates.md#budgets)), the wire schema is current and the change keeps the protocol compatible (`scripts/check-schema.py`, [The wire schema](#the-wire-schema)), the generated TypeScript types match the wire schema (`scripts/protocol-ts.py --check`), and the scripts' own tests pass (`scripts/test_*.py`, with `unittest`). Nothing compiles.
+- **linux-server**: the affected crates of `tern-server` and its `tern-server-*` areas pass clippy with `-D warnings`, their tests (`cargo nextest`) and their doc tests on Linux, and then, when `tern-server` is affected or the Claude adapter changed, `tern-server`'s tests that need Node pass with Node 26.13.1 and the adapter's packages installed in `bridge/` ([Tests that need Node](#tests-that-need-node)). They do not use GPUI, so this job needs no system libraries.
+- **linux-client-clippy** and **linux-client-test**: the affected crates of the client do the same on Linux, as two jobs side by side, with the system libraries GPUI's Linux backend links against (`scripts/ci-gpui-packages.sh`, which installs them while the cache restores).
 - **macos** (`.github/workflows/macos.yml`, which `ci.yml` calls with the selection): the affected crates of both sides pass the same checks on macOS in one job, which compiles their `cfg(target_os = "macos")` blocks, with `TERN_KEYCHAIN=off`, and the tests that need Node pass there too when they run on Linux. A pull request runs it only when it changes code macOS alone builds, a dependency or the job itself ([macOS on a pull request](#macos-on-a-pull-request)). The merge queue skips it so GitHub's hosted macOS runner shortages do not stall merges; instead, pushes to `main` run it post-merge across the whole workspace (and save `main`'s Rust cache), and its daily run on `main` checks the whole workspace as well ([When jobs run](#when-jobs-run)).
 - **windows-client-clippy**, **windows-client-test** and **windows-server**: the affected crates pass the same checks on Windows 11 x86_64 (`windows-latest`), which compiles every `cfg(windows)` block, split as on Linux, each job with a cache of its own and `TERN_KEYCHAIN=off` for the tests. The tests that do not pass on Windows yet, because the feature they check is not ported there, are left out by `scripts/windows-test-skips.txt`, which says for each group why and which slice of #1167 makes it pass; that slice takes its lines out when it lands, and `scripts/windows-test-filter.py` makes the list into the jobs' filter. Git checks out text there without CRLF line ends, since the fixtures and the formatter read bytes. What Windows lacks so far says so plainly instead of running (#1167). Tests that check what only Unix has (file modes, links any user can make, signals, shell-script stand-ins) are gated on `cfg(unix)` one by one.
-- **web**: Node 26.13.1 installs the locked packages in `web/` with `npm ci`. Biome checks formatting and lint rules, TypeScript checks the client, Vitest runs its tests and Vite builds the production files. The required `check` job includes this result.
-- **bridge**: tern's Claude adapter (`bridge/`), with Node 26.13.1, its pinned packages and no upstream:
+- **common-web**: Node 26.13.1 installs the locked packages in `web/` with `npm ci`. Biome checks formatting and lint rules, TypeScript checks the client, Vitest runs its tests and Vite builds the production files. The required `check` job includes this result.
+- **common-bridge**: tern's Claude adapter (`bridge/`), with Node 26.13.1, its pinned packages and no upstream:
 	- it type checks with its pinned TypeScript and its tests pass (`scripts/check-bridge.sh`, which installs with `npm ci --omit=optional`);
 	- it packs with exactly the files it should and no Claude Agent SDK, and the pack answers `initialize` without an SDK, then with the pinned one named in `TERN_CLAUDE_SDK`, and exits on `shutdown` (`scripts/bundle-bridge.sh`, which runs `bridge/scripts/check-pack.mjs`);
 	- `tern-server --own` starts on a scratch base folder with the pack, takes the app's session, and the provider registry answers `server.refreshProviders` with Claude checked through the adapter: once with no SDK installed, where Claude's check says to install it, and once with the SDK copied into the base folder's install folder, against the adapter tests' fake Claude Code (`scripts/smoke-server.mjs`);
@@ -77,7 +77,7 @@ Each job says what it guarantees once it passes.
 
 Every job that builds crates runs its checks through `scripts/ci-rust.sh` (`clippy`, `test`, `doc`, `node`), so Linux, macOS and Windows run the same commands. All Rust jobs build with `--locked`, and clippy runs with `-D warnings`.
 
-The bridge job also loads the packaged web build through `tern-server`'s HTTP
+`common-bridge` also loads the packaged web build through `tern-server`'s HTTP
 listener. The macOS release smoke reads the client from the app bundle, and the
 Linux smoke reads it from each installed package. These checks open the entry,
 load its scripts and styles, follow an SPA route, and check that the descriptor,
@@ -129,17 +129,17 @@ Linux, macOS and Windows check the same crates for the same change. A change to 
 | The change touches | Jobs and crates |
 | --- | --- |
 | `docs/`, Markdown files (the issue and pull request templates too), the README's images in `.github/readme/`, `LICENSE`, `.github/dependabot.yml`, `.gitignore` | none; `check` passes at once |
-| a crate's folder (`crates/*`) | lint, and the crates it affects; when they include `tern-server`, bridge and the tests that need Node too |
-| `scripts/windows-test-skips.txt`, `scripts/windows-test-filter.py` | lint, and every crate on Windows only, with the tests that need Node |
-| `scripts/bundle-windows.sh`, `scripts/smoke-windows.py` | lint, which runs the check's tests in `scripts/test_smoke_windows.py`; `windows-zip.yml` runs both |
-| `web/`, `assets/icons/tern-*.svg` | web and bridge, and lint for `web/src/protocol/generated.ts` |
-| `crates/protocol/schema/` | web and bridge in addition to the crate checks above |
-| `bridge/` | bridge, and the tests that need Node on each platform (server, macos, windows-server) |
-| `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | bridge |
-| `scripts/bundle-web.sh`, `scripts/bundle-macos.sh`, `scripts/bundle-linux.sh`, `scripts/check-linux-installation.sh`, `scripts/check-linux-packages.sh`, `packaging/linux/` | bridge, which smoke-tests a staged web build beside the server. The native package checks run in the platform release workflows |
+| a crate's folder (`crates/*`) | common-lint, and the crates it affects; when they include `tern-server`, common-bridge and the tests that need Node too |
+| `scripts/windows-test-skips.txt`, `scripts/windows-test-filter.py` | common-lint, and every crate on Windows only, with the tests that need Node |
+| `scripts/bundle-windows.sh`, `scripts/smoke-windows.py` | common-lint, which runs the check's tests in `scripts/test_smoke_windows.py`; `windows-zip.yml` runs both |
+| `web/`, `assets/icons/tern-*.svg` | common-web and common-bridge, and common-lint for `web/src/protocol/generated.ts` |
+| `crates/protocol/schema/` | common-web and common-bridge in addition to the crate checks above |
+| `bridge/` | common-bridge, and the tests that need Node on each platform (linux-server, macos, windows-server) |
+| `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | common-bridge |
+| `scripts/bundle-web.sh`, `scripts/bundle-macos.sh`, `scripts/bundle-linux.sh`, `scripts/check-linux-installation.sh`, `scripts/check-linux-packages.sh`, `packaging/linux/` | common-bridge, which smoke-tests a staged web build beside the server. The native package checks run in the platform release workflows |
 | `scripts/fetch-upstream.sh`, `UPSTREAM_REF` | none; only porting reads them |
-| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `.claude/` | lint |
-| `.github/release-platforms.json`, `scripts/sign-macos-release.sh`, `scripts/sign-release-checksums.sh`, `scripts/bump-version.sh` | lint, which runs their tests in `scripts/test_release_workflow.py` |
+| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `.claude/` | common-lint |
+| `.github/release-platforms.json`, `scripts/sign-macos-release.sh`, `scripts/sign-release-checksums.sh`, `scripts/bump-version.sh` | common-lint, which runs their tests in `scripts/test_release_workflow.py` |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-rust.sh`, `scripts/macos_code.py`, `scripts/workspace_crates.py`, `scripts/ci-gpui-packages.sh` | every crate and every job |
 | a folder in `crates/` no crate claims, anything else | every crate and every job |
 
@@ -187,7 +187,7 @@ Two workflows cut a release from one button, so nothing waits in a job for the m
 - **Cut release** (`cut-release.yml`, **Run workflow** on `main`). Its `check` job reads `main` with the built-in token and no secrets, and refuses a run on another branch, a run while a release pull request is open (titled `chore(release): 1.YYYYMMDD.N` or from a `chore/release-1.*` branch, since changes to the release tooling are titled `chore(release): ` too), and a run when `main`'s head already carries a `v*` tag or is a release commit not yet tagged. Its `cut` job runs `scripts/bump-version.sh` on that head, after a dry `cargo update` fills cargo's cache for the script's offline update, and checks that it printed a version `1.YYYYMMDD.N` and changed `Cargo.toml` and `Cargo.lock` alone. It refuses when the tag or the branch for that version already exists. It then creates `chore/release-<version>` at that head, commits both files through the API (`createCommitOnBranch`), so GitHub signs the commit, opens `chore(release): <version>` with a link to the version's milestone, and turns on auto-merge. Runs share one concurrency group, so a second run waits for the first and then finds its pull request open.
 - **Tag release** (`tag-release.yml`, on each push to `main`). A push whose commits carry no `chore(release): ` title skips it without a runner. Otherwise its `find` job, with the built-in token and no secrets, takes the push's commit titled `chore(release): <version>` or `chore(release): <version> (#N)` and checks through the API that it has one parent and that its `Cargo.toml` sets the workspace version to `<version>` where its parent's did not. Anything else ends there with a warning, and more than one release commit in a push stops it. Its `tag` job checks that the commit is still on `main` and creates the annotated tag `v<version>`, "tern <version>", on it. It refuses a tag that already exists on another commit, and finds nothing to do when it exists on this one. Its runs share one concurrency group.
 
-`scripts/test_release_workflow.py` runs their decisions without GitHub: which titles and commits make a tag, each refusal, what a failed stage says, and `scripts/bump-version.sh` with a fixed day in Korea, on the same day and the next, on macOS and on Linux in `lint`. What only a real run shows is in [Releases](release.md#where-things-stand).
+`scripts/test_release_workflow.py` runs their decisions without GitHub: which titles and commits make a tag, each refusal, what a failed stage says, and `scripts/bump-version.sh` with a fixed day in Korea, on the same day and the next, on macOS and on Linux in `common-lint`. What only a real run shows is in [Releases](release.md#where-things-stand).
 
 ## Linux release packages
 
@@ -201,7 +201,7 @@ The optional Claude Code platform packages are never installed. The adapter runs
 
 ## Tests that need Node
 
-A few of `tern-server`'s tests run Node: the Rust Codex client, its sessions and own mode's Codex controls on a fake app-server (`tests/it/codex_app_server.rs`), the Claude adapter's pipe (`tests/it/claude_pipe.rs`), and the terminals scenario, whose local server runs on Node (`tests/it/terminals.rs`). Some attach the Claude adapter from source, so they need its packages in `bridge/`. They are `#[ignore]`, so `cargo test` and the first `cargo nextest` skip them, and the `server`, `macos` and `windows-server` jobs run them after they install Node and the packages (`scripts/ci-rust.sh node`, which runs only `tern-server`'s ignored tests, with the crates the job already built). They run when `tern-server` is affected or `bridge/` changed. On Windows the ones that run the adapter's pipe and a terminal are left out until #1219 (`scripts/windows-test-skips.txt`).
+A few of `tern-server`'s tests run Node: the Rust Codex client, its sessions and own mode's Codex controls on a fake app-server (`tests/it/codex_app_server.rs`), the Claude adapter's pipe (`tests/it/claude_pipe.rs`), and the terminals scenario, whose local server runs on Node (`tests/it/terminals.rs`). Some attach the Claude adapter from source, so they need its packages in `bridge/`. They are `#[ignore]`, so `cargo test` and the first `cargo nextest` skip them, and the `linux-server`, `macos` and `windows-server` jobs run them after they install Node and the packages (`scripts/ci-rust.sh node`, which runs only `tern-server`'s ignored tests, with the crates the job already built). They run when `tern-server` is affected or `bridge/` changed. On Windows the ones that run the adapter's pipe and a terminal are left out until #1219 (`scripts/windows-test-skips.txt`).
 
 Tests that run turns without a model and need nothing else use a provider in the test process (`crates/server/tests/it/common/fake_provider.rs`) instead, and run everywhere `cargo test` does: worktree launches, tracked folders, settlement and terminals (`tests/it/workspace.rs`), and idle session release and launch titles (`tests/it/sessions.rs`).
 
@@ -233,9 +233,9 @@ Job times before and after #1245, with the caches `main` saved. Before is `main`
 | Job | One view, before | One view, after | Every crate, before | Every crate, after |
 | --- | --- | --- | --- | --- |
 | changes | 5s | 15s | 6s | 16s |
-| client-clippy | 1m13s | 1m00s | 1m08s | 1m10s |
-| client-test | 2m41s | 2m31s | 3m33s | 3m40s |
-| server | skipped | skipped | 3m57s | 4m25s |
+| client-clippy, now linux-client-clippy | 1m13s | 1m00s | 1m08s | 1m10s |
+| client-test, now linux-client-test | 2m41s | 2m31s | 3m33s | 3m40s |
+| server, now linux-server | skipped | skipped | 3m57s | 4m25s |
 | windows-clippy, now windows-client-clippy | 3m19s | 3m07s | 2m33s | 3m43s |
 | windows-test, now windows-client-test | 11m01s | 5m45s | 7m52s | 7m27s |
 | windows-server | skipped | skipped | in windows-test | 7m10s |

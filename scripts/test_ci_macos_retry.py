@@ -55,7 +55,7 @@ class MacosRetryTests(unittest.TestCase):
         self.responses = {
             JOBS: {"total_count": 3, "jobs": [
                 self.macos,
-                {"name": "lint", "conclusion": "success"},
+                {"name": "common-lint", "conclusion": "success"},
                 {"name": "macos-recovery", "conclusion": None},
             ]},
             ANNOTATIONS: [
@@ -238,7 +238,7 @@ class RequiredCheckTests(unittest.TestCase):
         bash = textwrap.dedent(required_job.rsplit("        run: |\n", 1)[1])
         results = {
             "changes": {"result": "success", "outputs": {"macos": needed}},
-            "lint": {"result": lint},
+            "common-lint": {"result": lint},
             "macos": {"result": macos},
             "macos-recovery": {"result": "success" if approved else "skipped",
                                "outputs": {"job-id": "78"} if approved else {}},
