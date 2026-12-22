@@ -309,7 +309,7 @@ static KO: Text = Text {
     could_not_send: |reason| format!("보내지 못했어요: {reason}"),
     could_not_change: |reason| format!("변경하지 못했어요: {reason}"),
     could_not_do_that: |reason| format!("실행하지 못했어요: {reason}"),
-    codex_switch: "Codex 계정 전환을 확인하지 못했어요. 선택한 제공자를 확인한 뒤 다시 시도하세요.",
+    codex_switch: "Codex 계정 전환을 확인하지 못했어요. 선택한 에이전트를 확인한 뒤 다시 시도하세요.",
     codex_resume: "다른 Codex 홈에서는 이전 작업을 이어갈 수 없어요. 새 메시지를 보내세요.",
     background_work_refusal: "이 스레드에서 백그라운드 작업이 실행 중이에요. 지금 변경하면 작업이 중단돼요. 작업이 끝나길 기다리거나 중지한 뒤 다시 시도하세요.",
     snooze_passed: "고른 시각이 이미 지났어요. 더 늦은 시각을 고르세요.",
