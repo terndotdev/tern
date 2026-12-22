@@ -25,6 +25,7 @@ pub mod images;
 pub mod limit_banner;
 pub mod markdown_style;
 pub mod mcp_servers;
+pub mod mcp_sign_in;
 pub mod mermaid;
 pub mod message_actions;
 pub mod message_chips;
