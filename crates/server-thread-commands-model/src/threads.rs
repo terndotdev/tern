@@ -23,6 +23,7 @@ pub mod issues;
 pub mod launch;
 pub mod limit_recovery;
 pub mod metadata;
+pub mod pull_requests;
 pub mod respond;
 pub mod settlement;
 pub mod stop;

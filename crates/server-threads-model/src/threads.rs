@@ -12,7 +12,7 @@
 
 pub use tern_server_thread_commands_model::threads::{
     agents, batch_creation, continuations, control, decide, delegation, issues, launch,
-    limit_recovery, metadata, opens, plan, pull_request_sync, pull_request_watch,
+    limit_recovery, metadata, opens, plan, pull_request_sync, pull_request_watch, pull_requests,
     respond, settlement, stop, watches, work, workspace,
 };
 
