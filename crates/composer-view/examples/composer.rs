@@ -2,26 +2,33 @@
 //! `cargo run -p tern-composer-view --example composer`. The buttons along
 //! the top put it in each of its states: attachments in each of theirs,
 //! images only, the `@` menu with files, the `/` menu with commands, a
-//! question waiting, and a run under way. Cmd-V of copied files or an image
-//! attaches them, as the composer does.
+//! prompt suggested, a question waiting, and a run under way. The rest is as
+//! in the app: typing `@`, `/` or `$` opens the menu and the keys work it,
+//! Shift+Enter goes on with a Markdown list, Right Arrow and Escape take and
+//! put away the suggestion, holding ⌘ (Ctrl on Linux) flips what a message
+//! does during a run, and Cmd-V of copied files or an image attaches them.
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Enter, Escape, Textarea, TextareaState};
+use gpui_kit::component::input::{Escape, InputEvent, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_composer::composer_attachments::{ComposerAttachments, Staged};
-use tern_composer::composer_menu::{Trigger, TriggerKind};
-use tern_composer_view::card::{self, Composer, SendButton};
+use tern_composer::dispatch::{self, FollowUp};
+use tern_composer_view::card::{self, Composer, Follow, SendButton, Sending};
 use tern_composer_view::intake::{self, Preview, Source};
-use tern_composer_view::menu::{self, Row};
-use tern_composer_view::{attachments, chips, links, testing};
+use tern_composer_view::menu::{self, Menu, Scope};
+use tern_composer_view::text::t;
+use tern_composer_view::{attachments, field, testing};
 use tern_core::command::Attempt;
-use tern_ui::look::Lucide;
 use tern_ui::text;
+
+/// The prompt the provider suggests in its scene.
+const SUGGESTION: &str = "Now add tests for the totals.";
 
 /// The composer's state the buttons put it in.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,16 +37,18 @@ enum Scene {
     Images,
     Files,
     Commands,
+    Suggestion,
     Question,
     Running,
 }
 
 impl Scene {
-    const ALL: [(Scene, &str); 6] = [
+    const ALL: [(Scene, &str); 7] = [
         (Scene::Attachments, "Attachments"),
         (Scene::Images, "Images"),
         (Scene::Files, "@ menu"),
         (Scene::Commands, "/ menu"),
+        (Scene::Suggestion, "Suggestion"),
         (Scene::Question, "Question"),
         (Scene::Running, "Running"),
     ];
@@ -49,33 +58,56 @@ impl Scene {
 struct Example {
     scene: Scene,
     field: Entity<TextareaState>,
+    menu: Menu,
     link_hover: Rc<Cell<bool>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     attachments: ComposerAttachments<Preview>,
-    scroll: ScrollHandle,
+    /// Whether the suggested prompt was put away.
+    dismissed: bool,
+    placeholder: SharedString,
     stopping: bool,
+    _typed: Subscription,
 }
 
 impl Example {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 10));
+        let field = field::new(window, cx);
+        let typed = cx.subscribe_in(&field, window, |this, field, event, window, cx| {
+            match event {
+                InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                // An attachment leaves with its chip.
+                InputEvent::Change => {
+                    let text = field.read(cx).value();
+                    this.attachments.reconcile(&text);
+                    cx.notify();
+                }
+                _ => {}
+            }
+        });
+        let mut menu = Menu::new(field.clone());
+        menu.set_catalog(Rc::new(|_| testing::catalog()));
         let mut example = Self {
             scene: Scene::Attachments,
             field,
+            menu,
             link_hover: Rc::default(),
             bounds: Rc::default(),
             attachments: ComposerAttachments::default(),
-            scroll: ScrollHandle::new(),
+            dismissed: false,
+            placeholder: SharedString::default(),
             stopping: false,
+            _typed: typed,
         };
         example.show(Scene::Attachments, window, cx);
         example
     }
 
-    /// Puts the composer in `scene`.
+    /// Puts the composer in `scene`, with the caret at the end of its text.
     fn show(&mut self, scene: Scene, window: &mut Window, cx: &mut Context<Self>) {
         self.scene = scene;
         self.stopping = false;
+        self.dismissed = false;
+        self.menu.reset();
         self.attachments = match scene {
             Scene::Attachments => testing::attachments(),
             Scene::Images => testing::images(),
@@ -83,7 +115,7 @@ impl Example {
         };
         let text = match scene {
             Scene::Attachments => "Here is what I have so far, see https://example.com/notes.",
-            Scene::Images | Scene::Question => "",
+            Scene::Images | Scene::Suggestion | Scene::Question => "",
             Scene::Files => "@",
             Scene::Commands => "/",
             Scene::Running => "And bump the version.",
@@ -93,29 +125,62 @@ impl Example {
             field.set_value(text, window, cx);
             field.set_selected_range(end..end, cx);
         });
+        card::Host::focus_composer(self, window, cx);
         cx.notify();
     }
 
-    /// The menu over the card in the menu scenes.
-    fn menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (kind, rows, highlighted) = match self.scene {
-            Scene::Files => (TriggerKind::Path, testing::file_rows(), 0),
-            Scene::Commands => (TriggerKind::Command, testing::command_rows(), 2),
-            _ => return None,
+    /// Empties the composer, as sending what it holds does.
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.field
+            .update(cx, |field, cx| field.set_value("", window, cx));
+        self.attachments = ComposerAttachments::default();
+        cx.notify();
+    }
+
+    /// Shows the suggested prompt as the placeholder while one is offered.
+    fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = if self.scene == Scene::Suggestion && !self.dismissed {
+            SUGGESTION
+        } else {
+            t(cx).composer_placeholder
         };
-        let trigger = Trigger {
-            kind,
-            query: String::new(),
-            range: 0..1,
+        if self.placeholder != placeholder {
+            self.placeholder = placeholder.into();
+            self.field.update(cx, |field, cx| {
+                field.set_placeholder(placeholder, window, cx)
+            });
+        }
+    }
+
+    fn send_button(&self, window: &Window, cx: &App) -> SendButton {
+        if self.scene == Scene::Question {
+            return SendButton::Question {
+                previous: true,
+                previous_label: "Previous",
+                label: "Submit answers",
+                responding: false,
+                can_advance: true,
+                working: true,
+            };
+        }
+        let working = self.scene == Scene::Running;
+        let sending = Sending {
+            empty: self.field.read(cx).value().trim().is_empty() && self.attachments.is_empty(),
+            working,
+            resumes: false,
+            editing: false,
+            ready: !self.attachments.preparing(),
         };
-        Some(menu::menu(
-            self,
-            &trigger,
-            rows,
-            highlighted,
-            &self.scroll,
-            cx,
-        ))
+        let follow = || {
+            let default = FollowUp::default();
+            let alternate = window.modifiers().secondary(cx);
+            working.then(|| Follow {
+                mode: dispatch::resolve(true, alternate, default, true),
+                alternate: Some(default.alternate()),
+                shortcut: None,
+            })
+        };
+        SendButton::for_message(sending, follow, t(cx))
     }
 }
 
@@ -149,19 +214,48 @@ impl intake::Host for Example {
 }
 
 impl menu::Host for Example {
-    fn choose(&mut self, _: Trigger, row: Row, window: &mut Window, cx: &mut Context<Self>) {
-        let text = match row {
-            Row::File(file) => format!("{} ", file.path),
-            Row::Command(item) => format!("{} ", item.label),
-        };
-        self.show(Scene::Running, window, cx);
-        self.field
-            .update(cx, |field, cx| field.set_value(text, window, cx));
+    fn menu(&self) -> &Menu {
+        &self.menu
     }
 
-    fn files_empty_text(&self, _: &Trigger, _: &App) -> SharedString {
-        "No files".into()
+    fn menu_mut(&mut self) -> &mut Menu {
+        &mut self.menu
     }
+
+    fn opens_menu(&self) -> bool {
+        true
+    }
+
+    fn menu_scope(&self, _: &App) -> Scope {
+        Scope {
+            attached: !self.attachments.is_empty(),
+            skills_in_commands: true,
+            side_chat: true,
+        }
+    }
+
+    /// Answers after a moment, as a server does.
+    fn search_files(&mut self, query: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |example, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            // The window may have closed meanwhile.
+            let _ = example.update(cx, |example, cx| {
+                let found = testing::files(&query);
+                if example.menu.take_files(query, Ok(found)) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The example has no model menu.
+    fn open_model_menu(_: &mut Window, _: &mut Context<Self>) {}
+
+    /// It has no sent messages to browse either.
+    fn arrow(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) {}
 }
 
 impl card::Host for Example {
@@ -185,19 +279,25 @@ impl card::Host for Example {
     fn save_queued_edit(&mut self, _: &mut Context<Self>) {}
 
     fn send_clicked(&mut self, _: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
-        self.field
-            .update(cx, |field, cx| field.set_value("", window, cx));
-        self.attachments = ComposerAttachments::default();
-        cx.notify();
+        self.send(window, cx);
     }
 
     fn pick_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show(Scene::Attachments, window, cx);
     }
 
-    fn continue_list(&mut self, _: &Enter, _: &mut Window, _: &mut Context<Self>) {}
+    fn continues_lists(_: &App) -> bool {
+        true
+    }
 
-    fn suggestion_key(&mut self, _: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {}
+    fn suggestion(&self, cx: &App) -> Option<String> {
+        let offered = self.scene == Scene::Suggestion && !self.dismissed;
+        (offered && self.field.read(cx).value().is_empty()).then(|| SUGGESTION.to_owned())
+    }
+
+    fn dismiss_suggestion(&mut self, _: &App) {
+        self.dismissed = true;
+    }
 
     fn escape_stops(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
         cx.propagate();
@@ -210,33 +310,8 @@ impl card::Host for Example {
 
 impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Web links in the text show as the conversation shows a link.
-        let link = cx.theme().link;
-        self.field.update(cx, |field, cx| {
-            let decorations = links::decorations(&field.value(), link);
-            field.set_decorations(decorations, cx);
-        });
-        let empty = self.field.read(cx).value().trim().is_empty() && self.attachments.is_empty();
-        let send = match self.scene {
-            Scene::Question => SendButton::Question {
-                previous: true,
-                previous_label: "Previous",
-                label: "Submit answers",
-                responding: false,
-                can_advance: true,
-                working: true,
-            },
-            Scene::Running if empty => SendButton::Stop,
-            Scene::Running => SendButton::Send {
-                icon: Lucide::ListPlus,
-                tooltip: "Queue".into(),
-            },
-            _ if empty || self.attachments.preparing() => SendButton::Idle,
-            _ => SendButton::Send {
-                icon: Lucide::ArrowUp,
-                tooltip: "Send".into(),
-            },
-        };
+        menu::sync(self, window, cx);
+        self.sync_placeholder(window, cx);
         let attach_error = (self.scene == Scene::Attachments)
             .then(|| SharedString::from("scan.tiff is not an image type a provider takes"));
         let command_error = (self.scene == Scene::Question).then(|| {
@@ -246,25 +321,17 @@ impl Render for Example {
             )
         });
         let queue_notice = (self.scene == Scene::Running)
-            .then(|| SharedString::from("A message sent now waits for the run under way."));
-        let locale = text::locale(cx);
+            .then(|| SharedString::from("The message you were editing was already sent."));
         let composer = Composer {
-            text: Textarea::new(&self.field)
-                .appearance(false)
-                .token(chips::token_renderer(&self.attachments, locale))
-                .on_paste(intake::paste_handler(cx.weak_entity()))
-                .into_any_element(),
-            field: self.field.clone(),
+            field: &self.field,
             link_hover: self.link_hover.clone(),
-            focused: self.field.read(cx).focus_handle(cx).is_focused(window),
             somewhere: true,
             stopping: self.stopping,
-            suggestion: self.scene == Scene::Images,
-            send,
-            attachments: attachments::strip(self.attachments.items(), locale, cx),
+            send: self.send_button(window, cx),
+            attachments: &self.attachments,
+            locale: text::locale(cx),
             mode: None,
             model: None,
-            menu: self.menu(cx),
             limit_banner: None,
             question_banner: None,
             bounds: self.bounds.clone(),
@@ -273,6 +340,14 @@ impl Render for Example {
             attach_error,
             command_error,
         };
+        let composer = card::composer(
+            self,
+            composer,
+            // The send button previews what a modified click does.
+            |column, cx| column.on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify())),
+            window,
+            cx,
+        );
         let buttons = Scene::ALL.map(|(scene, label)| {
             Button::new(label)
                 .small()
@@ -288,11 +363,7 @@ impl Render for Example {
             .text_color(cx.theme().foreground)
             .child(h_flex().gap_1().flex_wrap().children(buttons))
             .child(div().flex_1())
-            .child(div().group(attachments::drop_group()).child(card::composer(
-                composer,
-                |column, _| column,
-                cx,
-            )))
+            .child(div().group(attachments::drop_group()).child(composer))
     }
 }
 

@@ -1,23 +1,31 @@
 //! The composer: one card with the text on top and its controls along the
 //! bottom, as `docs/ui.md` describes the composer every chat app shares,
-//! with the banners it sits under and the lines above it. The thread view
-//! keeps the text, what is attached, the run, the question and the queue,
-//! picks the send button, and acts on its buttons and keys; it gives them
-//! through [`Host`].
+//! with the banners it sits under, the lines above it and the `@`, `/` and
+//! `$` menu over it. The thread view keeps what is attached, the run, the
+//! question and the queue, says what the composer shows ([`Composer`]), and
+//! acts on its buttons and keys through [`Host`].
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
-use gpui_kit::component::input::{Enter, Escape, TextareaState};
+use gpui_kit::component::input::{Escape, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_composer::composer_attachments::ComposerAttachments;
+use tern_composer::dispatch::{DispatchMode, FollowUp};
 use tern_core::command::Attempt;
+use tern_l10n::Locale;
 use tern_ui::look::{self, Lucide};
 
-use crate::links;
-use crate::text::t;
+use crate::field::{self, SuggestionKey};
+use crate::intake::Preview;
+use crate::text::{Text, t};
+use crate::{attachments, intake, links, menu};
+
+#[cfg(test)]
+mod tests;
 
 /// The key context of the composer's text, which takes the alternate send
 /// shortcut before the text field does.
@@ -25,8 +33,8 @@ pub const CONTEXT: &str = "Composer";
 
 /// The view the composer shows in: it sends, stops, answers the question
 /// waiting, goes on with a held queue, saves a queued message's edit,
-/// attaches, opens a link in the text, and takes the composer's keys.
-pub trait Host: Sized + 'static {
+/// attaches, offers a suggested prompt and opens a link in the text.
+pub trait Host: attachments::Host + intake::Host + menu::Host {
     /// Puts the caret in the composer.
     fn focus_composer(&self, window: &mut Window, cx: &mut App);
 
@@ -52,11 +60,15 @@ pub trait Host: Sized + 'static {
     /// Asks for files and attaches them.
     fn pick_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>);
 
-    /// Takes the textarea's newline, which may continue a Markdown list.
-    fn continue_list(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>);
+    /// Whether a newline at the end of a Markdown list item goes on with the
+    /// list, as the setting says.
+    fn continues_lists(cx: &App) -> bool;
 
-    /// Takes a key before the composer sees it, for the suggested prompt.
-    fn suggestion_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>);
+    /// The suggested prompt offered now, if one is.
+    fn suggestion(&self, cx: &App) -> Option<String>;
+
+    /// Puts the suggested prompt offered now away.
+    fn dismiss_suggestion(&mut self, cx: &App);
 
     /// Takes Escape once the menu, the suggestion and the text had it.
     fn escape_stops(&mut self, action: &Escape, window: &mut Window, cx: &mut Context<Self>);
@@ -95,31 +107,99 @@ pub enum SendButton {
     Send { icon: Lucide, tooltip: SharedString },
 }
 
+/// What the send button goes by while no question waits.
+pub struct Sending {
+    /// Whether nothing is typed or attached.
+    pub empty: bool,
+    /// Whether a run goes.
+    pub working: bool,
+    /// Whether the button goes on with a queue a stop held.
+    pub resumes: bool,
+    /// Whether a queued message is being edited.
+    pub editing: bool,
+    /// Whether there is a thread or a new thread to send to, and nothing is
+    /// still on its way in.
+    pub ready: bool,
+}
+
+/// How a message sent now meets the run under way.
+pub struct Follow {
+    /// What a click does, with the modifiers held now.
+    pub mode: DispatchMode,
+    /// What a click with the modifier held does, or `None` while the run
+    /// cannot take a steer and every message queues.
+    pub alternate: Option<FollowUp>,
+    /// The alternate send's shortcut, if it has one.
+    pub shortcut: Option<String>,
+}
+
+impl SendButton {
+    /// The button while no question waits. `follow` says how a message meets
+    /// the run under way, if one is, and is asked only when the button sends.
+    pub fn for_message(
+        sending: Sending,
+        follow: impl FnOnce() -> Option<Follow>,
+        t: &Text,
+    ) -> Self {
+        // While a run goes and there is nothing to send, the button stops
+        // it. Anything typed meanwhile is sent, and queues behind the run.
+        if sending.working && sending.empty {
+            return Self::Stop;
+        }
+        if sending.resumes {
+            return Self::Resume;
+        }
+        if sending.editing && !sending.empty {
+            return Self::UpdateQueued;
+        }
+        if sending.empty || !sending.ready {
+            return Self::Idle;
+        }
+        let Some(follow) = follow() else {
+            return Self::Send {
+                icon: Lucide::ArrowUp,
+                tooltip: t.send.into(),
+            };
+        };
+        // During a run the button shows what a click does, steer or queue,
+        // and flips while the primary modifier is held.
+        let icon = if follow.mode == DispatchMode::Queue {
+            Lucide::ListPlus
+        } else {
+            Lucide::CornerUpRight
+        };
+        let shortcut = follow.shortcut.as_deref();
+        let tooltip = match follow.alternate {
+            Some(FollowUp::Queue) => (t.click_to_steer)(shortcut),
+            Some(FollowUp::Steer) => (t.click_to_queue)(shortcut),
+            None => t.follow_up_queue.to_owned(),
+        };
+        Self::Send {
+            icon,
+            tooltip: tooltip.into(),
+        }
+    }
+}
+
 /// What the composer shows.
-pub struct Composer {
-    /// The text field, as the thread view builds it.
-    pub text: AnyElement,
-    /// The text field's state, for its links.
-    pub field: Entity<TextareaState>,
+pub struct Composer<'a> {
+    /// The text field, as [`field::new`] makes it.
+    pub field: &'a Entity<TextareaState>,
     /// Whether the pointer is over a link in the text while ⌘ is held.
     pub link_hover: Rc<Cell<bool>>,
-    /// Whether the text field has focus.
-    pub focused: bool,
     /// Whether there is a thread or a new thread to attach to.
     pub somewhere: bool,
     /// Whether a stop is on its way.
     pub stopping: bool,
-    /// Whether a suggested prompt is offered.
-    pub suggestion: bool,
     pub send: SendButton,
-    /// What is attached, at the top of the card.
-    pub attachments: Option<AnyElement>,
+    /// What is attached, at the top of the card and as chips in the text.
+    pub attachments: &'a ComposerAttachments<Preview>,
+    /// The language sizes are written in.
+    pub locale: Locale,
     /// The permission mode, on the left of the controls.
     pub mode: Option<AnyElement>,
     /// The model and its effort, on the right.
     pub model: Option<AnyElement>,
-    /// The `@`, `/` and `$` menu over the card.
-    pub menu: Option<AnyElement>,
     /// The usage limit's banner the card sits under.
     pub limit_banner: Option<AnyElement>,
     /// The question waiting, in a banner the card sits over.
@@ -158,17 +238,47 @@ fn link_pointer(field: Entity<TextareaState>, hover: Rc<Cell<bool>>) -> impl Int
     .inset_0()
 }
 
-/// The composer, with what shows above it. `keys` adds the thread view's
-/// own keys and those of the open menu to the column.
+/// Takes the suggested prompt with Right Arrow, or puts it away with Escape,
+/// before the text field sees the key.
+fn suggestion_key<V: Host>(
+    view: &mut V,
+    field: &Entity<TextareaState>,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) {
+    let Some(key) = SuggestionKey::of(&event.keystroke) else {
+        return;
+    };
+    let Some(suggestion) = view.suggestion(cx) else {
+        return;
+    };
+    match key {
+        SuggestionKey::Take => field::take_suggestion(field, suggestion, window, cx),
+        SuggestionKey::Dismiss => view.dismiss_suggestion(cx),
+    }
+    cx.stop_propagation();
+    cx.notify();
+}
+
+/// The composer of `view`, with what shows above it. `keys` adds the view's
+/// own keys to the column.
 pub fn composer<V: Host>(
+    view: &V,
     composer: Composer,
     keys: impl FnOnce(Div, &mut Context<V>) -> Div,
+    window: &Window,
     cx: &mut Context<V>,
 ) -> Div {
     let composer_t = t(cx);
+    let field = composer.field.clone();
+    let focused = field.read(cx).focus_handle(cx).is_focused(window);
+    let attachments = attachments::strip(composer.attachments.items(), composer.locale, cx);
+    let text = field::render(&field, composer.attachments, composer.locale, cx);
+    let menu = menu::render(view, window, cx);
     // The keys that take or put away the suggested prompt, which the
     // placeholder shows, in the controls row's free room.
-    let suggestion_keys = composer.suggestion.then(|| {
+    let suggestion_keys = view.suggestion(cx).is_some().then(|| {
         div()
             .min_w_0()
             .truncate()
@@ -260,7 +370,6 @@ pub fn composer<V: Host>(
                 .into_any_element(),
         };
     let theme = cx.theme();
-    let field = composer.field.clone();
     let card = v_flex()
         .id("composer")
         .w_full()
@@ -268,11 +377,7 @@ pub fn composer<V: Host>(
         .gap_1()
         .rounded(px(look::RADIUS_COMPOSER))
         .border_1()
-        .border_color(if composer.focused {
-            theme.ring
-        } else {
-            theme.input
-        })
+        .border_color(if focused { theme.ring } else { theme.input })
         .bg(if theme.is_dark() {
             theme.popover
         } else {
@@ -284,12 +389,21 @@ pub fn composer<V: Host>(
         .on_click(cx.listener(|this: &mut V, _, window, cx| {
             this.focus_composer(window, cx);
         }))
-        .children(composer.attachments)
+        .children(attachments)
         .child(
             // The text starts where the + icon below starts.
             div()
                 .key_context(CONTEXT)
-                .capture_action(cx.listener(V::continue_list))
+                .capture_action({
+                    let field = field.clone();
+                    move |action, window, cx| {
+                        if V::continues_lists(cx)
+                            && field::continue_list(&field, action, window, cx)
+                        {
+                            cx.stop_propagation();
+                        }
+                    }
+                })
                 .relative()
                 .ml(px(-4.5))
                 .pt_1()
@@ -320,8 +434,8 @@ pub fn composer<V: Host>(
                         }
                     })
                 })
-                .child(composer.text)
-                .child(link_pointer(field, composer.link_hover)),
+                .child(text)
+                .child(link_pointer(field.clone(), composer.link_hover)),
         )
         .child(
             h_flex()
@@ -345,8 +459,8 @@ pub fn composer<V: Host>(
                 .children(composer.model)
                 .child(send),
         );
-    let card = crate::attachments::drop_highlight(card, cx);
-    let card = div().relative().child(card).children(composer.menu);
+    let card = attachments::drop_highlight(card, cx);
+    let card = div().relative().child(card).children(menu);
     // A question waiting shows in a banner the card sits over.
     let card = v_flex()
         .children(composer.limit_banner)
@@ -368,9 +482,11 @@ pub fn composer<V: Host>(
         .gap_2()
         .pt_2()
         .pb_4()
-        .capture_key_down(cx.listener(V::suggestion_key))
+        .capture_key_down(cx.listener(move |view, event, window, cx| {
+            suggestion_key(view, &field, event, window, cx)
+        }))
         .on_action(cx.listener(V::escape_stops));
-    keys(column, cx)
+    menu::keys(keys(column, cx), cx)
         .children(composer.notice)
         .when_some(composer.queue_notice, |this, notice| {
             this.child(

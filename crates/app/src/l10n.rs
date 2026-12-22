@@ -84,12 +84,8 @@ pub struct Strings {
     pub copy_path: &'static str,
     pub mark_read: &'static str,
     pub reveal_in_finder: &'static str,
-    /// The Copy submenu of a thread's menu, and the composer's menu.
+    /// The Copy submenu of a thread's menu.
     pub copy: &'static str,
-    /// The composer's menu.
-    pub cut: &'static str,
-    pub paste: &'static str,
-    pub select_all: &'static str,
 
     // The main area.
     pub add_a_project: &'static str,
@@ -273,9 +269,6 @@ pub static EN: Strings = Strings {
     } else {
         "Show in File Manager"
     },
-    cut: "Cut",
-    paste: "Paste",
-    select_all: "Select All",
 
     add_a_project: "Add a project to start a thread in it.",
     no_threads_yet: "This server has no threads yet. Press + beside a project to start one.",
@@ -468,9 +461,6 @@ pub static KO: Strings = Strings {
     } else {
         "파일 관리자에서 보기"
     },
-    cut: "잘라내기",
-    paste: "붙여넣기",
-    select_all: "모두 선택",
 
     add_a_project: "프로젝트를 추가하면 스레드를 시작할 수 있어요.",
     no_threads_yet: "이 서버에는 아직 스레드가 없어요. 프로젝트 옆의 +를 눌러 시작하세요.",

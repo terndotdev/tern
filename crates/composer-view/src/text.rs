@@ -34,6 +34,13 @@ pub struct Text {
     /// The composer's placeholder while approvals wait.
     pub decline_and_redirect: &'static str,
     pub suggestion_keys: &'static str,
+    /// Its right-click menu.
+    pub cut: &'static str,
+    /// Other features show this word too, each from its own table.
+    pub copy: &'static str,
+    pub paste: &'static str,
+    /// The file panel shows this word too, from `tern_conversation_view::text`.
+    pub select_all: &'static str,
 
     // The `@` `/` `$` menu.
     /// What `/model` in the composer's command menu does.
@@ -158,6 +165,10 @@ static EN: Text = Text {
     composer_placeholder: "Ask anything. @ to mention a file, $ to use a skill, / to run a command.",
     decline_and_redirect: "Send a message to decline and redirect the agent",
     suggestion_keys: "→ to use, Esc to dismiss",
+    cut: "Cut",
+    copy: "Copy",
+    paste: "Paste",
+    select_all: "Select All",
 
     model_command: "Switch the model for this thread",
     side_command: "Ask a side question in a new side chat",
@@ -253,6 +264,10 @@ static KO: Text = Text {
     composer_placeholder: "무엇이든 물어보세요. @로 파일 참조, $로 스킬 사용, /로 명령 실행",
     decline_and_redirect: "메시지를 보내면 승인을 거절하고 방향을 바꿔요",
     suggestion_keys: "→ 키로 사용, Esc로 닫기",
+    cut: "잘라내기",
+    copy: "복사",
+    paste: "붙여넣기",
+    select_all: "모두 선택",
 
     model_command: "이 스레드의 모델 바꾸기",
     side_command: "새 사이드 채팅에서 곁가지 질문하기",
