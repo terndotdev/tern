@@ -25,6 +25,7 @@ JOBS = "actions/runs/56/attempts/1/jobs?per_page=100"
 ANNOTATIONS = "check-runs/78/annotations?per_page=100"
 STATUSES = f"commits/{HEAD}/statuses?per_page=100"
 LIVE_REF = f"git/ref/heads/{BRANCH}"
+MAIN_REF = "git/ref/heads/main"
 
 
 class MacosRetryTests(unittest.TestCase):
@@ -73,6 +74,7 @@ class MacosRetryTests(unittest.TestCase):
             },
             f"git/commits/{HEAD}": {"sha": HEAD, "parents": [{"sha": BASE}]},
             LIVE_REF: {"ref": REF, "object": {"sha": HEAD, "type": "commit"}},
+            MAIN_REF: {"ref": "refs/heads/main", "object": {"sha": BASE, "type": "commit"}},
         }
         self.get = Mock(side_effect=self.responses.__getitem__)
 
@@ -86,8 +88,26 @@ class MacosRetryTests(unittest.TestCase):
         self.get.reset_mock()
         self.assertEqual(self.retry(), 78)
         self.assertEqual([call.args[0] for call in self.get.call_args_list], [
-            JOBS, ANNOTATIONS, STATUSES, "pulls/123", f"git/commits/{HEAD}", LIVE_REF,
+            JOBS, ANNOTATIONS, STATUSES, MAIN_REF, "pulls/123", f"git/commits/{HEAD}", LIVE_REF,
         ])
+
+    def test_retries_when_main_moved_after_the_pull_request_opened(self):
+        # GitHub keeps the base.sha the pull request had, as #1296's run
+        # 50962283689 showed, while the queue builds on main's head.
+        self.responses["pulls/123"]["base"]["sha"] = "d" * 40
+        group = RETRY["merge_group"](self.env, self.event)
+        self.assertEqual(RETRY["current_pull_head"](self.get, self.env, group), PULL_HEAD)
+        self.assertEqual(self.retry(), 78)
+
+    def test_leaves_an_entry_alone_until_the_ones_before_it_merge(self):
+        # Its base is an earlier entry's commit, so its only parent is its base
+        # all the same. Only main tells whether that entry has merged.
+        main = self.responses[MAIN_REF]["object"]
+        with patch.dict(main, {"sha": "d" * 40}):
+            group = RETRY["merge_group"](self.env, self.event)
+            self.assertEqual(RETRY["current_pull_head"](self.get, self.env, group), PULL_HEAD)
+            self.assertIsNone(self.retry())
+        self.assertEqual(self.retry(), 78)
 
     def test_does_not_inspect_ineligible_workflow_events(self):
         for field, invalid in [
@@ -162,7 +182,6 @@ class MacosRetryTests(unittest.TestCase):
             (pull["head"], {"repo": None}),
             (pull["head"], {"sha": "d" * 40}),
             (pull["base"], {"ref": "release"}),
-            (pull["base"], {"sha": "d" * 40}),
             (pull, {"state": "closed"}),
             (pull, {"draft": True}),
             (self.responses[LIVE_REF]["object"], {"sha": BASE}),
@@ -200,7 +219,7 @@ class MacosRetryTests(unittest.TestCase):
                 RETRY["main"]()
             self.assertEqual(output.getvalue(), "")
             self.assertIn("Could not verify", errors.getvalue())
-            self.assertEqual(requests.call_count, 6)
+            self.assertEqual(requests.call_count, 7)
 
 
 class RequiredCheckTests(unittest.TestCase):
