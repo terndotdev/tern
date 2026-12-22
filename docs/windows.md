@@ -1,0 +1,41 @@
+# Windows
+
+tern has no Windows release yet (#1167). This page is for trying a build of a branch on a Windows 11 x86_64 PC without developer tools: how to get the folder, what to install, what should appear, and what Windows says about a program without a signature. The installer comes with #1221.
+
+## Get the build
+
+The **Windows zip** workflow (`.github/workflows/windows-zip.yml`) builds `tern.exe` and `tern-server.exe` in release, puts the packed Claude adapter and the licenses beside them (`scripts/bundle-windows.sh`), starts tern from the folder to check it (`scripts/smoke-windows.py`), and keeps the folder as the artifact `tern-windows-x86_64` for 14 days.
+
+- It runs by itself on a pull request that changes how the folder is made.
+- For any other branch, run it by hand: `gh workflow run windows-zip.yml --ref <branch>`, or **Run workflow** in Actions.
+
+Both programs carry the C runtime (`.cargo/config.toml`), so the PC needs no Visual C++ Redistributable.
+
+## Try it on a PC
+
+1. **Install Node.** The zip holds no Node, which tern needs to run its server. Install the LTS from [nodejs.org](https://nodejs.org) with its default options. An existing Node 18.14 or later works too.
+2. **Download the artifact.** Sign in to GitHub, open the workflow run and download `tern-windows-x86_64` at the bottom of its page.
+3. **Extract it.** Right-click the zip, choose "Extract All…", and keep the files together: `tern.exe` looks for `tern-server.exe` and `bridge` beside itself, and does not run from inside the zip.
+4. **Start `tern.exe`.**
+	- SmartScreen says "Windows protected your PC", since the program is not signed and few people have run it. Choose "More info", then "Run anyway". It asks once per download.
+	- Smart App Control, when it is on, blocks the program with no way to allow only this one. Check it under Windows Security, "App & browser control", "Smart App Control settings". The build runs only where it is off. Do not turn it off on a PC that needs it: it guards every app, and Windows may not let you turn it on again without a reset.
+
+## What should appear
+
+- tern's window, with a console window beside it. Closing the console ends tern.
+- The sidebar, with no projects in it, within a few seconds, and no notice that the server did not start. In Settings, "Local server" shows the version of Node tern found and where.
+- Task Manager shows `tern.exe` and `tern-server.exe`, and both are gone after tern's window is closed.
+- `%LOCALAPPDATA%\tern` holds `settings.json`, `server.json`, `tern-server.log` and `server`. No `Library` folder appears in the user's folder.
+- After a restart, the window opens where it was, and the settings are kept.
+
+If the server does not start, the notice in the window says why, and `%LOCALAPPDATA%\tern\tern-server.log` holds what it printed. To start over, quit tern and delete `%LOCALAPPDATA%\tern`. To remove tern, delete that folder and the extracted one.
+
+## What does not work yet
+
+| What | Until |
+| --- | --- |
+| Adding a project on this PC, agents, commands and terminals | #1219 |
+| The browser preview, notifications, saved tokens in Credential Manager (they are kept in `%LOCALAPPDATA%\tern` instead), shortcuts with Ctrl | #1220 |
+| An installer and a Start menu entry | #1221 |
+
+`scripts/windows-test-skips.txt` lists the tests that wait for these.
