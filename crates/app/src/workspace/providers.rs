@@ -233,6 +233,7 @@ fn account_request(
     }
     .to_owned();
     let expected = shown.saved.get(&instance).cloned();
+    let remove_profile = shown.removes_google_profile(&instance);
     let settings_change = matches!(request, AccountRequest::Add(..) | AccountRequest::Remove(_));
     let (reply, answer) = oneshot::channel();
     cx.spawn(async move |cx| {
@@ -244,7 +245,7 @@ fn account_request(
                 if settings.provider_instances.get(&instance) == expected.as_ref()
                     && cx.update(|cx| target.permits(&request, cx)) =>
             {
-                send_account_request(&session, request).await
+                send_account_request(&session, request, expected, remove_profile).await
             }
             Ok(_) => Err(tern_core::RpcError::Interrupted),
             Err(error) => Err(error),
@@ -295,6 +296,8 @@ fn account_request(
 async fn send_account_request(
     session: &tern_backend::Session,
     request: AccountRequest,
+    expected: Option<serde_json::Value>,
+    remove_profile: bool,
 ) -> Result<Event, tern_core::RpcError> {
     use tern_protocol::provider_setup::{
         AUTH_LOGOUT, AUTH_REMOVE_METHOD, AUTH_START, INSTALL_REMOVE, INSTALL_START,
@@ -306,6 +309,14 @@ async fn send_account_request(
             patch: Default::default(),
             provider_instance_mutation: Some(serde_json::json!({
                 "operation":"create","instanceId":id,"instance":value
+            })),
+        },
+        // A distinct operation makes older servers reject profile removal
+        // rather than silently forgetting the settings without signing out.
+        AccountRequest::Remove(id) if remove_profile => UpdateSettingsInput {
+            patch: Default::default(),
+            provider_instance_mutation: Some(serde_json::json!({
+                "operation":"removeManagedGoogle","instanceId":id,"expected":expected
             })),
         },
         AccountRequest::Remove(id) => UpdateSettingsInput::remove_instance(&id),

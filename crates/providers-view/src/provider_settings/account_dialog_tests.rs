@@ -466,3 +466,53 @@ fn saved_chatgpt_selection_is_bound_to_the_row_and_keeps_the_active_account_on_f
         );
     });
 }
+
+#[gpui_kit::test]
+fn adding_google_requests_a_managed_instance(cx: &mut TestAppContext) {
+    use crate::host::AccountRequest;
+    use serde_json::Value;
+
+    struct Added(RefCell<Option<(String, Value)>>);
+    impl Global for Added {}
+
+    init(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
+    cx.simulate_resize(size(px(960.), px(800.)));
+    cx.update(|window, cx| {
+        cx.set_global(Added(RefCell::new(None)));
+        cx.global_mut::<Host>().account_request = |_, request, cx| {
+            let AccountRequest::Add(id, settings) = request else {
+                panic!("expected a Google add request");
+            };
+            *cx.global::<Added>().0.borrow_mut() = Some((id, settings));
+            Some(tokio::sync::oneshot::channel().1)
+        };
+        show("one", true, true, cx);
+        let state = cx.global::<ProvidersShown>().0.as_ref().unwrap();
+        add_account::open(AccountServer::new(state, None), Service::Google, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let (id, settings) = cx.global::<Added>().0.take().expect("add request");
+        assert!(id.starts_with("antigravity_"));
+        assert_eq!(settings["driver"], "antigravity");
+        assert_eq!(settings["config"]["setupMode"], "managed");
+    });
+}
+
+#[test]
+fn missing_google_mode_uses_server_default_for_removal() {
+    let id = "antigravity_work";
+    let mut state = ProvidersState::default();
+    state.saved.insert(
+        id.into(),
+        serde_json::json!({"driver":"antigravity","config":{}}),
+    );
+    assert!(state.removes_google_profile(id));
+    state.local = true;
+    assert!(!state.removes_google_profile(id));
+    state.saved.get_mut(id).unwrap()["config"]["setupMode"] = serde_json::json!("managed");
+    assert!(state.removes_google_profile(id));
+}
