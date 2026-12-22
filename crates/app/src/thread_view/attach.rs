@@ -296,7 +296,7 @@ impl ThreadView {
         result: Result<Vec<u8>, String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(result) = self.page_bytes(&id, result, cx) else {
+        let Some(result) = self.pages.take_bytes(&id, result, cx) else {
             return;
         };
         let image = result

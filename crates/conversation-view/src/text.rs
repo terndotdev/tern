@@ -183,9 +183,6 @@ pub struct Text {
     pub image_open_in_preview: &'static str,
     pub image_open_failed: &'static str,
     pub browser_open_failed: &'static str,
-    /// A page an agent shows that did not load, with its `{title}`.
-    pub page_failed: &'static str,
-    pub page_again: &'static str,
     /// The image viewer's controls.
     pub image_close: &'static str,
     pub image_previous: &'static str,
@@ -443,8 +440,6 @@ pub static EN: Text = Text {
     },
     image_open_failed: "Couldn’t open the image. Save a copy and open it in an image viewer.",
     browser_open_failed: "Couldn’t open the file in your browser. Check your default browser or open the file in tern.",
-    page_failed: "Unable to load {title}",
-    page_again: "Try again",
     image_close: "Close",
     image_previous: "Previous Image",
     image_next: "Next Image",
@@ -691,8 +686,6 @@ pub static KO: Text = Text {
     },
     image_open_failed: "이미지를 열지 못했어요. 사본을 저장한 뒤 이미지 뷰어에서 열어 보세요.",
     browser_open_failed: "브라우저에서 파일을 열지 못했어요. 기본 브라우저 설정을 확인하거나 tern에서 파일을 열어 보세요.",
-    page_failed: "{title} 페이지를 불러오지 못했어요",
-    page_again: "다시 시도",
     image_close: "닫기",
     image_previous: "이전 이미지",
     image_next: "다음 이미지",
