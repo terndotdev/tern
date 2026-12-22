@@ -425,7 +425,7 @@ def left_to_ci(owned, others, changed, nextest, crates):
         if nextest:
             skipped.append({"what": "doc tests", "jobs": compiling})
         if "tern-server" in workspace_crates.affected(changed, crates):
-            node = [job for job in compiling if job in ("linux-server", "macos", "windows-server")]
+            node = [job for job in compiling if job in ("linux-server", "macos", "windows-server-test")]
             skipped.append({"what": "tern-server's tests that need Node", "jobs": node})
         skipped.append({"what": "colors, crate layers and the wire schema", "jobs": ["common-lint"]})
         if "common-web" in jobs:

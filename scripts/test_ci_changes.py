@@ -337,7 +337,7 @@ class Selection(unittest.TestCase):
         selection = ci_changes.select(["bridge/src/claude/main.ts"], fake_graph)
         self.assertEqual(selection["crates"], set())
         self.assertEqual(
-            ci_changes.job_names(selection), ["common-bridge", "linux-server", "macos", "windows-server"]
+            ci_changes.job_names(selection), ["common-bridge", "linux-server", "macos", "windows-server-test"]
         )
 
     def test_a_folder_no_crate_claims_selects_everything(self):
@@ -501,7 +501,13 @@ class Workspace(unittest.TestCase):
             self.assertTrue(selection["windows-node"])
             self.assertEqual(
                 ci_changes.job_names(selection),
-                ["common-lint", "windows-client-clippy", "windows-client-test", "windows-server"],
+                [
+                    "common-lint",
+                    "windows-client-clippy",
+                    "windows-client-test",
+                    "windows-server-clippy",
+                    "windows-server-test",
+                ],
             )
 
 

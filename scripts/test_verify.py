@@ -246,7 +246,7 @@ class Verify(unittest.TestCase):
         self.assertEqual(
             report["skipped"],
             [
-                {"what": "bridge/src/main.ts", "jobs": ["common-bridge", "linux-server", "macos", "windows-server"]},
+                {"what": "bridge/src/main.ts", "jobs": ["common-bridge", "linux-server", "macos", "windows-server-test"]},
                 {"what": "docs/ci.md", "jobs": []},
             ],
         )

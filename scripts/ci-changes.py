@@ -334,7 +334,8 @@ def job_names(selection):
         ("macos", selection["macos"]),
         ("windows-client-clippy", windows_client),
         ("windows-client-test", windows_client),
-        ("windows-server", windows_server or selection["windows-node"]),
+        ("windows-server-clippy", windows_server),
+        ("windows-server-test", windows_server or selection["windows-node"]),
     ]
     return [job for job, runs in jobs if runs]
 
