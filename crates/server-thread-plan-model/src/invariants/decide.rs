@@ -271,6 +271,44 @@ fn invariant_a_snooze_wakes_only_in_the_future() {
     }
 }
 
+/// What the app sends for a snooze without end, as upstream's `INDEFINITE_SNOOZE_UNTIL`.
+#[test]
+fn invariant_a_snooze_without_end_is_kept_as_sent_until_the_user_wakes_it() {
+    const INDEFINITE: &str = "9999-12-31T23:59:59.000Z";
+    let mut draw = Draw::new(0x5EED_0208);
+    for _ in 0..CASES {
+        let mut thread = thread(&mut draw);
+        thread.set("archivedAt", Value::Null);
+        let now = BASE + draw.below(72) as i64 * HOUR;
+        let snooze = Mutation::Snooze {
+            snoozed_until: INDEFINITE,
+        };
+        let plan = mutate("c", ID, &snooze, &facts(thread, Vec::new()), now).unwrap();
+        let snoozed = Thread(plan.events[0].payload.clone());
+        assert_eq!(snoozed.get("snoozedUntil"), Some(&json!(INDEFINITE)));
+        assert!(
+            snoozed
+                .millis("snoozedUntil")
+                .is_some_and(|until| until > now)
+        );
+    }
+}
+
+#[test]
+fn a_wake_time_that_names_no_time_is_not_called_past() {
+    let mut thread = thread(&mut Draw::new(0x5EED_0209));
+    thread.set("archivedAt", Value::Null);
+    let snooze = Mutation::Snooze {
+        snoozed_until: "tomorrow",
+    };
+    assert_eq!(
+        mutate("c", ID, &snooze, &facts(thread, Vec::new()), BASE).unwrap_err(),
+        Refusal::Dispatch(format!(
+            "Thread {ID} snooze wake time tomorrow is not a time tern can read."
+        ))
+    );
+}
+
 #[test]
 fn invariant_a_visit_never_moves_the_last_visit_back() {
     let mut draw = Draw::new(0x5EED_0205);
