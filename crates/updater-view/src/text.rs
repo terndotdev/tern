@@ -39,6 +39,7 @@ pub struct Text {
     pub unavailable_platform: &'static str,
     pub unavailable_not_bundled: &'static str,
     pub unavailable_not_released: &'static str,
+    pub unavailable_unchecked: &'static str,
     pub unavailable_read_only: fn(&str) -> String,
 
     // What went wrong, after the failure's headline.
@@ -56,6 +57,7 @@ pub struct Text {
     pub reason_contents: &'static str,
     pub reason_version: fn(&str) -> String,
     pub reason_signature: &'static str,
+    pub reason_unchecked: &'static str,
     pub reason_replace: fn(&str) -> String,
     pub reason_relaunch: &'static str,
     pub reason_unavailable: &'static str,
@@ -106,6 +108,7 @@ pub static EN: Text = Text {
     unavailable_platform: "Install new versions of tern with your package manager.",
     unavailable_not_bundled: "Only tern.app updates itself. This copy runs outside the app.",
     unavailable_not_released: "This build is not a release, so it does not update itself.",
+    unavailable_unchecked: "tern could not check its own signature. Quit tern and open it again.",
     unavailable_read_only: |folder| {
         format!("tern cannot write to {folder}. Move tern.app to Applications to update it.")
     },
@@ -124,8 +127,9 @@ pub static EN: Text = Text {
     reason_contents: "The download does not hold tern.app alone.",
     reason_version: |found| format!("The download is tern {found}, not the version it names."),
     reason_signature: "The downloaded app is not signed by tern's developer.",
+    reason_unchecked: "macOS did not finish checking the downloaded app. Try again.",
     reason_replace: |message| format!("tern.app could not be replaced: {message}."),
-    reason_relaunch: "tern was updated but could not open again. Open tern yourself.",
+    reason_relaunch: "The update is installed, but tern could not restart. Quit tern and open it again.",
     reason_unavailable: "Updating is not available here.",
 
     check: "Check for Updates",
@@ -173,6 +177,7 @@ pub static KO: Text = Text {
     unavailable_platform: "새 버전은 패키지 관리자로 설치하세요.",
     unavailable_not_bundled: "tern.app으로 실행할 때만 업데이트할 수 있어요.",
     unavailable_not_released: "릴리스 빌드가 아니라서 자동으로 업데이트하지 않아요.",
+    unavailable_unchecked: "tern의 서명을 확인하지 못했어요. tern을 종료하고 다시 열어 주세요.",
     unavailable_read_only: |folder| {
         format!(
             "{folder} 폴더에 쓸 수 없어요. 업데이트하려면 tern.app을 응용 프로그램 폴더로 옮기세요."
@@ -193,8 +198,9 @@ pub static KO: Text = Text {
     reason_contents: "다운받은 파일에 tern.app 말고 다른 것도 있어요.",
     reason_version: |found| format!("다운받은 앱은 릴리스와 버전이 달라요 ({found})."),
     reason_signature: "다운받은 앱에 tern 개발자의 서명이 없어요.",
+    reason_unchecked: "macOS가 다운받은 앱을 끝까지 확인하지 못했어요. 다시 시도하세요.",
     reason_replace: |message| format!("tern.app을 바꾸지 못했어요. {message}"),
-    reason_relaunch: "업데이트했지만 tern을 다시 열지 못했어요. tern을 직접 열어 주세요.",
+    reason_relaunch: "업데이트를 설치했지만 tern을 다시 시작하지 못했어요. tern을 종료하고 다시 열어 주세요.",
     reason_unavailable: "여기서는 업데이트할 수 없어요.",
 
     check: "업데이트 확인",

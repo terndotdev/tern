@@ -71,6 +71,13 @@ pub fn status(phase: &Phase, t: &Text) -> String {
         Phase::Ready { release, .. } => (t.ready)(&release.version.to_string()),
         Phase::Installing { release } => (t.installing)(&release.version.to_string()),
         Phase::Installed { release } => (t.installed)(&release.version.to_string()),
+        // The new version is in place, so no headline says it is not.
+        Phase::Failed(
+            failure @ Failure::Install {
+                error: InstallError::Relaunch(_),
+                ..
+            },
+        ) => reason(failure, t),
         Phase::Failed(failure) => {
             let headline = match failure {
                 Failure::Check(_) => t.check_failed.to_owned(),
@@ -96,6 +103,7 @@ pub fn unavailable(why: &Unavailable, t: &Text) -> String {
         Unavailable::Platform => t.unavailable_platform.into(),
         Unavailable::NotBundled => t.unavailable_not_bundled.into(),
         Unavailable::NotReleased => t.unavailable_not_released.into(),
+        Unavailable::Unchecked(_) => t.unavailable_unchecked.into(),
         Unavailable::ReadOnly(folder) => (t.unavailable_read_only)(&folder.display().to_string()),
     }
 }
@@ -130,6 +138,7 @@ pub fn reason(failure: &Failure, t: &Text) -> String {
             InstallError::Contents => t.reason_contents.into(),
             InstallError::Version { found, .. } => (t.reason_version)(found),
             InstallError::Signature => t.reason_signature.into(),
+            InstallError::Unchecked(_) => t.reason_unchecked.into(),
             InstallError::Replace { message, .. } => (t.reason_replace)(message),
             InstallError::Relaunch(_) => t.reason_relaunch.into(),
             InstallError::Unavailable => t.reason_unavailable.into(),
@@ -180,6 +189,10 @@ pub fn sidebar_button(phase: &Phase, cx: &App) -> Option<Button> {
         Phase::Ready { .. } | Phase::Installing { .. } | Phase::Installed { .. } => {
             (Lucide::RefreshCw, (t.tip_ready)(&version))
         }
+        // Nothing to click when only restarting failed: say what to do.
+        Phase::Failed(_) if phase.action() == Action::None => {
+            (Lucide::TriangleAlert, status(phase, t))
+        }
         Phase::Failed(_) => (Lucide::TriangleAlert, t.tip_failed.to_owned()),
         _ => (Lucide::Download, (t.tip_available)(&version)),
     };
@@ -229,8 +242,8 @@ mod tests {
 
     use super::{reason, status, text};
     use tern_updater::{
-        CheckError, DownloadError, Failure, FetchError, Phase, Release, ReleaseError, Unavailable,
-        Version,
+        CheckError, DownloadError, Failure, FetchError, InstallError, Phase, Release, ReleaseError,
+        Unavailable, Version,
     };
 
     fn release() -> Release {
@@ -265,6 +278,18 @@ mod tests {
             let read_only =
                 Phase::Unavailable(Unavailable::ReadOnly(PathBuf::from("/Volumes/tern")));
             assert!(status(&read_only, t).contains("/Volumes/tern"));
+        }
+    }
+
+    #[test]
+    fn an_update_that_only_failed_to_restart_does_not_read_as_uninstalled() {
+        for t in [&text::EN, &text::KO] {
+            let phase = Phase::Failed(Failure::Install {
+                release: release(),
+                archive: PathBuf::new(),
+                error: InstallError::Relaunch("no shell".into()),
+            });
+            assert_eq!(status(&phase, t), t.reason_relaunch);
         }
     }
 
