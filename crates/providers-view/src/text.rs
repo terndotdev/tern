@@ -1411,9 +1411,9 @@ static KO_LIMITS: LimitsStrings = LimitsStrings {
     not_checked: "확인 안 됨",
     refresh: "사용량 한도 새로고침",
     allow_access: "사용량 접근 허용",
-    access_changed: "AI 서비스 설정이 바뀌었어요. 사용량 접근이 여전히 필요하면 설정을 다시 확인하세요.",
+    access_changed: "에이전트 설정이 바뀌었어요. 사용량 접근이 여전히 필요하면 설정을 다시 확인하세요.",
     access_old_server: "사용량 접근을 허용하려면 서버를 업데이트하세요.",
-    access_unconfirmed: "사용량 접근 허용이 저장됐는지 확인하지 못했어요. AI 서비스 설정을 확인하세요.",
+    access_unconfirmed: "사용량 접근 허용이 저장됐는지 확인하지 못했어요. 에이전트 설정을 확인하세요.",
     allow_access_title: "사용량 접근을 허용할까요?",
     allow_access_body: |name| {
         format!(
