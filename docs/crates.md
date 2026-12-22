@@ -15,7 +15,7 @@ Four layers. Dependencies point down only, and a lower layer never knows an uppe
 
 The server's crates, `tern-server` and the `tern-server-<area>` crates under it, sit outside these layers. They may use only each other and `tern-protocol`, nothing else uses them, and inside they have tiers of their own (see The server's crates).
 
-Third-party crates tern patches sit outside them too. They live on branches of tern's forks under [terndotdev](https://github.com/terndotdev), and `[patch.crates-io]` puts them in place of the registry's by commit: `markdown` is markdown-rs with CJK-friendly emphasis (branch `tern/1.0.0` of `terndotdev/markdown-rs`), and GPUI Kit's crates carry upstream's option to turn off the tooltip move transition, backported, the title bar's leading and trailing regions, and a fix to the editor's search field for input methods (branch `tern/v0.11.0-find-composition` of `terndotdev/gpui-kit`). Each fork's `TERN.md` says what changed and how to update it.
+Third-party crates tern patches sit outside them too. They live on branches of tern's forks under [terndotdev](https://github.com/terndotdev), and `[patch.crates-io]` puts them in place of the registry's by commit: `markdown` is markdown-rs with CJK-friendly emphasis (branch `tern/1.0.0` of `terndotdev/markdown-rs`), and GPUI Kit's crates carry upstream's option to turn off the tooltip move transition, backported, and tern's own changes, such as the title bar's leading and trailing regions and tooltips that go as soon as the pointer does (branch `tern/v0.11.0-tooltip-hide` of `terndotdev/gpui-kit`). Each fork's `TERN.md` says what changed and how to update it.
 
 ## Rules
 
