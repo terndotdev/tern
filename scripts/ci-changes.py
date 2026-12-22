@@ -72,9 +72,9 @@ SERVER = "tern-server"
 # The first rule a path matches says what it needs. Patterns are fnmatch's,
 # where `*` also matches `/`.
 RULES = [
-    (("web/src/protocol/generated.ts",), (LINT, WEB)),
-    (("web/*", "assets/icons/tern-*.svg"), (WEB,)),
-    (("crates/protocol/schema/*",), (LINT, CRATE, WEB)),
+    (("web/src/protocol/generated.ts",), (LINT, WEB, BRIDGE)),
+    (("web/*", "assets/icons/tern-*.svg"), (WEB, BRIDGE)),
+    (("crates/protocol/schema/*",), (LINT, CRATE, WEB, BRIDGE)),
     # Text and images no build reads, such as the README's screenshots.
     (
         ("docs/*", "*.md", "LICENSE", ".github/dependabot.yml", ".github/readme/*", ".gitignore"),
@@ -123,8 +123,19 @@ RULES = [
         ),
         (LINT,),
     ),
-    # The macOS release bundle runs on v* tags in release-macos.yml, not in ci.yml.
-    (("scripts/bundle-macos.sh",), ()),
+    # CI smoke-tests the web pack. The native package checks run in the
+    # platform release workflows.
+    (
+        (
+            "scripts/bundle-web.sh",
+            "scripts/bundle-macos.sh",
+            "scripts/bundle-linux.sh",
+            "scripts/check-linux-installation.sh",
+            "scripts/check-linux-packages.sh",
+            "packaging/linux/*",
+        ),
+        (BRIDGE,),
+    ),
     # The Windows zip and its check run in windows-zip.yml, not in ci.yml. Lint
     # runs the check's own tests.
     (("scripts/bundle-windows.sh", "scripts/smoke-windows.py"), (LINT,)),

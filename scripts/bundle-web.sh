@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Build the browser client into a new web/dist beside tern-server
+# or under the macOS bundle's Contents/Resources.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+out="${1:?usage: scripts/bundle-web.sh <new web directory>}"
+node="${TERN_NODE:-$(command -v node || true)}"
+if [[ -z "$node" || ! -x "$(dirname "$node")/npm" ]]; then
+	echo "Install Node with npm or set TERN_NODE to its executable." >&2
+	exit 1
+fi
+export PATH="$(dirname "$node"):$PATH"
+
+# Keep npm ci from replacing the checkout's dependencies during packaging.
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/web" "$stage/assets/icons"
+cp -R "$root/web"/{index.html,package.json,package-lock.json,tsconfig.json,vite.config.ts,src} "$stage/web/"
+cp "$root/assets/icons"/tern-{light,dark}.svg "$stage/assets/icons/"
+mkdir -p "$(dirname "$out")"
+mkdir "$out"
+dist="$(cd "$out" && pwd)/dist"
+npm --prefix "$stage/web" ci
+npm --prefix "$stage/web" run build -- --outDir "$dist"
+test -s "$dist/index.html"
+test -s "$dist/.vite/manifest.json"

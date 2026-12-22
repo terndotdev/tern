@@ -184,14 +184,25 @@ class Rules(unittest.TestCase):
     def test_web_build_includes_generated_types_and_their_schema(self):
         for path in ("web/src/main.tsx", "web/package-lock.json", "assets/icons/tern-dark.svg"):
             selection = ci_changes.select([path], fake_graph)
-            self.assertEqual(ci_changes.job_names(selection), ["web"])
+            self.assertEqual(ci_changes.job_names(selection), ["web", "bridge"])
             self.assertEqual(dict(ci_changes.outputs(selection, fake_graph))["web"], "true")
-        self.assertEqual(ci_changes.needs_of("web/src/protocol/generated.ts"), {"web", "lint"})
+        self.assertEqual(ci_changes.needs_of("web/src/protocol/generated.ts"), {"web", "lint", "bridge"})
         for path in ("protocol.txt", "server-wire.txt"):
             needs = ci_changes.needs_of(f"crates/protocol/schema/{path}")
-            self.assertEqual(needs, {"web", "lint", "crate"})
+            self.assertEqual(needs, {"web", "lint", "crate", "bridge"})
         self.assertFalse(ci_changes.select(["docs/web.md"], fake_graph)["web"])
         self.assertTrue(ci_changes.everything(fake_graph)["web"])
+
+    def test_web_packaging_changes_select_the_bundle_smoke(self):
+        for path in (
+            "scripts/bundle-web.sh",
+            "scripts/bundle-macos.sh",
+            "scripts/bundle-linux.sh",
+            "scripts/check-linux-installation.sh",
+            "packaging/linux/PKGBUILD",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(ci_changes.job_names(ci_changes.select([path], fake_graph)), ["bridge"])
 
     def test_the_scripts_tests_run_in_lint(self):
         self.assertEqual(ci_changes.needs_of("scripts/test_ci_changes.py"), {"lint"})
