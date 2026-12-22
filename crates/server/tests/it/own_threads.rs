@@ -243,21 +243,28 @@ fn normalized(replies: &[Value], root: &Path) -> serde_json::Result<Vec<Value>> 
 
 // ---- The recorded comparison ----
 
+fn recording() -> TestResult<Value> {
+    Ok(serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?)
+}
+
+/// Loads the recorded rows into a new database under `base`, with the workspace at `root`. A new
+/// folder gets upstream's schema; the seeded rows go in before own mode serves it.
+fn seed(recorded: &Value, base: &Path, root: &Path) -> TestResult {
+    let db = own::db::Database::open(&base.join("userdata"))?;
+    let path = db.path().to_owned();
+    drop(db);
+    let rows: BTreeMap<String, Vec<Value>> = serde_json::from_value(recorded["seed"].clone())?;
+    load_rows(&path, root, &rows)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn own_mode_matches_the_recorded_upstream() -> TestResult {
-    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?;
+    let recorded = recording()?;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("workspace");
     build_workspace(&root)?;
     let base = dir.path().join("own");
-    {
-        // A new folder gets upstream's schema; the seeded rows go in before own mode serves it.
-        let db = own::db::Database::open(&base.join("userdata"))?;
-        let path = db.path().to_owned();
-        drop(db);
-        let seed: BTreeMap<String, Vec<Value>> = serde_json::from_value(recorded["seed"].clone())?;
-        load_rows(&path, &root, &seed)?;
-    }
+    seed(&recorded, &base, &root)?;
     let (own, address) = start_own(&base).await?;
     let mut socket = open(&address).await?;
     let replies = run(&mut socket, &script()).await?;
@@ -276,6 +283,30 @@ async fn own_mode_matches_the_recorded_upstream() -> TestResult {
         "own mode differs from the recording:\n{}",
         differences.join("\n")
     );
+    Ok(())
+}
+
+/// Upstream's `INDEFINITE_SNOOZE_UNTIL`, which the app sends too. It lies past what a
+/// `jiff::Timestamp` holds, so every step from the command to the shell has to allow for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snooze_without_end_is_stored_and_shown_as_sent() -> TestResult {
+    const INDEFINITE: &str = "9999-12-31T23:59:59.000Z";
+    let dir = tempfile::tempdir()?;
+    let base = dir.path().join("own");
+    // A snooze reads no folder, so the recorded one need not exist.
+    seed(&recording()?, &base, Path::new(ROOT))?;
+    let (own, address) = start_own(&base).await?;
+    let mut socket = open(&address).await?;
+    let (_, method, payload) = command(
+        "c-forever",
+        "thread.snooze",
+        "t-snooze",
+        json!({ "snoozedUntil": INDEFINITE }),
+    );
+    let exit = call(&mut socket, 1, method, &payload).await?;
+    assert_eq!(exit["_tag"], "Success", "{exit}");
+    let shell = own.shell.thread_shell("t-snooze")?;
+    assert_eq!(shell["snoozedUntil"], INDEFINITE, "{shell}");
     Ok(())
 }
 

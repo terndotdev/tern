@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::thread_links::ThreadLink;
 use tern_server_projection::reads;
+use tern_server_wire::time::parse_millis;
 use tern_server_wire::uri::encode_uri_component;
 
 use super::{AgentTools, ToolResult, answer, check_limit, text};
@@ -345,9 +346,8 @@ fn settled(shell: &Value) -> bool {
 }
 
 fn snoozed(shell: &Value) -> bool {
-    text(shell, "snoozedUntil")
-        .parse::<jiff::Timestamp>()
-        .is_ok_and(|end| end > jiff::Timestamp::now())
+    parse_millis(text(shell, "snoozedUntil"))
+        .is_some_and(|end| end > jiff::Timestamp::now().as_millisecond())
 }
 
 fn status(shell: &Value) -> Value {
@@ -394,4 +394,25 @@ pub(crate) fn ordered(mut value: Value, fields: &[&str]) -> Value {
         .collect();
     debug_assert!(object.is_empty(), "uncopied tool result fields");
     Value::Object(ordered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_is_snoozed_until_its_wake_time_or_without_end() {
+        for (until, expected) in [
+            (json!(null), false),
+            (json!("2020-01-01T00:00:00.000Z"), false),
+            (json!("2999-01-01T00:00:00.000Z"), true),
+            (json!("9999-12-31T23:59:59.000Z"), true),
+        ] {
+            assert_eq!(
+                snoozed(&json!({ "snoozedUntil": until })),
+                expected,
+                "{until}"
+            );
+        }
+    }
 }

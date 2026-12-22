@@ -1076,14 +1076,16 @@ fn check_settle(
 
 /// The snooze refusals; the wake time when none applies.
 fn check_snooze(id: &str, facts: &Facts, snoozed_until: &str, now: i64) -> Result<i64, Refusal> {
-    let until = match parse_millis(snoozed_until) {
-        Some(until) if until > now => until,
-        _ => {
-            return Err(Refusal::Dispatch(format!(
-                "Thread {id} snooze wake time {snoozed_until} is not in the future."
-            )));
-        }
+    let Some(until) = parse_millis(snoozed_until) else {
+        return Err(Refusal::Dispatch(format!(
+            "Thread {id} snooze wake time {snoozed_until} is not a time tern can read."
+        )));
     };
+    if until <= now {
+        return Err(Refusal::Dispatch(format!(
+            "Thread {id} snooze wake time {snoozed_until} is not in the future."
+        )));
+    }
     if facts
         .work
         .pending_requests

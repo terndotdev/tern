@@ -27,7 +27,8 @@ pub struct Recovery {
     pub can_schedule: bool,
     /// Whether the run resumes at the reset.
     pub resumes: bool,
-    /// When the run resumes: the reset, or a snooze that ends later.
+    /// When the run resumes: the reset, or a snooze that ends later. `None` with `resumes` for
+    /// a snooze without end, which holds the run until the user wakes the thread.
     pub display_at: Option<String>,
 }
 
@@ -87,7 +88,9 @@ pub fn recovery(thread: &ThreadShell) -> Option<Recovery> {
         && parse(thread.snoozed_until.as_deref())
             .zip(parse(reset_at.as_deref()))
             .is_some_and(|(snooze, reset)| snooze > reset);
-    let display_at = if snooze_later {
+    let display_at = if resumes && thread.snoozed_until.as_deref().is_some_and(is_without_end) {
+        None
+    } else if snooze_later {
         thread.snoozed_until.clone()
     } else {
         reset_at.clone()
@@ -128,7 +131,7 @@ impl Recovery {
         format: impl Fn(&str) -> Option<String>,
     ) -> Description {
         let display_passed = parse(self.display_at.as_deref()).is_some_and(|at| at <= now);
-        let upcoming = self.resumes && !display_passed;
+        let upcoming = self.resumes && self.display_at.is_some() && !display_passed;
         let shown = if upcoming {
             self.display_at.as_deref()
         } else {
@@ -232,6 +235,12 @@ pub fn owns_snooze(thread: &ThreadShell, run: &RunId, reset_at: Option<&str>) ->
 
 fn parse(at: Option<&str>) -> Option<Timestamp> {
     at?.parse().ok()
+}
+
+/// Whether a snooze until `until` never ends by itself: that wake time lies past what a
+/// `Timestamp` holds, so it does not parse.
+pub(crate) fn is_without_end(until: &str) -> bool {
+    until.starts_with("9999-")
 }
 
 #[cfg(test)]
@@ -399,6 +408,20 @@ mod tests {
         );
         assert_eq!(resumes.next_change(before), Some(at(RESET)));
         assert_eq!(resumes.next_change(after), Some(at(later)));
+        // A snooze without end holds the run past the reset, so no time is given for it.
+        let held = recovery_of(json!({
+            "snoozedUntil": "9999-12-31T23:59:59.000Z",
+            "limitRecovery": {"runId": "run", "resetAt": RESET, "autoResume": true}
+        }));
+        assert_eq!(
+            held.description(before, format),
+            Description::Resets(RESET.into())
+        );
+        assert_eq!(
+            held.description(after, format),
+            Description::Reset(RESET.into())
+        );
+        assert_eq!(held.resume_action(before), ResumeAction::CancelAutoResume);
         // Past the resume, it says when the limit reset.
         assert_eq!(
             resumes.description(at("2026-12-02T08:00:00Z"), format),

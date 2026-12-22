@@ -1411,6 +1411,10 @@ fn a_retry_is_not_offered_where_the_server_would_not_continue_the_run() {
     assert!(blocked(|projection| {
         projection.thread.snoozed_until = Some("2026-12-02T09:00:00.000Z".into());
     }));
+    // Snoozed without end.
+    assert!(blocked(|projection| {
+        projection.thread.snoozed_until = Some("9999-12-31T23:59:59.000Z".into());
+    }));
     // The model moved to another provider since.
     assert!(blocked(|projection| {
         projection.thread.provider_instance_id = Some("claude".into());

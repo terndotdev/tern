@@ -12,6 +12,12 @@ const CODEX_SWITCH: &str =
     "Could not verify the Codex account switch. Check the selected provider and try again.";
 const CODEX_RESUME: &str = "A turn cannot resume in a different Codex home. Send a new message.";
 
+/// How the server ends its refusals to snooze a thread, after the thread's id: a wake time that
+/// has passed, an approval that waits, and a message in the queue.
+const SNOOZE_PASSED: &str = " is not in the future.";
+const SNOOZE_APPROVAL: &str = " has a pending approval and cannot be snoozed.";
+const SNOOZE_QUEUED: &str = " has a queued run and cannot be snoozed.";
+
 const SEND_MODIFIER: &str = if cfg!(target_os = "linux") {
     "Ctrl"
 } else {
@@ -78,6 +84,9 @@ pub struct Text {
     codex_resume: &'static str,
     /// What the server's `BACKGROUND_WORK_REFUSAL` says.
     pub background_work_refusal: &'static str,
+    snooze_passed: &'static str,
+    snooze_approval: &'static str,
+    snooze_queued: &'static str,
     pub attach_error: fn(&AttachError) -> String,
     /// Why a file was turned away while a question that takes only its
     /// options waits, as upstream says it.
@@ -155,6 +164,12 @@ impl Text {
             self.codex_switch
         } else if reason.ends_with(CODEX_RESUME) {
             self.codex_resume
+        } else if reason.contains(" snooze wake time ") && reason.ends_with(SNOOZE_PASSED) {
+            self.snooze_passed
+        } else if reason.ends_with(SNOOZE_APPROVAL) {
+            self.snooze_approval
+        } else if reason.ends_with(SNOOZE_QUEUED) {
+            self.snooze_queued
         } else {
             reason
         }
@@ -195,6 +210,9 @@ static EN: Text = Text {
     codex_switch: CODEX_SWITCH,
     codex_resume: CODEX_RESUME,
     background_work_refusal: "Background work is still running in this thread, and this change would end it. Wait for it to finish or stop it, then try again.",
+    snooze_passed: "That time has already passed. Pick a later one.",
+    snooze_approval: "This thread is waiting for your approval. Answer it, then try again.",
+    snooze_queued: "This thread has a queued message. Send or remove it, then try again.",
     attach_error: AttachError::to_string,
     question_takes_no_files: "This question cannot accept attachments.",
     click_to_steer: |shortcut| match shortcut {
@@ -294,6 +312,9 @@ static KO: Text = Text {
     codex_switch: "Codex 계정 전환을 확인하지 못했어요. 선택한 제공자를 확인한 뒤 다시 시도하세요.",
     codex_resume: "다른 Codex 홈에서는 이전 작업을 이어갈 수 없어요. 새 메시지를 보내세요.",
     background_work_refusal: "이 스레드에서 백그라운드 작업이 실행 중이에요. 지금 변경하면 작업이 중단돼요. 작업이 끝나길 기다리거나 중지한 뒤 다시 시도하세요.",
+    snooze_passed: "고른 시각이 이미 지났어요. 더 늦은 시각을 고르세요.",
+    snooze_approval: "승인을 기다리는 스레드예요. 승인하거나 거절한 뒤 다시 시도하세요.",
+    snooze_queued: "대기 중인 메시지가 있어요. 메시지를 보내거나 제거한 뒤 다시 시도하세요.",
     question_takes_no_files: "이 질문에는 파일을 첨부할 수 없어요.",
     attach_error: |error| match error {
         AttachError::TooLarge(name) => {
@@ -400,6 +421,33 @@ mod tests {
                 let other = format!("{reason} More information.");
                 assert_eq!(t.reason(&other), other);
             }
+        }
+    }
+
+    #[test]
+    fn a_refused_snooze_says_why_in_the_users_language() {
+        for locale in [Locale::English, Locale::Korean] {
+            let t = text(locale);
+            for (reason, expected) in [
+                (
+                    "snooze wake time 2026-12-01T09:00:00.000Z is not in the future.",
+                    t.snooze_passed,
+                ),
+                (
+                    "has a pending approval and cannot be snoozed.",
+                    t.snooze_approval,
+                ),
+                ("has a queued run and cannot be snoozed.", t.snooze_queued),
+            ] {
+                let refused = format!("the server rejected the request: Thread t1 {reason}");
+                assert_eq!(
+                    t.failed(Attempt::Action, &refused),
+                    (t.could_not_do_that)(expected)
+                );
+            }
+            // Another refusal that ends alike is not about a snooze.
+            let other = "The run time is not in the future.";
+            assert_eq!(t.reason(other), other);
         }
     }
 

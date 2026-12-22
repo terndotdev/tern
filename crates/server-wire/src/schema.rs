@@ -274,8 +274,7 @@ pub fn utf16_len(text: &str) -> usize {
 
 /// The time as `Date.prototype.toISOString` writes it, when `text` names one.
 fn iso(text: &str) -> Option<String> {
-    let time: jiff::Timestamp = text.parse().ok()?;
-    Some(time.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+    crate::time::parse_millis(text).map(crate::time::iso)
 }
 
 #[cfg(test)]
@@ -337,7 +336,13 @@ mod tests {
 
     #[test]
     fn only_times_written_as_to_iso_string_writes_them_pass() {
-        assert!(encode(&Kind::DateTime, &json!("2026-12-02T05:37:35.123Z")).is_some());
+        for time in ["2026-12-02T05:37:35.123Z", "9999-12-31T23:59:59.000Z"] {
+            assert_eq!(
+                encode(&Kind::DateTime, &json!(time)),
+                Some(json!(time)),
+                "{time}"
+            );
+        }
         for other in [
             "2026-12-02T05:37:35Z",
             "2026-12-02T05:37:35.1234Z",
