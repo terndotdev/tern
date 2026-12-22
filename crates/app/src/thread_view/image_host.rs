@@ -50,13 +50,13 @@ impl ImageHost for ThreadView {
             return;
         };
         let file_here = item.local_file().is_some();
+        let folder = self.conversation.folder().cloned();
         let groups = logic::menu_items(ImageFacts {
             in_viewer,
             location: item.location.as_ref(),
-            folder: self.folder.as_deref(),
+            folder: folder.as_deref(),
             file_here,
         });
-        let folder = self.folder.clone();
         let view = cx.weak_entity();
         let menu = PopupMenu::build(window, cx, move |menu, _, cx| {
             image_menu(menu, &groups, &items, index, folder.clone(), &view, cx)

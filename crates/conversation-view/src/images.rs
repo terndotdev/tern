@@ -21,6 +21,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_conversation::image_viewer::{self as logic, Extent, ImageLocation, ImageMenuItem};
+use tern_conversation::outbox::Handoff;
 use tern_core::menus::relative_path;
 use tern_ui::copy_feedback::copy_from_menu;
 use tern_ui::look::{self, Lucide, Spinner};
@@ -167,6 +168,22 @@ pub enum SentImage {
 
 /// The images of sent messages, by attachment id, shared with the rows.
 pub type SentImages = Rc<RefCell<HashMap<SharedString, SentImage>>>;
+
+/// Lets the stored image of each of `handoffs` show the local preview it
+/// stands for until its own bytes load.
+pub fn hand_over(images: &SentImages, handoffs: Vec<Handoff>) {
+    let mut images = images.borrow_mut();
+    for handoff in handoffs {
+        // One with no preview leaves the stored image to be fetched.
+        let Some(local @ SentImage::Ready(..)) = images.remove(handoff.local.as_str()) else {
+            continue;
+        };
+        let stored = SharedString::from(handoff.stored);
+        if !matches!(images.get(&stored), Some(SentImage::Ready(..))) {
+            images.insert(stored, local);
+        }
+    }
+}
 
 /// A sent image a row shows.
 #[derive(Debug, Clone, PartialEq)]

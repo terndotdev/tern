@@ -38,7 +38,7 @@ impl Workspace {
         let thread = &asked.target.thread_id;
         #[cfg(debug_assertions)]
         let made_up = asked.target.provider_thread_id.as_str()
-            == crate::thread_view::DEBUG_MCP_PROVIDER_THREAD;
+            == tern_conversation::debug_mcp::PROVIDER_THREAD;
         #[cfg(not(debug_assertions))]
         let made_up = false;
         // A notice on another server's thread cannot sign in through this one.
@@ -73,7 +73,7 @@ impl mcp_sign_in::Host for SignInHost {
     /// itself.
     fn start(&self, target: McpSignInStartInput) -> Started {
         #[cfg(debug_assertions)]
-        if target.provider_thread_id.as_str() == crate::thread_view::DEBUG_MCP_PROVIDER_THREAD {
+        if target.provider_thread_id.as_str() == tern_conversation::debug_mcp::PROVIDER_THREAD {
             let (reply, answer) = tokio::sync::oneshot::channel();
             let _ = reply.send(Ok(McpSignInStartResult {
                 authorization_url: Some(
@@ -90,7 +90,7 @@ impl mcp_sign_in::Host for SignInHost {
     /// holds `fail`.
     fn complete(&self, input: McpSignInCompleteInput) -> Finished {
         #[cfg(debug_assertions)]
-        if input.target.provider_thread_id.as_str() == crate::thread_view::DEBUG_MCP_PROVIDER_THREAD
+        if input.target.provider_thread_id.as_str() == tern_conversation::debug_mcp::PROVIDER_THREAD
         {
             let (reply, answer) = tokio::sync::oneshot::channel();
             let _ = reply.send(if input.callback_url.contains("fail") {

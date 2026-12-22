@@ -31,11 +31,15 @@ impl ThreadView {
     /// Asks for the images of the rows and the queue that are not fetched
     /// yet, and reads the images steps opened.
     pub(super) fn load_sent_images(&mut self, cx: &mut Context<Self>) {
-        let queued = self.thread.queued_messages();
-        for id in unfetched(&self.rows, &queued, &self.sent_images) {
+        let queued = self.conversation.thread.queued_messages();
+        for id in unfetched(self.conversation.rows(), &queued, &self.sent_images) {
             cx.emit(ThreadViewEvent::LoadAttachment(id));
         }
-        preload_opened(&self.rows, self.folder.as_deref(), cx);
+        preload_opened(
+            self.conversation.rows(),
+            self.conversation.folder().map(|folder| folder.as_ref()),
+            cx,
+        );
     }
 
     /// Takes the bytes of a sent image or a page, or why they did not load.

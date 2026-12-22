@@ -5,9 +5,10 @@
 //! [`find_marks`](crate::find_marks).
 //!
 //! The list draws only the rows on screen, so find searches the thread's
-//! rows as data and marks a row's text when the row is drawn. The thread view
-//! keeps the rows, gives them to [`Find::read_rows`], brings the selected
-//! match into view and loads the older pages while a query is typed.
+//! rows as data and marks a row's text when the row is drawn.
+//! [`crate::conversation`] keeps the rows and gives them to
+//! [`Find::read_rows`]; the thread view brings the selected match into view
+//! and loads the older pages while a query is typed.
 
 use std::collections::HashMap;
 use std::rc::Rc;

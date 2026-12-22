@@ -52,7 +52,7 @@ impl ThreadView {
         Some(limit_banner::banner(
             &recovery,
             Timestamp::now(),
-            self.locale,
+            self.conversation.locale,
             &cx.weak_entity(),
             cx,
         ))

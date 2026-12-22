@@ -28,7 +28,7 @@ impl ThreadView {
 
     /// Whether the thread works, or a message just sent is about to make it.
     pub(super) fn working(&self) -> bool {
-        self.thread.is_working() || self.outbox.busy(self.shown_thread())
+        self.conversation.thread.is_working() || self.outbox.busy(self.shown_thread())
     }
 
     /// Whether a message sent here waits for the server's copy.
@@ -129,22 +129,8 @@ impl ThreadView {
     /// Lets the server's copies of sent messages take their place, and their
     /// stored images show the local previews until their own bytes load.
     pub(super) fn settle_outbox(&mut self) {
-        let handoffs = self.outbox.settle(&self.thread);
-        if handoffs.is_empty() {
-            return;
-        }
-        let mut images = self.sent_images.borrow_mut();
-        for handoff in handoffs {
-            // One with no preview leaves the stored image to be fetched.
-            let Some(local @ attach::SentImage::Ready(..)) = images.remove(handoff.local.as_str())
-            else {
-                continue;
-            };
-            let stored = SharedString::from(handoff.stored);
-            if !matches!(images.get(&stored), Some(attach::SentImage::Ready(..))) {
-                images.insert(stored, local);
-            }
-        }
+        let handoffs = self.outbox.settle(&self.conversation.thread);
+        images::hand_over(&self.sent_images, handoffs);
     }
 
     /// Takes back a message the server did not take, says why, and gives
@@ -158,11 +144,11 @@ impl ThreadView {
     ) -> bool {
         // A retry the server refused offers itself again.
         if self
-            .retrying
-            .as_ref()
+            .conversation
+            .retrying()
             .is_some_and(|run| *message == command::restart_continuation_message(run))
         {
-            self.retrying = None;
+            self.conversation.end_retry();
             self.command_error = Some((Attempt::Action, reason.into()));
             self.set_rows(cx);
             cx.notify();

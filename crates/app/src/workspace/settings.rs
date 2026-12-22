@@ -259,7 +259,7 @@ impl Workspace {
         #[cfg_attr(not(debug_assertions), allow(unused_mut))]
         let mut skills = catalog.skills.to_vec();
         #[cfg(debug_assertions)]
-        skills.extend(crate::thread_view::debug_mcp_skills());
+        skills.extend(tern_conversation::debug_mcp::skills());
         CommandCatalog {
             commands: catalog.commands.to_vec(),
             skills,

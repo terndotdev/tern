@@ -31,7 +31,7 @@ impl ThreadView {
         let Some(thread) = self.open.clone() else {
             return;
         };
-        let pending = self.thread.pending_questions();
+        let pending = self.conversation.thread.pending_questions();
         let Some(answers) = self.answering.answers(&pending, &request) else {
             return;
         };
@@ -69,14 +69,15 @@ impl ThreadView {
     /// composer holds files for the answer to the one shown.
     pub(super) fn prepare_questions(&mut self) {
         self.answering.prepare(
-            &self.thread.pending_questions(),
+            &self.conversation.thread.pending_questions(),
             self.attachments.any_ready(),
         );
     }
 
     /// The question shown, with its place among its request's questions.
     pub(super) fn active_question(&self) -> Option<ActiveQuestion> {
-        self.answering.active(&self.thread.pending_questions())
+        self.answering
+            .active(&self.conversation.thread.pending_questions())
     }
 
     /// Takes what is typed in the composer as the answer to the question
@@ -84,7 +85,7 @@ impl ThreadView {
     pub(super) fn type_answer(&mut self, text: &str, cx: &mut Context<Self>) {
         if self
             .answering
-            .type_answer(&self.thread.pending_questions(), text)
+            .type_answer(&self.conversation.thread.pending_questions(), text)
         {
             cx.notify();
         }
@@ -129,7 +130,7 @@ impl ThreadView {
     /// Moves on from the question shown: to the next one, or, after the
     /// last, sends the answers.
     pub(super) fn advance_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pending = self.thread.pending_questions();
+        let pending = self.conversation.thread.pending_questions();
         self.answering
             .set_attached(&pending, self.attachments.any_ready());
         match self.answering.advance(&pending) {
@@ -162,9 +163,11 @@ impl ThreadView {
     /// what was typed and attached for it in the composer.
     fn show_question(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let mut items = self.attachments.take();
-        let typed = self
-            .answering
-            .show(&self.thread.pending_questions(), index, &mut items);
+        let typed = self.answering.show(
+            &self.conversation.thread.pending_questions(),
+            index,
+            &mut items,
+        );
         self.attachments = attach::Attachments::from_items(items);
         if let Some(typed) = typed {
             self.composer
@@ -191,7 +194,9 @@ impl ThreadView {
     /// Whether the question shown can move on, or be sent when it is the
     /// last, as it stands.
     pub(super) fn question_can_advance(&self) -> bool {
-        self.answering.advance(&self.thread.pending_questions()) != questions::Advance::Stay
+        self.answering
+            .advance(&self.conversation.thread.pending_questions())
+            != questions::Advance::Stay
     }
 
     /// Picks an option of the question shown with its digit, 1 to 9, while

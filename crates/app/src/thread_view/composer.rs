@@ -27,10 +27,10 @@ impl ThreadView {
     /// setting during a run.
     pub(super) fn dispatch_mode(&self, alternate: bool, cx: &App) -> DispatchMode {
         dispatch::resolve(
-            self.thread.run_under_way(),
+            self.conversation.thread.run_under_way(),
             alternate,
             prefs::get(cx).follow_up,
-            self.thread.can_steer(),
+            self.conversation.thread.can_steer(),
         )
     }
 
@@ -99,7 +99,11 @@ impl ThreadView {
                     unreachable!("a message goes as a message dispatch");
                 };
                 let sent = (thread.clone(), message_id.clone(), text);
-                for approval in self.thread.pending_approvals(self.locale) {
+                for approval in self
+                    .conversation
+                    .thread
+                    .pending_approvals(self.conversation.locale)
+                {
                     // One the provider can no longer answer has nothing to decline.
                     if approval.can_respond && self.responding.insert(approval.request_id.clone()) {
                         declines.push(tern_core::command::respond_to_approval(
@@ -310,7 +314,7 @@ impl ThreadView {
     /// The alternate send shortcut: during a run, sends the other way from
     /// the setting. Otherwise the key does what it does in the text.
     fn send_alternate(&mut self, _: &SendAlternate, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.thread.run_under_way()
+        if !self.conversation.thread.run_under_way()
             || self.composer.update(cx, |composer, cx| {
                 composer.marked_text_range(window, cx).is_some()
             })
@@ -404,7 +408,8 @@ impl ThreadView {
         if !empty {
             return None;
         }
-        self.thread
+        self.conversation
+            .thread
             .suggested_prompt(self.suggestion.as_ref(), self.dismissed_suggestion.as_ref())
     }
 
@@ -416,22 +421,30 @@ impl ThreadView {
         // While a question waits, the composer takes the typed answer.
         let question = self
             .active_question()
-            .map(|active| question_banner::placeholder(&active, self.locale));
+            .map(|active| question_banner::placeholder(&active, self.conversation.locale));
         let approvals = self
+            .conversation
             .thread
-            .pending_approvals(self.locale)
+            .pending_approvals(self.conversation.locale)
             .iter()
             .any(|approval| approval.can_respond);
         let placeholder: SharedString = match question {
             Some(placeholder) => placeholder.into(),
             // Sending declines the approvals, as upstream's composer says.
-            None if approvals => composer_text::text(self.locale).decline_and_redirect.into(),
+            None if approvals => composer_text::text(self.conversation.locale)
+                .decline_and_redirect
+                .into(),
             None => self
+                .conversation
                 .thread
                 .suggested_prompt(self.suggestion.as_ref(), self.dismissed_suggestion.as_ref())
                 .filter(|_| self.attachments.is_empty())
                 .map_or_else(
-                    || composer_text::text(self.locale).composer_placeholder.into(),
+                    || {
+                        composer_text::text(self.conversation.locale)
+                            .composer_placeholder
+                            .into()
+                    },
                     |suggestion| suggestion.text.clone().into(),
                 ),
         };
@@ -460,7 +473,7 @@ impl ThreadView {
             stopping: self.stopping,
             send: self.send_button(window, cx),
             attachments: &self.attachments,
-            locale: self.locale,
+            locale: self.conversation.locale,
             mode: parts.mode,
             model: parts.model,
             limit_banner: self.render_limit_banner(cx),
@@ -498,26 +511,30 @@ impl ThreadView {
                 label: question_banner::next_label(&active, responding, cx),
                 responding,
                 can_advance: !responding && active.can_respond && self.question_can_advance(),
-                working: self.thread.is_working(),
+                working: self.conversation.thread.is_working(),
             };
         }
         let empty = self.composer.read(cx).value().trim().is_empty() && self.attachments.is_empty();
         let sending = card::Sending {
             empty,
-            working: self.thread.is_working(),
+            working: self.conversation.thread.is_working(),
             resumes: self.shows_resume(empty),
             editing: self.queued_edit.is_some(),
             ready: self.can_attach() && !self.attachments.preparing(),
         };
         let follow = || {
-            self.thread.run_under_way().then(|| card::Follow {
-                mode: self.dispatch_mode(keymap::primary_modifier(window.modifiers()), cx),
-                alternate: self
-                    .thread
-                    .can_steer()
-                    .then(|| prefs::get(cx).follow_up.alternate()),
-                shortcut: keymap::symbols_for("composer.sendAlternate", cx),
-            })
+            self.conversation
+                .thread
+                .run_under_way()
+                .then(|| card::Follow {
+                    mode: self.dispatch_mode(keymap::primary_modifier(window.modifiers()), cx),
+                    alternate: self
+                        .conversation
+                        .thread
+                        .can_steer()
+                        .then(|| prefs::get(cx).follow_up.alternate()),
+                    shortcut: keymap::symbols_for("composer.sendAlternate", cx),
+                })
         };
         SendButton::for_message(sending, follow, composer_text::t(cx))
     }
@@ -575,9 +592,9 @@ impl card::Host for ThreadView {
     /// stop button does, once the `@` and `/` menu, the suggestion and the
     /// text field have had it.
     fn escape_stops(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find_open() {
+        if self.conversation.find_open() {
             self.close_find(window, cx);
-        } else if self.thread.is_working() && !self.stopping {
+        } else if self.conversation.thread.is_working() && !self.stopping {
             self.stop(cx);
         } else {
             cx.propagate();

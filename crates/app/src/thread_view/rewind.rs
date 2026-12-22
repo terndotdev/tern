@@ -23,12 +23,12 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.thread.is_working() {
+        if self.conversation.thread.is_working() {
             self.command_error = Some((Attempt::Action, t(cx).stop_before_rewinding.into()));
             cx.notify();
             return;
         }
-        let Some(projection) = &self.thread.projection else {
+        let Some(projection) = &self.conversation.thread.projection else {
             return;
         };
         let files = rewind::can_restore_files(projection, turn_count);
@@ -45,7 +45,9 @@ impl rewind_dialog::Host for ThreadView {
         text: SharedString,
         cx: &mut Context<Self>,
     ) {
-        let (Some(thread), Some(projection)) = (self.open.clone(), &self.thread.projection) else {
+        let (Some(thread), Some(projection)) =
+            (self.open.clone(), &self.conversation.thread.projection)
+        else {
             return;
         };
         let Some(command) = rewind::rewind(thread, projection, turn_count, restore_files) else {
