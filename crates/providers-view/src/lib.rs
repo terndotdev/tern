@@ -10,6 +10,7 @@ pub mod account_switch;
 mod agent_row;
 pub mod custom_hooks;
 pub mod custom_skills;
+pub mod effort;
 pub mod email;
 pub mod host;
 pub mod limits;
