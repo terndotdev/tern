@@ -128,6 +128,19 @@ pub struct Text {
     pub wake: &'static str,
     pub snooze: &'static str,
     pub move_to_project: &'static str,
+    pub mark_read: &'static str,
+    pub mark_unread: &'static str,
+    pub mute_notifications: &'static str,
+    /// The Copy submenu of a thread's menu, and what it copies.
+    pub copy: &'static str,
+    pub copy_title: &'static str,
+    pub copy_thread_link: &'static str,
+    pub copy_thread_id: &'static str,
+    pub copy_session_id: &'static str,
+    pub copy_folder_path: &'static str,
+    pub reveal_in_finder: &'static str,
+    /// Renames a thread or a project.
+    pub rename: &'static str,
     pub archive: &'static str,
     pub restore: &'static str,
     pub delete_ellipsis: &'static str,
@@ -139,6 +152,11 @@ pub struct Text {
     pub settle_count: fn(usize) -> String,
     pub archive_count: fn(usize) -> String,
     pub clear_selection: &'static str,
+
+    // A project's menu.
+    pub new_thread_defaults: &'static str,
+    pub copy_path: &'static str,
+    pub remove_ellipsis: &'static str,
 
     // The dialogs that rename and remove threads and projects.
     pub rename_thread: &'static str,
@@ -287,6 +305,23 @@ static EN: Text = Text {
     wake: "Wake",
     snooze: "Snooze",
     move_to_project: "Move to Project",
+    mark_read: "Mark as read",
+    mark_unread: "Mark as unread",
+    mute_notifications: "Mute Notifications",
+    copy: "Copy",
+    copy_title: "Title",
+    copy_thread_link: "Thread Link",
+    copy_thread_id: "Thread ID",
+    copy_session_id: "Provider Session ID",
+    copy_folder_path: "Folder Path",
+    reveal_in_finder: if cfg!(target_os = "macos") {
+        "Reveal in Finder"
+    } else if cfg!(target_os = "windows") {
+        "Show in File Explorer"
+    } else {
+        "Show in File Manager"
+    },
+    rename: "Rename…",
     archive: "Archive",
     restore: "Restore",
     delete_ellipsis: "Delete…",
@@ -297,6 +332,10 @@ static EN: Text = Text {
     settle_count: |count| format!("Settle {count}"),
     archive_count: |count| format!("Archive {count}"),
     clear_selection: "Clear Selection",
+
+    new_thread_defaults: "New Thread Defaults…",
+    copy_path: "Copy Path",
+    remove_ellipsis: "Remove…",
 
     rename_thread: "Rename thread",
     rename_project: "Rename project",
@@ -450,6 +489,23 @@ static KO: Text = Text {
     wake: "미루기 해제",
     snooze: "미루기",
     move_to_project: "프로젝트로 이동",
+    mark_read: "읽음으로 표시",
+    mark_unread: "읽지 않음으로 표시",
+    mute_notifications: "알림 끄기",
+    copy: "복사",
+    copy_title: "제목",
+    copy_thread_link: "스레드 링크",
+    copy_thread_id: "스레드 ID",
+    copy_session_id: "에이전트 세션 ID",
+    copy_folder_path: "폴더 경로",
+    reveal_in_finder: if cfg!(target_os = "macos") {
+        "Finder에서 보기"
+    } else if cfg!(target_os = "windows") {
+        "파일 탐색기에서 보기"
+    } else {
+        "파일 관리자에서 보기"
+    },
+    rename: "이름 변경…",
     archive: "보관",
     restore: "복원",
     delete_ellipsis: "삭제…",
@@ -460,6 +516,10 @@ static KO: Text = Text {
     settle_count: |count| format!("{count}개 완료로 표시"),
     archive_count: |count| format!("{count}개 보관"),
     clear_selection: "선택 해제",
+
+    new_thread_defaults: "새 스레드 기본값…",
+    copy_path: "경로 복사",
+    remove_ellipsis: "제거…",
 
     rename_thread: "스레드 이름 변경",
     rename_project: "프로젝트 이름 변경",

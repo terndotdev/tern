@@ -1,17 +1,14 @@
 //! The sidebar's wiring: what `tern_sidebar_view::list` draws is read from
 //! the workspace's servers here, and what its rows ask is done here. The
-//! footer, with the app's pages, and a thread's menu are drawn here.
+//! footer, with the app's pages, is drawn here.
 
-use std::rc::Rc;
-
-use tern_protocol::shell::ProjectShell;
 use tern_providers_view::effort;
 use tern_sidebar::hover_card::{self as hover_facts, Checkout};
 use tern_sidebar::rows::{self, Listed};
 use tern_sidebar::{View, width};
 use tern_sidebar_view::card::card_lines;
 use tern_sidebar_view::hover_card::{AgentModel, branch_label};
-use tern_sidebar_view::list::{self, Frame, HoverFacts, Menu, SidebarList};
+use tern_sidebar_view::list::{self, Frame, HoverFacts, SidebarList};
 use tern_ui::resize::{NoDragImage, column_edge};
 
 use super::*;
@@ -488,46 +485,9 @@ impl Workspace {
                 .child(div().min_w_0().truncate().child(sidebar_text(cx).back)),
         )
     }
-
-    /// What a thread's menu offers, read when its row is drawn.
-    fn thread_menu(&self, thread: &ThreadShell, cx: &App) -> ThreadMenu {
-        let now = Timestamp::now();
-        let pinned = thread.pinned_at.is_some();
-        // Where the thread sits in the pinned list, and how long the list is.
-        let (pin_index, pin_count) = if pinned {
-            let list = self.shell().pinned_threads(now);
-            let index = list.iter().position(|row| row.id == thread.id);
-            (index, list.len())
-        } else {
-            (None, 0)
-        };
-        let snoozed = tern_core::shell::is_snoozed(thread, now);
-        ThreadMenu {
-            id: thread.id.clone(),
-            title: thread.title.clone().into(),
-            pinned,
-            can_move_up: pin_index.is_some_and(|index| index > 0),
-            can_move_down: pin_index.is_some_and(|index| index + 1 < pin_count),
-            settled: is_settled(thread),
-            regenerating: thread.title_regeneration.is_some()
-                || self.regenerating.iter().any(|(id, _)| id == &thread.id),
-            snoozed,
-            snoozable: !snoozed && snooze::can_snooze(thread),
-            destinations: self
-                .shell()
-                .projects
-                .iter()
-                .filter(|project| project.id != thread.project_id)
-                .map(|project| (project.id.clone(), project.title.clone().into()))
-                .collect(),
-            extras: self.thread_extras(thread, cx),
-        }
-    }
 }
 
 impl list::Host for Workspace {
-    type Server = ServerKey;
-
     fn origin(server: &ServerKey) -> &str {
         server.origin()
     }
@@ -640,34 +600,6 @@ impl list::Host for Workspace {
         }
     }
 
-    fn menu_of_thread(&self, thread: &ThreadShell, cx: &Context<Self>) -> Menu {
-        let menu = self.thread_menu(thread, cx);
-        let workspace = cx.weak_entity();
-        Rc::new(move |popup, window, cx| {
-            if menus::is_picked(&workspace, &menu.id, cx) {
-                return menus::picked_menu(popup, &workspace, cx);
-            }
-            thread_menu(popup, &menu, &workspace, window, cx)
-        })
-    }
-
-    fn menu_of_project(
-        &self,
-        server: &ServerKey,
-        project: &ProjectShell,
-        cx: &Context<Self>,
-    ) -> Menu {
-        let target = menus::ProjectTarget {
-            id: project.id.clone(),
-            server: server.clone(),
-            title: project.title.clone().into(),
-            folder: project.workspace_root.clone().into(),
-            local: self.on_this_mac(),
-            workspace: cx.weak_entity(),
-        };
-        Rc::new(move |popup, window, cx| menus::project_menu(popup, &target, window, cx))
-    }
-
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_project(window, cx);
     }
@@ -716,140 +648,4 @@ impl list::Host for Workspace {
     fn toggle_group(key: &str, cx: &mut App) {
         prefs::toggle_group(key, cx);
     }
-}
-
-/// What a thread's menu needs, read when its row is drawn.
-#[derive(Clone)]
-pub(super) struct ThreadMenu {
-    pub id: ThreadId,
-    title: SharedString,
-    pinned: bool,
-    can_move_up: bool,
-    can_move_down: bool,
-    settled: bool,
-    regenerating: bool,
-    snoozed: bool,
-    snoozable: bool,
-    /// The projects the thread can move to.
-    destinations: Vec<(ProjectId, SharedString)>,
-    extras: menus::ThreadExtras,
-}
-
-/// The menu of one thread's row.
-fn thread_menu(
-    menu: PopupMenu,
-    data: &ThreadMenu,
-    workspace: &WeakEntity<Workspace>,
-    window: &mut Window,
-    cx: &mut App,
-) -> PopupMenu {
-    let t = t(cx);
-    let st = sidebar_text(cx);
-    let action =
-        |label: &'static str,
-         act: fn(ThreadId, SharedString, WeakEntity<Workspace>, &mut Window, &mut App)| {
-            let (id, title, workspace) = (data.id.clone(), data.title.clone(), workspace.clone());
-            PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                act(id.clone(), title.clone(), workspace.clone(), window, cx)
-            })
-        };
-    let pin = if data.pinned {
-        action(st.unpin, |id, _, workspace, _, cx| {
-            dispatch(&workspace, sidebar_command::unpin_thread(id), cx)
-        })
-    } else {
-        action(st.pin, |id, _, workspace, _, cx| {
-            let key = workspace
-                .upgrade()
-                .and_then(|this| pin_order::top_key(this.read(cx).shell()));
-            dispatch(&workspace, sidebar_command::pin_thread(id, key), cx)
-        })
-    };
-    let settle = if data.settled {
-        action(st.unsettle, |id, _, workspace, _, cx| {
-            dispatch(&workspace, sidebar_command::unsettle_thread(id), cx)
-        })
-    } else {
-        action(st.settle, |id, _, workspace, _, cx| {
-            // The workspace outlives its menus.
-            let _ = workspace.update(cx, |workspace, cx| workspace.settle(id, cx));
-        })
-    };
-    let wake = action(st.wake, |id, _, workspace, _, cx| {
-        dispatch(&workspace, sidebar_command::wake_thread(id), cx)
-    });
-    let move_up = action(st.move_up, |id, _, workspace, _, cx| {
-        move_pin(&workspace, id, true, cx)
-    });
-    let move_down = action(st.move_down, |id, _, workspace, _, cx| {
-        move_pin(&workspace, id, false, cx)
-    });
-    let (snooze_id, snooze_workspace) = (data.id.clone(), workspace.clone());
-    let (move_id, move_workspace, destinations) = (
-        data.id.clone(),
-        workspace.clone(),
-        data.destinations.clone(),
-    );
-    menu.when(!data.settled, |menu| menu.item(pin))
-        .when(data.can_move_up, |menu| menu.item(move_up))
-        .when(data.can_move_down, |menu| menu.item(move_down))
-        .item(settle)
-        .when(data.snoozed, |menu| menu.item(wake))
-        .when(data.snoozable, |menu| {
-            let presets = PopupMenu::build(window, cx, move |menu, _, cx| {
-                let now = jiff::ZonedDateTime::now();
-                snooze::presets(&now, text::locale(cx))
-                    .into_iter()
-                    .fold(menu, |menu, preset| {
-                        let (id, workspace) = (snooze_id.clone(), snooze_workspace.clone());
-                        let label = if preset.when.is_empty() {
-                            preset.label
-                        } else {
-                            format!("{}  {}", preset.label, preset.when)
-                        };
-                        menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                            let until = preset.until.clone();
-                            dispatch(
-                                &workspace,
-                                sidebar_command::snooze_thread(id.clone(), until),
-                                cx,
-                            )
-                        }))
-                    })
-            });
-            menu.item(PopupMenuItem::submenu(st.snooze, presets))
-        })
-        .when(!destinations.is_empty(), |menu| {
-            let projects = PopupMenu::build(window, cx, move |menu, _, _| {
-                destinations.iter().fold(menu, |menu, (project, title)| {
-                    let (id, project, workspace) =
-                        (move_id.clone(), project.clone(), move_workspace.clone());
-                    menu.item(PopupMenuItem::new(title.clone()).on_click(move |_, _, cx| {
-                        let (id, project) = (id.clone(), project.clone());
-                        // The workspace outlives its menus.
-                        let _ = workspace.update(cx, |this, cx| this.move_thread(id, project, cx));
-                    }))
-                })
-            });
-            menu.item(PopupMenuItem::submenu(st.move_to_project, projects))
-        })
-        .map(|menu| menus::thread_extra_items(menu, &data.extras, workspace, window, cx))
-        .item(action(t.rename, rename_thread_dialog))
-        .item(
-            action(st.regenerate_title, |id, _, workspace, _, cx| {
-                // The workspace outlives its menus.
-                let _ = workspace.update(cx, |workspace, cx| workspace.regenerate_title(id, cx));
-            })
-            .disabled(data.regenerating),
-        )
-        .item(action(st.archive, |id, _, workspace, _, cx| {
-            dispatch(&workspace, sidebar_command::archive_thread(id), cx)
-        }))
-        .separator()
-        .item(action(st.delete_ellipsis, delete_dialog))
-}
-
-fn move_pin(workspace: &WeakEntity<Workspace>, thread: ThreadId, up: bool, cx: &mut App) {
-    // The workspace outlives its menus.
-    let _ = workspace.update(cx, |workspace, cx| workspace.move_pin(&thread, up, cx));
 }

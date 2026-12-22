@@ -316,6 +316,16 @@ impl Workspace {
         self.send(command, cx);
     }
 
+    /// Sends `command` while there is a server to take it.
+    pub(super) fn dispatch(&mut self, command: Command, cx: &mut Context<Self>) {
+        if self.backend().is_some() {
+            // The error shown is about an earlier command.
+            self.error = None;
+            self.send(command, cx);
+            cx.notify();
+        }
+    }
+
     /// Sends `command`, noting it first for undo.
     pub(super) fn send(&mut self, command: Command, cx: &mut Context<Self>) {
         let Some(backend) = active_backend(&self.servers) else {

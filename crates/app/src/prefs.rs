@@ -804,11 +804,6 @@ pub fn move_usage_provider(
     Ok(())
 }
 
-/// Changes what the sidebar shows, and keeps it for the next launch.
-pub fn update_sidebar(cx: &mut App, change: impl FnOnce(&mut SidebarSettings)) {
-    update(cx, |prefs| change(&mut prefs.sidebar));
-}
-
 /// Folds the sidebar's group `key`, or unfolds it, and keeps it for the
 /// next launch.
 pub fn toggle_group(key: &str, cx: &mut App) {

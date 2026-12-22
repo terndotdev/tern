@@ -3,15 +3,14 @@
 //! threads in every state a card shows, and the second cannot be reached.
 //!
 //! The search narrows the list, the groups and shelves fold, and a click
-//! opens a thread, or with Command or Control picks it with others. The other
-//! buttons and the menus only say in the footer what the app would do. The
+//! opens a thread, or with Command or Control picks it with others. The menus
+//! offer what the app's do. Copying, showing a folder and grouping a project
+//! work, and the rest only says in the footer what the app would do. The
 //! shortcuts, the message search and the app's own footer are not here.
 
 use std::collections::BTreeSet;
-use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use jiff::Timestamp;
@@ -19,12 +18,18 @@ use tern_core::Shell;
 use tern_core::shell::Shelves;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
+use tern_protocol::thread_links::ThreadLink;
 use tern_sidebar::SidebarSettings;
 use tern_sidebar::hover_card::Checkout;
+use tern_sidebar::menus::{bulk, offers};
 use tern_sidebar::rows::{Key, Listed};
 use tern_sidebar_view::card::card_lines;
 use tern_sidebar_view::hover_card::branch_label;
-use tern_sidebar_view::list::{self, Frame, Host, HoverFacts, Menu, SidebarList};
+use tern_sidebar_view::list::{self, Frame, Host as _, HoverFacts, SidebarList};
+use tern_sidebar_view::menus::{
+    self, Picked, PickedAction, ProjectAction, ProjectMenu, ThreadAction, ThreadMenu,
+};
+use tern_sidebar_view::prefs;
 use tern_ui::text;
 
 /// The servers by their places in [`Example::servers`].
@@ -44,9 +49,9 @@ struct Example {
     search: Entity<InputState>,
     focus: FocusHandle,
     shelves: Shelves,
-    settings: SidebarSettings,
     open: Option<ThreadId>,
     picked: Vec<ThreadId>,
+    muted: Vec<ThreadId>,
     /// What the last click would do in the app.
     said: SharedString,
     _search_changed: Subscription,
@@ -86,9 +91,9 @@ impl Example {
             search,
             focus: cx.focus_handle(),
             shelves: Shelves::default(),
-            settings: SidebarSettings::default(),
             open: Some(ThreadId("approval".into())),
             picked: Vec::new(),
+            muted: Vec::new(),
             said: "Click something.".into(),
         }
     }
@@ -96,18 +101,6 @@ impl Example {
     fn say(&mut self, said: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.said = said.into();
         cx.notify();
-    }
-
-    /// A menu of one item, which says that it was picked.
-    fn menu(item: String, cx: &Context<Self>) -> Menu {
-        let example = cx.weak_entity();
-        Rc::new(move |menu, _, _| {
-            let (item, example) = (item.clone(), example.clone());
-            menu.item(PopupMenuItem::new(item.clone()).on_click(move |_, _, cx| {
-                // The example outlives its menus.
-                let _ = example.update(cx, |this, cx| this.say(item.clone(), cx));
-            }))
-        })
     }
 
     /// Works the rows out again when what they depend on changed.
@@ -118,7 +111,7 @@ impl Example {
             active: Some(self.active),
             query: self.search.read(cx).value().to_string(),
             shelves: self.shelves,
-            settings: self.settings.clone(),
+            settings: prefs::get(cx).sidebar.clone(),
             collapsed: cx.global::<Folded>().0.clone(),
             found: Vec::new(),
             minute: now.as_second() / 60,
@@ -144,9 +137,89 @@ impl Example {
     }
 }
 
-impl Host for Example {
+/// Takes `thread` out of `threads`, or adds it.
+fn toggle(threads: &mut Vec<ThreadId>, thread: &ThreadId) {
+    match threads.iter().position(|row| row == thread) {
+        Some(place) => drop(threads.remove(place)),
+        None => threads.push(thread.clone()),
+    }
+}
+
+impl menus::Host for Example {
     type Server = Server;
 
+    fn thread_menu(&self, thread: &ThreadShell, _: &App) -> ThreadMenu {
+        ThreadMenu {
+            id: thread.id.clone(),
+            title: thread.title.clone().into(),
+            offers: offers(&self.servers[self.active].shell, thread, Timestamp::now()),
+            regenerating: false,
+            link: ThreadLink {
+                environment: None,
+                thread: thread.id.clone(),
+            },
+            session: None,
+            local: true,
+        }
+    }
+
+    fn picked_with(&self, thread: &ThreadId) -> Option<Picked> {
+        let threads = &self.servers[self.active].shell.threads;
+        self.picked.contains(thread).then(|| Picked {
+            count: self.picked.len(),
+            bulk: bulk(threads.iter().filter(|row| self.picked.contains(&row.id))),
+        })
+    }
+
+    fn is_muted(&self, thread: &ThreadId, _: &App) -> Option<bool> {
+        Some(self.muted.contains(thread))
+    }
+
+    fn project_menu(&self, server: &Server, project: &ProjectShell) -> ProjectMenu<Server> {
+        ProjectMenu {
+            server: *server,
+            id: project.id.clone(),
+            title: project.title.clone().into(),
+            folder: project.workspace_root.clone().into(),
+            local: true,
+        }
+    }
+
+    fn act_on_thread(
+        &mut self,
+        thread: &ThreadMenu,
+        action: ThreadAction,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if action == ThreadAction::ToggleMute {
+            toggle(&mut self.muted, &thread.id);
+        }
+        self.say(format!("{action:?} “{}”", thread.title), cx);
+    }
+
+    fn act_on_picked(&mut self, action: PickedAction, cx: &mut Context<Self>) {
+        self.say(format!("{action:?} {} threads", self.picked.len()), cx);
+        self.picked.clear();
+    }
+
+    fn clear_picked(&mut self, cx: &mut Context<Self>) {
+        self.picked.clear();
+        cx.notify();
+    }
+
+    fn act_on_project(
+        &mut self,
+        project: &ProjectMenu<Server>,
+        action: ProjectAction,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.say(format!("{action:?} “{}”", project.title), cx);
+    }
+}
+
+impl list::Host for Example {
     fn origin(server: &Server) -> &str {
         ["this-computer", "studio"][*server]
     }
@@ -219,14 +292,6 @@ impl Host for Example {
         HoverFacts::default()
     }
 
-    fn menu_of_thread(&self, thread: &ThreadShell, cx: &Context<Self>) -> Menu {
-        Self::menu(format!("Rename “{}”", thread.title), cx)
-    }
-
-    fn menu_of_project(&self, _: &Server, project: &ProjectShell, cx: &Context<Self>) -> Menu {
-        Self::menu(format!("Rename “{}”", project.title), cx)
-    }
-
     fn add_project(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.say("Add a project", cx);
     }
@@ -268,10 +333,7 @@ impl Host for Example {
         cx: &mut Context<Self>,
     ) {
         if modifiers.secondary(cx) {
-            match self.picked.iter().position(|picked| picked == thread) {
-                Some(place) => drop(self.picked.remove(place)),
-                None => self.picked.push(thread.clone()),
-            }
+            toggle(&mut self.picked, thread);
             self.say(format!("{} picked", self.picked.len()), cx);
         } else {
             self.picked.clear();
@@ -319,6 +381,13 @@ fn main() {
             cx.set_global(text::SystemLocale(text::system_locale()));
             cx.set_global(text::ChosenLocale(None));
             cx.set_global(Folded::default());
+            cx.set_global(prefs::Prefs {
+                sidebar: SidebarSettings::default(),
+                save_sidebar: |sidebar, cx| {
+                    cx.global_mut::<prefs::Prefs>().sidebar = sidebar;
+                    cx.refresh_windows();
+                },
+            });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
