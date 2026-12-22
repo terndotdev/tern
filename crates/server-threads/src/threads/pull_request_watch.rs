@@ -22,11 +22,12 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 use tern_server_threads_model::threads::pull_request_sync::CommandItem;
 use tern_server_threads_model::threads::pull_request_watch::{
-    AgentEnds, DetailFailure, Failure, Fingerprint, Grouped, Landed, LastRead, ReadWatch, Tail,
-    Tails, by_thread, comment_count, detail_failure, finish_reason, fresh_tails, give_up, gives_up,
-    group_fingerprint, group_key, group_targets, held_watch, keep_page_comment, life_key,
-    merged_snapshot, paginated, plan_read, remarks_unfinishable, reusable_tails, sort_remarks,
-    tail_complete, tails_reread_ms, unread_watches, visible_through, watch_key, watched_link,
+    AgentEnds, FailedRead, Failure, Fingerprint, Grouped, Landed, LastRead, Life, Lives,
+    ReadFailures, ReadWatch, Settled, Tail, Tails, by_thread, comment_count, finish_reason,
+    fresh_tails, give_up, group_fingerprint, group_targets, keep_page_comment, life_key,
+    merged_snapshot, paginated, plan_read, remarks_unfinishable, reusable_tails, settle_report,
+    sort_remarks, tail_complete, tails_reread_ms, unread_watches, visible_through, watch_key,
+    watched_groups, watched_link,
 };
 
 use super::Threads;
@@ -36,7 +37,7 @@ use super::watches::{WakeDraft, WatchEntry, WatchSync, wake_message};
 use tern_server_vcs::pull_requests::watch::{
     Change, Detail, NO_CHECKS_MS, Remark, Wake, Watch, combine, end_message, evaluate, message,
 };
-use tern_server_vcs::pull_requests::{APP_NAME, Key, date_parse, shell, visible};
+use tern_server_vcs::pull_requests::{APP_NAME, Key, shell};
 use tern_server_vcs::source_control::{ReadFailure, SourceControl};
 
 /// Checks take minutes; faster sweeps waste the account's shared host quota.
@@ -54,6 +55,11 @@ struct Target {
 }
 
 impl Target {
+    /// Its life among `lives`, which begins when it is first seen.
+    fn life<'a>(&self, lives: &'a mut Lives) -> &'a mut Life {
+        lives.of(&self.thread.id, &self.key, &self.watch.started_at)
+    }
+
     fn watch_key(&self) -> String {
         watch_key(&self.thread.id, &self.watch.started_at)
     }
@@ -122,19 +128,10 @@ struct Held {
     reason: Option<&'static str>,
 }
 
-/// A watch's life, logged when it ends.
-struct Life {
-    thread_id: String,
-    pull_request: String,
-    started_at: f64,
-    wakes: u32,
-    reads: u32,
-}
-
 #[derive(Default)]
 struct State {
-    lives: HashMap<String, Life>,
-    read_failures: HashMap<String, u32>,
+    lives: Lives,
+    read_failures: ReadFailures,
     last_reads: HashMap<String, LastRead>,
     agent_ends: AgentEnds,
     thread_tails: HashMap<String, Tails>,
@@ -178,29 +175,6 @@ async fn finish_watch_write(
 
 fn now_ms() -> f64 {
     Timestamp::now().as_millisecond() as f64
-}
-
-/// `watchesEqual`: an absent list is an empty one and an absent announcement is none.
-fn watches_equal(left: &Watch, right: &Watch) -> bool {
-    let list = |items: &Option<Vec<String>>| items.clone().unwrap_or_default();
-    left.started_at == right.started_at
-        && left.head_sha == right.head_sha
-        && left.failed_checks == right.failed_checks
-        && left.passed == right.passed
-        && left.passed_checks == right.passed_checks
-        && list(&left.owed_checks) == list(&right.owed_checks)
-        && list(&left.awaiting_approval) == list(&right.awaiting_approval)
-        && left.approval_announced.unwrap_or(false) == right.approval_announced.unwrap_or(false)
-        && left.remarks_through == right.remarks_through
-        && left.remark_ids == right.remark_ids
-        && left.conflicting == right.conflicting
-        && left.rebase_required == right.rebase_required
-        && left.merge_queue_removal_id == right.merge_queue_removal_id
-        && left.wakes == right.wakes
-        && left.awaiting_baseline == right.awaiting_baseline
-        && left.checks_awaited_since == right.checks_awaited_since
-        && left.checks_pending == right.checks_pending
-        && left.until == right.until
 }
 
 /// The failure as the decisions read it.
@@ -259,38 +233,18 @@ impl PullRequestWatches {
         }
     }
 
-    fn life(&self, target: &Target) {
-        let Ok(mut state) = self.state() else {
-            return;
-        };
-        state
-            .lives
-            .entry(target.life_key())
-            .or_insert_with(|| Life {
-                thread_id: target.thread.id.clone(),
-                pull_request: target.key.text(),
-                started_at: date_parse(&target.watch.started_at),
-                wakes: 0,
-                reads: 0,
-            });
-    }
-
     fn woke(&self, target: &Target) {
-        self.life(target);
-        if let Ok(mut state) = self.state()
-            && let Some(life) = state.lives.get_mut(&target.life_key())
-        {
-            life.wakes += 1;
+        if let Ok(mut state) = self.state() {
+            target.life(&mut state.lives).wakes += 1;
         }
     }
 
     fn report_end(life: &Life, reason: &str) {
-        let now = now_ms();
         tracing::info!(
             thread = life.thread_id,
             pull_request = life.pull_request,
             reason,
-            minutes = ((now - life.started_at) / 60_000.0).round().max(0.0),
+            minutes = life.minutes(now_ms()),
             wakes = life.wakes,
             reads = life.reads,
             "pull request watch ended"
@@ -298,14 +252,13 @@ impl PullRequestWatches {
     }
 
     fn ended(&self, target: &Target, reason: &str) {
-        self.life(target);
         let Ok(mut state) = self.state() else {
             return;
         };
-        let life = state.lives.remove(&target.life_key());
-        if let Some(life) = life {
-            Self::report_end(&life, reason);
-        }
+        let life = state
+            .lives
+            .end(&target.thread.id, &target.key, &target.watch.started_at);
+        Self::report_end(&life, reason);
     }
 
     /// `endedByAgent`: the agent needs no wake for a merge or close it made itself.
@@ -631,46 +584,30 @@ impl PullRequestWatches {
                 self.state()?.last_reads.remove(&group.key);
                 let unended = self.end_merged_snapshots(group, held).await;
                 if unended.targets.is_empty() {
-                    self.state()?.read_failures.remove(&group.key);
+                    self.state()?.read_failures.clear(&group.key);
                     return Ok(());
                 }
                 let failure = failure(&read);
-                match detail_failure(&failure) {
-                    DetailFailure::Wait => return Ok(()),
-                    DetailFailure::Keep => {
-                        self.state()?.read_failures.remove(&group.key);
-                        return Err(read.message);
-                    }
-                    DetailFailure::Count => {}
+                let outcome = self.state()?.read_failures.failed(&group.key, &failure);
+                if outcome == FailedRead::Wait {
+                    return Ok(());
                 }
-                let failures = {
-                    let mut state = self.state()?;
-                    let failures = state.read_failures.entry(group.key.clone()).or_insert(0);
-                    *failures += 1;
-                    *failures
-                };
-                if gives_up(failures) {
+                if outcome == FailedRead::GiveUp {
                     let mut landed = true;
                     for target in &unended.targets {
                         let result = self.give_up(target, &failure).await;
                         landed &= self.landed(&group.key, target, result);
                     }
                     if landed {
-                        self.state()?.read_failures.remove(&group.key);
+                        self.state()?.read_failures.clear(&group.key);
                     }
                 }
                 return Err(read.message);
             }
         };
-        {
-            let mut state = self.state()?;
-            state.read_failures.remove(&group.key);
-        }
+        self.state()?.read_failures.clear(&group.key);
         for target in &group.targets {
-            self.life(target);
-            if let Some(life) = self.state()?.lives.get_mut(&target.life_key()) {
-                life.reads += 1;
-            }
+            target.life(&mut self.state()?.lives).reads += 1;
         }
         if detail["state"] != "open" {
             self.state()?.last_reads.remove(&group.key);
@@ -748,38 +685,46 @@ impl PullRequestWatches {
         base_branch: &str,
         held: &Mutex<Vec<Held>>,
     ) -> Result<(), String> {
-        if !report.changes.is_empty() {
-            let wake = Owed {
-                wake: message(
-                    target.number(),
-                    target.url(),
-                    base_branch,
-                    report.next.head_sha.as_deref(),
-                    &report,
-                ),
-                includes_remarks: report
-                    .changes
-                    .iter()
-                    .any(|change| matches!(change, Change::Remarks(_))),
-            };
-            let (next, ended_watch, reason) = held_watch(report.next.to_value(), report.exhausted);
-            held.lock()
-                .map_err(|_| "the pending watch wakes were poisoned")?
-                .push(Held {
-                    group_key: group.key.clone(),
-                    target: target.clone(),
-                    next,
-                    ended_watch,
-                    wake,
-                    reason,
-                });
-            return Ok(());
+        let settled = settle_report(
+            !report.changes.is_empty(),
+            report.exhausted,
+            report.next.to_value(),
+            &target.watch.to_value(),
+        );
+        match settled {
+            Settled::Hold {
+                next,
+                ended_watch,
+                reason,
+            } => {
+                let wake = Owed {
+                    wake: message(
+                        target.number(),
+                        target.url(),
+                        base_branch,
+                        report.next.head_sha.as_deref(),
+                        &report,
+                    ),
+                    includes_remarks: report
+                        .changes
+                        .iter()
+                        .any(|change| matches!(change, Change::Remarks(_))),
+                };
+                held.lock()
+                    .map_err(|_| "the pending watch wakes were poisoned")?
+                    .push(Held {
+                        group_key: group.key.clone(),
+                        target: target.clone(),
+                        next,
+                        ended_watch,
+                        wake,
+                        reason,
+                    });
+                Ok(())
+            }
+            Settled::Unchanged => Ok(()),
+            Settled::Record(next) => self.record(target, Some(next), None, None).await,
         }
-        if watches_equal(&report.next, &target.watch) {
-            return Ok(());
-        }
-        self.record(target, Some(report.next.to_value()), None, None)
-            .await
     }
 
     async fn send_one(&self, item: &Held) {
@@ -906,24 +851,15 @@ impl PullRequestWatches {
             .collect();
         if changed.is_none() {
             let present: HashSet<String> = targets.iter().map(Target::life_key).collect();
-            let gone: Vec<Life> = {
-                let mut state = self.state()?;
-                let keys: Vec<String> = state
-                    .lives
-                    .keys()
-                    .filter(|key| !present.contains(*key))
-                    .cloned()
-                    .collect();
-                keys.iter()
-                    .filter_map(|key| state.lives.remove(key))
-                    .collect()
-            };
-            for life in &gone {
+            let stopped = self.state()?.lives.stopped(&present);
+            for life in &stopped {
                 Self::report_end(life, "stopped");
             }
         }
-        for target in &targets {
-            self.life(target);
+        if let Ok(mut state) = self.state() {
+            for target in &targets {
+                target.life(&mut state.lives);
+            }
         }
         let Grouped { groups, ending } =
             group_targets(targets, |target| (&target.thread, target.key.text()));
@@ -936,11 +872,15 @@ impl PullRequestWatches {
             })
             .collect();
         if changed.is_none() {
-            let present: HashSet<&String> = groups.iter().map(|group| &group.key).collect();
+            let present: HashSet<&str> = groups.iter().map(|group| group.key.as_str()).collect();
             let mut state = self.state()?;
-            state.read_failures.retain(|key, _| present.contains(key));
-            state.last_reads.retain(|key, _| present.contains(key));
-            state.thread_tails.retain(|key, _| present.contains(key));
+            state.read_failures.retain(|key| present.contains(key));
+            state
+                .last_reads
+                .retain(|key, _| present.contains(key.as_str()));
+            state
+                .thread_tails
+                .retain(|key, _| present.contains(key.as_str()));
         }
         for (target, reason) in &ending {
             match self.record(target, None, None, None).await {
@@ -992,27 +932,14 @@ impl PullRequestWatches {
         else {
             return;
         };
-        let watched: Vec<(String, String)> = linked
-            .iter()
-            .flat_map(|thread| {
-                thread
-                    .pull_requests
-                    .iter()
-                    .filter(|link| visible(link) && link["watch"].is_object())
-                    .filter_map(|link| Some((thread.project_id.clone(), Key::of(link)?.text())))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        for (project_id, pull_request) in watched {
+        for (group_key, pull_request) in watched_groups(&linked) {
             {
                 // After any pass in flight, which could record a read from before the merge.
                 let _pass = self.passes.lock().await;
                 let Ok(mut state) = self.state() else {
                     return;
                 };
-                state
-                    .last_reads
-                    .remove(&group_key(&project_id, &pull_request));
+                state.last_reads.remove(&group_key);
             }
             self.pass(Some(pull_request)).await;
         }
@@ -1039,7 +966,7 @@ impl PullRequestWatches {
                     let Ok(state) = self.state() else {
                         return;
                     };
-                    unread_watches(thread_id, payload, |life| state.lives.contains_key(life))
+                    unread_watches(thread_id, payload, |life| state.lives.lived(life))
                 };
                 for pull_request in unread {
                     let this = self.clone();
@@ -1128,7 +1055,7 @@ mod tests {
             targets: vec![target(watch())],
             fingerprint: String::new(),
         };
-        let now = date_parse("2026-12-06T12:05:00Z");
+        let now = tern_server_vcs::pull_requests::date_parse("2026-12-06T12:05:00Z");
         let mut state = State::default();
         let mut unfinished = false;
         state.begin_pass(&mut unfinished);

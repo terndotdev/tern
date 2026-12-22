@@ -5,8 +5,8 @@
 //! in `intake`, what a steer into a running turn writes and what promoting a queued message to
 //! steer checks in `steer`, what the pull request watch and link commands decide and which queued wakes they
 //! leave current in `watches`, what the pull request sync and watches decide of the links they
-//! read in `pull_request_sync` and `pull_request_watch`, and what the sync remembers of its reads
-//! in `pull_request_reads`.
+//! read in `pull_request_sync` and `pull_request_watch`, what the sync remembers of its reads in
+//! `pull_request_reads`, and what a watch pass does with each watch in `pull_request_passes`.
 
 use serde_json::Value;
 
@@ -16,6 +16,7 @@ mod continuations;
 mod control;
 mod decide;
 mod intake;
+mod pull_request_passes;
 mod pull_request_reads;
 mod pull_request_sync;
 mod pull_request_watch;
