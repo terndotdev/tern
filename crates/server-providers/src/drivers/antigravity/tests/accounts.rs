@@ -379,6 +379,58 @@ async fn ambiguous_missing_or_replaced_stores_fail_managed_sign_in() {
 }
 
 #[tokio::test]
+async fn managed_google_removal_retries_failed_logout_without_losing_settings_or_other_profiles() {
+    use crate::Registry;
+    use crate::auth::{AuthService, Sessions, SessionsError};
+    use futures_util::future::BoxFuture;
+
+    struct NoLiveThreads;
+    impl Sessions for NoLiveThreads {
+        fn release(&self, ids: Vec<String>) -> BoxFuture<'static, Result<(), SessionsError>> {
+            assert_eq!(ids, ["antigravity_work"]);
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let f = Fixture::new();
+    let settings = &f.host.settings;
+    let id = "antigravity_work";
+    let row = json!({"driver":"antigravity","enabled":true,"config":{"setupMode":"managed","binaryPath":f.agy()}});
+    for key in [id, "antigravity_other"] {
+        settings.update(&json!({"providerInstanceMutation":{"operation":"create","instanceId":key,"instance":row}})).await.unwrap();
+    }
+    let registry = Registry::new(f.host.clone(), vec![f.driver.clone()]);
+    registry.start().await;
+    let service = AuthService::new(registry.clone(), Arc::new(NoLiveThreads));
+    let work = registry.instance(id).unwrap();
+    let other = registry.instance("antigravity_other").unwrap();
+    sign_in(&work).await;
+    sign_in_with(&other, "4/other-code", "succeeded").await;
+    let profile = antigravity_instance(&work).unwrap().profile_directory();
+    let other_profile = antigravity_instance(&other).unwrap().profile_directory();
+    let marker = profile.join("refuse-logout");
+    std::fs::write(&marker, "").unwrap();
+    let expected = settings.for_client(&settings.current())["providerInstances"][id].clone();
+    let error = service
+        .remove_google(id, expected.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error["detail"], "Antigravity sign-out failed. Try again.");
+    assert_eq!(
+        settings.for_client(&settings.current())["providerInstances"][id],
+        expected
+    );
+    assert!(marker.exists());
+    std::fs::remove_file(marker).unwrap();
+    let after = service.remove_google(id, expected).await.unwrap();
+    assert!(after["providerInstances"].get(id).is_none());
+    assert!(!profile.exists());
+    assert!(other_profile.exists());
+    assert_eq!(other.snapshot().get()["auth"]["status"], "authenticated");
+    assert!(!f.home().join(".gemini").exists());
+    registry.close();
+}
+
+#[tokio::test]
 async fn google_duplicate_of_the_existing_cli_keeps_the_users_profile() {
     let fixture = Fixture::new();
     fixture.sign_in("fake");

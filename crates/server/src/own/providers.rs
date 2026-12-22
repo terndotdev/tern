@@ -15,6 +15,8 @@
 //! The registry starts with own mode ([`Providers::start`], `start`); until then the list is
 //! empty and the setup methods say so.
 
+mod google;
+pub(super) use google::google_removal;
 mod hooks;
 pub(super) mod shadow;
 pub(crate) mod skills;
