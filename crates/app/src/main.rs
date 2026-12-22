@@ -593,7 +593,7 @@ fn main() -> std::process::ExitCode {
             // Opens as it was left, full screen, maximized or windowed.
             let (window_bounds, display_id) = window_state::restore(fallback, cx);
             // The app draws its own top bar beside the traffic lights.
-            let (x, y) = workspace::TRAFFIC_LIGHT_POSITION;
+            let (x, y) = tern_panel_view::top_bar::TRAFFIC_LIGHT_POSITION;
             let options = WindowOptions {
                 #[cfg(target_os = "linux")]
                 app_id: Some(LINUX_APP_ID.into()),

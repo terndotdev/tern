@@ -168,7 +168,7 @@ impl Workspace {
         let plan_toggle = plan_mode.then(|| {
             let (workspace, target) = (workspace.clone(), target.clone());
             look::icon_button("plan-toggle", Lucide::ListTodo, t.plan_tooltip)
-                .size(px(super::title_bar::BAR_BUTTON))
+                .size(px(tern_panel_view::top_bar::BAR_BUTTON))
                 .selected(plan)
                 .on_click(move |_, _, cx| {
                     let target = target.clone();
