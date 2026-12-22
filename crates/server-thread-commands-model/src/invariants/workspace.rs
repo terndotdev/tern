@@ -1,8 +1,11 @@
 //! Invariants for `threads::workspace`: a preparation records a workspace only on the thread it
 //! expects and changes only its branch, worktree and time, its progress and failure change only
 //! the preparing run's records, the project's setup script runs for an agent only in Full access
-//! and fails the preparation only when it finished with another exit code than 0, and a task
-//! folder is recorded only on an undecided thread still bound to its project while its run waits.
+//! and fails the preparation only when it finished with another exit code than 0, a task folder
+//! is recorded only on an undecided thread still bound to its project while its run waits, each
+//! step commits under an id of its own, and only a temporary branch is renamed.
+
+use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
 use tern_server_projection_model::thread::{Thread, Unreadable};
@@ -12,9 +15,9 @@ use super::{CASES, Draw};
 use crate::threads::launch::Failure;
 use crate::threads::plan::Refusal;
 use crate::threads::workspace::{
-    ErrorItem, Expected, Preparing, TaskFolderReads, asked_by_agent, asker, failed, failure_detail,
-    may_run_project_commands, metadata_update, progress, resumes_task_folder, setup_failure,
-    task_folder_refusal,
+    BranchNaming, ErrorItem, Expected, Placed, Preparing, Step, TaskFolderReads, asked_by_agent,
+    asker, base_refusal, failed, failure_detail, may_run_project_commands, metadata_update,
+    progress, rename_notice, resumes_task_folder, setup_failure, task_folder_refusal,
 };
 use crate::turns::intake::{INTERACTION_MODES, RUNTIME_MODES};
 
@@ -348,5 +351,167 @@ fn invariant_a_task_folder_is_recorded_only_on_an_undecided_bound_thread_whose_r
             resumes_task_folder(&task, "p1", path),
             task["projectId"] == "p1" && task["projectPath"] == path
         );
+    }
+}
+
+#[test]
+fn invariant_each_step_of_a_preparation_commits_under_an_id_of_its_own() {
+    let steps = [
+        (
+            Step::MakingWorktree,
+            "progress:worktree",
+            "prepared-run.progress",
+        ),
+        (Step::Workspace, "workspace", "thread.metadata.update"),
+        (
+            Step::StartingSetup,
+            "progress:setup",
+            "prepared-run.progress",
+        ),
+        (
+            Step::BranchRename,
+            "branch-rename",
+            "thread.metadata.update",
+        ),
+        (
+            Step::CancelWorkspace,
+            "cancel-workspace",
+            "thread.metadata.update",
+        ),
+        (Step::Release, "release", "prepared-run.release"),
+        (Step::Fail, "fail", "prepared-run.fail"),
+    ];
+    let mut seen = HashSet::new();
+    for launch in ["c1", "c2"] {
+        for (step, id, command_type) in steps {
+            // A retry of the launch finds the step's receipt, so its id never changes.
+            assert_eq!(step.command_id(launch), format!("{launch}:{id}"));
+            assert_eq!(step.command_type(), command_type);
+            assert!(seen.insert(step.command_id(launch)), "{step:?}");
+        }
+    }
+}
+
+#[test]
+fn invariant_only_a_temporary_branch_the_thread_records_is_renamed() {
+    let mut draw = Draw::new(0x3070_0050);
+    let temporary = |branch: &str| branch.starts_with("tern/");
+    for _ in 0..CASES {
+        let named = *draw.pick(BRANCHES);
+        let checked_out = *draw.pick(BRANCHES);
+        let owned = |branch: Option<&str>| branch.map(str::to_owned);
+
+        let root = Placed::root(owned(named));
+        assert_eq!((root.worktree_path, root.renamed), (None, None));
+        assert_eq!(root.branch.as_deref(), named);
+
+        // A branch found checked out in an existing worktree is someone's, even a temporary one.
+        let existing = Placed::existing("/w/t1", named, owned(checked_out), temporary);
+        assert_eq!(existing.worktree_path.as_deref(), Some("/w/t1"));
+        assert_eq!(existing.branch.as_deref(), named.or(checked_out));
+        assert_eq!(
+            existing.renamed.as_deref(),
+            named.filter(|branch| temporary(branch))
+        );
+
+        let resumed = Placed::resumed(owned(*draw.pick(PATHS)));
+        assert_eq!((resumed.branch, resumed.renamed), (None, None));
+
+        let is_temporary = draw.below(2) == 0;
+        let created = Placed::created("/w/t2".to_owned(), "fix/build".to_owned(), is_temporary);
+        assert_eq!(created.worktree_path.as_deref(), Some("/w/t2"));
+        assert_eq!(created.branch.as_deref(), Some("fix/build"));
+        assert_eq!(
+            created.renamed.as_deref(),
+            is_temporary.then_some("fix/build")
+        );
+    }
+    let resumed = Placed::resumed(Some("/w/task".to_owned()));
+    assert_eq!(resumed.worktree_path.as_deref(), Some("/w/task"));
+}
+
+#[test]
+fn invariant_a_refused_base_answers_its_launch_with_the_checks_own_reason() {
+    let cause = json!({ "_tag": "GitCommandError", "detail": "no such ref" });
+    assert_eq!(
+        base_refusal("c1", "p1", "The base branch is gone.", cause.clone()),
+        json!({
+            "_tag": "OrchestrationV2ThreadLaunchError",
+            "commandId": "c1",
+            "projectId": "p1",
+            "message": "The base branch is gone.",
+            "cause": cause,
+        })
+    );
+}
+
+#[test]
+fn invariant_a_generated_branch_is_used_as_is_only_under_custom_naming() {
+    let mut draw = Draw::new(0x3070_0051);
+    for _ in 0..CASES {
+        let mode = draw
+            .pick(&[
+                json!("custom"),
+                json!("semantic"),
+                json!("prefix"),
+                Value::Null,
+            ])
+            .clone();
+        let (prefix, instructions) = (
+            draw.pick(&[Value::Null, json!("team/")]).clone(),
+            draw.pick(&[Value::Null, json!("Use the ticket.")]).clone(),
+        );
+        let naming = BranchNaming {
+            mode: &mode,
+            prefix: &prefix,
+            instructions: &instructions,
+        };
+        let attachments = vec![json!({ "id": "a1" }); draw.below(3)];
+        assert_eq!(
+            naming.input("p1", "/w/t1", "Fix the build", &attachments),
+            json!({
+                "naming": { "mode": mode, "prefix": prefix, "instructions": instructions },
+                "cwd": "/w/t1",
+                "message": "Fix the build",
+                "attachments": attachments,
+                "projectId": "p1",
+            })
+        );
+        let custom = mode == "custom";
+        assert_eq!(
+            naming.generated(&json!({ "branch": "fix/build" })),
+            ("fix/build".to_owned(), custom)
+        );
+        assert_eq!(naming.generated(&json!({})), (String::new(), custom));
+    }
+}
+
+#[test]
+fn invariant_a_branch_that_kept_its_name_leaves_a_finished_notice_on_the_run() {
+    let notice = rename_notice(
+        "t1",
+        "r1",
+        "item1",
+        "tern/0a1b2c3d",
+        "Timed out after 20 seconds.",
+        "now",
+    );
+    assert_eq!(notice.kind, "turn-item.updated");
+    assert_eq!(notice.thread_id, "t1");
+    assert_eq!(notice.run_id.as_deref(), Some("r1"));
+    assert_eq!(notice.occurred_at, "now");
+    let item = &notice.payload;
+    assert_eq!(item["id"], "item1");
+    assert_eq!(item["threadId"], "t1");
+    assert_eq!(item["runId"], "r1");
+    assert_eq!(item["type"], "system_notice");
+    assert_eq!(item["status"], "completed");
+    assert_eq!(item["title"], "Branch not renamed");
+    assert_eq!(
+        item["message"],
+        "Could not rename the worktree branch, so it stays tern/0a1b2c3d. Timed out after 20 seconds."
+    );
+    for key in ["startedAt", "completedAt", "updatedAt"] {
+        assert_eq!(item[key], "now", "{key}");
     }
 }
