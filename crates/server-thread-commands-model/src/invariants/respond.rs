@@ -8,9 +8,10 @@ use tern_server_projection_model::thread::Thread;
 use tern_server_wire::time::iso;
 
 use super::{CASES, Draw};
-use crate::threads::plan::Refusal;
+use crate::threads::plan::{Effect, Event, Plan, Refusal};
 use crate::threads::respond::{
-    DELIVERY_FAILED, Live, Respond, answers, delivery_failure, live, respond,
+    DELIVERY_FAILED, Live, Respond, answer_message, answers, asked_in, declined, delivery_failure,
+    live, respond, takes_message, with_message,
 };
 
 const STORED: &str = r#"{"createdBy":"user","creationSource":"web","id":"t1","projectId":"p1","title":"One","providerInstanceId":"codex","modelSelection":{"instanceId":"codex","model":"gpt-5.5"},"runtimeMode":"full-access","interactionMode":"default","branch":null,"worktreePath":null,"pullRequests":[],"activeProviderThreadId":null,"lineage":{"parentThreadId":null,"relationshipToParent":null,"rootThreadId":"t1"},"forkedFrom":null,"createdAt":"2026-12-02T07:56:46.080Z","updatedAt":"2026-12-02T07:56:46.080Z","archivedAt":null,"settledOverride":null,"settledAt":null,"snoozedUntil":null,"snoozedAt":null,"lastVisitedAt":null,"deletedAt":null}"#;
@@ -329,4 +330,197 @@ fn invariant_a_failed_delivery_leaves_one_error_item_on_the_requests_node() {
             assert_eq!(item[key], node.get(key).cloned().unwrap_or(Value::Null));
         }
     }
+}
+
+#[test]
+fn invariant_only_a_pending_question_takes_its_answer_as_a_message() {
+    let mut draw = Draw::new(0x8E59_4901);
+    for _ in 0..CASES {
+        let request = request(&mut draw);
+        let expected = text(&request, "kind") == Some("user_input")
+            && text(&request, "status") == Some("pending")
+            && request
+                .get("responseCapability")
+                .is_some_and(|capability| capability["type"] == "message");
+        assert_eq!(takes_message(&request), expected, "{request:?}");
+    }
+    for decision in DECISIONS {
+        assert_eq!(
+            declined(*decision),
+            matches!(decision, Some("decline" | "cancel"))
+        );
+    }
+}
+
+#[test]
+fn invariant_an_answer_reaches_only_the_conversation_and_account_that_asked() {
+    let mut draw = Draw::new(0x8E59_4902);
+    for _ in 0..CASES {
+        let mut thread = Thread::decode(STORED).expect("the stored thread decodes");
+        thread.set(
+            "activeProviderThreadId",
+            draw.pick(&[Value::Null, json!("pt1"), json!("pt2")])
+                .clone(),
+        );
+        let count = draw.below(4);
+        let questions: Vec<Value> = (0..count)
+            .map(
+                |index| json!({ "id": format!("q{index}"), "question": format!("Which {index}?") }),
+            )
+            .collect();
+        let mut item = map(json!({ "questions": questions }));
+        if draw.below(4) > 0 {
+            item.insert("providerThreadId".into(), json!("pt1"));
+        }
+        let item = (draw.below(6) > 0).then_some(item);
+        let asked = asked_in(&thread, item.as_ref());
+        let asker = item
+            .as_ref()
+            .and_then(|item| text(item, "providerThreadId"));
+        match &asked {
+            Ok(id) => {
+                assert_eq!(Some(*id), asker);
+                assert_eq!(Some(*id), thread.text("activeProviderThreadId"));
+            }
+            Err(Refusal::Dispatch(why)) if item.is_none() => {
+                assert_eq!(why, "The original question could not be found.");
+            }
+            Err(Refusal::Dispatch(why)) => {
+                assert!(asker.is_none() || asker != thread.text("activeProviderThreadId"));
+                assert_eq!(
+                    why,
+                    "The question belongs to a different provider conversation."
+                );
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+
+        let source = match draw.below(4) {
+            0 => None,
+            1 => Some(map(json!({}))),
+            2 => Some(map(json!({ "providerInstanceId": "claude" }))),
+            _ => Some(map(json!({ "providerInstanceId": "codex" }))),
+        };
+        let mut answers = Map::new();
+        let mut complete = count > 0;
+        for index in 0..count {
+            let (answer, said) = match draw.below(6) {
+                0 => (json!("  "), false),
+                1 => (json!(["a", 1]), false),
+                2 => (json!(["a", "b"]), true),
+                _ => (json!("yes"), true),
+            };
+            complete &= said;
+            answers.insert(format!("q{index}"), answer);
+        }
+        if draw.below(5) == 0 {
+            answers.insert("other".into(), json!("yes"));
+            complete = false;
+        }
+        let answers = (draw.below(6) > 0).then(|| Value::Object(answers));
+        let message = answer_message(
+            &thread,
+            "req1",
+            item.as_ref(),
+            source.as_ref(),
+            answers.as_ref(),
+        );
+        let same_account = source
+            .as_ref()
+            .is_some_and(|source| text(source, "providerInstanceId") == Some("codex"));
+        let answered = item.is_some() && answers.is_some() && complete;
+        match message {
+            Ok(message) => {
+                assert!(same_account && answered, "{item:?} {answers:?}");
+                let sent = text(&message, "text").unwrap_or_default();
+                let mut expected = "Answers to your questions:".to_owned();
+                for index in 0..count {
+                    let answer = match &answers.as_ref().unwrap()[format!("q{index}")] {
+                        Value::String(answer) => answer.clone(),
+                        _ => "a, b".to_owned(),
+                    };
+                    expected.push_str(&format!("\n\nWhich {index}?\n{answer}"));
+                }
+                assert_eq!(sent, expected);
+                let mut rest = message.clone();
+                rest.remove("text");
+                assert_eq!(
+                    Value::Object(rest),
+                    json!({
+                        "messageId": "async-answer:req1",
+                        "attachments": [],
+                        "createdBy": "user",
+                        "creationSource": "web",
+                        "dispatchMode": { "type": "queue_after_active" },
+                        "deliveryIntent": "auto",
+                    })
+                );
+            }
+            Err(Refusal::Dispatch(why)) if !same_account => {
+                assert_eq!(why, "The question belongs to a different provider account.");
+            }
+            Err(Refusal::Dispatch(why)) => {
+                assert!(!answered, "{item:?} {answers:?}");
+                assert_eq!(why, "Provide an answer to each Codex question.");
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn invariant_an_answer_settles_its_question_before_its_message_is_written() {
+    let plan = |kinds: &[&'static str], effect: &str| Plan {
+        events: kinds
+            .iter()
+            .map(|kind| Event {
+                kind,
+                thread_id: ID.into(),
+                provider_instance_id: None,
+                occurred_at: iso(BASE),
+                payload: Map::new(),
+                run_id: None,
+                node_id: None,
+                driver: None,
+                thread: None,
+                undefined: Vec::new(),
+            })
+            .collect(),
+        effects: vec![Effect {
+            id: effect.into(),
+            request: Value::Null,
+        }],
+        ..Plan::default()
+    };
+    let read = |plan: &Plan| {
+        (
+            plan.events
+                .iter()
+                .map(|event| event.kind)
+                .collect::<Vec<_>>(),
+            plan.effects
+                .iter()
+                .map(|effect| effect.id.clone())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let settled = || plan(&["runtime-request.updated", "node.updated"], "settled");
+    let alone = with_message(settled(), None);
+    assert_eq!(read(&alone), read(&settled()));
+    let sent = with_message(
+        settled(),
+        Some(plan(&["message.updated", "run.created"], "message")),
+    );
+    assert_eq!(
+        read(&sent),
+        (
+            vec![
+                "runtime-request.updated",
+                "node.updated",
+                "message.updated",
+                "run.created",
+            ],
+            vec!["message".to_owned()],
+        )
+    );
 }

@@ -5,7 +5,9 @@
 //! `control` reads in the command's transaction and hands in.
 //!
 //! The reads come in steps, as the decision refuses: the request first (`live`), then its
-//! session (`answers`), then what the answer settles (`respond`).
+//! session (`answers`), then what the answer settles (`respond`). A question whose provider takes
+//! the answer as a message (`takes_message`) needs no live session: it checks who asked
+//! (`asked_in`), builds the message (`answer_message`) and commits both plans (`with_message`).
 
 use serde_json::{Map, Value, json};
 use tern_server_projection_model::thread::Thread;
@@ -110,6 +112,118 @@ pub fn question_answers(answers: Option<&Value>) -> Result<Option<Value>, Refusa
     Ok(Some(Value::Object(decoded)))
 }
 
+/// Whether the pending question takes its answer as a message, which outlives the session that
+/// asked it.
+pub fn takes_message(request: &Map<String, Value>) -> bool {
+    text(request, "kind") == Some("user_input")
+        && text(request, "status") == Some("pending")
+        && request
+            .get("responseCapability")
+            .is_some_and(|value| value["type"] == "message")
+}
+
+/// Whether the decision turns the request down.
+pub fn declined(decision: Option<&str>) -> bool {
+    matches!(decision, Some("decline" | "cancel"))
+}
+
+/// The provider thread that asked the question of `item`, whose record `answer_message` reads: the
+/// one the thread still talks to, or an answer would reach another conversation.
+pub fn asked_in<'a>(
+    thread: &Thread,
+    item: Option<&'a Map<String, Value>>,
+) -> Result<&'a str, Refusal> {
+    let Some(item) = item else {
+        return Err(Refusal::Dispatch(
+            "The original question could not be found.".into(),
+        ));
+    };
+    text(item, "providerThreadId")
+        .filter(|id| thread.text("activeProviderThreadId") == Some(*id))
+        .ok_or_else(|| {
+            Refusal::Dispatch("The question belongs to a different provider conversation.".into())
+        })
+}
+
+/// The `message.dispatch` that carries the answers to the question of `item`, asked in the provider
+/// thread `source`: the user's, behind a run under way, from the account that asked.
+pub fn answer_message(
+    thread: &Thread,
+    request_id: &str,
+    item: Option<&Map<String, Value>>,
+    source: Option<&Map<String, Value>>,
+    answers: Option<&Value>,
+) -> Result<Map<String, Value>, Refusal> {
+    if !source.is_some_and(|source| {
+        text(source, "providerInstanceId").is_some()
+            && text(source, "providerInstanceId") == thread.provider_instance_id()
+    }) {
+        return Err(Refusal::Dispatch(
+            "The question belongs to a different provider account.".into(),
+        ));
+    }
+    let Some(text) = item.and_then(|item| answer_text(item, answers)) else {
+        return Err(Refusal::Dispatch(
+            "Provide an answer to each Codex question.".into(),
+        ));
+    };
+    Ok(Map::from_iter([
+        (
+            "messageId".into(),
+            json!(format!("async-answer:{request_id}")),
+        ),
+        ("text".into(), json!(text)),
+        ("attachments".into(), json!([])),
+        ("createdBy".into(), json!("user")),
+        ("creationSource".into(), json!("web")),
+        (
+            "dispatchMode".into(),
+            json!({ "type": "queue_after_active" }),
+        ),
+        ("deliveryIntent".into(), json!("auto")),
+    ]))
+}
+
+/// Codex receives async answers as an ordinary user message. Use the stored question order.
+fn answer_text(item: &Map<String, Value>, answers: Option<&Value>) -> Option<String> {
+    let questions = item.get("questions")?.as_array()?;
+    let answers = answers?.as_object()?;
+    if questions.is_empty() || questions.len() != answers.len() {
+        return None;
+    }
+    let mut message = String::from("Answers to your questions:");
+    for question in questions {
+        let title = question["question"].as_str()?;
+        let answer = answers.get(question["id"].as_str()?)?;
+        let answer = match answer {
+            Value::String(text) => text.clone(),
+            Value::Array(choices) => choices
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()?
+                .join(", "),
+            _ => return None,
+        };
+        if answer.trim().is_empty() {
+            return None;
+        }
+        message.push_str(&format!("\n\n{title}\n{answer}"));
+    }
+    Some(message)
+}
+
+/// The plan of an answer sent as a message: what the answer settles, then what the message writes,
+/// whose effects and other parts are the plan's.
+pub fn with_message(settled: Plan, message: Option<Plan>) -> Plan {
+    let Some(mut message) = message else {
+        return settled;
+    };
+    let mut events = settled.events;
+    events.append(&mut message.events);
+    message.events = events;
+    message
+}
+
 /// What `respond` reads of a request and what its answer settles.
 pub struct Respond<'a> {
     pub thread_id: &'a str,
@@ -148,7 +262,7 @@ pub fn respond(respond: Respond<'_>) -> Result<Plan, Refusal> {
     } = respond;
     let node_id = text(request, "nodeId").unwrap_or_default();
     let request_node = node.filter(|node| text(node, "threadId") == Some(thread_id));
-    let resolved_status = if matches!(decision, Some("decline" | "cancel")) {
+    let resolved_status = if declined(decision) {
         "cancelled"
     } else {
         "completed"

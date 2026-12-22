@@ -9,9 +9,11 @@ use tern_server_projection_model::thread::{Thread, Unreadable};
 use tern_server_wire::time::iso;
 
 use super::{CASES, Draw};
+use crate::threads::dispatch::Receipt;
 use crate::threads::launch::{
-    Launched, ReleaseReads, claim_empty, claimed_thread, mode_limit_failure, receipt_thread,
-    rejection, release, reusable, scratch_root_refusal, target,
+    Launched, ReleaseReads, claim_empty, claim_step, claimed_thread, initial_message_command,
+    launched_answer, mode_limit_failure, receipt_thread, recorded_thread, rejection, release,
+    replayed, reusable, scratch_root_refusal, target, uploads_refusal,
 };
 use crate::threads::plan::Refusal;
 use crate::turns::intake::{INTERACTION_MODES, Limit, RUNTIME_MODES};
@@ -344,5 +346,80 @@ fn invariant_a_run_is_released_only_while_it_waits_with_all_its_records() {
             plan.effects[0].id,
             "effect:c1:release:provider-turn.start:r1"
         );
+    }
+}
+
+#[test]
+fn invariant_a_launch_replays_only_what_its_receipt_accepted() {
+    let mut draw = Draw::new(0x1A0C_4901);
+    for _ in 0..CASES {
+        let accepted = draw.below(2) == 0;
+        let kind = *draw.pick(&[
+            "thread.create",
+            "thread.metadata.update",
+            "message.dispatch",
+        ]);
+        let error = (draw.below(2) == 0).then(|| "Thread t1 is archived.".to_owned());
+        let receipt = Receipt {
+            thread_id: "t1".into(),
+            command_type: kind.into(),
+            result_sequence: draw.below(1_000) as i64,
+            status: if accepted { "accepted" } else { "rejected" }.into(),
+            error: if accepted { None } else { error.clone() },
+        };
+        let sequence = receipt.result_sequence;
+        // A launch that names no thread takes the one an accepted launch made, and no other.
+        assert_eq!(
+            recorded_thread(Some(receipt.clone())).as_deref(),
+            (accepted && kind == "thread.create").then_some("t1")
+        );
+        let reuse = draw.below(2) == 0;
+        let step = claim_step(reuse);
+        assert_eq!(step == "update-thread", reuse);
+        assert!(["update-thread", "create-thread"].contains(&step));
+        match replayed(step, "c1", receipt) {
+            Ok(replayed) => assert!(accepted && replayed == sequence),
+            Err(failure) => {
+                assert!(!accepted);
+                assert_eq!(failure.operation, step);
+                let cause = failure.cause.to_string();
+                assert!(cause.contains("c1"), "{cause}");
+                if let Some(error) = &error {
+                    assert!(cause.contains(error.as_str()), "{cause}");
+                }
+            }
+        }
+    }
+    assert_eq!(recorded_thread(None), None);
+    assert_eq!(initial_message_command("c1"), "c1:initial-message");
+}
+
+#[test]
+fn invariant_uploads_need_the_thread_their_launch_names() {
+    for pending in [false, true] {
+        for thread_id in ["", "t1"] {
+            let refusal = uploads_refusal("c1", "p1", thread_id, pending);
+            assert_eq!(refusal.is_some(), pending && thread_id.is_empty());
+            if let Some(refusal) = refusal {
+                assert_eq!(refusal["cause"]["name"], "AttachmentClaimError");
+                assert_eq!(refusal["commandId"], "c1");
+                assert_eq!(refusal["projectId"], "p1");
+            }
+        }
+    }
+}
+
+#[test]
+fn invariant_a_launch_answers_a_sequence_only_for_its_first_message() {
+    for resumed in [false, true] {
+        for sequence in [None, Some(7)] {
+            let answer = launched_answer("t1", json!({ "x": 1 }), resumed, sequence);
+            let mut expected =
+                json!({ "threadId": "t1", "projection": { "x": 1 }, "resumed": resumed });
+            if let Some(sequence) = sequence {
+                expected["sequence"] = json!(sequence);
+            }
+            assert_eq!(answer, expected);
+        }
     }
 }

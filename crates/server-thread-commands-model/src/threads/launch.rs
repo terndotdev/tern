@@ -9,13 +9,15 @@
 //! (`claim_empty`), how a refused internal command is recorded (`rejection`), which receipts
 //! refuse a launch again (`previously_rejected`), whether an agent's first message stays within
 //! its modes (`mode_limit_failure`), what the launch prepares (`Launched`), the branch a root
-//! launch starts on (`checked_out_branch`), the release of its prepared run (`release`) and the
-//! answer a failed step gets (`launch_error`).
+//! launch starts on (`checked_out_branch`), the release of its prepared run (`release`), what a
+//! receipt the launch already has gives (`recorded_thread`, `replayed`), and the answers of a
+//! launch (`launched_answer`) and of a failed step (`launch_error`).
 
 use serde_json::{Map, Value, json};
 use tern_server_projection_model::thread::{Thread, Unreadable};
 use tern_server_wire::time::iso;
 
+use super::dispatch::Receipt;
 use super::plan::{Effect, Event, Plan, Refusal};
 use crate::turns::intake::Limit;
 use crate::turns::schemas::ordered;
@@ -117,6 +119,61 @@ pub fn claimed_thread(thread: Option<&Thread>, project_id: &str) -> Result<(), F
     } else {
         Err(Failure::new("resolve-project", "Project identity changed."))
     }
+}
+
+/// The answer for uploads a launch could not claim, as it names no thread to claim them for.
+pub fn uploads_refusal(
+    command_id: &str,
+    project_id: &str,
+    thread_id: &str,
+    pending_uploads: bool,
+) -> Option<Value> {
+    (pending_uploads && thread_id.is_empty()).then(|| {
+        launch_refusal(
+            command_id,
+            project_id,
+            json!({
+                "name": "AttachmentClaimError",
+                "message": "Uploaded attachments need a thread id at launch.",
+            }),
+        )
+    })
+}
+
+/// The thread a launch that names none already made: the one its receipt recorded, as a retry has
+/// no client id, and a new id would collide with the receipt.
+pub fn recorded_thread(receipt: Option<Receipt>) -> Option<String> {
+    receipt
+        .filter(|receipt| receipt.accepted() && receipt.command_type == "thread.create")
+        .map(|receipt| receipt.thread_id)
+}
+
+/// The step a launch's claim on its thread is.
+pub fn claim_step(reuse: bool) -> &'static str {
+    if reuse {
+        "update-thread"
+    } else {
+        "create-thread"
+    }
+}
+
+/// The sequence the receipt of the launch's command `command_id` recorded, or the launch refused
+/// again during `operation`.
+pub fn replayed(
+    operation: &'static str,
+    command_id: &str,
+    receipt: Receipt,
+) -> Result<i64, Failure> {
+    if receipt.accepted() {
+        Ok(receipt.result_sequence)
+    } else {
+        Err(previously_rejected(operation, command_id, receipt.error))
+    }
+}
+
+/// The command of a first message the launch's claim did not carry.
+pub fn initial_message_command(command_id: &str) -> String {
+    format!("{command_id}:initial-message")
 }
 
 /// A command whose receipt refused it before refuses the launch again, during `operation`.
@@ -282,6 +339,24 @@ impl Launched {
             prepare: preparing,
         }
     }
+}
+
+/// What `orchestration.launchThread` answers. `sequence` is its first message's: a launch without
+/// one has none to wait for.
+pub fn launched_answer(
+    thread_id: &str,
+    projection: Value,
+    resumed: bool,
+    sequence: Option<i64>,
+) -> Value {
+    let mut answer = Map::new();
+    answer.insert("threadId".into(), json!(thread_id));
+    answer.insert("projection".into(), projection);
+    answer.insert("resumed".into(), json!(resumed));
+    if let Some(sequence) = sequence {
+        answer.insert("sequence".into(), json!(sequence));
+    }
+    Value::Object(answer)
 }
 
 /// A first message accepted without the run it makes.
