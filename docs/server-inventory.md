@@ -144,7 +144,7 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `projects.readFile` | unary | `filesystem:read` | tern (backend), web | Reads a file under `cwd`; refuses upstream's databases and secrets | Rust | 2 (done) |
 | `projects.searchContents` | unary | `filesystem:read` | tern (backend), web | Reads files under `cwd` | Rust | 2 (done) |
 | `projects.searchEntries` | unary | `filesystem:read` | tern (app, backend), web | Reads the disk under `cwd`; own fff index | Rust | 2 (done) |
-| `assets.createUrl` | unary | `orchestration:read` † | tern (backend), web | Reads the asset signing key and, by resource, attachments, workspace files or app icons; signs a URL for `GET /api/assets/*` | Cutover | 9a-2 (own mode: attachments and media files by absolute path, done) |
+| `assets.createUrl` | unary | `orchestration:read` † | tern (backend), web | Reads the asset signing key and, by resource, attachments, workspace files or app icons; signs a URL for `GET /api/assets/*` | Cutover | 9a-2 (own mode: attachments and media files by absolute path, done), #1280 (a thread's pages, done) |
 | `attachments.createUploadUrl` | unary | `orchestration:operate` | tern (backend), web, MCP: attachment (`tern_attachment_prepare_upload`) | Writes a pending attachment and signs a URL for `POST /api/attachments/upload/*` | Cutover | 9a-2 (own mode, done) |
 | `projects.mutate` | unary | `orchestration:operate` † | tern (backend), web, MCP: project | Writes project events and `projection_projects` (`ProjectStore`) | Cutover | 7a (own mode: create, rename and delete as tern sends them) |
 | `agentSessions.import` | unary | `orchestration:operate` | web | Writes imported threads | Not ported | — |
