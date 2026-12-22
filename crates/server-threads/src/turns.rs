@@ -41,7 +41,7 @@ pub(crate) mod subagents;
 pub mod switch;
 pub mod write;
 
-use tern_server_threads_model::turns::children;
+use tern_server_threads_model::turns::{self as model, children, routing, session_events};
 pub use tern_server_threads_model::turns::{commands, restart_note, schemas, stream};
 
 use std::collections::HashMap;
@@ -240,10 +240,6 @@ pub struct Turns {
     pub mcp: Arc<crate::mcp::Mcp>,
 }
 
-/// `MAX_PROMPT_SUGGESTIONS`: suggestions outlive their sessions, so only the most recently
-/// updated threads keep one.
-const MAX_PROMPT_SUGGESTIONS: usize = 256;
-
 impl Turns {
     /// Live provider process roots with their owning app threads. A shared
     /// root can appear more than once, including multiple sessions of one thread.
@@ -441,7 +437,7 @@ impl Turns {
         if event["type"] == "provider_session.updated" {
             self.persist_session_update(session_id, &event).await;
         }
-        if let Some(thread_id) = session_scoped_thread(&event) {
+        if let Some(thread_id) = session_events::scoped_thread(&event) {
             self.ingest_session_scoped(session_id, &thread_id, &event)
                 .await;
             return;
@@ -534,10 +530,7 @@ impl Turns {
         let Some(session) = self.live_session(session_id).await else {
             return;
         };
-        let attached_only = event["type"] == "provider_thread.updated"
-            || (event["type"] == "turn_item.updated"
-                && event["turnItem"]["type"] == "command_execution");
-        if attached_only && session.thread_id != thread_id {
+        if !session_events::ingested_for(event, &session.thread_id, thread_id) {
             return;
         }
         let (db, thread_id, event) = (self.db.clone(), thread_id.to_owned(), event.clone());
@@ -571,16 +564,11 @@ impl Turns {
 
     /// Keeps a thread's predicted next prompt, replacing the one before.
     fn suggest(&self, event: &Value) {
-        let Some(thread_id) = event["threadId"].as_str() else {
+        let Some(suggestion) = session_events::suggestion(event) else {
             return;
         };
-        let suggestion = json!({ "runId": event["runId"], "text": event["text"] });
-        self.suggestions.send_modify(|suggestions| {
-            suggestions.retain(|(thread, _)| thread != thread_id);
-            suggestions.push((thread_id.to_owned(), suggestion));
-            let over = suggestions.len().saturating_sub(MAX_PROMPT_SUGGESTIONS);
-            suggestions.drain(..over);
-        });
+        self.suggestions
+            .send_modify(|suggestions| session_events::keep_suggestion(suggestions, suggestion));
     }
 
     /// The suggestions, and each change to them (`subscribePromptSuggestion`).
@@ -603,7 +591,8 @@ impl Turns {
     pub async fn recover(&self, trigger: recovery::Trigger) {
         let db = self.db.clone();
         let settings = self.settings.current();
-        let continues = move |project_id: &str| continues_after_restart(&settings, project_id);
+        let continues =
+            move |project_id: &str| model::continuation::continues(&settings, project_id);
         match tokio::task::spawn_blocking(move || recovery::recover(&db, trigger, &continues)).await
         {
             Ok(Ok(threads)) if trigger == recovery::Trigger::Startup => {
@@ -627,13 +616,7 @@ impl Turns {
     pub(crate) fn adapter(&self, instance_id: &str) -> Option<Arc<dyn ProviderAdapter>> {
         let adapters = self.adapters.get()?;
         let settings = self.settings.current();
-        let driver = settings["providerInstances"][instance_id]["driver"]
-            .as_str()
-            .or_else(|| {
-                DEFAULT_INSTANCE_DRIVERS
-                    .contains(&instance_id)
-                    .then_some(instance_id)
-            });
+        let driver = routing::listed_driver(&settings, instance_id);
         Some(adapters.adapter(driver))
     }
 
@@ -709,19 +692,12 @@ impl Turns {
 
     /// Whether a project's threads continue a turn a restart cut short.
     pub(crate) fn continues_after_restart(&self, project_id: &str) -> bool {
-        continues_after_restart(&self.settings.current(), project_id)
+        model::continuation::continues(&self.settings.current(), project_id)
     }
 
     /// The streaming mode of a thread's project (`responseStreamingMode`).
     fn streaming_mode(&self, project_id: &str) -> stream::Mode {
-        let settings = self.settings.current();
-        let mode = settings["projectSettingsOverrides"][project_id]["responseStreamingMode"]
-            .as_str()
-            .or_else(|| settings["responseStreamingMode"].as_str());
-        match mode {
-            Some("turn") => stream::Mode::Turn,
-            _ => stream::Mode::Paragraph,
-        }
+        stream::Mode::of(&self.settings.current(), project_id)
     }
 }
 
@@ -734,82 +710,16 @@ fn not_attached() -> AdapterError {
 pub(crate) const NOT_ATTACHED: &str =
     "tern-server has not started its providers yet. Try again in a moment.";
 
-/// `sessionScopedArtifactThreadId`: the thread of an event that belongs to the session rather
-/// than to a turn, which the session pump ingests itself.
-fn session_scoped_thread(event: &Value) -> Option<String> {
-    let thread = |value: &Value| value.as_str().map(str::to_owned);
-    match event["type"].as_str()? {
-        "provider_thread.updated" if event["sessionScoped"] == true => {
-            thread(&event["providerThread"]["appThreadId"])
-        }
-        "runtime_request.updated" if event["runtimeRequest"]["providerTurnId"].is_null() => {
-            thread(&event["threadId"])
-        }
-        "node.updated"
-            if event["node"]["runId"].is_null() && !event["node"]["runtimeRequestId"].is_null() =>
-        {
-            thread(&event["node"]["threadId"])
-        }
-        "turn_item.updated" => {
-            let item = &event["turnItem"];
-            if item["type"] == "command_execution" {
-                return (event["sessionScoped"] == true)
-                    .then(|| thread(&item["threadId"]))
-                    .flatten();
-            }
-            (item["runId"].is_null()
-                && matches!(
-                    item["type"].as_str(),
-                    Some("approval_request" | "user_input_request")
-                ))
-            .then(|| thread(&item["threadId"]))
-            .flatten()
-        }
-        _ => None,
-    }
-}
-
-/// `continueThreadsAfterServerUpdate`, as a project's settings resolve it.
-fn continues_after_restart(settings: &Value, project_id: &str) -> bool {
-    settings["projectSettingsOverrides"][project_id]["continueThreadsAfterServerUpdate"]
-        .as_bool()
-        .or_else(|| settings["continueThreadsAfterServerUpdate"].as_bool())
-        .unwrap_or(true)
-}
-
 impl intake::Providers for Turns {
     fn driver(&self, instance_id: &str) -> Result<String, String> {
         let Some(adapters) = self.adapters.get() else {
             return Err("a turn before the providers started (try again in a moment)".into());
         };
-        let settings = self.settings.current();
-        let instance = &settings["providerInstances"][instance_id];
-        if instance["enabled"] == false {
-            return Err(format!("a turn on the disabled provider {instance_id}"));
-        }
-        let driver = match instance["driver"].as_str() {
-            Some(driver) => driver,
-            // Each built-in driver tern runs but the ACP registry has an instance named after it
-            // that the settings need not list (`deriveProviderInstanceConfigMap`).
-            None if DEFAULT_INSTANCE_DRIVERS.contains(&instance_id) => instance_id,
-            None => {
-                return Err(format!(
-                    "a turn on {instance_id}, which the settings do not list"
-                ));
-            }
-        };
-        if !adapters.runs(driver) {
-            return Err(format!(
-                "a turn on {instance_id} ({driver} is a provider tern does not run; choose another provider for this thread)"
-            ));
-        }
-        Ok(driver.to_owned())
+        routing::turn_driver(&self.settings.current(), instance_id, |driver| {
+            adapters.runs(driver)
+        })
     }
 }
-
-/// The built-in drivers tern runs that have a default instance, whose id is the driver's
-/// (`BUILT_IN_DRIVERS` in `provider/builtInDrivers.ts`, `defaultInstanceIdForDriver`).
-pub(crate) const DEFAULT_INSTANCE_DRIVERS: [&str; 3] = ["codex", "claudeAgent", "antigravity"];
 
 /// Writes events the server records with no command, as upstream's services write through
 /// `EventSink` (a notice on a run): positions, rows, the touches and the projected sequence.

@@ -10,7 +10,7 @@
 //! (`turns::domain`), what `thread.create` and a dispatch's queue and steering decide
 //! (`turns::intake`, `turns::steer`), what a steer into a running turn writes and what promoting
 //! a queued message to steer checks (`turns::steer`), what a model selection change plans
-//! (`turns::selection`), and the shapes of commands and of the schemas events are written in
+//! (`turns::selection`), which driver runs a provider instance (`turns::routing`), and the shapes of commands and of the schemas events are written in
 //! (`turns::commands`, `turns::schemas`).
 //!
 //! Split from `tern-server-thread-commands-model`, which re-exports each module where it was and

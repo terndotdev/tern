@@ -47,6 +47,15 @@ fn millis(value: Option<&Value>) -> Option<i64> {
     value.and_then(Value::as_str).and_then(parse_millis)
 }
 
+/// `continueThreadsAfterServerUpdate`, as the settings of the project resolve it: whether its
+/// threads continue a turn a restart cut short.
+pub fn continues(settings: &Value, project_id: &str) -> bool {
+    settings["projectSettingsOverrides"][project_id]["continueThreadsAfterServerUpdate"]
+        .as_bool()
+        .or_else(|| settings["continueThreadsAfterServerUpdate"].as_bool())
+        .unwrap_or(true)
+}
+
 /// The id of the message that continues `source_run_id`, whose presence means it was sent.
 pub fn message_id(source_run_id: &str) -> String {
     format!("message:restart-continuation:{source_run_id}")
