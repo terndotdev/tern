@@ -3,7 +3,6 @@
 //! terminal's tab in the panel. The workspace keeps which terminals each
 //! server's threads have and lays the drawer out.
 
-pub mod drawer;
 pub mod surfaces;
 pub mod terminal_view;
 pub mod text;

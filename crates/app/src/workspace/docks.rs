@@ -1,5 +1,7 @@
 //! The tool panel and terminal drawer share the space beside the sidebar.
 
+use tern_ui::resize;
+
 use crate::prefs::panels::{Dock, PanelLayouts, PanelMode, Surface};
 
 use super::*;
@@ -396,11 +398,11 @@ impl Workspace {
             .dragged_dock
             .is_some_and(|drag| drag.surface == split.surface);
         let edge = match split.dock {
-            Dock::Right => super::right_panel::resize_edge(id, dragging, cx).left(px(-3.)),
-            Dock::Bottom => super::right_panel::resize_row_edge(id, dragging, cx),
+            Dock::Right => resize::column_edge(id, dragging, cx).left(px(-3.)),
+            Dock::Bottom => resize::row_edge(id, dragging, cx),
         };
         edge.on_drag(DockResize(split), |_, _, _, cx| {
-            cx.new(|_| super::right_panel::NoDragImage)
+            cx.new(|_| resize::NoDragImage)
         })
         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
             if event.click_count() == 2 {
