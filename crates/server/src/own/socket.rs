@@ -310,9 +310,10 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let method = tag.to_owned();
             start_unary(socket, id, |socket, id| async move {
                 let assets = socket.own.assets.clone();
+                let shell = socket.own.shell.clone();
                 let answer = tokio::task::spawn_blocking(move || {
                     if method == "assets.createUrl" {
-                        assets.create_url(input.as_ref())
+                        assets.create_url(input.as_ref(), |thread| shell.workspace_root(thread))
                     } else {
                         assets.create_upload_url(input.as_ref())
                     }

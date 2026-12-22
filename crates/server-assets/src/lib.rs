@@ -3,11 +3,12 @@
 //! (`assets/AssetAccess.ts`, `http.ts`), and claiming a message's uploads for its thread
 //! (`orchestration-v2/AttachmentClaims.ts`).
 //!
-//! Own mode serves the asset kinds tern asks for: a stored attachment, and a media file by its
-//! absolute path. The other kinds (workspace files, drafts, tool output images, project icons,
-//! app icons, theme backgrounds, source control media), a media file named relative to its
-//! thread's folder or on a network share, and an attachment shown as an MCP app are refused
-//! with an answer that names them, until a client of own mode sends them.
+//! Own mode serves the asset kinds tern asks for: a stored attachment, a media file by its
+//! absolute path, and a page in a thread's folder with what it loads ([`workspace`]). The other
+//! kinds (drafts, tool output images, project icons, app icons, theme backgrounds, source control
+//! media), a media file named relative to its thread's folder or on a network share, and an
+//! attachment shown as an MCP app are refused with an answer that names them, until a client of
+//! own mode sends them.
 
 pub mod claims;
 pub mod document;
@@ -17,6 +18,7 @@ pub mod media;
 pub mod names;
 mod platform;
 mod signer;
+mod workspace;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -27,6 +29,7 @@ use document::DocumentText;
 use signer::Signer;
 use tern_server_files::{ServerPaths, node};
 use tern_server_wire::schema::{js_trim, utf16_len};
+use workspace::{Page, Refused};
 
 /// `ATTACHMENT_UPLOAD_ROUTE_PREFIX` and `ASSET_ROUTE_PREFIX`.
 pub const UPLOAD_ROUTE: &str = "/api/attachments/upload/";
@@ -176,13 +179,18 @@ pub enum Resolved {
         file_name: Option<String>,
         mime_type: Option<String>,
     },
-    /// A media file opened and checked against the file the URL was made for.
+    /// A media file opened and checked against the file the URL was made for, or a file of a
+    /// thread's page.
     Media {
         path: String,
         mime_type: String,
         download: bool,
+        /// The URL stays the same while the file changes, so a reload asks for it again.
+        changes: bool,
         file: files::Opened,
     },
+    /// A thread's page whose URL no longer works. Its tab stays open, so a reload says so.
+    ExpiredPage,
 }
 
 impl Assets {
@@ -379,8 +387,13 @@ impl Assets {
         }
     }
 
-    /// `assets.createUrl` for the resources own mode serves.
-    pub fn create_url(&self, input: Option<&Value>) -> Result<Value, Failure> {
+    /// `assets.createUrl` for the resources own mode serves. `workspace` answers the folder a
+    /// thread works in.
+    pub fn create_url(
+        &self,
+        input: Option<&Value>,
+        workspace: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<Value, Failure> {
         let refused =
             || Failure::Defect("assets.createUrl payload does not match its schema".into());
         let resource = input
@@ -397,9 +410,12 @@ impl Assets {
                 let media = MediaFile::decode(resource).ok_or_else(refused)?;
                 self.media_url(&media)
             }
+            Some("workspace-file") => {
+                let file = WorkspaceFile::decode(resource).ok_or_else(refused)?;
+                self.workspace_url(&file, workspace(&file.thread_id))
+            }
             Some(
-                tag @ ("workspace-file"
-                | "draft-workspace-file"
+                tag @ ("draft-workspace-file"
                 | "tool-output-image"
                 | "project-favicon"
                 | "native-app-icon"
@@ -413,10 +429,12 @@ impl Assets {
         }
     }
 
+    /// The URL that carries `claims`, signed, for the file at `path` below it, whose names are
+    /// encoded already.
     fn sign_url(
         &self,
         claims: &Map<String, Value>,
-        file_name: &str,
+        path: &str,
         resource: &Value,
     ) -> Result<String, Failure> {
         let payload = encode_claims(claims);
@@ -427,10 +445,7 @@ impl Assets {
                 "cause": { "name": "SecretStorePersistError", "message": error.to_string() },
             }))
         })?;
-        Ok(format!(
-            "{ASSET_ROUTE}{payload}.{signature}/{}",
-            encode_uri_component(file_name)
-        ))
+        Ok(format!("{ASSET_ROUTE}{payload}.{signature}/{path}"))
     }
 
     fn attachment_url(&self, attachment: &Attachment) -> Result<Value, Failure> {
@@ -502,7 +517,7 @@ impl Assets {
             .file_name
             .clone()
             .unwrap_or_else(|| node::basename(&path));
-        let url = self.sign_url(&claims, &file_name, &resource)?;
+        let url = self.sign_url(&claims, &encode_uri_component(&file_name), &resource)?;
         let mut answer = Map::new();
         answer.insert("relativeUrl".into(), json!(url));
         answer.insert("expiresAt".into(), json!(expires_at));
@@ -572,7 +587,11 @@ impl Assets {
         claims.insert("device".into(), json!(opened.device()));
         claims.insert("inode".into(), json!(opened.inode()));
         claims.insert("expiresAt".into(), json!(expires_at));
-        let url = self.sign_url(&claims, &node::basename(&canonical), &resource)?;
+        let url = self.sign_url(
+            &claims,
+            &encode_uri_component(&node::basename(&canonical)),
+            &resource,
+        )?;
         let mut answer = Map::new();
         answer.insert("relativeUrl".into(), json!(url));
         answer.insert("expiresAt".into(), json!(expires_at));
@@ -586,8 +605,39 @@ impl Assets {
         Ok(Value::Object(answer))
     }
 
+    /// The URL of a page in the folder the thread works in. The page's path in that folder is the
+    /// URL's, so what the page loads by relative URL comes to the same signature.
+    fn workspace_url(
+        &self,
+        file: &WorkspaceFile,
+        folder: Option<String>,
+    ) -> Result<Value, Failure> {
+        let resource = file.encode();
+        let folder = folder.unwrap_or_default();
+        let refused = |why: Refused| Failure::Error(why.error(&resource, &file.path, &folder));
+        if folder.is_empty() {
+            return Err(refused(Refused::NoFolder));
+        }
+        let page = Page::find(&folder, &file.path, &self.home, &self.paths).map_err(refused)?;
+        let (root, path) = page.signed().ok_or_else(|| {
+            refused(Refused::Unreadable(
+                "its path has names that are not text".to_owned(),
+            ))
+        })?;
+        let expires_at = now_ms() + ASSET_URL_TTL_MS;
+        let mut claims = Map::new();
+        claims.insert("version".into(), json!(1));
+        claims.insert("kind".into(), json!("workspace-file"));
+        claims.insert("workspaceRoot".into(), json!(root));
+        claims.insert("relativePath".into(), json!(path));
+        claims.insert("expiresAt".into(), json!(expires_at));
+        let encoded: Vec<String> = path.split('/').map(encode_uri_component).collect();
+        let url = self.sign_url(&claims, &encoded.join("/"), &resource)?;
+        Ok(json!({ "relativeUrl": url, "expiresAt": expires_at }))
+    }
+
     /// `resolveAsset`: what a signed asset URL serves, or `None` for a URL that is not this
-    /// server's, has expired, or names a file that changed.
+    /// server's, has expired, or names a file that changed. A page's says that it expired.
     pub fn resolve(&self, token: &str, relative: &str) -> Option<Resolved> {
         let mut parts = token.split('.');
         let (Some(payload), Some(signature)) = (parts.next(), parts.next()) else {
@@ -605,10 +655,12 @@ impl Assets {
             }
         }
         let claims = decode_claims(payload)?;
-        if claims.get("version") != Some(&json!(1))
-            || claims.get("expiresAt").and_then(Value::as_f64)? <= now_ms() as f64
-        {
+        if claims.get("version") != Some(&json!(1)) {
             return None;
+        }
+        if claims.get("expiresAt").and_then(Value::as_f64)? <= now_ms() as f64 {
+            return (claims.get("kind") == Some(&json!("workspace-file")))
+                .then_some(Resolved::ExpiredPage);
         }
         let text = |key: &str| claims.get(key).and_then(Value::as_str).map(str::to_owned);
         let download = claims.get("download") == Some(&Value::Bool(true));
@@ -645,6 +697,19 @@ impl Assets {
                     path: canonical,
                     mime_type: mime_type.to_owned(),
                     download,
+                    changes: false,
+                    file,
+                })
+            }
+            "workspace-file" => {
+                let page = Page::of(&text("workspaceRoot")?, &text("relativePath")?);
+                let relative = decode_uri_component(relative)?;
+                let (path, mime_type, file) = page.open(&relative, &self.paths)?;
+                Some(Resolved::Media {
+                    path,
+                    mime_type: mime_type.to_owned(),
+                    download: false,
+                    changes: true,
                     file,
                 })
             }
@@ -768,6 +833,25 @@ impl MediaFile {
     }
 }
 
+/// The `workspace-file` resource.
+struct WorkspaceFile {
+    thread_id: String,
+    path: String,
+}
+
+impl WorkspaceFile {
+    fn decode(object: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            thread_id: trimmed(object.get("threadId"), usize::MAX)?,
+            path: trimmed(object.get("path"), 1024)?,
+        })
+    }
+
+    fn encode(&self) -> Value {
+        json!({ "_tag": "workspace-file", "threadId": self.thread_id, "path": self.path })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -778,6 +862,11 @@ mod tests {
         std::fs::create_dir_all(&state).unwrap();
         let assets = Assets::new(base.path(), &state);
         (base, assets)
+    }
+
+    /// These kinds do not depend on the thread's folder.
+    fn no_folder(_: &str) -> Option<String> {
+        None
     }
 
     fn token(url: &Value) -> String {
@@ -843,7 +932,7 @@ mod tests {
         let id = "t-11111111-1111-4111-8111-111111111111-txt";
         std::fs::write(format!("{dir}/{id}.txt"), "hello").unwrap();
         let url = assets
-            .create_url(Some(&json!({ "resource": { "_tag": "attachment", "attachmentId": id, "disposition": "inline", "mimeType": "text/plain" } })))
+            .create_url(Some(&json!({ "resource": { "_tag": "attachment", "attachmentId": id, "disposition": "inline", "mimeType": "text/plain" } })), no_folder)
             .ok()
             .unwrap();
         let path = url["relativeUrl"]
@@ -866,7 +955,7 @@ mod tests {
         let pdf = "t-11111111-1111-4111-8111-111111111112-pdf";
         std::fs::write(format!("{dir}/{pdf}.pdf"), "%PDF").unwrap();
         let url = assets
-            .create_url(Some(&json!({ "resource": { "_tag": "attachment", "attachmentId": pdf, "disposition": "inline" } })))
+            .create_url(Some(&json!({ "resource": { "_tag": "attachment", "attachmentId": pdf, "disposition": "inline" } })), no_folder)
             .ok()
             .unwrap();
         let (token, name) = url["relativeUrl"].as_str().unwrap()[ASSET_ROUTE.len()..]
@@ -891,9 +980,12 @@ mod tests {
         std::fs::write(&file, b"png").unwrap();
         let path = file.to_string_lossy().into_owned();
         let url = assets
-            .create_url(Some(
-                &json!({ "resource": { "_tag": "media-file", "threadId": "t", "path": path } }),
-            ))
+            .create_url(
+                Some(
+                    &json!({ "resource": { "_tag": "media-file", "threadId": "t", "path": path } }),
+                ),
+                no_folder,
+            )
             .ok()
             .unwrap();
         let (token, name) = url["relativeUrl"].as_str().unwrap()[ASSET_ROUTE.len()..]
@@ -910,7 +1002,7 @@ mod tests {
         // The server's own database is never served.
         let database = base.path().join("userdata/statev2.sqlite");
         std::fs::write(&database, b"db").unwrap();
-        let refused = assets.create_url(Some(&json!({ "resource": { "_tag": "media-file", "threadId": "t", "path": database, "disposition": "attachment" } })));
+        let refused = assets.create_url(Some(&json!({ "resource": { "_tag": "media-file", "threadId": "t", "path": database, "disposition": "attachment" } })), no_folder);
         assert!(
             matches!(refused, Err(Failure::Error(error)) if error["_tag"] == "AssetWorkspaceAssetNotFoundError")
         );
