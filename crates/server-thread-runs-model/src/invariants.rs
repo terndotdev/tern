@@ -6,7 +6,8 @@
 //! after a restart or shutdown, with the cut work it notes, in `recovery`, whether and how a run
 //! a restart cut short is continued, and which threads are a local delegation, in
 //! `continuation`, the events its reconcile builds in `reconcile`, and what rewinding a thread
-//! to a checkpoint decides in `rollback`. A streaming message's are here.
+//! to a checkpoint decides in `rollback`. What a session reports outside any run, and the project
+//! settings a run follows, are in `session_events`. A streaming message's are here.
 
 use serde_json::{Value, json};
 
@@ -18,6 +19,7 @@ mod reconcile;
 mod recovery;
 mod rollback;
 mod run;
+mod session_events;
 mod sessions;
 mod subagents;
 

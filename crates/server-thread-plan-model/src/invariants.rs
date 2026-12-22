@@ -6,7 +6,9 @@
 //! steer checks in `steer`, what the pull request watch and link commands decide and which queued wakes they
 //! leave current in `watches`, what the pull request sync and watches decide of the links they
 //! read in `pull_request_sync` and `pull_request_watch`, what the sync remembers of its reads in
-//! `pull_request_reads`, and what a watch pass does with each watch in `pull_request_passes`.
+//! `pull_request_reads`, what a watch pass does with each watch in `pull_request_passes`, what a
+//! model selection change does to the thread's sessions in `selection`, and which driver runs a
+//! provider instance in `routing`.
 
 use serde_json::Value;
 
@@ -21,6 +23,8 @@ mod pull_request_reads;
 mod pull_request_sync;
 mod pull_request_watch;
 mod queue;
+mod routing;
+mod selection;
 mod steer;
 mod watches;
 mod work;
