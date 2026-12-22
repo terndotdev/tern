@@ -227,6 +227,7 @@ pub struct Text {
     pub show_less: &'static str,
     /// Other features show this word too, from the app's `l10n`.
     pub cancel: &'static str,
+    pub delete: &'static str,
 
     // The thread panel's context usage.
     pub context_label: fn(&str, &str, u32) -> String,
@@ -482,6 +483,7 @@ pub static EN: Text = Text {
     more: "More",
     show_less: "Show less",
     cancel: "Cancel",
+    delete: "Delete",
 
     context_label: |used, window, percent| {
         format!("Context {used} of {window} tokens, {percent}% used")
@@ -725,6 +727,7 @@ pub static KO: Text = Text {
     more: "더 보기",
     show_less: "간략히 보기",
     cancel: "취소",
+    delete: "삭제",
 
     context_label: |used, window, percent| {
         format!("컨텍스트 {used}/{window} 토큰, {percent}% 사용")

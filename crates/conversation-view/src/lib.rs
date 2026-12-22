@@ -10,9 +10,10 @@
 //! limit holds the run, the queue, a message's menu and the dialog that asks
 //! how to rewind, the question before edits not saved go, the MCP sign-in
 //! dialog, the status of older rows, the thread panel's context section, the
-//! rows all of these show in, and the conversation's text. The thread view
-//! itself, which keeps the thread and what is open and answers what the rows
-//! ask, stays in the app, where it meets the composer (see `docs/crates.md`).
+//! rows all of these show in, a side chat's tab, and the conversation's text.
+//! The thread view itself, which keeps the thread and what is open and answers
+//! what the rows ask, stays in the app, where it meets the composer (see
+//! `docs/crates.md`).
 
 pub mod answers;
 pub mod approvals;
@@ -40,6 +41,7 @@ pub mod queue;
 pub mod rewind_dialog;
 pub mod rows;
 pub mod sent_images;
+pub mod side_chat;
 pub mod steps;
 #[cfg(feature = "testing")]
 pub mod testing;

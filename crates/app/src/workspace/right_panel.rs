@@ -1,6 +1,7 @@
 //! The panel beside the conversation: a tab per tool, such as the device,
 //! and per item opened there, such as a file.
 
+use tern_conversation_view::side_chat::Host as _;
 use tern_core::panel::close_key::{self, AfterClose};
 use tern_core::panel::launcher::{self, Offer, Place, Surface};
 use tern_core::panel::{PanelTab, Tabs, ToolTab};

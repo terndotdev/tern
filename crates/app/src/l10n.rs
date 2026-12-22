@@ -91,17 +91,10 @@ pub struct Strings {
     pub paste: &'static str,
     pub select_all: &'static str,
 
-    // Dialogs.
-    pub cancel: &'static str,
-    pub delete: &'static str,
-
     // The main area.
     pub add_a_project: &'static str,
     pub no_threads_yet: &'static str,
     pub select_a_thread: &'static str,
-
-    pub permissions_mode: fn(&str) -> String,
-    pub plan_tooltip: &'static str,
 
     // The settings page.
     pub menu_settings: &'static str,
@@ -284,17 +277,11 @@ pub static EN: Strings = Strings {
     paste: "Paste",
     select_all: "Select All",
 
-    cancel: "Cancel",
-    delete: "Delete",
-
     add_a_project: "Add a project to start a thread in it.",
     no_threads_yet: "This server has no threads yet. Press + beside a project to start one.",
     select_a_thread: "Select a thread.",
 
     copy: "Copy",
-
-    permissions_mode: |mode| format!("Permissions: {mode}"),
-    plan_tooltip: "Plan before acting",
 
     menu_settings: "Settings…",
     settings_title: "Settings",
@@ -485,17 +472,11 @@ pub static KO: Strings = Strings {
     paste: "붙여넣기",
     select_all: "모두 선택",
 
-    cancel: "취소",
-    delete: "삭제",
-
     add_a_project: "프로젝트를 추가하면 스레드를 시작할 수 있어요.",
     no_threads_yet: "이 서버에는 아직 스레드가 없어요. 프로젝트 옆의 +를 눌러 시작하세요.",
     select_a_thread: "스레드를 선택하세요.",
 
     copy: "복사",
-
-    permissions_mode: |mode| format!("권한: {mode}"),
-    plan_tooltip: "실행 전에 계획 세우기",
 
     menu_settings: "설정…",
     settings_title: "설정",

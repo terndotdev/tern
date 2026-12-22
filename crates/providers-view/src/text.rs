@@ -1,6 +1,6 @@
 //! The providers' text, in English and Korean: the AI services settings,
-//! the Claude accounts, and the notice above the composer when its
-//! provider cannot run. `docs/l10n.md` governs how it reads.
+//! the Claude accounts, a thread's mode controls, and the notice above the
+//! composer when its provider cannot run. `docs/l10n.md` governs how it reads.
 
 use gpui_kit::App;
 use tern_core::usage_pace::Standing;
@@ -62,6 +62,9 @@ pub struct Text {
     /// What to do about it, when the server gives no reason of its own.
     pub provider_notice_hint: fn(NoticeKind, &str) -> String,
     pub refresh_providers: &'static str,
+    /// The tooltip of the permission mode in the model picker's bar.
+    pub permissions_mode: fn(&str) -> String,
+    pub plan_tooltip: &'static str,
     pub providers: ProviderStrings,
     pub accounts: &'static AccountStrings,
     pub comparison: &'static UsageComparison,
@@ -319,6 +322,8 @@ static EN: Text = Text {
         }
     },
     refresh_providers: "Refresh",
+    permissions_mode: |mode| format!("Permissions: {mode}"),
+    plan_tooltip: "Plan before acting",
     providers: ProviderStrings {
         section: "Providers",
         section_help: "Sign in to Codex, Claude Code and Google, choose the binaries they run, and keep Claude accounts",
@@ -627,6 +632,8 @@ static KO: Text = Text {
         }
     },
     refresh_providers: "새로고침",
+    permissions_mode: |mode| format!("권한: {mode}"),
+    plan_tooltip: "실행 전에 계획 세우기",
     providers: ProviderStrings {
         section: "에이전트",
         section_help: "Codex, Claude Code, Google에 로그인하고 실행 파일과 Claude 계정을 관리해요",
