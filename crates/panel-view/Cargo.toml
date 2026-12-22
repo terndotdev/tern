@@ -1,6 +1,6 @@
 [package]
 name = "tern-panel-view"
-description = "The panel beside the conversation: its tab strip and header, its launcher, which shows in the empty panel and in the + menu after its tabs, the window's top bar with the panel's buttons, and their text"
+description = "The panel beside the conversation: its tab strip and header, its launcher, which shows in the empty panel and in the + menu after its tabs, the window's top bar with the panel's buttons, the docks the panel and the terminal drawer sit in, and their text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,6 +15,7 @@ part = "view"
 
 [dependencies]
 gpui-kit.workspace = true
+serde_json.workspace = true
 tern-core.workspace = true
 tern-l10n.workspace = true
 tern-ui.workspace = true

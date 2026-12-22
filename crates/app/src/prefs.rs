@@ -3,10 +3,7 @@
 //! They live in `settings.json` in tern's folder (`tern_core::dirs`), beside
 //! the saved server.
 
-pub mod panels;
 pub mod themes;
-
-use panels::PanelLayouts;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -26,6 +23,7 @@ use tern_explorer::kept::Kept;
 use tern_l10n::Locale;
 use tern_listings::opening::OpenOn;
 use tern_notifications::mode::NotificationMode;
+use tern_panel_view::placement::PanelLayouts;
 use tern_preview::links::OpenLinksWith;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::thread::McpStartupFailure;
@@ -1059,6 +1057,8 @@ pub fn install(prefs: Prefs, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use tern_panel_view::placement::{Dock, Surface};
+
     use super::*;
 
     #[test]
@@ -1104,68 +1104,6 @@ mod tests {
         assert_eq!(all.first(), Some(&12.));
         assert_eq!(all.last(), Some(&20.));
         assert_eq!(all.len(), 9);
-    }
-
-    #[test]
-    fn old_prefs_keep_the_right_panel_width_and_default_drawer_layout() {
-        use panels::{Dock, PanelMode};
-
-        let layouts = parse(r#"{"panelWidth":700}"#).panels;
-        assert_eq!(layouts.tools.dock, Dock::Right);
-        assert_eq!(layouts.tools.mode, PanelMode::Collapsed);
-        assert_eq!(layouts.tools.extent(Dock::Right), 700.);
-        assert_eq!(layouts.terminal, PanelLayouts::default().terminal);
-        assert_eq!(
-            parse(&written(&parse(r#"{"panelWidth":700}"#))).panels,
-            layouts
-        );
-    }
-
-    #[test]
-    fn invalid_panel_prefs_default_individually() {
-        use panels::{Dock, PanelMode};
-
-        let layouts = parse(
-            r#"{"panelWidth":2000,"panelPosition":"left","panelMode":"maximized",
-                "panelHeight":540,"terminalDrawerMode":"maximized","terminalDrawerWidth":-1,
-                "terminalDrawerHeight":null,"terminalDrawerPosition":"right"}"#,
-        )
-        .panels;
-        assert_eq!(layouts.tools.dock, Dock::Right);
-        assert_eq!(layouts.tools.extent(Dock::Right), 520.);
-        assert_eq!(layouts.tools.extent(Dock::Bottom), 540.);
-        assert_eq!(layouts.tools.mode, PanelMode::Maximized);
-        assert_eq!(layouts.terminal.dock, Dock::Right);
-        assert_eq!(layouts.terminal.mode, PanelMode::Expanded);
-        assert_eq!(layouts.terminal.extent(Dock::Right), 420.);
-        assert_eq!(layouts.terminal.extent(Dock::Bottom), 300.);
-    }
-
-    #[test]
-    fn both_panel_positions_modes_and_sizes_round_trip() {
-        use panels::{Dock, PanelMode, Surface};
-
-        let mut prefs = Prefs::default();
-        let layouts = &mut prefs.panels;
-        layouts.move_to(Surface::Tools, Dock::Bottom);
-        layouts.move_to(Surface::Terminal, Dock::Right);
-        for (surface, width, height) in [
-            (Surface::Tools, 640.4, 480.),
-            (Surface::Terminal, 560., 220.),
-        ] {
-            layouts.resize(surface, Dock::Right, width);
-            layouts.resize(surface, Dock::Bottom, height);
-        }
-        layouts.set_mode(Surface::Tools, PanelMode::Maximized);
-        layouts.set_mode(Surface::Terminal, PanelMode::Maximized);
-        assert_eq!(layouts.tools.mode, PanelMode::Expanded);
-        assert_eq!(layouts.tools.extent(Dock::Right), 640.);
-        assert_eq!(layouts.tools.extent(Dock::Bottom), 480.);
-        assert_eq!(parse(&written(&prefs)).panels, prefs.panels);
-        prefs
-            .panels
-            .set_mode(Surface::Terminal, PanelMode::Collapsed);
-        assert_eq!(parse(&written(&prefs)).panels, prefs.panels);
     }
 
     #[test]
@@ -1338,6 +1276,11 @@ mod tests {
             text_size: TextSize::new(18).unwrap(),
             notification_mode: NotificationMode::Sound,
             in_app_notifications: true,
+            panels: {
+                let mut panels = PanelLayouts::default();
+                panels.move_to(Surface::Tools, Dock::Bottom);
+                panels
+            },
             panel_tools: ToolLayout::from_keys(["explorer"]),
             thread_panel_pinned: true,
             thread_sections: SectionChoices::from_keys(["tasks"], ["git"], ["limits"]),

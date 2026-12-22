@@ -16,11 +16,11 @@
 use std::collections::HashMap;
 
 use tern_core::panel::PanelTab;
+use tern_panel_view::placement::{Dock, PanelMode, Surface};
 use tern_protocol::terminal::{AttachEvent, MetadataEvent};
 use tern_terminal::{Sessions, Toggled};
 
 use super::*;
-use crate::prefs::panels::{Dock, PanelMode, Surface};
 use tern_terminal_view::surfaces::{self, Host, Side};
 use tern_terminal_view::{TerminalEvent, TerminalView};
 

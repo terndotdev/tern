@@ -8600,6 +8600,7 @@ name = "tern-panel-view"
 version = "1.20261219.1"
 dependencies = [
  "gpui-kit",
+ "serde_json",
  "tern-core",
  "tern-l10n",
  "tern-ui",

@@ -1,8 +1,7 @@
 //! The tool panel and terminal drawer share the space beside the sidebar.
 
+use tern_panel_view::placement::{Dock, PanelLayouts, PanelMode, Surface};
 use tern_ui::resize;
-
-use crate::prefs::panels::{Dock, PanelLayouts, PanelMode, Surface};
 
 use super::*;
 

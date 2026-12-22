@@ -6,9 +6,8 @@ use tern_core::panel::close_key::{self, AfterClose};
 use tern_core::panel::launcher::{self, Offer, Place, Surface};
 use tern_core::panel::{PanelTab, Tabs, ToolTab};
 use tern_explorer_view::files_tab;
+use tern_panel_view::placement::{PanelMode, Surface as DockSurface};
 use tern_panel_view::tabs::{self, Face, TabScroll};
-
-use crate::prefs::panels::{PanelMode, Surface as DockSurface};
 
 use super::*;
 

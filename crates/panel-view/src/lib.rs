@@ -8,6 +8,7 @@
 //! opens what the launcher picks (see `docs/crates.md`).
 
 pub mod launcher;
+pub mod placement;
 pub mod tabs;
 pub mod text;
 pub mod top_bar;

@@ -29,6 +29,7 @@ use tern_l10n::Locale;
 use tern_notifications::Notifier;
 use tern_notifications::present::{DismissToasts, Focus};
 use tern_notifications_view::toast;
+use tern_panel_view::placement::PanelMode;
 use tern_protocol::command::Command;
 use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, RunId, ThreadId};
@@ -343,7 +344,7 @@ pub struct Workspace {
     panels: tern_core::panel::owners::Panels<own_panel::ThreadPanel>,
     /// How the panel was at the last quit, if it was open, until the first
     /// thread shows.
-    panel_on_launch: Option<prefs::panels::PanelMode>,
+    panel_on_launch: Option<PanelMode>,
     /// The files asked of the server for a panel.
     panel_reads: Vec<own_panel::PanelRead>,
     /// Set as another panel comes on screen, so focus the old one held goes
@@ -488,8 +489,8 @@ impl Workspace {
         focus_handle.focus(window, cx);
         let saved_panels = prefs::get(cx).panels;
         let mut panel = own_panel::ThreadPanel::default();
-        let panel_on_launch = Some(saved_panels.tools.mode)
-            .filter(|mode| *mode != prefs::panels::PanelMode::Collapsed);
+        let panel_on_launch =
+            Some(saved_panels.tools.mode).filter(|mode| *mode != PanelMode::Collapsed);
         if panel_on_launch.is_some() {
             panel.tabs.toggle_collapsed();
         }
@@ -675,8 +676,7 @@ impl Workspace {
             _launcher_events: launcher_events,
             file_saves: Default::default(),
             file_disk: Default::default(),
-            restore_drawer_on_launch: saved_panels.terminal.mode
-                != prefs::panels::PanelMode::Collapsed,
+            restore_drawer_on_launch: saved_panels.terminal.mode != PanelMode::Collapsed,
             refocus_after_terminal: None,
             #[cfg(target_os = "macos")]
             mac_app: None,

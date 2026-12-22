@@ -8,8 +8,7 @@ use std::collections::{HashMap, HashSet};
 use tern_core::panel::owners::{Came, Keep, Owner};
 use tern_core::panel::{PanelTab, Tabs, ToolTab};
 use tern_devices::mini_player::Source;
-
-use crate::prefs::panels::{PanelMode, Surface};
+use tern_panel_view::placement::{PanelMode, Surface};
 
 use super::*;
 
