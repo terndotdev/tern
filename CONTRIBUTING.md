@@ -200,7 +200,7 @@ CI's `lint` job runs the format check, the colors, the layers, the wire schema a
 `tern-server`'s tests that need Node are `#[ignore]`, so plain `cargo test` skips them, and CI's `server` job runs them with Node. A test that runs turns without a model uses the provider in the test process (`crates/server/tests/it/common/fake_provider.rs`), which needs no Node.
 
 - **Waiting:** wait on conditions, such as a row, a frame or a file, never on fixed sleeps.
-- **macOS code:** CI compiles and tests `cfg(target_os = "macos")` code on macOS. A pull request runs `macos` only when it changes a file that holds such code, a dependency or the job itself, and the merge queue runs it for every change to a crate ([docs/ci.md](docs/ci.md#macos-on-a-pull-request)). If you work on Linux or Windows, check its result on the pull request when it runs, and in the queue when it does not.
+- **macOS code:** CI compiles and tests `cfg(target_os = "macos")` code on macOS. A pull request runs `macos` only when it changes a file that holds such code, a dependency or the job itself; the merge queue skips `macos`, and pushes to `main` run it post-merge across the whole workspace ([docs/ci.md](docs/ci.md#macos-on-a-pull-request)). If you work on Linux or Windows, check its result on the pull request when it runs, and on `main` after merge when it does not.
 
 ## Code
 

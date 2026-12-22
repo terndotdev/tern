@@ -36,8 +36,9 @@ jobs:
   # same on Linux, macOS and Windows, split into the client's and the
   # server's (`client`, `server`, `-doc` for those with doc tests). An empty
   # side skips its jobs. A pull request selects macos only when it changes
-  # code only macOS builds, a dependency or the job itself. A push to main
-  # selects every crate and job, and still skips macos.
+  # code only macOS builds, a dependency or the job itself. Merge queue
+  # entries skip macos, and pushes to main run every crate and job including
+  # macos post-merge.
   changes:
     runs-on: ubuntu-latest
     permissions:
@@ -70,8 +71,10 @@ jobs:
       - id: jobs
         shell: bash
         run: ./scripts/ci-changes.py --event | tee -a "$GITHUB_OUTPUT"
+      # `macos` is skipped on `merge_group` (it runs post-merge on pushes to
+      # `main`), so no merge-queue recovery snapshot is taken while that holds.
       - id: queue
-        if: github.event_name == 'merge_group' && github.run_attempt == '1' && steps.jobs.outputs.macos == 'true'
+        if: false && github.event_name == 'merge_group' && github.run_attempt == '1' && steps.jobs.outputs.macos == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I scripts/ci-macos-retry.py snapshot >> "$GITHUB_OUTPUT"
@@ -181,13 +184,13 @@ jobs:
   # The affected crates of both sides on macOS, in one job (macos.yml), with
   # the same checks as on Linux, which compile every cfg(target_os = "macos")
   # block. GitHub's macOS runners are scarce, so it takes one runner instead
-  # of three, a pull request that changes no code only macOS builds leaves it
-  # to the merge queue (docs/ci.md, "macOS on a pull request"), and a push to
-  # main skips it: the queue already checked the same tree. macos.yml runs on
-  # main by itself once a day to save its cache.
+  # of three, a pull request runs it only when it changes code only macOS
+  # builds (docs/ci.md, "macOS on a pull request"), merge_group skips it so
+  # hosted macOS shortages do not stall the queue, and pushes to main run it
+  # post-merge across the whole workspace (and save main's Rust cache).
   macos:
     needs: changes
-    if: needs.changes.outputs.macos == 'true' && github.event_name != 'push'
+    if: needs.changes.outputs.macos == 'true' && github.event_name != 'merge_group'
     uses: ./.github/workflows/macos.yml
     with:
       client: ${{ needs.changes.outputs.client }}
@@ -415,7 +418,7 @@ jobs:
           macos = needs.pop("macos")["result"]
           recovery = needs.pop("macos-recovery")
           retry = needs.pop("macos-retry")["result"]
-          needed = (os.environ["GITHUB_EVENT_NAME"] != "push"
+          needed = (os.environ["GITHUB_EVENT_NAME"] != "merge_group"
                     and needs["changes"]["outputs"].get("macos") == "true")
           retried = recovery["result"] == "success" and recovery["outputs"].get("job-id")
           if retried:

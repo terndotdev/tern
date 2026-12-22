@@ -257,9 +257,15 @@ class RequiredCheckTests(unittest.TestCase):
 
     def test_passes_with_a_primary_pass_or_an_allowed_retry_that_passes(self):
         self.assertEqual(self.check(macos="success")[0].returncode, 0)
-        for event in ("merge_group", "pull_request"):
-            # A pull request that leaves macos to the merge queue does not need it.
+        # Merge queue entries skip macos (verified post-merge on pushes to main).
+        result, _ = self.check(macos="skipped", needed="true", event="merge_group")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for event in ("merge_group", "pull_request", "push"):
+            # A run that does not select macos does not need it.
             result, _ = self.check(macos="skipped", needed="false", event=event)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        for event in ("pull_request", "push"):
+            result, _ = self.check(macos="success", needed="true", event=event)
             self.assertEqual(result.returncode, 0, result.stderr)
         result, summary = self.check(macos="abandoned", retry="success", approved=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -267,8 +273,11 @@ class RequiredCheckTests(unittest.TestCase):
 
     def test_stays_red_for_missing_runners_failed_checks_and_invalid_recovery(self):
         for case in [
-            {"macos": "skipped"},
+            {"macos": "skipped", "event": "pull_request"},
+            {"macos": "skipped", "event": "push"},
             {"macos": "cancelled"},
+            {"macos": "cancelled", "event": "pull_request"},
+            {"macos": "cancelled", "event": "push"},
             {"macos": "abandoned", "retry": "cancelled", "approved": True},
             {"macos": "abandoned", "retry": "abandoned", "approved": True},
             {"macos": "abandoned", "retry": "failure", "approved": True},
