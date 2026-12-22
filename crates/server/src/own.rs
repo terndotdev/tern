@@ -89,6 +89,7 @@ use crate::orchestration::identity;
 pub use settings::Settings;
 pub use threads::thread::iso;
 
+mod web_client;
 pub use tern_server_wire::Body;
 
 /// What own mode serves from one base folder.
@@ -742,12 +743,19 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
             let _ = tokio::task::spawn_blocking(move || access.prune_replay_markers()).await;
         }
     }));
+    let web = Arc::new(
+        tokio::task::spawn_blocking(web_client::WebClient::discover)
+            .await
+            .map_err(std::io::Error::other)?,
+    );
     loop {
         let (stream, peer) = listener.accept().await?;
         let own = own.clone();
+        let web = web.clone();
         spawn_boxed(Box::pin(async move {
             let service = service_fn(move |request: Request<Incoming>| {
                 let own = own.clone();
+                let web = web.clone();
                 async move {
                     let path = request.uri().path();
                     if let Some(thread_id) = http::history_thread(path) {
@@ -771,7 +779,18 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
                     if http::DESCRIPTOR_ROUTES.contains(&path) {
                         return Ok::<_, Infallible>(http::descriptor(&request, &own));
                     }
-                    Ok::<_, Infallible>(answer(request, own).await)
+                    if path == "/ws" {
+                        return Ok::<_, Infallible>(upgrade_websocket(request, own).await);
+                    }
+                    Ok::<_, Infallible>(web.respond(&request).unwrap_or_else(|| {
+                        let mut response = plain(StatusCode::NOT_FOUND, "Not found");
+                        // A later navigation to the same URL may accept HTML.
+                        response.headers_mut().insert(
+                            header::CACHE_CONTROL,
+                            header::HeaderValue::from_static("no-store"),
+                        );
+                        response
+                    }))
                 }
             });
             if let Err(error) = http1::Builder::new()
@@ -786,10 +805,7 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
     }
 }
 
-async fn answer(mut request: Request<Incoming>, own: Arc<Own>) -> Response<Body> {
-    if request.uri().path() != "/ws" {
-        return plain(StatusCode::NOT_FOUND, "Not found");
-    }
+async fn upgrade_websocket(mut request: Request<Incoming>, own: Arc<Own>) -> Response<Body> {
     let path_and_query = request
         .uri()
         .path_and_query()

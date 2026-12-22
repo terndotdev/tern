@@ -91,6 +91,8 @@ test "$(installed_version)" = "$expected"
 check_owner
 check_no_sdk
 check_profile
+as_test_user env TERN_NODE=/usr/bin/node /check/node /check/scripts/smoke-server.mjs \
+	"$lib/tern-server" - "$scratch/web-check" --check-web
 launch "$profile_home"
 launch "$scratch/new/home"
 
@@ -104,6 +106,7 @@ remove_package
 test ! -e /usr/bin/tern-desktop
 test ! -L /usr/bin/tern-desktop
 test ! -e "$lib/tern"
+test ! -e "$lib/web"
 test ! -e "/usr/share/applications/$app_id.desktop"
 test ! -e "/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
 check_profile

@@ -77,6 +77,12 @@ Each job says what it guarantees once it passes.
 
 Every job that builds crates runs its checks through `scripts/ci-rust.sh` (`clippy`, `test`, `doc`, `node`), so Linux, macOS and Windows run the same commands. All Rust jobs build with `--locked`, and clippy runs with `-D warnings`.
 
+The bridge job also loads the packaged web build through `tern-server`'s HTTP
+listener. The macOS release smoke reads the client from the app bundle, and the
+Linux smoke reads it from each installed package. These checks open the entry,
+load its scripts and styles, follow an SPA route, and check that the descriptor,
+auth, API and WebSocket routes keep their responses.
+
 ## The wire schema
 
 `tern` and `tern-server` are separate programs, and either may be older than the other. `crates/protocol/schema/` holds what they say to each other as text: the RPC methods with the types their comments link, the texts both sides compare, and every type of `tern-protocol` and `tern-server-wire` that serde reads or writes, with its JSON names. A pull request that changes the protocol shows it there.
@@ -122,14 +128,15 @@ Linux, macOS and Windows check the same crates for the same change. A change to 
 
 | The change touches | Jobs and crates |
 | --- | --- |
-| `docs/`, Markdown files (the issue and pull request templates too), the README's images in `.github/readme/`, `LICENSE`, `.github/dependabot.yml`, `.gitignore`, `scripts/bundle-macos.sh` | none; `check` passes at once |
+| `docs/`, Markdown files (the issue and pull request templates too), the README's images in `.github/readme/`, `LICENSE`, `.github/dependabot.yml`, `.gitignore` | none; `check` passes at once |
 | a crate's folder (`crates/*`) | lint, and the crates it affects; when they include `tern-server`, bridge and the tests that need Node too |
 | `scripts/windows-test-skips.txt`, `scripts/windows-test-filter.py` | lint, and every crate on Windows only, with the tests that need Node |
 | `scripts/bundle-windows.sh`, `scripts/smoke-windows.py` | lint, which runs the check's tests in `scripts/test_smoke_windows.py`; `windows-zip.yml` runs both |
-| `web/`, `assets/icons/tern-*.svg` | web, and lint for `web/src/protocol/generated.ts` |
-| `crates/protocol/schema/` | web in addition to the crate checks above |
+| `web/`, `assets/icons/tern-*.svg` | web and bridge, and lint for `web/src/protocol/generated.ts` |
+| `crates/protocol/schema/` | web and bridge in addition to the crate checks above |
 | `bridge/` | bridge, and the tests that need Node on each platform (server, macos, windows-server) |
 | `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | bridge |
+| `scripts/bundle-web.sh`, `scripts/bundle-macos.sh`, `scripts/bundle-linux.sh`, `scripts/check-linux-installation.sh`, `scripts/check-linux-packages.sh`, `packaging/linux/` | bridge, which smoke-tests a staged web build beside the server. The native package checks run in the platform release workflows |
 | `scripts/fetch-upstream.sh`, `UPSTREAM_REF` | none; only porting reads them |
 | `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `.claude/` | lint |
 | `.github/release-platforms.json`, `scripts/sign-macos-release.sh`, `scripts/sign-release-checksums.sh`, `scripts/bump-version.sh` | lint, which runs their tests in `scripts/test_release_workflow.py` |

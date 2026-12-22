@@ -337,7 +337,10 @@ jobs:
       - if: ${{ !cancelled() }}
         run: |
           cargo build -p tern-server --locked
-          node scripts/smoke-server.mjs target/debug/tern-server "$RUNNER_TEMP/bridge" "$RUNNER_TEMP/smoke-without-sdk"
+          mkdir "$RUNNER_TEMP/server-bundle"
+          cp target/debug/tern-server "$RUNNER_TEMP/server-bundle/"
+          ./scripts/bundle-web.sh "$RUNNER_TEMP/server-bundle/web"
+          node scripts/smoke-server.mjs "$RUNNER_TEMP/server-bundle/tern-server" "$RUNNER_TEMP/bridge" "$RUNNER_TEMP/smoke-without-sdk" --check-web
           TERN_SMOKE_CLAUDE_SDK=bridge/node_modules/@anthropic-ai/claude-agent-sdk \
             node scripts/smoke-server.mjs target/debug/tern-server "$RUNNER_TEMP/bridge" "$RUNNER_TEMP/smoke"
       - if: ${{ !cancelled() }}

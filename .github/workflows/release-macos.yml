@@ -105,7 +105,7 @@ jobs:
           fi
           ./scripts/stage-claude-sdk.sh "$RUNNER_TEMP/claude-agent-sdk"
           TERN_SMOKE_CLAUDE_SDK="$RUNNER_TEMP/claude-agent-sdk" \
-            node scripts/smoke-server.mjs "$app/Contents/MacOS/tern-server" "$app/Contents/Resources/bridge" "$RUNNER_TEMP/smoke"
+            node scripts/smoke-server.mjs "$app/Contents/MacOS/tern-server" "$app/Contents/Resources/bridge" "$RUNNER_TEMP/smoke" --check-web
       # Runs only after the smoke check passed, on the app it tested. The
       # script mounts the image and checks it again for the SDK. On a release
       # tag `release-macos` packs the image again from the signed app.

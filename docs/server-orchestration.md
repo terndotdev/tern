@@ -940,6 +940,12 @@ Each item is one thread and one PR unless it says it splits. "Visible" is what a
 - **Tables Rust does not serve** are never written or dropped.
 - **Where the code lives.** Modules in `crates/server` (`store`, `orchestration`, and so on). A split into more crates is recorded in `docs/crates.md` when compile times call for it.
 
+## Web client
+
+Own mode serves the [built web client](web.md#served-by-tern-server) on its
+existing HTTP listener. Linux ships `web/dist/` beside `tern-server`, and
+`tern.app` has it in `Contents/Resources`, like the provider bridge.
+
 ## Provider bridge
 
 Since step 18p the provider bridge is tern's Claude adapter alone: a Node program on `@anthropic-ai/claude-agent-sdk` that `tern-server` starts for Claude's sessions and checks, with no upstream code in it. Every other provider runs in Rust. How tern got here is [the bridge in tern's code](bridge-to-rust.md) (step 18); the adapter's protocol is [where the Node adapter's protocol ends](bridge-to-rust.md#where-each-group-goes).

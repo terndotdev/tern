@@ -25,6 +25,7 @@
 // Use "-" for the adapter path to test the server's installed lookup.
 // TERN_NODE names the Node that runs the adapter (default: this Node).
 // TERN_SMOKE_CLAUDE_SDK names the pinned Claude Agent SDK's package folder to install first.
+// --check-web verifies the installed browser client and routing on the same listener.
 // --seed-linux-profile leaves a test profile for the native package upgrade check.
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -100,6 +101,7 @@ for await (const line of lines) {
 }
 
 async function check(address) {
+  if (mode === "--check-web") await checkWeb(address);
   const started = Date.now();
   // Node's WebSocket takes headers, as tern's app sends its session.
   const socket = new WebSocket(`ws://${address}/ws`, { headers: { authorization: `Bearer ${token}` } });
@@ -141,6 +143,55 @@ async function check(address) {
   }
   clearTimeout(deadline);
   console.log("smoke: tern-server stopped");
+}
+
+async function checkWeb(address) {
+  const origin = `http://${address}`;
+  const headers = { accept: "text/html" };
+  const request = (route, options) => fetch(new URL(route, origin), { headers, ...options });
+  const root = await request("/");
+  const index = await root.text();
+  const policy = root.headers.get("content-security-policy") ?? "";
+  if (!root.ok || !root.headers.get("content-type")?.startsWith("text/html") ||
+      root.headers.get("cache-control") !== "no-store" ||
+      root.headers.get("x-content-type-options") !== "nosniff" ||
+      !policy.split(";").some((directive) => directive.trim() === "connect-src 'self'")) {
+    fail("the bundled web entry did not answer with its HTML and security headers");
+  }
+  const files = [...index.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((match) => match[1]);
+  for (const [suffix, type] of [[".js", "text/javascript"], [".css", "text/css"]]) {
+    const file = files.find((url) => url.endsWith(suffix));
+    if (!file) fail(`the bundled web entry has no ${suffix} asset`);
+    const asset = await request(file);
+    if (!asset.ok || !asset.headers.get("content-type")?.startsWith(type) ||
+        asset.headers.get("cache-control") !== "public, max-age=31536000, immutable" ||
+        !(await asset.arrayBuffer()).byteLength) {
+      fail(`the bundled asset did not answer at ${file}`);
+    }
+  }
+  const navigation = await request("/projects/smoke/thread");
+  if (!navigation.ok || await navigation.text() !== index) fail("SPA navigation did not load the entry");
+
+  for (const [route, status, method] of [
+    ["/assets/missing.js", 404],
+    ["/.vite/manifest.json", 404],
+    ["/api/missing", 404],
+    ["/api/orchestration/threads/smoke/history", 401],
+    ["/oauth/token", 404],
+    ["/api/auth/websocket-ticket/rpc", 401, "POST"],
+    ["/ws", 401],
+  ]) {
+    const response = await request(route, { method });
+    if (response.status !== status) fail(`${route} answered ${response.status}, expected ${status}`);
+    await response.arrayBuffer();
+  }
+  for (const name of ["tern", "t3"]) {
+    const descriptor = await request(`/.well-known/${name}/environment`);
+    if (!descriptor.ok || !(await descriptor.json()).environmentId) {
+      fail(`the ${name} descriptor did not answer on the web listener`);
+    }
+  }
+  console.log("smoke: the bundled web client and existing server routes answered");
 }
 
 /** Puts the SDK package folder `folder` where tern-server installs it, returning its version, or

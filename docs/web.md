@@ -14,3 +14,29 @@ The [protocol generator](ci.md#typescript-protocol-types) owns
 `web/src/protocol/generated.ts`. TypeScript checks it together with the client.
 Biome skips it so formatting cannot change the generator's output.
 Vite writes production files to `web/dist/`.
+
+## Served by tern-server
+
+Open the HTTP address printed by `tern-server --own` to load the web client.
+The server also answers the existing WebSocket, auth and API routes on that
+listener. The client files are public. Access to server data still requires
+the existing session and scopes.
+
+Linux packages put `web/dist/` beside `tern-server`. On macOS it is in
+`tern.app/Contents/Resources/web/dist/`. A debug server can also use the
+checkout's `web/dist/` after you run `npm ci` and `npm run build` in `web/`.
+Start the server again after rebuilding the client. If the browser build is
+absent, the listener's root shows a plain message.
+
+The server loads the entry page, the hashed assets listed by the Vite manifest,
+and an optional root service worker from the installation at startup. Asset
+requests with missing files get a 404. Browser navigations that accept HTML
+can load the same entry at an extensionless client route. The browser may
+cache hashed files for a year. The entry page and service worker use
+`Cache-Control: no-store`.
+
+Scripts and styles use a same-origin Content Security Policy, and connections
+use the browser's `'self'` matching for HTTP and same-origin WebSockets. Some
+older browsers differ in how they apply `'self'` to WebSockets.
+[Content Security Policy Level 3](https://www.w3.org/TR/CSP3/#match-url-to-source-expression)
+· [MDN browser compatibility note](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/connect-src)
