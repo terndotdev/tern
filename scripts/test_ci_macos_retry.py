@@ -25,7 +25,6 @@ JOBS = "actions/runs/56/attempts/1/jobs?per_page=100"
 ANNOTATIONS = "check-runs/78/annotations?per_page=100"
 STATUSES = f"commits/{HEAD}/statuses?per_page=100"
 LIVE_REF = f"git/ref/heads/{BRANCH}"
-MAIN_REF = "git/ref/heads/main"
 
 
 class MacosRetryTests(unittest.TestCase):
@@ -74,7 +73,6 @@ class MacosRetryTests(unittest.TestCase):
             },
             f"git/commits/{HEAD}": {"sha": HEAD, "parents": [{"sha": BASE}]},
             LIVE_REF: {"ref": REF, "object": {"sha": HEAD, "type": "commit"}},
-            MAIN_REF: {"ref": "refs/heads/main", "object": {"sha": BASE, "type": "commit"}},
         }
         self.get = Mock(side_effect=self.responses.__getitem__)
 
@@ -88,7 +86,7 @@ class MacosRetryTests(unittest.TestCase):
         self.get.reset_mock()
         self.assertEqual(self.retry(), 78)
         self.assertEqual([call.args[0] for call in self.get.call_args_list], [
-            JOBS, ANNOTATIONS, STATUSES, MAIN_REF, "pulls/123", f"git/commits/{HEAD}", LIVE_REF,
+            JOBS, ANNOTATIONS, STATUSES, "pulls/123", f"git/commits/{HEAD}", LIVE_REF,
         ])
 
     def test_retries_when_main_moved_after_the_pull_request_opened(self):
@@ -99,15 +97,24 @@ class MacosRetryTests(unittest.TestCase):
         self.assertEqual(RETRY["current_pull_head"](self.get, self.env, group), PULL_HEAD)
         self.assertEqual(self.retry(), 78)
 
-    def test_leaves_an_entry_alone_until_the_ones_before_it_merge(self):
-        # Its base is an earlier entry's commit, so its only parent is its base
-        # all the same. Only main tells whether that entry has merged.
-        main = self.responses[MAIN_REF]["object"]
-        with patch.dict(main, {"sha": "d" * 40}):
-            group = RETRY["merge_group"](self.env, self.event)
-            self.assertEqual(RETRY["current_pull_head"](self.get, self.env, group), PULL_HEAD)
-            self.assertIsNone(self.retry())
+    def test_retries_an_entry_behind_others_until_the_queue_rebuilds_it(self):
+        # Its base is an earlier entry's commit, which main does not have yet.
+        # It asks nothing about main, whose head would say so.
         self.assertEqual(self.retry(), 78)
+        self.assertNotIn("git/ref/heads/main", [call.args[0] for call in self.get.call_args_list])
+
+        # The entry before it failed, so the queue deleted this ref for one named
+        # by the new base, as it did when #1315 failed ahead of #1318 and #1320.
+        gone = HTTPError(LIVE_REF, 404, "Not Found", None, None)
+
+        def get(path):
+            if path == LIVE_REF:
+                raise gone
+            return self.responses[path]
+
+        self.get.side_effect = get
+        with self.assertRaises(HTTPError):
+            self.retry()
 
     def test_does_not_inspect_ineligible_workflow_events(self):
         for field, invalid in [
@@ -219,7 +226,7 @@ class MacosRetryTests(unittest.TestCase):
                 RETRY["main"]()
             self.assertEqual(output.getvalue(), "")
             self.assertIn("Could not verify", errors.getvalue())
-            self.assertEqual(requests.call_count, 7)
+            self.assertEqual(requests.call_count, 6)
 
 
 class RequiredCheckTests(unittest.TestCase):
@@ -250,7 +257,10 @@ class RequiredCheckTests(unittest.TestCase):
 
     def test_passes_with_a_primary_pass_or_an_allowed_retry_that_passes(self):
         self.assertEqual(self.check(macos="success")[0].returncode, 0)
-        self.assertEqual(self.check(macos="skipped", needed="false")[0].returncode, 0)
+        for event in ("merge_group", "pull_request"):
+            # A pull request that leaves macos to the merge queue does not need it.
+            result, _ = self.check(macos="skipped", needed="false", event=event)
+            self.assertEqual(result.returncode, 0, result.stderr)
         result, summary = self.check(macos="abandoned", retry="success", approved=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("did not assign a hosted runner", summary)

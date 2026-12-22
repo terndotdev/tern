@@ -130,11 +130,9 @@ def retry_job(get, env, group):
     if review.get("state") != "success" or review.get("target_url") != run_url:
         return None
 
-    # An entry behind others starts on a base main does not have yet. Leave it
-    # alone until they have merged, since the queue rebuilds it if they fail.
-    main = get("git/ref/heads/main")
-    if main["object"]["sha"] != group[2]:
-        return None
+    # An entry behind others may retry too. When one ahead of it fails, the queue
+    # builds it again under a ref named by its new base and deletes this one, and
+    # current_pull_head refuses an entry whose ref is gone.
     return job_id if current_pull_head(get, env, group) == expected else None
 
 

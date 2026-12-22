@@ -1,16 +1,20 @@
 """Tests for scripts/ci-changes.py: which commits an event compares, that a
-merge queue group runs the jobs every pull request in it needs, and which
-crates each platform checks for a change.
+merge queue group runs the jobs every pull request in it needs, which crates
+each platform checks for a change, and which pull requests run macos.
 
 usage: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
 
+import contextlib
 import importlib.util
+import io
+import json
 import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name("ci-changes.py")
 spec = importlib.util.spec_from_file_location("ci_changes", SCRIPT)
@@ -50,9 +54,8 @@ class DiffRange(unittest.TestCase):
             self.assertIsNone(ci_changes.diff_range(event_name, {}))
 
 
-class MergeGroup(unittest.TestCase):
-    """A group with two queued pull requests is two commits above the queue's
-    base, so the jobs come from both, not from the head commit alone."""
+class Repository(unittest.TestCase):
+    """A scratch git repository to run the script's git commands in."""
 
     def setUp(self):
         self.repo = tempfile.TemporaryDirectory()
@@ -78,28 +81,99 @@ class MergeGroup(unittest.TestCase):
             capture_output=True,
         ).stdout.strip()
 
-    def commit(self, path):
-        file = Path(self.repo.name, path)
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(path)
-        self.git("add", path)
-        self.git("commit", "-q", "-m", path)
+    def commit(self, **files):
+        """Commits `files`, each path's text."""
+        for path, text in files.items():
+            file = Path(self.repo.name, path)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text)
+            self.git("add", path)
+        self.git("commit", "-q", "-m", ", ".join(files))
         return self.git("rev-parse", "HEAD")
 
-    def test_jobs_cover_every_queued_pull_request(self):
-        base = self.commit("README.md")
-        self.commit("crates/server-usage/src/lib.rs")
-        head = self.commit("docs/ci.md")
+    @contextlib.contextmanager
+    def inside(self):
         cwd = os.getcwd()
         os.chdir(self.repo.name)
         try:
-            paths = ci_changes.changed_paths(base, head)
+            yield
         finally:
             os.chdir(cwd)
+
+
+class MergeGroup(Repository):
+    """A group with two queued pull requests is two commits above the queue's
+    base, so the jobs come from both, not from the head commit alone."""
+
+    def test_jobs_cover_every_queued_pull_request(self):
+        base = self.commit(**{"README.md": "tern"})
+        self.commit(**{"crates/server-usage/src/lib.rs": "mod usage;"})
+        head = self.commit(**{"docs/ci.md": "CI"})
+        with self.inside():
+            paths = ci_changes.changed_paths(base, head)
         self.assertEqual(sorted(paths), ["crates/server-usage/src/lib.rs", "docs/ci.md"])
         selection = ci_changes.select(paths, fake_graph)
         self.assertEqual(selection["crates"], {"tern-server", "tern-server-usage"})
         self.assertTrue(selection["lint"] and selection["bridge"] and selection["node"])
+
+
+class Events(Repository):
+    """The selection an event ends in, from its payload and a real repository."""
+
+    def setUp(self):
+        super().setUp()
+        self.base = self.commit(**{
+            "crates/usage-view/src/lib.rs": "pub fn view() {}\n",
+            "crates/app/src/host.rs": '#[cfg(target_os = "macos")]\nmod mac;\nmod shared;\n',
+            "crates/app/src/host/mac.rs": "pub fn open() {}\n",
+            "crates/app/src/host/shared.rs": "pub fn close() {}\n",
+        })
+
+    def select(self, event_name, event):
+        payload = Path(self.repo.name, ".git/event.json")
+        payload.write_text(json.dumps(event))
+        env = {"GITHUB_EVENT_NAME": event_name, "GITHUB_EVENT_PATH": str(payload)}
+        with self.inside(), patch.dict(os.environ, env):
+            with contextlib.redirect_stderr(io.StringIO()):
+                selection = ci_changes.select_for_event(fake_graph)
+        return dict(ci_changes.outputs(selection, fake_graph))
+
+    def both(self, **files):
+        """What a pull request that commits `files` runs, and its queue entry."""
+        self.git("checkout", "-q", "-B", "feature", self.base)
+        head = self.commit(**files)
+        # GitHub's merge commit, which a pull request's CI checks out.
+        self.git("checkout", "-q", "-B", "merge", self.base)
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "feature")
+        pull_request = self.select("pull_request", {})
+        group = {"base_sha": self.base, "head_sha": head}
+        return pull_request, self.select("merge_group", {"merge_group": group})
+
+    def test_shared_code_leaves_macos_to_the_merge_queue(self):
+        for path in ("crates/usage-view/src/lib.rs", "crates/app/src/host/shared.rs"):
+            with self.subTest(path=path):
+                pull_request, queued = self.both(**{path: "pub fn changed() {}\n"})
+                self.assertEqual((pull_request["macos"], queued["macos"]), ("false", "true"))
+                # Every other job runs on the same crates in both.
+                self.assertEqual({**pull_request, "macos": "true"}, queued)
+                self.assertIn("-p tern", queued["client"])
+
+    def test_code_only_macos_builds_runs_macos_in_both(self):
+        for path, text in (
+            ("crates/app/src/host/mac.rs", "pub fn changed() {}\n"),
+            # The `cfg` comes off, so only the text before holds it.
+            ("crates/app/src/host.rs", "mod mac;\nmod shared;\n"),
+            ("crates/usage-view/src/lib.rs", '#[cfg(target_os = "macos")]\npub fn view() {}\n'),
+        ):
+            with self.subTest(path=path):
+                pull_request, queued = self.both(**{path: text})
+                self.assertEqual(pull_request, queued)
+                self.assertEqual(pull_request["macos"], "true")
+
+    def test_a_push_selects_everything(self):
+        everything = dict(ci_changes.outputs(ci_changes.everything(fake_graph), fake_graph))
+        self.assertEqual(self.select("push", {}), everything)
+        self.assertEqual(everything["macos"], "true")
 
 
 BUMP = """\
@@ -269,6 +343,73 @@ class Selection(unittest.TestCase):
         selection = ci_changes.select(["Makefile"], fake_graph)
         self.assertEqual(selection["crates"], set(FAKE))
         self.assertEqual(selection["windows"], set(FAKE))
+
+
+def lock(ring="0.17.8", tern="1.20261219.1"):
+    return (
+        f'[[package]]\nname = "ring"\nversion = "{ring}"\nsource = "registry"\n\n'
+        f'[[package]]\nname = "tern"\nversion = "{tern}"\n'
+    )
+
+
+class PullRequest(unittest.TestCase):
+    """Whether a pull request runs macos, or leaves it to the merge queue."""
+
+    def macos(self, path, before=None, after=None):
+        """Whether a change of the file at `path` from one text to the other
+        runs macos on a pull request. A queue entry always runs it for these."""
+        self.assertTrue(ci_changes.select([path], fake_graph)["macos"], path)
+        sides = [{path: text}.get for text in (before, after)]
+        return ci_changes.select([path], fake_graph, sides)["macos"]
+
+    def test_an_outside_dependency_runs_it_and_a_crate_of_the_workspace_does_not(self):
+        self.assertTrue(self.macos("Cargo.lock", lock(), lock(ring="0.17.9")))
+        self.assertFalse(self.macos("Cargo.lock", lock(), lock(tern="1.20261226.0")))
+        manifest = '[workspace.dependencies]\nring = "0.17"\n'
+        self.assertTrue(self.macos("Cargo.toml", manifest, manifest + 'jiff = "1"\n'))
+        self.assertFalse(
+            self.macos("Cargo.toml", manifest, manifest + 'tern-ui = { path = "crates/ui" }\n')
+        )
+
+    def test_the_toolchain_and_what_runs_the_job_run_it(self):
+        for path in (
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            "clippy.toml",
+            ".github/workflows/ci.yml",
+            ".github/workflows/macos.yml",
+            "scripts/ci-changes.py",
+            "scripts/ci-rust.sh",
+            "scripts/macos_code.py",
+            "scripts/workspace_crates.py",
+        ):
+            self.assertTrue(self.macos(path, "a", "b"), path)
+
+    def test_what_the_job_does_not_read_leaves_it_to_the_queue(self):
+        for path in (
+            "bridge/src/claude/main.ts",
+            "rustfmt.toml",
+            "scripts/ci-gpui-packages.sh",
+            ".github/workflows/release.yml",
+        ):
+            self.assertFalse(self.macos(path, "a", "b"), path)
+
+    def test_a_path_nothing_can_judge_runs_it(self):
+        # No rule knows it, no crate claims its folder, and neither side reads
+        # as a file.
+        self.assertTrue(self.macos("Makefile", "a", "b"))
+        self.assertTrue(self.macos("crates/gone/src/lib.rs", "a", None))
+        self.assertTrue(self.macos("crates/app/vendored"))
+
+    def test_a_file_a_change_adds_or_removes_is_read_where_it_is(self):
+        macos_only = '#![cfg(target_os = "macos")]\n'
+        for text, runs in ((macos_only, True), ("fn f() {}\n", False)):
+            self.assertEqual(self.macos("crates/app/src/new.rs", None, text), runs)
+            self.assertEqual(self.macos("crates/app/src/old.rs", text, None), runs)
+
+    def test_a_change_no_crate_reads_does_not_run_it(self):
+        read = {"docs/ci.md": "CI"}.get
+        self.assertFalse(ci_changes.select(["docs/ci.md"], fake_graph, [read, read])["macos"])
 
 
 class Workspace(unittest.TestCase):
