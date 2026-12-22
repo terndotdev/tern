@@ -1,0 +1,28 @@
+[package]
+name = "tern-crash-reports-view"
+description = "Crash reports' views: the sidebar's notice of a run that ended unexpectedly, the dialog with its report, and their text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md.
+[package.metadata.tern]
+layer = "feature"
+feature = "crash-reports"
+part = "view"
+
+[dependencies]
+gpui-kit.workspace = true
+tern-core.workspace = true
+tern-crash-reports.workspace = true
+tern-ui.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
+tempfile = "3"
+tern-crash-reports = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

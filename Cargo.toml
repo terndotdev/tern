@@ -45,6 +45,7 @@ tern-conversation-interface = { path = "crates/conversation-interface" }
 tern-conversation-view = { path = "crates/conversation-view" }
 tern-core = { path = "crates/core" }
 tern-crash-reports = { path = "crates/crash-reports" }
+tern-crash-reports-view = { path = "crates/crash-reports-view" }
 tern-devices = { path = "crates/devices" }
 tern-devices-view = { path = "crates/devices-view" }
 tern-docker = { path = "crates/docker" }

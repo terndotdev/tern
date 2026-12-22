@@ -8430,6 +8430,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-crash-reports-view"
+version = "1.20261219.1"
+dependencies = [
+ "gpui-kit",
+ "serde_json",
+ "tempfile",
+ "tern-core",
+ "tern-crash-reports",
+ "tern-ui",
+]
+
+[[package]]
 name = "tern-devices"
 version = "1.20261219.1"
 dependencies = [
