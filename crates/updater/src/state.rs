@@ -64,7 +64,8 @@ pub enum Action {
     Check,
     Download,
     Install,
-    /// Nothing while a step runs or when updating is not available.
+    /// Nothing while a step runs, once the update is in place, or when
+    /// updating is not available.
     None,
 }
 
@@ -72,7 +73,19 @@ impl Phase {
     pub fn action(&self) -> Action {
         match self {
             Self::Idle | Self::UpToDate { .. } | Self::Failed(Failure::Check(_)) => Action::Check,
-            Self::Available(_) | Self::Failed(Failure::Download { .. }) => Action::Download,
+            Self::Available(_)
+            | Self::Failed(Failure::Download { .. })
+            // The archive on disk is not the release any more, so installing
+            // it again would fail the same way.
+            | Self::Failed(Failure::Install {
+                error: InstallError::Changed,
+                ..
+            }) => Action::Download,
+            // The new version is already in place: only opening it failed.
+            Self::Failed(Failure::Install {
+                error: InstallError::Relaunch(_),
+                ..
+            }) => Action::None,
             Self::Ready { .. } | Self::Failed(Failure::Install { .. }) => Action::Install,
             Self::Checking
             | Self::Downloading { .. }
@@ -168,12 +181,21 @@ mod tests {
         });
         assert_eq!(download.action(), Action::Download);
         assert_eq!(download.release(), Some(&release()));
-        let install = Phase::Failed(Failure::Install {
-            release: release(),
-            archive: PathBuf::from("/tmp/tern.zip"),
-            error: InstallError::Signature,
-        });
-        assert_eq!(install.action(), Action::Install);
+        for (error, action) in [
+            (InstallError::Signature, Action::Install),
+            (InstallError::Unchecked("stalled".into()), Action::Install),
+            // Another install would read the same changed archive.
+            (InstallError::Changed, Action::Download),
+            // The new version is already in place.
+            (InstallError::Relaunch("no shell".into()), Action::None),
+        ] {
+            let install = Phase::Failed(Failure::Install {
+                release: release(),
+                archive: PathBuf::from("/tmp/tern.zip"),
+                error,
+            });
+            assert_eq!(install.action(), action);
+        }
     }
 
     #[test]
