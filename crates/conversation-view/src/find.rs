@@ -6,9 +6,9 @@
 //!
 //! The list draws only the rows on screen, so find searches the thread's
 //! rows as data and marks a row's text when the row is drawn.
-//! [`crate::conversation`] keeps the rows and gives them to
-//! [`Find::read_rows`]; the thread view brings the selected match into view
-//! and loads the older pages while a query is typed.
+//! [`crate::conversation`] keeps the rows, gives them to
+//! [`Find::read_rows`], brings the selected match into view and loads the
+//! older pages while a query is typed.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -28,25 +28,12 @@ use tern_ui::look::{self, Lucide};
 
 use crate::chip_text::{self, ChipText};
 use crate::code_block::CodeFind;
+use crate::conversation::{Host, finding};
 use crate::find_marks::{self, Marks, RowMarks};
 use crate::text::{t, text};
 
 /// The bar's width, upstream's `--thread-details-panel-width`.
 const BAR_WIDTH: Pixels = px(280.);
-
-/// The view find is open in: it searches again as the query changes, moves
-/// between the matches and closes find.
-pub trait Host: Sized + 'static {
-    /// Searches for the query as it is now typed.
-    fn find_typed(&mut self, cx: &mut Context<Self>);
-
-    /// Selects the match `delta` after the selected one and brings it into
-    /// view.
-    fn find_step(&mut self, delta: isize, cx: &mut Context<Self>);
-
-    /// Closes find and takes its marks off the rows.
-    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>);
-}
 
 /// Find, open over the conversation.
 pub struct Find {
@@ -104,8 +91,10 @@ impl Find {
                 .validate(|text, _| text.chars().count() <= find::QUERY_MAX_LENGTH)
         });
         let events = cx.subscribe(&input, |view, _, event: &InputEvent, cx| match event {
-            InputEvent::Change => view.find_typed(cx),
-            InputEvent::PressEnter { shift, .. } => view.find_step(if *shift { -1 } else { 1 }, cx),
+            InputEvent::Change => finding::typed(view, cx),
+            InputEvent::PressEnter { shift, .. } => {
+                finding::step(view, if *shift { -1 } else { 1 }, cx)
+            }
             _ => {}
         });
         Self {
@@ -409,11 +398,11 @@ pub fn bar<V: Host>(
                 )
                 .child(
                     button("find-previous", Lucide::ChevronUp, t.find_previous)
-                        .on_click(cx.listener(|view, _, _, cx| view.find_step(-1, cx))),
+                        .on_click(cx.listener(|view, _, _, cx| finding::step(view, -1, cx))),
                 )
                 .child(
                     button("find-next", Lucide::ChevronDown, t.find_next)
-                        .on_click(cx.listener(|view, _, _, cx| view.find_step(1, cx))),
+                        .on_click(cx.listener(|view, _, _, cx| finding::step(view, 1, cx))),
                 )
                 .child(
                     look::icon_button("find-close", Lucide::X, t.find_close)

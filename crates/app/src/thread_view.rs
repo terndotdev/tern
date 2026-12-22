@@ -34,7 +34,7 @@ use tern_ui::text;
 pub use tern_composer_view::catalog::{CatalogSource, CommandCatalog};
 use tern_conversation_view::blank::{self, Blank};
 use tern_conversation_view::changes as changes_card;
-use tern_conversation_view::conversation::{self, Conversation};
+use tern_conversation_view::conversation::{self, Conversation, finding};
 use tern_conversation_view::images;
 use tern_conversation_view::question_banner;
 use tern_conversation_view::rows::Row;

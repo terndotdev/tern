@@ -8,9 +8,11 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 use tern_l10n::Locale;
-use tern_protocol::ids::{ScheduledTaskId, ThreadId, TurnItemId};
+use tern_protocol::ids::{MessageId, ScheduledTaskId, ThreadId, TurnItemId};
+use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage};
 
-use super::{Conversation, Given, Host, toggle_step};
+use super::{Conversation, Given, Host, finding, older_page, toggle_step};
+use crate::find::Find;
 use crate::images::{ImageHost, Items, SentImages};
 use crate::steps::Need;
 use crate::{chip_text, user_messages};
@@ -45,6 +47,7 @@ impl Host for View {
             changes: |_| Default::default(),
         };
         self.conversation.read::<Self>(given, cx);
+        finding::refresh(self, cx);
     }
 
     fn fetch_older(&mut self, cursor: String, _: &mut Context<Self>) {
@@ -53,6 +56,10 @@ impl Host for View {
 
     fn fetch_step(&mut self, item: TurnItemId, need: Need, _: &mut Context<Self>) {
         self.asked.push(format!("{need:?} {}", item.0));
+    }
+
+    fn close_find(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.conversation.drop_find();
     }
 }
 
@@ -144,6 +151,18 @@ fn item(position: usize, id: &str, content: Value) -> Value {
     })
 }
 
+fn asked(position: usize, id: &str, text: &str) -> Value {
+    let content = json!({
+        "type": "user_message", "messageId": id, "inputIntent": "turn_start", "text": text,
+    });
+    item(position, id, content)
+}
+
+fn answered(position: usize, id: &str, text: &str) -> Value {
+    let content = json!({ "type": "assistant_message", "messageId": id, "text": text });
+    item(position, id, content)
+}
+
 /// A view of the thread that holds `items`, with older rows before `cursor`.
 fn view<'a>(
     items: Vec<Value>,
@@ -173,6 +192,115 @@ fn view<'a>(
     (view, cx)
 }
 
+fn open_find(view: &Entity<View>, query: &str, message: Option<&str>, cx: &mut VisualTestContext) {
+    let message = message.map(|message| MessageId(message.into()));
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            finding::open_at(view, query.into(), message, window, cx)
+        })
+    });
+    cx.run_until_parked();
+}
+
+fn older(
+    view: &Entity<View>,
+    cursor: &str,
+    page: Result<(Vec<Value>, Option<&str>), &str>,
+    cx: &mut VisualTestContext,
+) {
+    let page = page
+        .map(|(items, next)| ThreadHistoryPage {
+            items: items
+                .into_iter()
+                .map(|item| serde_json::from_value::<ProjectedTurnItem>(item).unwrap())
+                .collect(),
+            next_cursor: next.map(str::to_owned),
+            has_more_history: next.is_some(),
+        })
+        .map_err(str::to_owned);
+    view.update(cx, |view, cx| older_page(view, cursor, page, cx));
+    cx.run_until_parked();
+}
+
+/// The row of the match selected.
+fn selected(view: &Entity<View>, cx: &mut VisualTestContext) -> Option<String> {
+    view.read_with(cx, |view, _| {
+        let find = view.conversation.find.as_ref()?;
+        Find::hit_row(find).map(|(row, _)| row.to_string())
+    })
+}
+
+fn asked_for(view: &Entity<View>, cx: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(cx, |view, _| view.asked.clone())
+}
+
+#[gpui_kit::test]
+fn find_opened_at_a_message_waits_for_the_page_that_holds_it(cx: &mut TestAppContext) {
+    let newest = vec![answered(9, "new", "The totals are done.")];
+    let (view, cx) = view(newest, Some("c1"), cx);
+    open_find(&view, "totals", Some("old"), cx);
+    assert_eq!(asked_for(&view, cx), ["c1"]);
+    // A page without the message is not the one it was opened at.
+    older(
+        &view,
+        "c1",
+        Ok((vec![asked(5, "mid", "Which totals?")], Some("c2"))),
+        cx,
+    );
+    assert_eq!(asked_for(&view, cx), ["c1", "c2"]);
+    let waits = |view: &View| view.conversation.find.as_ref().unwrap().start().is_some();
+    assert!(view.read_with(cx, |view, _| waits(view)));
+
+    older(
+        &view,
+        "c2",
+        Ok((vec![asked(0, "old", "Sum the totals")], None)),
+        cx,
+    );
+    assert_eq!(selected(&view, cx).as_deref(), Some("old"));
+    assert!(!view.read_with(cx, |view, _| waits(view)));
+}
+
+#[gpui_kit::test]
+fn find_goes_on_from_the_rows_it_has_once_a_page_fails(cx: &mut TestAppContext) {
+    let newest = vec![answered(9, "new", "The totals are done.")];
+    let (view, cx) = view(newest, Some("c1"), cx);
+    open_find(&view, "totals", Some("old"), cx);
+    older(&view, "c1", Err("offline"), cx);
+    // It does not ask again by itself, and stops waiting for the message.
+    assert_eq!(asked_for(&view, cx), ["c1"]);
+    assert_eq!(selected(&view, cx).as_deref(), Some("new"));
+}
+
+#[gpui_kit::test]
+fn what_hides_the_selected_match_opens(cx: &mut TestAppContext) {
+    let items = vec![
+        asked(0, "u1", "Clamp it"),
+        answered(1, "note", "The helper is in math.ts."),
+        answered(2, "a1", "Done."),
+    ];
+    let (view, cx) = view(items, None, cx);
+    let rows = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            let rows = view.conversation.rows().iter();
+            rows.map(|row| row.id().to_string()).collect::<Vec<_>>()
+        })
+    };
+    // The finished turn folds the note.
+    assert_eq!(rows(cx), ["u1", "turn-run-1", "a1"]);
+    open_find(&view, "helper", None, cx);
+    assert_eq!(rows(cx), ["u1", "turn-run-1", "note", "a1"]);
+    assert_eq!(selected(&view, cx).as_deref(), Some("note"));
+
+    // A folded or long message of the user's opens in full.
+    open_find(&view, "clamp", None, cx);
+    view.read_with(cx, |view, _| {
+        let expanded = &view.conversation.expanded;
+        assert!(expanded.contains("u1") && expanded.contains("full-u1"));
+        assert!(!expanded.contains("note"));
+    });
+}
+
 #[gpui_kit::test]
 fn a_step_is_fetched_the_first_time_it_opens(cx: &mut TestAppContext) {
     let content = json!({ "type": "command_execution", "input": "cargo test", "exitCode": 0 });
@@ -182,8 +310,6 @@ fn a_step_is_fetched_the_first_time_it_opens(cx: &mut TestAppContext) {
             toggle_step(view, "c1".into(), Need::Fetch, 0, cx)
         });
     }
-    view.read_with(cx, |view, _| {
-        assert_eq!(view.asked, ["Fetch c1"]);
-        assert!(view.conversation.expanded.contains("c1"));
-    });
+    assert_eq!(asked_for(&view, cx), ["Fetch c1"]);
+    assert!(view.read_with(cx, |view, _| view.conversation.expanded.contains("c1")));
 }

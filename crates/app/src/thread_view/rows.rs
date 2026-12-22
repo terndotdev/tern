@@ -47,7 +47,7 @@ impl ThreadView {
         self.conversation.read::<Self>(given, cx);
         self.load_sent_images(cx);
         self.load_pages(cx);
-        self.find_refresh(cx);
+        finding::refresh(self, cx);
     }
 
     /// Sets the thread's folder, which step labels show paths relative to
@@ -92,11 +92,7 @@ impl ThreadView {
             return;
         }
         let _span = crate::perf::span("older page");
-        let failed = result.is_err();
         conversation::older_page(self, cursor, result, cx);
-        if failed {
-            self.find_refresh(cx);
-        }
     }
 
     /// Adds a frame of a running command's output.
@@ -157,6 +153,10 @@ impl conversation::Host for ThreadView {
                 _ => ThreadViewEvent::FollowOutput(thread, item),
             });
         }
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        ThreadView::close_find(self, window, cx);
     }
 }
 

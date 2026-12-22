@@ -20,14 +20,12 @@ use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use serde_json::{Value, json};
-use tern_conversation::Author;
 use tern_conversation::file_links::{self, LinkItem};
 use tern_conversation::mcp::MutedNotices;
-use tern_conversation_view::conversation::{self, Conversation, Given};
-use tern_conversation_view::find::{self, Find};
+use tern_conversation_view::conversation::{self, Conversation, Given, finding};
 use tern_conversation_view::images::{ImageHost, Items, SentImages};
 use tern_conversation_view::message_menu::{self, MessageTarget};
-use tern_conversation_view::rows::{self, Changes, Row};
+use tern_conversation_view::rows::{self, Changes};
 use tern_conversation_view::steps::{self, Need};
 use tern_conversation_view::user_messages::{self, ScheduleLabels};
 use tern_conversation_view::{answers, approvals, changes, chip_text, older, testing, turns};
@@ -38,9 +36,6 @@ use tern_protocol::thread::{
     ApprovalDecision, McpStartupFailure, ThreadProjection, ThreadStreamItem,
 };
 use tern_ui::text;
-
-/// How far below the top the selected match's row lands, clear of the bar.
-const MARGIN: Pixels = px(96.);
 
 /// The conversation's items, in the order they came.
 fn items() -> Vec<Value> {
@@ -223,51 +218,7 @@ impl Example {
     }
 
     fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.conversation.find = Some(Find::new(window, cx));
-        conversation::Host::set_rows(self, cx);
-        if let Some(find) = &mut self.conversation.find {
-            find.set_query("clamp".to_owned(), None, window, cx);
-            find.focus(window, cx);
-        }
-        self.search(cx);
-    }
-
-    fn search(&mut self, cx: &mut Context<Self>) {
-        if let Some(find) = &mut self.conversation.find {
-            find.search(None, cx);
-        }
-        self.show_hit(cx);
-        cx.notify();
-    }
-
-    /// Opens what hides the selected match, its turn or its long message,
-    /// and scrolls to its row.
-    fn show_hit(&mut self, cx: &mut Context<Self>) {
-        let Some((id, turn)) = self.conversation.find.as_ref().and_then(Find::hit_row) else {
-            return;
-        };
-        if let Some(turn) = turn.cloned()
-            && self.conversation.open_turn(turn)
-        {
-            conversation::Host::set_rows(self, cx);
-        }
-        let rows = self.conversation.rows();
-        let Some(index) = rows.iter().position(|row| row.id() == &id) else {
-            return;
-        };
-        if matches!(
-            &rows[index],
-            Row::Message {
-                author: Author::User,
-                ..
-            }
-        ) {
-            self.conversation.open_message(index, cx);
-        }
-        self.conversation.scroller().update(cx, |scroller, cx| {
-            scroller.scroll_to_item_below(index, MARGIN, cx);
-        });
-        cx.notify();
+        finding::open_at(self, "clamp".to_owned(), None, window, cx);
     }
 }
 
@@ -293,9 +244,7 @@ impl conversation::Host for Example {
             changes: turn_changes,
         };
         self.conversation.read::<Self>(given, cx);
-        if let Some(find) = &mut self.conversation.find {
-            find.refresh(cx);
-        }
+        finding::refresh(self, cx);
     }
 
     // The snapshot holds the whole thread, and the items all their details,
@@ -303,19 +252,6 @@ impl conversation::Host for Example {
     fn fetch_older(&mut self, _: String, _: &mut Context<Self>) {}
 
     fn fetch_step(&mut self, _: TurnItemId, _: Need, _: &mut Context<Self>) {}
-}
-
-impl find::Host for Example {
-    fn find_typed(&mut self, cx: &mut Context<Self>) {
-        self.search(cx);
-    }
-
-    fn find_step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let find = self.conversation.find.as_mut();
-        if find.is_some_and(|find| find.step(delta)) {
-            self.show_hit(cx);
-        }
-    }
 
     fn close_find(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.conversation.drop_find();
