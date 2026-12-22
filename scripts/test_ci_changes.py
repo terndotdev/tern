@@ -174,13 +174,24 @@ class Rules(unittest.TestCase):
         for path in (
             "scripts/protocol-ts.py",
             "scripts/test_protocol_ts.py",
-            "web/src/protocol/generated.ts",
         ):
             with self.subTest(path=path):
                 self.assertEqual(ci_changes.needs_of(path), {"lint"})
         for path in ("protocol.txt", "server-wire.txt"):
             with self.subTest(path=path):
                 self.assertIn("lint", ci_changes.needs_of(f"crates/protocol/schema/{path}"))
+
+    def test_web_build_includes_generated_types_and_their_schema(self):
+        for path in ("web/src/main.tsx", "web/package-lock.json", "assets/icons/tern-dark.svg"):
+            selection = ci_changes.select([path], fake_graph)
+            self.assertEqual(ci_changes.job_names(selection), ["web"])
+            self.assertEqual(dict(ci_changes.outputs(selection, fake_graph))["web"], "true")
+        self.assertEqual(ci_changes.needs_of("web/src/protocol/generated.ts"), {"web", "lint"})
+        for path in ("protocol.txt", "server-wire.txt"):
+            needs = ci_changes.needs_of(f"crates/protocol/schema/{path}")
+            self.assertEqual(needs, {"web", "lint", "crate"})
+        self.assertFalse(ci_changes.select(["docs/web.md"], fake_graph)["web"])
+        self.assertTrue(ci_changes.everything(fake_graph)["web"])
 
     def test_the_scripts_tests_run_in_lint(self):
         self.assertEqual(ci_changes.needs_of("scripts/test_ci_changes.py"), {"lint"})

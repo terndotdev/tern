@@ -45,6 +45,7 @@ jobs:
     outputs:
       lint: ${{ steps.jobs.outputs.lint }}
       bridge: ${{ steps.jobs.outputs.bridge }}
+      web: ${{ steps.jobs.outputs.web }}
       macos: ${{ steps.jobs.outputs.macos }}
       node: ${{ steps.jobs.outputs.node }}
       client: ${{ steps.jobs.outputs.client }}
@@ -281,6 +282,24 @@ jobs:
       - if: needs.changes.outputs.windows-node == 'true'
         run: ./scripts/ci-rust.sh node "$CRATES"
 
+  web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
   # tern's Claude adapter (bridge/), with its pinned packages and no
   # upstream: it type checks and its tests pass, it packs with exactly the
   # files it should and no Claude Agent SDK and answers its handshake with and
@@ -324,7 +343,7 @@ jobs:
   # reports "cancelled". The read-only classifier needs the exact GitHub
   # annotation, so an ordinary cancellation cannot request another runner.
   macos-recovery:
-    needs: [changes, lint, server, client-clippy, client-test, macos, windows-client-clippy, windows-client-test, windows-server, bridge]
+    needs: [changes, lint, server, client-clippy, client-test, macos, windows-client-clippy, windows-client-test, windows-server, bridge, web]
     if: >-
       !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' &&
       needs.changes.result == 'success' && needs.changes.outputs.pull-head != '' &&
@@ -336,7 +355,8 @@ jobs:
       contains(fromJSON('["success","skipped"]'), needs.windows-client-clippy.result) &&
       contains(fromJSON('["success","skipped"]'), needs.windows-client-test.result) &&
       contains(fromJSON('["success","skipped"]'), needs.windows-server.result) &&
-      contains(fromJSON('["success","skipped"]'), needs.bridge.result)
+      contains(fromJSON('["success","skipped"]'), needs.bridge.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.web.result)
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -375,7 +395,7 @@ jobs:
   # The one required status: every job the change needs passed, and the
   # ones it does not need were skipped.
   check:
-    needs: [changes, lint, server, client-clippy, client-test, macos, windows-client-clippy, windows-client-test, windows-server, bridge, macos-recovery, macos-retry]
+    needs: [changes, lint, server, client-clippy, client-test, macos, windows-client-clippy, windows-client-test, windows-server, bridge, web, macos-recovery, macos-retry]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
