@@ -25,6 +25,7 @@ use tokio::sync::broadcast;
 
 use super::{secrets, settings_secrets};
 
+mod google;
 mod mcp_servers;
 mod model_options;
 pub mod new_thread_defaults;
@@ -354,6 +355,14 @@ impl Settings {
     ) -> Result<Value, Value> {
         let _writing = self.writing.lock().await;
         let _commit = self.lock_commit()?;
+        self.update_locked(input, github_session)
+    }
+
+    fn update_locked(
+        &self,
+        input: UpdateInput,
+        github_session: Option<Option<&str>>,
+    ) -> Result<Value, Value> {
         // Read again first, so an edit made on disk since is kept.
         let file = read(&self.path);
         let mut file = file.map_err(|cause| self.error("read-file", Some(cause), None))?;
