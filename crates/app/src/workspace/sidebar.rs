@@ -16,6 +16,7 @@ use tern_sidebar_view::card::{
 };
 use tern_sidebar_view::hover_card::{AgentModel, ThreadHover, branch_label, thread_hover_card};
 use tern_ui::hover_card::{HoverCard, OnRest, hover_card_on};
+use tern_ui::resize::{NoDragImage, column_edge};
 
 use super::*;
 
@@ -296,11 +297,9 @@ impl Workspace {
     ) -> Stateful<Div> {
         let width = self.sidebar_width(window, cx);
         let dragging = self.dragged_sidebar_width.is_some();
-        right_panel::resize_edge("sidebar-edge", dragging, cx)
+        column_edge("sidebar-edge", dragging, cx)
             .left(px(width - 3.))
-            .on_drag(SidebarResize, |_, _, _, cx| {
-                cx.new(|_| right_panel::NoDragImage)
-            })
+            .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| NoDragImage))
             .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                 if event.click_count() == 2 {
                     this.dragged_sidebar_width = None;
