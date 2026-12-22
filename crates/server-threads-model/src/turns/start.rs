@@ -6,7 +6,9 @@
 //! input and operation, and the note that tells the model who sent a message
 //! (`withMessageSenderNote`); with a Resume the provider takes as its own, the message the server
 //! looks at before the turn, the native thread an account command targets, the side chat's
-//! context a run carries or retires, and which failed resume moves to a fresh session.
+//! context a run carries or retires, how the session gets the provider thread (`load`), what a
+//! thread's MCP session is prepared from (`McpFacts`), and which failed resume moves to a fresh
+//! session.
 //! `tern-server-threads`' `turns::start` reads the run's records, opens the session, calls the
 //! adapter and writes what comes back.
 
@@ -40,6 +42,153 @@ fn native_id(thread: &Map<String, Value>) -> Option<&str> {
         .get("nativeThreadRef")
         .and_then(|reference| reference.get("nativeId"))
         .and_then(Value::as_str)
+}
+
+/// Whether the start effect still has this run to start: it waits for its turn, on this thread.
+pub fn startable(run: &Map<String, Value>, thread_id: &str) -> bool {
+    text(run, "status") == "starting" && text(run, "threadId") == thread_id
+}
+
+/// Whether the run a write is for is current (`writeIfRunCurrent`): stored in `status` with the
+/// attempt `attempt_id` active. `stored` is its status and active attempt, when it is stored.
+pub fn is_current(stored: Option<(&str, Option<&str>)>, status: &str, attempt_id: &str) -> bool {
+    stored == Some((status, Some(attempt_id)))
+}
+
+/// The runtime policy a thread's turn runs with: its modes, in the folder `cwd`. The tracked
+/// folders it reaches are added as `workspace` when it has any.
+pub fn runtime_policy(thread: &Map<String, Value>, cwd: &str) -> Value {
+    json!({
+        "runtimeMode": thread["runtimeMode"],
+        "interactionMode": thread["interactionMode"],
+        "cwd": cwd,
+    })
+}
+
+/// The place in its checkpoint scope of the baseline a run's turn starts from: the state the run
+/// before it left.
+pub fn baseline_ordinal(run: &Map<String, Value>) -> i64 {
+    (run["ordinal"].as_i64().unwrap_or(1) - 1).max(0)
+}
+
+/// How the session gets the provider thread a turn runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Load<'a, R, F> {
+    /// The fresh one a recovery already started.
+    Recovered(&'a R),
+    /// The session holds it as the turn needs it.
+    Held,
+    /// Forked from another thread's native conversation (`forkThread`).
+    Fork(&'a F),
+    /// The provider starts its first native conversation (`ensureThread`).
+    Ensure,
+    /// The provider loads its native conversation again (`resumeThread`).
+    Resume,
+}
+
+/// How the session gets the provider thread: a recovery's fresh one first, then the one it holds
+/// (`held`), then a fork's, else a new native conversation or the stored one's.
+pub fn load<'a, R, F>(
+    recovered: Option<&'a R>,
+    held: bool,
+    fork: Option<&'a F>,
+    provider_thread: &Map<String, Value>,
+) -> Load<'a, R, F> {
+    if let Some(recovered) = recovered {
+        Load::Recovered(recovered)
+    } else if held {
+        Load::Held
+    } else if let Some(fork) = fork {
+        Load::Fork(fork)
+    } else if provider_thread["nativeThreadRef"].is_null() {
+        Load::Ensure
+    } else {
+        Load::Resume
+    }
+}
+
+/// What the session is sent for a provider thread without a native conversation (`ensureThread`),
+/// without the thread's title when it has none.
+pub fn ensure_input(
+    thread: &Map<String, Value>,
+    provider_thread: &Map<String, Value>,
+    session_id: &str,
+    model_selection: &Value,
+    runtime_policy: &Value,
+) -> Value {
+    let mut input = json!({
+        "threadId": text(thread, "id"),
+        "title": thread["title"],
+        "modelSelection": model_selection,
+        "runtimePolicy": runtime_policy,
+        "providerSessionId": session_id,
+        "existingProviderThread": provider_thread,
+    });
+    if input["title"].is_null()
+        && let Some(input) = input.as_object_mut()
+    {
+        input.shift_remove("title");
+    }
+    input
+}
+
+/// What the session is sent to load a native conversation again (`resumeThread`).
+pub fn resume_input(
+    thread_id: &str,
+    provider_thread: &Map<String, Value>,
+    model_selection: &Value,
+    runtime_policy: &Value,
+) -> Value {
+    json!({
+        "providerThread": provider_thread,
+        "threadId": thread_id,
+        "modelSelection": model_selection,
+        "runtimePolicy": runtime_policy,
+    })
+}
+
+/// The provider thread a native fork made, which must name its native conversation.
+pub fn forked_thread(answer: &Value) -> Result<Map<String, Value>, String> {
+    answer
+        .as_object()
+        .filter(|_| answer["nativeThreadRef"]["nativeId"].is_string())
+        .cloned()
+        .ok_or_else(|| "Codex returned an invalid forked thread.".to_owned())
+}
+
+/// What a thread's MCP session is prepared from (`agentAccessSettings`, `prepareMcpSession`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpFacts {
+    pub project_id: Option<String>,
+    pub tool_overrides: Option<Value>,
+    /// The thread is another's subagent.
+    pub subagent: bool,
+}
+
+impl McpFacts {
+    pub fn of(thread: &Value) -> Self {
+        Self {
+            project_id: thread["projectId"].as_str().map(str::to_owned),
+            tool_overrides: thread
+                .get("toolOverrides")
+                .filter(|value| !value.is_null())
+                .cloned(),
+            subagent: thread["lineage"]["relationshipToParent"] == "subagent",
+        }
+    }
+}
+
+/// Whether a provider with these capabilities waits for background work through its tools.
+pub fn waits_in_background(capabilities: &Value) -> bool {
+    capabilities["tools"]["supportsBackgroundWait"] == true
+}
+
+/// The failure an adapter's error describes (`providerFailure`), such as a usage limit.
+pub fn described_failure(data: Option<&Value>) -> Option<Value> {
+    data?
+        .get("providerFailure")
+        .filter(|failure| failure.is_object())
+        .cloned()
 }
 
 /// How `settle_before_start` settles a run.
@@ -243,6 +392,20 @@ pub fn command_settle(target: CommandTarget<'_>, command: Command<'_>) -> Settle
                 ("exitCode", json!(0)),
             ],
         ),
+    }
+}
+
+/// The settle of a message a provider's prompt command looked at (`handled`): the sign-out it
+/// made or failed to make, or `None` when the provider takes the message as a turn.
+pub fn prompt_command_settle(
+    target: CommandTarget<'_>,
+    handled: &Result<bool, String>,
+    user_text: &str,
+) -> Option<Settle> {
+    match handled {
+        Err(detail) => Some(command_settle(target, Command::SignOutFailed(detail))),
+        Ok(true) => Some(command_settle(target, Command::SignedOut(user_text))),
+        Ok(false) => None,
     }
 }
 

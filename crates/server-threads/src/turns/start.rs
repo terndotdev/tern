@@ -23,16 +23,19 @@ use tern_server_provider::failure::{
     ProviderFailureInput, make_provider_failure, terminal_failure,
 };
 use tern_server_provider::{AdapterError, Operation};
+use tern_server_threads_model::turns::handoff::OwnHistory;
 use tern_server_threads_model::turns::start::{
-    Command, CommandTarget, FailureOf, PendingContext, PromptFacts, RESUME_UNSUPPORTED,
-    ResumeFailure, Running, RunningEvents, RunningFacts, Settle, SettleFacts, SideChat, TurnFacts,
-    TurnOperation, Usage, attached, budget_text, carry_missed, command_settle,
-    compacts_empty_thread, compacts_without_history, empty_compaction, failed_start_terminal,
-    handoff_usage, latest_measured, load_key, manual_resume, may_answer_itself, open_input,
-    opens_fresh_session, prompt, recovers_resume_failure, resume_unsupported,
-    resume_unsupported_settle, retired_side_chat, running, running_events, sent_by_person,
-    session_driver, settle_events, side_chat, side_chat_context, side_chat_delivered,
-    start_failure, turn_input, turn_operation, windowed_usage,
+    Command, CommandTarget, FailureOf, Load, McpFacts, PendingContext, PromptFacts,
+    RESUME_UNSUPPORTED, ResumeFailure, Running, RunningEvents, RunningFacts, Settle, SettleFacts,
+    SideChat, TurnFacts, TurnOperation, Usage, attached, baseline_ordinal, budget_text,
+    carry_missed, command_settle, compacts_empty_thread, compacts_without_history,
+    described_failure, empty_compaction, ensure_input, failed_start_terminal, forked_thread,
+    handoff_usage, is_current, latest_measured, load, load_key, manual_resume, may_answer_itself,
+    open_input, opens_fresh_session, prompt, prompt_command_settle, recovers_resume_failure,
+    resume_input, resume_unsupported, resume_unsupported_settle, retired_side_chat, running,
+    running_events, runtime_policy, sent_by_person, session_driver, settle_events, side_chat,
+    side_chat_context, side_chat_delivered, start_failure, startable, turn_input, turn_operation,
+    waits_in_background, windowed_usage,
 };
 
 pub(super) use tern_server_threads_model::turns::start::with_sender_note;
@@ -88,7 +91,7 @@ fn read(
     let Some(run) = payload(transaction, "runs", "run_id", run_id)? else {
         return Ok(None);
     };
-    if text(&run, "status") != "starting" || text(&run, "threadId") != thread_id {
+    if !startable(&run, thread_id) {
         return Ok(None);
     }
     let Some(Ok(thread)) = thread::read(transaction, thread_id)? else {
@@ -202,9 +205,10 @@ pub(super) fn run_current(
         )?
         .query_row([run_id, thread_id], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
-    Ok(current.is_some_and(|(stored, attempt)| {
-        stored == status && attempt.as_deref() == Some(attempt_id)
-    }))
+    let current = current
+        .as_ref()
+        .map(|(stored, attempt)| (stored.as_str(), attempt.as_deref()));
+    Ok(is_current(current, status, attempt_id))
 }
 
 /// Writes `events` as one write: positions, rows, then the touches and projected sequence.
@@ -367,11 +371,7 @@ impl Turns {
         let compact = super::commands::is_compaction(&user_text, &attachments);
         let slash_command = super::commands::is_slash_command_message(&user_text);
         let stores = self.thread_stores(&context.thread).map_err(Failure::from)?;
-        let mut runtime_policy = json!({
-            "runtimeMode": context.thread["runtimeMode"],
-            "interactionMode": context.thread["interactionMode"],
-            "cwd": context.cwd,
-        });
+        let mut runtime_policy = runtime_policy(&context.thread, &context.cwd);
         if let Some(workspace) = runtime_workspace(&self.checkpoints, &stores).await {
             runtime_policy["workspace"] = workspace;
         }
@@ -384,7 +384,7 @@ impl Turns {
             let side_chat = thread.is_none();
             let input = crate::vcs::checkpoints::BaselineInput {
                 scope: context.scope.clone(),
-                ordinal_within_scope: (context.run["ordinal"].as_i64().unwrap_or(1) - 1).max(0),
+                ordinal_within_scope: baseline_ordinal(&context.run),
                 source_ordinal_within_scope: None,
                 thread,
                 stores: crate::vcs::checkpoints::folders::ThreadStores::from_value(
@@ -496,59 +496,53 @@ impl Turns {
                 .map_err(|_| "The loaded provider thread registry is poisoned. Restart the server before retrying.".to_owned())?
                 .get(&thread_id)
                 == Some(&wanted);
-        let loaded = if let Some((replacement, _)) = &recovery {
-            replacement.clone()
-        } else if already_loaded {
-            context.provider_thread.clone()
-        } else if let Some(fork) = &native_fork {
-            let forked = session
+        let source = load(
+            recovery.as_ref(),
+            already_loaded,
+            native_fork.as_ref(),
+            &context.provider_thread,
+        );
+        let loaded = match source {
+            Load::Recovered((replacement, _)) => replacement.clone(),
+            Load::Held => context.provider_thread.clone(),
+            Load::Fork(fork) => {
+                let forked = session
+                    .runtime
+                    .run(
+                        Operation::ForkThread,
+                        fork.input(&thread_id, &model_selection, &runtime_policy),
+                    )
+                    .await
+                    .map_err(|error| NotStarted::of("fork the provider thread", &error))?;
+                forked_thread(&forked).map_err(Failure::from)?
+            }
+            Load::Ensure => session
                 .runtime
                 .run(
-                    Operation::ForkThread,
-                    fork.input(&thread_id, &model_selection, &runtime_policy),
+                    Operation::EnsureThread,
+                    ensure_input(
+                        &context.thread,
+                        &context.provider_thread,
+                        &session.id,
+                        &model_selection,
+                        &runtime_policy,
+                    ),
                 )
-                .await
-                .map_err(|error| NotStarted::of("fork the provider thread", &error))?;
-            forked
-                .as_object()
-                .cloned()
-                .filter(|thread| thread["nativeThreadRef"]["nativeId"].is_string())
-                .ok_or_else(|| {
-                    Failure::from("Codex returned an invalid forked thread.".to_owned())
-                })?
-        } else if context.provider_thread["nativeThreadRef"].is_null() {
-            let mut input = json!({
-                "threadId": thread_id,
-                "title": context.thread["title"],
-                "modelSelection": model_selection,
-                "runtimePolicy": runtime_policy,
-                "providerSessionId": session.id,
-                "existingProviderThread": context.provider_thread,
-            });
-            if input["title"].is_null()
-                && let Some(input) = input.as_object_mut()
-            {
-                input.shift_remove("title");
-            }
-            session
-                .runtime
-                .run(Operation::EnsureThread, input)
                 .await
                 .map_err(|error| NotStarted::of("ensure a provider thread", &error))?
                 .as_object()
                 .cloned()
-                .unwrap_or_default()
-        } else {
-            match session
+                .unwrap_or_default(),
+            Load::Resume => match session
                 .runtime
                 .run(
                     Operation::ResumeThread,
-                    json!({
-                        "providerThread": context.provider_thread,
-                        "threadId": thread_id,
-                        "modelSelection": model_selection,
-                        "runtimePolicy": runtime_policy,
-                    }),
+                    resume_input(
+                        &thread_id,
+                        &context.provider_thread,
+                        &model_selection,
+                        &runtime_policy,
+                    ),
                 )
                 .await
             {
@@ -577,7 +571,7 @@ impl Turns {
                 Err(error) => {
                     return Err(NotStarted::of("resume a provider thread", &error).into());
                 }
-            }
+            },
         };
         session
             .loaded
@@ -615,9 +609,7 @@ impl Turns {
             side_chat: side_chat_handoff.is_some(),
             recovery: recovery.is_some(),
             restart_note: !context.restart_note.is_empty(),
-            missed: missed
-                .as_ref()
-                .is_some_and(|missed| !missed.items.is_empty() || !missed.attachments.is_empty()),
+            missed: missed.as_ref().is_some_and(|missed| !missed.is_empty()),
         };
         if resume_unsupported(
             context.resume,
@@ -777,25 +769,20 @@ impl Turns {
         if let Some(missed) = missed {
             if !missed.items.is_empty() {
                 let created_at = iso(Timestamp::now().as_millisecond());
-                let provider_thread_id_str = text(&context.provider_thread, "id");
-                let prepared =
-                    super::handoff::prepare_provider_handoff(super::handoff::PrepareInput {
+                let prepared = super::handoff::prepare_provider_handoff(
+                    OwnHistory {
                         thread_id: &thread_id,
-                        source_thread_id: None,
-                        target_run_id: &run_id,
-                        transfer_type: None,
-                        transfer_id: None,
-                        from_provider_thread_ids: vec![provider_thread_id_str.to_owned()],
-                        to_provider_thread_id: provider_thread_id_str,
-                        from_provider_instance_id: &instance_id,
-                        to_provider_instance_id: &instance_id,
-                        covered_from: missed.from,
-                        covered_to: missed.to,
-                        strategy: "delta_since_target_last_seen",
+                        run_id: &run_id,
+                        provider_thread_id: text(&context.provider_thread, "id"),
+                        from_instance: &instance_id,
+                        to_instance: &instance_id,
+                        covered: (missed.from, missed.to),
                         runs: &missed.runs,
                         items: &missed.items,
                         created_at: &created_at,
-                    });
+                    }
+                    .retry(),
+                );
                 handoffs.push(prepared.handoff);
             }
             // Missed images ride on the prompt, as history delivery is text only.
@@ -880,7 +867,9 @@ impl Turns {
                 )
                 .await
                 .map(|_| ())
-                .map_err(|error| described(&error).unwrap_or_else(|| failure(&error.to_string()))),
+                .map_err(|error| {
+                    described_failure(error.data()).unwrap_or_else(|| failure(&error.to_string()))
+                }),
             Err(unsupported) => Err(failure(unsupported)),
         };
         if let Err(failure) = started {
@@ -1023,14 +1012,14 @@ impl Turns {
             && adapter
                 .capabilities(instance_id)
                 .await
-                .is_ok_and(|capabilities| capabilities["tools"]["supportsBackgroundWait"] == true);
-        let prepared = facts.as_ref().and_then(|(project, _, subagent)| {
+                .is_ok_and(|capabilities| waits_in_background(&capabilities));
+        let prepared = facts.as_ref().and_then(|facts| {
             self.mcp.prepare(&crate::mcp::Prepare {
                 thread_id: &thread_id,
                 provider_instance_id: instance_id,
-                subagent: *subagent,
+                subagent: facts.subagent,
                 background_wait,
-                device: crate::mcp::device_tools(&self.settings(), project.as_deref()),
+                device: crate::mcp::device_tools(&self.settings(), facts.project_id.as_deref()),
                 mac_app: tern_server_devices::mac_app::enabled(&self.settings()),
             })
         });
@@ -1053,12 +1042,16 @@ impl Turns {
             runtime_policy,
             provider_thread,
         );
-        if let (Some(session), Some((project, overrides, _))) = (&prepared, facts) {
+        if let (Some(session), Some(facts)) = (&prepared, facts) {
             let settings = self.settings.clone();
             let mcp = self.mcp.clone();
             let tools = tokio::task::spawn_blocking(move || {
                 let resolved = settings.for_bridge(&settings.current());
-                mcp.provider_tools(&resolved, project.as_deref(), overrides.as_ref())
+                mcp.provider_tools(
+                    &resolved,
+                    facts.project_id.as_deref(),
+                    facts.tool_overrides.as_ref(),
+                )
             })
             .await
             .unwrap_or_else(|_| json!({"servers": [], "disabledSkills": []}));
@@ -1129,9 +1122,8 @@ impl Turns {
         Ok((session, true))
     }
 
-    /// What a thread's MCP session is prepared from: its project, its tool overrides and
-    /// whether it is a subagent (`agentAccessSettings`, `prepareMcpSession`).
-    async fn mcp_facts(&self, thread_id: &str) -> Option<(Option<String>, Option<Value>, bool)> {
+    /// What a thread's MCP session is prepared from (`turns::start::McpFacts`).
+    async fn mcp_facts(&self, thread_id: &str) -> Option<McpFacts> {
         let (db, thread_id) = (self.db.clone(), thread_id.to_owned());
         let payload = tokio::task::spawn_blocking(move || {
             db.read(|transaction| {
@@ -1149,14 +1141,7 @@ impl Turns {
         .ok()?
         .ok()??;
         let thread: Value = serde_json::from_str(&payload).ok()?;
-        Some((
-            thread["projectId"].as_str().map(str::to_owned),
-            thread
-                .get("toolOverrides")
-                .filter(|value| !value.is_null())
-                .cloned(),
-            thread["lineage"]["relationshipToParent"] == "subagent",
-        ))
+        Some(McpFacts::of(&thread))
     }
 
     /// `settleRunBeforeStart` for a turn that could not start: an error item, then the run, its
@@ -1243,16 +1228,10 @@ fn explain_failure(operation: &str, error: &AdapterError) -> String {
     error.explained()
 }
 
-/// The failure the adapter described for a turn that did not start.
-fn described(error: &AdapterError) -> Option<Value> {
-    let failure = error.data()?.get("providerFailure")?;
-    failure.is_object().then(|| failure.clone())
-}
-
 /// Whether a failed `ResumeThread` should recover in a fresh native session instead of failing the
 /// turn (`turns::start::recovers_resume_failure`, from what the adapter's error reports).
 fn should_recover_resume_failure(error: &AdapterError) -> bool {
-    let described = described(error);
+    let described = described_failure(error.data());
     recovers_resume_failure(&ResumeFailure {
         failed: matches!(
             error,
@@ -1408,13 +1387,7 @@ impl Turns {
             }
             None => Ok(false),
         };
-        if let Err(detail) = &handled {
-            return Ok(Some(command_settle(target, Command::SignOutFailed(detail))));
-        }
-        if handled == Ok(true) {
-            return Ok(Some(command_settle(target, Command::SignedOut(user_text))));
-        }
-        Ok(None)
+        Ok(prompt_command_settle(target, &handled, user_text))
     }
 }
 
@@ -1441,7 +1414,7 @@ impl NotStarted {
     pub(super) fn of(operation: &str, error: &AdapterError) -> Self {
         Self {
             message: explain_failure(operation, error),
-            failure: described(error),
+            failure: described_failure(error.data()),
         }
     }
 }
