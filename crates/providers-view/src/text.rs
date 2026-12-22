@@ -1433,9 +1433,9 @@ static KO_LIMITS: LimitsStrings = LimitsStrings {
     reset_answered: "서버가 재설정 요청을 처리했어요.",
     pace: |pace, standing| {
         let standing = match standing {
-            Standing::Ahead(points) => format!("{points}%p 더 썼어요."),
+            Standing::Ahead(points) => format!("{points}% 더 썼어요."),
             Standing::On => "적정 속도로 쓰고 있어요.".to_owned(),
-            Standing::Behind(points) => format!("{points}%p 덜 썼어요."),
+            Standing::Behind(points) => format!("{points}% 덜 썼어요."),
         };
         format!("지금 적정 사용량은 {pace}%예요. {standing}")
     },
