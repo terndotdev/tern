@@ -29,15 +29,13 @@ START_TIMEOUT = 120
 STOP_TIMEOUT = 20
 LISTENING = "tern-server listening on http://127.0.0.1:"
 
-# The C and C++ runtimes a dynamically linked MSVC program imports. An import
-# names its DLL in ASCII.
-RUNTIME = re.compile(
-    rb"(?:vcruntime\d+\w*|msvcp\d+\w*|concrt\d+\w*|api-ms-win-crt-[\w-]+)\.dll", re.IGNORECASE
-)
+# The Visual C++ runtime a dynamically linked MSVC program imports, which Windows
+# does not include, unlike the C runtime under it. An import names its DLL in ASCII.
+RUNTIME = re.compile(rb"(?:vcruntime\d+\w*|msvcp\d+\w*|concrt\d+\w*)\.dll", re.IGNORECASE)
 
 
 def runtime_dlls(program):
-    """The Visual C++ and C runtime DLLs the program's bytes name."""
+    """The Visual C++ runtime DLLs the program's bytes name."""
     return sorted({name.decode().lower() for name in RUNTIME.findall(program)})
 
 
@@ -158,14 +156,19 @@ def main():
         sys.exit("usage: python scripts/smoke-windows.py <bundle-windows output>")
     folder = Path(sys.argv[1]).resolve()
     found = problems(folder)
-    if found:
-        sys.exit("\n".join(found))
+    for problem in found:
+        print(f"smoke: {problem}", file=sys.stderr)
+    if not all((folder / name).is_file() for name in NEEDED):
+        sys.exit(1)
     # What a killed program still holds open is left for the system to clear.
     with tempfile.TemporaryDirectory(prefix="tern-smoke-", ignore_cleanup_errors=True) as scratch:
         try:
             run(folder, Path(scratch).resolve())
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             sys.exit(f"smoke: {error}")
+    # A build takes half an hour, so one run reports every break.
+    if found:
+        sys.exit(1)
     print("smoke: tern.exe started its server from a folder with a space and Hangul, and both ended")
 
 

@@ -28,6 +28,9 @@ out="$(cd "$out" && pwd)"
 
 target="$("$cargo" metadata --format-version 1 --no-deps --locked |
 	python -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+# The programs carry the C runtime, so they start on a PC without the Visual C++
+# Redistributable. .cargo/config.toml is left to each checkout, so it is set here.
+export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
 "$cargo" build --release --locked -p tern -p tern-server
 
 cp "$target/release/tern.exe" "$target/release/tern-server.exe" "$out/"

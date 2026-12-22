@@ -23,7 +23,7 @@ class Problems(unittest.TestCase):
         for name in smoke_windows.NEEDED:
             path = self.folder / name
             path.parent.mkdir(exist_ok=True)
-            path.write_bytes(b"MZ\0KERNEL32.dll\0api-ms-win-core-synch-l1-2-0.dll\0")
+            path.write_bytes(b"MZ\0KERNEL32.dll\0api-ms-win-crt-heap-l1-1-0.dll\0")
 
     def test_a_folder_that_needs_only_windows_passes(self):
         self.assertEqual(smoke_windows.problems(self.folder), [])
@@ -34,13 +34,12 @@ class Problems(unittest.TestCase):
 
     def test_a_program_that_needs_the_visual_c_runtime_fails(self):
         (self.folder / "tern.exe").write_bytes(
-            b"MZ\0VCRUNTIME140_1.dll\0MSVCP140.dll\0api-ms-win-crt-heap-l1-1-0.dll\0"
+            b"MZ\0VCRUNTIME140_1.dll\0MSVCP140.dll\0"
         )
         self.assertEqual(
             smoke_windows.problems(self.folder),
             [
-                "tern.exe needs api-ms-win-crt-heap-l1-1-0.dll, msvcp140.dll, vcruntime140_1.dll,"
-                " which a clean PC does not have"
+                "tern.exe needs msvcp140.dll, vcruntime140_1.dll, which a clean PC does not have"
             ],
         )
 

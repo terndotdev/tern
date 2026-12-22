@@ -9,7 +9,7 @@ The **Windows zip** workflow (`.github/workflows/windows-zip.yml`) builds `tern.
 - It runs by itself on a pull request that changes how the folder is made.
 - For any other branch, run it by hand: `gh workflow run windows-zip.yml --ref <branch>`, or **Run workflow** in Actions.
 
-Both programs carry the C runtime (`.cargo/config.toml`), so the PC needs no Visual C++ Redistributable.
+Both programs carry the C runtime, which the script links in, so the PC needs no Visual C++ Redistributable.
 
 ## Try it on a PC
 
