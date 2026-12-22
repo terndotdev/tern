@@ -186,12 +186,6 @@ pub struct Strings {
     pub shortcut_group_threads: &'static str,
     pub shortcut_group_view: &'static str,
 
-    // The usage limits in the thread panel.
-    pub reset_done: &'static str,
-    pub reset_nothing: &'static str,
-    pub reset_no_credit: &'static str,
-    pub reset_already_used: &'static str,
-    pub reset_answered: &'static str,
     // The tool panel and terminal drawer.
     pub show_right_panel: &'static str,
     pub hide_right_panel: &'static str,
@@ -418,12 +412,6 @@ pub static EN: Strings = Strings {
     shortcut_group_threads: "Threads",
     shortcut_group_view: "View",
 
-    reset_done: "Limits reset.",
-    reset_nothing: "There was nothing to reset.",
-    reset_no_credit: "No reset credit was left.",
-    reset_already_used: "That credit was already used.",
-    reset_answered: "The server answered the reset.",
-
     show_right_panel: "Show Panel",
     hide_right_panel: "Hide Panel",
     dock_right: "Dock Right",
@@ -644,12 +632,6 @@ pub static KO: Strings = Strings {
     shortcut_group_general: "일반",
     shortcut_group_threads: "스레드",
     shortcut_group_view: "보기",
-
-    reset_done: "한도를 재설정했어요.",
-    reset_nothing: "재설정할 사용량이 없었어요.",
-    reset_no_credit: "남은 재설정 크레딧이 없어요.",
-    reset_already_used: "이미 사용한 크레딧이에요.",
-    reset_answered: "서버가 재설정 요청을 처리했어요.",
 
     show_right_panel: "패널 펼치기",
     hide_right_panel: "패널 접기",
