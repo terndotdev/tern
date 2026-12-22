@@ -1,30 +1,19 @@
-//! What a model selection change does to the thread's provider sessions, ported from
-//! `ProviderSwitchService.plan` and `decideProviderSessionTransition` for a change on the thread's
-//! own provider instance. The adapter classifies the change (`planSelectionTransition`, through
-//! the instance's adapter) when the thread has a live session or a native provider thread; the plan then
-//! names the sessions the change releases.
+//! Plans what a model selection change does to the thread's provider sessions, ported from
+//! `ProviderSwitchService.plan`: reads them, has the instance's adapter classify the change
+//! (`planSelectionTransition`) when the plan asks for it, and names the sessions that can apply
+//! a selection to a running turn. What the change does is `tern-server-threads-model`'s
+//! `turns::selection`.
 
 use serde_json::{Value, json};
+use tern_server_threads_model::turns::routing::registered;
+use tern_server_threads_model::turns::selection::{
+    Bound, Change, Context, classified, instance_of, is_live,
+};
 
 use super::Turns;
 use crate::threads::thread;
 
 pub use tern_server_threads_model::turns::selection::{Plan, Transition, selections_equal};
-
-/// A session bound to the thread, as the plan reads it.
-struct Bound {
-    id: String,
-    instance_id: String,
-    live: bool,
-    capabilities: Value,
-}
-
-/// What the plan reads of the thread.
-struct Context {
-    current: Value,
-    sessions: Vec<Bound>,
-    native_provider_thread: bool,
-}
 
 fn read(
     transaction: &rusqlite::Transaction<'_>,
@@ -51,7 +40,7 @@ fn read(
             Ok(Bound {
                 id: row.get(0)?,
                 instance_id: row.get(1)?,
-                live: status != "stopped" && status != "error",
+                live: is_live(&status),
                 capabilities: capabilities
                     .and_then(|text| serde_json::from_str(&text).ok())
                     .unwrap_or(Value::Null),
@@ -93,76 +82,27 @@ impl Turns {
         let Some(context) = context else {
             return Ok(None);
         };
-        let instance = target["instanceId"].as_str().unwrap_or_default();
-        if context.current["instanceId"] != target["instanceId"] {
+        let instance = instance_of(target);
+        if context.changes_instance(target) {
             use super::intake::Providers;
-            // `providerAdapters.get`.
             if !self.adapters_attached() {
                 return Err(super::NOT_ATTACHED.to_owned());
             }
-            // Upstream's adapter registry holds an adapter for every instance the settings list
-            // and each built-in one they need not list; any other is not registered.
-            let settings = self.settings.current();
-            let registered = settings["providerInstances"].get(instance).is_some()
-                || super::DEFAULT_INSTANCE_DRIVERS.contains(&instance);
-            if !registered {
-                return Ok(Some(Plan {
-                    transition: Transition::Reject(String::new()),
-                    has_current: true,
-                    instance_changed: true,
-                    missing_adapter: Some(instance.to_owned()),
-                    release: Vec::new(),
-                    applies_in_session: Vec::new(),
-                }));
-            }
-            let transition = match self.driver(instance) {
-                Ok(_) => Transition::CreateWithHandoff,
-                Err(_) => {
-                    Transition::Reject("The target provider instance is unavailable.".to_owned())
-                }
-            };
-            let release = match transition {
-                Transition::CreateWithHandoff => context
-                    .sessions
-                    .iter()
-                    .filter(|session| session.live && session.instance_id != instance)
-                    .map(|session| session.id.clone())
-                    .collect(),
-                _ => Vec::new(),
-            };
-            return Ok(Some(Plan {
-                transition,
-                has_current: true,
-                instance_changed: true,
-                missing_adapter: None,
-                release,
-                applies_in_session: Vec::new(),
-            }));
+            let registered = registered(&self.settings.current(), instance);
+            return Ok(Some(context.to_another_instance(
+                instance,
+                registered,
+                || self.driver(instance).is_ok(),
+            )));
         }
-        let on_instance: Vec<&Bound> = context
-            .sessions
-            .iter()
-            .filter(|session| session.instance_id == instance)
-            .collect();
-        let current_session = on_instance.iter().find(|session| session.live);
-        let has_current = current_session.is_some() || context.native_provider_thread;
-        let changed = !selections_equal(&context.current, target);
-        let transition = if !has_current {
-            Transition::CreateWithHandoff
-        } else if !changed {
-            Transition::Reuse
-        } else {
-            let negotiated = current_session
-                .map(|session| &session.capabilities)
-                .or_else(|| on_instance.first().map(|session| &session.capabilities));
-            let classified = match negotiated {
-                // No session record left to switch in place; the next session starts with it.
-                None => json!({ "type": "apply_on_next_turn" }),
-                Some(capabilities) => {
-                    if !self.adapters_attached() {
-                        return Err(super::NOT_ATTACHED.to_owned());
-                    }
-                    self.plan_selection_transition(
+        let transition = match context.on_its_instance(target) {
+            Change::Decided(transition) => transition,
+            Change::Asked(capabilities) => {
+                if !self.adapters_attached() {
+                    return Err(super::NOT_ATTACHED.to_owned());
+                }
+                let answer = self
+                    .plan_selection_transition(
                         instance,
                         json!({
                             "current": context.current,
@@ -171,34 +111,10 @@ impl Turns {
                         }),
                     )
                     .await
-                    .map_err(|error| error.to_string())?
-                }
-            };
-            match classified["type"].as_str() {
-                Some("apply_on_next_turn") => Transition::SwitchModelInSession,
-                Some("restart_session") => Transition::RestartAndResume,
-                Some("create_with_handoff") => Transition::CreateWithHandoff,
-                Some("reject") => {
-                    Transition::Reject(classified["reason"].as_str().unwrap_or_default().to_owned())
-                }
-                _ => Transition::Reject(
-                    "The provider adapter did not classify the selection change.".to_owned(),
-                ),
+                    .map_err(|error| error.to_string())?;
+                classified(&answer)
             }
         };
-        let release = context
-            .sessions
-            .iter()
-            .filter(|session| session.live)
-            .filter(|session| match &transition {
-                Transition::RestartAndResume => {
-                    current_session.is_some_and(|current| current.id == session.id)
-                }
-                Transition::CreateWithHandoff => session.instance_id != instance,
-                _ => false,
-            })
-            .map(|session| session.id.clone())
-            .collect();
         let applies_in_session = self
             .sessions
             .lock()
@@ -209,34 +125,6 @@ impl Turns {
             })
             .map(|session| session.id.clone())
             .collect();
-        Ok(Some(Plan {
-            transition,
-            has_current,
-            instance_changed: false,
-            missing_adapter: None,
-            release,
-            applies_in_session,
-        }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn selections_with_the_same_options_in_another_order_are_equal() {
-        let left = json!({ "instanceId": "a", "model": "m", "options": [
-            { "id": "effort", "value": "high" }, { "id": "fast", "value": true } ] });
-        let right = json!({ "instanceId": "a", "model": "m", "options": [
-            { "id": "fast", "value": true }, { "id": "effort", "value": "high" } ] });
-        assert!(selections_equal(&left, &right));
-        let other = json!({ "instanceId": "a", "model": "m", "options": [
-            { "id": "fast", "value": true } ] });
-        assert!(!selections_equal(&left, &other));
-        assert!(!selections_equal(
-            &json!({ "instanceId": "a", "model": "m" }),
-            &json!({ "instanceId": "a", "model": "n" })
-        ));
+        Ok(Some(context.plan(target, transition, applies_in_session)))
     }
 }

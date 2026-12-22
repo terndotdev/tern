@@ -3,8 +3,9 @@
 //! subagents end when nothing will report on them (`turns::subagents`), what an adapter event
 //! becomes from the rows read for it (`turns::ingest`), what a run decides while its events are
 //! ingested and when it settles (`turns::run`), what letting go of a provider session decides
-//! (`turns::sessions`), when a streaming message reaches storage (`turns::stream`), what recovery
-//! decides of a thread's records after a restart or shutdown, with the cut work it notes and the
+//! (`turns::sessions`), which events a session reports outside any run
+//! (`turns::session_events`), when a streaming message reaches storage (`turns::stream`), what
+//! recovery decides of a thread's records after a restart or shutdown, with the cut work it notes and the
 //! events its reconcile builds (`turns::recovery`, `turns::recovery::reconcile`,
 //! `turns::restart_note`), whether and how a run a restart cut short is continued and when a
 //! continuation that failed to start starts again (`turns::continuation`), and what rewinding a

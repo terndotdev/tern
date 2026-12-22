@@ -19,6 +19,19 @@ pub enum Mode {
     Paragraph,
 }
 
+impl Mode {
+    /// `responseStreamingMode`, as the settings of the project resolve it.
+    pub fn of(settings: &Value, project_id: &str) -> Self {
+        let mode = settings["projectSettingsOverrides"][project_id]["responseStreamingMode"]
+            .as_str()
+            .or_else(|| settings["responseStreamingMode"].as_str());
+        match mode {
+            Some("turn") => Self::Turn,
+            _ => Self::Paragraph,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Fence {
     marker: String,

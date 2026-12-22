@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-thread-runs-model"
-description = "tern-server's decisions of a run under way and after it, as pure functions: the child work a run owns, how provider-native subagents end and what a single subagent's Stop requires, what an adapter event becomes, what a run decides while its events are ingested and when it settles, what letting go of a provider session decides, how a streaming message is delivered, what recovery decides after a restart or shutdown, the background work a restart cut and the events its reconcile builds, and what rewinding a thread to a checkpoint decides, with no I/O"
+description = "tern-server's decisions of a run under way and after it, as pure functions: the child work a run owns, how provider-native subagents end and what a single subagent's Stop requires, what an adapter event becomes, what a run decides while its events are ingested and when it settles, what a session reports outside any run, what letting go of a provider session decides, how a streaming message is delivered, what recovery decides after a restart or shutdown, the background work a restart cut and the events its reconcile builds, and what rewinding a thread to a checkpoint decides, with no I/O"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
