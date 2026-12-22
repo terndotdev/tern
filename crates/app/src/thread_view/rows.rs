@@ -406,7 +406,7 @@ impl ThreadView {
             .relative()
             .size_full()
             .child(scroller)
-            .children(self.render_painter(&this, cx))
+            .children(self.pages.render_painter(&this, cx))
             .children(self.render_older_status(cx))
             .into_any_element()
     }
@@ -455,7 +455,7 @@ impl rows::Host for ThreadView {
         view: &Entity<Self>,
         cx: &App,
     ) -> AnyElement {
-        ThreadView::render_page(self, attachment, title, height, view, cx)
+        self.pages.render_page(attachment, title, height, view, cx)
     }
 }
 

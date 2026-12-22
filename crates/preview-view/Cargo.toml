@@ -28,6 +28,8 @@ tokio.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+# The tests hold the pages in a view of their own.
+gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 # The example opens the tab on a fake web view where the platform has none.
 tern-preview = { workspace = true, features = ["testing"] }

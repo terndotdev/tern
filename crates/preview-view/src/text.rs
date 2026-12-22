@@ -54,6 +54,9 @@ pub struct Text {
     pub reset_page: &'static str,
     /// Shows a page of the conversation over the whole window.
     pub page_full_screen: &'static str,
+    /// A page of the conversation that did not load, with its `{title}`.
+    pub page_failed: &'static str,
+    pub page_again: &'static str,
     pub close: &'static str,
     pub zoom_out: &'static str,
     pub zoom_reset: &'static str,
@@ -169,6 +172,8 @@ static EN: Text = Text {
     dark_page: "Dark mode",
     reset_page: "Reset",
     page_full_screen: "Open full screen",
+    page_failed: "Unable to load {title}",
+    page_again: "Try again",
     close: "Close",
     zoom_out: "Zoom out",
     zoom_reset: "Reset zoom",
@@ -228,6 +233,8 @@ static KO: Text = Text {
     dark_page: "다크 모드",
     reset_page: "원래대로",
     page_full_screen: "전체 화면으로 보기",
+    page_failed: "{title} 페이지를 불러오지 못했어요",
+    page_again: "다시 시도",
     close: "닫기",
     zoom_out: "축소",
     zoom_reset: "원래 크기로",

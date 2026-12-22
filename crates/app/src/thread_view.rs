@@ -4,7 +4,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -34,6 +33,7 @@ use crate::l10n;
 use crate::prefs::{self, ChatWidth, Prefs, TextSize};
 use crate::workspace::McpSignIns;
 use tern_conversation_view::text::{self as conversation_text, t};
+use tern_preview_view::pages::Pages;
 use tern_ui::look::{self, Lucide};
 use tern_ui::scroller::ScrollerState;
 use tern_ui::text;
@@ -145,7 +145,7 @@ pub struct ThreadView {
     /// The images sent messages carry, as fetched.
     sent_images: attach::SentImages,
     /// The pages agents show in the conversation.
-    pages: pages::Pages,
+    pages: Pages,
     /// The messages sent that the server has not echoed yet, of any thread.
     outbox: tern_conversation::outbox::Outbox<sending::Restore>,
     /// The new thread the draft on screen sent its first message to.
@@ -407,12 +407,13 @@ impl ThreadView {
                 },
             );
         let scroller = cx.new(|cx| ScrollerState::new(0, cx));
+        let pages = Pages::new(scroller.clone());
         // The scroller tells its observers of every scroll and of rows that
         // no longer fill it, which is the moment to see whether the top is
         // near or older rows are wanted to fill the view.
         let scrolling = cx.observe(&scroller, |this, _, cx| {
             this.load_older_near_top(cx);
-            this.pages_scrolled(cx);
+            this.pages.scrolled(cx);
             // The jump button shows once the reader scrolls away from the
             // newest row.
             cx.notify();
@@ -481,7 +482,7 @@ impl ThreadView {
             queue_notice: None,
             attachments: attach::Attachments::default(),
             sent_images: attach::SentImages::default(),
-            pages: pages::Pages::default(),
+            pages,
             outbox: Default::default(),
             launching: None,
             responding: HashSet::new(),
