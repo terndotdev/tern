@@ -66,6 +66,7 @@ pub struct Text {
     pub accounts: &'static AccountStrings,
     pub comparison: &'static UsageComparison,
     pub model_picker: &'static ModelPickerStrings,
+    pub account_switch: &'static AccountSwitchStrings,
     pub limits: &'static LimitsStrings,
     /// Words other features show too.
     pub cancel: &'static str,
@@ -593,6 +594,7 @@ static EN: Text = Text {
         missing: "No usage reading yet",
     },
     model_picker: &EN_MODEL_PICKER,
+    account_switch: &EN_ACCOUNT_SWITCH,
     limits: &EN_LIMITS,
     cancel: "Cancel",
     remove: "Remove",
@@ -888,6 +890,7 @@ static KO: Text = Text {
         missing: "아직 확인한 사용량이 없어요",
     },
     model_picker: &KO_MODEL_PICKER,
+    account_switch: &KO_ACCOUNT_SWITCH,
     limits: &KO_LIMITS,
     cancel: "취소",
     remove: "제거",
@@ -1196,6 +1199,41 @@ static KO_ACCOUNTS: AccountStrings = AccountStrings {
         format!("Claude Code가 계정 폴더에서 로그아웃하지 못해서 계정을 남겨 두었어요. {error}")
     },
     error_failed: |error| format!("계정을 바꾸지 못했어요. {error}"),
+};
+
+/// The question before a thread moves to another account.
+pub struct AccountSwitchStrings {
+    pub google_title: &'static str,
+    pub codex_title: &'static str,
+    /// Says what moving to the named account does.
+    pub body: fn(&str) -> String,
+    pub switch: &'static str,
+    /// Shown when the switch cannot be verified.
+    pub retry: &'static str,
+}
+
+static EN_ACCOUNT_SWITCH: AccountSwitchStrings = AccountSwitchStrings {
+    codex_title: "Switch Codex accounts?",
+    google_title: "Switch Google accounts?",
+    body: |name| {
+        format!(
+            "Your next message will start a new session with {name}.\nThis thread keeps its history. The new session won’t receive it."
+        )
+    },
+    switch: "Switch account",
+    retry: "Couldn’t verify the conversation or account. Choose the model again.",
+};
+
+static KO_ACCOUNT_SWITCH: AccountSwitchStrings = AccountSwitchStrings {
+    codex_title: "Codex 계정을 전환할까요?",
+    google_title: "Google 계정을 전환할까요?",
+    body: |name| {
+        format!(
+            "다음 메시지부터 ‘{name}’ 계정으로 새 세션을 시작해요.\n이전 대화는 이 스레드에 남고 새 세션에는 전달되지 않아요."
+        )
+    },
+    switch: "계정 전환",
+    retry: "대화나 계정을 확인할 수 없어요. 모델을 다시 선택하세요.",
 };
 
 /// The composer's model picker.
