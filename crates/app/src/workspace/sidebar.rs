@@ -1,21 +1,17 @@
-//! The sidebar: a search, the threads as cards under their project groups
-//! and shelves, the settled threads last, and a footer with the app's pages.
-//!
-//! `tern_sidebar::rows` works out the list's rows, and
-//! `tern_sidebar_view::list` keeps them.
+//! The sidebar's wiring: what `tern_sidebar_view::list` draws is read from
+//! the workspace's servers here, and what its rows ask is done here. The
+//! footer, with the app's pages, and a thread's menu are drawn here.
 
 use std::rc::Rc;
 
-use gpui_kit::component::menu::ContextMenuExt as _;
+use tern_protocol::shell::ProjectShell;
 use tern_providers_view::effort;
-use tern_sidebar::hover_card as hover_facts;
-use tern_sidebar::rows::{self, Listed, Row};
-use tern_sidebar::{Entry, Group, Heading, View, width};
-use tern_sidebar_view::card::{
-    self, Card, GROUP_GAP, ROW_INSET, card_height, card_lines, heading_row,
-};
-use tern_sidebar_view::hover_card::{AgentModel, ThreadHover, branch_label, thread_hover_card};
-use tern_ui::hover_card::{HoverCard, OnRest, hover_card_on};
+use tern_sidebar::hover_card::{self as hover_facts, Checkout};
+use tern_sidebar::rows::{self, Listed};
+use tern_sidebar::{View, width};
+use tern_sidebar_view::card::card_lines;
+use tern_sidebar_view::hover_card::{AgentModel, branch_label};
+use tern_sidebar_view::list::{self, Frame, HoverFacts, Menu, SidebarList};
 use tern_ui::resize::{NoDragImage, column_edge};
 
 use super::*;
@@ -55,14 +51,6 @@ pub(super) fn footer_row(shown: Shown) -> Option<FooterRow> {
     }
 }
 
-/// Header actions handle their own clicks without activating the row around them.
-fn header_actions() -> Stateful<Div> {
-    h_flex()
-        .id("header-actions")
-        .flex_none()
-        .on_click(|_, _, cx| cx.stop_propagation())
-}
-
 /// Dragged to resize the sidebar.
 #[derive(Clone)]
 pub(super) struct SidebarResize;
@@ -90,12 +78,6 @@ impl Workspace {
         if let Some(width) = self.dragged_sidebar_width.take() {
             prefs::set_sidebar_width(width, cx);
         }
-    }
-
-    /// A line under the search when the list below it would be empty.
-    fn sidebar_note(&self, cx: &App) -> Option<&'static str> {
-        rows::none_match(&self.sidebar.rows, &self.search.read(cx).value())
-            .then_some(sidebar_text(cx).no_thread_matches)
     }
 
     /// Asks the server for the threads whose messages match the search, once
@@ -218,74 +200,15 @@ impl Workspace {
 
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.sync_sidebar(cx);
-        let t = t(cx);
-        let theme = cx.theme();
-        let width = self.sidebar_width(window, cx);
-        let list = list(
-            self.sidebar.state.clone(),
-            cx.processor(|this, index: usize, window, cx| this.render_row(index, window, cx)),
-        )
-        .size_full();
-        let header = v_flex()
-            .w_full()
-            .gap_2()
-            .px_2()
-            .pt_2()
-            .pb_1()
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(look::search_input(&self.search, cx)),
-                    )
-                    .child(
-                        Button::new("sidebar-add-project")
-                            .ghost()
-                            .small()
-                            .size(px(28.))
-                            .icon(Icon::empty().path("icons/folder-plus.svg"))
-                            .tooltip(t.add_project)
-                            .disabled(self.backend().is_none())
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.pick_project(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("sidebar-new-thread")
-                            .ghost()
-                            .small()
-                            .size(px(28.))
-                            .icon(Icon::empty().path("icons/square-pen.svg"))
-                            .tooltip(t.new_thread)
-                            .disabled(self.backend().is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.new_thread_here(cx))),
-                    ),
-            )
-            .when_some(self.sidebar_note(cx), |this, note| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(note),
-                )
-            });
-        v_flex()
-            .key_context(super::find::SIDEBAR_CONTEXT)
-            .track_focus(&self.sidebar_focus)
-            .w(px(width))
-            .flex_none()
-            .h_full()
-            .bg(theme.sidebar)
-            .text_color(theme.sidebar_foreground)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
-            .child(header)
-            .child(div().flex_1().min_h_0().px_2().child(list))
-            .children(self.pressure_banner(cx))
-            .child(self.render_sidebar_footer(cx))
+        let frame = Frame {
+            width: px(self.sidebar_width(window, cx)),
+            focus: self.sidebar_focus.clone(),
+            key_context: super::find::SIDEBAR_CONTEXT,
+            connected: self.backend().is_some(),
+            banner: self.pressure_banner(cx).map(IntoElement::into_any_element),
+            footer: self.render_sidebar_footer(cx).into_any_element(),
+        };
+        list::sidebar(self, frame, cx)
     }
 
     /// The sidebar's right edge, drawn after the pane beside it so presses on
@@ -306,69 +229,6 @@ impl Workspace {
                     prefs::set_sidebar_width(width::DEFAULT, cx);
                 }
             }))
-    }
-
-    /// A thread's hover card: what `tern_sidebar::hover_card` lists of it,
-    /// with what the workspace knows of its server.
-    fn thread_hover_card(
-        &self,
-        server: &ServerKey,
-        thread: &ThreadShell,
-        project: Option<&tern_protocol::shell::ProjectShell>,
-        cx: &App,
-    ) -> HoverCard {
-        let owner = self.servers.get(server);
-        let providers = owner
-            .and_then(|owner| owner.config.as_ref())
-            .map_or(&[][..], |config| config.providers.as_slice());
-        let provider = hover_facts::provider(thread, providers);
-        let agent = provider.and_then(|provider| {
-            let driver = provider.driver.as_deref()?;
-            let slug = thread
-                .model_selection
-                .0
-                .get("model")
-                .and_then(|model| model.as_str())
-                .unwrap_or_default();
-            let model = provider.models.iter().find(|model| model.slug == slug);
-            let name = model.map_or_else(
-                || slug.to_owned(),
-                |model| models::short_name(&model.name, model.short_name.as_deref(), Some(driver)),
-            );
-            let options = model
-                .and_then(|model| model.capabilities.as_ref())
-                .map_or(&[][..], |capabilities| {
-                    capabilities.option_descriptors.as_slice()
-                });
-            let effort = effort::chosen(&thread.model_selection, options, text::locale(cx));
-            let instance = provider
-                .display_name
-                .as_ref()
-                .filter(|_| hover_facts::names_instance(provider, providers))
-                .cloned();
-            Some(AgentModel {
-                mark: tern_providers_view::usage::provider_icon(Some(driver), 12., cx),
-                model: name,
-                instance,
-                effort,
-            })
-        });
-        thread_hover_card(
-            ThreadHover {
-                thread,
-                project,
-                machine: self
-                    .server_names()
-                    .into_iter()
-                    .find(|(key, _)| key == server)
-                    .map(|(_, name)| name),
-                checkout: self.checkout_for(thread, self.servers.is_active(server)),
-                agent,
-                handed_off_from: hover_facts::handed_off_from(thread, providers),
-                terminals: owner.map_or(0, |owner| owner.terminals.running(&thread.id)),
-            },
-            cx,
-        )
     }
 
     /// What shows in place of the conversation.
@@ -629,378 +489,6 @@ impl Workspace {
         )
     }
 
-    /// Draws the list's row at `index`.
-    fn render_row(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(row) = self.sidebar.rows.get(index).cloned() else {
-            return div().into_any_element();
-        };
-        match row {
-            Row::Server(key) => self.render_server_row(&key, cx),
-            Row::ServerNote(key) => {
-                let note = self
-                    .servers
-                    .get(&key)
-                    .map(|server| server_status(server, cx))
-                    .unwrap_or_default();
-                div()
-                    .w_full()
-                    .h(px(22.))
-                    .px_2()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .truncate()
-                    .child(note)
-                    .into_any_element()
-            }
-            Row::FoundHeading => heading_row(
-                "heading-found".into(),
-                sidebar_text(cx).in_messages.into(),
-                None,
-                cx,
-            )
-            .into_any_element(),
-            Row::Found { id, lines } => {
-                let Some(key) = self.servers.active_key().cloned() else {
-                    return div().into_any_element();
-                };
-                self.render_card(&key, &id, false, false, lines, cx)
-            }
-            Row::Entry {
-                server,
-                entry,
-                lines,
-            } => match entry {
-                Entry::Working(id) => self.render_card(&server, &id, false, true, lines, cx),
-                Entry::Thread { id, grouped } => {
-                    self.render_card(&server, &id, grouped, false, lines, cx)
-                }
-                Entry::Group(group) => self.render_group(&server, &group, cx),
-                Entry::Heading(heading) => self.render_heading(&server, heading, cx),
-            },
-        }
-    }
-
-    /// A server's name over its threads, with how its connection is.
-    fn render_server_row(&self, key: &ServerKey, cx: &mut Context<Self>) -> AnyElement {
-        let Some(server) = self.servers.get(key) else {
-            return div().into_any_element();
-        };
-        let name = self
-            .server_names()
-            .into_iter()
-            .find(|(named, _)| named == key)
-            .map(|(_, name)| name)
-            .unwrap_or_default();
-        let color = status_color(server, cx);
-        let (menu_key, menu_name, workspace) = (
-            key.clone(),
-            SharedString::from(name.clone()),
-            cx.weak_entity(),
-        );
-        let switch = key.clone();
-        h_flex()
-            .id(SharedString::from(format!("server-{}", key.origin())))
-            .w_full()
-            .h(px(28.))
-            .px_2()
-            .gap_2()
-            .text_xs()
-            .font_medium()
-            .text_color(cx.theme().sidebar_foreground.opacity(0.7))
-            .child(dot(color))
-            .child(div().flex_1().min_w_0().truncate().child(name))
-            .child(
-                header_actions().child(
-                    Button::new(SharedString::from(format!("server-menu-{}", key.origin())))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Ellipsis)
-                        .dropdown_menu(move |menu, _, cx| {
-                            let (key, name, workspace) =
-                                (menu_key.clone(), menu_name.clone(), workspace.clone());
-                            menu.item(PopupMenuItem::new(t(cx).remove_server).on_click(
-                                move |_, window, cx| {
-                                    remove_server_dialog(
-                                        key.clone(),
-                                        name.clone(),
-                                        workspace.clone(),
-                                        window,
-                                        cx,
-                                    )
-                                },
-                            ))
-                        }),
-                ),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.switch_server(switch.clone(), |_, _| {}, cx);
-            }))
-            .into_any_element()
-    }
-
-    /// The header over a shelf, which opens or folds it.
-    fn render_heading(
-        &self,
-        server: &ServerKey,
-        heading: Heading,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = sidebar_text(cx);
-        // A shelf's count, whether it is open, and where that is kept.
-        type Shelf = (usize, bool, fn(&mut Shelves) -> &mut bool);
-        let (label, shelf): (&str, Option<Shelf>) = match heading {
-            Heading::Pinned => (t.pinned, None),
-            Heading::Snoozed { count, open } => (
-                t.snoozed,
-                Some((count, open, |shelves| &mut shelves.snoozed)),
-            ),
-            Heading::Settled { count, open } => (
-                t.settled,
-                Some((count, open, |shelves| &mut shelves.settled)),
-            ),
-        };
-        let searching = !self.search.read(cx).value().trim().is_empty();
-        let id = SharedString::from(format!("heading-{}-{label}", server.origin()));
-        let row = heading_row(id, label.into(), shelf.map(|(count, _, _)| count), cx);
-        // While searching, matches always show, so there is nothing to fold.
-        match shelf.filter(|_| !searching) {
-            Some((_, open, kept)) => row
-                .child(
-                    Icon::new(if open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .size_3()
-                    .text_color(cx.theme().muted_foreground),
-                )
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let open = kept(&mut this.shelves);
-                    *open = !*open;
-                    cx.notify();
-                }))
-                .into_any_element(),
-            None => row.into_any_element(),
-        }
-    }
-
-    /// A project group's header: its badge, name and thread count, folding
-    /// its threads on a click, with the project's menu.
-    fn render_group(
-        &self,
-        server: &ServerKey,
-        group: &Group,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let t = t(cx);
-        let active = self.servers.is_active(server);
-        let project = self.servers.get(server).and_then(|server| {
-            server
-                .shell
-                .projects
-                .iter()
-                .find(|project| project.id == group.project)
-        });
-        let target = project.map(|project| menus::ProjectTarget {
-            id: project.id.clone(),
-            server: server.clone(),
-            title: project.title.clone().into(),
-            folder: project.workspace_root.clone().into(),
-            local: self.on_this_mac(),
-            workspace: cx.weak_entity(),
-        });
-        let hover = SharedString::from(format!("group-{}-{}", server.origin(), group.key));
-        let key = group.key.clone();
-        let new_on = ServerProject::new(server.clone(), group.project.clone());
-        let new_id = SharedString::from(format!("new-thread-{}-{}", server.origin(), group.key));
-        let menu_id = SharedString::from(format!("project-menu-{}-{}", server.origin(), group.key));
-        let header = h_flex()
-            .id(SharedString::from(format!(
-                "group-header-{}-{}",
-                server.origin(),
-                group.key
-            )))
-            .group(hover.clone())
-            .w_full()
-            // Upstream's folder header (`SidebarProjectFolderHeader`): 32px,
-            // 10px in, the 16px icon and the name 10px apart, so the name
-            // starts 36px in, where the rows under it start too.
-            .h_8()
-            .mt_1()
-            .px(px(ROW_INSET))
-            .gap(px(GROUP_GAP))
-            .rounded(px(look::RADIUS_MD))
-            .cursor_pointer()
-            .text_sm()
-            .hover(|this| this.bg(theme.sidebar_accent.opacity(0.5)))
-            .child(card::project_badge(&group.title, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_medium()
-                    .text_color(theme.sidebar_foreground.opacity(0.9))
-                    .child(group.title.clone()),
-            )
-            .child(
-                header_actions()
-                    .invisible()
-                    .group_hover(hover, |this| this.visible())
-                    .when_some(target.clone().filter(|_| active), |this, target| {
-                        this.child(
-                            Button::new(menu_id)
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Ellipsis)
-                                .dropdown_menu(move |menu, window, cx| {
-                                    menus::project_menu(menu, &target, window, cx)
-                                }),
-                        )
-                    })
-                    .child(
-                        Button::new(new_id)
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Plus)
-                            .tooltip(t.new_thread)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.new_thread_on(new_on.clone(), cx)
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(group.count.to_string()),
-            )
-            .child(
-                Icon::new(if group.collapsed {
-                    IconName::ChevronRight
-                } else {
-                    IconName::ChevronDown
-                })
-                .size_3()
-                .text_color(theme.muted_foreground),
-            )
-            .on_click(move |_, _, cx| prefs::toggle_group(&key, cx));
-        match target.filter(|_| active) {
-            Some(target) => header
-                .context_menu(move |menu, window, cx| {
-                    menus::project_menu(menu, &target, window, cx)
-                })
-                .into_any_element(),
-            None => header.into_any_element(),
-        }
-    }
-
-    /// A thread's card: the lines its row layout gives, as a shelf card when
-    /// `working`.
-    fn render_card(
-        &self,
-        server: &ServerKey,
-        id: &ThreadId,
-        grouped: bool,
-        working: bool,
-        lines: usize,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(owner) = self.servers.get(server) else {
-            return div().into_any_element();
-        };
-        let Some(thread) = owner.shell.threads.iter().find(|thread| &thread.id == id) else {
-            return div().h(card_height(lines)).into_any_element();
-        };
-        let prefs = prefs::get(cx);
-        let active_server = self.servers.is_active(server);
-        let project = owner
-            .shell
-            .projects
-            .iter()
-            .find(|project| project.id == thread.project_id);
-        let machine = self
-            .server_names()
-            .into_iter()
-            .find(|(key, _)| key == server)
-            .map(|(_, name)| name)
-            .unwrap_or_default();
-        let driver = owner
-            .config
-            .as_ref()
-            .and_then(|config| hover_facts::driver(thread, &config.providers));
-        let selected = active_server
-            && if self.picked.is_empty() {
-                self.selected.as_ref() == Some(&thread.id)
-            } else {
-                self.picked.contains(&thread.id)
-            };
-        let card_id = SharedString::from(format!("card-{}-{}", server.origin(), thread.id));
-        let card = card::card_with_pressure(
-            Card {
-                id: card_id.clone(),
-                thread,
-                branch: branch_label(thread, self.checkout_for(thread, active_server), cx),
-                project,
-                machine,
-                agent: &|cx| tern_providers_view::usage::provider_icon(driver, 12., cx),
-                settings: &prefs.sidebar,
-                grouped,
-                working,
-                lines,
-                selected,
-            },
-            active_server.then(|| self.thread_pressure(id)).flatten(),
-            cx,
-        );
-        // The pointer resting on a row reads the branch of the folder it
-        // works in, which its card compares with its own.
-        let on_rest: Option<OnRest> = active_server.then(|| {
-            let workspace = cx.weak_entity();
-            let id = thread.id.clone();
-            Rc::new(move |_: &mut Window, cx: &mut App| {
-                let _ = workspace.update(cx, |this, cx| {
-                    this.ask_folder_branch(&id);
-                    cx.notify();
-                });
-            }) as OnRest
-        });
-        let card = hover_card_on(
-            card,
-            card_id,
-            on_rest,
-            |cx| {
-                Some(
-                    self.thread_hover_card(server, thread, project, cx)
-                        .into_any_element(),
-                )
-            },
-            cx,
-        );
-        if !active_server {
-            let target = ServerThread::new(server.clone(), thread.id.clone());
-            return card
-                .on_click(cx.listener(move |this, _, _, cx| this.select_on(target.clone(), cx)))
-                .into_any_element();
-        }
-        let id = thread.id.clone();
-        let menu = self.thread_menu(thread, cx);
-        let workspace = cx.weak_entity();
-        card.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            this.click_thread(id.clone(), event.modifiers(), window, cx)
-        }))
-        .context_menu(move |popup, window, cx| {
-            if menus::is_picked(&workspace, &menu.id, cx) {
-                return menus::picked_menu(popup, &workspace, cx);
-            }
-            thread_menu(popup, &menu, &workspace, window, cx)
-        })
-        .into_any_element()
-    }
-
     /// What a thread's menu offers, read when its row is drawn.
     fn thread_menu(&self, thread: &ThreadShell, cx: &App) -> ThreadMenu {
         let now = Timestamp::now();
@@ -1034,6 +522,199 @@ impl Workspace {
                 .collect(),
             extras: self.thread_extras(thread, cx),
         }
+    }
+}
+
+impl list::Host for Workspace {
+    type Server = ServerKey;
+
+    fn origin(server: &ServerKey) -> &str {
+        server.origin()
+    }
+
+    fn sidebar_list(&self) -> &SidebarList<ServerKey> {
+        &self.sidebar
+    }
+
+    fn search_input(&self) -> &Entity<InputState> {
+        &self.search
+    }
+
+    fn open_shelves(&mut self) -> &mut Shelves {
+        &mut self.shelves
+    }
+
+    fn shell_of(&self, server: &ServerKey) -> Option<&Shell> {
+        self.servers.get(server).map(|server| &server.shell)
+    }
+
+    fn is_active(&self, server: &ServerKey) -> bool {
+        self.servers.is_active(server)
+    }
+
+    fn name_of(&self, server: &ServerKey) -> Option<String> {
+        self.server_names()
+            .into_iter()
+            .find(|(key, _)| key == server)
+            .map(|(_, name)| name)
+    }
+
+    fn status_of(&self, server: &ServerKey, cx: &App) -> Option<SharedString> {
+        self.servers
+            .get(server)
+            .map(|server| server_status(server, cx))
+    }
+
+    fn status_color_of(&self, server: &ServerKey, cx: &App) -> Option<Hsla> {
+        self.servers
+            .get(server)
+            .map(|server| status_color(server, cx))
+    }
+
+    fn is_selected(&self, thread: &ThreadId) -> bool {
+        if self.picked.is_empty() {
+            self.selected.as_ref() == Some(thread)
+        } else {
+            self.picked.contains(thread)
+        }
+    }
+
+    fn pressure_of(&self, thread: &ThreadId) -> Option<SharedString> {
+        self.thread_pressure(thread)
+    }
+
+    fn checkout_of(&self, server: &ServerKey, thread: &ThreadShell) -> Checkout<'_> {
+        self.checkout_for(thread, self.servers.is_active(server))
+    }
+
+    fn agent_mark(&self, server: &ServerKey, thread: &ThreadShell, cx: &App) -> AnyElement {
+        let config = self
+            .servers
+            .get(server)
+            .and_then(|server| server.config.as_ref());
+        let driver = config.and_then(|config| hover_facts::driver(thread, &config.providers));
+        tern_providers_view::usage::provider_icon(driver, 12., cx)
+    }
+
+    fn hover_facts(&self, server: &ServerKey, thread: &ThreadShell, cx: &App) -> HoverFacts {
+        let owner = self.servers.get(server);
+        let providers = owner
+            .and_then(|owner| owner.config.as_ref())
+            .map_or(&[][..], |config| config.providers.as_slice());
+        let provider = hover_facts::provider(thread, providers);
+        let agent = provider.and_then(|provider| {
+            let driver = provider.driver.as_deref()?;
+            let slug = thread
+                .model_selection
+                .0
+                .get("model")
+                .and_then(|model| model.as_str())
+                .unwrap_or_default();
+            let model = provider.models.iter().find(|model| model.slug == slug);
+            let name = model.map_or_else(
+                || slug.to_owned(),
+                |model| models::short_name(&model.name, model.short_name.as_deref(), Some(driver)),
+            );
+            let options = model
+                .and_then(|model| model.capabilities.as_ref())
+                .map_or(&[][..], |capabilities| {
+                    capabilities.option_descriptors.as_slice()
+                });
+            let effort = effort::chosen(&thread.model_selection, options, text::locale(cx));
+            let instance = provider
+                .display_name
+                .as_ref()
+                .filter(|_| hover_facts::names_instance(provider, providers))
+                .cloned();
+            Some(AgentModel {
+                mark: tern_providers_view::usage::provider_icon(Some(driver), 12., cx),
+                model: name,
+                instance,
+                effort,
+            })
+        });
+        HoverFacts {
+            agent,
+            handed_off_from: hover_facts::handed_off_from(thread, providers),
+            terminals: owner.map_or(0, |owner| owner.terminals.running(&thread.id)),
+        }
+    }
+
+    fn menu_of_thread(&self, thread: &ThreadShell, cx: &Context<Self>) -> Menu {
+        let menu = self.thread_menu(thread, cx);
+        let workspace = cx.weak_entity();
+        Rc::new(move |popup, window, cx| {
+            if menus::is_picked(&workspace, &menu.id, cx) {
+                return menus::picked_menu(popup, &workspace, cx);
+            }
+            thread_menu(popup, &menu, &workspace, window, cx)
+        })
+    }
+
+    fn menu_of_project(
+        &self,
+        server: &ServerKey,
+        project: &ProjectShell,
+        cx: &Context<Self>,
+    ) -> Menu {
+        let target = menus::ProjectTarget {
+            id: project.id.clone(),
+            server: server.clone(),
+            title: project.title.clone().into(),
+            folder: project.workspace_root.clone().into(),
+            local: self.on_this_mac(),
+            workspace: cx.weak_entity(),
+        };
+        Rc::new(move |popup, window, cx| menus::project_menu(popup, &target, window, cx))
+    }
+
+    fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_project(window, cx);
+    }
+
+    fn add_thread(&mut self, cx: &mut Context<Self>) {
+        self.new_thread_here(cx);
+    }
+
+    fn add_thread_in(&mut self, server: &ServerKey, project: &ProjectId, cx: &mut Context<Self>) {
+        self.new_thread_on(ServerProject::new(server.clone(), project.clone()), cx);
+    }
+
+    fn open_server(&mut self, server: &ServerKey, cx: &mut Context<Self>) {
+        self.switch_server(server.clone(), |_, _| {}, cx);
+    }
+
+    fn ask_remove_server(
+        &mut self,
+        server: &ServerKey,
+        name: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        remove_server_dialog(server.clone(), name, cx.weak_entity(), window, cx);
+    }
+
+    fn open_thread_on(&mut self, server: &ServerKey, thread: &ThreadId, cx: &mut Context<Self>) {
+        self.select_on(ServerThread::new(server.clone(), thread.clone()), cx);
+    }
+
+    fn press_thread(
+        &mut self,
+        thread: &ThreadId,
+        modifiers: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.click_thread(thread.clone(), modifiers, window, cx);
+    }
+
+    fn rest_on_thread(&mut self, thread: &ThreadId, cx: &mut Context<Self>) {
+        self.ask_folder_branch(thread);
+        cx.notify();
+    }
+
+    fn toggle_group(key: &str, cx: &mut App) {
+        prefs::toggle_group(key, cx);
     }
 }
 

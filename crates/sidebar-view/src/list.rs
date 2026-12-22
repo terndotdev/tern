@@ -31,8 +31,8 @@ use crate::text::t;
 
 /// The rows the list shows and how far it is scrolled. `S` names a server.
 pub struct SidebarList<S> {
-    pub state: ListState,
-    pub rows: Rc<Vec<Row<S>>>,
+    state: ListState,
+    rows: Rc<Vec<Row<S>>>,
     key: Option<Key<S>>,
 }
 
