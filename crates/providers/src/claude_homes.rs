@@ -6,6 +6,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use jiff::{SignedDuration, Timestamp};
 use tern_protocol::server::{AuthStatus, ServerConfig, ServerProvider};
 use tern_protocol::shell::ThreadShell;
 
@@ -35,6 +36,49 @@ pub struct Homes {
 pub struct Watched {
     pub in_use: PathBuf,
     pub default: PathBuf,
+}
+
+/// How long tern takes the home it wrote as the one in use before the
+/// server's settings show it, after which the server's settings win.
+const WRITTEN_FOR: SignedDuration = SignedDuration::from_secs(30);
+
+/// The home tern wrote to the Claude instances on this Mac for a switch,
+/// until their settings show it.
+#[derive(Debug, Default)]
+pub struct HomeWritten(Option<(Option<String>, Timestamp)>);
+
+impl HomeWritten {
+    /// Notes that tern wrote `home_path` at `now`, `None` for the
+    /// instance's own home.
+    pub fn wrote(&mut self, home_path: Option<String>, now: Timestamp) {
+        let home_path = home_path.filter(|path| !path.is_empty());
+        self.0 = Some((home_path, now));
+    }
+
+    /// The home Claude runs with at `now`, `None` for the instance's own:
+    /// the one tern wrote, until `server` shows it, else `server`'s, else
+    /// `last`, the one tern last saw. `server` is `None` while no server on
+    /// this Mac has sent its settings.
+    pub fn in_use(
+        &mut self,
+        server: Option<Option<String>>,
+        last: Option<&str>,
+        now: Timestamp,
+    ) -> Option<String> {
+        if let Some((written, at)) = &self.0 {
+            let shown = server.as_ref() == Some(written);
+            if !shown && now.duration_since(*at) < WRITTEN_FOR {
+                return written.clone();
+            }
+            self.0 = None;
+        }
+        server.unwrap_or_else(|| last.map(str::to_owned))
+    }
+
+    /// Whether the server's settings may still show the home from before.
+    pub fn waits(&self) -> bool {
+        self.0.is_some()
+    }
 }
 
 impl Homes {
@@ -70,6 +114,26 @@ impl Homes {
                     || self.default_home.as_deref().map(str::trim) == Some(path.as_str())
             }
         }
+    }
+
+    /// Takes in `home_path`, the home a server on this Mac runs the original
+    /// instance in: the one in use, and the user's own unless it is a folder
+    /// tern made, which tern goes back to for the default account. Returns
+    /// whether `accounts` changed.
+    pub fn home_seen(&self, accounts: &mut Accounts, home_path: Option<String>) -> bool {
+        let mut changed = false;
+        let own = home_path
+            .as_deref()
+            .is_none_or(|path| self.profile(path).is_none());
+        if own && accounts.default_home != home_path {
+            accounts.default_home.clone_from(&home_path);
+            changed = true;
+        }
+        if accounts.home_in_use != home_path {
+            accounts.home_in_use = home_path;
+            changed = true;
+        }
+        changed
     }
 
     /// The default home's folder, which account folders share from.
@@ -207,6 +271,23 @@ impl Homes {
     }
 }
 
+/// The home the original Claude instance of `config` is saved with, `None`
+/// for its own.
+pub fn saved_home(config: &ServerConfig) -> Option<String> {
+    let instance = Service::Claude.default_instance();
+    provider_settings::home_path(config.settings.provider_instances.get(instance))
+}
+
+/// The Claude Code binary of the original instance of `config`: the one the
+/// user set, else the one the server found.
+pub fn binary(config: &ServerConfig) -> Option<String> {
+    let instance = Service::Claude.default_instance();
+    provider_settings::run_binary(
+        config.settings.provider_instances.get(instance),
+        provider_settings::provider(&config.providers, instance),
+    )
+}
+
 fn is_claude_provider(provider: &ServerProvider) -> bool {
     provider.driver.as_deref() == Some(Service::Claude.driver())
 }
@@ -317,6 +398,52 @@ mod tests {
             moved(homes(Some(" /Users/me/work "))),
             ["in-a-folder", "own-home"]
         );
+    }
+
+    #[test]
+    fn a_home_tern_wrote_is_in_use_until_the_server_shows_it() {
+        let at = |seconds| Timestamp::UNIX_EPOCH + SignedDuration::from_secs(seconds);
+        let home = |path: &str| Some(path.to_owned());
+        let mut written = HomeWritten::default();
+        // Nothing written: the server's, or the one last seen before it
+        // sends its settings.
+        assert_eq!(written.in_use(Some(None), Some("/last"), at(0)), None);
+        assert_eq!(written.in_use(None, Some("/last"), at(0)), home("/last"));
+        written.wrote(home("/new"), at(0));
+        assert_eq!(
+            written.in_use(Some(home("/old")), None, at(29)),
+            home("/new")
+        );
+        assert!(written.waits());
+        // Shown, a later change on the server counts at once.
+        assert_eq!(
+            written.in_use(Some(home("/new")), None, at(29)),
+            home("/new")
+        );
+        assert!(!written.waits());
+        assert_eq!(
+            written.in_use(Some(home("/old")), None, at(29)),
+            home("/old")
+        );
+        // Never shown, the server wins in the end.
+        written.wrote(None, at(100));
+        assert_eq!(written.in_use(Some(home("/old")), None, at(129)), None);
+        assert_eq!(
+            written.in_use(Some(home("/old")), None, at(130)),
+            home("/old")
+        );
+    }
+
+    #[test]
+    fn a_folder_tern_made_never_becomes_the_default_home() {
+        let homes = homes(None);
+        let mut accounts = Accounts::default();
+        let own = Some("/Users/me/work".to_owned());
+        let made = Some("/Users/me/tern/claude-profiles/account-1".to_owned());
+        assert!(homes.home_seen(&mut accounts, own.clone()));
+        assert!(!homes.home_seen(&mut accounts, own.clone()));
+        assert!(homes.home_seen(&mut accounts, made.clone()));
+        assert_eq!((accounts.default_home, accounts.home_in_use), (own, made));
     }
 
     #[test]

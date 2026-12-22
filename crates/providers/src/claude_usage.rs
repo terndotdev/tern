@@ -147,9 +147,9 @@ impl Checks {
     ) -> Taken {
         match result {
             Ok(limits) => {
-                // `record` leaves out a reading older than the one kept.
-                let mut changed = accounts.record(id, &limits);
-                changed |= accounts.record_comparison(id, &limits);
+                // It leaves out a reading older than the one kept.
+                let save =
+                    accounts.record_reading(id, std::slice::from_ref(&limits), Some(&limits));
                 // One with windows for some models only says nothing new of
                 // what the row shows.
                 let measured = limits
@@ -158,10 +158,7 @@ impl Checks {
                     .any(|window| usage_limits::scope(window).is_none());
                 let failure = (!measured).then_some(CheckFailure::Unavailable);
                 self.finished(id, accounts.get(id), failure);
-                Taken {
-                    save: changed.then(|| accounts.get(id).cloned()).flatten(),
-                    log: None,
-                }
+                Taken { save, log: None }
             }
             // It became the one in use, which the server reads.
             Err(_) if in_use == Some(id) => {

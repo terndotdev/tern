@@ -710,6 +710,35 @@ impl Accounts {
         true
     }
 
+    /// Notes `fresh` as account `id`'s, and `comparison` for the comparison
+    /// view. Returns the account to save when that changed it.
+    pub fn record_reading(
+        &mut self,
+        id: &str,
+        fresh: &[UsageLimits],
+        comparison: Option<&UsageLimits>,
+    ) -> Option<Account> {
+        let mut changed = false;
+        for limits in fresh {
+            changed |= self.record(id, limits);
+        }
+        if let Some(comparison) = comparison {
+            changed |= self.record_comparison(id, comparison);
+        }
+        changed.then(|| self.get(id).cloned()).flatten()
+    }
+
+    /// Keeps the readings of `current` that came in while a step worked on
+    /// this copy of the list, which takes its place.
+    pub fn keep_readings(&mut self, current: &Accounts) {
+        for account in &mut self.accounts {
+            if let Some(prior) = current.get(&account.id) {
+                account.merge_limits(prior);
+                account.merge_comparison(prior);
+            }
+        }
+    }
+
     /// Saves a reading attributed to this account for the comparison view,
     /// with the windows it leaves out kept as [`Self::record`] keeps them.
     pub fn record_comparison(&mut self, id: &str, limits: &UsageLimits) -> bool {
