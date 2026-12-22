@@ -89,6 +89,7 @@ mod archive_page;
 mod claude_install;
 mod claude_sdk;
 mod connect;
+mod crash_reports;
 mod devices;
 mod dialogs;
 mod docker;

@@ -8214,6 +8214,8 @@ dependencies = [
  "tern-conversation",
  "tern-conversation-view",
  "tern-core",
+ "tern-crash-reports",
+ "tern-crash-reports-view",
  "tern-devices",
  "tern-devices-view",
  "tern-docker",

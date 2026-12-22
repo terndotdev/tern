@@ -202,7 +202,7 @@ impl Workspace {
             focus: self.sidebar_focus.clone(),
             key_context: super::find::SIDEBAR_CONTEXT,
             connected: self.backend().is_some(),
-            banner: self.pressure_banner(cx).map(IntoElement::into_any_element),
+            banner: self.sidebar_notices(cx),
             footer: self.render_sidebar_footer(cx).into_any_element(),
         };
         list::sidebar(self, frame, cx)
@@ -229,7 +229,7 @@ impl Workspace {
     }
 
     /// What shows in place of the conversation.
-    fn shown(&self) -> Shown {
+    pub(super) fn shown(&self) -> Shown {
         if self.settings.is_some() {
             Shown::Settings
         } else if self.archive.is_some() {
