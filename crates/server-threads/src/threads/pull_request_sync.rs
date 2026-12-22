@@ -5,7 +5,7 @@
 //! request merged settles (`settlement`), and the watches read them too (`pull_request_watch`).
 //!
 //! The GitHub reads run in `tern-server-vcs`; what to read, when, and what to commit is decided
-//! here and in `tern_server_threads_model::threads::pull_request_sync`. It also links the other
+//! in `tern_server_threads_model::threads::pull_request_sync`. It also links the other
 //! layers of a native stack, links a pull request an agent opened with `gh pr create`, and makes
 //! a push forget whether a watch's checks were running (`thread.pull-request-watch.checks-reopen`).
 //!
@@ -20,13 +20,11 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
-use tern_server_threads_model::threads::pull_request_snapshot::{
-    Entry, Memory, is_due, next_backoff, same_layer_numbers, snapshot_fields,
-    snapshot_fields_equal, stacks_equal, with_known_mergeability,
-};
+use tern_server_threads_model::threads::pull_request_snapshot::snapshot_fields;
 use tern_server_threads_model::threads::pull_request_sync::{
-    CloseCommands, FOLLOWED, Group, checks_answered, checks_reopen_id, created_link, group_key,
-    groups, native_stack, native_stack_key, pause_key, settles_soon, synced_links, unlinked_layers,
+    CloseCommands, CommandItem, FOLLOWED, Group, Reads, Scope, checks_answered, checks_reopen_id,
+    created_link, groups, is_not_found, known_unstacked, link_update, native_stack, needs_stack,
+    pause_key, settles_soon, stack_link, stale_siblings, synced_links, unlinked_layers,
     unmerged_keys, unsynced,
 };
 use tokio::sync::mpsc;
@@ -42,7 +40,7 @@ use tern_server_vcs::source_control::{ReadFailure, SourceControl};
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 pub use tern_server_threads_model::threads::pull_request_sync::{
-    LinkedThread, reference, terminal_run, work_active,
+    LinkedThread, reference, terminal_run,
 };
 
 /// `getThreadsWithPullRequests`: the threads not deleted or archived with a link, oldest
@@ -79,19 +77,9 @@ pub fn linked_threads(
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Scope {
-    All,
-    Requested,
-}
-
 #[derive(Default)]
 struct State {
-    memory: HashMap<String, Memory>,
-    /// By project and host, since credentials belong to a project's host.
-    paused_until: HashMap<String, f64>,
-    /// Keys asked for since the last sweep began.
-    pending: HashSet<String>,
+    reads: Reads,
     requested_sweep_queued: bool,
     close_commands: CloseCommands,
 }
@@ -150,7 +138,7 @@ impl PullRequestSync {
         let Ok(mut state) = self.state() else {
             return;
         };
-        state.pending.insert(key.text());
+        state.reads.request(key);
         if state.requested_sweep_queued {
             return;
         }
@@ -200,56 +188,22 @@ impl PullRequestSync {
         let now = now_ms();
         let now_iso = iso(now as i64);
         let groups = groups(&linked);
-        let due: Vec<(String, Group)> = {
-            let mut state = self.state().map_err(|failure| failure.message)?;
-            let pending = std::mem::take(&mut state.pending);
-            for (group_key, entries) in &groups {
-                let Some(key) = Key::of(&entries[0].1) else {
-                    continue;
-                };
-                if !pending.contains(&key.text()) {
-                    continue;
-                }
-                let memory = state.memory.entry(group_key.clone()).or_default();
-                memory.requested = true;
-                // A new request reads at once; a failure after it backs off further.
-                if let Some((_, backoff)) = memory.failed {
-                    memory.failed = Some((now, backoff));
-                }
-            }
-            let present: HashSet<&String> = groups.iter().map(|(key, _)| key).collect();
-            state.memory.retain(|key, _| present.contains(key));
-            groups
-                .iter()
-                .filter(|(group_key, _)| {
-                    scope == Scope::All
-                        || state
-                            .memory
-                            .get(group_key)
-                            .is_some_and(|memory| memory.requested)
-                })
-                .cloned()
-                .collect()
-        };
+        let due = self
+            .state()
+            .map_err(|failure| failure.message)?
+            .reads
+            .begin_sweep(&groups, scope, now);
         let mut linked_this_sweep: HashSet<String> = HashSet::new();
         let mut stacks_read: HashMap<String, Value> = HashMap::new();
         for (group_key, entries) in &due {
             let (thread, link) = &entries[0];
             let Some(key) = Key::of(link) else { continue };
             let pause_key = pause_key(&thread.project_id, &key);
-            let ready = {
-                let state = self.state().map_err(|failure| failure.message)?;
-                let memory = state.memory.get(group_key).cloned().unwrap_or_default();
-                let flagged: Vec<Entry<'_>> = entries
-                    .iter()
-                    .map(|(thread, link)| Entry {
-                        snapshot: &link["snapshot"],
-                        unsettled: !thread.settled,
-                    })
-                    .collect();
-                is_due(&memory, &flagged, now)
-                    && state.paused_until.get(&pause_key).copied().unwrap_or(0.0) <= now_ms()
-            };
+            let ready = self
+                .state()
+                .map_err(|failure| failure.message)?
+                .reads
+                .ready(group_key, entries, &pause_key, now, now_ms());
             if !ready {
                 continue;
             }
@@ -267,15 +221,10 @@ impl PullRequestSync {
             {
                 Ok(_) => {}
                 Err(failure) => {
-                    let mut state = self.state().map_err(|failure| failure.message)?;
-                    if let Some(retry_at) = failure.retry_at {
-                        let paused = state.paused_until.entry(pause_key).or_insert(0.0);
-                        *paused = paused.max(retry_at);
-                    } else {
-                        let memory = state.memory.entry(group_key.clone()).or_default();
-                        let backoff = next_backoff(memory.failed.map(|(_, backoff)| backoff));
-                        memory.failed = Some((now + backoff, backoff));
-                    }
+                    self.state()
+                        .map_err(|failure| failure.message)?
+                        .reads
+                        .failed(group_key, &pause_key, failure.retry_at, now);
                     tracing::warn!(key = %key.text(), reason = %failure.message, "pull request sync skipped");
                 }
             }
@@ -300,12 +249,7 @@ impl PullRequestSync {
         let key = Key::of(first_link)
             .unwrap_or_else(|| tern_server_vcs::pull_requests::normalize_key("", "", 0));
         let reference = reference(&first_thread.project_id, &key, first_link);
-        let memory = self
-            .state()?
-            .memory
-            .get(group_key)
-            .cloned()
-            .unwrap_or_default();
+        let memory = self.state()?.reads.memory(group_key);
         let summary = match self
             .read(
                 "summary",
@@ -316,15 +260,8 @@ impl PullRequestSync {
         {
             Ok(summary) => summary,
             Err(failure) => {
-                if failure.reason.as_deref() == Some("not-found")
-                    || failure.tag == "PullRequestUnavailableError"
-                {
-                    // Asking again next sweep will not change it: the slow cadence reads it.
-                    let mut state = self.state()?;
-                    let memory = state.memory.entry(group_key.to_owned()).or_default();
-                    memory.missing = true;
-                    memory.last_synced_at = Some(now);
-                    memory.requested = false;
+                if is_not_found(&failure.tag, failure.reason.as_deref()) {
+                    self.state()?.reads.not_found(group_key, now);
                 }
                 return Err(failure);
             }
@@ -332,38 +269,12 @@ impl PullRequestSync {
         let provider = summary["provider"].as_str().unwrap_or_default().to_owned();
         let fields = snapshot_fields(&summary);
         let summary_stack = summary.get("stack");
-        let needs_stack = memory.requested
-            || memory.retry_stack
-            || entries.iter().any(|(_, link)| {
-                let snapshot = &link["snapshot"];
-                snapshot.is_null()
-                    || !snapshot_fields_equal(
-                        snapshot,
-                        &Value::Object(with_known_mergeability(
-                            Some(snapshot),
-                            fields.clone(),
-                            &provider,
-                        )),
-                    )
-                    || summary_stack.is_some_and(|stack| {
-                        link["stack"].get("number").unwrap_or(&Value::Null)
-                            != stack.get("number").unwrap_or(&Value::Null)
-                    })
-            });
-        let known_unstacked = summary_stack == Some(&Value::Null)
-            && entries.iter().all(|(_, link)| link["stack"].is_null());
-        {
-            let mut state = self.state()?;
-            let memory = state.memory.entry(group_key.to_owned()).or_default();
-            memory.missing = false;
-            if needs_stack {
-                memory.retry_stack = false;
-            }
-        }
+        let needs_stack = needs_stack(&memory, entries, &fields, summary_stack, &provider);
+        self.state()?.reads.found(group_key, needs_stack);
         // `None`: no stack read; `Some(stack)`: what the host answered.
         let fetched: Option<Value> = if !needs_stack {
             None
-        } else if known_unstacked {
+        } else if known_unstacked(entries, summary_stack) {
             Some(Value::Null)
         } else {
             match self
@@ -391,35 +302,11 @@ impl PullRequestSync {
                 return Ok(false);
             };
             stacks_read.insert(group_key.to_owned(), fetched.clone());
-            // Only siblings in the same project: other credentials may never agree.
-            if !fetched.is_null() {
-                let fetched_key = native_stack_key(first_link, fetched);
-                for (sibling_key, sibling) in groups {
-                    if sibling_key == group_key
-                        || sibling[0].0.project_id != first_thread.project_id
-                    {
-                        continue;
-                    }
-                    let read_now = stacks_read.get(sibling_key);
-                    let stale = sibling.iter().any(|(_, link)| {
-                        let stack = read_now.unwrap_or(&link["stack"]);
-                        !stack.is_null()
-                            && native_stack_key(link, stack) == fetched_key
-                            && !same_layer_numbers(stack, fetched)
-                    });
-                    if stale {
-                        self.flag_stack(sibling_key)?;
-                    }
-                }
+            for sibling in stale_siblings(group_key, entries, fetched, groups, stacks_read) {
+                self.flag_stack(sibling)?;
             }
         }
-        {
-            let mut state = self.state()?;
-            let memory = state.memory.entry(group_key.to_owned()).or_default();
-            memory.last_synced_at = Some(now);
-            memory.failed = None;
-            memory.requested = false;
-        }
+        self.state()?.reads.landed(group_key, now);
         let mut changed_any = false;
         for (thread, link) in entries {
             match self
@@ -445,11 +332,7 @@ impl PullRequestSync {
     }
 
     fn flag_stack(&self, group_key: &str) -> Result<(), ReadFailure> {
-        self.state()?
-            .memory
-            .entry(group_key.to_owned())
-            .or_default()
-            .retry_stack = true;
+        self.state()?.reads.retry_stack(group_key);
         Ok(())
     }
 
@@ -467,44 +350,29 @@ impl PullRequestSync {
     ) -> Result<bool, String> {
         drop(self.state().map_err(|failure| failure.message)?);
         let key = Key::of(link).ok_or("a link without a key")?;
-        let snapshot = &link["snapshot"];
-        let previous = (!snapshot.is_null()).then_some(snapshot);
-        let fields = with_known_mergeability(previous, host_fields.clone(), provider);
-        let next_stack = fetched.cloned().unwrap_or_else(|| link["stack"].clone());
-        let changed = snapshot.is_null()
-            || !snapshot_fields_equal(snapshot, &Value::Object(fields.clone()))
-            || !stacks_equal(&link["stack"], &next_stack);
+        let update = link_update(link, host_fields, fetched, provider);
+        let changed = update.changed;
         for layer in unlinked_layers(thread, link, &key, fetched, linked_this_sweep) {
-            let number = layer.key.number;
             let Some(url) = link["url"]
                 .as_str()
-                .and_then(|url| shell::sibling_url(url, number))
+                .and_then(|url| shell::sibling_url(url, layer.key.number))
             else {
                 continue;
             };
-            let command = json!({
-                "type": "thread.pull-request.link",
-                "commandId": format!("server:pr-stack-link:{}:{}", thread.id, uuid::Uuid::new_v4()),
-                "threadId": thread.id,
-                "host": layer.key.host,
-                "repository": link["repository"],
-                "number": number,
-                "url": url,
-                "source": "stack",
-            });
+            let id = uuid::Uuid::new_v4().to_string();
+            let command = stack_link(&thread.id, link, &layer.key, &url, &id);
             self.threads.link_pull_request(&command).await?;
             linked_this_sweep.insert(layer.dedupe);
         }
         if changed {
-            let mut snapshot = fields;
-            snapshot.insert("syncedAt".into(), json!(now_iso));
+            let (snapshot, stack) = update.synced(now_iso);
             let command = Command {
                 command_id: format!("server:pr-sync:{}:{}", thread.id, uuid::Uuid::new_v4()),
                 thread_id: thread.id.clone(),
                 kind: Kind::PullRequestLinkSync(Box::new(LinkSync {
                     key,
-                    snapshot: Value::Object(snapshot),
-                    stack: next_stack,
+                    snapshot,
+                    stack,
                 })),
             };
             self.threads.dispatch_server(command).await?;
@@ -524,19 +392,11 @@ impl PullRequestSync {
                     .await;
             }
             "turn-item.updated" => {
-                let Some(item) = payload.as_object() else {
+                let Some(item) = CommandItem::read(payload) else {
                     return;
                 };
-                if item.get("type").and_then(Value::as_str) != Some("command_execution") {
-                    return;
-                }
-                let active = work_active(item.get("status").and_then(Value::as_str));
-                if active {
-                    if shell::is_close_command(
-                        item.get("input")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default(),
-                    ) {
+                if item.active() {
+                    if shell::is_close_command(item.input()) {
                         let Ok(mut state) = self.state() else {
                             return;
                         };
@@ -546,19 +406,12 @@ impl PullRequestSync {
                 }
                 self.link_created(thread_id, item).await;
                 self.reopen_checks(thread_id, item).await;
-                let input = item
-                    .get("input")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if shell::is_close_command(input) {
+                if shell::is_close_command(item.input()) {
                     let first = {
                         let Ok(mut state) = self.state() else {
                             return;
                         };
-                        state.close_commands.ended(
-                            thread_id,
-                            item.get("id").and_then(Value::as_str).unwrap_or_default(),
-                        )
+                        state.close_commands.ended(thread_id, item.id())
                     };
                     if first {
                         self.refresh_unmerged(thread_id).await;
@@ -603,7 +456,7 @@ impl PullRequestSync {
             let Ok(state) = self.state() else {
                 return;
             };
-            state.memory.values().any(|memory| memory.missing)
+            state.reads.any_missing()
         };
         let project = if missing_any {
             let threads = self.threads.clone();
@@ -619,36 +472,23 @@ impl PullRequestSync {
         };
         for link in unsynced {
             let Some(key) = Key::of(link) else { continue };
-            if let Some(project) = &project {
+            let reads_at_once = {
                 let Ok(state) = self.state() else {
                     return;
                 };
-                if state
-                    .memory
-                    .get(&group_key(project, &key))
-                    .is_some_and(|memory| memory.missing)
-                {
-                    continue;
-                }
+                state.reads.reads_at_once(project.as_deref(), &key)
+            };
+            if reads_at_once {
+                self.request(&key);
             }
-            self.request(&key);
         }
     }
 
     /// `linkCreatedChangeRequests`: a pull request an agent opened from a shell is linked as
     /// `link_pull_request` would link it.
-    async fn link_created(&self, thread_id: &str, item: &Map<String, Value>) {
-        let input = item
-            .get("input")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let output = item
-            .get("output")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let item_id = item.get("id").and_then(Value::as_str).unwrap_or_default();
-        for (key, url) in shell::created_by(input, output) {
-            let command = created_link(thread_id, item_id, &key, &url);
+    async fn link_created(&self, thread_id: &str, item: CommandItem<'_>) {
+        for (key, url) in shell::created_by(item.input(), item.output()) {
+            let command = created_link(thread_id, item.id(), &key, &url);
             if let Err(error) = self.threads.link_pull_request(&command).await {
                 tracing::warn!(thread_id, %error, "linking a pull request a command created failed");
             }
@@ -656,12 +496,8 @@ impl PullRequestSync {
     }
 
     /// `reopenWatchedChecks`: a push can start new checks.
-    async fn reopen_checks(&self, thread_id: &str, item: &Map<String, Value>) {
-        let input = item
-            .get("input")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if !shell::is_push_command(input) {
+    async fn reopen_checks(&self, thread_id: &str, item: CommandItem<'_>) {
+        if !shell::is_push_command(item.input()) {
             return;
         }
         let threads = self.threads.clone();
@@ -674,9 +510,8 @@ impl PullRequestSync {
         if !checks_answered(&linked) {
             return;
         }
-        let item_id = item.get("id").and_then(Value::as_str).unwrap_or_default();
         let command = Command {
-            command_id: checks_reopen_id(thread_id, item_id),
+            command_id: checks_reopen_id(thread_id, item.id()),
             thread_id: thread_id.to_owned(),
             kind: Kind::PullRequestWatchChecksReopen,
         };

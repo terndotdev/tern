@@ -20,6 +20,7 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use jiff::Timestamp;
 use serde_json::{Value, json};
+use tern_server_threads_model::threads::pull_request_sync::CommandItem;
 use tern_server_threads_model::threads::pull_request_watch::{
     AgentEnds, DetailFailure, Failure, Fingerprint, Grouped, Landed, LastRead, ReadWatch, Tail,
     Tails, by_thread, comment_count, detail_failure, finish_reason, fresh_tails, give_up, gives_up,
@@ -30,11 +31,8 @@ use tern_server_threads_model::threads::pull_request_watch::{
 
 use super::Threads;
 use super::command::{Command, Kind};
-use super::pull_request_sync::{
-    LinkedThread, linked_threads, reference, terminal_run, work_active,
-};
+use super::pull_request_sync::{LinkedThread, linked_threads, reference, terminal_run};
 use super::watches::{WakeDraft, WatchEntry, WatchSync, wake_message};
-use tern_server_projection::reads::command_indicates_failure;
 use tern_server_vcs::pull_requests::watch::{
     Change, Detail, NO_CHECKS_MS, Remark, Wake, Watch, combine, end_message, evaluate, message,
 };
@@ -1054,32 +1052,21 @@ impl PullRequestWatches {
 
     /// Reading a thread's watches as its agent's merge or close ends lets them end at once.
     fn command_updated(self: &Arc<Self>, thread_id: &str, payload: &Value) {
-        let Some(item) = payload.as_object() else {
+        let Some(item) = CommandItem::read(payload) else {
             return;
         };
-        let input = item
-            .get("input")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let id = item
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let status = item.get("status").and_then(Value::as_str);
+        if !shell::is_close_command(item.input()) {
+            return;
+        }
+        let id = item.id().to_owned();
         {
             let Ok(mut state) = self.state() else {
                 return;
             };
-            if item.get("type").and_then(Value::as_str) != Some("command_execution")
-                || !shell::is_close_command(input)
-            {
-                return;
-            }
-            let named = shell::closed_by(input).map(|numbers| numbers.into_iter().collect());
+            let named = shell::closed_by(item.input()).map(|numbers| numbers.into_iter().collect());
             if !state
                 .agent_ends
-                .command(thread_id, &id, named, work_active(status))
+                .command(thread_id, &id, named, item.active())
             {
                 return;
             }
@@ -1094,9 +1081,7 @@ impl PullRequestWatches {
                 state.agent_ends.done(&thread_id, &id);
             }
         };
-        // Some providers report a command that failed as completed.
-        let succeeded = status == Some("completed") && !command_indicates_failure(item);
-        if !succeeded {
+        if !item.succeeded() {
             done();
         }
         let this = self.clone();
