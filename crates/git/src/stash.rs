@@ -614,6 +614,7 @@ mod tests {
         assert_eq!(not_repo.push_blocked(), Some(Blocked::NotRepo));
     }
 
+    #[cfg(unix)]
     #[test]
     fn git_is_looked_for_where_chosen_then_on_path_then_where_installers_put_it() {
         let home = Path::new("/Users/me");
@@ -633,6 +634,28 @@ mod tests {
             ]
             .map(PathBuf::from)
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn git_is_looked_for_where_chosen_then_on_path_then_where_installers_put_it() {
+        let installed = tern_core::dirs::program_files().join(r"Git\cmd\git.exe");
+        let found = git_candidates(
+            Some(r"~\bin\git.exe"),
+            Some(r"D:\Tools\git;relative"),
+            Some(Path::new(r"C:\Users\Jo")),
+        );
+        assert_eq!(found[0], Path::new(r"C:\Users\Jo\bin\git.exe"));
+        let place = |path: &Path| found.iter().position(|found| found == path);
+        let on_path = place(Path::new(r"D:\Tools\git\git.exe"));
+        assert!(
+            on_path.is_some() && on_path < place(&installed),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn the_version_is_read_from_what_git_prints() {
         assert_eq!(
             parse_version("git version 2.39.5 (Apple Git-154)\n").as_deref(),
             Some("2.39.5 (Apple Git-154)")
