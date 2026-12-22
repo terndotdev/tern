@@ -12,7 +12,9 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 use crate::turns::commands::is_slash_command_message;
+use crate::turns::domain::Domain;
 use crate::turns::schemas::ordered;
+use crate::turns::side_chat::is_context_handoff;
 
 type Record = Map<String, Value>;
 
@@ -63,12 +65,20 @@ pub fn marks_broken(provider_thread: &Record) -> bool {
     text(provider_thread, "status") != Some("error")
 }
 
-/// The provider thread marked broken at `now`.
-pub fn broken(provider_thread: &Record, now: &str) -> Record {
+/// The provider thread marked broken at `now`, on the session of `driver`.
+pub fn broken(thread_id: &str, driver: &str, provider_thread: &Record, now: &str) -> Domain {
     let mut broken = provider_thread.clone();
     broken.insert("status".into(), json!("error"));
     broken.insert("updatedAt".into(), json!(now));
-    broken
+    Domain {
+        kind: "provider-thread.updated",
+        thread_id: thread_id.to_owned(),
+        driver: Some(driver.to_owned()),
+        provider_instance_id: text(provider_thread, "providerInstanceId").map(str::to_owned),
+        occurred_at: now.to_owned(),
+        payload: broken,
+        ..Domain::default()
+    }
 }
 
 /// What the session is asked for a fresh native thread (`ensureThread`): the thread, without its
@@ -176,7 +186,7 @@ pub struct Recovered<'a> {
 impl Recovered<'_> {
     /// `recoveryRecords`: the "Recovered context" item at the run's start, without its ordinal
     /// yet, and the handoff's resolved transfer.
-    pub fn records(self) -> (Record, Record) {
+    pub fn records(&self) -> (Record, Record) {
         let Self {
             thread_id,
             run_id,
@@ -193,7 +203,7 @@ impl Recovered<'_> {
         } = self;
         let run_ordinal = ordinal(run);
         let previous = runs.iter().rfind(|run| {
-            text(run, "providerThreadId") == Some(provider_thread_id)
+            text(run, "providerThreadId") == Some(*provider_thread_id)
                 && ordinal(run) < run_ordinal
                 && !run.get("startedAt").is_none_or(Value::is_null)
         });
@@ -201,7 +211,7 @@ impl Recovered<'_> {
             ("id", json!(item_id)),
             ("threadId", json!(thread_id)),
             ("runId", json!(run_id)),
-            ("nodeId", node_id.clone()),
+            ("nodeId", (*node_id).clone()),
             ("providerThreadId", json!(provider_thread_id)),
             ("providerTurnId", Value::Null),
             ("nativeItemRef", Value::Null),
@@ -220,7 +230,7 @@ impl Recovered<'_> {
             ),
             ("toProviderThreadId", handoff["toProviderThreadId"].clone()),
             ("fromProviderInstanceIds", json!([from_instance])),
-            ("toProviderInstanceId", run_instance.clone()),
+            ("toProviderInstanceId", (*run_instance).clone()),
             (
                 "fromModelSelections",
                 json!(
@@ -235,14 +245,14 @@ impl Recovered<'_> {
             ("summary", handoff["summaryText"].clone()),
         ]);
         let transfer = ordered(&[
-            ("id", transfer_id),
+            ("id", transfer_id.clone()),
             ("type", json!("provider_handoff")),
             ("sourceThreadId", json!(thread_id)),
             ("targetThreadId", json!(thread_id)),
             ("sourcePoint", json!({ "threadId": thread_id })),
             ("basePoint", Value::Null),
-            ("sourceProviderInstanceId", from_instance.clone()),
-            ("targetProviderInstanceId", run_instance.clone()),
+            ("sourceProviderInstanceId", (*from_instance).clone()),
+            ("targetProviderInstanceId", (*run_instance).clone()),
             ("targetRunId", json!(run_id)),
             ("status", json!("resolved_portable")),
             (
@@ -257,6 +267,54 @@ impl Recovered<'_> {
         ]);
         (item, transfer)
     }
+}
+
+/// The events that record a recovery: its handoff, then the transfer that resolved to it. The
+/// "Recovered context" item waits for the running transition.
+pub fn recovery_events(recovered: &Recovered<'_>, transfer: Record) -> [Domain; 2] {
+    let event = |kind: &'static str, payload: Record| Domain {
+        kind,
+        thread_id: recovered.thread_id.to_owned(),
+        run_id: Some(recovered.run_id.to_owned()),
+        provider_instance_id: recovered.run_instance.as_str().map(str::to_owned),
+        occurred_at: recovered.created_at.to_owned(),
+        payload,
+        ..Domain::default()
+    };
+    [
+        event(
+            "context-handoff.updated",
+            recovered.handoff.as_object().cloned().unwrap_or_default(),
+        ),
+        event("context-transfer.updated", transfer),
+    ]
+}
+
+/// A handoff's record as its delivery is written (`persistHandoff`), at `updated_at`.
+pub fn delivery_event(thread_id: &str, run: &Record, handoff: &Value, updated_at: &str) -> Domain {
+    let mut payload = handoff.as_object().cloned().unwrap_or_default();
+    payload.insert("updatedAt".into(), json!(updated_at));
+    Domain {
+        kind: "context-handoff.updated",
+        thread_id: thread_id.to_owned(),
+        run_id: text(run, "id").map(str::to_owned),
+        provider_instance_id: text(run, "providerInstanceId").map(str::to_owned),
+        occurred_at: updated_at.to_owned(),
+        payload,
+        ..Domain::default()
+    }
+}
+
+/// Whether a handoff may ride ahead of a side chat's prompt (`carriedSideChatHandoffs`): its
+/// context, until a provider turn accepts it.
+pub fn carries_side_chat(handoff: &Record) -> bool {
+    is_context_handoff(handoff) && !handoff.contains_key("delivery")
+}
+
+/// Whether a run may deliver a handoff as history: any but the context of the side chat it runs
+/// in (`side_chat`), which rides ahead of the prompt instead.
+pub fn delivers(handoff: &Record, side_chat: bool) -> bool {
+    !(side_chat && is_context_handoff(handoff))
 }
 
 /// How a handoff stands for a starting run before its source run is read (`isPendingForRun`).
@@ -361,6 +419,13 @@ pub struct Missed {
     pub to: i64,
     pub runs: Vec<Value>,
     pub attachments: Vec<Value>,
+}
+
+impl Missed {
+    /// Whether the earlier runs left nothing to hand over.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.attachments.is_empty()
+    }
 }
 
 /// The attempts the provider took and those whose prompt it dropped, from the thread's

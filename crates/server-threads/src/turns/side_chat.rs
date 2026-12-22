@@ -13,7 +13,7 @@ use super::fork::{inherited_items, run_items, visible_items};
 use super::ids;
 use super::rollback::records;
 
-pub use tern_server_threads_model::turns::side_chat::{Prepare, is_context_handoff, is_side_chat};
+pub use tern_server_threads_model::turns::side_chat::{Prepare, is_side_chat};
 
 type Record = Map<String, Value>;
 
