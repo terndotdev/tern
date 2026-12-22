@@ -3,6 +3,8 @@
 //!
 //! Click the trigger button (or press Enter/arrows/Cmd-1..9) to pick models,
 //! star or unstar favorites, and toggle reasoning effort, speed, or Ultracode.
+//! Pass `--google` to show two Google accounts and their badges in Favorites.
+//! Add `--signed-out` to start with a now signed-out Google account selected.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -127,16 +129,39 @@ fn main() {
             gpui_kit::open_window(options, cx, |window, cx| {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
-                let providers = testing::model_picker_providers();
+                let google = std::env::args().any(|arg| arg == "--google");
+                let providers = if google {
+                    testing::google_account_config().providers
+                } else {
+                    testing::model_picker_providers()
+                };
                 let models = models::choices(&ServerConfig {
                     providers: providers.clone(),
                     ..ServerConfig::default()
                 });
-                let selection = models.first().map(ModelChoice::selection);
+                let signed_out = google && std::env::args().any(|arg| arg == "--signed-out");
+                let selection = if signed_out {
+                    Some(ModelSelection(serde_json::json!({
+                        "instanceId": "antigravity_studio", "model": "gemini-pro",
+                    })))
+                } else {
+                    models.first().map(ModelChoice::selection)
+                };
+                let favorites = if google {
+                    models
+                        .iter()
+                        .map(|choice| ModelFavorite {
+                            provider: choice.instance_id.clone(),
+                            model: choice.slug.clone(),
+                        })
+                        .collect()
+                } else {
+                    testing::model_picker_favorites()
+                };
                 let state = Rc::new(RefCell::new(FakeState {
                     providers,
                     models,
-                    favorites: testing::model_picker_favorites(),
+                    favorites,
                     selection,
                 }));
                 cx.new(|cx| {
@@ -156,7 +181,7 @@ fn main() {
                         }
                     };
                     picker.update(cx, |picker, cx| {
-                        picker.set_open_with_state(true, &snapshot, window, cx);
+                        picker.set_open_with_state(!signed_out, &snapshot, window, cx);
                     });
                     Example { picker, state }
                 })

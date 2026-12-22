@@ -59,6 +59,24 @@ pub struct ProvidersState {
     pub claude_install_command: String,
 }
 
+impl ProvidersState {
+    pub fn removes_google_profile(&self, instance: &str) -> bool {
+        let mode = self
+            .providers
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|provider| provider.instance_id == instance)
+            .and_then(|provider| provider.setup_mode.as_deref())
+            .unwrap_or(if self.local { "existing" } else { "managed" });
+        tern_providers::accounts::removes_google_profile(
+            instance,
+            self.saved.get(instance),
+            Some(mode),
+        )
+    }
+}
+
 /// The active server's providers, where the settings page reads them. `None`
 /// with no server.
 #[derive(Default)]

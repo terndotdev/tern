@@ -204,6 +204,7 @@ fn make_run_temp(parent: &Path) -> std::io::Result<RunTemp> {
 /// A session's lease: the stop switch, and what its start holds until the agent is gone.
 struct Lease {
     core: Weak<Core>,
+    cwd: String,
     stop: Arc<watch::Sender<bool>>,
     /// Filled once the spawn is prepared.
     held: Option<Held>,
@@ -212,6 +213,7 @@ struct Lease {
 }
 
 struct Held {
+    google_account: Option<super::identity::Account>,
     executable: Executable,
     attempt: Option<Attempt>,
     _release: Option<ReleaseLease>,
@@ -227,13 +229,14 @@ pub(crate) struct Leases {
 }
 
 impl Leases {
-    fn open(&self, core: &Arc<Core>) -> (String, watch::Receiver<bool>) {
+    fn open(&self, core: &Arc<Core>, cwd: String) -> (String, watch::Receiver<bool>) {
         let id = format!("agy-{}", self.next.fetch_add(1, Ordering::Relaxed) + 1);
         let (stop, stopped) = watch::channel(false);
         lock(&self.leases).insert(
             id.clone(),
             Lease {
                 core: Arc::downgrade(core),
+                cwd,
                 stop: Arc::new(stop),
                 held: None,
                 preparing: None,
@@ -292,14 +295,15 @@ impl AntigravityHost for Sessions {
     fn prepare_spawn(
         &self,
         instance_id: &str,
-        _cwd: &str,
+        cwd: &str,
         thread_env: Option<HashMap<String, String>>,
     ) -> BoxFuture<'static, Result<PreparedSpawn, AcpError>> {
         let core = self.managed_core(instance_id);
         let leases = self.shared.leases.clone();
+        let cwd = cwd.to_owned();
         Box::pin(async move {
             let core = core?;
-            let (lease_id, stopped) = leases.open(&core);
+            let (lease_id, stopped) = leases.open(&core, cwd);
             let stop: Stop = {
                 let (leases, id) = (Arc::downgrade(&leases), lease_id.clone());
                 Arc::new(move || {
@@ -357,6 +361,7 @@ impl AntigravityHost for Sessions {
                 auth_method: core.settings.auth.method.clone(),
                 stop: Some(stopped),
             };
+            let google_account = super::identity::account(&core);
             let mut leases_now = lock(&leases.leases);
             let Some(lease) = leases_now.get_mut(&lease_id) else {
                 return Err(AcpError::transport(
@@ -365,6 +370,7 @@ impl AntigravityHost for Sessions {
             };
             lease.preparing = None;
             lease.held = Some(Held {
+                google_account,
                 executable: prepared.executable,
                 attempt: Some(attempt),
                 _release: prepared.release,
@@ -412,11 +418,30 @@ impl AntigravityHost for Sessions {
         let Some(core) = self.shared.core(instance_id) else {
             return;
         };
+        // The host callback gives a workspace, so bind the observation only when
+        // every possible live lease for it agrees on the same profile generation.
+        let google_account = {
+            let leases = lock(&self.shared.leases.leases);
+            let mut matching = leases.values().filter_map(|lease| {
+                let owner = lease.core.upgrade()?;
+                (owner.id == instance_id && lease.cwd == cwd).then(|| {
+                    Arc::ptr_eq(&owner, &core)
+                        .then(|| lease.held.as_ref()?.google_account.as_ref())
+                        .flatten()
+                })
+            });
+            matching
+                .next()
+                .flatten()
+                .filter(|first| matching.all(|next| next == Some(*first)))
+                .cloned()
+        };
         core.session_started(
             &started["initializeResult"],
             &started["sessionSetupResult"],
             Some(cwd),
             resumed,
+            google_account.as_ref(),
         );
         core.signed_in_elsewhere();
     }

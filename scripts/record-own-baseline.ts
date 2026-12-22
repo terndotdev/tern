@@ -89,7 +89,7 @@ if (!baseDir) throw new Error("pass a scratch base folder");
 const crates = NodePath.join(import.meta.dirname, "../crates");
 const homes: Record<string, string> = {
   "settings-defaults.json": "server-store/src/baseline",
-  "settings-secrets.json": "server-store/src/baseline",
+  "settings-secrets.json": "server-settings-secrets/src/baseline",
   "text-generation.json": "server-store/src/baseline",
   "image-extensions.json": "server-assets/src/baseline",
   "rpc-scopes.json": "server-auth/src/baseline",

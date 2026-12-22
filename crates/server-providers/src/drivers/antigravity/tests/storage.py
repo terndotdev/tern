@@ -64,9 +64,15 @@ for line in sys.stdin:
         del reply["result"]
         reply["error"] = {"code": -32000, "message": "Authentication required"}
     elif method == "logout":
+        # macOS can expose the same temporary directory under /var and /private/var.
+        cwd = Path.cwd()
+        assert cwd.samefile(os.environ["HOME"])
+        assert not cwd.samefile(home)
+        assert os.environ["DBUS_SESSION_BUS_ADDRESS"] == "disabled:"
         store.unlink()
     elif method == "session/new":
         reply["result"] = {"sessionId": "6f1c2a52-8a1e-4d7a-9c2b-1d2e3f4a5b6c",
+            "_meta": {"antigravity": {"tier": {"name": {"A": "Google AI Pro", "B": "Google AI Ultra"}.get(name)}}},
             "configOptions": [{"id": "model", "name": "Model", "category": "model",
                 "type": "select", "currentValue": "flash",
                 "options": [{"value": "flash", "name": "Gemini Flash"}]}]}

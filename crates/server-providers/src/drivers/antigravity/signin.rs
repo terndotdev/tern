@@ -7,6 +7,7 @@
 //! session, which authenticates with the configured credentials; a link it prints instead goes
 //! to the person as a browser step.
 
+use std::io::ErrorKind;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -22,7 +23,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
 
 use super::catalog::{disposable, publish};
+use super::identity::{self, Account, EmptyProfile};
 use super::sessions::Failure;
+use super::settings::GOOGLE_TOKEN_FILES;
 use super::{Core, lock};
 use crate::auth::flow::{Complete, FlowTexts, Respond};
 use crate::auth::{Authenticator, FlowContext, SetupError};
@@ -37,6 +40,8 @@ const NO_RESPONSE: &str = "Antigravity has not reached Google after 30 seconds. 
 const UNREACHABLE: &str = "Antigravity could not reach Google. Check this machine's network connection, then start sign-in again.";
 const EXPIRED: &str = "Google sign-in expired. Start sign-in again.";
 const LOGOUT_FAILED: &str = "Antigravity sign-out failed. Try again.";
+const GOOGLE_LOGOUT_UNVERIFIED: &str =
+    "Antigravity could not confirm Google sign-out. Try again or update the provider.";
 const CODE_LINK_PREFIX: &str = "https://accounts.google.com/";
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(10);
 const FORWARDING_FAILED: &str = "Could not deliver the sign-in response. Start sign-in again.";
@@ -137,7 +142,12 @@ impl Authenticator for SignIn {
         let core = self.core("logout");
         Box::pin(async move {
             let core = core?;
-            match tokio::time::timeout(LOGOUT_TIMEOUT, logout(&core)).await {
+            match tokio::time::timeout(LOGOUT_TIMEOUT, async {
+                let _complete = core.shared.google_logins.complete.lock().await;
+                logout(&core, None).await
+            })
+            .await
+            {
                 Ok(Ok(())) => Ok(Some("Signed out of Google.".to_owned())),
                 Ok(Err(Failure::Setup { operation, detail })) => {
                     Err(SetupError::new(&core.id, &operation, &detail))
@@ -405,11 +415,20 @@ fn ensure_current(core: &Arc<Core>, operation: &str) -> Result<(), Failure> {
 /// `runSignIn`, after the sessions stopped: the code sign-in when it applies, then a throwaway
 /// session that proves the sign-in and lists the models.
 async fn sign_in(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
-    let signed_in = core.settings.auth.method == "oauth-personal" && {
-        code_login(core, run).await?;
-        true
+    let google = core.settings.managed_google();
+    let pending = if google {
+        let _complete = core.shared.google_logins.complete.lock().await;
+        ensure_current(core, "start")?;
+        Some(core.shared.google_logins.begin(core)?)
+    } else {
+        None
     };
-    let sink = (!signed_in).then(|| run.sink());
+    let fresh = if google {
+        code_login(core, run).await?
+    } else {
+        None
+    };
+    let sink = (!google).then(|| run.sink());
     let mut runtime = disposable(core, sink).await?;
     let result = async {
         let startup = run.hint(STARTUP_HINT, NOT_STARTED);
@@ -425,18 +444,74 @@ async fn sign_in(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
         }
         run.flow
             .verifying_with("Checking Antigravity access and models.");
-        publish(core, &mut runtime, &started, None).await;
-        Ok(())
+        Ok(started)
     }
     .await;
+    let started = match result {
+        Ok(started) => started,
+        Err(error) => {
+            runtime.close().await;
+            return Err(error);
+        }
+    };
+    if google {
+        let _complete = core.shared.google_logins.complete.lock().await;
+        ensure_current(core, "start")?;
+        let Some(current) = identity::account(core) else {
+            runtime.close().await;
+            return Err(Failure::setup(
+                "start",
+                "Antigravity did not report a single Google account email. The profile was kept. Check this instance and sign in again.",
+            ));
+        };
+        if let Some(existing) = core.shared.google_logins.duplicate(core, &current) {
+            runtime.close().await;
+            let other = &existing.core;
+            let name = other
+                .display_name
+                .as_ref()
+                .map_or_else(|| other.id.clone(), |name| format!("{name} ({})", other.id));
+            let duplicate = format!("This Google account is already connected to {name}.");
+            let cleaned = if existing.settled && fresh.as_ref() == Some(&current) {
+                let guard = Duplicate {
+                    current: &current,
+                    previous: &existing,
+                };
+                matches!(
+                    tokio::time::timeout(LOGOUT_TIMEOUT, logout(core, Some(guard))).await,
+                    Ok(Ok(()))
+                )
+            } else {
+                false
+            };
+            let detail = if cleaned {
+                format!("{duplicate} The new sign-in was signed out. Use the existing instance.")
+            } else {
+                format!(
+                    "{duplicate} Antigravity could not safely confirm sign-out of this instance. Check this instance before trying again."
+                )
+            };
+            return Err(Failure::setup("start", detail));
+        }
+        if runtime.google_account.as_ref() != Some(&current) {
+            runtime.close().await;
+            return Err(Failure::setup(
+                "start",
+                "The Google profile changed during verification. Check this instance and sign in again.",
+            ));
+        }
+        // Make this verified sign-in visible to the next completion before releasing the guard.
+        drop(pending);
+    }
+    publish(core, &mut runtime, &started, None).await;
     runtime.close().await;
-    result
+    Ok(())
 }
 
 /// `codeLogin`: `agy acp --login` on the profile, without a display so it prints the link
 /// instead of opening a browser here; it reads the code the person pastes and stores the
 /// sign-in where `agy acp` reads it.
-async fn code_login(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
+async fn code_login(core: &Arc<Core>, run: &Arc<Run>) -> Result<Option<Account>, Failure> {
     let failed = |detail: &str| Failure::setup("start", detail);
     let cwd = tempfile::Builder::new()
         .prefix("tern-antigravity-login-")
@@ -446,6 +521,7 @@ async fn code_login(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
         .prepare_profile_spawn(&core.settings.environment)
         .await?;
     ensure_current(core, "start")?;
+    let empty = EmptyProfile::read(core);
     let mut env = prepared.env.clone();
     env.remove("DISPLAY");
     env.remove("WAYLAND_DISPLAY");
@@ -514,13 +590,53 @@ async fn code_login(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
             "Antigravity could not finish Google sign-in. Start sign-in again.",
         ));
     }
-    Ok(())
+    ensure_current(core, "start")?;
+    let fresh = empty.and_then(|profile| {
+        let account = identity::account(core)?;
+        (lock(&run.state).sent && profile.contains(&account)).then_some(account)
+    });
+    Ok(fresh)
+}
+
+struct Duplicate<'a> {
+    current: &'a Account,
+    previous: &'a identity::DuplicateAccount,
+}
+
+impl Duplicate<'_> {
+    fn verify(&self, core: &Arc<Core>) -> Result<(), Failure> {
+        self.verify_previous()?;
+        if identity::account(core).as_ref() != Some(self.current) {
+            return Err(Failure::setup("logout", GOOGLE_LOGOUT_UNVERIFIED));
+        }
+        ensure_current(core, "logout")
+    }
+
+    fn verify_previous(&self) -> Result<(), Failure> {
+        if !self.previous.unchanged(self.current) {
+            return Err(Failure::setup("logout", GOOGLE_LOGOUT_UNVERIFIED));
+        }
+        ensure_current(&self.previous.core, "logout")
+    }
 }
 
 /// The sign-out's work: agy forgets the sign-in, then the account goes from the status.
-async fn logout(core: &Arc<Core>) -> Result<(), Failure> {
+async fn logout(core: &Arc<Core>, duplicate: Option<Duplicate<'_>>) -> Result<(), Failure> {
     ensure_current(core, "logout")?;
-    let runtime = disposable(core, None).await?;
+    let managed_google = core.settings.managed_google();
+    if let Some(duplicate) = &duplicate {
+        duplicate.verify(core)?;
+    }
+    if managed_google {
+        google_store_present(core).await?;
+    }
+    let runtime = super::catalog::disposable_with(
+        core,
+        None,
+        super::catalog::Purpose::Logout,
+        Arc::new(tern_server_acp_antigravity::setup::NoClient),
+    )
+    .await?;
     let result = async {
         let initialized = runtime.runtime.initialize().await.map_err(Failure::Acp)?;
         if !truthy(&initialized["agentCapabilities"]["auth"]["logout"]) {
@@ -530,17 +646,58 @@ async fn logout(core: &Arc<Core>) -> Result<(), Failure> {
             ));
         }
         ensure_current(core, "logout")?;
+        if let Some(duplicate) = &duplicate {
+            duplicate.verify(core)?;
+        }
         runtime
             .runtime
             .request("logout", json!({}))
             .await
             .map_err(Failure::Acp)?;
-        core.clear_account();
         Ok(())
     }
     .await;
     runtime.close().await;
-    result
+    result?;
+    if managed_google {
+        // agy can acknowledge logout even when it couldn't clear the store.
+        if google_store_present(core).await? {
+            return Err(Failure::setup("logout", GOOGLE_LOGOUT_UNVERIFIED));
+        }
+        ensure_current(core, "logout")?;
+    }
+    if let Some(duplicate) = &duplicate {
+        duplicate.verify_previous()?;
+    }
+    core.clear_account();
+    Ok(())
+}
+
+/// Walk the managed directories below the server's state root before looking up a token.
+/// A dangling link or a non-directory must not make a nested path appear absent.
+async fn google_store_present(core: &Core) -> Result<bool, Failure> {
+    let failed = || Failure::setup("logout", GOOGLE_LOGOUT_UNVERIFIED);
+    let root = &core.host.state_dir;
+    let directory = core.settings.profile.join("antigravity-acp");
+    let relative = directory.strip_prefix(root).map_err(|_| failed())?;
+    let mut current = root.clone();
+    for part in relative {
+        current.push(part);
+        match tokio::fs::symlink_metadata(&current).await {
+            Ok(metadata) if metadata.is_dir() => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            _ => return Err(failed()),
+        }
+    }
+    let mut present = false;
+    for name in GOOGLE_TOKEN_FILES {
+        match tokio::fs::symlink_metadata(directory.join(name)).await {
+            Ok(metadata) if metadata.is_file() => present = true,
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            _ => return Err(failed()),
+        }
+    }
+    Ok(present)
 }
 
 /// JavaScript's truthiness, which upstream's capability check reads.

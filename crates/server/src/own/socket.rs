@@ -230,10 +230,12 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         tern_protocol::server::UPDATE_SETTINGS => {
             start_unary(socket, id, |socket, id| async move {
                 let settings = &socket.own.settings;
-                let outcome = settings
-                    .update_rpc(payload.as_deref().map_or("null", RawValue::get))
-                    .await
-                    .map(|updated| settings.for_client(&updated));
+                let input = payload.as_deref().map_or("null", RawValue::get);
+                let outcome = match super::providers::google_removal(input) {
+                    Some((id, expected)) => socket.own.providers.remove_google(id, expected).await,
+                    None => settings.update_rpc(input).await,
+                }
+                .map(|updated| settings.for_client(&updated));
                 socket.finish(&id, outcome).await;
             })
             .await;

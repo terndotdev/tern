@@ -12,7 +12,7 @@ pub mod order;
 
 use crate::provider_settings::{self as settings, GoogleVia, Instance, Service};
 use serde_json::{Map, Value, json};
-use tern_protocol::server::ServerProvider;
+use tern_protocol::server::{AuthStatus, ServerProvider};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory as _};
 
 const CODEX: &str = "codex";
@@ -20,10 +20,6 @@ const ANTIGRAVITY: &str = "antigravity";
 /// What a Codex account's name starts with, as upstream names it.
 const CHATGPT_PREFIX: &str = "ChatGPT - ";
 const GOOGLE_PREFIX: &str = "Google - ";
-/// The longest provider instance id the server takes.
-const MAX_ID: usize = 64;
-/// The longest slug of a name in an id, so the driver fits before it.
-const MAX_SLUG: usize = 48;
 
 /// Whether `service` adds an account as an instance of its own.
 pub fn adds_instances(service: Service) -> bool {
@@ -83,6 +79,58 @@ pub fn name(saved: Option<&Value>, provider: Option<&ServerProvider>) -> Option<
         .map(str::to_owned)
 }
 
+/// The account metadata the Antigravity server reports for a signed-in instance.
+#[derive(Debug, PartialEq, Eq)]
+pub struct GoogleIdentity<'a> {
+    pub email: Option<&'a str>,
+    pub plan: Option<&'a str>,
+}
+
+pub fn google_identity(provider: &ServerProvider) -> Option<GoogleIdentity<'_>> {
+    let auth = provider.auth.as_ref().filter(|auth| {
+        provider.driver.as_deref() == Some(ANTIGRAVITY) && auth.status == AuthStatus::Authenticated
+    })?;
+    let email = auth
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    // Older servers put the sign-in method here, including after authentication.
+    let plan = auth.label.as_deref().map(str::trim).filter(|label| {
+        !label.is_empty()
+            && !auth
+                .kind
+                .as_deref()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case(label))
+            && ![
+                "Google account",
+                "Gemini Enterprise",
+                "Gemini API key",
+                "Agent Platform",
+            ]
+            .iter()
+            .any(|legacy| legacy.eq_ignore_ascii_case(label))
+    });
+    Some(GoogleIdentity { email, plan })
+}
+
+/// Use the effective mode when an older saved row leaves the mode unset.
+pub fn removes_google_profile(
+    instance: &str,
+    saved: Option<&Value>,
+    effective_mode: Option<&str>,
+) -> bool {
+    is_added(Service::Google, instance)
+        && saved.is_some_and(|row| {
+            driver_of(row) == Some(ANTIGRAVITY)
+                && row["config"]["setupMode"].as_str().or(effective_mode) == Some("managed")
+                && row["config"]["authMethod"]
+                    .as_str()
+                    .unwrap_or("oauth-personal")
+                    == "oauth-personal"
+        })
+}
+
 /// An account to add: the instance id, the name it shows, and the settings
 /// to save for it.
 #[derive(Debug, Clone, PartialEq)]
@@ -96,17 +144,19 @@ pub struct NewAccount {
 /// `saved`. `None` for a blank name or a service that does not add
 /// instances.
 ///
-/// A Codex account is `ChatGPT - <name>`, with an id of a fresh UUID and
-/// the server's own Codex, signed in with ChatGPT, as upstream's
-/// `AddCodexAccountDialog`. A Google account is `Google - <name>`, with an
-/// id made from the name as upstream's `deriveAvailableInstanceId`, or a
-/// fresh one when the name has no Latin letters or digits.
+/// Both services get a fresh UUID. An instance ID selects its profile on disk,
+/// which can outlive the settings entry even when its name is reused.
 pub fn new_account(service: Service, name: &str, saved: &Map<String, Value>) -> Option<NewAccount> {
     let name = name.trim();
     if name.is_empty() {
         return None;
     }
-    let fresh = |driver: &str| format!("{driver}_{}", uuid::Uuid::new_v4());
+    let fresh = |driver: &str| loop {
+        let id = format!("{driver}_{}", uuid::Uuid::new_v4());
+        if !saved.contains_key(&id) {
+            break id;
+        }
+    };
     match service {
         Service::Codex => {
             let display_name = format!("{CHATGPT_PREFIX}{name}");
@@ -123,10 +173,9 @@ pub fn new_account(service: Service, name: &str, saved: &Map<String, Value>) -> 
         }
         Service::Google => {
             let display_name = format!("{GOOGLE_PREFIX}{name}");
-            let id = available_id(ANTIGRAVITY, name, saved).unwrap_or_else(|| fresh(ANTIGRAVITY));
             // Without an explicit mode the desktop server uses the user's own agy.
             Some(NewAccount {
-                id,
+                id: fresh(ANTIGRAVITY),
                 settings: json!({
                     "driver": ANTIGRAVITY,
                     "displayName": display_name,
@@ -138,44 +187,6 @@ pub fn new_account(service: Service, name: &str, saved: &Map<String, Value>) -> 
         }
         Service::Claude => None,
     }
-}
-
-/// `name` as an id's part, as upstream's `slugifyLabel`: lowercase Latin
-/// letters and digits, other runs as one `_`.
-fn slug(name: &str) -> String {
-    let mut slug = String::new();
-    for char in name.trim().to_lowercase().chars() {
-        if char.is_ascii_lowercase() || char.is_ascii_digit() {
-            slug.push(char);
-        } else if !slug.ends_with('_') {
-            slug.push('_');
-        }
-    }
-    let slug = slug.trim_matches('_');
-    slug.chars()
-        .take(MAX_SLUG)
-        .collect::<String>()
-        .trim_end_matches('_')
-        .to_owned()
-}
-
-/// `<driver>_<slug>`, with `_2`, `_3` and on when it is taken, as upstream's
-/// `deriveAvailableInstanceId`. `None` when the name gives no slug.
-fn available_id(driver: &str, name: &str, saved: &Map<String, Value>) -> Option<String> {
-    let slug = slug(name);
-    if slug.is_empty() {
-        return None;
-    }
-    let base = format!("{driver}_{slug}");
-    if !saved.contains_key(&base) {
-        return Some(base);
-    }
-    (2..).find_map(|suffix| {
-        let suffix = format!("_{suffix}");
-        let keep = MAX_ID.saturating_sub(suffix.len()).min(base.len());
-        let candidate = format!("{}{suffix}", &base[..keep]);
-        (!saved.contains_key(&candidate)).then_some(candidate)
-    })
 }
 
 /// The letters a badge shows for an account named `label`, as upstream's
@@ -267,6 +278,107 @@ mod tests {
     }
 
     #[test]
+    fn google_identity_uses_authenticated_server_metadata_only() {
+        let provider = |driver: &str, status: &str, kind: &str, label: Option<&str>| {
+            serde_json::from_value(json!({
+                "instanceId": "antigravity_work", "driver": driver,
+                "models": [], "enabled": true, "installed": true, "status": "ready",
+                "auth": {
+                    "status": status, "type": kind, "label": label,
+                    "email": " work@example.invalid ",
+                },
+            }))
+            .unwrap()
+        };
+        let known = provider(
+            ANTIGRAVITY,
+            "authenticated",
+            "oauth-personal",
+            Some(" Google AI Pro "),
+        );
+        assert_eq!(
+            google_identity(&known),
+            Some(GoogleIdentity {
+                email: Some("work@example.invalid"),
+                plan: Some("Google AI Pro"),
+            })
+        );
+        for label in [
+            None,
+            Some(" "),
+            Some("Google account"),
+            Some("oauth-personal"),
+        ] {
+            let provider = provider(ANTIGRAVITY, "authenticated", "oauth-personal", label);
+            assert_eq!(
+                google_identity(&provider),
+                Some(GoogleIdentity {
+                    email: Some("work@example.invalid"),
+                    plan: None,
+                })
+            );
+        }
+        for (kind, label) in [
+            ("oauth-business", "Gemini Enterprise"),
+            ("gemini-api-key", "Gemini API key"),
+            ("agent-platform", "Agent Platform"),
+        ] {
+            let provider = provider(ANTIGRAVITY, "authenticated", kind, Some(label));
+            assert_eq!(google_identity(&provider).unwrap().plan, None);
+        }
+        for status in ["unauthenticated", "unknown"] {
+            assert_eq!(
+                google_identity(&provider(
+                    ANTIGRAVITY,
+                    status,
+                    "oauth-personal",
+                    Some("Google AI Pro")
+                )),
+                None
+            );
+        }
+        assert_eq!(
+            google_identity(&provider(CODEX, "authenticated", "chatgpt", Some("Pro"))),
+            None
+        );
+    }
+
+    #[test]
+    fn only_managed_additional_google_accounts_remove_a_profile() {
+        let legacy = json!({"driver":"antigravity"});
+        assert!(removes_google_profile(
+            "work",
+            Some(&legacy),
+            Some("managed")
+        ));
+        assert!(!removes_google_profile(
+            "work",
+            Some(&legacy),
+            Some("existing")
+        ));
+        let managed = json!({"driver": "antigravity", "config": {"setupMode": "managed"}});
+        assert!(removes_google_profile(
+            "antigravity_work",
+            Some(&managed),
+            None
+        ));
+        assert!(!removes_google_profile("antigravity", Some(&managed), None));
+        for row in [
+            json!({"driver": "antigravity", "config": {"setupMode": "existing"}}),
+            json!({"driver": "antigravity"}),
+            json!({"driver": "antigravity", "config": {"setupMode": "managed", "authMethod": "oauth-business"}}),
+            json!({"driver": "codex", "config": {"setupMode": "managed"}}),
+        ] {
+            assert!(!removes_google_profile(
+                "antigravity_work",
+                Some(&row),
+                None
+            ));
+        }
+        assert!(!removes_google_profile("antigravity_work", None, None));
+    }
+
+    #[test]
     fn codex_accounts_follow_the_first_by_name() {
         let saved = saved(json!({
             "codex_b": { "driver": "codex", "displayName": "ChatGPT - Work" },
@@ -310,7 +422,7 @@ mod tests {
     fn a_codex_account_runs_its_own_codex_signed_in_with_chatgpt() {
         let account = new_account(Service::Codex, "  Work ", &Map::new()).unwrap();
         assert!(account.id.starts_with("codex_"));
-        assert!(account.id.len() <= MAX_ID);
+        assert!(account.id.len() <= 64);
         assert_eq!(account.display_name, "ChatGPT - Work");
         assert_eq!(
             account.settings,
@@ -335,14 +447,11 @@ mod tests {
             "antigravity_work_2": { "driver": "antigravity" },
         }));
         let account = new_account(Service::Google, "Work", &taken).unwrap();
-        assert_eq!(account.id, "antigravity_work_3");
+        assert!(!taken.contains_key(&account.id));
         assert_eq!(account.display_name, "Google - Work");
         assert_eq!(account.settings["driver"], "antigravity");
         assert_eq!(account.settings["enabled"], true);
         assert_eq!(account.settings["config"]["setupMode"], "managed");
-        let spaced = new_account(Service::Google, "My  Team!", &Map::new()).unwrap();
-        assert_eq!(spaced.id, "antigravity_my_team");
-        // Korean has no slug, so the id is fresh.
         let korean = new_account(Service::Google, "회사", &Map::new()).unwrap();
         assert!(korean.id.starts_with("antigravity_"));
         assert_eq!(korean.display_name, "Google - 회사");
@@ -350,14 +459,16 @@ mod tests {
     }
 
     #[test]
-    fn a_long_name_still_fits_an_id() {
-        let long = "a".repeat(80);
-        let mut taken = Map::new();
-        let first = available_id("antigravity", &long, &taken).unwrap();
-        assert_eq!(first.len(), "antigravity_".len() + MAX_SLUG);
-        taken.insert(first.clone(), Value::Null);
-        let second = available_id("antigravity", &long, &taken).unwrap();
-        assert!(second.ends_with("_2") && second.len() <= MAX_ID);
+    fn readding_a_google_account_does_not_reopen_the_removed_profile() {
+        for name in ["Work", "My  Team!", "회사", &"a".repeat(80)] {
+            let add = || new_account(Service::Google, name, &Map::new()).unwrap();
+            let first = add();
+            let second = add();
+            assert_ne!(first.id, second.id);
+            assert_eq!(first.display_name, second.display_name);
+            assert!(first.id.len() <= 64);
+            assert!(uuid::Uuid::parse_str(first.id.strip_prefix("antigravity_").unwrap()).is_ok());
+        }
     }
 
     #[test]

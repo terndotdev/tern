@@ -23,6 +23,7 @@
 //! - `text`: text generation in a throwaway session that may only answer.
 
 pub(crate) mod catalog;
+mod identity;
 pub(crate) mod installation;
 pub(crate) mod installer;
 mod keychain;
@@ -96,6 +97,7 @@ pub(crate) struct Shared {
     pub options: Options,
     /// The live instances, for what the ACP adapter asks by instance id.
     cores: Mutex<HashMap<String, Weak<Core>>>,
+    google_logins: identity::Logins,
 }
 
 impl Shared {
@@ -123,6 +125,7 @@ impl AntigravityDriver {
                 leases: Arc::default(),
                 options,
                 cores: Mutex::default(),
+                google_logins: identity::Logins::default(),
             }),
         })
     }
@@ -177,6 +180,7 @@ impl Driver for AntigravityDriver {
     fn create(&self, input: CreateInput) -> BoxFuture<'static, Result<Arc<dyn Instance>, String>> {
         let shared = self.shared.clone();
         Box::pin(async move {
+            let _registration = shared.google_logins.complete.lock().await;
             let host_environment = (input.host.environment)();
             let settings = Settings::read(
                 &input.instance_id,
@@ -212,6 +216,7 @@ impl Driver for AntigravityDriver {
                 shared: shared.clone(),
                 snapshot: OnceLock::new(),
                 local_auth: Mutex::default(),
+                google_identity: Mutex::default(),
                 refused_sign_in: Mutex::default(),
                 local_retry: Mutex::default(),
                 latch: Mutex::default(),
@@ -268,6 +273,7 @@ pub(crate) struct Core {
     snapshot: OnceLock<Weak<ManagedSnapshot>>,
     /// The existing mode's sign-in, as the last check read it.
     pub local_auth: Mutex<LocalAuth>,
+    google_identity: Mutex<Option<identity::SessionIdentity>>,
     /// The existing mode's stored sign-in that agy last refused, and the one the user's retry
     /// is trying. Until the user signs in again a refused sign-in reads as no sign-in, so the
     /// checks that follow neither start agy on it again nor show it as signed in.
@@ -338,6 +344,7 @@ impl Core {
         }
         draft["continuation"] = json!({ "groupKey": format!("{DRIVER}:instance:{}", self.id) });
         if self.managed() {
+            identity::stamp(self, &mut draft);
             return draft;
         }
         self.stamp_local(draft)
@@ -403,18 +410,32 @@ impl Core {
     }
 
     /// `onSessionStarted`, from a session or a catalog probe.
-    pub(crate) fn session_started(
+    fn session_started(
         &self,
         initialize: &Value,
         setup: &Value,
         cwd: Option<&str>,
         resumed: bool,
+        google_account: Option<&identity::Account>,
     ) {
         let before = self.status.revision();
         let text_generation = self.text_generation();
-        let changed =
-            self.status
-                .session_started(initialize, setup, cwd, resumed, text_generation, before);
+        let observed = identity::session(self, setup, google_account);
+        let changed = {
+            let mut identity = lock(&self.google_identity);
+            let changed = self.status.session_started(
+                initialize,
+                setup,
+                cwd,
+                resumed,
+                text_generation,
+                before,
+            );
+            if changed.is_some() {
+                *identity = observed;
+            }
+            changed
+        };
         if let Some((previous, next)) = changed {
             if self.managed() && previous != next {
                 self.settings.remember_modes(&next);
@@ -440,7 +461,12 @@ impl Core {
 
     /// `onSignedOut` and `onAuthRequired`: nothing of the account stays.
     pub(crate) fn clear_account(&self) {
-        if let Some((previous, next)) = self.status.clear_account() {
+        let changed = {
+            let mut identity = lock(&self.google_identity);
+            *identity = None;
+            self.status.clear_account()
+        };
+        if let Some((previous, next)) = changed {
             if self.managed() && previous != next {
                 self.settings.remember_modes(&next);
             }

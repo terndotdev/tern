@@ -113,7 +113,9 @@ The default Google instance on the server the desktop app starts uses the user's
 
 The version check assumes agy honors the file storage option. If a CLI reports a supported version but ignores the option, it could use or sign out the system account. If you suspect that happened, stop using that instance and check the CLI installation before signing in or out. For a missing sign-in, update agy and sign in again from the same instance’s card. Keep the profile and thread history. tern does not import credentials from the system keyring.
 
-**Verification scope.** Isolated Linux x86-64 checks used synthetic data. The account and sign-out tests used a stand-in for agy. Checks with the official CLI did not establish real account behavior, the format written after sign-in, or Unified credential compatibility. macOS and Windows have not been verified.
+**Signing out.** For a managed personal Google account, tern checks that agy removed all known local sign-in files before reporting success. If any remain, even an empty file, or tern cannot check them, sign-out reports a failure. This check does not confirm remote revocation.
+
+**Verification scope.** On Linux x86-64, two isolated sign-ins to the same Google account and one to another account with agy 1.6.2 produced matching and different email addresses as expected. The CLI supplied a tier name for only one of the accounts. Duplicate handling, logout and removal were tested with a stand-in for agy. These checks do not establish Unified credential compatibility or behavior on macOS or Windows.
 
 **Switching.** Choose the instance in the model picker. Claude's automatic switching rules do not apply. The picker asks before switching away from the Google instance that ran the conversation. If tern cannot verify the switch, it leaves the selection alone.
 
@@ -121,9 +123,11 @@ The version check assumes agy honors the file storage option. If a CLI reports a
 - If you pick Work and return to Personal before sending anything, you keep the Personal session. If you send a message with Work first, switching back starts a new Personal session on the next send.
 - A scheduled task that starts a fresh session runs separately. The next manual message continues from the conversation the task left behind.
 
-**Account names.** The picker uses the configured instance name. tern does not verify a managed profile's Google email address or plan through ACP. It does not detect duplicate Google accounts or sign them out automatically.
+**Account names.** For a managed personal account, the card and model picker show the email from the profile’s `id_token_email` field and the plan when agy reports `_meta.antigravity.tier.name` for that session. A missing plan does not mean the account is free. The profile must stay unchanged during the check. The email is a comparison hint, not a permanent Google account ID. ACP does not independently confirm which email a session uses.
 
-**Removing.** Removing a Google instance clears its saved settings. The default instance returns to its defaults and an added instance disappears from the list. Neither action signs out of `agy`, deletes the profile or erases thread history. The profile key comes from the instance ID. Adding the same name again can reuse that ID and its previous sign-in.
+**Duplicate sign-ins.** tern compares emails without regard to case against other managed profiles and the last known signed-in email of the existing CLI. If another instance already holds that account, tern names it and asks agy to sign out only the new, separate sign-in. If the email is missing or ambiguous, the profile changed or sign-out could not be verified, tern reports the problem and keeps the profile for inspection. It never copies a sign-in between instances.
+
+**Removing.** Removing an added managed personal account asks agy to sign out if a sign-in is present. tern verifies the local files are gone before deleting the profile. A failed sign-out keeps the instance for retry. Removing the default instance resets its settings. Removing an existing-mode instance leaves the user’s CLI home and keyring alone. Thread history stays in place. A newly added account gets a fresh instance ID, and the server rejects an ID whose Google profile still exists.
 
 ## Switching ahead of the warning
 

@@ -568,28 +568,14 @@ impl ProvidersView {
         });
     }
 
-    /// Asks before removing Google, then forgets its instance's settings.
+    /// Confirms removal from the primary Google card.
     fn confirm_remove_google(
         server: AccountServer,
         instance: String,
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.open_alert_dialog(cx, move |alert, _, cx| {
-            let (pt, instance) = (pt(cx), instance.clone());
-            let server = server.clone();
-            tern_ui::surfaces::alert(alert, cx)
-                .title(pt.remove_google_title)
-                .description(pt.remove_google_body)
-                .ok_text(t(cx).remove)
-                .cancel_text(t(cx).cancel)
-                .ok_variant(ButtonVariant::Danger)
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    server.send(AccountRequest::Remove(instance.clone()), cx);
-                    true
-                })
-        });
+        Self::confirm_remove_instance(server, instance, None, window, cx);
     }
 
     /// Opens the ChatGPT account picker for Codex.
@@ -727,10 +713,14 @@ impl ProvidersView {
 
         let status = settings::status(provider, enabled);
         let tone = settings::tone(provider, enabled);
-        let method = settings::auth_method(provider).map(|method| match method {
-            AuthMethodLabel::CustomEndpoint => pt.custom_endpoint.to_owned(),
-            AuthMethodLabel::Named(name) => name,
-        });
+        let antigravity = driver == Service::Google.driver();
+        let method = (!antigravity)
+            .then(|| settings::auth_method(provider))
+            .flatten()
+            .map(|method| match method {
+                AuthMethodLabel::CustomEndpoint => pt.custom_endpoint.to_owned(),
+                AuthMethodLabel::Named(name) => name,
+            });
         let headline = navigation::status_text(status, pt);
         let version =
             settings::version_label(provider.and_then(|provider| provider.version.as_deref()));
@@ -1100,8 +1090,7 @@ impl ProvidersView {
         )
     }
 
-    /// Asks before removing an account added beside the first, then forgets
-    /// its instance's settings.
+    /// Confirms removal from an additional account card.
     fn confirm_remove_account(
         server: AccountServer,
         instance: String,
@@ -1109,18 +1098,50 @@ impl ProvidersView {
         window: &mut Window,
         cx: &mut App,
     ) {
+        Self::confirm_remove_instance(server, instance, Some(title), window, cx);
+    }
+
+    fn confirm_remove_instance(
+        server: AccountServer,
+        instance: String,
+        name: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mut server = server;
+        let removes_profile = server
+            .current(cx)
+            .is_some_and(|state| state.removes_google_profile(&instance));
+        if removes_profile {
+            server.sign_out = server
+                .current(cx)
+                .and_then(|state| settings::provider(state.providers.as_deref()?, &instance))
+                .and_then(|provider| provider.auth.clone());
+        }
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (pt, instance) = (pt(cx), instance.clone());
             let server = server.clone();
+            let (title, body) = match &name {
+                Some(name) => ((pt.remove_account_title)(name), pt.remove_account_body),
+                None => (pt.remove_google_title.to_owned(), pt.remove_google_body),
+            };
             tern_ui::surfaces::alert(alert, cx)
-                .title((pt.remove_account_title)(&title))
-                .description(pt.remove_account_body)
+                .title(title)
+                .description(if removes_profile {
+                    pt.remove_google_account_body
+                } else {
+                    body
+                })
                 .ok_text(t(cx).remove)
                 .cancel_text(t(cx).cancel)
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
-                    server.send(AccountRequest::Remove(instance.clone()), cx);
+                    if server.current(cx).is_some_and(|state| {
+                        state.removes_google_profile(&instance) == removes_profile
+                    }) {
+                        server.send(AccountRequest::Remove(instance.clone()), cx);
+                    }
                     true
                 })
         });
@@ -1516,6 +1537,30 @@ impl ProvidersView {
         });
         let line: AnyElement = match &account.line {
             // Keep the current connection visible even when its row is scrolled away.
+            AccountLine::SignedIn(_)
+                if provider.driver.as_deref() == Some(Service::Google.driver()) =>
+            {
+                let identity = provider_accounts::google_identity(provider);
+                let signed_in = identity
+                    .as_ref()
+                    .and_then(|identity| identity.email)
+                    .map_or_else(|| pt.signed_in.to_owned(), pt.signed_in_as);
+                let identity_line = |text: String| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text)
+                };
+                v_flex()
+                    .gap_0p5()
+                    .child(identity_line(signed_in))
+                    .children(
+                        identity
+                            .and_then(|identity| identity.plan)
+                            .map(|plan| identity_line(plan.to_owned())),
+                    )
+                    .into_any_element()
+            }
             AccountLine::SignedIn(email) => {
                 let active =
                     registrations.and_then(|(_, _, accounts)| accounts.iter().find(|a| a.active));

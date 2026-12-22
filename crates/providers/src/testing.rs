@@ -108,6 +108,72 @@ pub fn providers() -> Vec<ServerProvider> {
     ]
 }
 
+/// Managed Google accounts for settings and model picker previews.
+pub fn google_account_config() -> ServerConfig {
+    let rows = [
+        (
+            "antigravity",
+            "Google - Personal",
+            "personal@example.invalid",
+            Some("Google AI Pro"),
+            true,
+        ),
+        (
+            "antigravity_work",
+            "Google - Work",
+            "work@example.invalid",
+            None,
+            true,
+        ),
+        (
+            "antigravity_studio",
+            "Google - Studio",
+            "studio@example.invalid",
+            None,
+            false,
+        ),
+    ];
+    let providers = rows
+        .iter()
+        .map(|&(id, name, email, plan, signed_in)| {
+            json!({
+                "instanceId": id, "driver": "antigravity", "displayName": name,
+                "enabled": true, "installed": true, "setupMode": "managed",
+                "status": if signed_in { "ready" } else { "warning" },
+                "auth": {
+                    "status": if signed_in { "authenticated" } else { "unauthenticated" },
+                    "type": "oauth-personal",
+                    "email": signed_in.then_some(email), "label": plan,
+                    "canLogout": signed_in,
+                },
+                "setup": { "canAuthenticate": true, "canInstall": true },
+                "models": if signed_in {
+                    json!([{ "slug": "gemini-pro", "name": "Gemini Pro" }])
+                } else {
+                    json!([])
+                },
+            })
+        })
+        .collect::<Vec<_>>();
+    let saved = rows
+        .into_iter()
+        .map(|(id, name, ..)| {
+            (
+                id.to_owned(),
+                json!({
+                    "driver": "antigravity", "displayName": name, "enabled": true,
+                    "config": { "setupMode": "managed" },
+                }),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    serde_json::from_value(json!({
+        "providers": providers,
+        "settings": { "providerInstances": saved },
+    }))
+    .unwrap_or_default()
+}
+
 /// Providers with rich model options (reasoning effort, speed, Ultracode, and
 /// a legacy model) for the standalone `model_picker` example and tests.
 pub fn model_picker_providers() -> Vec<ServerProvider> {

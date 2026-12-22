@@ -294,6 +294,7 @@ pub struct ProviderStrings {
     pub preparing_account: &'static str,
     pub remove_account: &'static str,
     pub remove_account_title: fn(&str) -> String,
+    pub remove_google_account_body: &'static str,
     pub remove_account_body: &'static str,
 }
 
@@ -567,7 +568,7 @@ static EN: Text = Text {
         add_codex_title: "Add ChatGPT account",
         add_codex_body: "Each account has its own Codex instance and sign-in. Choose the other account on the sign-in page.",
         add_google_account_title: "Add Google account",
-        add_google_account_body: "Each account has its own Antigravity instance and sign-in. Sign in with the other account from its card.",
+        add_google_account_body: "This adds a server-managed Antigravity instance with its own profile. Sign in with the other Google account from its card.",
         account_name: "Account name",
         account_name_help: "Shown in the agent list and the model picker.",
         account_name_placeholder: "e.g. Personal or Work",
@@ -583,6 +584,7 @@ static EN: Text = Text {
         preparing_account: "Preparing the account…",
         remove_account: "Remove Account",
         remove_account_title: |name| format!("Remove {name}?"),
+        remove_google_account_body: "The server confirms sign-out before deleting this account’s dedicated profile. If sign-out fails, the instance stays in Settings. Thread history is kept.",
         remove_account_body: "Its settings are forgotten and it is turned off. Thread history is kept.",
     },
     accounts: &EN_ACCOUNTS,
@@ -865,7 +867,7 @@ static KO: Text = Text {
         add_codex_title: "ChatGPT 계정 추가",
         add_codex_body: "계정마다 Codex 인스턴스와 로그인을 따로 둬요. 로그인 페이지에서 다른 계정을 고르세요.",
         add_google_account_title: "Google 계정 추가",
-        add_google_account_body: "계정마다 Antigravity 인스턴스와 로그인을 따로 둬요. 추가한 계정의 카드에서 다른 계정으로 로그인하세요.",
+        add_google_account_body: "서버가 관리하는 Antigravity 인스턴스와 전용 프로필을 추가해요. 추가한 카드에서 다른 Google 계정으로 로그인하세요.",
         account_name: "계정 이름",
         account_name_help: "에이전트 목록과 모델 선택에 표시돼요.",
         account_name_placeholder: "예: 개인, 회사",
@@ -881,6 +883,7 @@ static KO: Text = Text {
         preparing_account: "계정을 준비하는 중…",
         remove_account: "계정 제거",
         remove_account_title: |name| format!("{name} 계정을 제거할까요?"),
+        remove_google_account_body: "서버가 로그아웃을 확인한 뒤 이 계정의 전용 프로필을 삭제해요. 로그아웃에 실패하면 계정을 설정에 남겨요. 스레드 기록은 남아요.",
         remove_account_body: "설정을 지우고 꺼요. 스레드 기록은 남아요.",
     },
     accounts: &KO_ACCOUNTS,
@@ -1224,7 +1227,7 @@ static EN_ACCOUNT_SWITCH: AccountSwitchStrings = AccountSwitchStrings {
     google_title: "Switch Google accounts?",
     body: |name| {
         format!(
-            "Your next message will start a new session with {name}.\nThis thread keeps its history. The new session won’t receive it."
+            "Your next message will start a new session with {name}.\nYour earlier messages stay in this thread. The new session starts without them."
         )
     },
     switch: "Switch account",
@@ -1236,7 +1239,7 @@ static KO_ACCOUNT_SWITCH: AccountSwitchStrings = AccountSwitchStrings {
     google_title: "Google 계정을 전환할까요?",
     body: |name| {
         format!(
-            "다음 메시지부터 ‘{name}’ 계정으로 새 세션을 시작해요.\n이전 대화는 이 스레드에 남고 새 세션에는 전달되지 않아요."
+            "다음 메시지부터 ‘{name}’ 계정으로 새 세션을 시작해요.\n이전 대화는 이 스레드에 남아요. 새 세션에는 전달되지 않아요."
         )
     },
     switch: "계정 전환",
@@ -1246,6 +1249,7 @@ static KO_ACCOUNT_SWITCH: AccountSwitchStrings = AccountSwitchStrings {
 /// The composer's model picker.
 pub struct ModelPickerStrings {
     pub choose_a_model: &'static str,
+    pub google_sign_in: &'static str,
     pub search_models: &'static str,
     pub favorites: &'static str,
     pub add_to_favorites: &'static str,
@@ -1268,6 +1272,7 @@ pub struct ModelPickerStrings {
 
 static EN_MODEL_PICKER: ModelPickerStrings = ModelPickerStrings {
     choose_a_model: "Choose a model",
+    google_sign_in: "Sign in to Google in Settings",
     search_models: "Search models...",
     favorites: "Favorites",
     add_to_favorites: "Add to favorites",
@@ -1288,6 +1293,7 @@ static EN_MODEL_PICKER: ModelPickerStrings = ModelPickerStrings {
 
 static KO_MODEL_PICKER: ModelPickerStrings = ModelPickerStrings {
     choose_a_model: "모델 선택",
+    google_sign_in: "설정에서 Google에 로그인하세요",
     search_models: "모델 검색...",
     favorites: "즐겨찾기",
     add_to_favorites: "즐겨찾기에 추가",

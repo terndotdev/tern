@@ -17,8 +17,9 @@ use gpui_kit::{
     IntoElement as _, MouseDownEvent, ParentElement as _, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
-use tern_protocol::server::{OptionDescriptor, OptionKind};
+use tern_protocol::server::{AuthStatus, OptionDescriptor, OptionKind, ServerProvider};
 use tern_protocol::shell::ModelSelection;
+use tern_providers::accounts;
 use tern_providers::model_picker::{self, OptionLayout, Row, Tab};
 use tern_providers::models::{self, ModelChoice, OptionValue};
 use tern_ui::look::{self, Lucide};
@@ -63,12 +64,9 @@ pub(super) fn render_control(
     let slug = selection.and_then(|sel| sel.0.get("model")?.as_str());
     // A thread on a provider that cannot run, or on a model the server
     // no longer offers, still names its model.
-    let provider = instance.and_then(|instance| {
-        state
-            .providers
-            .iter()
-            .find(|provider| provider.instance_id == instance)
-    });
+    let provider = instance.and_then(|id| provider_for(state, id));
+    let account = provider.and_then(|provider| google_account_detail(provider, cx));
+    let sign_in = provider.is_some_and(google_signed_out);
     let driver = provider.and_then(|provider| provider.driver.clone());
     let name = match (current, slug) {
         (Some(choice), _) => choice.short_name.clone(),
@@ -90,7 +88,10 @@ pub(super) fn render_control(
         .ghost()
         .small()
         .disabled(state.models.is_empty() && current.is_none())
-        .tooltip(mp.choose_a_model)
+        .tooltip(SharedString::from(match account {
+            Some(account) => format!("{name}\n{account}"),
+            None => mp.choose_a_model.to_owned(),
+        }))
         .child(
             h_flex()
                 .gap_1p5()
@@ -108,6 +109,16 @@ pub(super) fn render_control(
                     ))
                 })
                 .child(div().max_w(px(224.)).truncate().child(name))
+                .when(sign_in, |this| {
+                    this.child(
+                        div()
+                            .min_w_0()
+                            .max_w(px(200.))
+                            .truncate()
+                            .text_color(muted)
+                            .child(mp.google_sign_in),
+                    )
+                })
                 .when(effort.is_some() || fast || ultracode, |this| {
                     this.child(
                         h_flex()
@@ -422,6 +433,12 @@ fn render_rail(
     let providers = model_picker::providers(&state.models)
         .into_iter()
         .map(|choice| {
+            let tooltip = match provider_for(state, &choice.instance_id)
+                .and_then(|provider| google_account_detail(provider, cx))
+            {
+                Some(account) => format!("{}\n{account}", choice.provider),
+                None => choice.provider.clone(),
+            };
             item(
                 format!("rail-{}", choice.instance_id).into(),
                 Tab::Provider(choice.instance_id.clone()),
@@ -432,7 +449,7 @@ fn render_rail(
                     20.,
                     cx,
                 ),
-                choice.provider.clone().into(),
+                tooltip.into(),
             )
         });
     v_flex()
@@ -531,6 +548,11 @@ fn render_list(
                 .into_any_element(),
             Row::Model(index) => {
                 let choice = &state.models[index];
+                let provider = provider_for(state, &choice.instance_id);
+                let account = provider.and_then(|provider| google_account_detail(provider, cx));
+                let identity = provider.and_then(accounts::google_identity);
+                let email_and_plan =
+                    identity.and_then(|identity| identity.email.zip(identity.plan));
                 let favorite = model_picker::is_favorite(favorites, choice);
                 let jump = jumps.iter().position(|target| *target == index);
                 let star_weak = weak.clone();
@@ -561,46 +583,89 @@ fn render_list(
                         cx.stop_propagation();
                         let _ = star_weak.update(cx, |this, cx| this.toggle_favorite(index, cx));
                     });
-                base.on_click(move |_, _, cx| {
-                    let _ = weak.update(cx, |this, cx| this.pick_model(index, cx));
-                })
-                .child(instance_icon(
-                    &state.models,
-                    choice.driver.as_deref(),
-                    &choice.provider,
-                    16.,
-                    cx,
-                ))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
-                        .child(div().min_w_0().truncate().child(choice.name.clone()))
-                        .when(current == Some(index), |this| {
-                            this.child(
-                                Icon::new(Lucide::Check)
-                                    .size_3p5()
-                                    .flex_none()
-                                    .text_color(theme.muted_foreground),
+                base.when(account.is_some(), |this| this.h(px(44.)))
+                    .on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |this, cx| this.pick_model(index, cx));
+                    })
+                    .child(instance_icon(
+                        &state.models,
+                        choice.driver.as_deref(),
+                        &choice.provider,
+                        16.,
+                        cx,
+                    ))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .items_start()
+                                    .child(
+                                        h_flex()
+                                            .max_w_full()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(choice.name.clone()),
+                                            )
+                                            .children(email_and_plan.map(|(_, plan)| {
+                                                div()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(plan.to_owned())
+                                            })),
+                                    )
+                                    .children(account.map(|account| {
+                                        div()
+                                            .id(("google-model-account", index))
+                                            .max_w_full()
+                                            .truncate()
+                                            .px_1p5()
+                                            .rounded(px(4.))
+                                            .bg(theme.muted)
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .tooltip({
+                                                let account = account.clone();
+                                                move |window, cx| {
+                                                    Tooltip::new(account.clone()).build(window, cx)
+                                                }
+                                            })
+                                            .child(email_and_plan.map_or(account, |(email, _)| {
+                                                email.to_owned().into()
+                                            }))
+                                    })),
                             )
-                        }),
-                )
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .gap_1p5()
-                        .child(star)
-                        .children(jump.map(|jump| {
-                            let modifier = if cfg!(target_os = "linux") {
-                                "Ctrl+"
-                            } else {
-                                "⌘"
-                            };
-                            kbd(format!("{modifier}{}", jump + 1), cx)
-                        })),
-                )
-                .into_any_element()
+                            .when(current == Some(index), |this| {
+                                this.child(
+                                    Icon::new(Lucide::Check)
+                                        .size_3p5()
+                                        .flex_none()
+                                        .text_color(theme.muted_foreground),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_1p5()
+                            .child(star)
+                            .children(jump.map(|jump| {
+                                let modifier = if cfg!(target_os = "linux") {
+                                    "Ctrl+"
+                                } else {
+                                    "⌘"
+                                };
+                                kbd(format!("{modifier}{}", jump + 1), cx)
+                            })),
+                    )
+                    .into_any_element()
             }
         }
     });
@@ -1036,6 +1101,33 @@ fn ultracode_control(
                 }),
         )
         .into_any_element()
+}
+
+fn provider_for<'a>(state: &'a ModelPickerState, id: &str) -> Option<&'a ServerProvider> {
+    state
+        .providers
+        .iter()
+        .find(|provider| provider.instance_id == id)
+}
+
+fn google_signed_out(provider: &ServerProvider) -> bool {
+    provider.driver.as_deref() == Some("antigravity")
+        && provider
+            .auth
+            .as_ref()
+            .is_some_and(|auth| auth.status == AuthStatus::Unauthenticated)
+}
+
+fn google_account_detail(provider: &ServerProvider, cx: &App) -> Option<SharedString> {
+    if google_signed_out(provider) {
+        return Some(t(cx).model_picker.google_sign_in.into());
+    }
+    let identity = accounts::google_identity(provider)?;
+    match (identity.email, identity.plan) {
+        (Some(email), Some(plan)) => Some(format!("{email} ({plan})").into()),
+        (Some(value), None) | (None, Some(value)) => Some(value.to_owned().into()),
+        (None, None) => None,
+    }
 }
 
 /// A provider's mark, with its account's initials at its corner when

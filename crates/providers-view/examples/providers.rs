@@ -1,14 +1,15 @@
 //! The AI services settings on a fake server's providers and two fake Claude
 //! accounts, without a server: `cargo run -p tern-providers-view --example
 //! providers`. Dragging an account reorders the list; signing in,
-//! switching accounts or changing a setting does nothing.
+//! switching accounts or changing a setting does nothing. Pass `--google`
+//! to show installed Google instances with a known plan, no plan and signed out.
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use jiff::{Timestamp, ToSpan as _};
 use tern_providers::claude_switch::{self as switching, Mode};
 use tern_providers::testing;
-use tern_providers_view::host::{AccountsShown, Host, ProvidersShown, ProvidersState};
+use tern_providers_view::host::{AccountsShown, Host, ProvidersShown, ProvidersState, SetupState};
 use tern_providers_view::prefs::Prefs;
 use tern_providers_view::provider_settings::ProvidersView;
 use tern_ui::text;
@@ -49,10 +50,39 @@ fn main() {
                 save_claude_switch_mode: |_, _| {},
                 save_claude_return_to_higher: |_, _| {},
             });
+            let google = std::env::args().any(|arg| arg == "--google");
+            let fixture = google.then(testing::google_account_config);
+            let mut providers = testing::providers();
+            if let Some(config) = &fixture {
+                providers.retain(|provider| provider.instance_id != "antigravity");
+                providers.extend(config.providers.iter().cloned());
+            }
+            let setup = fixture
+                .iter()
+                .flat_map(|config| &config.providers)
+                .map(|provider| {
+                    let id = &provider.instance_id;
+                    let auth = serde_json::from_value(serde_json::json!({
+                        "instanceId": id, "phase": "idle",
+                    }))
+                    .ok();
+                    (
+                        id.clone(),
+                        SetupState {
+                            auth,
+                            install: None,
+                        },
+                    )
+                })
+                .collect();
             cx.set_global(ProvidersShown(Some(ProvidersState {
                 connected: true,
                 local: true,
-                providers: Some(testing::providers()),
+                providers: Some(providers),
+                setup,
+                saved: fixture.map_or_else(Default::default, |config| {
+                    config.settings.provider_instances
+                }),
                 ..ProvidersState::default()
             })));
             // The accounts not in use were read three hours ago.

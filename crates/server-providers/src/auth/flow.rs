@@ -178,6 +178,49 @@ pub struct AuthFlow {
     options_revision: Mutex<u64>,
 }
 
+/// A removal cannot interrupt a login or admit another session between
+/// sign-out and deletion. Cancellation or a failed sign-out reopens the gate.
+pub(super) struct Removal<'a>(&'a AuthFlow);
+
+impl Drop for Removal<'_> {
+    fn drop(&mut self) {
+        let mut inner = lock(&self.0.inner);
+        if inner.operation == Operation::Stopping {
+            inner.operation = Operation::Idle;
+        }
+    }
+}
+
+impl Removal<'_> {
+    pub(super) async fn sign_out(
+        &self,
+        stop_sessions: StopSessions,
+        signed_in: bool,
+    ) -> Result<(), SetupError> {
+        stop_sessions.await?;
+        self.0.stop_owned().await;
+        if signed_in {
+            self.0.authenticator.logout().await?;
+        }
+        Ok(())
+    }
+}
+
+impl AuthFlow {
+    pub(super) async fn begin_removal(&self) -> Result<Removal<'_>, SetupError> {
+        let _locked = self.lock.lock().await;
+        let mut inner = lock(&self.inner);
+        if inner.operation != Operation::Idle {
+            return Err(self.error(
+                "remove",
+                "Finish or cancel sign-in before removing this account.",
+            ));
+        }
+        inner.operation = Operation::Stopping;
+        Ok(Removal(self))
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()

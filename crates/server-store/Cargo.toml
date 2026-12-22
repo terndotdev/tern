@@ -21,10 +21,10 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
 tern-protocol.workspace = true
+tern-server-settings-secrets.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
-url.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]

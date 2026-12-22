@@ -44,11 +44,20 @@ if "--login" in args:
     print("Open this link to sign in:", flush=True)
     print("https://accounts.google.com/o/oauth2/auth?client_id=x&redirect_uri="
           "https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=s1", flush=True)
-    if sys.stdin.readline().strip() != "4/the-code":
+    code = sys.stdin.readline().strip()
+    if code not in ("4/the-code", "4/other-code"):
         sys.exit(1)
+    email = "me@example.com" if code == "4/the-code" else "other@example.com"
     os.makedirs(os.path.dirname(token), exist_ok=True)
     with open(token, "w") as file:
-        file.write(json.dumps({"token": {"refresh_token": "r"}, "id_token_email": "me@example.com"}))
+        record = {"token": {"refresh_token": os.path.basename(home)},
+                  "tier_display_name": "Obsolete stored tier"}
+        if not os.path.exists(os.path.join(home, "no-email")):
+            record["id_token_email"] = email
+        file.write(json.dumps(record))
+    if os.path.exists(os.path.join(home, "mixed-store")):
+        with open(token + "-unified", "w") as file:
+            file.write("synthetic")
     sys.exit(0)
 model = "flash"
 def config():
@@ -76,11 +85,28 @@ for line in sys.stdin:
             print(json.dumps({"jsonrpc": "2.0", "id": message["id"],
                               "error": {"code": -32603, "message": "fake refusal"}}), flush=True)
             continue
-        os.remove(token)
+        if os.path.exists(os.path.join(home, "keep-logout-token")):
+            pass
+        elif os.path.exists(os.path.join(home, "truncate-logout-token")):
+            with open(token, "w"):
+                pass
+        else:
+            os.remove(token)
+            if os.path.exists(os.path.join(home, "link-after-logout")):
+                os.symlink("missing", token)
     elif method == "session/new":
+        if os.path.exists(os.path.join(home, "replace-on-session")):
+            with open(token) as original, open(token + ".new", "w") as replacement:
+                replacement.write(original.read())
+            os.replace(token + ".new", token)
         result = {"sessionId": "6f1c2a52-8a1e-4d7a-9c2b-1d2e3f4a5b6c", "configOptions": config(),
                   "modes": {"currentModeId": "default",
                             "availableModes": [{"id": "default", "name": "Default"}]}}
+        if not os.path.exists(os.path.join(home, "no-tier")):
+            with open(token) as file:
+                email = json.load(file).get("id_token_email")
+            result["_meta"] = {"antigravity": {"tier": {
+                "name": "Google AI Pro" if email == "me@example.com" else "Google AI Ultra"}}}
     elif method == "session/set_config_option":
         model = message["params"]["value"]
         result = {"configOptions": config()}

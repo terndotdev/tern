@@ -6,6 +6,7 @@
 //! ran on the old sign-in first, the instance's own and those of instances sharing it.
 
 pub mod flow;
+mod google;
 
 use std::collections::HashSet;
 use std::sync::Arc;
