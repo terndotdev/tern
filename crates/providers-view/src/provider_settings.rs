@@ -24,7 +24,6 @@ use std::collections::{HashMap, HashSet};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::{AlertDialog, DialogFooter};
 use gpui_kit::component::input::{Input, InputContentType, InputEvent, InputState};
-use gpui_kit::component::progress::Progress;
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
@@ -1355,22 +1354,19 @@ impl ProvidersView {
                 InstallLine::NotInstalled => pt.not_installed.into(),
             }
         };
-        let progress = match (&install.line, setup.install.as_ref()) {
+        let download = match (&install.line, setup.install.as_ref()) {
             (InstallLine::Downloading(_, Some(_)), Some(state)) => state
                 .total_bytes
                 .filter(|total| *total > 0)
-                .map(|total| state.downloaded_bytes as f32 / total as f32 * 100.),
+                .map(|total| state.downloaded_bytes as f32 / total as f32),
             _ => None,
-        };
+        }
+        .map(|share| {
+            let id = SharedString::from(format!("download-{instance}"));
+            look::DownloadArc::new(id, share, line.clone())
+        });
         let theme = cx.theme();
         let mut notes: Vec<AnyElement> = Vec::new();
-        if let Some(value) = progress {
-            notes.push(
-                Progress::new(SharedString::from(format!("download-{}", instance)))
-                    .value(value)
-                    .into_any_element(),
-            );
-        }
         if let Some(message) = &install.message {
             // A failed install's reason is an error; any other word from
             // the server is a note.
@@ -1464,7 +1460,14 @@ impl ProvidersView {
             v_flex()
                 .gap_0p5()
                 .child(help_text(help, cx))
-                .child(div().text_xs().text_color(theme.foreground).child(line))
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .children(download)
+                        .child(div().min_w_0().child(line)),
+                )
                 .into_any_element(),
             controls.into_any_element(),
             (!notes.is_empty()).then(|| v_flex().gap_1p5().children(notes).into_any_element()),

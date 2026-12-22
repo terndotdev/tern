@@ -146,6 +146,15 @@ The manifest has no signature of its own: `SHA256SUMS-macos` lists it and the ar
 
 It refuses to run as root, on an Intel Mac, while tern or its server runs, or when it cannot write the folder. The new app is copied next to the old one and then renamed into place, so `tern.app` is never half copied; if the rename fails, the old app goes back. `curl` sets no quarantine attribute and `ditto --noqtn` keeps none, so the app opens without a Gatekeeper prompt after notarization ends too. `scripts/test_macos_installer.py` runs it against local release files in a scratch folder, with GnuPG and without, in CI's `macos` job.
 
+### The in-app updater
+
+`tern-updater` ([Crates](crates.md)) runs in the macOS app signed with tern's Developer ID, from a folder it can write; a local build, an app outside a bundle, a read-only folder such as a disk image, and Linux say so in the settings instead. At launch and every six hours it reads the latest release's `latest-macos.json` for its version, and, when that is newer, the tag's `SHA256SUMS-macos`, `SHA256SUMS-macos.sig` and `latest-macos.json`:
+
+- `SHA256SUMS-macos.sig` must verify against the release key built into the app (`crates/updater/keys/tern-release.asc`, which must have the platform table's fingerprint). tern reads the OpenPGP signature itself, so it needs no GnuPG: a version 4 binary signature over SHA-256 or SHA-512 by that Ed25519 key, not expired and with no critical subpacket it does not know;
+- the tag's manifest must match the list, name the same version and give the archive the digest the list does.
+
+Downloading and installing wait for the person. The archive goes to `~/Library/Caches/tern/updates` and must have the signed size and SHA-256; an earlier release's archive there is removed first. Installing reads the archive's digest again, unpacks it with `ditto --noqtn` into a folder beside the app, checks that it holds `tern.app` alone, of that version, passing `codesign --verify --deep --strict` against the same requirement as the `curl` installer, then renames the old app aside and the new one into place, putting the old one back if that fails. A helper in its own process group waits for tern to quit, removes the old app and opens the new one, and tern quits as Quit does.
+
 ## Where things stand
 
 On 2026-12-19:
@@ -157,4 +166,4 @@ On 2026-12-19:
 - The tag rulesets exist since 2026-12-19: `release tags` blocks updating and deleting `v1.*` tags, and `release tag creation` lets only a repository admin create one ([Repository](repository.md#rulesets)). The release app joins it as a bypass actor once it exists.
 - Cut release and Tag release are in place (#1143). They need the release app and the `release-cut` environment, which a maintainer sets up ([Repository](repository.md#release-app)). Until then a run stops at the app's token, and releases are cut [by hand](#by-hand). The first run confirms that the app can turn on auto-merge, that Codex reviews the app's pull request, and that the app's tag starts `release.yml`.
 - The README's macOS install section says what people see on first launch of an image that is not notarized ([macOS에 설치하기](../README.md#macos에-설치하기)). Update it once a notarized release is out.
-- The `macos` entry ships `tern-macos-arm64.zip`, `install-macos.sh` and `latest-macos.json` (#420). The in-app updater that reads them is still to come in #420.
+- The `macos` entry ships `tern-macos-arm64.zip`, `install-macos.sh` and `latest-macos.json`, which the in-app updater reads (#420). What only a release shows is still to be confirmed: the first signed release that carries the updater updates to the next one in place, with no new permission prompts.

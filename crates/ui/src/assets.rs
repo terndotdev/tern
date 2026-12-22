@@ -125,8 +125,8 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
-/// GitHub's own icons, for what tern draws as GitHub does
-/// ([`crate::github_state`]). From `@primer/octicons` 19.43.0, under the MIT
+/// GitHub's own icons, for what tern draws as GitHub does, its state badge
+/// (`tern-listings-view`). From `@primer/octicons` 19.43.0, under the MIT
 /// license in `licenses/OCTICONS`.
 fn octicon(path: &str) -> Option<&'static [u8]> {
     Some(match path {

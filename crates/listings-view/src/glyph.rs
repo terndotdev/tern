@@ -10,9 +10,9 @@ use tern_listings::agent::AgentState;
 use tern_protocol::issue_list::IssueStateCategory;
 use tern_protocol::pull_request::{ChecksState, PullRequestState, ReviewDecision};
 use tern_protocol::pull_request_list::Mergeability;
-use tern_ui::github_state::{GithubState, github_state};
 use tern_ui::look::Spinner;
 
+use crate::github_state::{GithubState, github_state};
 use crate::text::Text;
 
 /// A pull request's state icon and color: open in `success`, a draft

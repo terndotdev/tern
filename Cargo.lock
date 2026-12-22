@@ -8248,6 +8248,8 @@ dependencies = [
  "tern-thread-panel",
  "tern-thread-panel-view",
  "tern-ui",
+ "tern-updater",
+ "tern-updater-view",
  "tern-usage",
  "tern-usage-view",
  "tokio",
@@ -9574,6 +9576,16 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "ureq",
+]
+
+[[package]]
+name = "tern-updater-view"
+version = "1.20261219.1"
+dependencies = [
+ "gpui-kit",
+ "tern-l10n",
+ "tern-ui",
+ "tern-updater",
 ]
 
 [[package]]

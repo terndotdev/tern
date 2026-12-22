@@ -334,12 +334,14 @@ impl AddAccount {
             }
             _ => pt.preparing_account.into(),
         };
-        let fraction = downloading.and_then(|install| {
+        let download = downloading.and_then(|install| {
             install
                 .total_bytes
                 .filter(|total| *total > 0)
-                .map(|total| install.downloaded_bytes as f32 / total as f32 * 100.)
+                .map(|total| install.downloaded_bytes as f32 / total as f32)
         });
+        let download = download
+            .map(|share| look::DownloadArc::new("add-account-download", share, line.clone()));
         let (page, failed) = match &self.stage {
             Stage::Setup { page, failed, .. } => (page.clone(), failed.clone()),
             Stage::Name => (None, None),
@@ -351,7 +353,15 @@ impl AddAccount {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(div().flex_1().min_w_0().text_sm().child(line))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1p5()
+                            .text_sm()
+                            .children(download)
+                            .child(div().min_w_0().child(line)),
+                    )
                     .when_some(page.filter(|_| waiting), |this, url| {
                         this.child(
                             Button::new("add-account-open")
@@ -367,9 +377,6 @@ impl AddAccount {
                         )
                     }),
             )
-            .children(fraction.map(|value| {
-                gpui_kit::component::progress::Progress::new("add-account-download").value(value)
-            }))
             .children(failed.map(|failed| {
                 let text = if failed.trim().is_empty() {
                     pt.setup_failed.to_owned()

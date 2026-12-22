@@ -7,11 +7,11 @@
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex};
 use gpui_kit::*;
 
-use crate::theme::{self, GithubTone};
+use tern_ui::theme::{self, GithubTone};
 
 /// A state GitHub has a badge for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GithubState {
+pub(crate) enum GithubState {
     PullOpen,
     PullDraft,
     PullClosed,
@@ -47,7 +47,7 @@ impl GithubState {
 }
 
 /// The badge of `state`, saying `word`.
-pub fn github_state(state: GithubState, word: impl Into<SharedString>, cx: &App) -> Div {
+pub(crate) fn github_state(state: GithubState, word: impl Into<SharedString>, cx: &App) -> Div {
     let (fill, edge) = theme::github_state(state.tone(), cx.theme().is_dark());
     let ink = theme::github_state_ink();
     h_flex()
@@ -78,7 +78,7 @@ mod tests {
     use gpui_kit::AssetSource as _;
 
     use super::GithubState;
-    use crate::assets::AppAssets;
+    use tern_ui::assets::AppAssets;
 
     #[test]
     fn every_state_has_its_icon() {
