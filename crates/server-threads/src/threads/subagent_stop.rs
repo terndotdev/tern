@@ -35,16 +35,9 @@ impl Threads {
             Ok(Outcome::InterruptUnchanged { .. }) => Err(dispatch_error(
                 &command.command_id,
                 command.kind_name(),
-                &Cause::dispatch(command, None).to_json(),
+                &command.cause(None).to_json(),
             )),
-            Err(error) => {
-                let cause = Cause::dispatch(command, Some(error));
-                Err(dispatch_error(
-                    &command.command_id,
-                    command.kind_name(),
-                    &cause.to_json(),
-                ))
-            }
+            Err(error) => return command.failed(error),
         })
     }
 
@@ -64,30 +57,13 @@ impl Threads {
         let target = tokio::task::spawn_blocking(move || {
             db.read(|transaction| {
                 if let Some(receipt) = read_receipt(transaction, &read.command_id)? {
-                    return Ok(Err(replay(&read, &receipt)));
+                    return Ok(Err(replay(read.named(), &receipt).into()));
                 }
-                if let Some(limit) = &scope
-                    && let Some(Ok(thread)) = thread::read(transaction, &read.thread_id)?
-                    && let Some(Refusal::Caused {
-                        name,
-                        message,
-                        cause,
-                    }) = limit.refusal(
-                        &read.thread_id,
-                        thread.text("runtimeMode").unwrap_or_default(),
-                        thread.text("interactionMode").unwrap_or_default(),
-                    )
-                {
-                    return Ok(Err(Outcome::Failed(Cause {
-                        name,
-                        message,
-                        cause: Some(cause),
-                    })));
+                if let Some(cause) = above_limit(transaction, &read.thread_id, scope.as_ref())? {
+                    return Ok(Err(Outcome::Failed(cause)));
                 }
                 target(transaction, &read.thread_id, &run_id, &subagent_id).map(|result| {
-                    result.map_err(|error| {
-                        Outcome::Failed(Cause::dispatch(&read, Some(error.into())))
-                    })
+                    result.map_err(|error| Outcome::Failed(read.cause(Some(error.into()))))
                 })
             })
         })

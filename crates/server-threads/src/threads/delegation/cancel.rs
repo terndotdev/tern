@@ -21,6 +21,7 @@ use tern_server_threads_model::threads::delegation::cancel::{
     OwnerReads, Unstoppable, cancel_stops, cancelled_task, modes, owns, queued_cancels, replays,
     stop_command_id,
 };
+use tern_server_threads_model::threads::dispatch::QueueStart;
 
 /// The same command id for each retry of an MCP operation within a credential.
 pub fn stable_command_id(namespace: &str, operation: &str, key: &str) -> String {
@@ -223,7 +224,7 @@ impl Threads {
         .map_err(|_| DelegationFailure::refused("The cancellation worker stopped."))??;
         // Only committed commands may start queues, interrupt providers or offer wakes.
         for id in stops {
-            self.start_queued(&id, Default::default()).await;
+            self.start_queued(&id, QueueStart::Next(None)).await;
             self.run_effects_later(&id);
         }
         self.run_effects_later(&parent);

@@ -227,14 +227,6 @@ fn runtime_request(
         .map(|stored| stored.and_then(decode))
 }
 
-fn takes_message(request: &Map<String, Value>) -> bool {
-    text(request, "kind") == Some("user_input")
-        && text(request, "status") == Some("pending")
-        && request
-            .get("responseCapability")
-            .is_some_and(|value| value["type"] == "message")
-}
-
 pub(super) fn is_message_answer(
     connection: &rusqlite::Connection,
     thread_id: &str,
@@ -242,7 +234,7 @@ pub(super) fn is_message_answer(
 ) -> rusqlite::Result<bool> {
     Ok(runtime_request(connection, thread_id, request_id)?
         .as_ref()
-        .is_some_and(takes_message))
+        .is_some_and(respond::takes_message))
 }
 
 pub(super) struct Response<'a> {
@@ -277,7 +269,9 @@ pub(super) fn respond(
         Err(refusal) => return Ok(Err(refusal)),
     };
     let request = runtime_request(transaction, thread_id, request_id)?;
-    let as_message = request.as_ref().filter(|request| takes_message(request));
+    let as_message = request
+        .as_ref()
+        .filter(|request| respond::takes_message(request));
     let (request, session_id, session, answers) = if let Some(request) = as_message {
         let answers = match respond::question_answers(answers) {
             Ok(answers) => answers,
@@ -314,50 +308,22 @@ pub(super) fn respond(
          ORDER BY ordinal ASC LIMIT 1",
         [thread_id.as_str(), node_id, request_id],
     )?;
-    let message_plan = if as_message.is_some() && !matches!(decision, Some("decline" | "cancel")) {
-        let Some(item) = item.as_ref() else {
-            return Ok(Err(Refusal::Dispatch(
-                "The original question could not be found.".into(),
-            )));
+    let message_plan = if as_message.is_some() && !respond::declined(decision) {
+        let provider_id = match respond::asked_in(&thread, item.as_ref()) {
+            Ok(provider_id) => provider_id,
+            Err(refusal) => return Ok(Err(refusal)),
         };
-        let Some(provider_id) = text(item, "providerThreadId")
-            .filter(|id| thread.text("activeProviderThreadId") == Some(*id))
-        else {
-            return Ok(Err(Refusal::Dispatch(
-                "The question belongs to a different provider conversation.".into(),
-            )));
+        let source = provider_thread(transaction, provider_id)?;
+        let message = match respond::answer_message(
+            &thread,
+            request_id,
+            item.as_ref(),
+            source.as_ref(),
+            answers.as_ref(),
+        ) {
+            Ok(message) => message,
+            Err(refusal) => return Ok(Err(refusal)),
         };
-        if !provider_thread(transaction, provider_id)?
-            .as_ref()
-            .is_some_and(|source| {
-                text(source, "providerInstanceId").is_some()
-                    && text(source, "providerInstanceId") == thread.provider_instance_id()
-            })
-        {
-            return Ok(Err(Refusal::Dispatch(
-                "The question belongs to a different provider account.".into(),
-            )));
-        }
-        let Some(text) = answer_message(item, answers.as_ref()) else {
-            return Ok(Err(Refusal::Dispatch(
-                "Provide an answer to each Codex question.".into(),
-            )));
-        };
-        let message = Map::from_iter([
-            (
-                "messageId".into(),
-                json!(format!("async-answer:{request_id}")),
-            ),
-            ("text".into(), json!(text)),
-            ("attachments".into(), json!([])),
-            ("createdBy".into(), json!("user")),
-            ("creationSource".into(), json!("web")),
-            (
-                "dispatchMode".into(),
-                json!({ "type": "queue_after_active" }),
-            ),
-            ("deliveryIntent".into(), json!("auto")),
-        ]);
         let Ok(mut message) = intake::decode_message(&message) else {
             return Ok(Err(Refusal::Dispatch(
                 "The answer could not be sent as a message.".into(),
@@ -392,43 +358,7 @@ pub(super) fn respond(
         item,
         now,
     })
-    .map(|mut settled| {
-        if let Some(mut plan) = message_plan {
-            settled.events.append(&mut plan.events);
-            plan.events = settled.events;
-            plan
-        } else {
-            settled
-        }
-    }))
-}
-
-/// Codex receives async answers as an ordinary user message. Use the stored question order.
-fn answer_message(item: &Map<String, Value>, answers: Option<&Value>) -> Option<String> {
-    let questions = item.get("questions")?.as_array()?;
-    let answers = answers?.as_object()?;
-    if questions.is_empty() || questions.len() != answers.len() {
-        return None;
-    }
-    let mut message = String::from("Answers to your questions:");
-    for question in questions {
-        let title = question["question"].as_str()?;
-        let answer = answers.get(question["id"].as_str()?)?;
-        let answer = match answer {
-            Value::String(text) => text.clone(),
-            Value::Array(choices) => choices
-                .iter()
-                .map(Value::as_str)
-                .collect::<Option<Vec<_>>>()?
-                .join(", "),
-            _ => return None,
-        };
-        if answer.trim().is_empty() {
-            return None;
-        }
-        message.push_str(&format!("\n\n{title}\n{answer}"));
-    }
-    Some(message)
+    .map(|settled| respond::with_message(settled, message_plan)))
 }
 
 /// `runtime-request.delivery.fail`: the request's node, read for `threads::respond`'s error item,

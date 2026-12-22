@@ -7,7 +7,9 @@
 //! `EffectOutbox.ts` (`enqueue`, `cancelUnsettled`). A command's events, its thread row, its
 //! effects and its receipt commit in one transaction; a refused command leaves a rejected
 //! receipt, so a retry with the same id gets the first answer. The effects then run in Rust
-//! (`effects`), as upstream's effect worker runs them.
+//! (`effects`), as upstream's effect worker runs them. What a receipt answers again, the error a
+//! refusal becomes and what an accepted command starts are `tern-server-threads-model`'s
+//! `threads::dispatch`.
 //!
 //! `orchestration.launchThread` commits `thread.create` with its first message (`launch`).
 //!
@@ -59,6 +61,11 @@ use super::turns::write::{self, Domain, Writer};
 use super::turns::{Turns, intake};
 
 pub use self::decide::plan_deletion;
+use tern_server_threads_model::threads::dispatch::{
+    self, Cause, Claims, Outcome, QueueStart, Receipt, SteerAsk, dispatch_error, not_applied_error,
+    replay,
+};
+pub use tern_server_threads_model::threads::dispatch::{CascadeRefusal, with_client_provenance};
 
 /// The commands only the server sends.
 fn internal(
@@ -92,9 +99,6 @@ fn internal(
     }
 }
 
-/// The generic message upstream's answer falls back to.
-const GENERIC_MESSAGE: &str = "Failed to dispatch orchestration V2 command";
-
 pub struct Threads {
     db: Arc<Database>,
     legacy: Arc<super::legacy::Legacy>,
@@ -124,167 +128,22 @@ pub struct Threads {
     delegations_followed: std::sync::atomic::AtomicBool,
 }
 
-/// An error upstream's RPC encodes as a `Schema.Defect`: its name, message and cause.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Cause {
-    pub name: &'static str,
-    pub message: String,
-    pub cause: Option<Value>,
-}
-
-impl Cause {
-    fn to_json(&self) -> Value {
-        let mut value = json!({ "name": self.name, "message": self.message });
-        if let Some(cause) = &self.cause {
-            value["cause"] = cause.clone();
-        }
-        value
-    }
-
-    fn dispatch(command: &Command, cause: Option<String>) -> Self {
-        Self {
-            name: "OrchestratorDispatchError",
-            message: format!(
-                "Failed to dispatch orchestration command {} ({}).",
-                command.kind_name(),
-                command.command_id
-            ),
-            cause: cause.map(Value::String),
-        }
-    }
-
-    fn missing(thread_id: &str) -> Self {
-        Self {
-            name: "OrchestratorProjectionError",
-            message: format!("Failed to load orchestration projection for thread {thread_id}."),
-            cause: Some(json!({
-                "name": "ProjectionStoreThreadNotFoundError",
-                "message": format!("No orchestration projection exists for thread {thread_id}."),
-            })),
-        }
-    }
-}
-
 pub use tern_server_wire::Answer;
 
-/// What a dispatch did.
-#[derive(Debug)]
-enum Outcome {
-    /// The answer: the receipt's sequence.
-    Accepted(i64),
-    /// An interrupt that found a terminal run or no active run and wrote nothing.
-    InterruptUnchanged {
-        run_id: Option<String>,
-        status: String,
-    },
-    Failed(Cause),
-    /// Own mode does not apply this yet; nothing was written.
-    NotApplied(String),
-}
-
-fn interrupt_result(thread_id: &str, run_id: Option<&str>, status: &str) -> Value {
-    json!({"threadId": thread_id, "runId": run_id, "status": status})
-}
-
-const USER_FACING_SKIPPED: &[&str] = &[
-    GENERIC_MESSAGE,
-    "Failed to dispatch orchestration command ",
-    "Provider adapter failed while dispatching orchestration command ",
-];
-
-/// `collectErrorMessages` over an encoded error.
-fn collect_messages(value: &Value, out: &mut Vec<String>) {
-    match value {
-        Value::String(text) => {
-            let text = tern_server_wire::schema::js_trim(text);
-            if !text.is_empty() {
-                out.push(text.to_owned());
-            }
-        }
-        Value::Object(object) => {
-            if let Some(message) = object
-                .get("message")
-                .and_then(Value::as_str)
-                .map(tern_server_wire::schema::js_trim)
-                .filter(|message| !message.is_empty())
-            {
-                out.push(message.to_owned());
-            }
-            if let Some(cause) = object.get("cause") {
-                collect_messages(cause, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// `userFacingDispatchErrorMessage`: the last message that is not a generic one.
-fn user_facing(cause: &Value) -> Option<String> {
-    let mut messages = Vec::new();
-    collect_messages(cause, &mut messages);
-    let mut seen: Vec<&String> = Vec::new();
-    for message in &messages {
-        if !USER_FACING_SKIPPED
-            .iter()
-            .any(|prefix| message.starts_with(prefix))
-            && !seen.contains(&message)
-        {
-            seen.push(message);
-        }
-    }
-    seen.last().map(|message| (*message).clone())
-}
-
-/// `OrchestrationV2DispatchCommandError` as `ws.ts` answers it.
-fn dispatch_error(command_id: &str, command_type: &str, cause: &Value) -> Value {
-    let detail = user_facing(cause);
-    let mut error = Map::new();
-    error.insert("_tag".into(), json!("OrchestrationV2DispatchCommandError"));
-    error.insert("commandId".into(), json!(command_id));
-    error.insert("commandType".into(), json!(command_type));
-    error.insert(
-        "message".into(),
-        json!(detail.clone().unwrap_or_else(|| GENERIC_MESSAGE.to_owned())),
-    );
-    if let Some(detail) = detail {
-        error.insert("detail".into(), json!(detail));
-    }
-    error.insert("cause".into(), cause.clone());
-    Value::Object(error)
-}
-
-/// For a client's `message.dispatch` that continues a run a restart cut short: that run, and
-/// the message without what the server's own continuation takes the place of
-/// (`restartContinuationOfRunId` and the notice), as a message own mode decodes.
-fn restart_continuation(input: &Value) -> Option<(String, Value)> {
-    if input["type"] != "message.dispatch" {
-        return None;
-    }
-    let source = input["restartContinuationOfRunId"].as_str()?.to_owned();
-    let mut message = input.clone();
-    let object = message.as_object_mut()?;
-    object.remove("restartContinuationOfRunId");
-    object.remove("notification");
-    Some((source, message))
-}
-
-/// The answer for a command own mode does not apply yet.
-fn not_applied_error(command_id: &str, command_type: &str, what: &str) -> Value {
-    let cause = json!({
-        "name": "OrchestratorDispatchError",
-        "message": format!("Failed to dispatch orchestration command {command_type} ({command_id})."),
-        "cause": format!("tern-server does not apply {what} yet."),
-    });
-    dispatch_error(command_id, command_type, &cause)
-}
-
-/// A thread command receipt (`CommandReceiptV2`).
-struct Receipt {
-    thread_id: String,
-    command_type: String,
-    result_sequence: i64,
-    status: String,
-    error: Option<String>,
+/// The error a thread's modes above the caller's make, read in the caller's transaction: the user
+/// may have raised them since the caller checked them.
+fn above_limit(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    limit: Option<&intake::Limit>,
+) -> rusqlite::Result<Option<Cause>> {
+    let Some(limit) = limit else {
+        return Ok(None);
+    };
+    Ok(match thread::read(transaction, thread_id)? {
+        Some(Ok(thread)) => dispatch::above_limit(limit, thread_id, &thread),
+        _ => None,
+    })
 }
 
 /// `getByCommandId`: only a thread command's receipt.
@@ -343,35 +202,6 @@ fn insert_receipt(
     Ok(inserted == 1)
 }
 
-/// `replayCommandReceipt`.
-fn replay(command: &Command, receipt: &Receipt) -> Outcome {
-    if receipt.status == "rejected" {
-        let detail = receipt
-            .error
-            .clone()
-            .unwrap_or_else(|| "Previously rejected.".to_owned());
-        return Outcome::Failed(Cause {
-            name: "OrchestratorCommandPreviouslyRejectedError",
-            message: format!(
-                "Command {} was previously rejected: {detail}",
-                command.command_id
-            ),
-            cause: None,
-        });
-    }
-    if receipt.thread_id != command.thread_id {
-        return Outcome::Failed(Cause {
-            name: "OrchestratorCommandIdConflictError",
-            message: format!(
-                "Command {} was already handled for thread {} and cannot be replayed for {}.",
-                command.command_id, receipt.thread_id, command.thread_id
-            ),
-            cause: None,
-        });
-    }
-    Outcome::Accepted(receipt.result_sequence)
-}
-
 /// What `commit` stored.
 pub struct Committed {
     pub sequence: i64,
@@ -411,26 +241,7 @@ pub fn commit(
             undefined: Vec::new(),
         });
     }
-    // The side chats it cascades to follow the command's own events, each event named for the
-    // command upstream derives for its thread.
-    let events: Vec<(&Event, Option<&str>)> = plan
-        .events
-        .iter()
-        .map(|event| (event, None))
-        .chain(plan.cascade.iter().flat_map(|cascade| {
-            cascade
-                .plan
-                .events
-                .iter()
-                .map(|event| (event, Some(cascade.command_id.as_str())))
-        }))
-        .chain(
-            plan.system
-                .iter()
-                .map(|event| (event, Some(write::SYSTEM_EVENT))),
-        )
-        .collect();
-    let (last, undefined) = append_events(transaction, Some(command_id), &events)?;
+    let (last, undefined) = append_events(transaction, Some(command_id), &plan.written())?;
     let sequence = match last {
         Some(sequence) => sequence,
         None => records::latest_sequence(transaction, thread_id)?,
@@ -514,14 +325,6 @@ pub(crate) fn append_events(
     Ok((last, undefined))
 }
 
-/// Why a project's threads were not deleted.
-pub enum CascadeRefusal {
-    /// A thread holds something own mode does not delete yet.
-    NotApplied(String),
-    /// `deleteChildThread` failed: its cause.
-    Failed(String),
-}
-
 /// The project's threads that a delete removes first, archived ones too, newest first: the
 /// shell snapshot's order (active, then archived, each by `updated_at` and id), sorted stably by
 /// `createdAt`.
@@ -568,87 +371,29 @@ pub fn delete_project_threads(
                 )));
             }
         };
-        if thread.deleted() || thread.text("projectId") != Some(project_id) {
+        if !dispatch::deletes_child(&thread, project_id) {
             continue;
         }
         let work = records::read(transaction, thread_id)?;
-        let child = format!("{command_id}:delete-thread:{thread_id}");
+        let child = dispatch::child_deletion(command_id, thread_id);
         let now = Timestamp::now().as_millisecond();
         let plan = match plan_deletion(transaction, &thread, &work, &child, now)? {
             Ok(plan) => plan,
-            Err(Refusal::NotApplied(what)) => return Ok(Err(CascadeRefusal::NotApplied(what))),
-            Err(Refusal::Dispatch(cause)) => return Ok(Err(CascadeRefusal::Failed(cause))),
-            Err(Refusal::Missing) => continue,
-            Err(Refusal::Failed { message, .. } | Refusal::Caused { message, .. }) => {
-                return Ok(Err(CascadeRefusal::Failed(message)));
-            }
+            Err(refusal) => match dispatch::child_refused(refusal) {
+                Some(refusal) => return Ok(Err(refusal)),
+                None => continue,
+            },
         };
         let committed = commit(transaction, &child, thread_id, "thread.delete", &plan)?;
         if !committed.replayed {
             continue;
         }
         let receipt = read_receipt(transaction, &child)?;
-        match receipt {
-            Some(receipt) if receipt.thread_id != *thread_id => {
-                return Ok(Err(CascadeRefusal::Failed(
-                    "The thread deletion command ID belongs to a different command.".to_owned(),
-                )));
-            }
-            Some(receipt) if receipt.status == "rejected" => {
-                return Ok(Err(CascadeRefusal::Failed(receipt.error.unwrap_or_else(
-                    || "Thread deletion was previously rejected.".to_owned(),
-                ))));
-            }
-            Some(_) => {}
-            None => {
-                return Ok(Err(CascadeRefusal::Failed(
-                    "The thread deletion command ID belongs to a different command.".to_owned(),
-                )));
-            }
+        if let Err(refusal) = dispatch::child_replayed(receipt, thread_id) {
+            return Ok(Err(refusal));
         }
     }
     Ok(Ok(()))
-}
-
-/// `withCreationProvenance`: what a client sends is the user's; only the server stamps a link's
-/// origin or folds a first message into `thread.create`.
-pub fn with_client_provenance(input: &Value) -> Value {
-    let mut command = input.clone();
-    let Some(object) = command.as_object_mut() else {
-        return command;
-    };
-    let kind = object
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if !matches!(
-        kind,
-        "thread.create"
-            | "message.dispatch"
-            | "thread.fork"
-            | "thread.merge_back"
-            | "delegated_task.request"
-            | "subagent.start"
-    ) {
-        return command;
-    }
-    if kind == "thread.create" {
-        for key in [
-            "linkOrigin",
-            "delegatedFrom",
-            "initialMessage",
-            "workflowRun",
-        ] {
-            object.remove(key);
-        }
-    }
-    let source = object
-        .get("creationSource")
-        .cloned()
-        .unwrap_or_else(|| json!("web"));
-    object.insert("createdBy".into(), json!("user"));
-    object.insert("creationSource".into(), source);
-    command
 }
 
 impl Threads {
@@ -716,7 +461,7 @@ impl Threads {
         if input["type"] == "subagent.start" {
             return self.start_subagent(&input).await;
         }
-        if let Some((source, message)) = restart_continuation(&input)
+        if let Some((source, message)) = dispatch::restart_continuation(&input)
             && let Ok(command) = command::decode(&message)
             && let Kind::Message(sent) = &command.kind
         {
@@ -752,12 +497,7 @@ impl Threads {
             Ok(None) => "This run can no longer be continued.".to_owned(),
             Err(error) => error.to_string(),
         };
-        let cause = Cause::dispatch(&command, Some(refused));
-        Answer::Exit(Err(dispatch_error(
-            &command.command_id,
-            command.kind_name(),
-            &cause.to_json(),
-        )))
+        command.failed(refused)
     }
 
     /// A command the server sends itself: `{ sequence }`, or the error upstream answers.
@@ -881,17 +621,14 @@ impl Threads {
             })
         })
         .await;
-        match recorded {
-            Ok(Ok(Some(run_id))) => Answer::Exit(Ok(interrupt_result(
-                thread_id,
-                Some(&run_id),
-                "interrupt_requested",
-            ))),
-            Ok(Ok(None)) if stop => {
-                Answer::Exit(Ok(interrupt_result(thread_id, None, "no_active_run")))
-            }
-            _ => Answer::Defect("Unable to read the thread's interruption result.".into()),
-        }
+        let answer = match &recorded {
+            Ok(Ok(run_id)) => dispatch::interrupted(thread_id, stop, run_id.as_deref()),
+            _ => None,
+        };
+        answer.map_or_else(
+            || Answer::Defect("Unable to read the thread's interruption result.".into()),
+            |answer| Answer::Exit(Ok(answer)),
+        )
     }
 
     /// A decoded command, dispatched as `dispatch_with` dispatches one.
@@ -971,12 +708,7 @@ impl Threads {
             match self.turns.prepare_message_switch(&thread_id, message).await {
                 Ok(change) => account_switch = change,
                 Err(error) => {
-                    let cause = Cause::dispatch(&command, Some(error));
-                    return Answer::Exit(Err(dispatch_error(
-                        &command.command_id,
-                        command.kind_name(),
-                        &cause.to_json(),
-                    )));
+                    return command.failed(error);
                 }
             }
         }
@@ -990,12 +722,7 @@ impl Threads {
             {
                 Ok(prepared) => message.fork = prepared,
                 Err(error) => {
-                    let cause = Cause::dispatch(&command, Some(error));
-                    return Answer::Exit(Err(dispatch_error(
-                        &command.command_id,
-                        command.kind_name(),
-                        &cause.to_json(),
-                    )));
+                    return command.failed(error);
                 }
             }
         }
@@ -1009,22 +736,17 @@ impl Threads {
             {
                 Ok(prepared) => message.import = prepared,
                 Err(error) => {
-                    let cause = Cause::dispatch(&command, Some(error));
-                    return Answer::Exit(Err(dispatch_error(
-                        &command.command_id,
-                        command.kind_name(),
-                        &cause.to_json(),
-                    )));
+                    return command.failed(error);
                 }
             }
         }
         let message_answer = if let Kind::RuntimeRequestRespond {
             request_id,
             decision,
-            answers: Some(_),
+            answers,
             ..
         } = &command.kind
-            && !matches!(decision.as_deref(), Some("decline" | "cancel"))
+            && dispatch::may_answer_as_message(decision.as_deref(), answers.is_some())
         {
             let db = self.db.clone();
             let thread_id = command.thread_id.clone();
@@ -1036,15 +758,7 @@ impl Threads {
             match lookup {
                 Ok(Ok(is_message)) => is_message,
                 failed => {
-                    let cause = Cause::dispatch(
-                        &command,
-                        Some(format!("Unable to read the question: {failed:?}")),
-                    );
-                    return Answer::Exit(Err(dispatch_error(
-                        &command.command_id,
-                        command.kind_name(),
-                        &cause.to_json(),
-                    )));
+                    return command.failed(format!("Unable to read the question: {failed:?}"));
                 }
             }
         } else {
@@ -1052,44 +766,33 @@ impl Threads {
         };
         // A steer asks the provider what it can take before it is decided.
         let steer = match &command.kind {
-            Kind::RuntimeRequestRespond { .. } if message_answer => {
-                Some(self.turns.steer_facts(&command.thread_id, None, None).await)
-            }
-            Kind::Message(message)
-                if message.delivery_intent.is_some() && !message.fresh_context =>
-            {
-                Some(self.turns.steer_facts(&command.thread_id, None, None).await)
-            }
-            Kind::Message(message) if !message.fresh_context => match &message.explicit_steer {
-                Some((_, target)) => Some(
-                    self.turns
-                        .steer_facts(&command.thread_id, Some(target), None)
-                        .await,
-                ),
-                None => None,
-            },
+            Kind::RuntimeRequestRespond { .. } if message_answer => Some(SteerAsk::default()),
+            Kind::Message(message) => dispatch::message_steer(
+                message.delivery_intent.is_some(),
+                message.fresh_context,
+                message
+                    .explicit_steer
+                    .as_ref()
+                    .map(|(_, target)| target.as_str()),
+            ),
             Kind::PromoteToSteer {
                 queued_run_id,
                 target_run_id,
                 ..
-            } => Some(
-                self.turns
-                    .steer_facts(&command.thread_id, Some(target_run_id), Some(queued_run_id))
-                    .await,
-            ),
+            } => Some(SteerAsk {
+                target: Some(target_run_id),
+                queued: Some(queued_run_id),
+            }),
             _ => None,
         };
-        if let Some(steer) = steer {
-            let facts = match steer {
+        if let Some(SteerAsk { target, queued }) = steer {
+            let facts = match self
+                .turns
+                .steer_facts(&command.thread_id, target, queued)
+                .await
+            {
                 Ok(facts) => facts,
-                Err(error) => {
-                    let cause = Cause::dispatch(&command, Some(error));
-                    return Answer::Exit(Err(dispatch_error(
-                        &command.command_id,
-                        command.kind_name(),
-                        &cause.to_json(),
-                    )));
-                }
+                Err(error) => return command.failed(error),
             };
             match &mut command.kind {
                 Kind::Message(message) => message.steer = facts,
@@ -1101,17 +804,11 @@ impl Threads {
         // `dispatchWithReceiptEffect`: the run-end start can lag behind a new send, so the queue
         // starts first and the send waits behind it.
         if matches!(command.kind, Kind::Message(_)) {
-            self.start_queued(
-                &command.thread_id,
-                super::turns::queue::Options {
-                    latest_run_ended: true,
-                    ..Default::default()
-                },
-            )
-            .await;
+            self.start_queued(&command.thread_id, QueueStart::RunEnded)
+                .await;
         }
         // Stop reaches only a session that is live.
-        let live = if matches!(command.kind, Kind::Stop { .. } | Kind::InterruptRun { .. }) {
+        let live = if dispatch::reads_live_sessions(command.kind_name()) {
             self.turns.live_sessions().await
         } else {
             HashSet::new()
@@ -1129,53 +826,37 @@ impl Threads {
         });
         let (id, kind) = (&command.command_id, command.kind_name());
         if !claimed_paths.is_empty() {
-            match &outcome {
-                Ok(Outcome::Accepted(_)) => {
+            match dispatch::claims(outcome.as_ref().ok()) {
+                Claims::ReleaseUnused => {
                     let stored = self.stored_attachments(id);
                     claims::release_unused(&self.assets, &claimed_paths, &stored);
                 }
-                // A failure that may follow a commit keeps the files, as upstream's does.
-                Ok(Outcome::Failed(cause)) if cause.name == "OrchestratorDispatchError" => {}
-                _ => claims::release(&claimed_paths),
+                Claims::Keep => {}
+                Claims::Release => claims::release(&claimed_paths),
             }
         }
         Answer::Exit(match outcome {
             Ok(Outcome::Accepted(sequence)) => {
-                // What the command ended or released may let the next queued run start.
-                let started = match &command.kind {
-                    Kind::RuntimeRequestRespond { .. } if message_answer => {
-                        Some(super::turns::queue::Options {
-                            latest_run_ended: true,
-                            ..Default::default()
-                        })
-                    }
-                    Kind::QueueResume { run_id } => Some(super::turns::queue::Options {
-                        queued_run_id: run_id.clone(),
-                        ..Default::default()
-                    }),
-                    Kind::Stop { .. }
-                    | Kind::InterruptRun { .. }
-                    | Kind::QueuedRunCancel { .. } => Some(Default::default()),
+                let started_run = match &command.kind {
+                    Kind::QueueResume { run_id } => run_id.as_deref(),
                     _ => None,
                 };
-                if let Some(options) = started {
-                    self.start_queued(&command.thread_id, options).await;
+                let next = dispatch::follow_up(kind, started_run, message_answer);
+                if let Some(start) = next.queue {
+                    self.start_queued(&command.thread_id, start).await;
                 }
-                if matches!(command.kind, Kind::Settle { .. }) {
+                if next.settled {
                     self.clean_up_settled(&command.thread_id);
                 }
                 self.run_effects_later(&command.thread_id);
-                if matches!(
-                    command.kind,
-                    Kind::Delete { .. } | Kind::Archive | Kind::Unarchive
-                ) {
-                    for side_chat in self.cascaded_threads(&command.command_id) {
+                if next.side_chats {
+                    for side_chat in self.cascaded_threads(id) {
                         self.run_effects_later(&side_chat);
                     }
                 }
                 Ok(json!({ "sequence": sequence }))
             }
-            Ok(Outcome::InterruptUnchanged { run_id, status }) => Ok(interrupt_result(
+            Ok(Outcome::InterruptUnchanged { run_id, status }) => Ok(dispatch::interrupt_result(
                 &command.thread_id,
                 run_id.as_deref(),
                 &status,
@@ -1184,8 +865,7 @@ impl Threads {
             Ok(Outcome::NotApplied(what)) => Err(not_applied_error(id, kind, &what)),
             Err(error) => {
                 tracing::warn!(%error, command = id, "a thread command failed");
-                let cause = Cause::dispatch(&command, Some(error.to_string()));
-                Err(dispatch_error(id, kind, &cause.to_json()))
+                Err(dispatch::failed_error(id, kind, error.to_string()))
             }
         })
     }
@@ -1216,7 +896,17 @@ impl Threads {
     }
 
     /// Starts the thread's next queued run, if one can start.
-    async fn start_queued(&self, thread_id: &str, options: super::turns::queue::Options) {
+    async fn start_queued(&self, thread_id: &str, start: QueueStart) {
+        let options = match start {
+            QueueStart::RunEnded => super::turns::queue::Options {
+                latest_run_ended: true,
+                ..Default::default()
+            },
+            QueueStart::Next(queued_run_id) => super::turns::queue::Options {
+                queued_run_id,
+                ..Default::default()
+            },
+        };
         let (turns, thread_id) = (self.turns.clone(), thread_id.to_owned());
         let _ = tokio::task::spawn_blocking(move || turns.start_queued(&thread_id, &options)).await;
     }
@@ -1245,10 +935,9 @@ impl Threads {
                 && !change.still_selected(transaction, &command.thread_id, self.turns.as_ref())?
                 && read_receipt(transaction, &command.command_id)?.is_none()
             {
-                return Ok(Outcome::Failed(Cause::dispatch(
-                    command,
-                    Some(change.changed().into()),
-                )));
+                return Ok(Outcome::Failed(
+                    command.cause(Some(change.changed().into())),
+                ));
             }
             self.run_in_transaction(transaction, command, live, limit)
         })
@@ -1257,7 +946,7 @@ impl Threads {
     fn ensure_command_transcripts(&self, command: &Command) -> Result<(), Outcome> {
         // `ensureCommandTranscripts`: a command imports the thread's V1 transcript first, but for
         // the read-state commands, which never touch messages.
-        if !matches!(command.kind, Kind::Visit { .. } | Kind::MarkUnread) {
+        if dispatch::imports_transcript(command.kind_name()) {
             // A fork reads its source; the thread it makes is new.
             let existing = match &command.kind {
                 Kind::Fork(fork) => &fork.source_thread_id,
@@ -1271,9 +960,11 @@ impl Threads {
                     ));
                 }
                 Err(error) => {
-                    let mut cause = Cause::dispatch(command, None);
-                    cause.cause = Some(error.cause(&command.thread_id));
-                    return Err(Outcome::Failed(cause));
+                    return Err(Outcome::Failed(Cause::dispatch(
+                        &command.command_id,
+                        command.kind_name(),
+                        Some(error.cause(&command.thread_id)),
+                    )));
                 }
             }
         }
@@ -1289,27 +980,12 @@ impl Threads {
     ) -> rusqlite::Result<Outcome> {
         {
             if let Some(receipt) = read_receipt(transaction, &command.command_id)? {
-                return Ok(replay(command, &receipt));
+                return Ok(replay(command.named(), &receipt).into());
             }
             // Rechecked under the lock: the user may have raised the thread's modes since the
             // caller checked them. Nothing is recorded for a refused command.
-            if let Some(limit) = limit
-                && let Some(Ok(thread)) = thread::read(transaction, &command.thread_id)?
-                && let Some(Refusal::Caused {
-                    name,
-                    message,
-                    cause,
-                }) = limit.refusal(
-                    &command.thread_id,
-                    thread.text("runtimeMode").unwrap_or_default(),
-                    thread.text("interactionMode").unwrap_or_default(),
-                )
-            {
-                return Ok(Outcome::Failed(Cause {
-                    name,
-                    message,
-                    cause: Some(cause),
-                }));
+            if let Some(cause) = above_limit(transaction, &command.thread_id, limit)? {
+                return Ok(Outcome::Failed(cause));
             }
             let now = Timestamp::now().as_millisecond();
             let decided = match &command.kind {
@@ -1377,13 +1053,6 @@ impl Threads {
                     live,
                     now,
                 )? {
-                    control::Interrupt::Decided(Err(Refusal::Failed { name, message })) => {
-                        return Ok(Outcome::Failed(Cause {
-                            name,
-                            message,
-                            cause: None,
-                        }));
-                    }
                     control::Interrupt::Decided(decided) => decided,
                     control::Interrupt::Unchanged { run_id, status } => {
                         return Ok(Outcome::InterruptUnchanged { run_id, status });
@@ -1457,10 +1126,9 @@ impl Threads {
                     let Some(decided) =
                         watches::decide(transaction, command, self.turns.as_ref(), now)
                     else {
-                        return Ok(Outcome::Failed(Cause::dispatch(
-                            command,
-                            Some("No decision is available for this watch command.".to_owned()),
-                        )));
+                        return Ok(Outcome::Failed(command.cause(Some(
+                            "No decision is available for this watch command.".to_owned(),
+                        ))));
                     };
                     decided?
                 }
@@ -1468,7 +1136,7 @@ impl Threads {
             };
             let refused = match decided {
                 Ok(plan) => {
-                    if plan.events.is_empty() && plan.effects.is_empty() {
+                    if plan.changes_nothing() {
                         // A visit that changes nothing, or a delete of a used thread with
                         // `onlyIfUnused`: the receipt still records the command.
                         let sequence = records::latest_sequence(transaction, &command.thread_id)?;
@@ -1484,14 +1152,10 @@ impl Threads {
                         if !inserted {
                             let receipt = read_receipt(transaction, &command.command_id)?;
                             return Ok(match receipt {
-                                Some(receipt) => replay(command, &receipt),
-                                None => Outcome::Failed(Cause::dispatch(
-                                    command,
-                                    Some(
-                                        "Conflicting receipt is not a thread command receipt."
-                                            .into(),
-                                    ),
-                                )),
+                                Some(receipt) => replay(command.named(), &receipt).into(),
+                                None => Outcome::Failed(command.cause(Some(
+                                    "Conflicting receipt is not a thread command receipt.".into(),
+                                ))),
                             });
                         }
                         return Ok(Outcome::Accepted(sequence));
@@ -1508,27 +1172,10 @@ impl Threads {
                     }
                     return Ok(Outcome::Accepted(committed.sequence));
                 }
-                Err(Refusal::NotApplied(what)) => return Ok(Outcome::NotApplied(what)),
-                Err(Refusal::Dispatch(cause)) => Cause::dispatch(command, Some(cause)),
-                // `dispatchMessage` loads the thread before it decides, so a message to a
-                // missing thread fails with no receipt.
-                Err(Refusal::Missing) if matches!(command.kind, Kind::Message(_)) => {
-                    return Ok(Outcome::Failed(Cause::missing(&command.thread_id)));
-                }
-                Err(Refusal::Missing) => Cause::missing(&command.thread_id),
-                Err(Refusal::Failed { name, message }) => Cause {
-                    name,
-                    message,
-                    cause: None,
-                },
-                Err(Refusal::Caused {
-                    name,
-                    message,
-                    cause,
-                }) => Cause {
-                    name,
-                    message,
-                    cause: Some(cause),
+                Err(refusal) => match dispatch::refused(command.named(), refusal) {
+                    dispatch::Refused::NotApplied(what) => return Ok(Outcome::NotApplied(what)),
+                    dispatch::Refused::Unrecorded(cause) => return Ok(Outcome::Failed(cause)),
+                    dispatch::Refused::Recorded(cause) => cause,
                 },
             };
             // `commitRejectedCommand`, with the error's own message.
@@ -1543,7 +1190,7 @@ impl Threads {
                 Some(&refused.message),
             )?;
             if !inserted && let Some(receipt) = read_receipt(transaction, &command.command_id)? {
-                return Ok(replay(command, &receipt));
+                return Ok(replay(command.named(), &receipt).into());
             }
             Ok(Outcome::Failed(refused))
         }
@@ -1576,7 +1223,7 @@ impl Threads {
     /// The side chats whose effects the command queued as it took them with it
     /// (`<command id>:side-chat:<thread id>`).
     fn cascaded_threads(&self, command_id: &str) -> Vec<String> {
-        let prefix = format!("{command_id}:side-chat:");
+        let prefix = dispatch::side_chat_prefix(command_id);
         let read = self.db.read(|transaction| {
             transaction
                 .prepare_cached(
@@ -1663,7 +1310,7 @@ mod tests {
         }));
         // Own mode refuses fields it does not apply, so the two must not reach the decoder.
         assert!(command::decode(&input).is_err());
-        let (source, message) = restart_continuation(&input).unwrap();
+        let (source, message) = dispatch::restart_continuation(&input).unwrap();
         assert_eq!(source, "r1");
         assert!(matches!(
             command::decode(&message).unwrap().kind,
@@ -1675,25 +1322,6 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("restartContinuationOfRunId");
-        assert!(restart_continuation(&plain).is_none());
-    }
-
-    #[test]
-    fn the_answer_names_the_last_message_that_is_not_generic() {
-        let command = command::decode(&json!({
-            "type": "thread.pin",
-            "commandId": "c",
-            "threadId": "t",
-        }))
-        .unwrap();
-        let cause = Cause::dispatch(&command, Some("Thread t is archived.".into()));
-        let error = dispatch_error("c", "thread.pin", &cause.to_json());
-        assert_eq!(error["message"], "Thread t is archived.");
-        assert_eq!(error["detail"], "Thread t is archived.");
-        let missing = dispatch_error("c", "thread.pin", &Cause::missing("t").to_json());
-        assert_eq!(
-            missing["detail"],
-            "No orchestration projection exists for thread t."
-        );
+        assert!(dispatch::restart_continuation(&plain).is_none());
     }
 }

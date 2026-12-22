@@ -12,14 +12,14 @@ use rusqlite::Transaction;
 use super::command::{Command, Kind};
 use super::records;
 use super::thread::{self, Thread, parse_millis};
-use serde_json::{Value, json};
 use tern_protocol::command::BACKGROUND_WORK_REFUSAL;
 use tern_server_projection::shell::rows::{Filter, Location};
 use tern_server_store::Snapshot;
 use tern_server_threads_model::threads::decide::{
-    Facts, Mutation, QueuedRun, SPLICE_AT, deletion, detaching, running, side_chat_follows,
-    user_queued_runs,
+    Facts, Mutation, QueuedRun, SPLICE_AT, deleted_effects, deletion, detaching, failed_run,
+    holding_instances, running, side_chat_follows, user_queued_runs,
 };
+use tern_server_threads_model::threads::dispatch::side_chat_command;
 
 pub use tern_server_threads_model::threads::decide::unreadable;
 pub use tern_server_threads_model::threads::plan::{
@@ -100,7 +100,7 @@ pub fn decide(
 /// The command upstream derives for a side chat its parent's command takes with it.
 fn for_side_chat(command: &Command, side_chat: &str) -> Command {
     Command {
-        command_id: format!("{}:side-chat:{side_chat}", command.command_id),
+        command_id: side_chat_command(&command.command_id, side_chat),
         thread_id: side_chat.to_owned(),
         kind: command.kind.clone(),
     }
@@ -262,9 +262,7 @@ fn facts(
     } = mutation
     {
         let runs = super::control::runs(transaction, id)?;
-        let run = super::control::latest_executed(&runs)
-            .filter(|run| run.get("status").and_then(Value::as_str) == Some("failed"));
-        if let Some(run) = run {
+        if let Some(run) = failed_run(&runs) {
             facts.failure = super::control::root_failure(transaction, run)?;
             facts.failed_run = Some(run.clone());
         }
@@ -305,20 +303,15 @@ fn queue_held(
     user_runs: &[&str],
 ) -> rusqlite::Result<bool> {
     let runs = super::control::runs(transaction, id)?;
-    let mut held = super::control::latest_executed(&runs)
-        .is_some_and(|run| run.get("status") == Some(&json!("failed")));
-    for queued in runs.iter().filter(|run| {
-        run.get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|run_id| user_runs.contains(&run_id))
-    }) {
-        if !held {
-            break;
+    let Some(instances) = holding_instances(&runs, user_runs) else {
+        return Ok(false);
+    };
+    for instance in instances {
+        if !super::control::usage_limit_holds_queue(transaction, id, &runs, instance)? {
+            return Ok(false);
         }
-        let instance = queued.get("providerInstanceId").and_then(Value::as_str);
-        held = super::control::usage_limit_holds_queue(transaction, id, &runs, instance)?;
     }
-    Ok(held)
+    Ok(true)
 }
 
 /// `dispatchThreadMutation` for the commands own mode applies. Archive also cancels queued and
@@ -416,11 +409,7 @@ fn delete(
             Err(refusal) => return Ok(Err(refusal)),
         }
     }
-    // A continuation would hold off the purge, and a late title would bring text back.
-    plan.cancel_unsettled = Some((
-        &["provider-runtime.continue", "thread-title.generate"],
-        "Thread deleted.".to_owned(),
-    ));
+    plan.cancel_unsettled = Some(deleted_effects());
     Ok(Ok(plan))
 }
 
