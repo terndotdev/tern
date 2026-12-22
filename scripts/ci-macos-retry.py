@@ -47,12 +47,12 @@ def current_pull_head(get, env, group):
         or (pull["head"]["repo"] or {}).get("id") != repo_id
         or (pull["base"]["repo"] or {}).get("id") != repo_id
         or pull["base"]["ref"] != "main"
-        or pull["base"]["sha"] != base
     ):
         return None
 
-    # A single squash on main identifies the whole group with this pull
-    # request. Leave groups with earlier entries alone.
+    # A single squash on the group's base holds this pull request alone. The
+    # pull request's own base.sha says nothing here: GitHub leaves it behind
+    # when main moves.
     commit = get(f"git/commits/{head}")
     if commit["sha"] != head or [parent["sha"] for parent in commit["parents"]] != [base]:
         return None
@@ -128,6 +128,12 @@ def retry_job(get, env, group):
         {},
     )
     if review.get("state") != "success" or review.get("target_url") != run_url:
+        return None
+
+    # An entry behind others starts on a base main does not have yet. Leave it
+    # alone until they have merged, since the queue rebuilds it if they fail.
+    main = get("git/ref/heads/main")
+    if main["object"]["sha"] != group[2]:
         return None
     return job_id if current_pull_head(get, env, group) == expected else None
 
