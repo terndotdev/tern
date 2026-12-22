@@ -276,12 +276,13 @@ The same script checks how heavy each crate is. Cargo checks and compiles a crat
 
 | Crate | Warns above | Fails above |
 | --- | --- | --- |
-| Any crate | 12,000 lines | 20,000 lines |
-| A hub, which 10 or more workspace crates depend on | | 5,000 lines |
+| Any crate, and `tern-ui` | 12,000 lines | 20,000 lines |
+| Any other hub, which 10 or more workspace crates depend on | | 5,000 lines |
 
 - **Lines** are the non-test lines of Rust under `src/`, comments and blank lines included (`scripts/crate_size.py`). Items under `#[cfg(test)]` and the files of modules declared that way do not count. Code behind a `testing` feature does.
 - **Dependents** are the crates that name the crate in `[dependencies]` or `[build-dependencies]`. Dev-dependencies do not count.
 - **Hubs** are listed in `scripts/hubs.txt`. The check fails until a new hub is added there, and until a crate that is no longer one is removed, so a new hub shows up in review.
+- **`tern-ui`** is a hub with the budget of any other crate. The smaller budget keeps a feature's types out of the crates everything uses, while the design system grows by a component at a time, and a component belongs there even when one view uses it so far. Do not move one out to make room. What is no part of the design system, such as a feature's strings, types or rules, stays out of it at any size (rule 1).
 - **Crates over budget** are listed in `scripts/sizes-allowed.txt`, each with the issue that will split it. The list only shrinks: the check fails on a crate the base branch does not list and on a listed crate that fits its budget again. A crate that goes over budget is split, not listed.
 
 A change to a hub's public API goes in its own pull request, before the feature that needs it, as a bump of the upstream baseline goes in its own commit. The rebuild it costs every other branch then happens once, and its review is about the API alone. A type only one feature uses belongs in that feature's crate, not in a hub.

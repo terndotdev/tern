@@ -188,10 +188,10 @@ class Pure(unittest.TestCase):
 
 
 class Budgets(unittest.TestCase):
-    def check(self, lines, dependents=0, hubs=(), allowed=(), base=None):
+    def check(self, lines, dependents=0, hubs=(), allowed=(), base=None, name="tern-a"):
         return check_layers.check_sizes(
-            {"tern-a": lines},
-            {"tern-a": dependents},
+            {name: lines},
+            {name: dependents},
             set(hubs),
             dict.fromkeys(allowed, "#1"),
             None if base is None else dict.fromkeys(base, "#1"),
@@ -213,6 +213,16 @@ class Budgets(unittest.TestCase):
         self.assertEqual(self.check(5_000, 10, ["tern-a"]), ([], []))
         self.assertProblem(self.check(5_001, 10, ["tern-a"]), "over a hub's budget of 5,000")
         self.assertEqual(self.check(5_001, 9), ([], []))
+
+    def test_the_design_system_is_a_hub_with_any_crates_budget(self):
+        def check(lines, hubs=("tern-ui",)):
+            return self.check(lines, 10, hubs, name="tern-ui")
+
+        self.assertEqual(check(5_001), ([], []))
+        problems, warnings = check(12_001)
+        self.assertEqual((problems, len(warnings)), ([], 1))
+        self.assertProblem(check(20_001), "over the budget of 20,000")
+        self.assertProblem(check(1, hubs=()), "new hub")
 
     def test_the_hub_list_matches_the_hubs(self):
         self.assertProblem(self.check(1, 10), "new hub")
