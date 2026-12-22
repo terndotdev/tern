@@ -27,6 +27,23 @@ Contributions to tern are licensed under [AGPL-3.0-only](LICENSE). Parts ported 
 - **Run from source:** `cargo build -p tern-server`, then `cargo run -p tern`. With the Claude adapter, run `npm ci --omit=optional` in `bridge/` first. On Linux, saved server connections need a desktop keyring with Secret Service ([server](docs/server.md#credential-storage-on-linux)).
 - **Server tests that need Node:** a few of `tern-server`'s tests run Node, and some of them the Claude adapter from source, so they need Node and the adapter's packages (`npm ci --omit=optional` in `bridge/`).
 
+## Web client
+
+Use Node 26.13.1 and npm. From the repository root, start a local server on
+the loopback address the Vite proxy expects. Use an empty base folder.
+
+```sh
+scripts/cargo-slot cargo build -p tern-server --locked
+target/debug/tern-server --own "$(mktemp -d)" --listen 127.0.0.1:4319 --no-dev-session
+```
+
+In another terminal, run `cd web && npm ci && npm run dev` and open the local
+URL Vite prints. The [web client](docs/web.md) reports whether it found the
+server. Stop both processes with Ctrl-C.
+
+From `web/`, run `npm run lint`, `npm run typecheck`, `npm test` and
+`npm run build` before pushing.
+
 ## Build machine
 
 On macOS, a few system settings cost more build and test time than most code changes. They are settings of the machine, not of the repository, so each person sets them once on each machine that runs builds or agents. Each one trades something away, so read what it does before you turn it on.
