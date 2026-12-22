@@ -1,6 +1,6 @@
 [package]
 name = "tern-connections-view"
-description = "Servers views: the connect form, what it says about the server on this Mac, the folder browser, the Node setting, and the window's presence"
+description = "Servers views: the connect form, what it says about the server on this Mac, the question before a server is removed, the folder browser, the Node setting, and the window's presence"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

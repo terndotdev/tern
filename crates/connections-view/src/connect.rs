@@ -1,6 +1,8 @@
 //! Pairing with a server from the connect form, and removing one.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::*;
@@ -177,6 +179,31 @@ pub fn add_server<H: Host>(this: &mut H, window: &mut Window, cx: &mut Context<H
             )
     });
     cx.notify();
+}
+
+/// Asks before tern forgets the server named `name`, and calls `remove` when
+/// the user says so. [`remove_server`] forgets it.
+pub fn ask_remove_server(
+    name: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+    remove: impl Fn(&mut App) + 'static,
+) {
+    let remove = Rc::new(remove);
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let (remove, t) = (remove.clone(), t(cx));
+        tern_ui::surfaces::alert(alert, cx)
+            .title(t.remove_server_title)
+            .description((t.remove_server_body)(&name))
+            .ok_text(t.remove)
+            .cancel_text(t.cancel)
+            .ok_variant(ButtonVariant::Danger)
+            .show_cancel(true)
+            .on_ok(move |_, _, cx| {
+                remove(cx);
+                true
+            })
+    });
 }
 
 /// Forgets the server at `key`, its token with it, and stops following

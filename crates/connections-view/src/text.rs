@@ -39,6 +39,10 @@ pub struct Text {
     pub session_unreadable: fn(&str) -> String,
     pub session_remove_failed: fn(&str) -> String,
     pub pairing_error: fn(&PairingError) -> String,
+    /// The question before tern forgets a server, by its name.
+    pub remove_server_title: &'static str,
+    pub remove_server_body: fn(&str) -> String,
+    pub remove: &'static str,
     /// The connect form's card for the local server while tern does not
     /// follow it.
     pub local_offer: &'static str,
@@ -95,6 +99,13 @@ static EN: Text = Text {
     session_unreadable: |error| format!("Could not read the saved session. {error}."),
     session_remove_failed: |error| format!("Could not remove the saved connection. {error}."),
     pairing_error: PairingError::to_string,
+    remove_server_title: "Remove server?",
+    remove_server_body: |name| {
+        format!(
+            "tern forgets its session with {name} and stops connecting to it. Its projects and threads stay on the server. Pair again to use it."
+        )
+    },
+    remove: "Remove",
     local_offer: local_copy(
         "tern runs a server on this Mac for you.",
         "tern runs a local server.",
@@ -165,6 +176,13 @@ static KO: Text = Text {
         PairingError::Refused(reason) => format!("서버가 페어링 코드를 거부했어요: {reason}"),
         PairingError::Unreachable(reason) => format!("서버에 연결할 수 없어요: {reason}"),
     },
+    remove_server_title: "서버를 제거할까요?",
+    remove_server_body: |name| {
+        format!(
+            "“{name}” 서버의 세션을 지우고 더 이상 연결하지 않아요. 프로젝트와 스레드는 서버에 그대로 남아요. 다시 쓰려면 다시 페어링하세요."
+        )
+    },
+    remove: "제거",
     local_offer: local_copy(
         "tern이 이 Mac에서 서버를 실행해요.",
         "tern이 이 컴퓨터에서 서버를 실행해요.",
