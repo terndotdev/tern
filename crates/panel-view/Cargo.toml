@@ -1,6 +1,6 @@
 [package]
 name = "tern-panel-view"
-description = "The panel beside the conversation: its tab strip and header, its launcher, which shows in the empty panel and in the + menu after its tabs, and its text"
+description = "The panel beside the conversation: its tab strip and header, its launcher, which shows in the empty panel and in the + menu after its tabs, the window's top bar with the panel's buttons, and their text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
