@@ -64,7 +64,10 @@ for line in sys.stdin:
         del reply["result"]
         reply["error"] = {"code": -32000, "message": "Authentication required"}
     elif method == "logout":
-        assert Path(os.environ["HOME"]) == Path.cwd() != home
+        # macOS can expose the same temporary directory under /var and /private/var.
+        cwd = Path.cwd()
+        assert cwd.samefile(os.environ["HOME"])
+        assert not cwd.samefile(home)
         assert os.environ["DBUS_SESSION_BUS_ADDRESS"] == "disabled:"
         store.unlink()
     elif method == "session/new":
