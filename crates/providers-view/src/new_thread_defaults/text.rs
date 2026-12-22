@@ -22,7 +22,6 @@ macro_rules! strings {
 
 strings! {
     title: "New threads", "새 스레드";
-    project_menu: "New Thread Defaults…", "새 스레드 기본값…";
     project_title: "Project new-thread defaults", "프로젝트 새 스레드 기본값";
     project_help: "Choose how new threads start in this project.", "이 프로젝트에서 새 스레드를 시작할 때 적용할 기본값이에요.";
     project_model_help: "Choose a model and its options for new threads in this project.", "이 프로젝트에서 새 스레드에 사용할 모델과 옵션을 정해요.";

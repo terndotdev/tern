@@ -5,20 +5,21 @@
 //! The list draws only the rows on screen. `tern_sidebar::rows` works them
 //! out, and a change splices in only the rows that differ, so the rows around
 //! keep their place. The workspace says what a row needs and does what its
-//! clicks and menus ask, through [`Host`].
+//! clicks ask, through [`Host`], and what its menus ask through
+//! [`menus::Host`].
 
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_core::Shell;
 use tern_core::shell::Shelves;
 use tern_protocol::ids::{ProjectId, ThreadId};
-use tern_protocol::shell::{ProjectShell, ThreadShell};
+use tern_protocol::shell::ThreadShell;
 use tern_sidebar::hover_card::Checkout;
 use tern_sidebar::rows::{self, Key, Row};
 use tern_sidebar::{Entry, Group, Heading};
@@ -27,6 +28,7 @@ use tern_ui::look;
 
 use crate::card::{self, Card, GROUP_GAP, ROW_INSET, card_height, heading_row};
 use crate::hover_card::{AgentModel, ThreadHover, branch_label, thread_hover_card};
+use crate::menus;
 use crate::text::t;
 
 /// The rows the list shows and how far it is scrolled. `S` names a server.
@@ -74,9 +76,6 @@ impl<S: PartialEq> SidebarList<S> {
     }
 }
 
-/// A menu the host builds as it opens.
-pub type Menu = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
-
 /// What a thread's hover card says of its agent and its server.
 #[derive(Default)]
 pub struct HoverFacts {
@@ -89,10 +88,7 @@ pub struct HoverFacts {
 }
 
 /// The workspace the sidebar lists the threads of.
-pub trait Host: Sized + 'static {
-    /// Names a server among those the list shows.
-    type Server: Clone + PartialEq + 'static;
-
+pub trait Host: menus::Host {
     /// The server's address, which tells its rows' ids from other servers'.
     fn origin(server: &Self::Server) -> &str;
 
@@ -122,16 +118,6 @@ pub trait Host: Sized + 'static {
     /// The mark of the agent that runs the thread.
     fn agent_mark(&self, server: &Self::Server, thread: &ThreadShell, cx: &App) -> AnyElement;
     fn hover_facts(&self, server: &Self::Server, thread: &ThreadShell, cx: &App) -> HoverFacts;
-
-    /// The menu of a thread of the active server.
-    fn menu_of_thread(&self, thread: &ThreadShell, cx: &Context<Self>) -> Menu;
-    /// The menu of a project of the active server.
-    fn menu_of_project(
-        &self,
-        server: &Self::Server,
-        project: &ProjectShell,
-        cx: &Context<Self>,
-    ) -> Menu;
 
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Opens a new thread in the project on screen.
@@ -420,7 +406,7 @@ fn group_row<H: Host>(
             let mut projects = shell.projects.iter();
             projects.find(|project| project.id == group.project)
         })
-        .map(|project| host.menu_of_project(server, project, cx));
+        .map(|project| menus::of_project(host.project_menu(server, project), cx.weak_entity()));
     let id = |part: &str| SharedString::from(format!("{part}-{origin}-{}", group.key));
     let hover = id("group");
     let key = group.key.clone();
@@ -571,7 +557,7 @@ fn thread_row<H: Host>(
             .on_click(cx.listener(move |host, _, _, cx| host.open_thread_on(&server, &id, cx)))
             .into_any_element();
     }
-    let menu = host.menu_of_thread(thread, cx);
+    let menu = menus::of_thread(host.thread_menu(thread, cx), cx.weak_entity());
     card.on_click(cx.listener(move |host, event: &ClickEvent, window, cx| {
         host.press_thread(&id, event.modifiers(), window, cx)
     }))

@@ -68,22 +68,6 @@ pub struct Strings {
     pub no_model_to_start_with: &'static str,
     pub no_machine_to_reference: &'static str,
 
-    // Thread and project menus.
-    pub mark_unread: &'static str,
-    pub rename: &'static str,
-    pub remove_ellipsis: &'static str,
-    /// The Copy submenu of a thread's menu, and what it copies.
-    pub copy_title: &'static str,
-    pub copy_thread_link: &'static str,
-    pub copy_thread_id: &'static str,
-    pub copy_session_id: &'static str,
-    pub copy_folder_path: &'static str,
-    pub copy_path: &'static str,
-    pub mark_read: &'static str,
-    pub reveal_in_finder: &'static str,
-    /// The Copy submenu of a thread's menu.
-    pub copy: &'static str,
-
     // The main area.
     pub add_a_project: &'static str,
     pub no_threads_yet: &'static str,
@@ -248,29 +232,9 @@ pub static EN: Strings = Strings {
     no_model_to_start_with: "no thread on this server names a model to start with yet",
     no_machine_to_reference: "This server did not say which machine it is, so the thread cannot be referenced from another project.",
 
-    mark_unread: "Mark as unread",
-    rename: "Rename…",
-    remove_ellipsis: "Remove…",
-    copy_title: "Title",
-    copy_thread_link: "Thread Link",
-    copy_thread_id: "Thread ID",
-    copy_session_id: "Provider Session ID",
-    copy_folder_path: "Folder Path",
-    copy_path: "Copy Path",
-    mark_read: "Mark as read",
-    reveal_in_finder: if cfg!(target_os = "macos") {
-        "Reveal in Finder"
-    } else if cfg!(target_os = "windows") {
-        "Show in File Explorer"
-    } else {
-        "Show in File Manager"
-    },
-
     add_a_project: "Add a project to start a thread in it.",
     no_threads_yet: "This server has no threads yet. Press + beside a project to start one.",
     select_a_thread: "Select a thread.",
-
-    copy: "Copy",
 
     menu_settings: "Settings…",
     settings_title: "Settings",
@@ -439,29 +403,9 @@ pub static KO: Strings = Strings {
     no_model_to_start_with: "이 서버에 모델이 정해진 스레드가 아직 없어서 새 스레드를 시작할 수 없어요",
     no_machine_to_reference: "이 서버가 어떤 컴퓨터인지 알 수 없어서 다른 프로젝트에서 이 스레드를 참조할 수 없어요.",
 
-    mark_unread: "읽지 않음으로 표시",
-    rename: "이름 변경…",
-    remove_ellipsis: "제거…",
-    copy_title: "제목",
-    copy_thread_link: "스레드 링크",
-    copy_thread_id: "스레드 ID",
-    copy_session_id: "에이전트 세션 ID",
-    copy_folder_path: "폴더 경로",
-    copy_path: "경로 복사",
-    mark_read: "읽음으로 표시",
-    reveal_in_finder: if cfg!(target_os = "macos") {
-        "Finder에서 보기"
-    } else if cfg!(target_os = "windows") {
-        "파일 탐색기에서 보기"
-    } else {
-        "파일 관리자에서 보기"
-    },
-
     add_a_project: "프로젝트를 추가하면 스레드를 시작할 수 있어요.",
     no_threads_yet: "이 서버에는 아직 스레드가 없어요. 프로젝트 옆의 +를 눌러 시작하세요.",
     select_a_thread: "스레드를 선택하세요.",
-
-    copy: "복사",
 
     menu_settings: "설정…",
     settings_title: "설정",

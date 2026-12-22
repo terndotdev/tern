@@ -47,7 +47,7 @@ use tern_sidebar::selection::Selection;
 use tern_sidebar::title::{self, Outcome};
 use tern_sidebar::undo::{self, Undos};
 use tern_sidebar::visits::{Visit, VisitTracker};
-use tern_sidebar::{ShellSidebar as _, pin_order, search, snooze};
+use tern_sidebar::{ShellSidebar as _, pin_order, search};
 use tern_sidebar_view::list::SidebarList;
 
 use crate::l10n::{self, t};
@@ -2168,14 +2168,7 @@ impl From<&'static str> for Failure {
 /// Sends `command` through the workspace's backend.
 fn dispatch(workspace: &WeakEntity<Workspace>, command: Command, cx: &mut App) {
     // The workspace outlives its sidebar and dialogs.
-    let _ = workspace.update(cx, |workspace, cx| {
-        if workspace.backend().is_some() {
-            // The error shown is about an earlier command.
-            workspace.error = None;
-            workspace.send(command, cx);
-            cx.notify();
-        }
-    });
+    let _ = workspace.update(cx, |workspace, cx| workspace.dispatch(command, cx));
 }
 
 /// A picker in the top bar that a shortcut opens.

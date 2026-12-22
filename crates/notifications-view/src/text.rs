@@ -20,9 +20,6 @@ pub struct Text {
     // The menu bar, the key map and the palette: turning notifications on or off.
     pub notify_menu: &'static str,
 
-    // A thread's menu.
-    pub mute_notifications: &'static str,
-
     // A notification's title.
     pub thread_completed: &'static str,
     pub approval_needed: &'static str,
@@ -58,8 +55,6 @@ pub struct Text {
 static EN: Text = Text {
     notify_menu: "Notify When Threads Finish or Need You",
 
-    mute_notifications: "Mute Notifications",
-
     thread_completed: "Thread completed",
     approval_needed: "Approval needed",
     input_needed: "Input needed",
@@ -88,8 +83,6 @@ static EN: Text = Text {
 
 static KO: Text = Text {
     notify_menu: "스레드가 끝나거나 응답이 필요하면 알림",
-
-    mute_notifications: "알림 끄기",
 
     thread_completed: "스레드 완료",
     approval_needed: "승인 필요",
