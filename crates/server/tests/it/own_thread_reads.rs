@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server::own;
+use tern_server_store::purge::DELETED_THREAD_TITLE;
 
 use crate::common::*;
 
@@ -191,6 +192,9 @@ async fn reads(
     Ok(observations)
 }
 
+/// The title `t-empty` has when it is deleted.
+const LIVE_TITLE: &str = "Live";
+
 /// The commands sent while two threads are watched. Own mode leaves detaching a provider
 /// session to PR 9a, so archive and delete go to a thread that never ran.
 fn live_commands() -> Vec<Value> {
@@ -211,7 +215,7 @@ fn live_commands() -> Vec<Value> {
             "l-rename",
             "thread.metadata.update",
             "t-empty",
-            json!({ "title": "Live" }),
+            json!({ "title": LIVE_TITLE }),
         ),
         command("l-pin", "thread.pin", "t-empty", json!({})),
         command("l-archive", "thread.archive", "t-empty", json!({})),
@@ -233,6 +237,29 @@ fn live_commands() -> Vec<Value> {
         ),
         command("l-delete", "thread.delete", "t-empty", json!({})),
     ]
+}
+
+/// Puts a purged delete back as it was committed. A delete's purge runs right after it and
+/// rewrites the stored event, with another title and no guest share. Own mode reads a live event
+/// from the store, so it sends either form, depending on which came first (#1282). Upstream
+/// keeps the committed event in memory and always sends that.
+fn delete_as_committed(item: &mut Value) {
+    if item["event"]["type"] != "thread.deleted" {
+        return;
+    }
+    let Some(payload) = item["event"]["payload"].as_object_mut() else {
+        return;
+    };
+    if payload["title"] != DELETED_THREAD_TITLE || payload.contains_key("guestShare") {
+        return;
+    }
+    payload["title"] = json!(LIVE_TITLE);
+    let after = payload.keys().position(|key| key == "snoozedAt");
+    payload.shift_insert(
+        after.map_or(0, |at| at + 1),
+        "guestShare".into(),
+        Value::Null,
+    );
 }
 
 /// Watches two threads, sends the commands and reads what each subscription got after it was
@@ -276,7 +303,9 @@ async fn live(address: &str) -> TestResult<Vec<Observation>> {
             Duration::from_secs(3),
         )
         .await?;
-        let after = json!({ "items": streamed.items[opened..], "exit": streamed.exit });
+        let mut items = streamed.items.split_off(opened);
+        items.iter_mut().for_each(delete_as_committed);
+        let after = json!({ "items": items, "exit": streamed.exit });
         observations.push((format!("live: {thread} after commands"), after));
     }
     let deleted = opening(address, &subscribe_payload("t-empty", None, true)).await?;
