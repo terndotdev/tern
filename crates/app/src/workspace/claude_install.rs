@@ -12,6 +12,14 @@ use tern_providers::provider_settings::{self, Service};
 use tern_providers_view::host::{ClaudeInstallShown, InstallShown};
 use tern_terminal_view::{TerminalEvent, TerminalView};
 
+/// Where a terminal for signing in or installing opens when the server names
+/// no folder of its own.
+pub(super) fn home_or_root() -> String {
+    tern_core::dirs::home()
+        .and_then(|home| home.into_os_string().into_string().ok())
+        .unwrap_or_else(|| "/".to_owned())
+}
+
 /// The install under way, on the server it runs on.
 pub(super) struct Installing {
     server: ServerKey,
@@ -45,8 +53,7 @@ impl Workspace {
         let command = install_command(config);
         let cwd = config
             .and_then(|config| config.cwd.clone())
-            .or_else(|| std::env::var("HOME").ok())
-            .unwrap_or_else(|| "/".to_owned());
+            .unwrap_or_else(home_or_root);
         let backend = server.backend.clone();
         let id = format!("claude-install-{}", Timestamp::now().as_millisecond());
         let instance = Service::Claude.default_instance().to_owned();

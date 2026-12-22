@@ -694,8 +694,7 @@ impl MacAppPanel {
         self.screenshot_pending = true;
         self.note = None;
         let shot = cx.background_executor().spawn(async move {
-            let downloads = std::env::var_os("HOME")
-                .map(PathBuf::from)
+            let downloads = tern_core::dirs::home()
                 .unwrap_or_default()
                 .join("Downloads");
             std::fs::create_dir_all(&downloads).map_err(|error| error.to_string())?;

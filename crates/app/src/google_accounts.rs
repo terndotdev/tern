@@ -7,7 +7,7 @@
 //! prompts. Parsing and watch state live in `tern_providers::google_accounts`.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use tern_providers::google_accounts::{self as logic, Identity};
 
@@ -28,10 +28,10 @@ pub struct Cli {
 
 impl Cli {
     pub fn here() -> Option<Self> {
-        let home = std::env::var_os("HOME")?;
+        let home = tern_core::dirs::home()?;
         let gemini_home = std::env::var_os("GEMINI_HOME");
         Some(Self {
-            token_file: logic::token_file_path(Path::new(&home), gemini_home.as_deref()),
+            token_file: logic::token_file_path(&home, gemini_home.as_deref()),
             service: logic::KEYCHAIN_SERVICE.to_owned(),
             account: logic::KEYCHAIN_ACCOUNT.to_owned(),
             keychain: scratch_keychain(),

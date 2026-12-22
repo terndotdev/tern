@@ -83,9 +83,7 @@ fn derived_root() -> PathBuf {
         .ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
+    let home = tern_core::dirs::home().unwrap_or_default();
     let root = derived_data_root(custom.as_deref(), &home);
     // DerivedData is often a link to another disk; builds go where it leads.
     root.canonicalize().unwrap_or(root)

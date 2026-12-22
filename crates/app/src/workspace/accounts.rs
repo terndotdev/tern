@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use std::path::PathBuf;
+use tern_core::dirs;
 use tern_protocol::ids::RunId;
 use tern_protocol::server::{AuthStatus, ServerProvider};
 use tern_protocol::usage_limits::{CheckClaudeAccountInput, CheckedClaudeAccount, UsageLimits};
@@ -25,6 +26,7 @@ use tern_providers::provider_settings::{self, Service};
 use tern_providers::usage_comparison::{self, Source};
 use tern_providers::usage_limits;
 
+use super::claude_install::home_or_root;
 use super::*;
 use crate::claude_accounts::{self as store, AccountError};
 use crate::claude_profiles as profiles;
@@ -211,9 +213,7 @@ pub(super) struct Homes {
 impl Homes {
     fn here(list: Option<&Accounts>) -> Self {
         Self {
-            home: std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_default(),
+            home: dirs::home().unwrap_or_default(),
             profiles: profiles::profiles_dir(),
             default_home: list.and_then(|list| list.default_home.clone()),
         }
@@ -921,8 +921,7 @@ impl Workspace {
             let command = folders::in_folder(&path, &login);
             let cwd = config
                 .and_then(|config| config.cwd.clone())
-                .or_else(|| std::env::var("HOME").ok())
-                .unwrap_or_else(|| "/".to_owned());
+                .unwrap_or_else(home_or_root);
             let backend = server.backend.clone();
             let id = format!("claude-login-{}", Timestamp::now().as_millisecond());
             let thread = ThreadId(add::TERMINAL_THREAD.to_owned());
