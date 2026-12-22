@@ -134,7 +134,7 @@ class Events(Repository):
         group = {"base_sha": self.base, "head_sha": head}
         return pull_request, self.select("merge_group", {"merge_group": group})
 
-    def test_shared_code_leaves_macos_to_the_merge_queue(self):
+    def test_shared_code_leaves_macos_to_main(self):
         for path in ("crates/usage-view/src/lib.rs", "crates/app/src/host/shared.rs"):
             with self.subTest(path=path):
                 pull_request, queued = self.both(**{path: "pub fn changed() {}\n"})
@@ -362,11 +362,11 @@ def lock(ring="0.17.8", tern="1.20261219.1"):
 
 
 class PullRequest(unittest.TestCase):
-    """Whether a pull request runs macos, or leaves it to the merge queue."""
+    """Whether a pull request runs macos, or leaves it to the push to main."""
 
     def macos(self, path, before=None, after=None):
         """Whether a change of the file at `path` from one text to the other
-        runs macos on a pull request. A queue entry always runs it for these."""
+        runs macos on a pull request. A queue entry always selects it for these."""
         self.assertTrue(ci_changes.select([path], fake_graph)["macos"], path)
         sides = [{path: text}.get for text in (before, after)]
         return ci_changes.select([path], fake_graph, sides)["macos"]

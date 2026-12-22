@@ -338,9 +338,9 @@ def outputs(selection, crates):
 
 
 def job_names(selection):
-    """The ci.yml jobs a selection runs, besides `changes` and `check`. A push
-    to `main` skips macos all the same, and a pull request's own selection may
-    leave it to the merge queue."""
+    """The ci.yml jobs a selection runs, besides `changes` and `check`. The merge
+    queue skips macos all the same, and a pull request's own selection may leave
+    it to the push to `main`."""
     client = [name for name in selection["crates"] if not is_server(name)]
     server = [name for name in selection["crates"] if is_server(name)]
     windows_client = [name for name in selection["windows"] if not is_server(name)]
