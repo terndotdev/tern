@@ -16,7 +16,8 @@ on:
 
 # A new push to a pull request or to `main` cancels its older run. Each queue
 # entry has a ref of its own, named by its pull request and base, so entries
-# never cancel each other.
+# never cancel each other. merge-queue-cleanup.yml cancels the run of an entry
+# the queue destroyed.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -31,7 +32,9 @@ permissions:
 jobs:
   # Which jobs the change needs and which crates they check, from the paths
   # it touches (scripts/ci-changes.py): a pull request's against its base,
-  # and a queue entry's against the queue's base. The crates are the ones
+  # and a queue entry's against the commit it is built on, the entry ahead's
+  # or main's head. So an entry runs what its own pull request needs, and the
+  # queue requires every entry to pass (`ALLGREEN`). The crates are the ones
   # the change affects, each changed crate and every crate that uses it, the
   # same on Linux, macOS and Windows, split into the client's and the
   # server's (`client`, `server`, `-doc` for those with doc tests). An empty

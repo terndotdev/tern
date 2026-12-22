@@ -1,6 +1,6 @@
 """Tests for scripts/ci-changes.py: which commits an event compares, that a
-merge queue group runs the jobs every pull request in it needs, which crates
-each platform checks for a change, and which pull requests run macos.
+merge queue entry runs the jobs its own pull request needs, which crates each
+platform checks for a change, and which pull requests run macos.
 
 usage: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
@@ -45,7 +45,7 @@ class DiffRange(unittest.TestCase):
     def test_pull_request_compares_its_merge_commit_with_the_base(self):
         self.assertEqual(ci_changes.diff_range("pull_request", {}), ("HEAD^1", "HEAD"))
 
-    def test_merge_group_compares_its_head_with_the_queue_base(self):
+    def test_merge_group_compares_its_head_with_the_commit_it_is_built_on(self):
         event = {"merge_group": {"base_sha": "a" * 40, "head_sha": "b" * 40}}
         self.assertEqual(ci_changes.diff_range("merge_group", event), ("a" * 40, "b" * 40))
 
@@ -101,22 +101,6 @@ class Repository(unittest.TestCase):
             os.chdir(cwd)
 
 
-class MergeGroup(Repository):
-    """A group with two queued pull requests is two commits above the queue's
-    base, so the jobs come from both, not from the head commit alone."""
-
-    def test_jobs_cover_every_queued_pull_request(self):
-        base = self.commit(**{"README.md": "tern"})
-        self.commit(**{"crates/server-usage/src/lib.rs": "mod usage;"})
-        head = self.commit(**{"docs/ci.md": "CI"})
-        with self.inside():
-            paths = ci_changes.changed_paths(base, head)
-        self.assertEqual(sorted(paths), ["crates/server-usage/src/lib.rs", "docs/ci.md"])
-        selection = ci_changes.select(paths, fake_graph)
-        self.assertEqual(selection["crates"], {"tern-server", "tern-server-usage"})
-        self.assertTrue(selection["lint"] and selection["bridge"] and selection["node"])
-
-
 class Events(Repository):
     """The selection an event ends in, from its payload and a real repository."""
 
@@ -169,6 +153,16 @@ class Events(Repository):
                 pull_request, queued = self.both(**{path: text})
                 self.assertEqual(pull_request, queued)
                 self.assertEqual(pull_request["macos"], "true")
+
+    def test_a_queue_entry_selects_its_own_pull_request_not_the_ones_ahead(self):
+        # GitHub gives an entry the commit of the one ahead as its base, as #1322's
+        # entry on #1314's did in run 51038782299.
+        ahead = self.commit(**{"crates/server-usage/src/lib.rs": "mod usage;\n"})
+        head = self.commit(**{"scripts/verify": "#!/bin/sh\n"})
+        first = self.select("merge_group", {"merge_group": {"base_sha": self.base, "head_sha": ahead}})
+        second = self.select("merge_group", {"merge_group": {"base_sha": ahead, "head_sha": head}})
+        self.assertEqual(first["server"], "-p tern-server -p tern-server-usage")
+        self.assertEqual((second["lint"], second["server"], second["macos"]), ("true", "", "false"))
 
     def test_a_push_selects_everything(self):
         everything = dict(ci_changes.outputs(ci_changes.everything(fake_graph), fake_graph))

@@ -291,7 +291,7 @@ class IntegrationTests(unittest.TestCase):
 
 
 class Base(unittest.TestCase):
-    """The list is compared with the commit the branch left, or the queue's base."""
+    """The list is compared with the commit the branch left, or the one a queue entry is built on."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

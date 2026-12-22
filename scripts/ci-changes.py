@@ -31,14 +31,15 @@ It prints, as GitHub Actions takes outputs:
 
 With `--event`, it reads the GitHub Actions event (`GITHUB_EVENT_NAME` and
 `GITHUB_EVENT_PATH`) and diffs the commits the event compares: a pull request's
-merge commit against its first parent, and a merge queue group's head against
-the queue's base, which it fetches when the checkout lacks it. Any other event,
-such as a push to `main`, selects everything. A pull request or queue group
-that changes nothing but the release version, as Cut release's pull request
-does, needs no job: the release workflow builds and tests that commit on its
-tag. Without `--event`, it reads the changed paths, one per line, on standard
-input. `--all` selects everything. The crates come from `cargo metadata`, which
-it runs only when a crate is selected.
+merge commit against its first parent, and a merge queue entry's commit against
+the one it is built on, the entry ahead's or `main`'s head. So an entry selects
+what its own pull request needs, and the queue has to require every entry to pass
+(`diff_range`). Any other event, such as a push to `main`, selects everything. A
+pull request or queue entry that changes nothing but the release version, as Cut
+release's pull request does, needs no job: the release workflow builds and tests
+that commit on its tag. Without `--event`, it reads the changed paths, one per
+line, on standard input. `--all` selects everything. The crates come from
+`cargo metadata`, which it runs only when a crate is selected.
 
 usage: scripts/ci-changes.py --event
        git diff --name-only <base> <head> | scripts/ci-changes.py
@@ -368,9 +369,12 @@ def diff_range(event_name, event):
         # the base it merges into.
         return ("HEAD^1", "HEAD")
     if event_name == "merge_group":
-        # The group's head holds `main` at the queue's base and every pull
-        # request queued up to this one, so its difference from that base is
-        # what the group changes together.
+        # `base_sha` is the commit the entry is built on: the entry ahead's, or
+        # `main`'s head for the first one. The head holds every pull request
+        # ahead too, but this difference is the entry's own pull request alone.
+        # That is enough only because the queue merges an entry once it and every
+        # one ahead passed (`ALLGREEN`). Under `HEADGREEN` the last entry's run
+        # answers for the whole group, so it would have to compare with `main`.
         group = event["merge_group"]
         return (group["base_sha"], group["head_sha"])
     return None
@@ -385,8 +389,8 @@ def git(*args, capture=False):
 
 
 def fetch_missing(commit):
-    # The checkout is shallow, so a queue's base, which is not the head's
-    # parent once several pull requests are queued, may need fetching.
+    # CI's checkout is shallow. With two commits it holds an entry's base, the
+    # parent of its one squashed commit. One that holds less needs it fetched.
     present = subprocess.run(
         ["git", "cat-file", "-e", f"{commit}^{{commit}}"], stderr=subprocess.DEVNULL
     )

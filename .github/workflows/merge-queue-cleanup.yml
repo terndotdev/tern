@@ -1,0 +1,95 @@
+name: Merge queue cleanup
+
+# Cancels the CI runs of merge queue entries that are gone (docs/ci.md, "Runs
+# of destroyed entries"). When an entry fails or leaves the queue, GitHub
+# deletes its ref and those of the entries behind it, and builds the rest again
+# under new names. CI groups its runs by ref, so the old runs would go on and
+# hold the macOS runners the new ones wait for.
+#
+# GitHub announces this as `merge_group`'s `destroyed`, but only to webhooks:
+# Actions starts a workflow for `checks_requested` alone, and would run the
+# queued code's copy of this file with a token that can cancel runs. So each
+# start of CI runs this file from `main` instead, as codex-review.yml does: the
+# rebuilt entries start CI seconds after the old refs are deleted, and any other
+# run that starts wants the runners too. It reads which entries exist, not
+# what the event says, so one run covers every entry destroyed before it.
+#
+# The job can cancel runs, so it never checks out or runs code from a pull
+# request or a queue entry.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [requested]
+
+permissions: {}
+
+# Entries rebuilt together start CI together. One run waits for the one before
+# it, and a newer one takes the place of the one waiting.
+concurrency:
+  group: merge-queue-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cancel:
+    name: Cancel runs of destroyed entries
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Cancel runs of destroyed entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+          import sys
+
+          def api(endpoint, *options):
+              """What `gh api` prints. A failure raises with what GitHub said."""
+              result = subprocess.run(["gh", "api", *options, endpoint], capture_output=True, text=True, timeout=30)
+              if result.returncode != 0:
+                  raise OSError(result.stderr.strip() or f"gh exited with {result.returncode}")
+              return result.stdout
+
+          def obsolete(runs, refs):
+              """The queue's unfinished runs whose commit no entry holds any more."""
+              live = {ref["object"]["sha"] for ref in refs}
+              return [run for run in runs if run["event"] == "merge_group"
+                      and run["status"] != "completed" and run["head_sha"] not in live]
+
+          def main():
+              repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
+              try:
+                  # The runs first: an entry's ref exists before its run does, so a
+                  # listed run whose ref is missing afterwards has lost it. The queue
+                  # builds a few entries at a time, so the latest 100 runs hold every
+                  # unfinished one.
+                  runs = json.loads(api(f"{repo}/actions/workflows/ci.yml/runs?event=merge_group&per_page=100"))
+                  refs = json.loads(api(f"{repo}/git/matching-refs/heads/gh-readonly-queue/"))
+                  gone = obsolete(runs["workflow_runs"], refs)
+              except (OSError, subprocess.TimeoutExpired, ValueError, KeyError) as error:
+                  sys.exit(f"Could not read the merge queue, so no run was cancelled: {error}\n"
+                           "CI's next run tries again.")
+              if not gone:
+                  print("Every unfinished merge queue run has its entry.")
+              failed = False
+              for run in gone:
+                  name = f"{run['html_url']} ({run['head_branch']})"
+                  try:
+                      api(f"{repo}/actions/runs/{run['id']}/cancel", "--method", "POST")
+                      print(f"Cancelled {name}")
+                  except (OSError, subprocess.TimeoutExpired) as error:
+                      if "(HTTP 409)" in str(error):
+                          print(f"Already finished: {name}")
+                          continue
+                      failed = True
+                      print(f"::error title=Could not cancel a merge queue run::{name}: {error}. "
+                            "Cancel it by hand with `gh run cancel`, or leave it to CI's next run.")
+              sys.exit(1 if failed else 0)
+
+          if __name__ == "__main__":
+              main()
