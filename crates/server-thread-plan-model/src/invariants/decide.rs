@@ -1,13 +1,16 @@
 //! What a thread command decides, on threads drawn in every state a command meets: archived or
 //! not, pinned, settled, snoozed, visited, with live and ended provider sessions.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tern_server_projection_model::thread::Thread;
 use tern_server_wire::time::iso;
 
 use super::{CASES, Draw};
-use crate::threads::decide::{Facts, Mutation, deletion, mutate, side_chat_follows, visit};
-use crate::threads::plan::{Plan, Refusal};
+use crate::threads::decide::{
+    Facts, Mutation, deleted_effects, deletion, failed_run, holding_instances, mutate,
+    side_chat_follows, visit,
+};
+use crate::threads::plan::{Cascade, Effect, Event, Plan, Refusal, SYSTEM_EVENT};
 use crate::threads::work::{BoundSession, Work};
 
 const ID: &str = "t1";
@@ -339,4 +342,123 @@ fn invariant_a_deletion_purges_last_after_every_cleanup() {
         expected.push("thread-content.purge");
         assert_eq!(kinds, expected);
     }
+}
+
+fn event(kind: &'static str) -> Event {
+    Event {
+        kind,
+        thread_id: "t1".into(),
+        provider_instance_id: None,
+        occurred_at: iso(0),
+        payload: Map::new(),
+        run_id: None,
+        node_id: None,
+        driver: None,
+        thread: None,
+        undefined: Vec::new(),
+    }
+}
+
+#[test]
+fn invariant_a_plan_writes_its_own_events_then_its_side_chats_then_the_servers() {
+    let mut draw = Draw::new(0xDEC1_4901);
+    for _ in 0..CASES {
+        let events = |draw: &mut Draw, kind| (0..draw.below(3)).map(|_| event(kind)).collect();
+        let mut plan = Plan {
+            events: events(&mut draw, "own"),
+            system: events(&mut draw, "system"),
+            ..Plan::default()
+        };
+        if draw.below(2) == 0 {
+            plan.effects.push(Effect {
+                id: "e1".into(),
+                request: Value::Null,
+            });
+        }
+        for index in 0..draw.below(3) {
+            plan.cascade.push(Cascade {
+                command_id: format!("c1:side-chat:s{index}"),
+                thread_id: format!("s{index}"),
+                plan: Plan {
+                    events: events(&mut draw, "side-chat"),
+                    ..Plan::default()
+                },
+            });
+        }
+        let mut expected: Vec<(&str, Option<&str>)> = vec![("own", None); plan.events.len()];
+        for cascade in &plan.cascade {
+            for _ in &cascade.plan.events {
+                expected.push(("side-chat", Some(&cascade.command_id)));
+            }
+        }
+        expected.extend(vec![("system", Some(SYSTEM_EVENT)); plan.system.len()]);
+        let written: Vec<(&str, Option<&str>)> = plan
+            .written()
+            .into_iter()
+            .map(|(event, named_for)| (event.kind, named_for))
+            .collect();
+        assert_eq!(written, expected);
+        assert_eq!(
+            plan.changes_nothing(),
+            plan.events.is_empty() && plan.effects.is_empty()
+        );
+    }
+}
+
+#[test]
+fn invariant_only_a_failed_latest_run_holds_the_users_queued_runs() {
+    const STATUSES: &[&str] = &["completed", "failed", "cancelled", "running"];
+    let mut draw = Draw::new(0xDEC1_4902);
+    for _ in 0..CASES {
+        let ran = draw.below(4);
+        let mut runs: Vec<Map<String, Value>> = Vec::new();
+        for index in 0..ran {
+            let run = json!({
+                "id": format!("r{index}"),
+                "status": *draw.pick(STATUSES),
+                "startedAt": iso(index as i64 * 1_000),
+                "completedAt": iso(index as i64 * 1_000 + 500),
+                "ordinal": index,
+                "providerInstanceId": "codex",
+            });
+            runs.extend(run.as_object().cloned());
+        }
+        let latest = runs.last().cloned();
+        let mut waiting = Vec::new();
+        for index in 0..draw.below(4) {
+            let instance = *draw.pick(&["codex", "claude"]);
+            let id = format!("q{index}");
+            let run = json!({
+                "id": id,
+                "status": "queued",
+                "ordinal": ran + index,
+                "providerInstanceId": instance,
+            });
+            runs.extend(run.as_object().cloned());
+            // The rest are automatic messages, which the user does not wait on.
+            if draw.below(2) == 0 {
+                waiting.push((id, instance));
+            }
+        }
+        let failed = latest.filter(|run| run["status"] == "failed");
+        assert_eq!(failed_run(&runs), failed.as_ref());
+        let users: Vec<&str> = waiting.iter().map(|(id, _)| id.as_str()).collect();
+        let expected = failed.is_some().then(|| {
+            waiting
+                .iter()
+                .map(|(_, instance)| Some(*instance))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(holding_instances(&runs, &users), expected);
+    }
+}
+
+#[test]
+fn invariant_a_deleted_thread_neither_continues_nor_gets_a_title() {
+    let (types, reason) = deleted_effects();
+    assert_eq!(
+        types,
+        ["provider-runtime.continue", "thread-title.generate"]
+    );
+    assert_eq!(reason, "Thread deleted.");
 }

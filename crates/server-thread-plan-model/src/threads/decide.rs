@@ -18,6 +18,7 @@ use tern_server_projection_model::thread::{Thread, Unreadable};
 use tern_server_wire::schema::encode;
 use tern_server_wire::time::{iso, parse_millis};
 
+use super::control::latest_executed;
 use super::opens::record_open;
 use super::plan::{Effect, Event, Plan, Refusal, not_applied, not_applied_yet};
 use super::work::{BoundSession, QueuedMessage, Work};
@@ -373,6 +374,40 @@ pub fn user_queued_runs(queued: &[QueuedRun]) -> Vec<&str> {
         })
         .map(|run| run.id.as_str())
         .collect()
+}
+
+/// The latest run that ran, when it failed: the one a usage-limit recovery arms and whose limit
+/// can hold the queue.
+pub fn failed_run(runs: &[Map<String, Value>]) -> Option<&Map<String, Value>> {
+    latest_executed(runs).filter(|run| run.get("status").and_then(Value::as_str) == Some("failed"))
+}
+
+/// The provider instances whose usage limit holds the user's queued runs when it holds every one
+/// of them, one for each run, or `None` when the latest run did not fail, so nothing holds them.
+pub fn holding_instances<'a>(
+    runs: &'a [Map<String, Value>],
+    user_runs: &[&str],
+) -> Option<Vec<Option<&'a str>>> {
+    failed_run(runs)?;
+    Some(
+        runs.iter()
+            .filter(|run| {
+                run.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|run_id| user_runs.contains(&run_id))
+            })
+            .map(|run| run.get("providerInstanceId").and_then(Value::as_str))
+            .collect(),
+    )
+}
+
+/// The effects a deleted thread's outbox drops, with why: a continuation would hold off the
+/// purge, and a late title would bring text back.
+pub fn deleted_effects() -> (&'static [&'static str], String) {
+    (
+        &["provider-runtime.continue", "thread-title.generate"],
+        "Thread deleted.".to_owned(),
+    )
 }
 
 /// `dispatchThreadMutation` for the commands own mode applies, with the thread's own event first
