@@ -74,6 +74,10 @@ pub struct Opened {
 }
 
 impl Opened {
+    pub fn new(file: File, info: Metadata) -> Self {
+        Self { file, info }
+    }
+
     pub fn device(&self) -> String {
         platform::identity(&self.info).0.to_string()
     }

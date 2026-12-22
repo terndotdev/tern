@@ -194,25 +194,10 @@ fn ended(access: Arc<access::Access>, session_id: String) -> Invalidation {
 pub(super) async fn workspace_for(shell: &Arc<Shell>, request: &DeviceRequest) -> Option<String> {
     let thread = request.workspace_thread()?.to_owned();
     let shell = shell.clone();
-    tokio::task::spawn_blocking(move || workspace_root(&shell, &thread))
+    tokio::task::spawn_blocking(move || shell.workspace_root(&thread))
         .await
         .ok()
         .flatten()
-}
-
-fn workspace_root(shell: &Shell, thread_id: &str) -> Option<String> {
-    let thread = shell.thread_shell(thread_id).ok()?;
-    if let Some(path) = thread["worktreePath"]
-        .as_str()
-        .filter(|path| !path.is_empty())
-    {
-        return Some(path.to_owned());
-    }
-    let ids = [thread["projectId"].as_str()?.to_owned()];
-    let projects = shell.project_shells(Some(&ids)).ok()?;
-    projects.as_array()?.first()?["workspaceRoot"]
-        .as_str()
-        .map(str::to_owned)
 }
 
 #[cfg(test)]

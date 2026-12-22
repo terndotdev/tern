@@ -17,6 +17,7 @@ part = "logic"
 testing = []
 
 [dependencies]
+percent-encoding = "2"
 serde.workspace = true
 serde_json.workspace = true
 tern-backend.workspace = true

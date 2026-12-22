@@ -162,6 +162,10 @@ type attachments::AssetResource (written) = one of tagged by "_tag" {
     threadId: string
     path: string
   }
+  "workspace-file" {
+    threadId: string
+    path: string
+  }
 }
 type attachments::AssetUrl (read) = {
   relativeUrl: string

@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tern_backend::Backend;
+use tern_core::RpcError;
 use tern_protocol::preview_automation::{
     Action, Address, REPORT, RESPOND, ReportInput, RequestItem, RespondInput, SUBSCRIBE_REQUESTS,
     Snapshot,
@@ -80,23 +81,85 @@ pub struct Reach<'a> {
     pub server_host: Option<&'a str>,
     /// The thread's folder, and whether its server runs on this machine.
     pub place: Place<'a>,
+    /// Where the thread's server serves the file asked for, when that server
+    /// runs on another computer and [`served`] says so.
+    pub served: Option<&'a str>,
+}
+
+/// The file `asked` names on the computer of a thread's server that is not
+/// this one, by its path there. The tab cannot read it, so the app asks that
+/// server for a URL (`CreateAssetUrlInput::workspace_file`) and passes what
+/// it [`served`] in [`Reach::served`].
+pub fn file_elsewhere(asked: &Address, place: Place<'_>) -> Option<String> {
+    match asked {
+        Address::Url { url } if !place.this_mac && asked.check().is_none() => {
+            address::path_elsewhere(url)
+        }
+        _ => None,
+    }
+}
+
+/// What a server refuses about a file it could have served, as upstream's
+/// `AssetAccessError` names it.
+const FILE_REFUSALS: [&str; 7] = [
+    "AssetWorkspaceContextNotFoundError",
+    "AssetWorkspaceRootNormalizationError",
+    "AssetWorkspaceResolutionError",
+    "AssetWorkspacePathValidationError",
+    "AssetWorkspaceAssetNotFoundError",
+    "AssetWorkspaceAssetInspectionError",
+    "AssetPreviewTypeValidationError",
+];
+
+/// Where a thread's server serves its file at `path`, by its `answer`. Nothing
+/// from a server that serves no such files, such as an older one, or not to
+/// this app: the agent is told [`FILE_ELSEWHERE`]. A file the server refuses is
+/// an error that says why.
+pub fn served(path: &str, answer: Result<String, RpcError>) -> Result<Option<String>, String> {
+    let refusal = match answer {
+        Ok(url) => return Ok(Some(url)),
+        Err(RpcError::Failed(refusal)) => refusal,
+        // How a server ends a request it cannot read.
+        Err(RpcError::Defect(_)) => return Ok(None),
+        Err(error) => {
+            return Err(format!(
+                "This thread's server did not say where it serves {path}: {error}. Try again."
+            ));
+        }
+    };
+    if !FILE_REFUSALS.iter().any(|tag| refusal["_tag"] == *tag) {
+        return Ok(None);
+    }
+    Err(match refusal["message"].as_str() {
+        Some(why) if !why.trim().is_empty() => why.to_owned(),
+        // Upstream's server says no more than the kind of refusal.
+        _ => format!(
+            "This thread's server does not open {path}. Pass the absolute path of an HTML file inside this thread's folder, on the computer the server runs on."
+        ),
+    })
 }
 
 /// Why an agent's file does not open when the thread's server runs on another
-/// computer: the tab is on this one, and the file is not.
+/// computer and does not serve it: the tab is on this one, and the file is not.
 pub const FILE_ELSEWHERE: &str = "This thread's server runs on another computer, so the file is there, not on the user's computer where the browser tab is. Show the page in the conversation instead: pass its path or its HTML to html_preview, then call html_render. If a dev server on that computer already serves the page, pass its port as target.kind environment-port.";
 
 /// What `asked` opens in a tab for a thread that runs where `reach` says. A web
-/// page opens, and so does a file inside the thread's folder while its server
-/// runs on this machine, which reads that folder and nothing beside it. Another
-/// scheme or words to search for are refused, though the address bar takes
-/// some of them from the user.
+/// page opens, and so does a file inside the thread's folder, which reads that
+/// folder and nothing beside it: from this machine while the server runs here,
+/// else from where that server serves it. Another scheme or words to search for
+/// are refused, though the address bar takes some of them from the user.
 pub fn target(asked: &Address, reach: Reach<'_>) -> Result<Target, String> {
     if let Some(why) = asked.check() {
         return Err(why);
     }
     let url = match asked {
         Address::Url { url } => {
+            if file_elsewhere(asked, reach.place).is_some() {
+                return match reach.served {
+                    Some(url) => Ok(Target::Web(url.to_owned())),
+                    None => Err(FILE_ELSEWHERE.to_owned()),
+                };
+            }
             if let Some(path) = address::file_path(url) {
                 return thread_file(&path, reach.place);
             }
@@ -379,6 +442,7 @@ mod tests {
         let reach = Reach {
             server_host: None,
             place,
+            served: None,
         };
         match target(&address, reach)? {
             Target::File { path, root } => Ok((path, root)),
@@ -483,11 +547,85 @@ mod tests {
         assert!(why.contains("does not exist"), "{why}");
     }
 
+    /// What an agent opens for `url` when its thread's server, on another
+    /// computer, gives `answer` for the file.
+    fn elsewhere(url: &str, answer: Result<String, RpcError>) -> Result<String, String> {
+        let address = Address::Url {
+            url: url.to_owned(),
+        };
+        let place = Place::default();
+        let served = match file_elsewhere(&address, place) {
+            Some(path) => served(&path, answer)?,
+            None => panic!("{url} is not asked of the server"),
+        };
+        let reach = Reach {
+            server_host: Some("192.168.0.9"),
+            place,
+            served: served.as_deref(),
+        };
+        target(&address, reach).map(|target| match target {
+            Target::Web(url) => url,
+            Target::File { path, .. } => panic!("{} opened from this one", path.display()),
+        })
+    }
+
     #[test]
-    fn an_agents_file_on_another_computer_is_refused() {
-        let site = site();
-        let path = site.page.to_string_lossy().into_owned();
-        assert_eq!(file(&path, &site.folder, false), Err(FILE_ELSEWHERE.into()));
+    fn an_agents_file_on_another_computer_opens_where_its_server_serves_it() {
+        let served = "http://192.168.0.9:3773/api/assets/signed/site/index.html";
+        for file in [
+            "/home/me/project/site/index.html",
+            "file:///home/me/my%20project/site/index.html",
+            "file:///C:/project/site/index.html",
+        ] {
+            assert_eq!(elsewhere(file, Ok(served.into())), Ok(served.into()));
+        }
+        // A web page is not that server's to serve, nor is a file here.
+        let asks = |url: &str, this_mac| {
+            let address = Address::Url {
+                url: url.to_owned(),
+            };
+            let place = Place {
+                folder: None,
+                this_mac,
+            };
+            file_elsewhere(&address, place).is_some()
+        };
+        assert!(!asks("https://example.com/index.html", false));
+        assert!(!asks("/home/me/project/index.html", true));
+    }
+
+    #[test]
+    fn a_server_that_serves_no_files_leaves_the_agent_another_way() {
+        let file = "/home/me/project/site/index.html";
+        let older = json!({
+            "_tag": "AssetWorkspaceContextResolutionError",
+            "cause": "tern-server does not serve workspace-file assets yet.",
+        });
+        let not_allowed = json!({
+            "_tag": "EnvironmentAuthorizationError",
+            "message": "The authenticated token is missing required scope: filesystem:read.",
+        });
+        for answer in [
+            RpcError::Failed(older),
+            RpcError::Failed(not_allowed),
+            RpcError::Defect(json!("assets.createUrl payload does not match its schema")),
+        ] {
+            assert_eq!(elsewhere(file, Err(answer)), Err(FILE_ELSEWHERE.into()));
+        }
+    }
+
+    #[test]
+    fn a_file_its_server_refuses_is_refused_with_why() {
+        let file = "/home/me/private.html";
+        let refused = |message: Value| {
+            let error = json!({ "_tag": "AssetWorkspacePathValidationError", "message": message });
+            elsewhere(file, Err(RpcError::Failed(error))).unwrap_err()
+        };
+        assert_eq!(refused("It is outside.".into()), "It is outside.");
+        let why = refused(Value::Null);
+        assert!(why.contains(file) && why != FILE_ELSEWHERE, "{why}");
+        let lost = elsewhere(file, Err(RpcError::Closed("gone".into()))).unwrap_err();
+        assert!(lost.contains("Try again"), "{lost}");
     }
 
     #[cfg(windows)]

@@ -155,6 +155,23 @@ impl Shell {
         }
     }
 
+    /// The folder a thread works in: its worktree, else its project's folder. Nothing for a
+    /// thread or a project that is not there. It blocks.
+    pub fn workspace_root(&self, thread_id: &str) -> Option<String> {
+        let thread = self.thread_shell(thread_id).ok()?;
+        if let Some(path) = thread["worktreePath"]
+            .as_str()
+            .filter(|path| !path.is_empty())
+        {
+            return Some(path.to_owned());
+        }
+        let ids = [thread["projectId"].as_str()?.to_owned()];
+        let projects = self.project_shells(Some(&ids)).ok()?;
+        projects.as_array()?.first()?["workspaceRoot"]
+            .as_str()
+            .map(str::to_owned)
+    }
+
     /// `getShellSnapshot({ location: "active", threadIds })`, as `tern_thread_list` reads the
     /// shells of a page: `{ snapshotSequence, threads }`. It blocks.
     pub fn active_shells(&self, thread_ids: &[String]) -> Result<Value, String> {

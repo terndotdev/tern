@@ -291,8 +291,9 @@ impl Operation {
 }
 
 /// What a tab loads. A file inside the thread's folder comes as its absolute
-/// path or `file://` URL, which the app opens only while the thread's server
-/// runs on its machine. The app refuses other schemes.
+/// path or `file://` URL, which the app reads itself while the thread's server
+/// runs on its machine, and else loads from where that server serves it
+/// (`CreateAssetUrlInput::workspace_file`). The app refuses other schemes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Address {

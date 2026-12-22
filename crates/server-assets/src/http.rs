@@ -21,6 +21,8 @@ use tern_server_wire::Body;
 const SVG_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 const HTML_CONTENT_SECURITY_POLICY: &str =
     "sandbox allow-scripts allow-forms allow-popups allow-downloads";
+/// What a page's tab shows once the page's URL no longer works.
+const EXPIRED_PAGE: &str = "This page's address worked for an hour, which has passed. Ask the agent to open the file again.";
 const DOWNLOAD_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; sandbox";
 /// `browserApiCorsAllowedHeaders`.
 const CORS_ALLOWED_HEADERS: &str = "authorization,b3,traceparent,content-type,dpop,x-tern-orchestration-protocol,x-t3-orchestration-protocol";
@@ -433,6 +435,7 @@ fn file_response(
     head: bool,
 ) -> std::io::Result<Response<Body>> {
     match resolved {
+        Resolved::ExpiredPage => Ok(text(StatusCode::GONE, EXPIRED_PAGE)),
         Resolved::Attachment {
             path,
             download,
@@ -494,11 +497,19 @@ fn file_response(
             path,
             mime_type,
             download,
+            changes,
             file,
         } => {
             let file_name = download.then(|| tern_server_files::node::basename(&path));
             let mut headers =
                 asset_headers(&path, download, file_name.as_deref(), Some(&mime_type));
+            if changes {
+                set(
+                    &mut headers,
+                    "cache-control",
+                    "private, no-cache".to_owned(),
+                );
+            }
             let lower = mime_type.to_ascii_lowercase();
             let is_media = lower.starts_with("audio/") || lower.starts_with("video/");
             if is_media {
@@ -593,6 +604,34 @@ mod tests {
         assert!(download.contains(&("content-type", "application/octet-stream".to_owned())));
         let bin = asset_headers("/a/x.bin", false, None, None);
         assert!(bin.contains(&("content-type", "application/octet-stream".to_owned())));
+    }
+
+    #[test]
+    fn a_page_of_a_thread_is_sandboxed_and_asked_for_again_on_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let header = |name: &str, mime_type: &str, header: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "text").unwrap();
+            let file = std::fs::File::open(&path).unwrap();
+            let metadata = file.metadata().unwrap();
+            let resolved = Resolved::Media {
+                path: path.to_string_lossy().into_owned(),
+                mime_type: mime_type.to_owned(),
+                download: false,
+                changes: true,
+                file: crate::files::Opened::new(file, metadata),
+            };
+            let response = file_response(resolved, None, None, false).unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            response.headers()[header].to_str().unwrap().to_owned()
+        };
+        let policy = header("a.html", "text/html", "content-security-policy");
+        assert_eq!(policy, HTML_CONTENT_SECURITY_POLICY);
+        for (name, mime_type) in [("a.html", "text/html"), ("a.css", "text/css")] {
+            let kept = header(name, mime_type, "cache-control");
+            assert_eq!(kept, "private, no-cache", "{name}");
+        }
+        assert_eq!(header("a.css", "text/css", "content-type"), "text/css");
     }
 
     #[test]

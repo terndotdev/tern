@@ -116,7 +116,7 @@ pub fn file_attachment(id: &str, file: &FileUpload) -> Value {
 }
 
 /// Takes a [`CreateAssetUrlInput`] and returns an [`AssetUrl`]: where to GET
-/// a stored attachment, such as an image a message carries.
+/// a stored attachment, such as an image a message carries, or a file.
 pub const CREATE_ASSET_URL: &str = "assets.createUrl";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -146,6 +146,19 @@ impl CreateAssetUrlInput {
             },
         }
     }
+
+    /// A page inside the folder of the thread `thread_id`, by its path on the
+    /// server's machine: an HTML file, a PDF or an image. The URL also serves
+    /// what the page loads by relative URL. A server without the kind refuses
+    /// it.
+    pub fn workspace_file(thread_id: &str, path: &str) -> Self {
+        Self {
+            resource: AssetResource::WorkspaceFile {
+                thread_id: thread_id.to_owned(),
+                path: path.to_owned(),
+            },
+        }
+    }
 }
 
 /// What an asset URL is for. Only the kinds tern asks for are here.
@@ -160,6 +173,8 @@ pub enum AssetResource {
     },
     #[serde(rename = "media-file", rename_all = "camelCase")]
     MediaFile { thread_id: String, path: String },
+    #[serde(rename = "workspace-file", rename_all = "camelCase")]
+    WorkspaceFile { thread_id: String, path: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

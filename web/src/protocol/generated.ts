@@ -150,7 +150,7 @@ export type activity$ClientActivityReport = {
 };
 export type activity$ClientKind = "desktop-renderer";
 
-export type attachments$AssetResource = ({ "_tag": "attachment"; } & ({ "attachmentId": string; "disposition": string; })) | ({ "_tag": "media-file"; } & ({ "threadId": string; "path": string; }));
+export type attachments$AssetResource = ({ "_tag": "attachment"; } & ({ "attachmentId": string; "disposition": string; })) | ({ "_tag": "media-file"; } & ({ "threadId": string; "path": string; })) | ({ "_tag": "workspace-file"; } & ({ "threadId": string; "path": string; }));
 export type attachments$AssetUrl = { "relativeUrl": string; };
 export type attachments$CreateAssetUrlInput = { "resource": attachments$AssetResource; };
 export type attachments$CreateUploadUrlInput = {

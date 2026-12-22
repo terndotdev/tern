@@ -177,7 +177,12 @@ fn refusal(response: &Value) -> TestResult<Value> {
     Ok(serde_json::from_str(text)?)
 }
 
-async fn project(socket: &mut Socket, root: &std::path::Path, id: &str, title: &str) -> TestResult {
+pub async fn project(
+    socket: &mut Socket,
+    root: &std::path::Path,
+    id: &str,
+    title: &str,
+) -> TestResult {
     let root = root.join(id);
     std::fs::create_dir(&root)?;
     let result = call(
@@ -194,7 +199,7 @@ async fn project(socket: &mut Socket, root: &std::path::Path, id: &str, title: &
     Ok(())
 }
 
-async fn dispatch(socket: &mut Socket, command: Value) -> TestResult {
+pub async fn dispatch(socket: &mut Socket, command: Value) -> TestResult {
     let result = call(socket, 2, "orchestration.dispatchCommand", &command).await?;
     assert_eq!(result["_tag"], "Success", "{command}: {result}");
     Ok(())
@@ -225,7 +230,7 @@ async fn wait_for_shell(
     .map_err(|_| format!("thread {id}'s shell did not reach the expected state"))?
 }
 
-fn thread(id: &str, project: &str, title: &str) -> Value {
+pub fn thread(id: &str, project: &str, title: &str) -> Value {
     let mut thread = replay::create_thread(id, "default");
     thread["projectId"] = json!(project);
     thread["title"] = json!(title);

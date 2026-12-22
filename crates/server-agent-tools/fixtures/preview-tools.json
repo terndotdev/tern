@@ -24,7 +24,7 @@
   {
     "name": "preview_open",
     "title": "Open browser preview",
-    "description": "Open a browser tab beside this thread, show it to the user and wait for the page to load. For a dev server, pass `target` instead of `url`. For an HTML file inside this thread's folder, pass its absolute path or `file://` URL as `url`, or `target:{kind:'file',path}`; its page reads that folder's files, such as its CSS, images and scripts. A file outside the folder is refused. `open=false` keeps it in the background. Reuses your current tab, or the one the user has open, unless `tabId` or `reuseExistingTab=false` says otherwise. Parallel subagents in one session must each use `reuseExistingTab=false`, then their own returned `tabId`.",
+    "description": "Open a browser tab beside this thread, show it to the user and wait for the page to load. For a dev server, pass `target` instead of `url`. For an HTML file inside this thread's folder, pass its absolute path or `file://` URL as `url`, or `target:{kind:'file',path}`; its page reads that folder's files, such as its CSS, images and scripts. A file outside the folder is refused. The file opens too when this thread runs on another computer than the user's; its page then has no cookies or localStorage and loads only HTML, CSS, JavaScript, images, fonts, audio, video and PDF, none from a hidden folder. `open=false` keeps it in the background. Reuses your current tab, or the one the user has open, unless `tabId` or `reuseExistingTab=false` says otherwise. Parallel subagents in one session must each use `reuseExistingTab=false`, then their own returned `tabId`.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -124,7 +124,7 @@
   {
     "name": "preview_navigate",
     "title": "Navigate browser preview",
-    "description": "Navigate the chosen tab. Pass `url` for a website, `target:{kind:'environment-port',port}` for a dev server, or `target:{kind:'file',path}` for an HTML file inside this thread's folder, which `url` also takes as an absolute path or `file://` URL. Exactly one of `url` and `target`. A page that does not load is an error.",
+    "description": "Navigate the chosen tab. Pass `url` for a website, `target:{kind:'environment-port',port}` for a dev server, or `target:{kind:'file',path}` for an HTML file inside this thread's folder, on whichever computer the thread runs, which `url` also takes as an absolute path or `file://` URL. Exactly one of `url` and `target`. A page that does not load is an error.",
     "inputSchema": {
       "type": "object",
       "properties": {
