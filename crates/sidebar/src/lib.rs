@@ -5,6 +5,9 @@
 //! The list is plain data, so the app draws only the entries on screen and
 //! the shortcuts that step through threads follow the same order.
 //!
+//! `rows` puts the lists of the servers tern follows together, with the
+//! threads found by their messages, into the rows the sidebar draws.
+//!
 //! The crate also holds what the sidebar does to threads: pins and their
 //! order, snoozes, settles and their undo, the archive, the threads picked
 //! together, title regeneration, which threads the user saw, what a thread's
@@ -19,6 +22,7 @@ pub mod hover_card;
 pub mod menus;
 pub mod pin_order;
 pub mod row_layout;
+pub mod rows;
 pub mod search;
 pub mod selection;
 pub mod settings;

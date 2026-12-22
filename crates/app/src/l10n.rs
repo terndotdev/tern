@@ -16,8 +16,6 @@ pub fn t(cx: &App) -> &'static Strings {
     strings(locale(cx))
 }
 
-pub use tern_providers_view::text::choice_name_in;
-
 pub fn strings(locale: Locale) -> &'static Strings {
     tern_l10n::pick(locale, &EN, &KO)
 }

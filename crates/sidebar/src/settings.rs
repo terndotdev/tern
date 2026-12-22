@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
-use super::row_layout::RowLayout;
+use super::row_layout::{Item, Line, RowLayout};
 
 /// Which projects share a group in the sidebar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -121,6 +121,11 @@ impl Default for SidebarSettings {
 }
 
 impl SidebarSettings {
+    /// Whether a thread's card shows its branch.
+    pub fn shows_branches(&self) -> bool {
+        self.row_layout.line_of(Item::Branch) != Line::Hidden
+    }
+
     /// The settings `object` holds. A field that is missing, or holds a
     /// value tern does not know, takes its default.
     pub fn read(object: &Map<String, Value>) -> Self {

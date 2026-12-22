@@ -49,6 +49,7 @@ use tern_sidebar::title::{self, Outcome};
 use tern_sidebar::undo::{self, Undos};
 use tern_sidebar::visits::{Visit, VisitTracker};
 use tern_sidebar::{ShellSidebar as _, pin_order, search, snooze};
+use tern_sidebar_view::list::SidebarList;
 
 use crate::l10n::{self, t};
 use crate::prefs;
@@ -331,7 +332,7 @@ pub struct Workspace {
     /// Which shelves below the projects the user opened.
     shelves: Shelves,
     /// The sidebar's list and the rows it shows.
-    sidebar: sidebar::SidebarList,
+    sidebar: SidebarList<ServerKey>,
     /// Counts the servers' news that can change the sidebar's rows.
     sidebar_epoch: u64,
     /// The sidebar's width while its edge is dragged, until the drag ends.
@@ -584,7 +585,7 @@ impl Workspace {
                 }
                 // Work outside tern, such as a commit in a terminal, shows on return.
                 this.refresh_git();
-                if Self::sidebar_shows_branches(cx) {
+                if prefs::get(cx).sidebar.shows_branches() {
                     this.read_sidebar_branches(Reread::Always);
                 } else if this.listing.is_some() {
                     this.refresh_worktree_branches(None, Reread::Always);
@@ -659,7 +660,7 @@ impl Workspace {
             settings: None,
             focus_before_settings: None,
             shelves: Shelves::default(),
-            sidebar: sidebar::SidebarList::default(),
+            sidebar: SidebarList::default(),
             sidebar_epoch: 0,
             dragged_sidebar_width: None,
             message_search: None,
