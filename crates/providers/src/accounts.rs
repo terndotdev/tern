@@ -12,7 +12,7 @@ pub mod order;
 
 use crate::provider_settings::{self as settings, GoogleVia, Instance, Service};
 use serde_json::{Map, Value, json};
-use tern_protocol::server::ServerProvider;
+use tern_protocol::server::{AuthStatus, ServerProvider};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory as _};
 
 const CODEX: &str = "codex";
@@ -77,6 +77,58 @@ pub fn name(saved: Option<&Value>, provider: Option<&ServerProvider>) -> Option<
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(str::to_owned)
+}
+
+/// The account metadata the Antigravity server reports for a signed-in instance.
+#[derive(Debug, PartialEq, Eq)]
+pub struct GoogleIdentity<'a> {
+    pub email: Option<&'a str>,
+    pub plan: Option<&'a str>,
+}
+
+pub fn google_identity(provider: &ServerProvider) -> Option<GoogleIdentity<'_>> {
+    let auth = provider.auth.as_ref().filter(|auth| {
+        provider.driver.as_deref() == Some(ANTIGRAVITY) && auth.status == AuthStatus::Authenticated
+    })?;
+    let email = auth
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    // Older servers put the sign-in method here, including after authentication.
+    let plan = auth.label.as_deref().map(str::trim).filter(|label| {
+        !label.is_empty()
+            && !auth
+                .kind
+                .as_deref()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case(label))
+            && ![
+                "Google account",
+                "Gemini Enterprise",
+                "Gemini API key",
+                "Agent Platform",
+            ]
+            .iter()
+            .any(|legacy| legacy.eq_ignore_ascii_case(label))
+    });
+    Some(GoogleIdentity { email, plan })
+}
+
+/// Use the effective mode when an older saved row leaves the mode unset.
+pub fn removes_google_profile(
+    instance: &str,
+    saved: Option<&Value>,
+    effective_mode: Option<&str>,
+) -> bool {
+    is_added(Service::Google, instance)
+        && saved.is_some_and(|row| {
+            driver_of(row) == Some(ANTIGRAVITY)
+                && row["config"]["setupMode"].as_str().or(effective_mode) == Some("managed")
+                && row["config"]["authMethod"]
+                    .as_str()
+                    .unwrap_or("oauth-personal")
+                    == "oauth-personal"
+        })
 }
 
 /// An account to add: the instance id, the name it shows, and the settings
@@ -223,6 +275,107 @@ mod tests {
 
     fn saved(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn google_identity_uses_authenticated_server_metadata_only() {
+        let provider = |driver: &str, status: &str, kind: &str, label: Option<&str>| {
+            serde_json::from_value(json!({
+                "instanceId": "antigravity_work", "driver": driver,
+                "models": [], "enabled": true, "installed": true, "status": "ready",
+                "auth": {
+                    "status": status, "type": kind, "label": label,
+                    "email": " work@example.invalid ",
+                },
+            }))
+            .unwrap()
+        };
+        let known = provider(
+            ANTIGRAVITY,
+            "authenticated",
+            "oauth-personal",
+            Some(" Google AI Pro "),
+        );
+        assert_eq!(
+            google_identity(&known),
+            Some(GoogleIdentity {
+                email: Some("work@example.invalid"),
+                plan: Some("Google AI Pro"),
+            })
+        );
+        for label in [
+            None,
+            Some(" "),
+            Some("Google account"),
+            Some("oauth-personal"),
+        ] {
+            let provider = provider(ANTIGRAVITY, "authenticated", "oauth-personal", label);
+            assert_eq!(
+                google_identity(&provider),
+                Some(GoogleIdentity {
+                    email: Some("work@example.invalid"),
+                    plan: None,
+                })
+            );
+        }
+        for (kind, label) in [
+            ("oauth-business", "Gemini Enterprise"),
+            ("gemini-api-key", "Gemini API key"),
+            ("agent-platform", "Agent Platform"),
+        ] {
+            let provider = provider(ANTIGRAVITY, "authenticated", kind, Some(label));
+            assert_eq!(google_identity(&provider).unwrap().plan, None);
+        }
+        for status in ["unauthenticated", "unknown"] {
+            assert_eq!(
+                google_identity(&provider(
+                    ANTIGRAVITY,
+                    status,
+                    "oauth-personal",
+                    Some("Google AI Pro")
+                )),
+                None
+            );
+        }
+        assert_eq!(
+            google_identity(&provider(CODEX, "authenticated", "chatgpt", Some("Pro"))),
+            None
+        );
+    }
+
+    #[test]
+    fn only_managed_additional_google_accounts_remove_a_profile() {
+        let legacy = json!({"driver":"antigravity"});
+        assert!(removes_google_profile(
+            "work",
+            Some(&legacy),
+            Some("managed")
+        ));
+        assert!(!removes_google_profile(
+            "work",
+            Some(&legacy),
+            Some("existing")
+        ));
+        let managed = json!({"driver": "antigravity", "config": {"setupMode": "managed"}});
+        assert!(removes_google_profile(
+            "antigravity_work",
+            Some(&managed),
+            None
+        ));
+        assert!(!removes_google_profile("antigravity", Some(&managed), None));
+        for row in [
+            json!({"driver": "antigravity", "config": {"setupMode": "existing"}}),
+            json!({"driver": "antigravity"}),
+            json!({"driver": "antigravity", "config": {"setupMode": "managed", "authMethod": "oauth-business"}}),
+            json!({"driver": "codex", "config": {"setupMode": "managed"}}),
+        ] {
+            assert!(!removes_google_profile(
+                "antigravity_work",
+                Some(&row),
+                None
+            ));
+        }
+        assert!(!removes_google_profile("antigravity_work", None, None));
     }
 
     #[test]
