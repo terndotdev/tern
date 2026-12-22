@@ -51,7 +51,6 @@ pub struct Strings {
     pub choose_permissions: &'static str,
 
     // The top bar.
-    pub add_project: &'static str,
     pub add_project_prompt: &'static str,
 
     // The connection's status.
@@ -234,7 +233,6 @@ pub static EN: Strings = Strings {
     choose_model: "Choose Model",
     choose_permissions: "Choose Permissions",
 
-    add_project: "Add project",
     add_project_prompt: "Add",
 
     connecting: "Connecting…",
@@ -426,7 +424,6 @@ pub static KO: Strings = Strings {
     choose_model: "모델 선택",
     choose_permissions: "권한 선택",
 
-    add_project: "프로젝트 추가",
     add_project_prompt: "추가",
 
     connecting: "연결 중…",
