@@ -29,6 +29,7 @@ use tern_l10n::Locale;
 use tern_notifications::Notifier;
 use tern_notifications::present::{DismissToasts, Focus};
 use tern_notifications_view::toast;
+use tern_panel_view::docks::{self as panel_docks, DockResize, Docks};
 use tern_panel_view::placement::PanelMode;
 use tern_protocol::command::Command;
 use tern_protocol::device::DeviceServiceState;
@@ -383,8 +384,7 @@ pub struct Workspace {
     /// Whether the edge of the Files tab's tree is being dragged.
     files_pane_dragged: bool,
     /// The last layout and the size previewed during a splitter drag.
-    docks: Option<docks::Layout>,
-    dragged_dock: Option<docks::DraggedExtent>,
+    docks: Docks,
     /// The provider instances that cannot rewind a conversation.
     no_rewind: std::collections::HashSet<String>,
     /// The device the selected thread has open, in the panel.
@@ -688,8 +688,7 @@ impl Workspace {
             content_searches: 0,
             next_files: 0,
             files_pane_dragged: false,
-            docks: None,
-            dragged_dock: None,
+            docks: Docks::default(),
             no_rewind: Default::default(),
             device: None,
             device_setup: WeakEntity::new_invalid(),
@@ -1744,7 +1743,7 @@ impl Render for Workspace {
                 .as_ref()
                 .map(Self::render_listing)
                 .or(conversation);
-            self.compose_docks(layout, center, tools, drawer, cx)
+            panel_docks::compose(self, layout, center, tools, drawer, cx)
         });
         v_flex()
             .key_context(CONTEXT)
@@ -1955,12 +1954,12 @@ impl Render for Workspace {
                         })
                         .children(sidebar_edge)
                         .on_drag_move(cx.listener(
-                            |this, event: &DragMoveEvent<docks::DockResize>, _, cx| {
-                                this.drag_dock_edge(event, cx)
+                            |this, event: &DragMoveEvent<DockResize>, _, cx| {
+                                panel_docks::drag_edge(this, event, cx)
                             },
                         ))
-                        .on_drop(cx.listener(|this, drag: &docks::DockResize, window, cx| {
-                            this.end_dock_drag(*drag, window, cx)
+                        .on_drop(cx.listener(|this, drag: &DockResize, window, cx| {
+                            panel_docks::end_drag(this, *drag, window, cx)
                         }))
                         .on_drag_move(cx.listener(
                             |this, event: &DragMoveEvent<files::FilesPaneResize>, _, cx| {

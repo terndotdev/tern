@@ -39,6 +39,18 @@ pub struct Text {
     /// The top bar's button that brings the panel back or puts it away.
     pub show_right_panel: &'static str,
     pub hide_right_panel: &'static str,
+    /// The buttons that dock the panel or the terminal drawer at the other
+    /// edge.
+    pub dock_right: &'static str,
+    /// The same while the window is too narrow for it.
+    pub dock_right_when_wide: &'static str,
+    pub dock_bottom: &'static str,
+    /// The buttons that give the panel or the drawer the conversation's
+    /// place, and take it back.
+    pub maximize_tools: &'static str,
+    pub restore_tools: &'static str,
+    pub maximize_drawer: &'static str,
+    pub restore_drawer: &'static str,
 }
 
 static EN: Text = Text {
@@ -59,6 +71,13 @@ static EN: Text = Text {
     add_panel_tool: "Add to panel",
     show_right_panel: "Show Panel",
     hide_right_panel: "Hide Panel",
+    dock_right: "Dock Right",
+    dock_right_when_wide: "Dock Right on Wider Windows",
+    dock_bottom: "Dock Bottom",
+    maximize_tools: "Maximize Panel",
+    restore_tools: "Restore Panel Size",
+    maximize_drawer: "Maximize Terminal Drawer",
+    restore_drawer: "Restore Terminal Drawer Size",
 };
 
 static KO: Text = Text {
@@ -79,4 +98,11 @@ static KO: Text = Text {
     add_panel_tool: "패널에 추가",
     show_right_panel: "패널 펼치기",
     hide_right_panel: "패널 접기",
+    dock_right: "오른쪽에 배치",
+    dock_right_when_wide: "창이 넓을 때 오른쪽에 배치",
+    dock_bottom: "아래에 배치",
+    maximize_tools: "패널 최대화",
+    restore_tools: "패널 크기 복원",
+    maximize_drawer: "터미널 창 최대화",
+    restore_drawer: "터미널 창 크기 복원",
 };

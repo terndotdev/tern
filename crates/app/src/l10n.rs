@@ -146,14 +146,6 @@ pub struct Strings {
     pub shortcut_group_threads: &'static str,
     pub shortcut_group_view: &'static str,
 
-    // The tool panel and terminal drawer.
-    pub dock_right: &'static str,
-    pub dock_right_when_wide: &'static str,
-    pub dock_bottom: &'static str,
-    pub maximize_tools: &'static str,
-    pub restore_tools: &'static str,
-    pub maximize_drawer: &'static str,
-    pub restore_drawer: &'static str,
     // The Integrations and Local server sections.
     pub section_integrations: &'static str,
     pub section_integrations_help: &'static str,
@@ -320,13 +312,6 @@ pub static EN: Strings = Strings {
     shortcut_group_threads: "Threads",
     shortcut_group_view: "View",
 
-    dock_right: "Dock Right",
-    dock_right_when_wide: "Dock Right on Wider Windows",
-    dock_bottom: "Dock Bottom",
-    maximize_tools: "Maximize Panel",
-    restore_tools: "Restore Panel Size",
-    maximize_drawer: "Maximize Terminal Drawer",
-    restore_drawer: "Restore Terminal Drawer Size",
     section_integrations: "Integrations",
     section_integrations_help: "Tools tern runs, such as Git and Docker",
     section_source_control_help: "Choose how the Pull Requests and Issues pages open. Manage GitHub credentials and how tern writes commits and pull requests on this server.",
@@ -491,13 +476,6 @@ pub static KO: Strings = Strings {
     shortcut_group_threads: "스레드",
     shortcut_group_view: "보기",
 
-    dock_right: "오른쪽에 배치",
-    dock_right_when_wide: "창이 넓을 때 오른쪽에 배치",
-    dock_bottom: "아래에 배치",
-    maximize_tools: "패널 최대화",
-    restore_tools: "패널 크기 복원",
-    maximize_drawer: "터미널 창 최대화",
-    restore_drawer: "터미널 창 크기 복원",
     section_integrations: "연동",
     section_integrations_help: "Git, Docker 같은 외부 도구",
     section_source_control_help: "풀 리퀘스트와 이슈 페이지를 여는 방식을 정해요. 이 서버에서 GitHub에 연결하고 커밋 메시지와 풀 리퀘스트의 작성 방식을 설정해요.",
