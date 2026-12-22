@@ -1363,7 +1363,7 @@ impl ProvidersView {
         }
         .map(|share| {
             let id = SharedString::from(format!("download-{instance}"));
-            look::download_arc(id, look::DOWNLOAD_ARC_SIZE, share, line.clone(), cx)
+            look::DownloadArc::new(id, share, line.clone())
         });
         let theme = cx.theme();
         let mut notes: Vec<AnyElement> = Vec::new();

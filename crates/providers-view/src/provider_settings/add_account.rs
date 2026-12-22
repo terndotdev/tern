@@ -340,10 +340,8 @@ impl AddAccount {
                 .filter(|total| *total > 0)
                 .map(|total| install.downloaded_bytes as f32 / total as f32)
         });
-        let download = download.map(|share| {
-            let id = "add-account-download";
-            look::download_arc(id, look::DOWNLOAD_ARC_SIZE, share, line.clone(), cx)
-        });
+        let download = download
+            .map(|share| look::DownloadArc::new("add-account-download", share, line.clone()));
         let (page, failed) = match &self.stage {
             Stage::Setup { page, failed, .. } => (page.clone(), failed.clone()),
             Stage::Name => (None, None),

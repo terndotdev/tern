@@ -458,60 +458,98 @@ impl RenderOnce for RunningText {
     }
 }
 
-/// The diameter of a [`download_arc`], a small [`Spinner`]'s size.
-pub const DOWNLOAD_ARC_SIZE: f32 = 14.;
+/// The diameter of a [`DownloadArc`], a small [`Spinner`]'s size.
+const DOWNLOAD_ARC_SIZE: f32 = 14.;
 
 /// How far a download is: an arc of a small spinner's size that fills with
-/// `share` (0 to 1), in the center of a square `side` wide, with `label` as
-/// its tooltip and accessible name. It stands in for a spinner where tern
-/// knows a download's size and no text beside it gives the percentage; a line
-/// that does is a [`RunningText`]. Upstream's `DesktopUpdateDownloadingIcon` draws a
-/// full circle around an icon; the arc is empty and open at the top, as the
-/// maintainer asked, so where it starts and ends shows.
-pub fn download_arc(
-    id: impl Into<ElementId>,
+/// `share` (0 to 1), with `label` as its tooltip and accessible name. It
+/// stands in for a spinner where tern knows a download's size and no text
+/// beside it gives the percentage; a line that does is a [`RunningText`].
+/// Upstream's `DesktopUpdateDownloadingIcon` draws a full circle around an
+/// icon; the arc is empty and open at the top, as the maintainer asked, so
+/// where it starts and ends shows.
+#[derive(IntoElement)]
+pub struct DownloadArc {
+    id: ElementId,
     side: f32,
     share: f32,
-    label: impl Into<SharedString>,
-    cx: &App,
-) -> AnyElement {
-    const LINE: f32 = 2.;
-    /// An eighth of a turn stays open, centered at the top. The arc runs
-    /// clockwise from its right end, and an angle of 0 points up.
-    const OPEN: f32 = 0.25 * PI;
-    const START: f32 = OPEN / 2.;
-    const SWEEP: f32 = 2. * PI - OPEN;
-    let share = share.clamp(0., 1.);
-    let label = label.into();
-    let tooltip = label.clone();
-    let color = cx.theme().foreground;
-    let arc = canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let arc = Arc::new()
-                .inner_radius(DOWNLOAD_ARC_SIZE / 2. - LINE)
-                .outer_radius(DOWNLOAD_ARC_SIZE / 2.);
-            for (index, share, color) in [(0, 1., color.opacity(0.22)), (1, share, color)] {
-                if share > 0. {
-                    let data = ArcData::new(&(), index, share, START, START + share * SWEEP);
-                    arc.paint(&data, color, &bounds, window);
+    label: SharedString,
+}
+
+impl DownloadArc {
+    pub fn new(id: impl Into<ElementId>, share: f32, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            side: DOWNLOAD_ARC_SIZE,
+            share: share.clamp(0., 1.),
+            label: label.into(),
+        }
+    }
+
+    /// Puts the arc in the center of a square `side` wide, such as the one
+    /// of the button it stands in for.
+    pub fn side(mut self, side: f32) -> Self {
+        self.side = side;
+        self
+    }
+}
+
+impl RenderOnce for DownloadArc {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        const LINE: f32 = 2.;
+        /// An eighth of a turn stays open, centered at the top. The arc runs
+        /// clockwise from its right end, and an angle of 0 points up.
+        const OPEN: f32 = 0.25 * PI;
+        const START: f32 = OPEN / 2.;
+        const SWEEP: f32 = 2. * PI - OPEN;
+        let Self {
+            id,
+            side,
+            share,
+            label,
+        } = self;
+        // GPUI builds a tooltip's view once, as it opens. The view reads the
+        // label from here each time it draws, and it draws after the arc in
+        // every frame, so an open tooltip says what the arc shows.
+        let shown = window.use_keyed_state(id.clone(), cx, |_, _| label.clone());
+        shown.update(cx, |shown, _| shown.clone_from(&label));
+        let color = cx.theme().foreground;
+        let arc = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let arc = Arc::new()
+                    .inner_radius(DOWNLOAD_ARC_SIZE / 2. - LINE)
+                    .outer_radius(DOWNLOAD_ARC_SIZE / 2.);
+                for (index, share, color) in [(0, 1., color.opacity(0.22)), (1, share, color)] {
+                    if share > 0. {
+                        let data = ArcData::new(&(), index, share, START, START + share * SWEEP);
+                        arc.paint(&data, color, &bounds, window);
+                    }
                 }
-            }
-        },
-    )
-    .size_full();
-    gpui_kit::base::Progress::new(id)
-        .value(share * 100.)
-        .accessibility_label(label)
-        .child(
-            div()
-                .id("arc")
-                .flex_none()
-                .size(px(side))
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-                .child(arc),
+            },
         )
-        .into_any_element()
+        .size_full();
+        gpui_kit::base::Progress::new(id)
+            .value(share * 100.)
+            .accessibility_label(label)
+            .child(
+                div()
+                    .id("arc")
+                    .flex_none()
+                    .size(px(side))
+                    .tooltip(move |window, cx| {
+                        let shown = shown.clone();
+                        Tooltip::element(move |_, cx| {
+                            let label = shown.read(cx).clone();
+                            div()
+                                .debug_selector(|| label.to_string())
+                                .child(label.clone())
+                        })
+                        .build(window, cx)
+                    })
+                    .child(arc),
+            )
+    }
 }
 
 /// The outline a piece of content leaves while its first read is under way.
@@ -1029,12 +1067,52 @@ pub fn path_setting(setting: PathSetting, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use gpui_kit::{
         Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div,
         point, px,
     };
 
-    use super::{Mark, help_marks, help_marks_after, stop_button};
+    use super::{DownloadArc, Mark, help_marks, help_marks_after, stop_button};
+
+    #[gpui_kit::test]
+    fn an_open_tooltip_follows_the_download(cx: &mut TestAppContext) {
+        struct Download(Option<u32>);
+
+        impl Render for Download {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().items_start().children(self.0.map(|percent| {
+                    DownloadArc::new("download", percent as f32 / 100., format!("{percent}%"))
+                }))
+            }
+        }
+
+        cx.update(gpui_kit::component::init);
+        let (download, cx) = cx.add_window_view(|_, _| Download(Some(10)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_move(point(px(7.), px(7.)), None, Default::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("10%").is_some());
+
+        // The pointer stays where it is from here on.
+        download.update(cx, |download, cx| {
+            download.0 = Some(60);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("10%").is_none());
+        assert!(cx.debug_bounds("60%").is_some());
+
+        download.update(cx, |download, cx| {
+            download.0 = None;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("60%").is_none());
+    }
 
     #[gpui_kit::test]
     fn stop_button_takes_no_second_click_while_stopping(cx: &mut TestAppContext) {

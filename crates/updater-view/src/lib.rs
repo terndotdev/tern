@@ -14,7 +14,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_ui::look::{Lucide, RunningText, download_arc};
+use tern_ui::look::{DownloadArc, Lucide, RunningText};
 use tern_updater::{
     Action, CheckError, DownloadError, Failure, FetchError, InstallError, Phase, ReleaseError,
     Unavailable,
@@ -205,7 +205,8 @@ pub fn sidebar_button(
             let tooltip = (t.tip_downloading)(&version, percent(phase));
             // The button's square, so the footer keeps its shape.
             let id = "updater-sidebar-progress";
-            return Some(download_arc(id, 32., share, tooltip, cx));
+            let arc = DownloadArc::new(id, share, tooltip).side(32.);
+            return Some(arc.into_any_element());
         }
         Phase::Ready { .. } | Phase::Installing { .. } | Phase::Installed { .. } => {
             (Lucide::RefreshCw, (t.tip_ready)(&version))
@@ -218,7 +219,9 @@ pub fn sidebar_button(
         _ => (Lucide::Download, (t.tip_available)(&version)),
     };
     Some(
-        Button::new("updater-sidebar")
+        // An open tooltip keeps the text it opened with, so a new text takes a
+        // new button, which closes the old one's.
+        Button::new(SharedString::from(format!("updater-sidebar-{tooltip}")))
             .ghost()
             .small()
             .rounded(px(16.))
@@ -296,14 +299,15 @@ mod tests {
     use std::cell::Cell;
     use std::path::PathBuf;
     use std::rc::Rc;
+    use std::time::Duration;
 
-    use gpui_kit::component::{Root, WindowExt as _};
+    use gpui_kit::component::{Root, Theme, WindowExt as _};
     use gpui_kit::{
-        AppContext as _, Context, IntoElement, Modifiers, Render, TestAppContext,
-        VisualTestContext, Window, div, point, px,
+        AppContext as _, Background, Context, Hsla, IntoElement, Modifiers, ParentElement as _,
+        Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, rgb,
     };
 
-    use super::{Asked, confirm_install, reason, status, text};
+    use super::{Asked, confirm_install, reason, sidebar_button, status, text};
     use tern_updater::{
         CheckError, DownloadError, Failure, FetchError, InstallError, Phase, Release, ReleaseError,
         Unavailable, Version,
@@ -431,5 +435,56 @@ mod tests {
         let button = surface.bottom_right() - point(px(40.), px(36.));
         cx.simulate_click(button, Modifiers::default());
         assert!(restarted.get());
+    }
+
+    /// The sidebar's button in a phase, at the window's top left corner.
+    struct Sidebar(Phase);
+
+    impl Render for Sidebar {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .items_start()
+                .children(sidebar_button(&self.0, cx, |_, _| {}))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_sidebar_buttons_tooltip_closes_when_its_text_changes(cx: &mut TestAppContext) {
+        // Only the tooltip is painted in this color.
+        let tooltip = Hsla::from(rgb(0x007a_135e));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            Theme::global_mut(cx).tokens.popover = tooltip.into();
+        });
+        let sidebar = cx.new(|_| Sidebar(Phase::Available(release())));
+        let content = sidebar.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| Root::new(content, window, cx));
+        let shows_tooltip = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let color = Background::from(tooltip);
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background == color)
+            })
+        };
+        assert!(!shows_tooltip(cx));
+        cx.simulate_mouse_move(point(px(16.), px(16.)), None, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(shows_tooltip(cx));
+
+        // A timed check finds a newer release while the pointer rests there.
+        let mut newer = release();
+        newer.version = Version::parse("1.20261226.1").unwrap();
+        sidebar.update(cx, |sidebar, cx| {
+            sidebar.0 = Phase::Available(newer);
+            cx.notify();
+        });
+        assert!(!shows_tooltip(cx));
     }
 }
