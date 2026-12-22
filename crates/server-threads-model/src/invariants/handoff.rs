@@ -2,7 +2,8 @@
 //! shrinks as the native context fills, the selected history fits its budget and keeps its order,
 //! a delivery carries only what the native thread lacks and records only what it carried, a
 //! recovery moves to a fresh native thread over the runs it keeps, and a run delivers the
-//! handoffs meant for it and hands over only runs that never reached the provider.
+//! handoffs meant for it, a side chat's context ahead of its prompt instead, and hands over only
+//! runs that never reached the provider, on the provider thread they were on.
 
 use std::collections::HashSet;
 
@@ -10,12 +11,12 @@ use serde_json::{Map, Value, json};
 
 use super::{CASES, Draw};
 use crate::turns::handoff::recover::{
-    self, Attempts, FreshThread, Reach, Recovered, RecoveryReason,
+    self, Attempts, FreshThread, Missed, Reach, Recovered, RecoveryReason,
 };
 use crate::turns::handoff::{
-    DEFAULT_HANDOFF_TOKEN_CAP, HistoricalMessage, delivery_records, fit, handoff_budget,
-    handoff_byte_cap, history_cost, nothing_to_deliver, select_history, token_cap, uncertain,
-    undelivered,
+    DEFAULT_HANDOFF_TOKEN_CAP, HistoricalMessage, OwnHistory, delivery_records, fit,
+    handoff_budget, handoff_byte_cap, history_cost, nothing_to_deliver, select_history, token_cap,
+    uncertain, undelivered,
 };
 
 const ITEMS: &[&str] = &["i0", "i1", "i2", "i3", "i4", "i5", "i6", "i7"];
@@ -360,7 +361,14 @@ fn invariant_a_recovery_moves_to_a_fresh_native_thread_over_the_runs_it_keeps() 
             native(&replacement).is_some() && native(&replacement) == native(&thread)
         );
         assert!(recover::marks_broken(&thread));
-        assert!(!recover::marks_broken(&recover::broken(&thread, "now")));
+        let broken = recover::broken("t1", "acp", &thread, "now");
+        assert!(!recover::marks_broken(&broken.payload));
+        assert_eq!(broken.kind, "provider-thread.updated");
+        assert_eq!(broken.thread_id, "t1");
+        assert_eq!(broken.driver.as_deref(), Some("acp"));
+        assert_eq!(broken.occurred_at, "now");
+        assert_eq!(broken.payload["updatedAt"], "now");
+        assert_eq!(broken.payload["id"], thread["id"]);
 
         // The kept history: runs from the boundary up to this one, never rolled back ones.
         let runs: Vec<Map<String, Value>> = (1..=draw.below(6) as i64 + 1)
@@ -405,7 +413,7 @@ fn invariant_a_recovery_moves_to_a_fresh_native_thread_over_the_runs_it_keeps() 
         // name the handoff.
         let run = runs.last().unwrap();
         let handoff = json!({ "id": "h1", "strategy": "full_thread_summary", "summaryText": "s" });
-        let (item, transfer) = Recovered {
+        let recovered = Recovered {
             thread_id: "t1",
             run_id: "r",
             run,
@@ -418,8 +426,8 @@ fn invariant_a_recovery_moves_to_a_fresh_native_thread_over_the_runs_it_keeps() 
             transfer_id: json!("x1"),
             item_id: "item",
             created_at: "now",
-        }
-        .records();
+        };
+        let (item, transfer) = recovered.records();
         let previous: Vec<Value> = runs
             .iter()
             .filter(|earlier| {
@@ -436,6 +444,20 @@ fn invariant_a_recovery_moves_to_a_fresh_native_thread_over_the_runs_it_keeps() 
         assert_eq!(item["ordinal"], Value::Null);
         assert_eq!(transfer["resolution"]["contextHandoffId"], "h1");
         assert_eq!(transfer["targetRunId"], "r");
+
+        // Its events are the run's, on the instance it runs, the handoff before its transfer.
+        let [first, second] = recover::recovery_events(&recovered, transfer.clone());
+        assert_eq!(first.kind, "context-handoff.updated");
+        assert_eq!(first.payload, map(handoff.clone()));
+        assert_eq!(second.kind, "context-transfer.updated");
+        assert_eq!(second.payload, transfer);
+        for event in [first, second] {
+            assert_eq!(event.thread_id, "t1");
+            assert_eq!(event.run_id.as_deref(), Some("r"));
+            assert_eq!(event.provider_instance_id.as_deref(), Some("claude"));
+            assert_eq!(event.driver, None);
+            assert_eq!(event.occurred_at, "now");
+        }
     }
 }
 
@@ -622,5 +644,111 @@ fn invariant_delivered_items_come_from_finished_deliveries_on_this_native_thread
                     })
             }));
         }
+    }
+}
+
+#[test]
+fn invariant_a_run_hands_its_own_provider_thread_the_history_it_covers() {
+    let mut draw = Draw::new(0x5EED_1050);
+    for _ in 0..CASES {
+        let from = 1 + draw.below(5) as i64;
+        let to = from + draw.below(5) as i64;
+        let runs: Vec<Value> = (from..=to)
+            .map(|ordinal| json!({ "ordinal": ordinal }))
+            .collect();
+        let items: Vec<Value> = some_ids(&mut draw)
+            .into_iter()
+            .map(|id| json!({ "id": id }))
+            .collect();
+        let history = OwnHistory {
+            thread_id: "t1",
+            run_id: "r1",
+            provider_thread_id: "pt1",
+            from_instance: "codex",
+            to_instance: "claude",
+            covered: (from, to),
+            runs: &runs,
+            items: &items,
+            created_at: "now",
+        };
+        let (recovery, retry) = (history.recovery(), history.retry());
+        // Only a recovery replaces the whole conversation and records a transfer for it.
+        assert_eq!(recovery.transfer_type, Some("provider_resume_fallback"));
+        assert_eq!(recovery.strategy, "full_thread_summary");
+        assert_eq!(retry.transfer_type, None);
+        assert_eq!(retry.strategy, "delta_since_target_last_seen");
+        for input in [recovery, retry] {
+            assert_eq!(input.thread_id, "t1");
+            assert_eq!(input.source_thread_id, None);
+            assert_eq!(input.target_run_id, "r1");
+            assert_eq!(input.transfer_id, None);
+            assert_eq!(input.from_provider_thread_ids, ["pt1"]);
+            assert_eq!(input.to_provider_thread_id, "pt1");
+            assert_eq!(input.from_provider_instance_id, "codex");
+            assert_eq!(input.to_provider_instance_id, "claude");
+            assert_eq!((input.covered_from, input.covered_to), (from, to));
+            assert_eq!(input.runs, runs);
+            assert_eq!(input.items, items);
+            assert_eq!(input.created_at, "now");
+        }
+    }
+}
+
+#[test]
+fn invariant_a_side_chats_context_rides_ahead_of_its_prompt_and_is_never_history_there() {
+    let mut draw = Draw::new(0x5EED_1051);
+    for index in 0..CASES {
+        let mut handoff = map(handoff(&mut draw, index));
+        if draw.below(2) == 0 {
+            handoff.insert(
+                "transferId".into(),
+                draw.pick(&[Value::Null, json!("x1")]).clone(),
+            );
+        }
+        let context = handoff["strategy"] == "manual_context"
+            && handoff.get("transferId") == Some(&json!("x1"));
+        assert_eq!(
+            recover::carries_side_chat(&handoff),
+            context && !handoff.contains_key("delivery"),
+            "{handoff:?}"
+        );
+        // In any other thread the same context is a handoff like the rest.
+        assert!(recover::delivers(&handoff, false));
+        assert_eq!(recover::delivers(&handoff, true), !context, "{handoff:?}");
+    }
+}
+
+#[test]
+fn invariant_a_delivered_handoff_is_recorded_whole_on_its_run_at_the_time_it_was_written() {
+    let mut draw = Draw::new(0x5EED_1052);
+    for index in 0..CASES {
+        let mut handoff = handoff(&mut draw, index);
+        if draw.below(2) == 0 {
+            handoff["updatedAt"] = json!("before");
+        }
+        let run = map(json!({ "id": "r1", "providerInstanceId": "codex" }));
+        let event = recover::delivery_event("t1", &run, &handoff, "now");
+        assert_eq!(event.kind, "context-handoff.updated");
+        assert_eq!(event.thread_id, "t1");
+        assert_eq!(event.run_id.as_deref(), Some("r1"));
+        assert_eq!(event.provider_instance_id.as_deref(), Some("codex"));
+        assert_eq!(event.occurred_at, "now");
+        let mut expected = map(handoff);
+        expected.insert("updatedAt".into(), json!("now"));
+        assert_eq!(event.payload, expected);
+    }
+}
+
+#[test]
+fn invariant_missed_runs_hand_over_something_when_they_left_words_or_images() {
+    for (items, attachments) in [(0, 0), (1, 0), (0, 1), (2, 2)] {
+        let missed = Missed {
+            items: vec![json!({ "id": "i1" }); items],
+            from: 1,
+            to: 1,
+            runs: vec![json!({ "id": "r1" })],
+            attachments: vec![json!({ "id": "a1" }); attachments],
+        };
+        assert_eq!(missed.is_empty(), items + attachments == 0);
     }
 }

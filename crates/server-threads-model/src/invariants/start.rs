@@ -4,7 +4,8 @@
 //! handed over ahead of the request while a native resume sends no message. An account command
 //! targets the latest native conversation, reading the runs no further than it needs; a side
 //! chat's context is carried by a run that continues and retired only by an unscheduled fresh
-//! one; and only a plain failure of a resume replaces the native session.
+//! one; only a plain failure of a resume replaces the native session; and a session gets its
+//! provider thread the cheapest way that is right, a recovery's before one it holds.
 
 use serde_json::{Map, Value, json};
 use tern_server_wire::schema::js_trim;
@@ -15,13 +16,15 @@ use crate::turns::commands::is_compaction;
 use crate::turns::domain::Domain;
 use crate::turns::schemas::PROVIDER_THREAD;
 use crate::turns::start::{
-    COMPACTION_UNSUPPORTED, Command, CommandTarget, FailureOf, PendingContext, Prompt, PromptFacts,
-    RESUME_PROMPT, RESUME_UNSUPPORTED, RunningEvents, RunningFacts, Settle, SettleFacts, TurnFacts,
-    TurnOperation, Usage, carry_missed, command_settle, compacts_empty_thread,
-    compacts_without_history, empty_compaction, failed_start_terminal, handoff_usage,
-    latest_measured, load_key, open_input, outcome_unknown, prompt, resume_unsupported,
-    resume_unsupported_settle, retired_side_chat, running, running_events, settle_events,
-    start_failure, turn_input, turn_operation, windowed_usage, with_sender_note,
+    COMPACTION_UNSUPPORTED, Command, CommandTarget, FailureOf, Load, McpFacts, PendingContext,
+    Prompt, PromptFacts, RESUME_PROMPT, RESUME_UNSUPPORTED, RunningEvents, RunningFacts, Settle,
+    SettleFacts, TurnFacts, TurnOperation, Usage, baseline_ordinal, carry_missed, command_settle,
+    compacts_empty_thread, compacts_without_history, described_failure, empty_compaction,
+    ensure_input, failed_start_terminal, forked_thread, handoff_usage, is_current, latest_measured,
+    load, load_key, open_input, outcome_unknown, prompt, prompt_command_settle, resume_input,
+    resume_unsupported, resume_unsupported_settle, retired_side_chat, running, running_events,
+    runtime_policy, settle_events, start_failure, startable, turn_input, turn_operation,
+    waits_in_background, windowed_usage, with_sender_note,
 };
 
 const BASE: i64 = 1_796_198_400_000;
@@ -1084,6 +1087,203 @@ fn invariant_the_server_answers_only_a_persons_plain_slash_message_and_resumes_o
             manual_resume(&run, &attempt),
             run.contains_key("manualContinuationOfRunId")
                 && attempt["reason"] != "steering_restart"
+        );
+    }
+}
+
+#[test]
+fn invariant_a_start_and_its_writes_are_only_for_the_run_as_it_waits_now() {
+    let mut draw = Draw::new(0x5A7E_0050);
+    for _ in 0..CASES {
+        let status = *draw.pick(&["starting", "starting", "running", "queued", "cancelled"]);
+        let thread_id = *draw.pick(&["t1", "t1", "t2"]);
+        let run = map(json!({ "id": "r1", "status": status, "threadId": thread_id }));
+        assert_eq!(
+            startable(&run, "t1"),
+            status == "starting" && thread_id == "t1"
+        );
+
+        let attempt = *draw.pick(&[None, Some("a1"), Some("a1"), Some("a2")]);
+        assert_eq!(
+            is_current(Some((status, attempt)), "starting", "a1"),
+            status == "starting" && attempt == Some("a1")
+        );
+    }
+    assert!(!is_current(None, "starting", "a1"));
+}
+
+#[test]
+fn invariant_a_baseline_is_the_state_the_run_before_left() {
+    for ordinal in 1..100_i64 {
+        assert_eq!(
+            baseline_ordinal(&map(json!({ "ordinal": ordinal }))),
+            ordinal - 1
+        );
+    }
+    // The first run, and one whose ordinal cannot be read, start from the scope's beginning.
+    for ordinal in [json!(0), json!(-3), json!("2"), Value::Null] {
+        assert_eq!(baseline_ordinal(&map(json!({ "ordinal": ordinal }))), 0);
+    }
+}
+
+#[test]
+fn invariant_a_session_gets_its_provider_thread_from_a_recovery_first_and_the_store_last() {
+    let mut draw = Draw::new(0x5A7E_0051);
+    for _ in 0..CASES {
+        let recovered = (draw.below(3) == 0).then_some("fresh");
+        let held = draw.below(3) == 0;
+        let fork = (draw.below(3) == 0).then_some("fork");
+        let native = draw
+            .pick(&[Value::Null, json!({ "nativeId": "n1" })])
+            .clone();
+        let provider_thread = map(json!({ "id": "pt1", "nativeThreadRef": native }));
+        let source = load(recovered.as_ref(), held, fork.as_ref(), &provider_thread);
+        let expected = match (&recovered, held, &fork) {
+            (Some(recovered), ..) => Load::Recovered(recovered),
+            (None, true, _) => Load::Held,
+            (None, false, Some(fork)) => Load::Fork(fork),
+            (None, false, None) if native.is_null() => Load::Ensure,
+            (None, false, None) => Load::Resume,
+        };
+        assert_eq!(source, expected);
+    }
+}
+
+#[test]
+fn invariant_a_session_is_told_the_thread_its_modes_and_the_folder_it_works_in() {
+    let mut draw = Draw::new(0x5A7E_0052);
+    for _ in 0..CASES {
+        let title = draw.pick(&[Value::Null, json!("One"), json!("")]).clone();
+        let thread = map(json!({
+            "id": "t1",
+            "title": title,
+            "runtimeMode": *draw.pick(&["full-access", "approval-required"]),
+            "interactionMode": *draw.pick(&["default", "plan"]),
+        }));
+        let policy = runtime_policy(&thread, "/w/t1");
+        assert_eq!(
+            policy,
+            json!({
+                "runtimeMode": thread["runtimeMode"],
+                "interactionMode": thread["interactionMode"],
+                "cwd": "/w/t1",
+            })
+        );
+        let selection = json!({ "model": *draw.pick(&["m1", "m2"]) });
+        let provider_thread = map(json!({ "id": "pt1", "nativeThreadRef": null }));
+        let ensured = ensure_input(&thread, &provider_thread, "s1", &selection, &policy);
+        // A thread without a title says so by leaving it out, never with a null.
+        assert_eq!(
+            ensured.get("title"),
+            Some(&title).filter(|title| !title.is_null())
+        );
+        assert_eq!(ensured["providerSessionId"], "s1");
+        assert_eq!(ensured["existingProviderThread"], json!(provider_thread));
+        let resumed = resume_input("t1", &provider_thread, &selection, &policy);
+        assert_eq!(resumed["providerThread"], json!(provider_thread));
+        for input in [&ensured, &resumed] {
+            assert_eq!(input["threadId"], "t1");
+            assert_eq!(input["modelSelection"], selection);
+            assert_eq!(input["runtimePolicy"], policy);
+        }
+    }
+}
+
+#[test]
+fn invariant_a_fork_is_taken_only_with_its_native_conversation() {
+    let forked = json!({ "id": "pt2", "nativeThreadRef": { "nativeId": "n2" } });
+    assert_eq!(forked_thread(&forked), Ok(map(forked.clone())));
+    for answer in [
+        Value::Null,
+        json!("pt2"),
+        json!([]),
+        json!({ "id": "pt2" }),
+        json!({ "id": "pt2", "nativeThreadRef": null }),
+        json!({ "id": "pt2", "nativeThreadRef": {} }),
+        json!({ "id": "pt2", "nativeThreadRef": { "nativeId": null } }),
+        json!({ "id": "pt2", "nativeThreadRef": { "nativeId": 2 } }),
+    ] {
+        assert_eq!(
+            forked_thread(&answer),
+            Err("Codex returned an invalid forked thread.".to_owned()),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn invariant_an_mcp_session_is_prepared_from_the_threads_project_overrides_and_lineage() {
+    let mut draw = Draw::new(0x5A7E_0053);
+    for _ in 0..CASES {
+        let project = draw.pick(&[Value::Null, json!("p1")]).clone();
+        let relationship = draw
+            .pick(&[Value::Null, json!("subagent"), json!("fork")])
+            .clone();
+        let mut thread = json!({
+            "projectId": project,
+            "lineage": { "relationshipToParent": relationship },
+        });
+        let overrides = draw
+            .pick(&[None, Some(Value::Null), Some(json!({ "github": false }))])
+            .clone();
+        if let Some(overrides) = &overrides {
+            thread["toolOverrides"] = overrides.clone();
+        }
+        assert_eq!(
+            McpFacts::of(&thread),
+            McpFacts {
+                project_id: project.as_str().map(str::to_owned),
+                tool_overrides: overrides.filter(|overrides| !overrides.is_null()),
+                subagent: relationship == "subagent",
+            }
+        );
+        // Only a provider that says so waits for background work itself.
+        let supports = draw
+            .pick(&[Value::Null, json!(true), json!(false), json!("true")])
+            .clone();
+        assert_eq!(
+            waits_in_background(&json!({ "tools": { "supportsBackgroundWait": supports } })),
+            supports == true
+        );
+    }
+    assert!(!waits_in_background(&json!({})));
+}
+
+#[test]
+fn invariant_an_adapters_failure_is_described_only_by_an_object() {
+    let failure = json!({ "class": "usage_limit", "message": "Out of quota" });
+    assert_eq!(
+        described_failure(Some(&json!({ "providerFailure": failure }))),
+        Some(failure)
+    );
+    assert_eq!(described_failure(None), None);
+    for data in [
+        Value::Null,
+        json!({}),
+        json!({ "providerFailure": null }),
+        json!({ "providerFailure": "usage_limit" }),
+        json!({ "class": "usage_limit" }),
+    ] {
+        assert_eq!(described_failure(Some(&data)), None, "{data}");
+    }
+}
+
+#[test]
+fn invariant_a_prompt_command_settles_the_run_unless_the_provider_takes_it_as_a_turn() {
+    for native_thread in [None, Some("n1")] {
+        let target = CommandTarget {
+            instance: "claude",
+            native_thread,
+            provider_thread_id: "pt1",
+        };
+        assert_eq!(prompt_command_settle(target, &Ok(false), "/logout"), None);
+        assert_eq!(
+            prompt_command_settle(target, &Ok(true), "/logout"),
+            Some(command_settle(target, Command::SignedOut("/logout")))
+        );
+        assert_eq!(
+            prompt_command_settle(target, &Err("No access.".to_owned()), "/logout"),
+            Some(command_settle(target, Command::SignOutFailed("No access.")))
         );
     }
 }

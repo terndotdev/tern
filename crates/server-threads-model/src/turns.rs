@@ -4,7 +4,8 @@
 //! `thread.fork` decides and what a fork's first run hands over (`fork`), what a side chat's
 //! first message hands over (`side_chat`), where a fresh context starts and which provider thread
 //! a message goes back to (`boundary`), what a provider switch hands over (`switch`), and what
-//! starting the next queued run decides (`queue`).
+//! starting the next queued run decides (`queue`). What the effects that reach a turn under way
+//! decide is in `control`.
 //!
 //! The child work a run owns (`children`), when a streaming message reaches storage (`stream`),
 //! what recovery decides after a restart or shutdown and the events its reconcile builds
@@ -31,6 +32,7 @@ pub use tern_server_thread_runs_model::turns::{
 pub mod admit;
 pub mod begin;
 pub mod boundary;
+pub mod control;
 pub mod fork;
 pub mod handoff;
 pub mod queue;

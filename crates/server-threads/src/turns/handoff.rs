@@ -26,7 +26,7 @@ use tern_server_threads_model::turns::handoff::recover::{
     self, Attempts, FreshThread, Reach, Recovered,
 };
 pub use tern_server_threads_model::turns::handoff::recover::{Missed, RecoveryReason};
-use tern_server_threads_model::turns::handoff::{self as decide, EXCEEDED, UNCERTAIN};
+use tern_server_threads_model::turns::handoff::{self as decide, EXCEEDED, OwnHistory, UNCERTAIN};
 pub use tern_server_threads_model::turns::handoff::{
     PrepareInput, PreparedHandoff, handoff_budget, handoff_byte_cap, historical_message,
     render_history, select_history,
@@ -265,17 +265,12 @@ impl Turns {
         // Until a replacement starts, a retry must not resume the abandoned native session.
         if recover::marks_broken(provider_thread) {
             let now = iso(Timestamp::now().as_millisecond());
-            let broken = recover::broken(provider_thread, &now);
-            let mut events = [Domain {
-                kind: "provider-thread.updated",
-                thread_id: thread_id.clone(),
-                driver: Some(session.driver.clone()),
-                provider_instance_id: text(provider_thread, "providerInstanceId")
-                    .map(str::to_owned),
-                occurred_at: now,
-                payload: broken,
-                ..Domain::default()
-            }];
+            let mut events = [recover::broken(
+                &thread_id,
+                &session.driver,
+                provider_thread,
+                &now,
+            )];
             if !self.write_if_starting(&thread_id, &run_id, &attempt_id, &mut events)? {
                 return Ok(None);
             }
@@ -326,34 +321,30 @@ impl Turns {
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error: rusqlite::Error| error.to_string())?;
-        let (from, to) = recover::covered(boundary, run_ordinal);
         let created_at = iso(Timestamp::now().as_millisecond());
         let provider_thread_id = text(provider_thread, "id").unwrap_or_default().to_owned();
         let from_instance = provider_thread["providerInstanceId"].clone();
         let run_values: Vec<Value> = runs.iter().cloned().map(Value::Object).collect();
         let item_values: Vec<Value> = items.into_iter().map(Value::Object).collect();
-        let prepared = prepare_provider_handoff(PrepareInput {
-            thread_id: &thread_id,
-            source_thread_id: None,
-            target_run_id: &run_id,
-            transfer_type: Some("provider_resume_fallback"),
-            transfer_id: None,
-            from_provider_thread_ids: vec![provider_thread_id.clone()],
-            to_provider_thread_id: &provider_thread_id,
-            from_provider_instance_id: from_instance.as_str().unwrap_or_default(),
-            to_provider_instance_id: run_instance.as_str().unwrap_or_default(),
-            covered_from: from,
-            covered_to: to,
-            strategy: "full_thread_summary",
-            runs: &run_values,
-            items: &item_values,
-            created_at: &created_at,
-        });
+        let prepared = prepare_provider_handoff(
+            OwnHistory {
+                thread_id: &thread_id,
+                run_id: &run_id,
+                provider_thread_id: &provider_thread_id,
+                from_instance: from_instance.as_str().unwrap_or_default(),
+                to_instance: run_instance.as_str().unwrap_or_default(),
+                covered: recover::covered(boundary, run_ordinal),
+                runs: &run_values,
+                items: &item_values,
+                created_at: &created_at,
+            }
+            .recovery(),
+        );
         let handoff = prepared.handoff;
         let transfer_id = prepared.transfer_id;
 
         let item_id = ids::run_signal_item(&run_id, "resume-fallback-handoff");
-        let (item, transfer) = Recovered {
+        let recovered = Recovered {
             thread_id: &thread_id,
             run_id: &run_id,
             run: &context.run,
@@ -366,24 +357,9 @@ impl Turns {
             transfer_id,
             item_id: &item_id,
             created_at: &created_at,
-        }
-        .records();
-        let event = |kind: &'static str, payload: Record| Domain {
-            kind,
-            thread_id: thread_id.clone(),
-            run_id: Some(run_id.clone()),
-            provider_instance_id: run_instance.as_str().map(str::to_owned),
-            occurred_at: created_at.clone(),
-            payload,
-            ..Domain::default()
         };
-        let mut events = [
-            event(
-                "context-handoff.updated",
-                handoff.as_object().cloned().unwrap_or_default(),
-            ),
-            event("context-transfer.updated", transfer),
-        ];
+        let (mut item, transfer) = recovered.records();
+        let mut events = recover::recovery_events(&recovered, transfer);
         // The summary takes the run's first slot, ahead of its message.
         let db = self.db.clone();
         let (position_thread, position_item) = (thread_id.clone(), item_id.clone());
@@ -400,7 +376,6 @@ impl Turns {
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error: rusqlite::Error| error.to_string())?;
-        let mut item = item;
         item.insert("ordinal".into(), json!(ordinal));
         if !self.write_if_starting(&thread_id, &run_id, &attempt_id, &mut events)? {
             return Ok(None);
@@ -439,17 +414,12 @@ impl Turns {
             let mut batch = Batch::default();
             for handoff in handoffs {
                 let updated_at = iso(Timestamp::now().as_millisecond());
-                let mut payload = handoff.as_object().cloned().unwrap_or_default();
-                payload.insert("updatedAt".into(), json!(updated_at));
-                let mut events = [Domain {
-                    kind: "context-handoff.updated",
-                    thread_id: thread_id.to_owned(),
-                    run_id: text(run, "id").map(str::to_owned),
-                    provider_instance_id: text(run, "providerInstanceId").map(str::to_owned),
-                    occurred_at: updated_at,
-                    payload,
-                    ..Domain::default()
-                }];
+                let mut events = [recover::delivery_event(
+                    thread_id,
+                    run,
+                    handoff,
+                    &updated_at,
+                )];
                 write_events(transaction, &mut batch, &mut events, &[Writer::default()])?;
             }
             batch.finish(transaction)
@@ -530,8 +500,7 @@ pub(super) fn side_chat_pending(
          WHERE thread_id = ?1 ORDER BY rowid ASC",
         [thread_id],
     )? {
-        if super::side_chat::is_context_handoff(&handoff)
-            && !handoff.contains_key("delivery")
+        if recover::carries_side_chat(&handoff)
             && pending_for_run(transaction, thread_id, &handoff, run, true)?
         {
             carried.push(handoff);
@@ -559,10 +528,9 @@ pub(super) fn pending(
     let side_chat = side_chat_thread(transaction, thread_id)?;
     let mut pending = Vec::new();
     for handoff in &handoffs {
-        if side_chat && super::side_chat::is_context_handoff(handoff) {
-            continue;
-        }
-        if pending_for_run(transaction, thread_id, handoff, run, false)? {
+        if recover::delivers(handoff, side_chat)
+            && pending_for_run(transaction, thread_id, handoff, run, false)?
+        {
             pending.push(Value::Object(handoff.clone()));
         }
     }

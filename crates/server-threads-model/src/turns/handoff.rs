@@ -525,6 +525,54 @@ pub struct PrepareInput<'a> {
     pub created_at: &'a str,
 }
 
+/// The history of a thread's own runs a starting run hands its provider thread.
+#[derive(Debug, Clone, Copy)]
+pub struct OwnHistory<'a> {
+    pub thread_id: &'a str,
+    pub run_id: &'a str,
+    pub provider_thread_id: &'a str,
+    pub from_instance: &'a str,
+    pub to_instance: &'a str,
+    /// The first and last run ordinals it covers.
+    pub covered: (i64, i64),
+    pub runs: &'a [Value],
+    pub items: &'a [Value],
+    pub created_at: &'a str,
+}
+
+impl<'a> OwnHistory<'a> {
+    /// `prepareRecoveryHandoff`: the whole kept conversation, for a fresh native session, with a
+    /// transfer of its own.
+    pub fn recovery(self) -> PrepareInput<'a> {
+        self.prepare(Some("provider_resume_fallback"), "full_thread_summary")
+    }
+
+    /// `prepareRetryHandoff`: what earlier runs that never reached the provider said.
+    pub fn retry(self) -> PrepareInput<'a> {
+        self.prepare(None, "delta_since_target_last_seen")
+    }
+
+    fn prepare(self, transfer_type: Option<&'a str>, strategy: &'a str) -> PrepareInput<'a> {
+        PrepareInput {
+            thread_id: self.thread_id,
+            source_thread_id: None,
+            target_run_id: self.run_id,
+            transfer_type,
+            transfer_id: None,
+            from_provider_thread_ids: vec![self.provider_thread_id.to_owned()],
+            to_provider_thread_id: self.provider_thread_id,
+            from_provider_instance_id: self.from_instance,
+            to_provider_instance_id: self.to_instance,
+            covered_from: self.covered.0,
+            covered_to: self.covered.1,
+            strategy,
+            runs: self.runs,
+            items: self.items,
+            created_at: self.created_at,
+        }
+    }
+}
+
 /// Result of `prepare_provider_handoff`.
 pub struct PreparedHandoff {
     pub transfer_id: Value,
