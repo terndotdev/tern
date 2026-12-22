@@ -46,6 +46,17 @@ impl Attempt {
     }
 }
 
+/// The command that stops what a thread is doing.
+///
+/// The web client sends this when it names no run, on a server that offers it,
+/// as every server at the baseline does.
+pub fn stop_thread(thread: ThreadId) -> Command {
+    Command::ThreadStop {
+        command_id: new_id(),
+        thread_id: thread,
+    }
+}
+
 /// The command that resumes `run` of `thread`, which a usage limit stopped,
 /// as upstream's Resume does: the server sends its own prompt to go on, so
 /// the run picks up where it stopped, on whatever account is signed in now.

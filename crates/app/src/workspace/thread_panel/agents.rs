@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use tern_protocol::server::ServerProvider;
 use tern_protocol::shell::{RelationshipToParent, ShellThreadStatus};
 use tern_protocol::thread::{Subagent, SubagentOrigin, SubagentStatus};
-use tern_sidebar::status::Elapsed;
+use tern_core::timestamps::Elapsed;
 use tern_ui::hover_card::{HoverCard, hover_card_on_left};
 
 use super::*;
@@ -84,10 +84,10 @@ impl AgentRow<'_> {
             .and_then(|shell| shell.model_selection.0.get("instanceId")?.as_str());
         let instance = picked
             .or_else(|| record?.provider_instance_id.as_deref())
-            .or_else(|| tern_sidebar::hover_card::instance(self.shell?));
+            .or_else(|| tern_providers_interface::instances::instance(self.shell?));
         instance
             .and_then(|id| {
-                tern_sidebar::hover_card::listed(id, providers)?
+                tern_providers_interface::instances::listed(id, providers)?
                     .driver
                     .as_deref()
             })
@@ -153,7 +153,7 @@ impl AgentRow<'_> {
         }
         match record.origin {
             SubagentOrigin::AppOwned => {
-                Some(tern_composer::command::stop_thread(self.child.clone()))
+                Some(tern_core::command::stop_thread(self.child.clone()))
             }
             SubagentOrigin::ProviderNative
                 if record.status.is_active()

@@ -338,7 +338,9 @@ impl ThreadView {
         }
         self.stopping = true;
         self.command_error = None;
-        cx.emit(ThreadViewEvent::Dispatch(command::stop_thread(thread)));
+        cx.emit(ThreadViewEvent::Dispatch(tern_core::command::stop_thread(
+            thread,
+        )));
         cx.notify();
     }
 

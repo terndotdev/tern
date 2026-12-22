@@ -1,6 +1,6 @@
 [package]
 name = "tern-providers-interface"
-description = "What other features use of the providers: a model a user can pick, the modes it runs in, and whether a provider can run"
+description = "What other features use of the providers: a model a user can pick, the modes it runs in, whether a provider can run, and which one runs a thread"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

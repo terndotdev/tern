@@ -16,6 +16,7 @@ use jiff::Timestamp;
 use tern_protocol::pull_request::ThreadPullRequestLink;
 use tern_protocol::server::ServerProvider;
 use tern_protocol::shell::ThreadShell;
+use tern_providers_interface::instances::{instance, listed};
 
 /// How many pull requests a card lists before it counts the rest,
 /// upstream's `LINKED_ITEMS_PREVIEW_LIMIT`.
@@ -111,23 +112,6 @@ pub fn worktree_name(path: &str) -> Option<&str> {
         .map(str::trim)
         .unwrap_or_default();
     Some(if name.is_empty() { trimmed } else { name })
-}
-
-/// The provider instance that runs `thread`: the one the server says, else
-/// the one its model names.
-pub fn instance(thread: &ThreadShell) -> Option<&str> {
-    thread.provider_instance_id.as_deref().or_else(|| {
-        thread
-            .model_selection
-            .0
-            .get("instanceId")
-            .and_then(|id| id.as_str())
-    })
-}
-
-/// The provider `providers` lists as instance `id`.
-pub fn listed<'a>(id: &str, providers: &'a [ServerProvider]) -> Option<&'a ServerProvider> {
-    providers.iter().find(|provider| provider.instance_id == id)
 }
 
 /// The provider that runs `thread`, when the server lists its instance.

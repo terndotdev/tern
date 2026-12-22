@@ -88,17 +88,6 @@ pub fn set_interaction_mode(thread: ThreadId, current: &str, mode: &str) -> Opti
     })
 }
 
-/// The command that stops what a thread is doing.
-///
-/// The web client sends this when it names no run, on a server that offers it,
-/// as every server at the baseline does.
-pub fn stop_thread(thread: ThreadId) -> Command {
-    Command::ThreadStop {
-        command_id: CommandId(Uuid::new_v4().to_string()),
-        thread_id: thread,
-    }
-}
-
 /// The command that lets a held queue go on.
 pub fn resume_queue(thread: ThreadId) -> Command {
     Command::QueueResume {

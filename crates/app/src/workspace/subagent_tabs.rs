@@ -49,7 +49,7 @@ impl Workspace {
                 let parent = self.selected.clone()?;
                 let (model, _, _) = self.current_settings(&Target::NewSubagent(parent))?;
                 let instance = model.0.get("instanceId")?.as_str()?;
-                tern_sidebar::hover_card::listed(instance, self.providers())?
+                tern_providers_interface::instances::listed(instance, self.providers())?
                     .driver
                     .clone()
             }

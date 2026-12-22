@@ -5,8 +5,8 @@
 
 use gpui_kit::App;
 use tern_core::timestamps::Ago;
+use tern_core::timestamps::Elapsed;
 use tern_l10n::Locale;
-use tern_sidebar::status::Elapsed;
 use tern_sidebar::undo::Action;
 
 /// The sidebar's text in the language the window shows.
