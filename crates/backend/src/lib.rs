@@ -1902,11 +1902,20 @@ async fn older_page(
     thread: &ThreadId,
     cursor: &str,
 ) -> Result<ThreadHistoryPage, String> {
-    let target = format!(
-        "{}/api/orchestration/threads/{}/{THREAD_HISTORY_PATH}",
-        http_origin(&endpoint.origin),
-        thread.as_str(),
-    );
+    let mut target =
+        url::Url::parse(&http_origin(&endpoint.origin)).map_err(|error| error.to_string())?;
+    // A delegated ID can contain literal %3A. The server decodes the segment once.
+    target
+        .path_segments_mut()
+        .map_err(|()| "invalid server origin")?
+        .pop_if_empty()
+        .extend([
+            "api",
+            "orchestration",
+            "threads",
+            thread.as_str(),
+            THREAD_HISTORY_PATH,
+        ]);
     let token = endpoint.bearer_token.clone();
     let cursor = cursor.to_owned();
     // ureq blocks, so the request runs off the runtime's threads.
@@ -1917,7 +1926,7 @@ async fn older_page(
             .build()
             .into();
         let mut response = agent
-            .get(&target)
+            .get(target.as_str())
             .query("cursor", &cursor)
             .header("authorization", &format!("Bearer {token}"))
             .header(
@@ -2289,5 +2298,57 @@ mod startup_tests {
         features.get::<String>().push_str("kept");
         assert_eq!(*features.get::<usize>(), 42);
         assert_eq!(features.get::<String>(), "kept");
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test]
+    async fn older_pages_keep_the_delegated_thread_id() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Endpoint {
+            origin: format!("ws://{}", listener.local_addr().unwrap()),
+            bearer_token: "fake".into(),
+        };
+        let thread = ThreadId("mcp:child%3Aparent/part?#".into());
+        let server = async {
+            for cursor in ["first", "second"] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut lines = BufReader::new(&mut socket).lines();
+                assert_eq!(
+                    lines.next_line().await.unwrap().unwrap(),
+                    format!(
+                        "GET /api/orchestration/threads/mcp:child%253Aparent%2Fpart%3F%23/history?cursor={cursor} HTTP/1.1"
+                    )
+                );
+                while lines
+                    .next_line()
+                    .await
+                    .unwrap()
+                    .is_some_and(|line| !line.is_empty())
+                {}
+                let body = if cursor == "first" {
+                    r#"{"items":[],"nextCursor":"second","hasMoreHistory":true}"#
+                } else {
+                    r#"{"items":[],"nextCursor":null,"hasMoreHistory":false}"#
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        };
+        let client = async {
+            let page = older_page(&endpoint, &thread, "first").await.unwrap();
+            let last = older_page(&endpoint, &thread, &page.next_cursor.unwrap())
+                .await
+                .unwrap();
+            assert!(!last.has_more_history);
+        };
+        tokio::join!(server, client);
     }
 }
