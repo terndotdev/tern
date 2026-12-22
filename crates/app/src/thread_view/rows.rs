@@ -1,12 +1,12 @@
-//! The conversation as rows: messages, plans, and steps of work.
+//! The conversation's rows: when they are read again, the older ones it
+//! loads, and what they ask of the thread view.
+//! `tern_conversation_view::rows` reads them from the thread's work log and
+//! draws them.
 
 use std::ops::Range;
 
-use tern_conversation::markdown::composed_link_labels;
-use tern_conversation::message_context::{answer_text, display_text};
-use tern_conversation::tool_output::ToolInput;
-use tern_conversation_view::{chip_text, sent_images};
-use tern_core::label_text::composed;
+use tern_conversation_view::chip_text;
+use tern_conversation_view::rows::{self, Changes, List, Source};
 
 use super::*;
 
@@ -39,7 +39,10 @@ impl ThreadView {
                 let turns = changes::turns(&projection.checkpoints);
                 changes::after_items(&projection.visible_turn_items, &turns)
             })
-            .unwrap_or_default();
+            .into_iter()
+            .flatten()
+            .map(|(item, turn)| (item, changes_of(turn)))
+            .collect();
         let retry = self
             .thread
             .restart_retry(jiff::Timestamp::now())
@@ -52,7 +55,6 @@ impl ThreadView {
             let pending = self.retrying.as_ref() == Some(&run);
             (notice, StepRetry { run, pending })
         });
-        let mut rows: Vec<Row> = Vec::new();
         let shown_thread = self.shown_thread().cloned();
         let working = self.working();
         let mut entries = tern_conversation::timeline::without_muted(
@@ -104,111 +106,34 @@ impl ThreadView {
                 _ => None,
             }));
         }
-        // What a folded turn changed shows after the rows of its turn that
-        // stay, as it would after its last row.
-        let mut folded: Option<TurnChanges> = None;
-        // The user's message before, for a run of steers that shows one mark.
-        let mut previous_message: Option<(Option<Attribution>, bool)> = None;
-        for shown in shown {
-            let this_message = match &shown {
-                work_log::Row::Message(message) if message.author == Author::User => {
-                    Some((message.attribution, message.steer.is_some()))
-                }
-                _ => None,
-            };
-            let continues = this_message
-                .is_some_and(|this| user_message::continues_steer(previous_message.take(), this));
-            previous_message = this_message;
-            let starts_turn = matches!(
-                &shown,
-                work_log::Row::Turn(_)
-                    | work_log::Row::Working { .. }
-                    | work_log::Row::Message(tern_conversation::Message {
-                        author: Author::User,
-                        ..
-                    })
-            );
-            if starts_turn && let Some(turn) = folded.take() {
-                rows.push(changes_row(turn));
-            }
-            let summary = row_ids(&shown).find_map(|id| summaries.get(id)).cloned();
-            let fold = matches!(&shown, work_log::Row::Turn(turn) if !turn.open);
-            let built = row(
-                self.rows.get(rows.len()),
-                shown,
-                &rewinds,
-                &closing,
-                &mcp_notices,
-                retry.as_ref(),
-                self.locale,
-            );
-            let mut built = with_live_output(built, &self.live_output);
-            if continues && let Row::Message { steer, .. } = &mut built {
-                *steer = None;
-            }
-            rows.push(built);
-            match summary {
-                Some(turn) if fold => folded = Some(turn),
-                Some(turn) => rows.push(changes_row(turn)),
-                None => {}
-            }
-        }
-        if let Some(turn) = folded {
-            rows.push(changes_row(turn));
-        }
-        // The approvals the provider waits on end the conversation, as
-        // upstream's pending approval rows; their steps are left out above.
-        rows.extend(
-            self.thread
-                .pending_approvals(self.locale)
-                .into_iter()
-                .map(|approval| Row::Approval {
-                    id: SharedString::from(format!("approval-{}", approval.request_id.0)),
-                    request: approval.request_id.clone(),
-                    kind: approval.kind,
-                    prompt: approval
-                        .prompt
-                        .map(|prompt| SharedString::from(prompt.to_owned())),
-                    server: approval.server,
-                    reason: approval
-                        .reason
-                        .map(|reason| SharedString::from(reason.to_owned())),
-                    options: approval.options,
-                    can_respond: approval.can_respond,
-                }),
-        );
         let has_queue = self.has_queued_rows();
-        rows.extend(has_queue.then_some(Row::Queue));
-        let rows: Rc<[Row]> = rows.into();
-
-        let unchanged = self
-            .rows
-            .iter()
-            .zip(rows.iter())
-            .take_while(|(old, new)| old == new)
-            .count();
-        let (old, new) = (self.rows.len(), rows.len());
-        // The rows at the end that are still there, and of those the ones
-        // that did not change. Older rows that land before them are then a
-        // splice at the top, which keeps the rows on screen in place.
-        let kept: Vec<bool> = self.rows[unchanged..]
-            .iter()
-            .rev()
-            .zip(rows[unchanged..].iter().rev())
-            .map_while(|(old, new)| (old.id() == new.id()).then_some(old == new))
-            .collect();
-        let kept_tail = kept.len();
-        let same_tail = kept.iter().take_while(|same| **same).count();
+        let rows: Rc<[Row]> = rows::build::<Self>(
+            shown,
+            Source {
+                old: &self.rows,
+                rewinds: &rewinds,
+                closing: &closing,
+                notices: &mcp_notices,
+                retry: retry.as_ref(),
+                live: &self.live_output,
+                changes: &summaries,
+                approvals: self.thread.pending_approvals(self.locale),
+                queue: has_queue,
+                locale: self.locale,
+            },
+        )
+        .into();
+        let new = rows.len();
+        let relayout = rows::relayout(&self.rows, &rows);
         self.rows = rows;
-        self.keep_texts(cx);
+        self.texts.keep(&self.rows, cx);
         self.scroller.update(cx, |scroller, cx| {
-            if old != new || kept_tail != new - unchanged {
-                scroller.splice(unchanged..old - kept_tail, new - unchanged - kept_tail, cx);
+            if let Some((gone, count)) = relayout.spliced {
+                scroller.splice(gone, count, cx);
             }
             // Rows that only changed keep their place and get a new height.
-            let changed = new - kept_tail..new - same_tail;
-            if !changed.is_empty() {
-                scroller.remeasure_items(changed, cx);
+            if let Some(resized) = relayout.resized {
+                scroller.remeasure_items(resized, cx);
             }
             // The footer's contents come from the current queue and outbox.
             if has_queue {
@@ -299,38 +224,6 @@ impl ThreadView {
             cx.set_global(McpSignIns(notices.clone()));
         }
         notices
-    }
-
-    /// Keeps a parsed text for each answer and plan in the rows and lets go
-    /// of those whose rows are gone. A text that changed, as an answer does
-    /// while it streams, is handed to its parsed text, which parses only what
-    /// was added when the text grew.
-    fn keep_texts(&mut self, cx: &mut Context<Self>) {
-        let mut texts = self.texts.borrow_mut();
-        let mut kept = HashMap::with_capacity(texts.len());
-        for row in self.rows.iter() {
-            let (id, text) = match row {
-                Row::Message {
-                    id,
-                    author: Author::Assistant,
-                    text,
-                    ..
-                } => (id, text),
-                Row::Plan { id, markdown } => (id, markdown),
-                _ => continue,
-            };
-            let state = match texts.remove(id) {
-                Some((given, state)) => {
-                    if given != *text {
-                        state.update(cx, |state, cx| state.set_text(text, cx));
-                    }
-                    state
-                }
-                None => cx.new(|cx| base::text::TextViewState::markdown(text, cx)),
-            };
-            kept.insert(id.clone(), (text.clone(), state));
-        }
-        *texts = kept;
     }
 
     /// Asks for the page before the loaded rows once the user has scrolled
@@ -447,9 +340,7 @@ impl ThreadView {
         if self.open.as_ref() != Some(thread) {
             return;
         }
-        let (output, text) = self.live_output.entry(item).or_default();
-        output.apply(frame);
-        *text = CommandText::new(SharedString::default(), output);
+        self.live_output.apply(item, frame);
         self.set_rows(cx);
         cx.notify();
     }
@@ -494,44 +385,20 @@ impl ThreadView {
     }
 
     pub(super) fn render_conversation(&self, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.rows.clone();
-        let expanded = self.expanded.clone();
-        let view = cx.weak_entity();
-        let images = self.sent_images.clone();
-        let width = column_width(cx);
-        let heights = self.message_heights.clone();
-        let paint = self.find_paint(cx);
-        let scroller_state = self.scroller.clone();
         // The list asks only for rows it was told about, and `set_rows` tells it
         // in the same update that replaces `rows`. The list spans the main
-        // area and each row is centered, with the kit's scrollbar at its edge.
-        let scroller = Scroller::new(
-            "conversation",
-            self.scroller.clone(),
-            move |index, window, cx| {
-                // The selected match scrolls into its row once the list has
-                // brought the row into view.
-                let positioning = scroller_state.read(cx).is_positioning();
-                let marks =
-                    paint
-                        .as_ref()
-                        .zip(rows[index].searched())
-                        .and_then(|(paint, drawn)| {
-                            paint.marks(rows[index].id(), drawn, positioning, window, cx)
-                        });
-                let draw = RowDraw {
-                    expanded: &expanded,
-                    heights: &heights,
-                    view: &view,
-                    images: &images,
-                };
-                in_lane(
-                    render_row(index, &rows[index], &draw, marks.as_ref(), window, cx),
-                    width,
-                )
-                .pb(row_gap(&rows[index], rows.get(index + 1)))
-                .into_any_element()
+        // area and each row is centered in it.
+        let scroller = rows::list(
+            List {
+                rows: self.rows.clone(),
+                scroller: self.scroller.clone(),
+                expanded: self.expanded.clone(),
+                heights: self.message_heights.clone(),
+                images: self.sent_images.clone(),
+                find: self.find_paint(cx),
+                width: column_width(cx),
             },
+            cx.weak_entity(),
         )
         .size_full();
         let this = cx.entity();
@@ -563,42 +430,9 @@ impl older::Host for ThreadView {
     }
 }
 
-/// The room under a row, as upstream's timeline gives each kind: steps sit
-/// close together, and the last before something else keeps `pb-2` under it.
-fn row_gap(row: &Row, next: Option<&Row>) -> Pixels {
-    match row {
-        // Upstream's `pb-4` under the user's message and its actions, and
-        // `pb-2` under the assistant's.
-        Row::Message {
-            author: Author::User,
-            ..
-        } => px(16.),
-        Row::Message { .. } => px(8.),
-        Row::Plan { .. } | Row::Page { .. } => px(16.),
-        Row::Approval { .. } => px(8.),
-        Row::Queue => px(0.),
-        Row::Changes { .. } => px(12.),
-        Row::Turn { .. } | Row::Working { .. } => px(6.),
-        Row::Work(_) if matches!(next, Some(Row::Work(_))) => px(0.),
-        Row::Work(_) => px(8.),
-    }
-}
-
-/// The turn items a row stands for: those it draws, or those a folded turn
-/// hides.
-fn row_ids<'a>(row: &work_log::Row<'a>) -> impl Iterator<Item = &'a TurnItemId> {
-    let ids: Vec<&'a TurnItemId> = match row {
-        work_log::Row::Message(message) => vec![message.id],
-        work_log::Row::Plan { id, .. } | work_log::Row::Page { id, .. } => vec![*id],
-        work_log::Row::Work(group) => group.steps.iter().map(|step| step.id).collect(),
-        work_log::Row::Turn(turn) if !turn.open => turn.hidden.clone(),
-        work_log::Row::Turn(_) | work_log::Row::Working { .. } => Vec::new(),
-    };
-    ids.into_iter()
-}
-
-fn changes_row(turn: TurnChanges) -> Row {
-    Row::Changes {
+/// What a turn changed, for the card after its last row.
+fn changes_of(turn: TurnChanges) -> Changes {
+    Changes {
         id: format!("changes-{}", turn.run_id).into(),
         turn_count: turn.turn_count,
         files: turn.files,
@@ -607,294 +441,21 @@ fn changes_row(turn: TurnChanges) -> Row {
     }
 }
 
-/// `row` with the streamed output of its running commands. A finished command
-/// shows what the server keeps instead, once fetched.
-pub(super) fn with_live_output(
-    row: Row,
-    live: &HashMap<TurnItemId, (CommandOutput, CommandText)>,
-) -> Row {
-    let Row::Work(group) = &row else {
-        return row;
-    };
-    let streamed = |step: &Step| {
-        live.get(&TurnItemId(step.id.to_string()))
-            .map(|(_, text)| text)
-    };
-    if !group.steps.iter().any(|step| {
-        matches!(step.detail, Some(StepDetail::Command { output: None, .. }))
-            && streamed(step).is_some()
-    }) {
-        return row;
+/// What the rows ask of the thread view beyond what each kind asks.
+impl rows::Host for ThreadView {
+    fn render_queue(&self, view: &Entity<Self>, window: &Window, cx: &App) -> AnyElement {
+        self.render_queued(view, window, cx)
     }
-    Row::Work(Group {
-        steps: group
-            .steps
-            .iter()
-            .map(|step| match (&step.detail, streamed(step)) {
-                (
-                    Some(StepDetail::Command {
-                        input,
-                        output: None,
-                    }),
-                    Some(output),
-                ) if !output.text.is_empty() => Step {
-                    detail: Some(StepDetail::Command {
-                        input: input.clone(),
-                        output: Some(output.clone()),
-                    }),
-                    ..step.clone()
-                },
-                _ => step.clone(),
-            })
-            .collect(),
-        ..group.clone()
-    })
-}
 
-/// The row for `shown`, reusing what `old` already holds of it.
-pub(super) fn row(
-    old: Option<&Row>,
-    shown: work_log::Row<'_>,
-    rewinds: &std::collections::HashMap<&TurnItemId, u64>,
-    closing: &HashSet<&TurnItemId>,
-    notices: &Notices,
-    retry: Option<&(TurnItemId, StepRetry)>,
-    locale: Locale,
-) -> Row {
-    match shown {
-        work_log::Row::Message(message) => {
-            let rewind = rewinds.get(message.id).copied();
-            let old_text = match old {
-                Some(Row::Message { id, text, .. }) if id.as_ref() == message.id.as_str() => {
-                    Some(text)
-                }
-                _ => None,
-            };
-            let chips = match message.author {
-                Author::User => chip_text::chip_text::<ThreadView>(
-                    message.text,
-                    message.context,
-                    &message.attachments,
-                    locale,
-                ),
-                Author::Assistant => None,
-            };
-            Row::Message {
-                id: share(old.map(Row::id), message.id.as_str()),
-                author: message.author,
-                text: match message.author {
-                    Author::User => share(old_text, &display_text(message.text)),
-                    Author::Assistant => share(old_text, &answer_text(message.text)),
-                },
-                streaming: message.streaming,
-                attachments: {
-                    // A file its chip stands for shows there, as upstream's.
-                    let chipped: Vec<&str> = chips
-                        .iter()
-                        .flat_map(|chips| chips.attachments())
-                        .map(SharedString::as_ref)
-                        .collect();
-                    let files: Vec<&str> = message
-                        .attachments
-                        .iter()
-                        .filter(|sent| !sent.image && !chipped.contains(&sent.id))
-                        .map(|sent| sent.name)
-                        .collect();
-                    (!files.is_empty()).then(|| {
-                        (conversation_text::text(locale).attached)(&composed(&files.join(", ")))
-                            .into()
-                    })
-                },
-                images: message
-                    .attachments
-                    .iter()
-                    .filter(|sent| sent.image)
-                    .map(|sent| attach::SentImageRef {
-                        id: sent.id.to_owned().into(),
-                        name: sent.name.to_owned().into(),
-                    })
-                    .collect(),
-                fork: message
-                    .fork
-                    .map(|(thread, run)| (thread.clone(), run.clone())),
-                unfinished: message.unfinished,
-                rewind,
-                time: message
-                    .updated_at
-                    .filter(|_| !message.streaming)
-                    .and_then(|at| timestamps::day_aware_now(at, locale))
-                    .map(SharedString::from),
-                scheduled_task: message.scheduled_task.cloned(),
-                attribution: message.attribution,
-                sender: message.sender.map(|sender| {
-                    (
-                        sender.thread.clone(),
-                        sender
-                            .title
-                            .map(|title| SharedString::from(title.to_owned())),
-                        sender.linked,
-                    )
-                }),
-                steer: message.steer,
-                closing: closing.contains(message.id),
-                chips,
-            }
-        }
-        work_log::Row::Plan { id, markdown } => {
-            let old_markdown = match old {
-                Some(Row::Plan { markdown, .. }) => Some(markdown),
-                _ => None,
-            };
-            Row::Plan {
-                id: share(old.map(Row::id), id.as_str()),
-                markdown: share(old_markdown, &composed_link_labels(markdown)),
-            }
-        }
-        work_log::Row::Page { id, page } => Row::Page {
-            id: share(old.map(Row::id), id.as_str()),
-            attachment: page.attachment.to_owned().into(),
-            title: composed(page.title).into(),
-            height: page.height,
-        },
-        work_log::Row::Turn(turn) => {
-            let id = format!("turn-{}", turn.key);
-            Row::Turn {
-                id: share(old.map(Row::id), &id),
-                key: turn.key.into(),
-                label: turn.label.into(),
-                open: turn.open,
-            }
-        }
-        work_log::Row::Working { since } => Row::Working {
-            since: since.map(|since| SharedString::from(since.to_owned())),
-        },
-        work_log::Row::Work(group) => {
-            let group_id = group.id().as_str().to_owned();
-            let old = match old {
-                Some(Row::Work(old)) if old.id.as_ref() == group.id().as_str() => Some(old),
-                _ => None,
-            };
-            let old_steps = old.map(|old| &old.steps[..]).unwrap_or_default();
-            let steps: Rc<[Step]> = group
-                .steps
-                .iter()
-                .enumerate()
-                .map(|(index, work)| step(old_steps.get(index), work, notices, retry))
-                .collect();
-            let steps = match old {
-                Some(old) if old.steps == steps => old.steps.clone(),
-                _ => steps,
-            };
-            let shape = match group.shape {
-                work_log::Shape::Single => GroupShape::Single,
-                work_log::Shape::Summary(summary) => GroupShape::Summary {
-                    text: summary.text.into(),
-                    failed: summary.failed,
-                    action: summary.action,
-                },
-                work_log::Shape::Live {
-                    label,
-                    action,
-                    running,
-                } => GroupShape::Live {
-                    label: label.into(),
-                    action,
-                    running,
-                },
-            };
-            let images: Rc<[SharedString]> = group
-                .images
-                .iter()
-                .map(|path| SharedString::from((*path).to_owned()))
-                .collect();
-            Row::Work(Group {
-                id: share(old.map(|old| &old.id), &group_id),
-                steps,
-                shape,
-                open: group.open,
-                images: match old {
-                    Some(old) if old.images == images => old.images.clone(),
-                    _ => images,
-                },
-            })
-        }
-    }
-}
-
-pub(super) fn step(
-    old: Option<&Step>,
-    work: &Work<'_>,
-    notices: &Notices,
-    retry: Option<&(TurnItemId, StepRetry)>,
-) -> Step {
-    let old = old.filter(|old| old.id.as_ref() == work.id.as_str());
-    let old_detail = old.and_then(|old| match &old.detail {
-        Some(
-            StepDetail::Text(text)
-            | StepDetail::Code(text)
-            | StepDetail::Diff(text)
-            | StepDetail::Lines(text)
-            | StepDetail::Command { input: text, .. },
-        ) => Some(text),
-        Some(StepDetail::Tool { .. }) | None => None,
-    });
-    let old_output = old.and_then(|old| match &old.detail {
-        Some(StepDetail::Command { output, .. }) => output.as_ref(),
-        _ => None,
-    });
-    Step {
-        id: share(old.map(|old| &old.id), work.id.as_str()),
-        label: share(old.map(|old| &old.label), &work.label),
-        action: work.action,
-        failed: work.failed,
-        detail: work.detail.clone().map(|detail| match detail {
-            Detail::Text(text) => StepDetail::Text(share(old_detail, text)),
-            Detail::Code(text) => StepDetail::Code(share(old_detail, text)),
-            Detail::Diff(text) => StepDetail::Diff(share(old_detail, text)),
-            Detail::Command { input, output } => StepDetail::Command {
-                input: share(old_detail, input),
-                output: debug_output()
-                    .or(output)
-                    .map(|output| CommandText::finished(old_output, output)),
-            },
-            Detail::Tool { input, output, app } => StepDetail::Tool {
-                input: match input {
-                    ToolInput::None => StepInput::None,
-                    ToolInput::Text(text) => StepInput::Text(text.into()),
-                    ToolInput::Fields(fields) => StepInput::Fields(
-                        fields
-                            .into_iter()
-                            .map(|(key, value)| (key.into(), value.into()))
-                            .collect(),
-                    ),
-                },
-                output: output.map(SharedString::from),
-                app,
-            },
-            Detail::Lines(lines) => StepDetail::Lines(share(old_detail, &lines)),
-        }),
-        fetch: work.fetch,
-        status: work.status,
-        tone: work.tone,
-        server: work
-            .server
-            .map(|server| share(old.and_then(|old| old.server.as_ref()), server)),
-        usage_limit: work.run.filter(|_| work.usage_limit).cloned(),
-        sign_in: work.sign_in.map(|notice| StepSignIn {
-            target: McpSignInStartInput {
-                thread_id: notice.thread.clone(),
-                provider_thread_id: notice.provider_thread.clone(),
-                server: notice.server.to_owned(),
-            },
-            notice_at: notice.at.map(str::to_owned),
-            state: notices.state(notice.thread, notice.server, notice.at),
-        }),
-        mute: work
-            .startup
-            .map(|notice| (notice.server.clone().into(), notice.failure)),
-        retry: retry
-            .filter(|(notice, _)| notice == work.id)
-            .map(|(_, retry)| retry.clone()),
+    fn render_page(
+        &self,
+        attachment: &SharedString,
+        title: &SharedString,
+        height: f32,
+        view: &Entity<Self>,
+        cx: &App,
+    ) -> AnyElement {
+        ThreadView::render_page(self, attachment, title, height, view, cx)
     }
 }
 
@@ -951,8 +512,7 @@ impl answers::Host for ThreadView {
     }
 
     fn kept_text(&self, id: &SharedString) -> Option<Entity<base::text::TextViewState>> {
-        let texts = self.texts.borrow();
-        texts.get(id).map(|(_, state)| state.clone())
+        self.texts.get(id)
     }
 
     fn run_in_terminal(&mut self, command: String, cx: &mut Context<Self>) {
@@ -1087,183 +647,6 @@ impl chip_text::Host for ThreadView {
     fn size_label(bytes: u64, locale: Locale) -> String {
         tern_composer::attachments::format_size(bytes, locale)
     }
-}
-
-/// Shared state each row reads while drawing.
-pub(super) struct RowDraw<'a> {
-    pub expanded: &'a HashSet<SharedString>,
-    pub heights: &'a Rc<RefCell<HashMap<SharedString, f32>>>,
-    pub view: &'a WeakEntity<ThreadView>,
-    pub images: &'a attach::SentImages,
-}
-
-fn render_row(
-    index: usize,
-    row: &Row,
-    draw: &RowDraw<'_>,
-    marks: Option<&RowMarks>,
-    window: &Window,
-    cx: &App,
-) -> AnyElement {
-    let RowDraw {
-        expanded,
-        heights,
-        view,
-        images,
-    } = *draw;
-    match row {
-        Row::Queue => view
-            .upgrade()
-            .map(|view| view.read(cx).render_queued(&view, window, cx))
-            .unwrap_or_else(|| div().into_any_element()),
-        Row::Page {
-            attachment,
-            title,
-            height,
-            ..
-        } => view
-            .upgrade()
-            .map(|view| {
-                view.read(cx)
-                    .render_page(attachment, title, *height, &view, cx)
-            })
-            .unwrap_or_else(|| div().into_any_element()),
-        Row::Message {
-            id,
-            author,
-            text,
-            chips,
-            streaming,
-            attachments,
-            images: sent,
-            fork,
-            unfinished,
-            rewind,
-            time,
-            scheduled_task,
-            attribution,
-            sender,
-            steer,
-            closing,
-        } => {
-            let target = message_menu::MessageTarget {
-                author: *author,
-                text: text.clone(),
-                fork: fork.clone(),
-                rewind: *rewind,
-            };
-            let message = match author {
-                // The user's words are shown as typed, not read as Markdown.
-                Author::User => user_messages::message(
-                    user_messages::UserMessage {
-                        index,
-                        id,
-                        text,
-                        streaming: *streaming,
-                        attachments,
-                        rewind: *rewind,
-                        time,
-                        scheduled_task: scheduled_task.as_ref(),
-                        attribution: *attribution,
-                        sender,
-                        steer: *steer,
-                        chips: chips.as_ref().map(|chips| {
-                            Box::new(move |cx: &App| {
-                                chip_text::chip_text_view(
-                                    id,
-                                    chips,
-                                    sent,
-                                    images,
-                                    view,
-                                    marks.and_then(|marks| marks.text.as_ref()),
-                                    cx,
-                                )
-                            }) as Box<dyn FnOnce(&App) -> AnyElement>
-                        }),
-                        images: (!sent.is_empty()).then(|| {
-                            Box::new(move |has_bubble, cx: &App| {
-                                sent_images::sent_images(id, sent, images, has_bubble, view, cx)
-                            })
-                                as Box<dyn FnOnce(bool, &App) -> AnyElement>
-                        }),
-                    },
-                    expanded,
-                    heights,
-                    view,
-                    marks,
-                    cx,
-                ),
-                Author::Assistant => answers::answer(
-                    answers::Answer {
-                        id,
-                        text,
-                        streaming: *streaming,
-                        fork,
-                        unfinished: *unfinished,
-                        time,
-                        closing: *closing,
-                    },
-                    view,
-                    marks,
-                    cx,
-                ),
-            };
-            message_menu::with_menu(message, id, target, view)
-        }
-        Row::Plan { id, markdown: text } => answers::plan(id, text, view, marks, cx),
-        Row::Changes {
-            id,
-            turn_count,
-            files,
-            additions,
-            deletions,
-        } => changes_card::card(id, *turn_count, *files, *additions, *deletions, view, cx),
-        Row::Work(group) => steps::render_group(index, group, expanded, view, cx),
-        Row::Approval {
-            request,
-            kind,
-            prompt,
-            server,
-            reason,
-            options,
-            can_respond,
-            ..
-        } => approvals::approval_row(
-            index,
-            request,
-            *kind,
-            prompt.as_ref(),
-            *server,
-            reason.as_ref(),
-            options,
-            *can_respond,
-            view,
-            cx,
-        ),
-        Row::Turn {
-            key, label, open, ..
-        } => turns::turn_line(key, label, *open, view, cx),
-        Row::Working { since } => turns::working_line(since.as_ref(), view, cx),
-    }
-}
-
-/// In a debug build, `TERN_DEBUG_COMMAND_OUTPUT` names a file of recorded
-/// output that every finished command shows in place of its own, to check how
-/// output is drawn.
-#[cfg(debug_assertions)]
-fn debug_output() -> Option<&'static str> {
-    static OUTPUT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    OUTPUT
-        .get_or_init(|| {
-            let path = std::env::var_os("TERN_DEBUG_COMMAND_OUTPUT")?;
-            std::fs::read_to_string(path).ok()
-        })
-        .as_deref()
-}
-
-#[cfg(not(debug_assertions))]
-fn debug_output() -> Option<&'static str> {
-    None
 }
 
 /// Made-up MCP rows for a debug build run with `TERN_DEBUG_MCP` set, after

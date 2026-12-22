@@ -7,7 +7,7 @@
 //! the whole thread.
 
 use tern_conversation::find::Hit;
-use tern_conversation_view::find::{self, Drawn, Find, FindPaint};
+use tern_conversation_view::find::{self, Find, FindPaint};
 use tern_notifications_view::toast;
 use tern_protocol::ids::MessageId;
 use tern_protocol::thread::TurnItemContent;
@@ -266,21 +266,5 @@ impl find::Host for ThreadView {
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         ThreadView::close_find(self, window, cx);
-    }
-}
-
-impl Row {
-    /// What the row draws its text from, for a row find searches.
-    pub(super) fn searched(&self) -> Option<Drawn<'_>> {
-        match self {
-            Self::Message {
-                author: Author::User,
-                chips,
-                ..
-            } => Some(chips.as_ref().map_or(Drawn::Typed, Drawn::Chips)),
-            Self::Message { text, .. } => Some(Drawn::Markdown(text)),
-            Self::Plan { markdown, .. } => Some(Drawn::Markdown(markdown)),
-            _ => None,
-        }
     }
 }
