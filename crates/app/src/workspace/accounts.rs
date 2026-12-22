@@ -441,13 +441,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.claude.busy = false;
                 if let Some(current) = &this.claude.list {
-                    for account in &mut list.accounts {
-                        if let Some(prior) = current.get(&account.id) {
-                            // Readings that came in while the step ran.
-                            account.merge_limits(prior);
-                            account.merge_comparison(prior);
-                        }
-                    }
+                    list.keep_readings(current);
                 }
                 this.claude.list = Some(list);
                 match result {
@@ -1304,23 +1298,10 @@ impl Workspace {
             return;
         }
         if let (Some(id), Some(list)) = (self.claude.signed_in.clone(), self.claude.list.as_mut())
-            && list.get(&id).is_some()
+            && let Some(reading) = list.record_reading(&id, &fresh, comparison.as_ref())
         {
-            let mut changed = false;
-            for limits in &fresh {
-                changed |= list.record(&id, limits);
-            }
-            if let Some(comparison) = comparison {
-                changed |= list.record_comparison(&id, &comparison);
-            }
-            if changed && let Some(reading) = list.get(&id).cloned() {
-                Self::save_account_update(
-                    self.claude.signed_in.clone(),
-                    move || store::save_usage(&reading),
-                    cx,
-                );
-                self.show_accounts(cx);
-            }
+            Self::save_account_update(Some(id), move || store::save_usage(&reading), cx);
+            self.show_accounts(cx);
         }
         let seen = self.limit_seen(from, cx);
         if let Some(line) = self.claude.switching.limits_arrived(&fresh, seen, now) {
