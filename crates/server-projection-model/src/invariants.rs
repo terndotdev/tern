@@ -2,6 +2,7 @@
 //! failure names the input and runs again the same way.
 
 mod bounded;
+mod enrich;
 mod history;
 mod identity;
 mod js;
