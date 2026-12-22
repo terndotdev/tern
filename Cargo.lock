@@ -8207,7 +8207,6 @@ dependencies = [
  "sysinfo 0.40.5",
  "tempfile",
  "tern-backend",
- "tern-command-output",
  "tern-composer",
  "tern-composer-view",
  "tern-connections",

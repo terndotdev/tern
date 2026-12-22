@@ -1,0 +1,431 @@
+//! The conversation as rows: messages, plans, pages, the steps between them,
+//! what each turn changed, the approvals the provider waits on and the
+//! queue. [`build`] reads them from the conversation, [`list`] draws them,
+//! and [`relayout`] says which of them the list lays out again. The thread
+//! view keeps the conversation and what is open, and answers what the rows
+//! ask through [`Host`].
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use gpui_kit::component::h_flex;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use tern_conversation::Author;
+use tern_conversation::user_message::{Attribution, SteerMark};
+use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId};
+use tern_protocol::thread::{ApprovalOption, RuntimeRequestKind};
+use tern_ui::scroller::{Scroller, ScrollerState};
+
+use crate::chip_text::ChipText;
+use crate::find::{Drawn, FindPaint};
+use crate::find_marks::RowMarks;
+use crate::images::{SentImageRef, SentImages};
+use crate::steps::Group;
+use crate::{
+    answers, approvals, changes, chip_text, message_menu, sent_images, steps, turns, user_messages,
+};
+
+mod build;
+mod relayout;
+mod texts;
+
+pub use build::{LiveOutput, Source, build};
+pub use relayout::{Relayout, relayout};
+pub use texts::Texts;
+
+/// The view the rows show in: it answers what each kind of row asks, and it
+/// draws the two rows that hold more than their own data.
+pub trait Host:
+    approvals::Host + changes::Host + chip_text::Host + message_menu::Host + steps::Host + turns::Host
+{
+    /// The queued messages after the conversation. `view` is this view.
+    fn render_queue(&self, view: &Entity<Self>, window: &Window, cx: &App) -> AnyElement;
+
+    /// The page an agent shows that the attachment `attachment` holds,
+    /// `height` tall until it is measured. `view` is this view.
+    fn render_page(
+        &self,
+        attachment: &SharedString,
+        title: &SharedString,
+        height: f32,
+        view: &Entity<Self>,
+        cx: &App,
+    ) -> AnyElement;
+}
+
+/// One entry of the conversation as the list draws it. Texts are shared
+/// strings, so drawing a frame copies none, and a row that did not change is
+/// reused as it was.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Row {
+    Message {
+        id: SharedString,
+        author: Author,
+        text: SharedString,
+        /// For a user message whose context links show as chips, its text
+        /// with them.
+        chips: Option<ChipText>,
+        streaming: bool,
+        /// The names of the files that came with it, less those its chips
+        /// stand for.
+        attachments: Option<SharedString>,
+        /// The images that came with it.
+        images: Rc<[SentImageRef]>,
+        /// Where a fork from it starts, for a finished answer.
+        fork: Option<(ThreadId, RunId)>,
+        /// For an answer that did not complete, its status.
+        unfinished: Option<&'static str>,
+        /// For a user message, the turn count a rewind to before it goes to.
+        rewind: Option<u64>,
+        /// When it last changed, once it stopped streaming.
+        time: Option<SharedString>,
+        /// For a user message a schedule sent, its task.
+        scheduled_task: Option<ScheduledTaskId>,
+        /// For a user message, who sent it when it was not the user.
+        attribution: Option<Attribution>,
+        /// For a message an agent sent: its thread, the title the message
+        /// carries, and whether it is on a linked server.
+        sender: Option<(ThreadId, Option<SharedString>, bool)>,
+        /// For a message that steered a running turn, its mark, unless the
+        /// steer before it already shows one.
+        steer: Option<SteerMark>,
+        /// For an answer, whether it closes its response, the only answer
+        /// that shows its actions and time.
+        closing: bool,
+    },
+    Plan {
+        id: SharedString,
+        markdown: SharedString,
+    },
+    /// A page the agent shows.
+    Page {
+        id: SharedString,
+        /// The attachment that holds it.
+        attachment: SharedString,
+        title: SharedString,
+        /// How tall it is until it is measured.
+        height: f32,
+    },
+    /// A finished turn's work, folded under one line that says how long it
+    /// took.
+    Turn {
+        id: SharedString,
+        /// Names the turn for whether it is open.
+        key: SharedString,
+        label: SharedString,
+        open: bool,
+    },
+    /// Steps the agent took between two messages.
+    Work(Group),
+    /// At the top of the turn under way: how long it has worked, from
+    /// `since`.
+    Working { since: Option<SharedString> },
+    /// An approval the provider waits on, at the end of the conversation,
+    /// as upstream's pending approval row.
+    Approval {
+        id: SharedString,
+        request: RuntimeRequestId,
+        kind: RuntimeRequestKind,
+        /// What it asks to do, such as the command to run.
+        prompt: Option<SharedString>,
+        /// The name beside `prompt` when the tool is tern's own.
+        server: Option<&'static str>,
+        reason: Option<SharedString>,
+        options: Vec<ApprovalOption>,
+        can_respond: bool,
+    },
+    /// The queued runs and their controls, after the conversation.
+    Queue,
+    /// What a turn changed in the files, after its last row.
+    Changes(Changes),
+}
+
+/// What a turn changed in the files, as its card counts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changes {
+    pub id: SharedString,
+    pub turn_count: u64,
+    pub files: u64,
+    pub additions: u64,
+    pub deletions: u64,
+}
+
+impl Row {
+    /// Identifies the row across updates, as the id of its first item.
+    pub fn id(&self) -> &SharedString {
+        static WORKING: SharedString = SharedString::new_static("working");
+        static QUEUE: SharedString = SharedString::new_static("queued-runs-footer");
+        match self {
+            Self::Message { id, .. }
+            | Self::Plan { id, .. }
+            | Self::Page { id, .. }
+            | Self::Changes(Changes { id, .. })
+            | Self::Approval { id, .. }
+            | Self::Turn { id, .. } => id,
+            Self::Work(group) => &group.id,
+            Self::Working { .. } => &WORKING,
+            Self::Queue => &QUEUE,
+        }
+    }
+
+    /// What the row draws its text from, for a row find searches.
+    fn searched(&self) -> Option<Drawn<'_>> {
+        match self {
+            Self::Message {
+                author: Author::User,
+                chips,
+                ..
+            } => Some(chips.as_ref().map_or(Drawn::Typed, Drawn::Chips)),
+            Self::Message { text, .. } => Some(Drawn::Markdown(text)),
+            Self::Plan { markdown, .. } => Some(Drawn::Markdown(markdown)),
+            _ => None,
+        }
+    }
+
+    /// The room under the row, as upstream's timeline gives each kind: steps sit
+    /// close together, and the last before something else keeps `pb-2` under it.
+    fn gap(&self, next: Option<&Row>) -> Pixels {
+        match self {
+            // Upstream's `pb-4` under the user's message and its actions, and
+            // `pb-2` under the assistant's.
+            Self::Message {
+                author: Author::User,
+                ..
+            } => px(16.),
+            Self::Message { .. } => px(8.),
+            Self::Plan { .. } | Self::Page { .. } => px(16.),
+            Self::Approval { .. } => px(8.),
+            Self::Queue => px(0.),
+            Self::Changes(_) => px(12.),
+            Self::Turn { .. } | Self::Working { .. } => px(6.),
+            Self::Work(_) if matches!(next, Some(Self::Work(_))) => px(0.),
+            Self::Work(_) => px(8.),
+        }
+    }
+}
+
+/// What the list of rows draws.
+pub struct List {
+    pub rows: Rc<[Row]>,
+    /// The list's state, which knows how many `rows` there are.
+    pub scroller: Entity<ScrollerState>,
+    /// The steps and messages opened, by their ids.
+    pub expanded: Rc<HashSet<SharedString>>,
+    /// How tall each user message's text is, unfolded, by row.
+    pub heights: Rc<RefCell<HashMap<SharedString, f32>>>,
+    /// The images the messages carry, as fetched.
+    pub images: SentImages,
+    /// What find marks, while it has a query.
+    pub find: Option<Rc<FindPaint>>,
+    /// The widest a row grows, or `None` for the whole width.
+    pub width: Option<Pixels>,
+}
+
+/// The conversation's rows in a list that scrolls, each centered in its
+/// lane, with the kit's scrollbar at the edge. `view` is the view they show
+/// in.
+pub fn list<V: Host>(list: List, view: WeakEntity<V>) -> Scroller {
+    let List {
+        rows,
+        scroller,
+        expanded,
+        heights,
+        images,
+        find,
+        width,
+    } = list;
+    let state = scroller.clone();
+    Scroller::new("conversation", scroller, move |index, window, cx| {
+        // The selected match scrolls into its row once the list has
+        // brought the row into view.
+        let positioning = state.read(cx).is_positioning();
+        let marks = find
+            .as_ref()
+            .zip(rows[index].searched())
+            .and_then(|(find, drawn)| find.marks(rows[index].id(), drawn, positioning, window, cx));
+        let draw = RowDraw {
+            expanded: &expanded,
+            heights: &heights,
+            view: &view,
+            images: &images,
+        };
+        in_lane(
+            render_row(index, &rows[index], &draw, marks.as_ref(), window, cx),
+            width,
+        )
+        .pb(rows[index].gap(rows.get(index + 1)))
+        .into_any_element()
+    })
+}
+
+/// `content` centered in a column at most `width` wide, as upstream's chat
+/// lane, so lines stay short enough to read on a wide window.
+pub fn in_lane(content: impl IntoElement, width: Option<Pixels>) -> Div {
+    h_flex().w_full().justify_center().child(
+        div()
+            .w_full()
+            .min_w_0()
+            .when_some(width, |this, width| this.max_w(width))
+            .child(content),
+    )
+}
+
+/// Shared state each row reads while drawing.
+struct RowDraw<'a, V> {
+    expanded: &'a HashSet<SharedString>,
+    heights: &'a Rc<RefCell<HashMap<SharedString, f32>>>,
+    view: &'a WeakEntity<V>,
+    images: &'a SentImages,
+}
+
+fn render_row<V: Host>(
+    index: usize,
+    row: &Row,
+    draw: &RowDraw<'_, V>,
+    marks: Option<&RowMarks>,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let RowDraw {
+        expanded,
+        heights,
+        view,
+        images,
+    } = *draw;
+    match row {
+        Row::Queue => view
+            .upgrade()
+            .map(|view| view.read(cx).render_queue(&view, window, cx))
+            .unwrap_or_else(|| div().into_any_element()),
+        Row::Page {
+            attachment,
+            title,
+            height,
+            ..
+        } => view
+            .upgrade()
+            .map(|view| {
+                view.read(cx)
+                    .render_page(attachment, title, *height, &view, cx)
+            })
+            .unwrap_or_else(|| div().into_any_element()),
+        Row::Message {
+            id,
+            author,
+            text,
+            chips,
+            streaming,
+            attachments,
+            images: sent,
+            fork,
+            unfinished,
+            rewind,
+            time,
+            scheduled_task,
+            attribution,
+            sender,
+            steer,
+            closing,
+        } => {
+            let target = message_menu::MessageTarget {
+                author: *author,
+                text: text.clone(),
+                fork: fork.clone(),
+                rewind: *rewind,
+            };
+            let message = match author {
+                // The user's words are shown as typed, not read as Markdown.
+                Author::User => user_messages::message(
+                    user_messages::UserMessage {
+                        index,
+                        id,
+                        text,
+                        streaming: *streaming,
+                        attachments,
+                        rewind: *rewind,
+                        time,
+                        scheduled_task: scheduled_task.as_ref(),
+                        attribution: *attribution,
+                        sender,
+                        steer: *steer,
+                        chips: chips.as_ref().map(|chips| {
+                            Box::new(move |cx: &App| {
+                                chip_text::chip_text_view(
+                                    id,
+                                    chips,
+                                    sent,
+                                    images,
+                                    view,
+                                    marks.and_then(|marks| marks.text.as_ref()),
+                                    cx,
+                                )
+                            }) as Box<dyn FnOnce(&App) -> AnyElement>
+                        }),
+                        images: (!sent.is_empty()).then(|| {
+                            Box::new(move |has_bubble, cx: &App| {
+                                sent_images::sent_images(id, sent, images, has_bubble, view, cx)
+                            })
+                                as Box<dyn FnOnce(bool, &App) -> AnyElement>
+                        }),
+                    },
+                    expanded,
+                    heights,
+                    view,
+                    marks,
+                    cx,
+                ),
+                Author::Assistant => answers::answer(
+                    answers::Answer {
+                        id,
+                        text,
+                        streaming: *streaming,
+                        fork,
+                        unfinished: *unfinished,
+                        time,
+                        closing: *closing,
+                    },
+                    view,
+                    marks,
+                    cx,
+                ),
+            };
+            message_menu::with_menu(message, id, target, view)
+        }
+        Row::Plan { id, markdown: text } => answers::plan(id, text, view, marks, cx),
+        Row::Changes(Changes {
+            id,
+            turn_count,
+            files,
+            additions,
+            deletions,
+        }) => changes::card(id, *turn_count, *files, *additions, *deletions, view, cx),
+        Row::Work(group) => steps::render_group(index, group, expanded, view, cx),
+        Row::Approval {
+            request,
+            kind,
+            prompt,
+            server,
+            reason,
+            options,
+            can_respond,
+            ..
+        } => approvals::approval_row(
+            index,
+            request,
+            *kind,
+            prompt.as_ref(),
+            *server,
+            reason.as_ref(),
+            options,
+            *can_respond,
+            view,
+            cx,
+        ),
+        Row::Turn {
+            key, label, open, ..
+        } => turns::turn_line(key, label, *open, view, cx),
+        Row::Working { since } => turns::working_line(since.as_ref(), view, cx),
+    }
+}

@@ -9,20 +9,16 @@ use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_command_output::CommandOutput;
 use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::{self, Drafts};
 use tern_composer::queued_edit::QueuedEdit;
 use tern_composer_view::text as composer_text;
 use tern_conversation::mcp::{MutedNotices, Notices, sign_in_requests};
 use tern_conversation::questions::{self, ActiveQuestion, Answering};
-use tern_conversation::timeline::{Detail, Work};
-use tern_conversation::user_message::{self, Attribution, SteerMark};
 use tern_conversation::work_log;
 use tern_conversation::{Author, Thread};
 use tern_core::command::{self, Attempt};
 use tern_core::outgoing::Outgoing;
-use tern_core::timestamps;
 use tern_git::changes::{self, TurnChanges};
 use tern_l10n::Locale;
 use tern_protocol::command::Command;
@@ -39,7 +35,7 @@ use crate::prefs::{self, ChatWidth, Prefs, TextSize};
 use crate::workspace::McpSignIns;
 use tern_conversation_view::text::{self as conversation_text, t};
 use tern_ui::look::{self, Lucide};
-use tern_ui::scroller::{Scroller, ScrollerState};
+use tern_ui::scroller::ScrollerState;
 use tern_ui::text;
 
 #[cfg(debug_assertions)]
@@ -48,13 +44,11 @@ pub use rows::debug_mcp::{
 };
 pub use tern_composer_view::catalog::{CatalogSource, CommandCatalog};
 use tern_conversation_view::changes as changes_card;
-use tern_conversation_view::chip_text::ChipText;
-use tern_conversation_view::find_marks::RowMarks;
 use tern_conversation_view::images;
 use tern_conversation_view::question_banner;
-use tern_conversation_view::steps::{
-    self, CommandText, Group, GroupShape, Need, Step, StepDetail, StepInput, StepRetry, StepSignIn,
-};
+pub(crate) use tern_conversation_view::rows::in_lane;
+use tern_conversation_view::rows::{LiveOutput, Row, Texts};
+use tern_conversation_view::steps::{self, Need, StepRetry};
 use tern_conversation_view::{
     answers, approvals, message_menu, older, turns, user_messages, viewer,
 };
@@ -75,130 +69,6 @@ mod requests;
 mod rewind;
 mod rows;
 mod sending;
-
-/// The parsed text of each answer and plan, by row, with the text it was
-/// given.
-type Texts = Rc<RefCell<HashMap<SharedString, (SharedString, Entity<base::text::TextViewState>)>>>;
-
-/// One entry of the conversation as the list draws it. Texts are shared
-/// strings, so drawing a frame copies none, and a row that did not change is
-/// reused as it was.
-#[derive(Debug, Clone, PartialEq)]
-enum Row {
-    Message {
-        id: SharedString,
-        author: Author,
-        text: SharedString,
-        /// For a user message whose context links show as chips, its text
-        /// with them.
-        chips: Option<ChipText>,
-        streaming: bool,
-        /// The names of the files that came with it, less those its chips
-        /// stand for.
-        attachments: Option<SharedString>,
-        /// The images that came with it.
-        images: Rc<[attach::SentImageRef]>,
-        /// Where a fork from it starts, for a finished answer.
-        fork: Option<(ThreadId, RunId)>,
-        /// For an answer that did not complete, its status.
-        unfinished: Option<&'static str>,
-        /// For a user message, the turn count a rewind to before it goes to.
-        rewind: Option<u64>,
-        /// When it last changed, once it stopped streaming.
-        time: Option<SharedString>,
-        /// For a user message a schedule sent, its task.
-        scheduled_task: Option<ScheduledTaskId>,
-        /// For a user message, who sent it when it was not the user.
-        attribution: Option<Attribution>,
-        /// For a message an agent sent: its thread, the title the message
-        /// carries, and whether it is on a linked server.
-        sender: Option<(ThreadId, Option<SharedString>, bool)>,
-        /// For a message that steered a running turn, its mark, unless the
-        /// steer before it already shows one.
-        steer: Option<SteerMark>,
-        /// For an answer, whether it closes its response, the only answer
-        /// that shows its actions and time.
-        closing: bool,
-    },
-    Plan {
-        id: SharedString,
-        markdown: SharedString,
-    },
-    /// A page the agent shows.
-    Page {
-        id: SharedString,
-        /// The attachment that holds it.
-        attachment: SharedString,
-        title: SharedString,
-        /// How tall it is until it is measured.
-        height: f32,
-    },
-    /// A finished turn's work, folded under one line that says how long it
-    /// took.
-    Turn {
-        id: SharedString,
-        /// Names the turn for whether it is open.
-        key: SharedString,
-        label: SharedString,
-        open: bool,
-    },
-    /// Steps the agent took between two messages.
-    Work(Group),
-    /// At the top of the turn under way: how long it has worked, from
-    /// `since`.
-    Working { since: Option<SharedString> },
-    /// An approval the provider waits on, at the end of the conversation,
-    /// as upstream's pending approval row.
-    Approval {
-        id: SharedString,
-        request: RuntimeRequestId,
-        kind: tern_protocol::thread::RuntimeRequestKind,
-        /// What it asks to do, such as the command to run.
-        prompt: Option<SharedString>,
-        /// The name beside `prompt` when the tool is tern's own.
-        server: Option<&'static str>,
-        reason: Option<SharedString>,
-        options: Vec<tern_protocol::thread::ApprovalOption>,
-        can_respond: bool,
-    },
-    /// The queued runs and their controls, after the conversation.
-    Queue,
-    /// What a turn changed in the files, after its last row.
-    Changes {
-        id: SharedString,
-        turn_count: u64,
-        files: u64,
-        additions: u64,
-        deletions: u64,
-    },
-}
-
-impl Row {
-    /// Identifies the row across updates, as the id of its first item.
-    fn id(&self) -> &SharedString {
-        static WORKING: SharedString = SharedString::new_static("working");
-        static QUEUE: SharedString = SharedString::new_static("queued-runs-footer");
-        match self {
-            Self::Message { id, .. }
-            | Self::Plan { id, .. }
-            | Self::Page { id, .. }
-            | Self::Changes { id, .. }
-            | Self::Approval { id, .. }
-            | Self::Turn { id, .. } => id,
-            Self::Work(group) => &group.id,
-            Self::Working { .. } => &WORKING,
-            Self::Queue => &QUEUE,
-        }
-    }
-}
-
-/// `text` as a shared string, reusing `old` when it already holds the same text.
-fn share(old: Option<&SharedString>, text: &str) -> SharedString {
-    match old {
-        Some(old) if old.as_ref() == text => old.clone(),
-        _ => SharedString::from(text.to_owned()),
-    }
-}
 
 pub struct ThreadView {
     /// The thread on screen. Stream items of any other thread are stale.
@@ -241,19 +111,13 @@ pub struct ThreadView {
     /// How tall each user message's text is, unfolded, by row: a long one
     /// folds.
     message_heights: Rc<RefCell<HashMap<SharedString, f32>>>,
-    /// The parsed text of each answer and plan in the rows, by row, with the
-    /// text it was given. A text view parses a long text off the main thread
-    /// and draws nothing until it is done, and one made as its row is drawn
-    /// is dropped once the row leaves the list. A long answer that came back
-    /// into view measured a few pixels tall and grew a frame later, so the
-    /// rows below it jumped. Kept here, each is parsed once, as its row
-    /// arrives.
+    /// The parsed text of each answer and plan in the rows.
     texts: Texts,
     /// Turn items fetched whole, and those asked for.
     fetched: HashMap<TurnItemId, TurnItem>,
     requested: HashSet<TurnItemId>,
     /// The output of running commands opened to show it, as it streams.
-    live_output: HashMap<TurnItemId, (CommandOutput, CommandText)>,
+    live_output: LiveOutput,
     scroller: Entity<ScrollerState>,
     composer: Entity<TextareaState>,
     composer_history: Option<composer_history::History>,
@@ -359,18 +223,6 @@ pub struct ThreadView {
 pub(crate) fn column_width(cx: &App) -> Option<Pixels> {
     let prefs = prefs::get(cx);
     prefs.chat_width.max_width(prefs.text_size).map(px)
-}
-
-/// `content` centered in a column at most `width` wide, as upstream's chat
-/// lane, so lines stay short enough to read on a wide window.
-pub(crate) fn in_lane(content: impl IntoElement, width: Option<Pixels>) -> Div {
-    h_flex().w_full().justify_center().child(
-        div()
-            .w_full()
-            .min_w_0()
-            .when_some(width, |this, width| this.max_w(width))
-            .child(content),
-    )
 }
 
 /// Draws the composer's controls that the workspace keeps.
@@ -612,10 +464,10 @@ impl ThreadView {
             folder: None,
             clock: None,
             message_heights: Rc::default(),
-            texts: Rc::default(),
+            texts: Texts::default(),
             fetched: HashMap::new(),
             requested: HashSet::new(),
-            live_output: HashMap::new(),
+            live_output: LiveOutput::default(),
             scroller,
             composer,
             composer_history: None,

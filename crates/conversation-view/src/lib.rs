@@ -37,6 +37,7 @@ pub mod older;
 pub mod question_banner;
 pub mod queue;
 pub mod rewind_dialog;
+pub mod rows;
 pub mod sent_images;
 pub mod steps;
 #[cfg(feature = "testing")]

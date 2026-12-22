@@ -5,7 +5,7 @@ use std::rc::Rc;
 // built-in one its expansion uses.
 use gpui_kit::{Entity, Subscription, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
-use tern_protocol::ids::ThreadId;
+use tern_protocol::ids::{ThreadId, TurnItemId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage, ThreadStreamItem};
 
 use super::super::{ThreadView, ThreadViewEvent};
@@ -192,12 +192,14 @@ fn command(position: usize, id: &str) -> Value {
 /// The rows as they show: messages by id, folds and groups by whether they
 /// are open.
 fn shown(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
-    use super::super::{GroupShape, Row};
+    use tern_conversation_view::rows::Row;
+    use tern_conversation_view::steps::GroupShape;
     view.read_with(cx, |view, _| {
         view.rows
             .iter()
             .map(|row| match row {
                 Row::Message { id, .. } => id.to_string(),
+                Row::Changes(changes) => format!("{} files", changes.files),
                 Row::Turn { open, .. } => format!("turn open={open}"),
                 Row::Work(group) => match group.shape {
                     GroupShape::Single => format!("step {}", group.id),
@@ -243,4 +245,117 @@ fn what_shows_does_not_fold_away_when_older_rows_land(cx: &mut TestAppContext) {
         shown(&view, cx),
         ["u1", "turn open=true", "group c1 open=true", "a1"]
     );
+}
+
+/// Puts a snapshot of `rows` on screen, with what `projection` adds to it.
+fn show(
+    view: &Entity<ThreadView>,
+    rows: Vec<Value>,
+    projection: Value,
+    cx: &mut VisualTestContext,
+) {
+    let mut snapshot = json!({
+        "kind": "snapshot", "snapshotSequence": 0,
+        "projection": {
+            "thread": { "id": "thread" },
+            "runs": [], "messages": [], "visibleTurnItems": rows,
+            "attempts": [], "runtimeRequests": [], "turnItems": []
+        }
+    });
+    for (key, value) in projection.as_object().unwrap() {
+        snapshot["projection"][key] = value.clone();
+    }
+    view.update(cx, |view, cx| {
+        let snapshot = serde_json::from_value(snapshot).unwrap();
+        view.apply(&ThreadId("thread".into()), snapshot, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn what_a_turn_changed_shows_after_its_last_row_folded_or_open(cx: &mut TestAppContext) {
+    let (view, _asked, _subscription, cx) = thread(cx, Vec::new(), None);
+    let prompt = |position: usize, id: &str| {
+        item(
+            position,
+            id,
+            json!({
+                "type": "user_message", "messageId": id,
+                "inputIntent": "turn_start", "text": "Run the tests",
+            }),
+        )
+    };
+    let mut next = prompt(4, "u2");
+    next["item"]["runId"] = json!("run-2");
+    let rows = vec![
+        prompt(0, "u1"),
+        command(1, "c1"),
+        item(
+            2,
+            "a1",
+            json!({ "type": "assistant_message", "messageId": "a1", "text": "Done." }),
+        ),
+        // The turn's last item is one the fold hides.
+        command(3, "c2"),
+        next,
+    ];
+    let changed = json!({ "checkpoints": [{
+        "id": "after-run-1", "scopeId": "scope", "runId": "run-1",
+        "ordinalWithinScope": 1, "appRunOrdinal": 1, "status": "ready",
+        "files": [{ "path": "src/math.ts", "additions": 3, "deletions": 1 }]
+    }] });
+    show(&view, rows, changed, cx);
+    assert_eq!(
+        shown(&view, cx),
+        ["u1", "turn open=false", "a1", "1 files", "u2"]
+    );
+    view.update(cx, |view, cx| view.toggle_turn("run-1".into(), cx));
+    assert_eq!(
+        shown(&view, cx),
+        [
+            "u1",
+            "turn open=true",
+            "step c1",
+            "a1",
+            "step c2",
+            "1 files",
+            "u2"
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn a_running_command_shows_its_output_as_it_streams(cx: &mut TestAppContext) {
+    use tern_conversation_view::rows::Row;
+    use tern_conversation_view::steps::StepDetail;
+
+    let mut running = command(0, "c1");
+    running["item"]["status"] = json!("running");
+    running["item"]["exitCode"] = json!(null);
+    let (view, _asked, _subscription, cx) = thread(cx, vec![running], None);
+    let output = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| match &view.rows[..] {
+            [Row::Work(group)] => match &group.steps[0].detail {
+                Some(StepDetail::Command { output, .. }) => {
+                    output.as_ref().map(|output| output.text.to_string())
+                }
+                detail => panic!("not a command: {detail:?}"),
+            },
+            rows => panic!("not one step: {rows:?}"),
+        })
+    };
+    assert_eq!(output(cx), None);
+    for text in ["Compiling\n", "Running"] {
+        let frame = json!({ "kind": "append", "text": text, "truncated": false, "running": true });
+        view.update(cx, |view, cx| {
+            let frame = serde_json::from_value(frame).unwrap();
+            view.command_output(
+                &ThreadId("thread".into()),
+                TurnItemId("c1".into()),
+                &frame,
+                cx,
+            );
+        });
+    }
+    assert_eq!(output(cx).as_deref(), Some("Compiling\nRunning"));
 }

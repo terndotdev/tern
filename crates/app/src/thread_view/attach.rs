@@ -17,7 +17,7 @@ use tern_composer_view::attachments as attachments_view;
 pub(super) use tern_composer_view::intake::Preview;
 use tern_composer_view::intake::{self, Source, file_sources, prepare, preview};
 use tern_composer_view::text::t;
-pub(super) use tern_conversation_view::images::{SentImage, SentImageRef, SentImages};
+pub(super) use tern_conversation_view::images::{SentImage, SentImages};
 use tern_conversation_view::sent_images::ratio;
 use tern_protocol::attachments::Attachment;
 
