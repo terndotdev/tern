@@ -1,4 +1,4 @@
-use super::interrupt::wait_run;
+use super::interrupt::{turns_stored, wait_run};
 use super::*;
 use fake_provider::Turn;
 use tern_server_threads::threads::delegation::Cancellation;
@@ -126,6 +126,7 @@ async fn cancelling_a_task_releases_the_wait_without_a_wake() -> crate::common::
     let child = delegate(&own, &original, "cancel-me").await?;
     let _child_turn = turn(&mut turns, &child).await?;
     wait_run(&own, &child, 1, "running").await?;
+    turns_stored(&own, &[&child]).await?;
     let (unbound, _) = own
         .turns
         .mcp
@@ -212,6 +213,7 @@ async fn task_cancel_checks_the_whole_tree_before_stopping_any_thread() -> TestR
     let deep = delegate(&own, &leaf_run, "deep").await?;
     let _deep = turn(&mut turns, &deep).await?;
     wait_run(&own, &deep, 1, "running").await?;
+    turns_stored(&own, &[&child, &leaf, &deep]).await?;
     let deepest = tern_server_provider::ids::delegated_task_node("deep");
     let prepared = own.turns.mcp.session("parent").unwrap();
     let token = prepared
@@ -418,6 +420,7 @@ async fn cancellation_needs_the_current_bound_credential_even_while_idle() -> Te
     let child = delegate(&own, &original, "owned").await?;
     let _child = turn(&mut turns, &child).await?;
     let run = wait_run(&own, &child, 1, "running").await?;
+    turns_stored(&own, &[&child]).await?;
     parent.finish("completed").await?;
     wait_run(&own, "parent", 1, "completed").await?;
     let task = tern_server_provider::ids::delegated_task_node("owned");
