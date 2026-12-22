@@ -85,7 +85,7 @@ impl ThreadView {
             .unwrap_or_default();
         let closing = work_log::closing_answers(&entries);
         if let (Some(find), Some(searched)) = (&mut self.find, searched) {
-            find.read_rows(&entries[..searched.min(entries.len())], self.locale);
+            find.read_rows::<ThreadView>(&entries[..searched.min(entries.len())], self.locale);
         }
         let shown = work_log::rows(
             entries,
@@ -512,9 +512,13 @@ impl ThreadView {
                 // The selected match scrolls into its row once the list has
                 // brought the row into view.
                 let positioning = scroller_state.read(cx).is_positioning();
-                let marks = paint
-                    .as_ref()
-                    .and_then(|paint| paint.marks(&rows[index], positioning, window, cx));
+                let marks =
+                    paint
+                        .as_ref()
+                        .zip(rows[index].searched())
+                        .and_then(|(paint, drawn)| {
+                            paint.marks(rows[index].id(), drawn, positioning, window, cx)
+                        });
                 let draw = RowDraw {
                     expanded: &expanded,
                     heights: &heights,

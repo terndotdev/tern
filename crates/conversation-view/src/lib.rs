@@ -1,16 +1,16 @@
 //! The conversation's views that stand apart from the thread view: the
 //! images it shows and their menu, the images a sent message carries, a
 //! sent message's text with its chips, the image viewer, code blocks,
-//! Mermaid diagrams, the marks find leaves in the text, the file panel, the
-//! notice that a file could not open, the MCP servers settings section, the
-//! steps the agent took, the lines a turn opens with, the Markdown of
-//! answers and plans, an answer's row and what shows under a message, the
-//! user's messages, the card of what a turn changed, the approvals and the
-//! question the provider waits on, the notice while a usage limit holds the
-//! run, the queue, a message's menu and the dialog that asks how to rewind,
-//! the MCP sign-in dialog, the status of older rows, the thread
-//! panel's context section, and the conversation's text. The thread view
-//! itself, which builds the rows and answers the requests, stays in the
+//! Mermaid diagrams, find with its bar and the marks it leaves in the text,
+//! the file panel, the notice that a file could not open, the MCP servers
+//! settings section, the steps the agent took, the lines a turn opens with,
+//! the Markdown of answers and plans, an answer's row and what shows under a
+//! message, the user's messages, the card of what a turn changed, the
+//! approvals and the question the provider waits on, the notice while a usage
+//! limit holds the run, the queue, a message's menu and the dialog that asks
+//! how to rewind, the MCP sign-in dialog, the status of older rows, the
+//! thread panel's context section, and the conversation's text. The thread
+//! view itself, which builds the rows and answers the requests, stays in the
 //! app, where it meets the composer (see `docs/crates.md`).
 
 pub mod answers;
@@ -21,6 +21,7 @@ pub mod code_block;
 pub mod context_usage;
 mod desktop;
 pub mod file_panel;
+pub mod find;
 pub mod find_marks;
 pub mod images;
 pub mod limit_banner;

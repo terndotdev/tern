@@ -352,7 +352,7 @@ pub struct ThreadView {
         Option<FocusHandle>,
     )>,
     /// Find, while it is open over the conversation.
-    find: Option<find::Find>,
+    find: Option<tern_conversation_view::find::Find>,
     /// The right-click menu open over the conversation, where it opened.
     menu: Option<(
         Entity<gpui_kit::component::menu::PopupMenu>,
