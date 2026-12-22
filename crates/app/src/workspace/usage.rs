@@ -10,6 +10,7 @@ use tern_protocol::usage::{
 };
 use tern_providers::claude_accounts::plan_size;
 use tern_providers::provider_settings::{self, Service};
+use tern_providers::usage_access::{self, Subject};
 use tern_providers::usage_comparison::{Availability, Source};
 use tern_providers::usage_limits;
 use tern_usage::limits::{Account, Choice, codex_capacity};
@@ -64,9 +65,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.allow_access_dialog(
-            limits::AccessSource::Page(ServerKey(server)),
-            request.instance_id,
-            request.driver,
+            ServerKey(server),
+            Subject {
+                source: usage_access::Source::Page,
+                instance: request.instance_id,
+                driver: request.driver,
+            },
             tern_usage::providers::label(&request.provider),
             window,
             cx,

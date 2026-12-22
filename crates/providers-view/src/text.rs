@@ -1326,6 +1326,11 @@ pub struct LimitsStrings {
     pub use_reset_title: &'static str,
     pub use_reset_body: &'static str,
     pub use_reset_option_body: fn(&str, &str) -> String,
+    pub reset_done: &'static str,
+    pub reset_nothing: &'static str,
+    pub reset_no_credit: &'static str,
+    pub reset_already_used: &'static str,
+    pub reset_answered: &'static str,
     /// A window's hover text: where even use would be by now, a whole
     /// percent, and how far the share used runs from it.
     pub pace: fn(u32, Standing) -> String,
@@ -1367,6 +1372,11 @@ static EN_LIMITS: LimitsStrings = LimitsStrings {
     use_reset_option_body: |label, description| {
         format!("{label}: {description} This cannot be undone.")
     },
+    reset_done: "Limits reset.",
+    reset_nothing: "There was nothing to reset.",
+    reset_no_credit: "No reset credit was left.",
+    reset_already_used: "That credit was already used.",
+    reset_answered: "The server answered the reset.",
     pace: |pace, standing| {
         let standing = match standing {
             Standing::Ahead(points) => format!("{points}% ahead."),
@@ -1409,6 +1419,11 @@ static KO_LIMITS: LimitsStrings = LimitsStrings {
     use_reset_title: "재설정 크레딧을 사용할까요?",
     use_reset_body: "계정의 크레딧 하나를 써서 지금 한도를 재설정해요. 되돌릴 수 없어요.",
     use_reset_option_body: |label, description| format!("{label}: {description} 되돌릴 수 없어요."),
+    reset_done: "한도를 재설정했어요.",
+    reset_nothing: "재설정할 사용량이 없었어요.",
+    reset_no_credit: "남은 재설정 크레딧이 없어요.",
+    reset_already_used: "이미 사용한 크레딧이에요.",
+    reset_answered: "서버가 재설정 요청을 처리했어요.",
     pace: |pace, standing| {
         let standing = match standing {
             Standing::Ahead(points) => format!("{points}%p 더 썼어요."),
