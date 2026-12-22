@@ -1,0 +1,11 @@
+{
+	"files": {
+		"includes": [
+			"**",
+			"!!src/protocol/generated.ts",
+			"!!dist",
+			"!!package-lock.json"
+		]
+	},
+	"linter": { "enabled": true }
+}
