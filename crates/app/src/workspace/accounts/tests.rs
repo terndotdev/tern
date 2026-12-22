@@ -21,8 +21,9 @@ use tern_providers::claude_usage::CheckFailure;
 use tokio::sync::oneshot;
 
 use super::{
-    AccountError, Accounts, Choice, Home, Phase, add, add_claude_account, check_claude_accounts,
-    finish_adding_claude, logic, profiles, store, switch_claude_account,
+    AccountError, Accounts, Choice, Home, Phase, Why, add, add_claude_account,
+    check_claude_accounts, claude_run, finish_adding_claude, logic, profiles, store,
+    switch_claude_account,
 };
 use crate::prefs;
 use crate::workspace::{Links, Server, Workspace, test_support};
@@ -267,7 +268,7 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         cx.update(|_, cx| {
             let this = workspace.read(cx);
             assert_eq!(this.claude.error.as_ref(), Some(&error));
-            assert!(this.claude.left_limit.is_none());
+            assert!(!this.claude.switching.sign_in_is_stale(jiff::Timestamp::MIN));
         });
         assert!(homes_saved(&local_requests()).is_empty());
     }
@@ -302,13 +303,8 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             assert_eq!(this.claude.signed_in.as_deref(), Some("after"));
             assert!(this.claude.error.is_none());
-            let switch = this.claude.left_limit.as_ref().unwrap().at;
-            this.claude_signed_in(
-                Some("before".into()),
-                None,
-                switch - jiff::SignedDuration::from_secs(1),
-                cx,
-            );
+            // A look that began before the switch.
+            this.claude_signed_in(Some("before".into()), None, jiff::Timestamp::MIN, cx);
             assert_eq!(this.claude.signed_in.as_deref(), Some("after"));
             let rows = &mut this.servers.get_mut(&local).unwrap().shell.threads;
             rows[1].status = ShellThreadStatus::Running;
@@ -367,19 +363,22 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             let rows = &mut this.servers.get_mut(&local).unwrap().shell.threads;
             rows.push(thread("long", CLAUDE, "running", None));
-            let run = (
-                local.clone(),
+            let run = claude_run(
+                &local,
                 rows.last().unwrap().id.clone(),
                 RunId("run-long".into()),
             );
-            this.claude.left_running.insert(run, "other".into());
+            this.claude.switching.switched(
+                Why::AfterAdding,
+                Some("other"),
+                [run].into(),
+                jiff::Timestamp::now(),
+            );
             assert!(this.claude_run_left_on("other"));
-            this.claude.left_limit = None;
             let rows = &mut this.servers.get_mut(&local).unwrap().shell.threads;
             *rows.last_mut().unwrap() = thread("long", CLAUDE, "failed", limit);
             this.claude_runs_changed(&local, cx);
             assert!(!this.claude_run_left_on("other"));
-            assert!(!this.claude.pending.is_limited());
         });
     });
     assert!(matches!(
