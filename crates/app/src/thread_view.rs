@@ -12,7 +12,6 @@ use gpui_kit::*;
 use tern_command_output::CommandOutput;
 use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::{self, Drafts};
-use tern_composer::relocate;
 use tern_composer_view::text as composer_text;
 use tern_conversation::mcp::{MutedNotices, Notices, sign_in_requests};
 use tern_conversation::questions::{self, Draft};

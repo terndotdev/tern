@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use tern_conversation::markdown::composed_link_labels;
+use tern_conversation::message_context::{answer_text, display_text};
 use tern_conversation::tool_output::ToolInput;
 use tern_conversation_view::{chip_text, sent_images};
 use tern_core::label_text::composed;
@@ -675,7 +676,7 @@ pub(super) fn row(
                 id: share(old.map(Row::id), message.id.as_str()),
                 author: message.author,
                 text: match message.author {
-                    Author::User => share(old_text, &relocate::display_text(message.text)),
+                    Author::User => share(old_text, &display_text(message.text)),
                     Author::Assistant => share(old_text, &answer_text(message.text)),
                 },
                 streaming: message.streaming,
@@ -1222,13 +1223,6 @@ fn render_row(
         } => turns::turn_line(key, label, *open, view, cx),
         Row::Working { since } => turns::working_line(since.as_ref(), view, cx),
     }
-}
-
-/// An answer's Markdown as its row shows it, which find reads too, so their
-/// positions agree: context links as their labels, and the labels of its
-/// other links composed.
-pub(super) fn answer_text(text: &str) -> String {
-    composed_link_labels(&relocate::display_text(text)).into_owned()
 }
 
 /// In a debug build, `TERN_DEBUG_COMMAND_OUTPUT` names a file of recorded

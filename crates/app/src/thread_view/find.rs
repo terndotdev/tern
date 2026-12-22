@@ -13,6 +13,7 @@
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use tern_conversation::find::{self, Finder, Hit, Occurrence, Place, Segment};
 use tern_conversation::markdown::composed_link_labels;
+use tern_conversation::message_context::{answer_text, display_text};
 use tern_conversation::timeline::Entry;
 use tern_conversation_view::code_block::CodeFind;
 use tern_conversation_view::find_marks::{self, Marks, RowMarks};
@@ -537,7 +538,7 @@ impl Find {
                         ) {
                             Some(chips) => find::markdown_segments(chips.source(), false),
                             None => {
-                                let shown = relocate::display_text(message.text);
+                                let shown = display_text(message.text);
                                 let (shown, _) =
                                     tern_composer::composer_menu::show_mentions(&shown);
                                 find::plain_segments(&shown)
@@ -545,7 +546,7 @@ impl Find {
                         }
                     }
                     Entry::Message(message) => {
-                        find::markdown_segments(&rows::answer_text(message.text), true)
+                        find::markdown_segments(&answer_text(message.text), true)
                     }
                     Entry::Plan { markdown, .. } => {
                         find::markdown_segments(&composed_link_labels(markdown), true)
