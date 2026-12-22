@@ -13,7 +13,6 @@
 use tern_protocol::command::{
     ContextRecord, CreationSource, InitialMessage, LaunchThread, MessageContext, WorkspaceStrategy,
 };
-use tern_protocol::context_links;
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use tern_protocol::shell::ThreadShell;
 use uuid::Uuid;
@@ -102,36 +101,6 @@ pub(crate) fn context_label(title: &str, kind: &str) -> String {
     if label.is_empty() { kind.into() } else { label }
 }
 
-/// A message's text as people read it: each context link, such as an
-/// attached thread, shows as its label.
-pub fn display_text(text: &str) -> std::borrow::Cow<'_, str> {
-    if !context_links::contains(text) {
-        return text.into();
-    }
-    let mut shown = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some((link, _)) = context_links::find(rest) {
-        let Some(open) = rest[..link].rfind('[') else {
-            break;
-        };
-        let Some(close) = rest[link..].find(')') else {
-            break;
-        };
-        let label = &rest[open + 1..link];
-        // An image chip starts with `!`, which stays out of the label.
-        let start = if open > 0 && rest[..open].ends_with('!') {
-            open - 1
-        } else {
-            open
-        };
-        shown.push_str(&rest[..start]);
-        shown.push_str(&tern_core::label_text::composed(label));
-        rest = &rest[link + close + 1..];
-    }
-    shown.push_str(rest);
-    shown.into()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,27 +167,6 @@ mod tests {
                 thread_id: thread.id.clone(),
                 title: "Fix the build now".into(),
             }]
-        );
-    }
-
-    #[test]
-    fn context_links_read_as_their_labels() {
-        assert_eq!(display_text("plain"), "plain");
-        assert_eq!(
-            display_text(
-                "Continue [Fix build](tern-context://v1/thread/thread_1) and see ![shot](tern-context://v1/image/a)."
-            ),
-            "Continue Fix build and see shot."
-        );
-        // A decomposed Korean name shows composed.
-        assert_eq!(
-            display_text("see [\u{1112}\u{1161}\u{11ab}.pdf](tern-context://v1/file/a)"),
-            "see 한.pdf"
-        );
-        // A link to anything else stays as written.
-        assert_eq!(
-            display_text("[docs](https://example.com)"),
-            "[docs](https://example.com)"
         );
     }
 

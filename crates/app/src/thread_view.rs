@@ -12,7 +12,6 @@ use gpui_kit::*;
 use tern_command_output::CommandOutput;
 use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::{self, Drafts};
-use tern_composer::relocate;
 use tern_composer_view::text as composer_text;
 use tern_conversation::mcp::{MutedNotices, Notices, sign_in_requests};
 use tern_conversation::questions::{self, Draft};
@@ -48,6 +47,7 @@ pub use rows::debug_mcp::{
 };
 pub use tern_composer_view::catalog::{CatalogSource, CommandCatalog};
 use tern_conversation_view::changes as changes_card;
+use tern_conversation_view::chip_text::ChipText;
 use tern_conversation_view::find_marks::RowMarks;
 use tern_conversation_view::images;
 use tern_conversation_view::question_banner::{self, ActiveQuestion};
@@ -61,7 +61,6 @@ use tern_conversation_view::{
 pub const COMPOSER_INPUT_CONTEXT: &str = "Composer > Input";
 
 mod attach;
-mod chips;
 mod composer;
 mod composer_history;
 mod composer_menu;
@@ -91,7 +90,7 @@ enum Row {
         text: SharedString,
         /// For a user message whose context links show as chips, its text
         /// with them.
-        chips: Option<chips::ChipText>,
+        chips: Option<ChipText>,
         streaming: bool,
         /// The names of the files that came with it, less those its chips
         /// stand for.
@@ -353,7 +352,7 @@ pub struct ThreadView {
         Option<FocusHandle>,
     )>,
     /// Find, while it is open over the conversation.
-    find: Option<find::Find>,
+    find: Option<tern_conversation_view::find::Find>,
     /// The right-click menu open over the conversation, where it opened.
     menu: Option<(
         Entity<gpui_kit::component::menu::PopupMenu>,

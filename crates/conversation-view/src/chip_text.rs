@@ -1,9 +1,10 @@
 //! A sent message's text with its chips in its lines, as upstream's
 //! `UserMessageContextChips`: an image's opens the image viewer among the
 //! message's images, a file's opens the file in the panel, and a thread's
-//! opens the thread. The thread view works out which links become chips and
-//! gives the text as a [`ChipText`]; [`message_chips`](crate::message_chips)
-//! draws each chip in the text view.
+//! opens the thread. `tern_conversation::message_context` decides which links
+//! become chips, and a link that does not shows as its label; [`chip_text`]
+//! gives the text as a [`ChipText`], and
+//! [`message_chips`](crate::message_chips) draws each chip in the text view.
 
 use std::sync::Arc;
 
@@ -11,16 +12,20 @@ use gpui_kit::base;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::*;
+use tern_conversation::SentAttachment;
+use tern_conversation::message_context::{self, Chip, Part};
+use tern_l10n::Locale;
+use tern_protocol::command::ContextRecord;
 use tern_protocol::ids::ThreadId;
 
 use crate::images::{ImageHost, Items, SentImage, SentImageRef, SentImages, ViewerItem};
-use crate::message_chips::{ChipLook, MessageChips};
+use crate::message_chips::{ChipLook, MessageChips, chip_link};
 use crate::{message_menu, user_messages};
 
 /// The view a message's chips show in: it opens the images through its
 /// [`ImageHost`] and names and opens threads as the user's messages do
 /// ([`user_messages::Host`]), and it opens a file the message carries and a
-/// link in its text.
+/// link in its text, and says how large a file is as the composer does.
 pub trait Host: ImageHost + user_messages::Host {
     /// Opens the file the message carries as `attachment`, named
     /// `file_name`.
@@ -30,6 +35,9 @@ pub trait Host: ImageHost + user_messages::Host {
     /// shift-click, which opens a web page the other way from the user's
     /// choice.
     fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App);
+
+    /// How large a file of `bytes` is, as a chip says it in `locale`.
+    fn size_label(bytes: u64, locale: Locale) -> String;
 }
 
 /// A user message's text with its chips, ready for a text view.
@@ -86,6 +94,95 @@ pub enum MessageChip {
     },
     /// A file mention, which the message has always shown on a fill.
     Mention { name: SharedString },
+}
+
+/// `text` with its chips and thread links, or `None` when it shows as plain
+/// text. `context` and `attachments` are the message's, and `V` the view it
+/// shows in.
+pub fn chip_text<V: Host>(
+    text: &str,
+    context: &[ContextRecord],
+    attachments: &[SentAttachment<'_>],
+    locale: Locale,
+) -> Option<ChipText> {
+    let parts = message_context::parts(text, context, attachments);
+    if !message_context::has_inline_elements(&parts) {
+        return None;
+    }
+    let mut source = String::with_capacity(text.len());
+    let mut chips = Vec::new();
+    let last = parts.len() - 1;
+    for (index, part) in parts.into_iter().enumerate() {
+        match part {
+            Part::ThreadLink { href, label } => {
+                source.push_str(&message_context::thread_markdown(&href, &label))
+            }
+            Part::Text(words) => {
+                // Markdown has no break to give a line break at either end.
+                let mut words = words.as_str();
+                if index == 0 {
+                    words = words.trim_start_matches(['\n', '\r']);
+                }
+                if index == last {
+                    words = words.trim_end();
+                }
+                let (shown, mentions) = V::show_mentions(words);
+                let mut at = 0;
+                for mention in mentions {
+                    let line_start = index == 0 && at == 0;
+                    source.push_str(&message_context::escape(
+                        &shown[at..mention.start],
+                        line_start,
+                    ));
+                    let name = &shown[mention.clone()];
+                    source.push_str(&chip_link(chips.len(), name));
+                    chips.push(MessageChip::Mention {
+                        name: name.to_owned().into(),
+                    });
+                    at = mention.end;
+                }
+                let line_start = index == 0 && at == 0;
+                source.push_str(&message_context::escape(&shown[at..], line_start));
+            }
+            Part::Chip(chip) => {
+                let chip = match chip {
+                    Chip::Image {
+                        attachment,
+                        name,
+                        size_bytes,
+                    } => MessageChip::Image {
+                        attachment: attachment.to_owned().into(),
+                        name: name.into(),
+                        size: V::size_label(size_bytes, locale).into(),
+                    },
+                    Chip::File {
+                        attachment,
+                        file_name,
+                        name,
+                        size_bytes,
+                    } => MessageChip::File {
+                        attachment: attachment.to_owned().into(),
+                        file_name: file_name.to_owned().into(),
+                        name: name.into(),
+                        size: V::size_label(size_bytes, locale).into(),
+                    },
+                    Chip::Thread { thread, title } => MessageChip::Thread {
+                        thread: thread.clone(),
+                        title: title.to_owned().into(),
+                    },
+                };
+                let label = match &chip {
+                    MessageChip::Image { name, .. }
+                    | MessageChip::File { name, .. }
+                    | MessageChip::Mention { name } => name,
+                    MessageChip::Thread { title, .. } => title,
+                };
+                source.push_str(&chip_link(chips.len(), label));
+                chips.push(chip);
+            }
+        }
+    }
+    Some(ChipText::new(source.into(), chips.into()))
 }
 
 /// The text of the message `id` with its chips in its lines. `sent` are

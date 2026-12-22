@@ -1,5 +1,6 @@
 //! A user message's words and the chips its context links stand for, such
-//! as `![shot.png](tern-context://v1/image/image_1)` for an image it carries.
+//! as `![shot.png](tern-context://v1/image/image_1)` for an image it carries,
+//! and a message's text with those links as their labels.
 //!
 //! Ported from the image, file and thread handlers of
 //! `UserMessageContextChips.tsx` in `upstream/apps/web/src/components/chat`;
@@ -8,12 +9,16 @@
 //! carry, shows as its label in the text, where upstream draws an
 //! unavailable chip. So does a link of a kind tern does not draw yet.
 
+use std::borrow::Cow;
+
 use tern_conversation_interface::context_references::{Reference, references};
 use tern_core::label_text::composed;
 use tern_protocol::command::ContextRecord;
+use tern_protocol::context_links;
 use tern_protocol::ids::ThreadId;
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::markdown::composed_link_labels;
 use crate::thread::SentAttachment;
 
 /// How many characters of an attachment's name a chip shows.
@@ -255,10 +260,68 @@ fn middle_truncate(name: &str, max: usize) -> String {
     cut
 }
 
+/// A message's text as people read it: each context link, such as an
+/// attached thread, shows as its label.
+pub fn display_text(text: &str) -> Cow<'_, str> {
+    if !context_links::contains(text) {
+        return text.into();
+    }
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((link, _)) = context_links::find(rest) {
+        let Some(open) = rest[..link].rfind('[') else {
+            break;
+        };
+        let Some(close) = rest[link..].find(')') else {
+            break;
+        };
+        let label = &rest[open + 1..link];
+        // An image chip starts with `!`, which stays out of the label.
+        let start = if open > 0 && rest[..open].ends_with('!') {
+            open - 1
+        } else {
+            open
+        };
+        shown.push_str(&rest[..start]);
+        shown.push_str(&composed(label));
+        rest = &rest[link + close + 1..];
+    }
+    shown.push_str(rest);
+    shown.into()
+}
+
+/// An answer's Markdown as its row shows it, which find reads too, so their
+/// positions agree: context links as their labels, and the labels of its
+/// other links composed.
+pub fn answer_text(text: &str) -> String {
+    composed_link_labels(&display_text(text)).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tern_protocol::thread_links::{self, ThreadLink};
+
+    #[test]
+    fn context_links_read_as_their_labels() {
+        assert_eq!(display_text("plain"), "plain");
+        assert_eq!(
+            display_text(
+                "Continue [Fix build](tern-context://v1/thread/thread_1) and see ![shot](tern-context://v1/image/a)."
+            ),
+            "Continue Fix build and see shot."
+        );
+        // A decomposed Korean name shows composed.
+        assert_eq!(
+            display_text("see [\u{1112}\u{1161}\u{11ab}.pdf](tern-context://v1/file/a)"),
+            "see 한.pdf"
+        );
+        // A link to anything else stays as written.
+        assert_eq!(
+            display_text("[docs](https://example.com)"),
+            "[docs](https://example.com)"
+        );
+    }
 
     #[test]
     fn a_copied_thread_link_keeps_its_literal_title_and_original_href() {

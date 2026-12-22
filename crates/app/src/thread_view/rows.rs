@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use tern_conversation::markdown::composed_link_labels;
+use tern_conversation::message_context::{answer_text, display_text};
 use tern_conversation::tool_output::ToolInput;
 use tern_conversation_view::{chip_text, sent_images};
 use tern_core::label_text::composed;
@@ -84,7 +85,7 @@ impl ThreadView {
             .unwrap_or_default();
         let closing = work_log::closing_answers(&entries);
         if let (Some(find), Some(searched)) = (&mut self.find, searched) {
-            find.read_rows(&entries[..searched.min(entries.len())], self.locale);
+            find.read_rows::<ThreadView>(&entries[..searched.min(entries.len())], self.locale);
         }
         let shown = work_log::rows(
             entries,
@@ -511,9 +512,13 @@ impl ThreadView {
                 // The selected match scrolls into its row once the list has
                 // brought the row into view.
                 let positioning = scroller_state.read(cx).is_positioning();
-                let marks = paint
-                    .as_ref()
-                    .and_then(|paint| paint.marks(&rows[index], positioning, window, cx));
+                let marks =
+                    paint
+                        .as_ref()
+                        .zip(rows[index].searched())
+                        .and_then(|(paint, drawn)| {
+                            paint.marks(rows[index].id(), drawn, positioning, window, cx)
+                        });
                 let draw = RowDraw {
                     expanded: &expanded,
                     heights: &heights,
@@ -666,16 +671,19 @@ pub(super) fn row(
                 _ => None,
             };
             let chips = match message.author {
-                Author::User => {
-                    chips::chip_text(message.text, message.context, &message.attachments, locale)
-                }
+                Author::User => chip_text::chip_text::<ThreadView>(
+                    message.text,
+                    message.context,
+                    &message.attachments,
+                    locale,
+                ),
                 Author::Assistant => None,
             };
             Row::Message {
                 id: share(old.map(Row::id), message.id.as_str()),
                 author: message.author,
                 text: match message.author {
-                    Author::User => share(old_text, &relocate::display_text(message.text)),
+                    Author::User => share(old_text, &display_text(message.text)),
                     Author::Assistant => share(old_text, &answer_text(message.text)),
                 },
                 streaming: message.streaming,
@@ -1066,6 +1074,21 @@ impl user_messages::Host for ThreadView {
     }
 }
 
+/// What a sent message's chips ask of the thread view.
+impl chip_text::Host for ThreadView {
+    fn open_attachment(&mut self, attachment: String, file_name: String, cx: &mut Context<Self>) {
+        cx.emit(ThreadViewEvent::OpenAttachment(attachment, file_name));
+    }
+
+    fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App) {
+        crate::workspace::open_link(href, other_way, window, cx)
+    }
+
+    fn size_label(bytes: u64, locale: Locale) -> String {
+        tern_composer::attachments::format_size(bytes, locale)
+    }
+}
+
 /// Shared state each row reads while drawing.
 pub(super) struct RowDraw<'a> {
     pub expanded: &'a HashSet<SharedString>,
@@ -1222,13 +1245,6 @@ fn render_row(
         } => turns::turn_line(key, label, *open, view, cx),
         Row::Working { since } => turns::working_line(since.as_ref(), view, cx),
     }
-}
-
-/// An answer's Markdown as its row shows it, which find reads too, so their
-/// positions agree: context links as their labels, and the labels of its
-/// other links composed.
-pub(super) fn answer_text(text: &str) -> String {
-    composed_link_labels(&relocate::display_text(text)).into_owned()
 }
 
 /// In a debug build, `TERN_DEBUG_COMMAND_OUTPUT` names a file of recorded
