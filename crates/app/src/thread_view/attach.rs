@@ -24,7 +24,7 @@ impl ThreadView {
     /// Puts a mention of the file at `path`, from the thread's folder, at the
     /// end of the composer, and the caret after it.
     pub fn add_file_mention(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        tern_composer_view::chips::mention_file(&self.composer, path, window, cx);
+        tern_composer_view::chips::mention_file(&self.held.field, path, window, cx);
         self.focus_composer(window, cx);
     }
 
@@ -64,11 +64,11 @@ impl ThreadView {
 /// What taking files in asks of the thread view.
 impl intake::Host for ThreadView {
     fn field(&self) -> &Entity<TextareaState> {
-        &self.composer
+        &self.held.field
     }
 
     fn attachments(&mut self) -> &mut Attachments {
-        &mut self.attachments
+        &mut self.held.attachments
     }
 
     fn intake(&self) -> Intake {
@@ -99,8 +99,8 @@ impl intake::Host for ThreadView {
     /// One in the draft of another thread, or in the answer to another
     /// question.
     fn put_away(&mut self, id: &str) -> Option<&mut Staged<Preview>> {
-        self.drafts
-            .attachments_mut()
+        self.held
+            .put_away()
             .chain(self.answering.attached_mut())
             .find(|staged| staged.id == id)
     }

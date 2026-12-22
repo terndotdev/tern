@@ -58,8 +58,8 @@ impl rewind_dialog::Host for ThreadView {
         self.command_error = None;
         cx.emit(ThreadViewEvent::Dispatch(command));
         // The message goes back into the composer, after anything already typed.
-        let typed = self.composer.read(cx).value();
-        self.restore = Some(if typed.trim().is_empty() {
+        let typed = self.held.field.read(cx).value();
+        self.held.put_text(if typed.trim().is_empty() {
             text.to_string()
         } else {
             format!("{typed}\n\n{text}")

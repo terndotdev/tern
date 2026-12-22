@@ -7,7 +7,7 @@ use gpui_kit::{ClipboardItem, Entity, TestAppContext, VisualTestContext};
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 
-use super::super::{Place, ThreadView, ThreadViewEvent};
+use super::super::{ThreadView, ThreadViewEvent};
 use crate::prefs::Prefs;
 
 fn set_draft(
@@ -18,7 +18,7 @@ fn set_draft(
 ) {
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.composer.update(cx, |composer, cx| {
+            view.held.field.update(cx, |composer, cx| {
                 composer.set_value(text, window, cx);
                 composer.set_selected_range(selection, cx);
             });
@@ -29,7 +29,7 @@ fn set_draft(
 }
 
 fn draft(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
-    view.read_with(cx, |view, cx| view.composer.read(cx).value().to_string())
+    view.read_with(cx, |view, cx| view.held.field.read(cx).value().to_string())
 }
 
 #[gpui_kit::test]
@@ -40,7 +40,7 @@ fn list_newline_is_one_undo_step_and_enter_sends_the_draft(cx: &mut TestAppConte
     view.update(cx, |view, cx| {
         let thread = ThreadId("list-thread".into());
         view.open = Some(thread.clone());
-        view.place = Some(Place::Thread(thread));
+        view.move_draft(cx);
         let sent = sent.clone();
         cx.subscribe_self(move |_, event: &ThreadViewEvent, _| {
             if let ThreadViewEvent::Send(Command::MessageDispatch { text, .. }, ..) = event {
@@ -77,10 +77,10 @@ fn list_newline_is_one_undo_step_and_enter_sends_the_draft(cx: &mut TestAppConte
 fn pasting_and_ordinary_newlines_keep_the_textarea_behavior(cx: &mut TestAppContext) {
     cx.update(gpui_kit::component::init);
     let (view, cx) = cx.add_window_view(ThreadView::new);
-    view.update(cx, |view, _| {
+    view.update(cx, |view, cx| {
         let thread = ThreadId("list-thread".into());
         view.open = Some(thread.clone());
-        view.place = Some(Place::Thread(thread));
+        view.move_draft(cx);
     });
     set_draft(&view, "", 0..0, cx);
     let pasted = "1. first\n2. second";

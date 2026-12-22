@@ -1,6 +1,6 @@
 [package]
 name = "tern-composer-view"
-description = "The composer's views: its card and text field, what is attached, the `@` `/` `$` menu with its catalog, taking in the files dropped, pasted and picked, the chips and links in its text, browsing sent prompts, and its text"
+description = "The composer's views: its card and text field, what is attached, the `@` `/` `$` menu with its catalog, taking in the files dropped, pasted and picked, the chips and links in its text, browsing sent prompts, what it holds with the drafts it keeps, and its text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

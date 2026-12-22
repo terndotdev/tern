@@ -103,7 +103,7 @@ fn long_queued_rows_follow_the_tail_and_leave_room_to_read_history(cx: &mut Test
             view.queued_edit.as_ref().unwrap().run(),
             &RunId("run-3".into())
         );
-        assert!(view.composer.focus_handle(cx).is_focused(window));
+        assert!(view.held.field.focus_handle(cx).is_focused(window));
     });
     cx.run_until_parked();
     scroller.read_with(cx, |state, _| {
@@ -119,24 +119,24 @@ fn alternate_send_waits_for_ime_composition(cx: &mut TestAppContext) {
         view.conversation.thread.projection.as_mut().unwrap().runs[0].status = RunStatus::Running;
         assert!(view.conversation.thread.run_under_way());
         view.focus_composer(window, cx);
-        view.composer.update(cx, |composer, cx| {
+        view.held.field.update(cx, |composer, cx| {
             composer.replace_and_mark_text_in_range(None, "한", Some(1..1), window, cx);
         });
     });
     cx.run_until_parked();
     cx.update(|window, cx| window.dispatch_action(Box::new(crate::SendAlternate), cx));
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.composer.read(cx).value().to_string(), "한");
+        assert_eq!(view.held.field.read(cx).value().to_string(), "한");
     });
 
     view.update_in(cx, |view, window, cx| {
-        view.composer.update(cx, |composer, cx| {
+        view.held.field.update(cx, |composer, cx| {
             composer.unmark_text(window, cx);
         });
     });
     cx.update(|window, cx| window.dispatch_action(Box::new(crate::SendAlternate), cx));
     view.read_with(cx, |view, cx| {
-        assert!(view.composer.read(cx).value().to_string().is_empty());
+        assert!(view.held.field.read(cx).value().to_string().is_empty());
     });
 }
 
@@ -224,13 +224,14 @@ fn reassigning_alternate_send_frees_the_secondary_enter(cx: &mut TestAppContext)
         });
         view.update_in(cx, |view, window, cx| {
             view.focus_composer(window, cx);
-            view.composer
+            view.held
+                .field
                 .update(cx, |editor, cx| editor.set_value("draft", window, cx));
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("shift-enter");
         view.read_with(cx, |view, cx| {
-            assert!(view.composer.read(cx).value().to_string().contains('\n'));
+            assert!(view.held.field.read(cx).value().to_string().contains('\n'));
         });
         assert!(sent.borrow().is_empty());
 
@@ -243,7 +244,14 @@ fn reassigning_alternate_send_frees_the_secondary_enter(cx: &mut TestAppContext)
         assert!(sent.borrow().is_empty(), "{secondary} sent with {saved}");
         assert_eq!(other_action.get(), i32::from(other_binding));
         view.read_with(cx, |view, cx| {
-            assert!(view.composer.read(cx).value().to_string().contains("draft"));
+            assert!(
+                view.held
+                    .field
+                    .read(cx)
+                    .value()
+                    .to_string()
+                    .contains("draft")
+            );
         });
         if let Some(chord) = alternate {
             cx.simulate_keystrokes(chord);

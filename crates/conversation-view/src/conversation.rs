@@ -1,9 +1,9 @@
 //! The open thread's conversation on screen: the thread as its stream builds
 //! it, the rows read from it, what is open in them, the older rows it loads
-//! and find over them. The view it shows in holds a [`Conversation`], reads
-//! its rows again with what other features bring to them
-//! ([`Conversation::read`]), and answers through [`Host`] what it asks of the
-//! server.
+//! and find over them ([`finding`]). The view it shows in holds a
+//! [`Conversation`], reads its rows again with what other features bring to
+//! them ([`Conversation::read`]), and answers through [`Host`] what it asks
+//! of the server.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -26,7 +26,7 @@ use crate::rows::{self, Changes, List, LiveOutput, Row, Source, Texts, relayout}
 use crate::steps::{Need, StepRetry};
 use crate::{chip_text, mcp_sign_in, older};
 
-mod finding;
+pub mod finding;
 
 #[cfg(test)]
 mod tests;
@@ -50,6 +50,9 @@ pub trait Host: chip_text::Host {
     /// Asks the server for what the stream left out of the step `item`, as
     /// `need` says: the whole item, or the output of a running command.
     fn fetch_step(&mut self, item: TurnItemId, need: Need, cx: &mut Context<Self>);
+
+    /// Closes find ([`Conversation::drop_find`]) and gives its focus back.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>);
 }
 
 /// What the rows show beyond the thread itself.
@@ -111,7 +114,7 @@ pub struct Conversation {
     /// The folded queued messages the user opened, by the run they start.
     pub queue_open: HashSet<RunId>,
     /// Find, while it is open over the conversation.
-    pub find: Option<Find>,
+    find: Option<Find>,
 }
 
 impl Conversation {
@@ -362,24 +365,6 @@ impl Conversation {
         self.scroller.read(cx).pause_following_tail();
     }
 
-    /// Opens the finished turn `key` for the rows read next. Returns whether
-    /// it was folded.
-    pub fn open_turn(&mut self, key: String) -> bool {
-        self.open_turns.insert(key)
-    }
-
-    /// Opens the user's message in the row `row` in full: a folded one, and
-    /// the rest of a long one.
-    pub fn open_message(&mut self, row: usize, cx: &mut App) {
-        let id = self.rows[row].id();
-        let expanded = Rc::make_mut(&mut self.expanded);
-        let opened =
-            expanded.insert(id.clone()) | expanded.insert(SharedString::from(format!("full-{id}")));
-        if opened {
-            self.remeasure_row(row, cx);
-        }
-    }
-
     /// Opens or closes the folded queued message that starts `run`.
     pub fn toggle_queued(&mut self, run: &RunId, cx: &mut App) {
         if !self.queue_open.remove(run) {
@@ -427,7 +412,7 @@ impl Conversation {
     /// Whether older rows are still to come by themselves: a page that
     /// failed waits for the user to ask again, so a scroll does not retry
     /// forever.
-    pub fn older_to_come(&self) -> bool {
+    fn older_to_come(&self) -> bool {
         self.thread.has_older() && self.thread.older_error().is_none()
     }
 }
@@ -570,7 +555,10 @@ pub fn older_page<V: Host>(
             // Rows that changed wait for their layout.
             load_older_near_top(view, cx);
         }
-        Err(error) => view.conversation_mut().thread.older_failed(cursor, error),
+        Err(error) => {
+            view.conversation_mut().thread.older_failed(cursor, error);
+            finding::refresh(view, cx);
+        }
     }
     cx.notify();
 }

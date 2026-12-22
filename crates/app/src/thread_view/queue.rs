@@ -64,27 +64,18 @@ impl ThreadView {
         else {
             return;
         };
-        self.finish_composer_history();
+        self.held.end_browsing();
         self.queued_edit = Some(match self.queued_edit.take() {
             Some(edit) => edit.switch_to(run, text.clone()),
-            None => {
-                let held = drafts::Draft {
-                    text: self
-                        .restore
-                        .take()
-                        .unwrap_or_else(|| self.composer.read(cx).value().to_string()),
-                    attachments: self.attachments.take(),
-                };
-                QueuedEdit::new(run, text.clone(), held)
-            }
+            None => QueuedEdit::new(run, text.clone(), self.held.take(cx)),
         });
         self.queue_notice = None;
         let end = text.len();
-        self.composer.update(cx, |composer, cx| {
+        self.held.field.update(cx, |composer, cx| {
             composer.set_value(text, window, cx);
             composer.set_selected_range(end..end, cx);
         });
-        self.composer.focus_handle(cx).focus(window, cx);
+        self.held.field.focus_handle(cx).focus(window, cx);
         self.conversation.remeasure_queue(cx);
         cx.notify();
     }
@@ -92,16 +83,10 @@ impl ThreadView {
     /// Ends the edit and gives the composer back what it held before.
     pub(super) fn cancel_queued_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(edit) = self.queued_edit.take() {
-            self.hold(edit.cancel());
+            self.held.hold(edit.cancel());
             self.conversation.remeasure_queue(cx);
             cx.notify();
         }
-    }
-
-    /// Puts `draft` in the composer.
-    fn hold(&mut self, draft: drafts::Draft<Staged<attach::Preview>>) {
-        self.attachments = attach::Attachments::from_items(draft.attachments);
-        self.restore = Some(draft.text);
     }
 
     /// Saves the edit with the composer's text, as the composer's Update
@@ -110,7 +95,7 @@ impl ThreadView {
         let Some(edit) = self.queued_edit.take() else {
             return;
         };
-        let text = self.composer.read(cx).value().to_string();
+        let text = self.held.field.read(cx).value().to_string();
         let (command, held) = edit.save(
             self.open.clone(),
             &self.conversation.thread.queued_messages(),
@@ -120,7 +105,7 @@ impl ThreadView {
             self.command_error = None;
             cx.emit(ThreadViewEvent::Dispatch(command));
         }
-        self.hold(held);
+        self.held.hold(held);
         self.conversation.remeasure_queue(cx);
         cx.notify();
     }
@@ -135,16 +120,13 @@ impl ThreadView {
         else {
             return;
         };
-        let text = self
-            .restore
-            .clone()
-            .unwrap_or_else(|| self.composer.read(cx).value().to_string());
+        let text = self.held.text(cx);
         let t = t(cx);
         let (draft, notice) = match edit.overtaken(text) {
             Overtaken::Kept(draft) => (draft, t.edit_kept),
             Overtaken::Discarded(draft) => (draft, t.edit_discarded),
         };
-        self.hold(draft);
+        self.held.hold(draft);
         self.queue_notice = Some(notice.into());
         cx.notify();
     }

@@ -19,30 +19,28 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         if self.open.is_none()
-            || self.restore.is_some()
+            || self.held.text_waits()
             || self.queued_edit.is_some()
             || self.active_question().is_some()
         {
             return;
         }
-        let changed = self.composer_history.browse(
+        let Held {
+            field,
+            attachments,
+            history,
+            ..
+        } = &mut self.held;
+        let changed = history.browse(
             down,
-            &self.composer,
-            &self.attachments,
+            field,
+            attachments,
             || sent_prompts(self.conversation.rows()),
             window,
             cx,
         );
         if changed {
             cx.notify();
-        }
-    }
-
-    /// Ends the browsing, giving the composer its draft back unless the user
-    /// edited the prompt it holds.
-    pub(super) fn finish_composer_history(&mut self) {
-        if let Some(draft) = self.composer_history.finish(&self.attachments) {
-            self.restore = Some(draft);
         }
     }
 }

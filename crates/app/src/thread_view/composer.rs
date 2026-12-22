@@ -5,6 +5,7 @@ use gpui_kit::component::input::Escape;
 use tern_composer::command;
 use tern_composer::dispatch::{self, DispatchMode};
 use tern_composer_view::card::{self, SendButton};
+use tern_conversation::side_chat::{self, Blocked};
 use tern_protocol::thread::ApprovalDecision;
 
 use crate::{SendAlternate, keymap};
@@ -47,10 +48,10 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.attachments.preparing() {
+        if self.held.attachments.preparing() {
             return;
         }
-        let typed = self.composer.read(cx).value().to_string();
+        let typed = self.held.field.read(cx).value().to_string();
         // While a queued message is edited, sending saves the edit, as
         // upstream's Update queued message. A queued message stays in its
         // thread, so one that says `/side` is not saved.
@@ -76,7 +77,7 @@ impl ThreadView {
             return;
         }
         let mode = self.dispatch_mode(alternate, cx);
-        if typed.trim().is_empty() && !self.attachments.any_ready() {
+        if typed.trim().is_empty() && !self.held.attachments.any_ready() {
             if alternate && mode == DispatchMode::Steer {
                 self.steer_next(cx);
             }
@@ -84,15 +85,15 @@ impl ThreadView {
         }
         let mut declines = Vec::new();
         // What the composer held, to give back should the message not go.
-        let items = self.attachments.items().to_vec();
+        let items = self.held.attachments.items().to_vec();
         let (event, sent) = match &self.open {
             Some(thread) => {
                 let thread = thread.clone();
-                let (text, outgoing) = self.attachments.outgoing(&typed);
+                let (text, outgoing) = self.held.attachments.outgoing(&typed);
                 let Some(command) =
                     command::send_message(thread.clone(), &text, !outgoing.is_empty(), mode)
                 else {
-                    self.attachments = attach::Attachments::from_items(items);
+                    self.held.attachments = attach::Attachments::from_items(items);
                     return;
                 };
                 let Command::MessageDispatch { message_id, .. } = &command else {
@@ -120,7 +121,7 @@ impl ThreadView {
             }
             None if let Some(NewThread::Subagent { parent, .. }) = &self.draft => {
                 // The server starts a subagent from its text alone.
-                if !self.attachments.is_empty() {
+                if !self.held.attachments.is_empty() {
                     self.command_error =
                         Some((Attempt::Message, t(cx).subagent_without_attachments.into()));
                     cx.notify();
@@ -129,7 +130,7 @@ impl ThreadView {
                 let parent = parent.clone();
                 // Chips left of files no longer attached go as their names,
                 // as in any message.
-                let (text, _) = self.attachments.outgoing(&typed);
+                let (text, _) = self.held.attachments.outgoing(&typed);
                 let command = tern_core::command::new_id();
                 let thread = tern_protocol::command::started_subagent_thread(&command);
                 let message = tern_protocol::command::started_subagent_message(&command);
@@ -144,7 +145,7 @@ impl ThreadView {
                 )
             }
             None if self.draft.is_some() => {
-                let (text, outgoing) = self.attachments.outgoing(&typed);
+                let (text, outgoing) = self.held.attachments.outgoing(&typed);
                 // The view names the new thread and its message, so the
                 // message shows before the server starts the thread.
                 let thread = ThreadId(tern_core::command::new_id().0);
@@ -162,9 +163,7 @@ impl ThreadView {
             }
             None => return,
         };
-        self.composer_history.clear();
-        self.composer
-            .update(cx, |composer, cx| composer.set_value("", window, cx));
+        self.held.sent(window, cx);
         self.command_error = None;
         self.attach_error = None;
         let (thread, message, text) = sent;
@@ -189,49 +188,37 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// Why the thread on screen cannot start a side chat, if it cannot.
+    pub(super) fn side_chat_blocked(&self) -> Option<Blocked> {
+        side_chat::blocked_on_screen(
+            self.open.as_ref(),
+            self.shell_thread.as_ref(),
+            self.side_pane,
+            self.side_chat_support,
+        )
+    }
+
     /// Asks `question`, what followed `/side` or `/btw`, in a new side chat
     /// beside the thread on screen, or says why the thread cannot start one
     /// and leaves the composer as it is.
     fn start_side_chat(&mut self, question: String, window: &mut Window, cx: &mut Context<Self>) {
-        use tern_conversation::side_chat::{self, Blocked};
         let t = t(cx);
-        let blocked = if self.side_pane {
-            // The pane beside shows a side chat, which the shell lists, or
-            // a subagent.
-            let side_chat = self
-                .shell_thread
-                .as_ref()
-                .is_some_and(|shell| shell.lineage.side_chat == Some(true));
-            Some(if side_chat {
-                Blocked::SideChat
-            } else {
-                Blocked::Subagent
-            })
-        } else {
-            // A thread the shell does not list yet, such as a new one, has
-            // nothing to fork.
-            side_chat::blocked(
-                self.shell_thread
-                    .as_ref()
-                    .filter(|shell| Some(&shell.id) == self.open.as_ref()),
-                self.side_chat_support,
-            )
-        };
+        let blocked = self.side_chat_blocked();
         let (Some(parent), None) = (self.open.clone(), blocked) else {
             let reason = t.side_chat_blocked(blocked.unwrap_or(Blocked::NotStarted));
             self.command_error = Some((Attempt::Message, reason.into()));
             cx.notify();
             return;
         };
-        let Some(place) = self.place.clone() else {
+        let Some(place) = self.held.place().cloned() else {
             return;
         };
         // What the composer held, to give back should the side chat not
         // start or its first message not go.
-        let items = self.attachments.items().to_vec();
-        let (text, outgoing) = self.attachments.outgoing(&question);
+        let items = self.held.attachments.items().to_vec();
+        let (text, outgoing) = self.held.attachments.outgoing(&question);
         let message = (!text.trim().is_empty() || !outgoing.is_empty()).then_some((text, outgoing));
-        let typed = self.composer.read(cx).value().to_string();
+        let typed = self.held.field.read(cx).value().to_string();
         let draft = SideChatDraft {
             place,
             typed,
@@ -239,9 +226,7 @@ impl ThreadView {
             items,
             message,
         };
-        self.composer_history.clear();
-        self.composer
-            .update(cx, |composer, cx| composer.set_value("", window, cx));
+        self.held.sent(window, cx);
         self.command_error = None;
         self.attach_error = None;
         cx.emit(ThreadViewEvent::SideChat(parent, draft));
@@ -263,7 +248,7 @@ impl ThreadView {
             items,
             ..
         } = draft;
-        self.give_back(
+        self.held.give_back(
             place,
             drafts::Draft {
                 text: typed,
@@ -315,7 +300,7 @@ impl ThreadView {
     /// the setting. Otherwise the key does what it does in the text.
     fn send_alternate(&mut self, _: &SendAlternate, window: &mut Window, cx: &mut Context<Self>) {
         if !self.conversation.thread.run_under_way()
-            || self.composer.update(cx, |composer, cx| {
+            || self.held.field.update(cx, |composer, cx| {
                 composer.marked_text_range(window, cx).is_some()
             })
         {
@@ -351,40 +336,18 @@ impl ThreadView {
             }
             (None, None) => None,
         };
-        if place == self.place {
-            return;
+        if self.held.move_to(place, cx) {
+            self.attach_error = None;
+            cx.notify();
         }
-        self.finish_composer_history();
-        // A restore still waiting for a render is what the composer holds.
-        let text = self
-            .restore
-            .take()
-            .unwrap_or_else(|| self.composer.read(cx).value().to_string());
-        let current = drafts::Draft {
-            text,
-            attachments: self.attachments.take(),
-        };
-        let kept = self
-            .drafts
-            .switch(self.place.take(), current, place.as_ref());
-        self.place = place;
-        self.attachments = attach::Attachments::from_items(kept.attachments);
-        self.attach_error = None;
-        self.restore = Some(kept.text);
-        cx.notify();
     }
 
     /// Puts `prompt` in the composer of the new thread on screen, under the
     /// unsent draft it held (`tern_composer::drafts::with_prompt`), and
     /// focuses it.
     pub fn fill_draft(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) {
-        // The draft `start_draft` restored waits for a render; a draft that
-        // stayed on screen is in the text field.
-        let held = self
-            .restore
-            .take()
-            .unwrap_or_else(|| self.composer.read(cx).value().to_string());
-        self.restore = Some(tern_composer::drafts::with_prompt(&held, &prompt));
+        let held = self.held.text(cx);
+        self.held.put_text(drafts::with_prompt(&held, &prompt));
         self.focus_composer(window, cx);
         cx.notify();
     }
@@ -404,7 +367,7 @@ impl ThreadView {
 
     /// The suggestion to offer now: only while the composer is empty.
     pub(super) fn offered_suggestion(&self, cx: &App) -> Option<&PromptSuggestion> {
-        let empty = self.composer.read(cx).value().is_empty() && self.attachments.is_empty();
+        let empty = self.held.field.read(cx).value().is_empty() && self.held.attachments.is_empty();
         if !empty {
             return None;
         }
@@ -438,7 +401,7 @@ impl ThreadView {
                 .conversation
                 .thread
                 .suggested_prompt(self.suggestion.as_ref(), self.dismissed_suggestion.as_ref())
-                .filter(|_| self.attachments.is_empty())
+                .filter(|_| self.held.attachments.is_empty())
                 .map_or_else(
                     || {
                         composer_text::text(self.conversation.locale)
@@ -450,7 +413,7 @@ impl ThreadView {
         };
         if self.placeholder != placeholder {
             self.placeholder = placeholder.clone();
-            self.composer.update(cx, |composer, cx| {
+            self.held.field.update(cx, |composer, cx| {
                 composer.set_placeholder(placeholder, window, cx)
             });
         }
@@ -472,7 +435,7 @@ impl ThreadView {
             somewhere: self.can_attach(),
             stopping: self.stopping,
             send: self.send_button(window, cx),
-            attachments: &self.attachments,
+            attachments: &self.held.attachments,
             locale: self.conversation.locale,
             mode: parts.mode,
             model: parts.model,
@@ -514,13 +477,14 @@ impl ThreadView {
                 working: self.conversation.thread.is_working(),
             };
         }
-        let empty = self.composer.read(cx).value().trim().is_empty() && self.attachments.is_empty();
+        let empty =
+            self.held.field.read(cx).value().trim().is_empty() && self.held.attachments.is_empty();
         let sending = card::Sending {
             empty,
             working: self.conversation.thread.is_working(),
             resumes: self.shows_resume(empty),
             editing: self.queued_edit.is_some(),
-            ready: self.can_attach() && !self.attachments.preparing(),
+            ready: self.can_attach() && !self.held.attachments.preparing(),
         };
         let follow = || {
             self.conversation
