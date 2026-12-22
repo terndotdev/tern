@@ -216,7 +216,7 @@ impl Workspace {
             } => {
                 // Nothing opens for an address that will not.
                 let address = address
-                    .map(|address| self.reachable(&address))
+                    .map(|address| self.reachable(thread, &address))
                     .transpose()?;
                 let kept = found.filter(|_| reuse);
                 let tab = self.open_agents_preview(thread, kept, show, window, cx)?;
@@ -228,7 +228,7 @@ impl Workspace {
             }
             Operation::Navigate { address, readiness } => {
                 let tab = found.ok_or(NO_TAB)?;
-                (self.reachable(&address)?, readiness, tab)
+                (self.reachable(thread, &address)?, readiness, tab)
             }
             Operation::Close => {
                 let tab = found.ok_or(NO_TAB)?;
@@ -256,12 +256,30 @@ impl Workspace {
         Ok((Some(tab), doing))
     }
 
-    /// What `address` opens here, for a thread of the server on screen.
+    /// What `address` opens here, for `thread` of the server on screen. A
+    /// file is read inside that thread's folder, which need not be the one
+    /// on screen.
     fn reachable(
         &self,
+        thread: &ThreadId,
         address: &tern_protocol::preview_automation::Address,
     ) -> Result<tern_preview::address::Target, String> {
-        automation::target(address, self.preview_surroundings().server_host.as_deref())
+        let surroundings = self.preview_surroundings();
+        let folder = self
+            .shell()
+            .threads
+            .iter()
+            .find(|shell| shell.id == *thread)
+            .and_then(|shell| tern_core::menus::thread_folder(shell, &self.shell().projects))
+            .map(std::path::Path::new);
+        let reach = automation::Reach {
+            server_host: surroundings.server_host.as_deref(),
+            place: tern_preview::address::Place {
+                folder,
+                this_mac: surroundings.this_mac,
+            },
+        };
+        automation::target(address, reach)
     }
 
     fn note_agents_tab(&mut self, thread: &ThreadId, tab: Option<u64>) {

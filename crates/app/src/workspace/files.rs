@@ -373,7 +373,7 @@ impl Workspace {
                 if let Some(tab) = self.panel.files_tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.pending = Some((file.path.clone(), path.clone()));
                 }
-                self.open_in_tern(file, Some(folder), window, cx);
+                self.open_from_files_tab(file, Some(folder), window, cx);
             }
             FilesEvent::Folder => {
                 let tab = self.panel.files_tabs.iter_mut().find(|tab| tab.id == id);
@@ -391,20 +391,8 @@ impl Workspace {
                 );
             }
             FilesEvent::OpenInBrowser(path) => {
-                let place = tern_preview::address::Place {
-                    folder: Some(std::path::Path::new(&folder)),
-                    this_mac: self.on_this_mac(),
-                };
                 let path = absolute_path(&folder, path);
-                match tern_preview::address::open_file(std::path::Path::new(&path), place) {
-                    Ok(target) => self.open_in_preview(target, window, cx),
-                    Err(error) => {
-                        self.error = tern_preview_view::text::t(cx)
-                            .address_error(&error)
-                            .map(Into::into);
-                        cx.notify();
-                    }
-                }
+                self.open_file_in_browser_tab(&path, Some(&folder), window, cx);
             }
             FilesEvent::AddToChat(path) => self
                 .thread_view

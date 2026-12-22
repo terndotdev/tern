@@ -25,5 +25,8 @@ tern-protocol.workspace = true
 tokio.workspace = true
 url.workspace = true
 
+[dev-dependencies]
+tempfile = "3"
+
 [lints]
 workspace = true

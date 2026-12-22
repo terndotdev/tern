@@ -76,6 +76,32 @@ impl Workspace {
         }
     }
 
+    /// Opens the file at `path` in a new browser tab, as the address bar
+    /// opens it: its page may read the thread's `folder` when the file is
+    /// inside it, else its own folder. Why it cannot open shows as the
+    /// window's error.
+    pub(super) fn open_file_in_browser_tab(
+        &mut self,
+        path: &str,
+        folder: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let place = tern_preview::address::Place {
+            folder: folder.map(std::path::Path::new),
+            this_mac: self.on_this_mac(),
+        };
+        match tern_preview::address::open_file(std::path::Path::new(path), place) {
+            Ok(target) => self.open_in_preview(target, window, cx),
+            Err(error) => {
+                self.error = tern_preview_view::text::t(cx)
+                    .address_error(&error)
+                    .map(Into::into);
+                cx.notify();
+            }
+        }
+    }
+
     /// The browser tab `tab` names, if it is one that is open.
     pub(super) fn preview(&self, tab: &PanelTab) -> Option<Entity<PreviewPanel>> {
         let PanelTab::Preview(id) = tab else {

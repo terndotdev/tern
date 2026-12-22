@@ -399,7 +399,23 @@ impl Workspace {
                 .is_some_and(|folder| menus::relative_path(&panel.path, &folder).is_some()),
             on_this_mac: self.on_this_mac() && std::path::Path::new(panel.path.as_ref()).exists(),
             open_in: self.file_open_in(panel, cx),
+            browser_tab: tern_preview_view::host::SUPPORTED
+                && self.on_this_mac()
+                && std::path::Path::new(panel.path.as_ref()).is_file(),
         }
+    }
+
+    /// Opens the HTML file the panel shows in a browser tab.
+    pub(super) fn open_shown_file_in_browser_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.active_file().map(|panel| panel.path.to_string()) else {
+            return;
+        };
+        let folder = self.thread_folder();
+        self.open_file_in_browser_tab(&path, folder.as_deref(), window, cx);
     }
 
     pub(super) fn file_action(&mut self, action: FileAction, cx: &mut Context<Self>) {

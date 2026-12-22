@@ -290,12 +290,14 @@ impl Operation {
     }
 }
 
-/// What a tab loads. A file is not one: an agent shows a page of its own
-/// through a dev server, and the app refuses other schemes.
+/// What a tab loads. A file inside the thread's folder comes as its absolute
+/// path or `file://` URL, which the app opens only while the thread's server
+/// runs on its machine. The app refuses other schemes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Address {
-    /// An `http` or `https` URL, or a bare host.
+    /// An `http` or `https` URL, a bare host, or a file's absolute path or
+    /// `file://` URL.
     Url { url: String },
     /// A dev server on the machine the thread runs on.
     EnvironmentPort {

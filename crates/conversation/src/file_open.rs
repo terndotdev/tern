@@ -109,8 +109,26 @@ pub fn opening(path: &str, folder: Option<&str>, here: bool) -> Opening {
         (Some(MediaKind::Image), false) => Opening::ViewerFromServer,
         (Some(_), true) => Opening::DefaultApp,
         (Some(_), false) => Opening::BrowserFromServer,
-        (None, true) if !inside(path, folder) => Opening::PanelHere,
-        (None, _) => Opening::PanelFromServer,
+        (None, _) => text_opening(path, folder, here),
+    }
+}
+
+/// How a Files tab opens the file at `path`: as [`opening`] does, except
+/// that an HTML file shows its source in the file panel, whose header opens
+/// it in a browser tab, instead of leaving tern for the default browser.
+pub fn files_tab_opening(path: &str, folder: Option<&str>, here: bool) -> Opening {
+    match media_kind(path) {
+        Some(MediaKind::Html) => text_opening(path, folder, here),
+        _ => opening(path, folder, here),
+    }
+}
+
+/// Where the file panel reads the file at `path` from.
+fn text_opening(path: &str, folder: Option<&str>, here: bool) -> Opening {
+    if here && !inside(path, folder) {
+        Opening::PanelHere
+    } else {
+        Opening::PanelFromServer
     }
 }
 
@@ -244,6 +262,44 @@ mod tests {
         assert!(!inside("/Volumes/tmp/shot.png", folder));
         assert!(!inside("/work/app/x", None));
         assert!(!inside("src/x", folder));
+    }
+
+    #[test]
+    fn a_files_tab_shows_an_html_file_in_the_panel() {
+        let folder = Some("/work/app");
+        let page = "/work/app/site/index.html";
+        let elsewhere = "/Volumes/tmp/report.htm";
+        // A Files tab reads its source, from the server inside the folder
+        // and from this Mac outside it.
+        assert_eq!(
+            files_tab_opening(page, folder, true),
+            Opening::PanelFromServer
+        );
+        assert_eq!(
+            files_tab_opening(page, folder, false),
+            Opening::PanelFromServer
+        );
+        assert_eq!(
+            files_tab_opening(elsewhere, folder, true),
+            Opening::PanelHere
+        );
+        // A link still opens it in the browser.
+        assert_eq!(opening(page, folder, true), Opening::DefaultApp);
+        assert_eq!(opening(page, folder, false), Opening::BrowserFromServer);
+        // Other media opens from a Files tab as from a link.
+        for (path, here) in [
+            ("/work/app/a.png", true),
+            ("/work/app/a.png", false),
+            ("/work/app/clip.mp4", true),
+            ("/work/app/report.pdf", false),
+            ("/work/app/main.rs", true),
+        ] {
+            assert_eq!(
+                files_tab_opening(path, folder, here),
+                opening(path, folder, here),
+                "{path}"
+            );
+        }
     }
 
     #[test]

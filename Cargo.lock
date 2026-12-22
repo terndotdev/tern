@@ -8606,6 +8606,7 @@ version = "1.20261219.1"
 dependencies = [
  "serde",
  "serde_json",
+ "tempfile",
  "tern-backend",
  "tern-core",
  "tern-protocol",
