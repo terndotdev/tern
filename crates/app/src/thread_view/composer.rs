@@ -216,13 +216,7 @@ impl ThreadView {
             )
         };
         let (Some(parent), None) = (self.open.clone(), blocked) else {
-            let reason = match blocked {
-                Some(Blocked::SideChat) => t.side_chat_in_side_chat,
-                Some(Blocked::Subagent) => t.side_chat_in_subagent,
-                Some(Blocked::NotReady) => t.side_chat_not_ready,
-                Some(Blocked::Unsupported) => t.side_chat_unsupported,
-                Some(Blocked::NotStarted) | None => t.side_chat_before_first_message,
-            };
+            let reason = t.side_chat_blocked(blocked.unwrap_or(Blocked::NotStarted));
             self.command_error = Some((Attempt::Message, reason.into()));
             cx.notify();
             return;
@@ -421,17 +415,10 @@ impl ThreadView {
     /// away never moves anything. The placeholder shows only while the
     /// composer is empty, which is when the suggestion is offered.
     pub(super) fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let strings = conversation_text::text(self.locale);
         // While a question waits, the composer takes the typed answer.
-        let question = self.active_question().map(|active| {
-            if active.question.allow_custom_answer == Some(false) {
-                strings.choose_option_above
-            } else if active.question.options.is_empty() {
-                strings.type_your_answer
-            } else {
-                strings.own_answer_placeholder
-            }
-        });
+        let question = self
+            .active_question()
+            .map(|active| question_banner::placeholder(&active, self.locale));
         let approvals = self
             .thread
             .pending_approvals(self.locale)
@@ -486,20 +473,10 @@ impl ThreadView {
             // While a question waits, the button moves on to the next one or
             // sends the answers, with a way back, as upstream's.
             let responding = self.responding.contains(&active.request);
-            let last = active.index + 1 == active.count;
-            let label = if responding {
-                t.submitting
-            } else if !last {
-                t.next_question
-            } else if active.index > 0 {
-                t.submit_answers
-            } else {
-                t.submit_answer
-            };
             SendButton::Question {
                 previous: active.index > 0,
                 previous_label: t.previous_question,
-                label,
+                label: question_banner::next_label(&active, responding, cx),
                 responding,
                 can_advance: !responding && active.can_respond && self.question_can_advance(),
                 working: self.thread.is_working(),

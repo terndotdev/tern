@@ -32,7 +32,7 @@ use tern_protocol::thread::{
 use crate::l10n;
 use crate::prefs::{self, ChatWidth, Prefs, TextSize};
 use crate::workspace::McpSignIns;
-use tern_conversation_view::text::{self as conversation_text, t};
+use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
 use tern_ui::look::{self, Lucide};
 use tern_ui::scroller::ScrollerState;
