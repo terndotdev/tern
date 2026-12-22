@@ -20,6 +20,11 @@ pub const RELEASES: &str = "https://github.com/terndotdev/tern/releases";
 /// memory.
 const SMALL_FILE_LIMIT: u64 = 64 * 1024;
 
+/// The longest a small release file may take, redirects included, so an
+/// answer that trickles in cannot hold a check. The archive has no such
+/// limit, since a slow connection may need long; there each read has its own.
+const SMALL_FILE_TIME: Duration = Duration::from_secs(60);
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FetchError {
     /// The request did not get an answer: offline, a timeout, TLS.
@@ -80,17 +85,27 @@ impl Web {
             .https_only(true)
             .http_status_as_error(false)
             .user_agent(user_agent)
+            .timeout_resolve(Some(Duration::from_secs(15)))
             .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_per_write(Some(Duration::from_secs(60)))
             .timeout_per_read(Some(Duration::from_secs(60)))
             .build()
             .into();
         Self { agent }
     }
 
-    fn call(&self, url: &str) -> Result<ureq::http::Response<ureq::Body>, FetchError> {
+    /// Asks for `url`, which must answer whole within `time` when given.
+    fn call(
+        &self,
+        url: &str,
+        time: Option<Duration>,
+    ) -> Result<ureq::http::Response<ureq::Body>, FetchError> {
         let response = self
             .agent
             .get(url)
+            .config()
+            .timeout_global(time)
+            .build()
             .call()
             .map_err(|error| FetchError::Unreachable(error.to_string()))?;
         let status = response.status().as_u16();
@@ -106,7 +121,7 @@ impl Web {
 
 impl Http for Web {
     fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>, FetchError> {
-        let mut response = self.call(url)?;
+        let mut response = self.call(url, Some(SMALL_FILE_TIME))?;
         let mut body = Vec::new();
         response
             .body_mut()
@@ -127,7 +142,7 @@ impl Http for Web {
         sink: &mut dyn Write,
         progress: &mut dyn FnMut(u64),
     ) -> Result<(), FetchError> {
-        let mut response = self.call(url)?;
+        let mut response = self.call(url, None)?;
         let mut reader = response.body_mut().as_reader();
         let mut buffer = vec![0u8; 256 * 1024];
         let mut received = 0u64;
