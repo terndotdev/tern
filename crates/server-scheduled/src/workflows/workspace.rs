@@ -12,9 +12,12 @@
 //! - The record and the branch both say which run a worktree belongs to, and it is used and
 //!   removed only while they agree (`Worktrees::check_owned`). A worktree that is missing or has
 //!   something else checked out fails the step: nothing is put in its place.
+//! - What a run changed in one is read, and checked before a person's approval of it counts, by the
+//!   exact contents ([`changes`]).
 //! - What a run made stays when it ends, however it ends. Only a person removes it, one at a time
 //!   ([`Workspaces::remove`]), and only when nothing in it can be lost.
 
+pub mod changes;
 mod record;
 
 use std::collections::HashSet;
@@ -327,14 +330,25 @@ impl Workspaces {
             .map_err(|error| sentence(&error.to_string()))
     }
 
-    /// Goes on in a worktree the run has, once it is surely still the run's.
+    /// Goes on in a worktree the run has.
     async fn go_on(
         &self,
         call: &StepCall,
         project: &Project,
+        worktree: Worktree,
+    ) -> Result<Worktree, String> {
+        let worktree = self.still_owned(&call.run_id, project, worktree).await?;
+        self.used(call, worktree).await
+    }
+
+    /// The worktree with the branch it has now, once it is surely still the run's.
+    async fn still_owned(
+        &self,
+        run_id: &str,
+        project: &Project,
         mut worktree: Worktree,
     ) -> Result<Worktree, String> {
-        let owner = worktree.owner(&call.run_id);
+        let owner = worktree.owner(run_id);
         let unusable = |why: String| {
             let (path, branch) = (&worktree.path, &worktree.branch);
             format!("tern cannot use its worktree {path}, on the branch {branch}: {why}")
@@ -358,7 +372,7 @@ impl Workspaces {
                 return Err(unusable(format!("{}.{next}", unclear(&why))));
             }
         }
-        self.used(call, worktree).await
+        Ok(worktree)
     }
 
     /// Notes that the step works in the worktree.
@@ -460,12 +474,15 @@ impl Workspaces {
             .blocking_with(move |store| {
                 let folder = real(&path);
                 let within = |other: &str| real(other).starts_with(&folder);
-                let (threads, projects) = store
+                let (thread, projects) = store
                     .snapshot(|transaction| {
-                        Ok::<_, rusqlite::Error>((busy(transaction)?, projects(transaction)?))
+                        Ok::<_, rusqlite::Error>((
+                            at_work(transaction, &path)?,
+                            projects(transaction)?,
+                        ))
                     })
                     .map_err(StoreError::from)?;
-                if let Some((thread, _)) = threads.into_iter().find(|(_, at)| within(at)) {
+                if let Some(thread) = thread {
                     return Err(RemoveError::Busy { path, thread });
                 }
                 if let Some((project, _)) = projects.into_iter().find(|(_, at)| within(at)) {
@@ -492,7 +509,18 @@ fn real(path: &str) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
 }
 
-/// The threads whose agent is at work in a worktree, by title, with its path.
+/// The title of a thread whose agent is at work in the worktree at `path`.
+fn at_work(transaction: &Transaction<'_>, path: &str) -> rusqlite::Result<Option<String>> {
+    let folder = real(path);
+    let found = busy(transaction)?;
+    let mut found = found.into_iter();
+    Ok(found
+        .find(|(_, at)| real(at).starts_with(&folder))
+        .map(|(thread, _)| thread))
+}
+
+/// The threads whose agent is at work in a worktree or about to be, by title, with its path. What
+/// waits in the queue of a thread that was stopped starts only once a person lets it.
 fn busy(transaction: &Transaction<'_>) -> rusqlite::Result<Vec<(String, String)>> {
     transaction
         .prepare(
@@ -501,7 +529,9 @@ fn busy(transaction: &Transaction<'_>) -> rusqlite::Result<Vec<(String, String)>
              WHERE path IS NOT NULL AND EXISTS ( \
                  SELECT 1 FROM orchestration_v2_projection_runs r \
                  WHERE r.thread_id = t.thread_id \
-                   AND r.status IN ('preparing', 'starting', 'running', 'waiting'))",
+                   AND (r.status IN ('preparing', 'starting', 'running', 'waiting') \
+                     OR r.status = 'queued' \
+                       AND json_extract(r.payload_json, '$.queueHeld') IS NOT 1))",
         )?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect()

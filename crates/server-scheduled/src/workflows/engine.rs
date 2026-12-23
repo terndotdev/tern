@@ -204,21 +204,6 @@ pub trait Executor: Send + Sync + 'static {
     }
 }
 
-/// The operations tern's templates use besides agent steps ([`super::agent`]). There are none
-/// yet: each comes with the template that needs it.
-pub struct BuiltinSteps;
-
-impl Executor for BuiltinSteps {
-    fn execute(&self, call: StepCall) -> Boxed<StepOutcome> {
-        Box::pin(async move {
-            StepOutcome::Failed(format!(
-                "this version of tern has no operation named {}. Update tern, or cancel the run.",
-                call.operation
-            ))
-        })
-    }
-}
-
 /// Why the engine did not do what it was asked.
 #[derive(Debug)]
 pub enum EngineError {

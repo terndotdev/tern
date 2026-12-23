@@ -4,9 +4,9 @@
 //!   and a client can tell an older view from a newer one.
 //! - A view holds what a person needs to follow a run. What only the server uses stays out: a
 //!   run's inputs and the key it was started under, the turns of its agent steps, its checkpoints,
-//!   the names of its pools, and the session that decided a question, whose client a view names
-//!   instead. A run's worktrees are shown with their folders, as a thread's is, for a person to
-//!   find what is in them.
+//!   the names of its pools, the patch a review read, and the session that decided a question,
+//!   whose client a view names instead. A run's worktrees are shown with their folders, as a
+//!   thread's is, for a person to find what is in them.
 
 use std::collections::HashMap;
 
@@ -28,6 +28,7 @@ use super::engine::{Engine, Templates};
 use super::plan::{Ask, Choice, Plan, PlanStep, Target, Transition};
 use super::questions::{self, Question};
 use super::store::{self, SUMMARY_COLUMNS, StoreError, kept, read_summary, revision};
+use super::workspace::changes::PATCH;
 use super::workspace::{Worktree, worktrees};
 use super::{RunStatus, RunSummary, Step, StepKind, StepStatus, StepThread, WorktreeState, agent};
 
@@ -287,7 +288,11 @@ fn step(record: Step, outputs: &HashMap<String, Value>) -> WorkflowStep {
         StepKind::Agent => (output.and_then(|output| output.get("answer")), None),
         _ => (output, None),
     };
-    let result = result.cloned().map(shown);
+    let mut result = result.cloned();
+    if let Some(Value::Object(fields)) = &mut result {
+        fields.shift_remove(PATCH);
+    }
+    let result = result.map(shown);
     let notice = output.filter(|_| record.kind == StepKind::Agent);
     let notice = notice.and_then(|output| output["notice"].as_str());
     WorkflowStep {

@@ -16,7 +16,8 @@ use tern_server::own::Own;
 use tern_server::own::environment::environment_id;
 use tern_server::own::turns::recovery::Trigger;
 use tern_server_scheduled::workflows::agent::{AgentStep, AgentSteps, EnvironmentId};
-use tern_server_scheduled::workflows::engine::{BuiltinSteps, Engine, Template, Templates};
+use tern_server_scheduled::workflows::builtin::BuiltinSteps;
+use tern_server_scheduled::workflows::engine::{Engine, Template, Templates};
 use tern_server_scheduled::workflows::plan::{Plan, Source, Target, Transition};
 use tern_server_scheduled::workflows::store::WorkflowStore;
 use tern_server_scheduled::workflows::templates;
@@ -92,7 +93,7 @@ impl Server {
             store.clone(),
             worktrees.clone(),
             environment,
-            Arc::new(BuiltinSteps),
+            Arc::new(BuiltinSteps::new(worktrees.clone())),
         );
         let template = |workflow, plan| Template {
             workflow,
