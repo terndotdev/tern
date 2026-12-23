@@ -419,6 +419,13 @@ impl ThreadView {
         }
     }
 
+    /// What the empty composer says.
+    #[cfg(test)]
+    pub(crate) fn shown_placeholder(&self, cx: &App) -> SharedString {
+        let composer = self.held.field.read(cx);
+        composer.presentation().placeholder().clone()
+    }
+
     /// The composer, as `tern_composer_view::card` draws it.
     pub(super) fn render_composer(
         &self,

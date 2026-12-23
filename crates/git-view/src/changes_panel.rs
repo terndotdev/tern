@@ -18,12 +18,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_git::changes::{Scope, TurnChanges};
 use tern_git::diff::{self, FileDiff, FileStatus, Line, LineKind, LineMatch, Patch};
-use tern_git::stash::Action;
+use tern_git::stash::{Action, Stash};
 use tern_protocol::diff::TurnDiff;
 use tern_protocol::ids::ThreadId;
 use tern_ui::find_bar;
 use tern_ui::look::{self, Lucide};
 
+use crate::stash;
 use crate::text::t;
 
 /// The key context of the tab, which keeps Cmd-F for its own find.
@@ -69,9 +70,7 @@ pub type StashActions = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
 /// The stash whose changes show in place of the thread's.
 struct ShownStash {
-    oid: String,
-    /// What the scope picker says for it.
-    label: String,
+    stash: Stash,
     actions: StashActions,
 }
 
@@ -168,6 +167,19 @@ impl ChangesPanel {
             });
         }
         cx.notify();
+    }
+
+    /// Says the open find's placeholder in the language the window shows now.
+    fn relocalize_find(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(find) = &self.find else {
+            return;
+        };
+        let placeholder = t(cx).find_in_changes;
+        if find.input.read(cx).presentation().placeholder().as_ref() != placeholder {
+            find.input.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx)
+            });
+        }
     }
 
     /// Closes find and gives the keys back to the tab.
@@ -275,23 +287,13 @@ impl ChangesPanel {
 
     /// The commit of the stash whose changes show, if one shows.
     pub fn shown_stash(&self) -> Option<&str> {
-        self.stash.as_ref().map(|stash| stash.oid.as_str())
+        self.stash.as_ref().map(|shown| shown.stash.oid.as_str())
     }
 
-    /// Shows the changes of the stash whose commit is `oid` in place of the
-    /// thread's, once they arrive in [`Self::receive_stash`].
-    pub fn show_stash(
-        &mut self,
-        oid: String,
-        label: String,
-        actions: StashActions,
-        cx: &mut Context<Self>,
-    ) {
-        self.stash = Some(ShownStash {
-            oid,
-            label,
-            actions,
-        });
+    /// Shows the changes of `stash` in place of the thread's, once they
+    /// arrive in [`Self::receive_stash`].
+    pub fn show_stash(&mut self, stash: Stash, actions: StashActions, cx: &mut Context<Self>) {
+        self.stash = Some(ShownStash { stash, actions });
         self.range = None;
         self._indexing = None;
         self.select_none();
@@ -453,6 +455,12 @@ impl ChangesPanel {
         }
     }
 
+    /// What the scope picker says for the stash that shows, if one does.
+    fn stash_label(&self, cx: &App) -> Option<String> {
+        let shown = self.stash.as_ref()?;
+        Some((t(cx).stash_scope)(&stash::title(&shown.stash, cx)))
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let shown = self.chosen.resolve(&self.turns);
@@ -462,7 +470,7 @@ impl ChangesPanel {
             .into_iter()
             .map(|scope| (scope, self.scope_label(scope, cx)))
             .collect();
-        let stash = self.stash.as_ref().map(|stash| stash.label.clone());
+        let stash = self.stash_label(cx);
         let panel = cx.weak_entity();
         let label = stash.clone().unwrap_or_else(|| self.scope_label(shown, cx));
         let picker = Button::new("changes-scope")
@@ -660,7 +668,8 @@ impl ChangesPanel {
 }
 
 impl Render for ChangesPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.relocalize_find(window, cx);
         let theme = cx.theme().clone();
         let t = t(cx);
         let body = match &self.load {
@@ -935,8 +944,61 @@ fn line_row(
 
 #[cfg(test)]
 mod tests {
-    use super::{Load, Patch, Rc, format_line_count, line_marks};
+    use super::{ChangesPanel, Load, Patch, Rc, format_line_count, line_marks};
+    use gpui_kit::{AppContext as _, TestAppContext};
     use tern_git::diff::LineMatch;
+    use tern_l10n::Locale;
+    use tern_protocol::ids::ThreadId;
+    use tern_ui::text;
+
+    #[gpui_kit::test]
+    fn an_open_find_follows_the_language(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            cx.set_global(text::ChosenLocale(Some(Locale::English)));
+        });
+        let (panel, cx) = cx.add_window_view(|_, cx| {
+            tern_ui::theme::install(cx);
+            ChangesPanel::new(cx)
+        });
+        let thread = ThreadId("thread".into());
+        let range = panel.update(cx, |panel, cx| {
+            panel.set_turns(Some(thread.clone()), tern_git::testing::turns(), cx);
+            panel.range.expect("the turns' changes are asked for")
+        });
+        let diff = tern_git::testing::turn_diff(range).expect("the range was recorded");
+        panel.update(cx, |panel, cx| panel.receive(&thread, range, Ok(diff), cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| panel.update(cx, |panel, cx| panel.open_find(window, cx)));
+
+        for locale in [Locale::Korean, Locale::English] {
+            cx.update(|window, cx| {
+                cx.set_global(text::ChosenLocale(Some(locale)));
+                window.draw(cx).clear(cx);
+            });
+            panel.read_with(cx, |panel, cx| {
+                let find = panel.find.as_ref().expect("the find bar stays open");
+                let shown = find.input.read(cx).presentation().placeholder().clone();
+                assert_eq!(shown, crate::text::text(locale).find_in_changes);
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_scope_of_a_shown_stash_follows_the_language(cx: &mut TestAppContext) {
+        let stash = tern_git::testing::stashes(jiff::Timestamp::UNIX_EPOCH).remove(0);
+        let title = stash.message.clone();
+        let panel = cx.new(ChangesPanel::new);
+        panel.update(cx, |panel, cx| {
+            panel.show_stash(stash, Rc::new(|_, _, _| {}), cx)
+        });
+        for locale in [Locale::Korean, Locale::English] {
+            cx.update(|cx| cx.set_global(text::ChosenLocale(Some(locale))));
+            let label = panel.read_with(cx, |panel, cx| panel.stash_label(cx));
+            let expected = (crate::text::text(locale).stash_scope)(&title);
+            assert_eq!(label, Some(expected));
+        }
+    }
 
     #[test]
     fn a_reread_keeps_an_empty_diff_or_error_for_the_same_scope() {
