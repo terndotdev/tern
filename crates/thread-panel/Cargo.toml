@@ -1,6 +1,6 @@
 [package]
 name = "tern-thread-panel"
-description = "The thread panel's rules: which sections show and which the user folded, where its card shows, and the subagents its agents section lists"
+description = "The thread panel's rules: which sections show and which the user folded, where its card shows, the subagents its agents section lists, and what a server's resource readings say"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -22,6 +22,8 @@ serde_json = { workspace = true, optional = true }
 tern-core.workspace = true
 tern-protocol.workspace = true
 tern-providers-interface.workspace = true
+# How much tern itself uses, in the Performance settings section.
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 [dev-dependencies]
 serde_json.workspace = true

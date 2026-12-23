@@ -44,6 +44,20 @@ pub struct Text {
     pub stop_subagent: &'static str,
     pub open_subagent_in_main_view: &'static str,
     pub close_subagent: &'static str,
+
+    // The Performance settings section.
+    pub section_performance: &'static str,
+    pub section_performance_help: &'static str,
+    pub performance_memory: &'static str,
+    pub performance_cpu: &'static str,
+    pub performance_agents: &'static str,
+    pub performance_terminals: &'static str,
+    pub performance_machine: &'static str,
+    pub performance_server: &'static str,
+    pub performance_unavailable: &'static str,
+    pub performance_old: &'static str,
+    pub performance_disconnected: &'static str,
+    pub performance_no_pressure: &'static str,
 }
 
 static EN: Text = Text {
@@ -97,6 +111,19 @@ static EN: Text = Text {
     stop_subagent: "Stop subagent",
     open_subagent_in_main_view: "Open in main view",
     close_subagent: "Close subagent",
+
+    section_performance: "Performance",
+    section_performance_help: "Live CPU and memory use",
+    performance_memory: "Memory",
+    performance_cpu: "CPU",
+    performance_agents: "Agents",
+    performance_terminals: "Terminals",
+    performance_machine: "Machine",
+    performance_server: "Connected server",
+    performance_unavailable: "Could not read this server’s resource usage.",
+    performance_old: "This server is too old to report its CPU and memory use.",
+    performance_disconnected: "Connect to a server to see its usage.",
+    performance_no_pressure: "This server’s platform does not report resource pressure.",
 };
 
 static KO: Text = Text {
@@ -145,4 +172,17 @@ static KO: Text = Text {
     stop_subagent: "서브에이전트 중지",
     open_subagent_in_main_view: "대화 화면에서 열기",
     close_subagent: "서브에이전트 닫기",
+
+    section_performance: "성능",
+    section_performance_help: "실시간 CPU 및 메모리 사용량",
+    performance_memory: "메모리",
+    performance_cpu: "CPU",
+    performance_agents: "에이전트",
+    performance_terminals: "터미널",
+    performance_machine: "컴퓨터 전체",
+    performance_server: "연결된 서버",
+    performance_unavailable: "서버의 리소스 사용량을 가져오지 못했어요.",
+    performance_old: "이전 버전의 서버는 CPU와 메모리 사용량을 제공하지 않아요.",
+    performance_disconnected: "서버에 연결하면 해당 서버의 사용량을 볼 수 있어요.",
+    performance_no_pressure: "이 서버의 운영체제에서는 리소스 부족 상태를 확인할 수 없어요.",
 };

@@ -1,6 +1,6 @@
 [package]
 name = "tern-thread-panel-view"
-description = "The thread panel's card: its top bar button and popover, the pinned card, its header and sections menu, each section's heading, its rows, the task list section, the agents section with a subagent's tab, and its text"
+description = "The thread panel's card: its top bar button and popover, the pinned card, its header and sections menu, each section's heading, its rows, the task list section, the agents section with a subagent's tab, the Performance settings section, and its text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,6 +15,8 @@ part = "view"
 [dependencies]
 gpui-kit.workspace = true
 jiff.workspace = true
+# The Performance section follows a server's resource readings.
+tern-backend.workspace = true
 tern-core.workspace = true
 tern-l10n.workspace = true
 tern-protocol.workspace = true

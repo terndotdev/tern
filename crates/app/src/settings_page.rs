@@ -8,48 +8,48 @@
 
 mod custom_hooks;
 mod custom_skills;
-mod github_star;
 mod mcp_servers;
 pub(crate) mod new_thread_defaults;
-pub(crate) mod performance;
 mod search;
 mod shortcuts;
 mod source_control;
 mod themes;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_composer::dispatch::FollowUp;
 use tern_connections::servers::ServerProject;
-use tern_conversation::file_links::OpenWith;
-use tern_preview::links::OpenLinksWith;
-use tern_protocol::server::SettingsPatch;
+use tern_protocol::server::{ServerSettings, SettingsPatch};
 
 use crate::l10n::{Strings, t};
-use crate::prefs::{self, Appearance, ChatWidth, Language, Prefs, TextSize};
+use crate::prefs::{self, Appearance, Language, Prefs, TextSize};
 use crate::workspace::{self, ServerSettingsShown};
 use search::Searchable;
-use tern_composer_view::text::t as composer_text;
+use tern_composer_view::settings::{self as composer_settings, Item as ComposerItem};
 use tern_connections_view::node_setting::NodeSetting;
+use tern_conversation_view::settings::{self as conversation_settings, Item as ConversationItem};
+use tern_devices_view::settings::{self as device_settings, Item as DeviceItem, MacAppAgents};
 use tern_devices_view::text::t as devices_text;
-use tern_devices_view::xcode::XcodeCheck;
+use tern_devices_view::xcode::XcodeSetting;
 use tern_docker_view::cli_setting::DockerCliSetting;
 use tern_docker_view::text::t as docker_text;
 use tern_git_view::cli_setting::GitCliSetting;
+use tern_git_view::github_star::{self, StarCard};
 use tern_git_view::text::t as git_text;
 use tern_notifications_view::notify::{DesktopDelivery, NotificationPermission};
 use tern_notifications_view::settings::Item as NotificationsItem;
 use tern_notifications_view::text::t as notifications_text;
 use tern_providers_view::host::{AccountsShown, ProvidersShown};
+use tern_providers_view::limit_settings::{self, Item as LimitItem};
 use tern_providers_view::provider_settings::{AccountPageChanged, ProvidersView};
 use tern_providers_view::text::t as providers_text;
 use tern_scheduled_view::scheduled_tasks::ScheduledTasksView;
 use tern_scheduled_view::text::t as scheduled_text;
 use tern_sidebar_view::settings::Item as SidebarItem;
 use tern_sidebar_view::text::t as sidebar_text;
+use tern_thread_panel_view::performance::PerformanceView;
+use tern_thread_panel_view::text::t as thread_panel_text;
 use tern_ui::look::{self, Lucide, choices};
 
 /// The page's key context, where Esc goes back to the app.
@@ -85,33 +85,28 @@ enum Item {
     Theme,
     CustomThemes,
     Language,
-    ChatWidth,
-    ContinueMarkdownLists,
-    ChatDiagrams,
     TextSize,
+    /// The settings of the conversation and the files beside it, which
+    /// `tern-conversation-view` draws.
+    Conversation(ConversationItem),
+    /// The composer's settings, which `tern-composer-view` draws.
+    Composer(ComposerItem),
     /// The Sidebar section's settings, which `tern-sidebar-view` draws.
     Sidebar(SidebarItem),
     /// Which project the Pull Requests and Issues pages open on, which
     /// `tern-listings-view` draws, at the top of Source Control.
     ListingsOpenOn,
-    OpenFiles,
-    /// Where web links open, where the panel has a browser tab.
+    /// Where web links open, where the panel has a browser tab, which
+    /// `tern-preview-view` draws.
     OpenLinks,
-    /// Whether a file edited in the panel saves on its own.
-    AutoSave,
     /// The Notifications section's settings, which
     /// `tern-notifications-view` draws.
     Notifications(NotificationsItem),
-    DeviceFrame,
-    AutoFloat,
-    Xcode,
-    Suggestions,
-    SkillsInSlashMenu,
-    /// Whether agents may use the Mac app tab's window, on macOS.
-    MacAppAgents,
-    FollowUp,
-    AutoResumeLimited,
-    SnoozeLimited,
+    /// The device settings, which `tern-devices-view` draws.
+    Devices(DeviceItem),
+    /// The Usage limits section's settings, which `tern-providers-view`
+    /// draws.
+    Limits(LimitItem),
     /// The Git CLI path, which `tern-git-view` draws.
     GitCli,
     /// The Docker CLI path, which `tern-docker-view` draws.
@@ -179,14 +174,14 @@ impl Section {
             Section::SourceControl => source_control::text(cx).title,
             Section::NewThreads => new_thread_defaults::text(cx).title,
             Section::LocalServer => t.section_local_server,
-            Section::Performance => t.section_performance,
+            Section::Performance => thread_panel_text(cx).section_performance,
             Section::ScheduledTasks => scheduled_text(cx).section,
             Section::Providers => providers_text(cx).providers.section,
             Section::Skills => custom_skills::text(cx).title,
             Section::McpServers => mcp_servers::text(cx).title,
             Section::Hooks => custom_hooks::text(cx).title,
             Section::Ai => t.section_ai,
-            Section::UsageLimits => t.section_usage_limits,
+            Section::UsageLimits => providers_text(cx).limits.section,
             Section::Shortcuts => t.section_shortcuts,
             Section::About => tern_updater_view::text::t(cx).section,
         }
@@ -231,14 +226,14 @@ impl Section {
             Section::SourceControl => t.section_source_control_help,
             Section::NewThreads => new_thread_defaults::text(cx).help,
             Section::LocalServer => t.section_local_server_help,
-            Section::Performance => t.section_performance_help,
+            Section::Performance => thread_panel_text(cx).section_performance_help,
             Section::ScheduledTasks => scheduled_text(cx).section_help,
             Section::Providers => providers_text(cx).providers.section_help,
             Section::Skills => custom_skills::text(cx).help,
             Section::McpServers => mcp_servers::text(cx).help,
             Section::Hooks => custom_hooks::text(cx).help,
             Section::Ai => t.section_ai_help,
-            Section::UsageLimits => t.section_usage_limits_help,
+            Section::UsageLimits => providers_text(cx).limits.section_help,
             Section::Shortcuts => t.section_shortcuts_help,
             Section::About => tern_updater_view::text::t(cx).section_help,
         }
@@ -251,31 +246,29 @@ impl Section {
             Section::Appearance => vec![
                 Item::Theme,
                 Item::Language,
-                Item::ChatWidth,
+                Item::Conversation(ConversationItem::ChatWidth),
                 Item::TextSize,
                 Item::CustomThemes,
             ],
-            Section::Chat => vec![Item::ContinueMarkdownLists, Item::ChatDiagrams],
+            Section::Chat => vec![
+                Item::Composer(ComposerItem::ContinueMarkdownLists),
+                Item::Conversation(ConversationItem::ChatDiagrams),
+            ],
             Section::Sidebar => SidebarItem::all().map(Item::Sidebar).collect(),
             Section::Files => {
-                let mut items = vec![Item::OpenFiles];
+                let mut items = vec![Item::Conversation(ConversationItem::OpenFiles)];
                 // Only a platform with a browser tab has a choice to make.
                 if tern_preview_view::host::SUPPORTED {
                     items.push(Item::OpenLinks);
                 }
-                items.push(Item::AutoSave);
+                items.push(Item::Conversation(ConversationItem::AutoSave));
                 items
             }
             Section::Notifications => NotificationsItem::ALL.map(Item::Notifications).to_vec(),
-            Section::Devices => {
-                let mut items = vec![Item::DeviceFrame, Item::AutoFloat];
-                // Xcode, and the simulator frames tern reads from it, are
-                // only on macOS.
-                if cfg!(target_os = "macos") {
-                    items.push(Item::Xcode);
-                }
-                items
-            }
+            Section::Devices => DeviceItem::in_section()
+                .into_iter()
+                .map(Item::Devices)
+                .collect(),
             Section::Integrations => vec![Item::GitCli, Item::DockerCli],
             // The app's own row over the server's settings, so it shows
             // without a server too.
@@ -295,15 +288,17 @@ impl Section {
             Section::McpServers => vec![Item::McpServers],
             Section::Hooks => vec![Item::Hooks],
             Section::Ai => {
-                let mut items = vec![Item::Suggestions, Item::SkillsInSlashMenu, Item::FollowUp];
+                let mut items = vec![
+                    Item::Composer(ComposerItem::Suggestions),
+                    Item::Composer(ComposerItem::SkillsInSlashMenu),
+                    Item::Composer(ComposerItem::FollowUp),
+                ];
                 if cfg!(target_os = "macos") {
-                    items.push(Item::MacAppAgents);
+                    items.push(Item::Devices(DeviceItem::MacAppAgents));
                 }
                 items
             }
-            Section::UsageLimits => {
-                vec![Item::AutoResumeLimited, Item::SnoozeLimited]
-            }
+            Section::UsageLimits => LimitItem::ALL.map(Item::Limits).to_vec(),
             Section::Shortcuts => (0..crate::keymap::SHORTCUTS.len())
                 .map(Item::Shortcut)
                 .collect(),
@@ -370,7 +365,6 @@ fn searchable<'a>(
 /// A label, what the setting does, and words it is also found by.
 fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
     let t = t(cx);
-    let d = devices_text(cx);
     match item {
         Item::Theme => [
             t.setting_theme,
@@ -386,21 +380,6 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             t.setting_language_help,
             t.setting_language_keywords,
         ],
-        Item::ChatWidth => [
-            t.setting_chat_width,
-            t.setting_chat_width_help,
-            t.setting_chat_width_keywords,
-        ],
-        Item::ContinueMarkdownLists => [
-            t.setting_continue_markdown_lists,
-            t.setting_continue_markdown_lists_help,
-            t.setting_continue_markdown_lists_keywords,
-        ],
-        Item::ChatDiagrams => [
-            t.setting_chat_diagrams,
-            t.setting_chat_diagrams_help,
-            t.setting_chat_diagrams_keywords,
-        ],
         Item::TextSize => [
             t.setting_text_size,
             t.setting_text_size_help,
@@ -408,67 +387,12 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
         ],
         Item::Sidebar(item) => item.texts(cx),
         Item::ListingsOpenOn => tern_listings_view::settings::texts(cx),
-        Item::OpenFiles => [
-            t.setting_open_files,
-            t.setting_open_files_help,
-            t.setting_open_files_keywords,
-        ],
-        Item::OpenLinks => [
-            t.setting_open_links,
-            t.setting_open_links_help,
-            t.setting_open_links_keywords,
-        ],
-        Item::AutoSave => [
-            t.setting_auto_save,
-            t.setting_auto_save_help,
-            t.setting_auto_save_keywords,
-        ],
+        Item::Conversation(item) => item.texts(cx),
+        Item::Composer(item) => item.texts(cx),
+        Item::OpenLinks => tern_preview_view::settings::texts(cx),
         Item::Notifications(item) => item.texts(cx),
-        Item::DeviceFrame => [
-            d.setting_device_frame,
-            d.setting_device_frame_help,
-            d.setting_device_frame_keywords,
-        ],
-        Item::AutoFloat => [
-            d.setting_auto_float,
-            d.setting_auto_float_help,
-            d.setting_auto_float_keywords,
-        ],
-        Item::Xcode => [
-            d.setting_xcode,
-            d.setting_xcode_help,
-            d.setting_xcode_keywords,
-        ],
-        Item::MacAppAgents => [
-            d.setting_mac_app_agents,
-            d.setting_mac_app_agents_help,
-            d.setting_mac_app_agents_keywords,
-        ],
-        Item::Suggestions => [
-            composer_text(cx).setting_suggestions,
-            composer_text(cx).setting_suggestions_help,
-            composer_text(cx).setting_suggestions_keywords,
-        ],
-        Item::SkillsInSlashMenu => [
-            composer_text(cx).setting_skills_in_slash_menu,
-            composer_text(cx).setting_skills_in_slash_menu_help,
-            composer_text(cx).setting_skills_in_slash_menu_keywords,
-        ],
-        Item::FollowUp => [
-            composer_text(cx).setting_follow_up,
-            composer_text(cx).setting_follow_up_help,
-            composer_text(cx).setting_follow_up_keywords,
-        ],
-        Item::AutoResumeLimited => [
-            t.setting_auto_resume_limited,
-            t.setting_auto_resume_limited_help,
-            t.setting_auto_resume_limited_keywords,
-        ],
-        Item::SnoozeLimited => [
-            t.setting_snooze_limited,
-            t.setting_snooze_limited_help,
-            t.setting_snooze_limited_keywords,
-        ],
+        Item::Devices(item) => item.texts(cx),
+        Item::Limits(item) => item.texts(cx),
         Item::GitCli => [
             git_text(cx).setting_git_cli,
             git_text(cx).setting_git_cli_help,
@@ -550,8 +474,7 @@ pub enum SettingsEvent {
 pub struct SettingsPage {
     focus_handle: FocusHandle,
     search: Entity<InputState>,
-    /// The Xcode path the user types, empty for automatic.
-    xcode: Entity<InputState>,
+    xcode: Entity<XcodeSetting>,
     /// The section the user chose, shown while the search finds it.
     chosen: Section,
     docker_cli: Entity<DockerCliSetting>,
@@ -573,11 +496,10 @@ pub struct SettingsPage {
     scroll: ScrollHandle,
     /// Scrolls the account page independently of the provider list.
     provider_detail_scroll: ScrollHandle,
-    /// Looks again now and then while the GitHub star card waits for this
-    /// Mac's server.
-    star_watch: Option<Task<()>>,
-    performance: performance::Performance,
-    _changes: [Subscription; 11],
+    /// The card under Appearance that stars tern on GitHub.
+    star: Entity<StarCard>,
+    performance: Entity<PerformanceView>,
+    _changes: [Subscription; 10],
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -602,15 +524,6 @@ impl SettingsPage {
             this.search.update(cx, |search, cx| {
                 search.set_placeholder(t.settings_search, window, cx)
             });
-            // An Xcode chosen in the picker or the device panel shows here,
-            // unless the user is typing one.
-            let path = prefs::get(cx).xcode_path.unwrap_or_default();
-            this.xcode.update(cx, |xcode, cx| {
-                xcode.set_placeholder(devices_text(cx).xcode_automatic, window, cx);
-                if !xcode.focus_handle(cx).is_focused(window) && xcode.value() != path {
-                    xcode.set_value(path, window, cx);
-                }
-            });
             this.shortcuts
                 .update(cx, |view, cx| view.relabel(window, cx));
             cx.notify();
@@ -618,29 +531,28 @@ impl SettingsPage {
         let server = cx.observe_global::<ServerSettingsShown>(|_, cx| cx.notify());
         let usage_providers = cx.observe_global::<ProvidersShown>(|_, cx| cx.notify());
         let accounts = cx.observe_global::<AccountsShown>(|_, cx| cx.notify());
-        github_star::init(cx);
-        let star = cx.observe_global::<github_star::GithubStar>(|_, cx| cx.notify());
+        let star = cx.new(|cx| {
+            let host = github_star::Host {
+                local_backend: workspace::local_backend,
+                on_local_server: workspace::on_local_server,
+            };
+            StarCard::new(host, cx)
+        });
+        let connecting = cx.subscribe_in(
+            &star,
+            window,
+            |this, _, _: &github_star::OpenSourceControl, window, cx| {
+                this.show_source_control(window, cx)
+            },
+        );
         // Whether macOS lets tern notify, which the user may have changed.
         tern_notifications_view::notify::refresh_permission(cx);
         let asking = cx.observe_global::<NotificationPermission>(|_, cx| cx.notify());
         let delivery = cx.observe_global::<DesktopDelivery>(|_, cx| cx.notify());
-        let xcode = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(devices_text(cx).xcode_automatic)
-                .default_value(prefs::get(cx).xcode_path.unwrap_or_default())
-        });
-        let editing = cx.subscribe(&xcode, |_, input, event: &InputEvent, cx| {
-            if let InputEvent::PressEnter { .. } | InputEvent::Blur = event {
-                let typed = input.read(cx).value().trim().to_owned();
-                let path = (!typed.is_empty()).then_some(typed);
-                if path != prefs::get(cx).xcode_path {
-                    tern_devices_view::xcode::apply(path, cx);
-                }
-            }
-        });
+        // Whether a device's frame can be drawn, which its switch says.
         let checked =
             cx.observe_global::<tern_devices_view::xcode::XcodeStatus>(|_, cx| cx.notify());
-        tern_devices_view::xcode::refresh(cx);
+        let xcode = cx.new(|cx| XcodeSetting::new(window, cx));
         let docker_cli = cx.new(|cx| DockerCliSetting::new(window, cx));
         let node = cx.new(|cx| NodeSetting::new(window, cx));
         let focus_handle = cx.focus_handle();
@@ -672,20 +584,19 @@ impl SettingsPage {
             themes: themes::view(cx),
             scroll,
             provider_detail_scroll: ScrollHandle::new(),
-            star_watch: None,
-            performance: Default::default(),
+            star,
+            performance: cx.new(|_| PerformanceView::default()),
             _changes: [
                 typing,
                 prefs,
                 server,
-                editing,
                 checked,
                 asking,
                 delivery,
                 usage_providers,
                 account_page,
                 accounts,
-                star,
+                connecting,
             ],
         }
     }
@@ -768,6 +679,17 @@ impl SettingsPage {
         cx.notify();
     }
 
+    /// The server on screen, whose use the Performance section shows.
+    pub(crate) fn set_performance_server(
+        &mut self,
+        server: Option<tern_backend::Session>,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.performance
+            .update(cx, |view, cx| view.set_server(server, name, cx));
+    }
+
     pub(crate) fn show_performance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_theme_editor(cx);
         self.reset_provider_detail(cx);
@@ -777,27 +699,6 @@ impl SettingsPage {
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
-    }
-
-    /// While the GitHub star card shows without this Mac's server, draws the
-    /// page again every few seconds, so the card finds the server once it is
-    /// connected: tern does not tell the page when another server's
-    /// connection changes.
-    fn watch_for_local_server(&mut self, waiting: bool, cx: &mut Context<Self>) {
-        if !waiting {
-            self.star_watch = None;
-        } else if self.star_watch.is_none() {
-            self.star_watch = Some(cx.spawn(async |page, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(5))
-                        .await;
-                    if page.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
     }
 
     /// Stops recording a shortcut, leaving it as it was.
@@ -1026,7 +927,7 @@ impl SettingsPage {
         let prefs = prefs::get(cx);
         let [label, help, _] = item_texts(item, cx);
         let control = match item {
-            Item::CustomThemes => return self.render_custom_themes(label, help, cx),
+            Item::CustomThemes => return self.themes.clone().into_any_element(),
             Item::Theme => choices(
                 "theme",
                 [
@@ -1055,28 +956,6 @@ impl SettingsPage {
                     crate::set_menus(cx);
                 },
             ),
-            Item::ChatWidth => choices(
-                "chat-width",
-                ChatWidth::ALL.map(|width| {
-                    let label = match width {
-                        ChatWidth::Comfortable => t.chat_width_comfortable,
-                        ChatWidth::Wide => t.chat_width_wide,
-                        ChatWidth::Full => t.chat_width_full,
-                    };
-                    (width, label)
-                }),
-                prefs.chat_width,
-                prefs::set_chat_width,
-                cx,
-            ),
-            Item::ContinueMarkdownLists => Switch::new("continue-markdown-lists")
-                .checked(prefs.continue_markdown_lists)
-                .on_change(|on, _, cx| prefs::set_continue_markdown_lists(*on, cx))
-                .into_any_element(),
-            Item::ChatDiagrams => Switch::new("chat-mermaid-diagrams")
-                .checked(prefs.chat_diagrams)
-                .on_change(|on, _, cx| prefs::set_chat_diagrams(*on, cx))
-                .into_any_element(),
             Item::TextSize => look::picker(
                 "text-size",
                 TextSize::all()
@@ -1096,176 +975,32 @@ impl SettingsPage {
                     cx,
                 );
             }
-            Item::OpenFiles => look::picker(
-                "open-files",
-                vec![
-                    (OpenWith::Tern, t.open_in_tern.into()),
-                    (OpenWith::DefaultApp, t.open_with_their_app.into()),
-                    (OpenWith::Finder, t.open_in_finder.into()),
-                    (OpenWith::Browser, t.open_in_browser.into()),
-                ],
-                prefs.open_files_with,
-                |choice, cx| {
-                    prefs::set_open_files_with(choice, cx);
-                    crate::set_menus(cx);
-                },
-            ),
-            Item::AutoSave => Switch::new("auto-save")
-                .checked(prefs.auto_save)
-                .on_change(|on, _, cx| {
-                    prefs::set_auto_save(*on, cx);
-                    crate::workspace::auto_save_changed(cx);
-                })
-                .into_any_element(),
-            Item::OpenLinks => look::picker(
-                "open-links",
-                vec![
-                    (OpenLinksWith::Tern, t.open_in_tern.into()),
-                    (OpenLinksWith::Browser, t.open_in_default_browser.into()),
-                ],
-                prefs.open_links_with,
-                |choice, cx| {
-                    prefs::set_open_links_with(choice, cx);
-                    crate::set_menus(cx);
-                },
-            ),
-            // The frame comes from Xcode, so it waits for one with frames.
-            Item::DeviceFrame => Switch::new("device-frame")
-                .checked(prefs.device_frame)
-                .disabled(!matches!(
-                    cx.try_global::<tern_devices_view::xcode::XcodeStatus>(),
-                    Some(tern_devices_view::xcode::XcodeStatus(Some(
-                        XcodeCheck::Found { .. }
-                    )))
-                ))
-                .on_change(|on, _, cx| prefs::set_device_frame(*on, cx))
-                .into_any_element(),
-            Item::AutoFloat => Switch::new("auto-float")
-                .checked(prefs.auto_float)
-                .on_change(|on, _, cx| prefs::set_auto_float(*on, cx))
-                .into_any_element(),
-            Item::Xcode => return self.render_xcode(label, help, cx),
+            Item::Conversation(item) => {
+                return conversation_settings::row(item, &conversation(&prefs), cx);
+            }
+            Item::Composer(item) => return composer_settings::row(item, &composer(&prefs, cx), cx),
+            Item::OpenLinks => {
+                return tern_preview_view::settings::row(
+                    prefs.open_links_with,
+                    |choice, cx| {
+                        prefs::set_open_links_with(choice, cx);
+                        crate::set_menus(cx);
+                    },
+                    cx,
+                );
+            }
+            Item::Devices(item) => {
+                return device_settings::row(item, &self.devices(&prefs, cx), cx);
+            }
+            Item::Limits(item) => {
+                return limit_settings::row(
+                    item,
+                    server_settings(cx),
+                    workspace::update_server_settings,
+                    cx,
+                );
+            }
             Item::Notifications(item) => return tern_notifications_view::settings::row(item, cx),
-            Item::Suggestions => {
-                // Unknown until the server sends its settings.
-                let on = cx
-                    .try_global::<ServerSettingsShown>()
-                    .and_then(|shown| shown.0.as_ref())
-                    .map(|settings| settings.prompt_suggestions_enabled);
-                let help = if on.is_some() {
-                    help
-                } else {
-                    composer_text(cx).setting_suggestions_unknown
-                };
-                return row(
-                    label,
-                    Some(help),
-                    Switch::new("suggestions")
-                        .checked(on == Some(true))
-                        .disabled(on.is_none())
-                        // The switch shows the change once the server confirms it.
-                        .on_change(|on, _, cx| workspace::set_suggestions(*on, cx))
-                        .into_any_element(),
-                    cx,
-                );
-            }
-            Item::MacAppAgents => {
-                // It is this Mac's server's setting, which the server on screen shows only
-                // when it is that one, and unknown until it sends its settings.
-                let local = workspace::on_local_server(cx);
-                let on = cx
-                    .try_global::<ServerSettingsShown>()
-                    .and_then(|shown| shown.0.as_ref())
-                    .filter(|_| local)
-                    .map(|settings| settings.enable_agent_mac_app_access);
-                let help = if !local {
-                    devices_text(cx).setting_mac_app_agents_elsewhere
-                } else if on.is_some() {
-                    help
-                } else {
-                    t.setting_server_unknown
-                };
-                return row(
-                    label,
-                    Some(help),
-                    Switch::new("mac-app-agents")
-                        .checked(on == Some(true))
-                        .disabled(on.is_none())
-                        // The switch shows the change once the server confirms it.
-                        .on_change(|on, _, cx| {
-                            workspace::update_server_settings(
-                                SettingsPatch {
-                                    enable_agent_mac_app_access: Some(*on),
-                                    ..SettingsPatch::default()
-                                },
-                                cx,
-                            )
-                        })
-                        .into_any_element(),
-                    cx,
-                );
-            }
-            Item::SkillsInSlashMenu => Switch::new("skills-in-slash-menu")
-                .checked(prefs.skills_in_slash_menu)
-                .on_change(|on, _, cx| prefs::set_skills_in_slash_menu(*on, cx))
-                .into_any_element(),
-            Item::FollowUp => choices(
-                "follow-up",
-                FollowUp::ALL.map(|choice| {
-                    let label = match choice {
-                        FollowUp::Queue => composer_text(cx).follow_up_queue,
-                        FollowUp::Steer => composer_text(cx).follow_up_steer,
-                    };
-                    (choice, label)
-                }),
-                prefs.follow_up,
-                prefs::set_follow_up,
-                cx,
-            ),
-            Item::AutoResumeLimited | Item::SnoozeLimited => {
-                // Unknown until the server sends its settings.
-                let settings = cx
-                    .try_global::<ServerSettingsShown>()
-                    .and_then(|shown| shown.0.as_ref());
-                let on = settings.map(|settings| match item {
-                    Item::AutoResumeLimited => settings.auto_resume_limited_threads,
-                    _ => settings.snooze_limited_threads,
-                });
-                let help = if on.is_some() {
-                    help
-                } else {
-                    t.setting_server_unknown
-                };
-                let id = if item == Item::AutoResumeLimited {
-                    "auto-resume-limited"
-                } else {
-                    "snooze-limited"
-                };
-                return row(
-                    label,
-                    Some(help),
-                    Switch::new(id)
-                        .checked(on == Some(true))
-                        .disabled(on.is_none())
-                        // The switch shows the change once the server confirms it.
-                        .on_change(move |on, _, cx| {
-                            let patch = if item == Item::AutoResumeLimited {
-                                SettingsPatch {
-                                    auto_resume_limited_threads: Some(*on),
-                                    ..SettingsPatch::default()
-                                }
-                            } else {
-                                SettingsPatch {
-                                    snooze_limited_threads: Some(*on),
-                                    ..SettingsPatch::default()
-                                }
-                            };
-                            workspace::update_server_settings(patch, cx)
-                        })
-                        .into_any_element(),
-                    cx,
-                );
-            }
             Item::GitCli => return self.git_cli.clone().into_any_element(),
             Item::DockerCli => return self.docker_cli.clone().into_any_element(),
             Item::NodePath => return self.node.clone().into_any_element(),
@@ -1298,47 +1033,74 @@ impl SettingsPage {
                 return div().into_any_element();
             }
         };
-        if let Some(help) = follow_up_help(item, help, cx) {
-            // The shortcut can contain a literal backtick.
-            return tern_ui::look::setting_row(label, Some(StyledText::new(help)), control, cx);
+        look::setting_row(label, Some(look::with_code(help, cx)), control, cx)
+    }
+
+    /// The device settings as they are, for their rows.
+    fn devices(&self, prefs: &Prefs, cx: &App) -> device_settings::Settings<'_> {
+        device_settings::Settings {
+            xcode: &self.xcode,
+            auto_float: prefs.auto_float,
+            // It is this Mac's server's setting, which the server on screen
+            // shows only when it is that one.
+            mac_app_agents: if workspace::on_local_server(cx) {
+                server_settings(cx).map_or(MacAppAgents::Unknown, |settings| {
+                    MacAppAgents::Set(settings.enable_agent_mac_app_access)
+                })
+            } else {
+                MacAppAgents::Elsewhere
+            },
+            save_auto_float: prefs::set_auto_float,
+            save_mac_app_agents: |on, cx| {
+                workspace::update_server_settings(
+                    SettingsPatch {
+                        enable_agent_mac_app_access: Some(on),
+                        ..SettingsPatch::default()
+                    },
+                    cx,
+                )
+            },
         }
-        row(label, Some(help), control, cx)
     }
+}
 
-    /// The custom themes under a heading as a row's, with the library or
-    /// the editor below it and the row's line under them.
-    fn render_custom_themes(
-        &self,
-        label: &'static str,
-        help: &'static str,
-        cx: &App,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        v_flex()
-            .w_full()
-            .pt_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                v_flex()
-                    .min_h(px(ROW_HEIGHT - 16.))
-                    .justify_center()
-                    .gap_0p5()
-                    .child(div().text_sm().font_medium().child(label))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(help),
-                    ),
-            )
-            .child(self.themes.clone())
-            .into_any_element()
+/// The settings of the server on screen, unknown until it sends them.
+fn server_settings(cx: &App) -> Option<&ServerSettings> {
+    cx.try_global::<ServerSettingsShown>()?.0.as_ref()
+}
+
+/// The conversation's settings as they are, for their rows.
+fn conversation(prefs: &Prefs) -> conversation_settings::Settings {
+    conversation_settings::Settings {
+        chat_width: prefs.chat_width,
+        chat_diagrams: prefs.chat_diagrams,
+        open_files_with: prefs.open_files_with,
+        auto_save: prefs.auto_save,
+        save_chat_width: prefs::set_chat_width,
+        save_chat_diagrams: prefs::set_chat_diagrams,
+        save_open_files_with: |choice, cx| {
+            prefs::set_open_files_with(choice, cx);
+            crate::set_menus(cx);
+        },
+        save_auto_save: |on, cx| {
+            prefs::set_auto_save(on, cx);
+            workspace::auto_save_changed(cx);
+        },
     }
+}
 
-    /// The Xcode path, as the device views draw it.
-    fn render_xcode(&self, label: &'static str, help: &'static str, cx: &App) -> AnyElement {
-        tern_devices_view::xcode::setting(&self.xcode, label, help, cx)
+/// The composer's settings as they are, for their rows.
+fn composer(prefs: &Prefs, cx: &App) -> composer_settings::Settings {
+    composer_settings::Settings {
+        continue_markdown_lists: prefs.continue_markdown_lists,
+        suggestions: server_settings(cx).map(|settings| settings.prompt_suggestions_enabled),
+        skills_in_slash_menu: prefs.skills_in_slash_menu,
+        follow_up: prefs.follow_up,
+        follow_up_shortcut: crate::keymap::symbols_for("composer.sendAlternate", cx),
+        save_continue_markdown_lists: prefs::set_continue_markdown_lists,
+        save_suggestions: workspace::set_suggestions,
+        save_skills_in_slash_menu: prefs::set_skills_in_slash_menu,
+        save_follow_up: prefs::set_follow_up,
     }
 }
 
@@ -1364,7 +1126,9 @@ impl Render for SettingsPage {
         );
         let found = search::find(&query, &searchable);
         let shown = search::shown(self.chosen, &found);
-        self.follow_performance(shown == Some(Section::Performance), cx);
+        self.performance.update(cx, |view, cx| {
+            view.follow(shown == Some(Section::Performance), cx)
+        });
         let provider_detail =
             shown == Some(Section::Providers) && self.providers.read(cx).account_page_open();
         let sections = self.render_sections(&found, shown, cx);
@@ -1387,7 +1151,7 @@ impl Render for SettingsPage {
                 let body: Vec<AnyElement> = if section == Section::ScheduledTasks {
                     vec![self.scheduled.clone().into_any_element()]
                 } else if section == Section::Performance {
-                    vec![self.performance.render(cx)]
+                    vec![self.performance.clone().into_any_element()]
                 } else if section == Section::SourceControl {
                     // The pages' row as the search finds it, then the
                     // server's settings, which draw their own rows.
@@ -1427,11 +1191,7 @@ impl Render for SettingsPage {
                         .collect()
                 };
                 let show_star_prompt = section == Section::Appearance && query.trim().is_empty();
-                self.watch_for_local_server(
-                    show_star_prompt && workspace::local_backend(cx).is_none(),
-                    cx,
-                );
-                let star_card = show_star_prompt.then(|| github_star::card(cx));
+                let star_card = show_star_prompt.then(|| self.star.clone());
                 let theme = cx.theme();
                 (
                     Some(title),
@@ -1557,34 +1317,6 @@ const CONTENT_WIDTH: f32 = 784.;
 /// Orca's `h-12`.
 const HEADER_HEIGHT: f32 = 48.;
 
-/// The least height of a setting with what it does under its label, so
-/// rows keep one height whichever control they hold.
-const ROW_HEIGHT: f32 = tern_ui::look::SETTING_ROW_HEIGHT;
-
-/// One setting: its label and what it does, with its control on the right.
-fn row(
-    label: &'static str,
-    help: Option<&'static str>,
-    control: AnyElement,
-    cx: &App,
-) -> AnyElement {
-    tern_ui::look::setting_row(
-        label,
-        help.map(|help| tern_ui::look::with_code(help, cx)),
-        control,
-        cx,
-    )
-}
-
-fn follow_up_help(item: Item, help: &str, cx: &App) -> Option<String> {
-    if item != Item::FollowUp {
-        return None;
-    }
-    let shortcut = crate::keymap::symbols_for("composer.sendAlternate", cx)?;
-    let shortcut_help = (composer_text(cx).setting_follow_up_shortcut_help)(&shortcut);
-    Some(format!("{help} {shortcut_help}"))
-}
-
 fn is_search_slash(event: &KeyDownEvent) -> bool {
     let key = &event.keystroke;
     let modifiers = key.modifiers;
@@ -1601,17 +1333,18 @@ fn is_search_slash(event: &KeyDownEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Item, KeyDownEvent, Keystroke, Modifiers, Section, groups, is_search_slash, search,
-        searchable, themes,
+        ComposerItem, ConversationItem, DeviceItem, Item, KeyDownEvent, Keystroke, Modifiers,
+        Section, composer_settings, groups, is_search_slash, search, searchable, themes,
     };
     use crate::l10n;
     use gpui_kit::TestAppContext;
 
     #[test]
     fn xcode_is_a_device_setting_only_on_macos() {
+        const XCODE: Item = Item::Devices(DeviceItem::Xcode);
         let holding: Vec<Section> = Section::ALL
             .into_iter()
-            .filter(|section| section.items().contains(&Item::Xcode))
+            .filter(|section| section.items().contains(&XCODE))
             .collect();
         let expected = if cfg!(target_os = "macos") {
             vec![Section::Devices]
@@ -1623,13 +1356,13 @@ mod tests {
         let sections = searchable(
             |_| ["", ""],
             |item| match item {
-                Item::Xcode => vec!["Xcode"],
+                XCODE => vec!["Xcode"],
                 _ => Vec::new(),
             },
         );
         let found = search::find("xcode", &sections);
         let expected = if cfg!(target_os = "macos") {
-            vec![(Section::Devices, vec![Item::Xcode])]
+            vec![(Section::Devices, vec![XCODE])]
         } else {
             Vec::new()
         };
@@ -1637,7 +1370,7 @@ mod tests {
         // The other device settings stay on every platform.
         assert_eq!(
             Section::Devices.items()[..2],
-            [Item::DeviceFrame, Item::AutoFloat]
+            [DeviceItem::DeviceFrame, DeviceItem::AutoFloat].map(Item::Devices)
         );
     }
 
@@ -1716,7 +1449,9 @@ mod tests {
                             .iter()
                             .any(|(section, items)| {
                                 *section == Section::Chat
-                                    && items.contains(&Item::ContinueMarkdownLists)
+                                    && items.contains(&Item::Composer(
+                                        ComposerItem::ContinueMarkdownLists,
+                                    ))
                             }),
                         "{query}"
                     );
@@ -1748,7 +1483,10 @@ mod tests {
                         search::find(query, &sections)
                             .iter()
                             .any(|(section, items)| {
-                                *section == Section::Chat && items.contains(&Item::ChatDiagrams)
+                                *section == Section::Chat
+                                    && items.contains(&Item::Conversation(
+                                        ConversationItem::ChatDiagrams,
+                                    ))
                             }),
                         "{query}"
                     );
@@ -1786,7 +1524,7 @@ mod tests {
                 ),
             ] {
                 cx.set_global(ChosenLocale(Some(locale)));
-                let [_, help, _] = super::item_texts(Item::FollowUp, cx);
+                let [_, help, _] = super::item_texts(Item::Composer(ComposerItem::FollowUp), cx);
                 assert!(help.contains(modifier));
                 assert!(!help.contains("Enter"), "{help}");
                 for (saved, suffix) in [
@@ -1801,7 +1539,9 @@ mod tests {
                         keybindings: Overrides::read(Some(&saved), crate::keymap::commands()),
                         ..Prefs::default()
                     });
-                    let rendered = super::follow_up_help(Item::FollowUp, help, cx);
+                    let shown = super::composer(&crate::prefs::get(cx), cx);
+                    let rendered =
+                        composer_settings::follow_up_help(shown.follow_up_shortcut.as_deref(), cx);
                     assert_eq!(rendered, suffix.map(|suffix| format!("{help} {suffix}")));
                 }
             }

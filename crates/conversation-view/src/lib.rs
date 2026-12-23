@@ -11,7 +11,8 @@
 //! limit holds the run, the queue, a message's menu and the dialog that asks
 //! how to rewind, the question before edits not saved go, the MCP sign-in
 //! dialog, the status of older rows, the thread panel's context section, the
-//! rows all of these show in, a side chat's tab, and the conversation's text.
+//! rows all of these show in, a side chat's tab, the rows of the settings of
+//! all this (`settings`), and the conversation's text.
 //! The thread view itself, which holds the conversation and answers what it
 //! asks of the server and the workspace, stays in the app, where it meets the
 //! composer (see `docs/crates.md`).
@@ -44,6 +45,7 @@ pub mod queue;
 pub mod rewind_dialog;
 pub mod rows;
 pub mod sent_images;
+pub mod settings;
 pub mod side_chat;
 pub mod steps;
 #[cfg(feature = "testing")]

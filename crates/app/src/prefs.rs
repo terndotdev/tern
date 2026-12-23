@@ -17,6 +17,7 @@ use serde_json::json;
 use tern_composer::dispatch::FollowUp;
 use tern_conversation::file_links::OpenWith;
 use tern_conversation::mcp::MutedNotices;
+use tern_conversation::width::ChatWidth;
 use tern_core::dirs;
 use tern_core::panel::{ToolLayout, ToolTab};
 use tern_explorer::kept::Kept;
@@ -187,46 +188,6 @@ impl Default for Prefs {
             auto_save: true,
             last_editor: None,
         }
-    }
-}
-
-/// How wide the conversation and the composer grow on a wide window, as
-/// upstream's chat width setting.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ChatWidth {
-    /// A column about as wide as is easy to read.
-    #[default]
-    Comfortable,
-    Wide,
-    /// The whole width of the main area.
-    Full,
-}
-
-impl ChatWidth {
-    pub const ALL: [ChatWidth; 3] = [ChatWidth::Comfortable, ChatWidth::Wide, ChatWidth::Full];
-
-    fn key(self) -> &'static str {
-        match self {
-            ChatWidth::Comfortable => "comfortable",
-            ChatWidth::Wide => "wide",
-            ChatWidth::Full => "full",
-        }
-    }
-
-    fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|width| width.key() == key)
-    }
-
-    /// The widest the column grows, in pixels, at `text_size`; `None` for no
-    /// limit. Upstream measures it in rems (46rem and 72rem), so a larger
-    /// text size widens it and a line holds as many words.
-    pub fn max_width(self, text_size: TextSize) -> Option<f32> {
-        let rems = match self {
-            ChatWidth::Comfortable => 46.,
-            ChatWidth::Wide => 72.,
-            ChatWidth::Full => return None,
-        };
-        Some(rems * text_size.pixels())
     }
 }
 
@@ -1079,17 +1040,6 @@ mod tests {
         let with_dismissal = parse(r#"{"language":"ko","githubStarPromptDismissed":true}"#);
         assert_eq!(with_dismissal, without_dismissal);
         assert!(!written(&with_dismissal).contains("githubStarPromptDismissed"));
-    }
-
-    #[test]
-    fn chat_width_follows_the_text_size() {
-        let default = TextSize::DEFAULT;
-        assert_eq!(ChatWidth::Comfortable.max_width(default), Some(736.));
-        assert_eq!(ChatWidth::Wide.max_width(default), Some(1152.));
-        assert_eq!(ChatWidth::Full.max_width(default), None);
-        let large = TextSize::new(20).unwrap();
-        assert_eq!(ChatWidth::Comfortable.max_width(large), Some(920.));
-        assert_eq!(ChatWidth::Full.max_width(large), None);
     }
 
     #[test]

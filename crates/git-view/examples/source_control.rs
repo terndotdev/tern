@@ -4,13 +4,15 @@
 //! The section lists GitHub and an Enterprise host with a saved token, and
 //! the fake providers' models to write commits with. With no server behind
 //! it, checking the Git and GitHub CLIs fails, as on a server that cannot
-//! answer, and saving a change or signing in does nothing.
+//! answer, and saving a change or signing in does nothing. The card that stars
+//! tern on GitHub is under the section, and says that its check failed too.
 
 use std::rc::Rc;
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use tern_backend::Backend;
+use tern_git_view::github_star::{self, StarCard};
 use tern_git_view::source_control::{Host, SourceControlView};
 use tern_protocol::server::{ServerProvider, ServerSettings};
 use tern_ui::text;
@@ -52,6 +54,7 @@ impl Host for FakeHost {
 /// The window's content: the section, as wide as the settings page shows it.
 struct Example {
     section: Entity<SourceControlView>,
+    star: Entity<StarCard>,
     scroll: ScrollHandle,
 }
 
@@ -65,7 +68,12 @@ impl Render for Example {
             .p_6()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(div().w(px(640.)).child(self.section.clone()))
+            .child(
+                div()
+                    .w(px(640.))
+                    .child(self.section.clone())
+                    .child(self.star.clone()),
+            )
     }
 }
 
@@ -84,7 +92,7 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(720.), px(960.)),
+                    size(px(720.), px(1060.)),
                     cx,
                 ))),
                 ..Default::default()
@@ -94,6 +102,13 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 cx.new(|cx| Example {
                     section: cx.new(|cx| SourceControlView::new(Rc::new(FakeHost), window, cx)),
+                    star: cx.new(|cx| {
+                        let host = github_star::Host {
+                            local_backend: |cx| FakeHost.backend(cx).map(|(_, backend)| backend),
+                            on_local_server: |_| true,
+                        };
+                        StarCard::new(host, cx)
+                    }),
                     scroll: ScrollHandle::new(),
                 })
             })

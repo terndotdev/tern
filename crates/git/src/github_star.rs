@@ -7,6 +7,7 @@
 
 use std::time::{Duration, Instant};
 
+use tern_core::RpcError;
 use tern_protocol::source_control::{
     STAR_NOT_ALLOWED, STAR_OFFLINE, STAR_RATE_LIMITED, STAR_SIGNED_OUT, StarError,
 };
@@ -77,6 +78,17 @@ impl Answer {
             Answer::Starred | Answer::NotStarred | Answer::SignedOut => KNOWN_FOR,
             Answer::Failed(_) => FAILED_FOR,
         }
+    }
+}
+
+/// The server's reply, with its error read as a star error when it is one.
+/// Any other failure, such as a connection that closed before it (`None`) or
+/// an older server's own error, is one the card cannot name.
+pub fn reply_of(reply: Option<Result<bool, RpcError>>) -> Result<bool, Option<StarError>> {
+    match reply {
+        Some(Ok(starred)) => Ok(starred),
+        Some(Err(RpcError::Failed(error))) => Err(serde_json::from_value(error).ok()),
+        Some(Err(_)) | None => Err(None),
     }
 }
 

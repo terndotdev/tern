@@ -1,91 +1,107 @@
+//! The Performance settings section: how much memory and CPU tern, the server
+//! on screen, its agents and its terminals use, read again while it shows.
+
 use std::time::Duration;
 
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use gpui_kit::component::*;
+use gpui_kit::*;
 use tern_backend::Session;
-use tern_core::RpcError;
 use tern_protocol::performance::{Mode, SUBSCRIBE, Sample};
 use tern_protocol::thread_resources::Usage;
+use tern_thread_panel::performance::{OwnProcess, agent_name, too_old};
 use tern_thread_panel::resources::{cpu, memory};
 
-use super::*;
+use crate::text::t;
 
+/// How often the section reads what tern itself uses.
+const READ_AGAIN: Duration = Duration::from_secs(2);
+
+/// The section. It reads only while it shows ([`Self::follow`]).
 #[derive(Default)]
-pub(super) struct Performance {
-    pub(super) target: Option<Session>,
-    pub(super) server_name: Option<String>,
-    local_task: Option<Task<()>>,
-    remote_task: Option<Task<()>>,
-    local: Option<Usage>,
-    remote: Option<Sample>,
+pub struct PerformanceView {
+    /// The connection to the server on screen, whose readings show.
+    server: Option<Session>,
+    server_name: Option<String>,
+    own_task: Option<Task<()>>,
+    server_task: Option<Task<()>>,
+    /// What tern itself uses.
+    own: Option<Usage>,
+    /// What the server, its agents and its terminals use.
+    sample: Option<Sample>,
+    /// The server stopped its readings: `true` when it is too old to have
+    /// any.
     unavailable: Option<bool>,
 }
 
-impl SettingsPage {
-    pub(crate) fn set_performance_server(
+impl PerformanceView {
+    /// Shows the server behind `server`, called `name`.
+    pub fn set_server(
         &mut self,
-        target: Option<Session>,
+        server: Option<Session>,
         name: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let state = &mut self.performance;
-        let changed = match (&state.target, &target) {
+        let changed = match (&self.server, &server) {
             (None, None) => false,
             (Some(old), Some(next)) => !old.same_connection(next),
             _ => true,
         };
         if changed {
-            state.target = target;
-            state.stop_remote();
+            self.server = server;
+            self.stop_server();
         }
-        if changed || state.server_name != name {
-            state.server_name = name;
+        if changed || self.server_name != name {
+            self.server_name = name;
             cx.notify();
         }
     }
 
-    pub(super) fn follow_performance(&mut self, visible: bool, cx: &mut Context<Self>) {
-        let state = &mut self.performance;
+    /// Reads while `visible`, and forgets the readings when not.
+    pub fn follow(&mut self, visible: bool, cx: &mut Context<Self>) {
         if !visible {
-            state.stop_remote();
-            state.local_task = None;
-            state.local = None;
+            self.stop_server();
+            self.own_task = None;
+            self.own = None;
             return;
         }
-        if state.local_task.is_none() {
-            state.local_task = Some(cx.spawn(async |page, cx| {
-                let mut system = None;
+        if self.own_task.is_none() {
+            self.own_task = Some(cx.spawn(async |view, cx| {
+                let mut process = OwnProcess::default();
                 loop {
-                    let (next, sample) = cx
+                    let (next, usage) = cx
                         .background_executor()
-                        .spawn(async move { sample_local(system) })
+                        .spawn(async move {
+                            let usage = process.read();
+                            (process, usage)
+                        })
                         .await;
-                    system = next;
-                    if page
-                        .update(cx, |page, cx| {
-                            page.performance.local = sample;
+                    process = next;
+                    if view
+                        .update(cx, |view, cx| {
+                            view.own = usage;
                             cx.notify();
                         })
                         .is_err()
                     {
                         break;
                     }
-                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    cx.background_executor().timer(READ_AGAIN).await;
                 }
             }));
         }
-        if state.remote_task.is_none()
-            && let Some(session) = state.target.clone()
+        if self.server_task.is_none()
+            && let Some(session) = self.server.clone()
         {
-            state.remote_task = Some(cx.spawn(async move |page, cx| {
+            self.server_task = Some(cx.spawn(async move |view, cx| {
                 let mut samples = session.latest_result::<_, Sample>(SUBSCRIBE, Mode::Usage);
                 let mut unsupported = false;
                 while samples.changed().await.is_ok() {
                     let sample = samples.borrow_and_update().clone();
                     match sample {
                         Some(Ok(sample)) => {
-                            if page
-                                .update(cx, |page, cx| {
-                                    page.performance.remote = Some(sample);
+                            if view
+                                .update(cx, |view, cx| {
+                                    view.sample = Some(sample);
                                     cx.notify();
                                 })
                                 .is_err()
@@ -94,30 +110,30 @@ impl SettingsPage {
                             }
                         }
                         Some(Err(error)) => {
-                            unsupported = unknown_method(&error);
+                            unsupported = too_old(&error);
                             break;
                         }
                         None => {}
                     }
                 }
-                let _ = page.update(cx, |page, cx| {
-                    page.performance.remote = None;
-                    page.performance.unavailable = session.is_connected().then_some(unsupported);
+                let _ = view.update(cx, |view, cx| {
+                    view.sample = None;
+                    view.unavailable = session.is_connected().then_some(unsupported);
                     cx.notify();
                 });
             }));
         }
     }
-}
 
-impl Performance {
-    fn stop_remote(&mut self) {
-        self.remote_task = None;
-        self.remote = None;
+    fn stop_server(&mut self) {
+        self.server_task = None;
+        self.sample = None;
         self.unavailable = None;
     }
+}
 
-    pub(super) fn render(&self, cx: &App) -> AnyElement {
+impl Render for PerformanceView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let words = t(cx);
         let muted = cx.theme().muted_foreground;
         let mut content = v_flex()
@@ -129,15 +145,15 @@ impl Performance {
                 words.performance_cpu.into(),
                 cx,
             ))
-            .child(usage_row("tern", self.local, cx));
-        if let Some(sample) = &self.remote {
+            .child(usage_row("tern", self.own, cx));
+        if let Some(sample) = &self.sample {
             content = content
                 .child(usage_row("tern-server", sample.server, cx))
                 .children(sample.agents.iter().map(|agent| {
                     let label = format!(
                         "{} ({})",
                         words.performance_agents,
-                        provider(&agent.provider)
+                        agent_name(&agent.provider)
                     );
                     usage_row(label, Some(agent.usage), cx)
                 }))
@@ -178,32 +194,11 @@ impl Performance {
         let status = match self.unavailable {
             Some(true) => Some(words.performance_old),
             Some(false) => Some(words.performance_unavailable),
-            None if self.target.is_none() => Some(words.performance_disconnected),
+            None if self.server.is_none() => Some(words.performance_disconnected),
             None => None,
         };
-        content
-            .children(status.map(|text| div().text_sm().text_color(muted).child(text)))
-            .into_any_element()
+        content.children(status.map(|text| div().text_sm().text_color(muted).child(text)))
     }
-}
-
-pub(crate) fn provider(driver: &str) -> &str {
-    match driver {
-        "claudeAgent" => "Claude",
-        "codex" => "Codex",
-        "antigravity" => "Antigravity",
-        other => other,
-    }
-}
-
-fn unknown_method(error: &RpcError) -> bool {
-    let RpcError::Defect(detail) = error else {
-        return false;
-    };
-    let Some(message) = detail.as_str().or_else(|| detail["message"].as_str()) else {
-        return false;
-    };
-    message.strip_prefix("Unknown request tag: ") == Some(SUBSCRIBE)
 }
 
 fn unavailable() -> String {
@@ -237,47 +232,4 @@ fn table_row(label: impl Into<SharedString>, ram: String, cpu: String, cx: &App)
         .child(div().min_w_0().flex_1().child(label.into()))
         .child(div().min_w(px(115.)).text_right().child(ram))
         .child(div().min_w(px(50.)).text_right().child(cpu))
-}
-
-fn sample_local(mut system: Option<System>) -> (Option<System>, Option<Usage>) {
-    let baseline = system.is_some();
-    if system.is_none() {
-        system = System::new().ok();
-    }
-    let usage = system.as_mut().and_then(|system| {
-        let pid = Pid::from_u32(std::process::id());
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[pid]),
-            true,
-            ProcessRefreshKind::nothing()
-                .with_cpu()
-                .with_memory()
-                .without_tasks(),
-        );
-        let process = system.process(pid)?;
-        let cpu = process.cpu_usage();
-        Some(Usage {
-            resident_bytes: process.memory(),
-            cpu_percent: (baseline && cpu.is_finite()).then_some(cpu),
-        })
-    });
-    (system, usage)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{SUBSCRIBE, unknown_method};
-    use serde_json::json;
-    use tern_core::RpcError;
-
-    #[test]
-    fn only_the_unknown_method_defect_means_the_server_is_old() {
-        assert!(unknown_method(&RpcError::Defect(json!(format!(
-            "Unknown request tag: {SUBSCRIBE}"
-        )))));
-        assert!(!unknown_method(&RpcError::Defect(json!(
-            "Invalid performance subscription mode"
-        ))));
-        assert!(!unknown_method(&RpcError::Interrupted));
-    }
 }

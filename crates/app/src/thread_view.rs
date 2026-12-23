@@ -12,6 +12,7 @@ use tern_composer::queued_edit::QueuedEdit;
 use tern_composer_view::held::Held;
 use tern_composer_view::{intake, menu, text as composer_text};
 use tern_conversation::questions::{self, ActiveQuestion, Answering};
+use tern_conversation::width::ChatWidth;
 use tern_core::command::{self, Attempt};
 use tern_core::outgoing::Outgoing;
 use tern_git::changes::{self, TurnChanges};
@@ -25,7 +26,7 @@ use tern_protocol::thread::{
     TurnItem,
 };
 
-use crate::prefs::{self, ChatWidth, Prefs, TextSize};
+use crate::prefs::{self, Prefs, TextSize};
 use crate::workspace::McpSignIns;
 use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
@@ -163,7 +164,7 @@ pub struct ThreadView {
 /// setting says, or `None` for the whole width.
 pub(crate) fn column_width(cx: &App) -> Option<Pixels> {
     let prefs = prefs::get(cx);
-    prefs.chat_width.max_width(prefs.text_size).map(px)
+    prefs.chat_width.max_width(prefs.text_size.pixels()).map(px)
 }
 
 /// Draws the composer's controls that the workspace keeps.

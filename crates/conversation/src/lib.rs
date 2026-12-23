@@ -3,7 +3,7 @@
 //! servers settings' form as a draft, Markdown,
 //! rewinds, questions, the chips in a user message's text, finding text in it, the messages on their way to the server, the context meter, the image
 //! viewer, links to files and where they open, links to threads, which files show as a picture, the HTML images of a Markdown file, its Mermaid diagrams, when the agent may
-//! have changed the thread's files, side chats, the commands
+//! have changed the thread's files, side chats, how wide it grows, the commands
 //! the conversation sends, and made-up MCP rows for a debug build.
 //!
 //! It knows nothing about the UI, so its tests run without GPUI.
@@ -38,6 +38,7 @@ mod thread;
 pub mod timeline;
 pub mod tool_output;
 pub mod user_message;
+pub mod width;
 pub mod work_log;
 
 pub use thread::{

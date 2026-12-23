@@ -1,12 +1,12 @@
 //! Finds the Xcode tern reads simulator art from, and checks one the user
 //! chose. Each check may run a program or read the disk, so it runs off the
-//! UI thread. The settings page shows the path as [`setting`] draws it.
+//! UI thread. The settings page shows the path in an [`XcodeSetting`].
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_devices::xcode::{chrome_dirs, pick_developer_dir, xcode_app};
@@ -179,12 +179,57 @@ fn show(path: Option<String>, keep: bool, cx: &mut App) {
 
 /// The Xcode path's setting: a field to type it in, a picker, a way back
 /// to automatic, and what tern found there.
-pub fn setting(
-    input: &Entity<InputState>,
-    label: &'static str,
-    help: &'static str,
-    cx: &App,
-) -> AnyElement {
+pub struct XcodeSetting {
+    /// The path the user types, empty for automatic.
+    path: Entity<InputState>,
+    _changes: [Subscription; 3],
+}
+
+impl XcodeSetting {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let path = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t(cx).xcode_automatic)
+                .default_value(prefs::get(cx).xcode_path.unwrap_or_default())
+        });
+        // The typed path is used once the user is done with it.
+        let typing = cx.subscribe(&path, |_, input, event: &InputEvent, cx| {
+            if let InputEvent::PressEnter { .. } | InputEvent::Blur = event {
+                let typed = input.read(cx).value().trim().to_owned();
+                let path = (!typed.is_empty()).then_some(typed);
+                if path != prefs::get(cx).xcode_path {
+                    apply(path, cx);
+                }
+            }
+        });
+        // An Xcode chosen in the picker or the device panel shows here, in
+        // the page's language, unless the user is typing one.
+        let changed = cx.observe_global_in::<prefs::Prefs>(window, |this, window, cx| {
+            let path = prefs::get(cx).xcode_path.unwrap_or_default();
+            this.path.update(cx, |input, cx| {
+                input.set_placeholder(t(cx).xcode_automatic, window, cx);
+                if !input.focus_handle(cx).is_focused(window) && input.value() != path {
+                    input.set_value(path, window, cx);
+                }
+            });
+            cx.notify();
+        });
+        let checked = cx.observe_global::<XcodeStatus>(|_, cx| cx.notify());
+        refresh(cx);
+        Self {
+            path,
+            _changes: [typing, changed, checked],
+        }
+    }
+}
+
+impl Render for XcodeSetting {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        setting(&self.path, cx)
+    }
+}
+
+fn setting(input: &Entity<InputState>, cx: &App) -> Div {
     let t = t(cx);
     let theme = cx.theme();
     let automatic = prefs::get(cx).xcode_path.is_none();
@@ -212,12 +257,12 @@ pub fn setting(
         .child(
             v_flex()
                 .gap_0p5()
-                .child(div().text_sm().font_medium().child(label))
+                .child(div().text_sm().font_medium().child(t.setting_xcode))
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(tern_ui::look::with_code(help, cx)),
+                        .child(tern_ui::look::with_code(t.setting_xcode_help, cx)),
                 ),
         )
         .child(
@@ -250,5 +295,4 @@ pub fn setting(
                 })
                 .child(status),
         )
-        .into_any_element()
 }

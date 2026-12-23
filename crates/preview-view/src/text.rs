@@ -85,6 +85,11 @@ pub struct Text {
     address_files_elsewhere: &'static str,
     address_missing: &'static str,
     address_folder: &'static str,
+    pub setting_open_links: &'static str,
+    pub setting_open_links_help: &'static str,
+    pub setting_open_links_keywords: &'static str,
+    pub open_links_in_tern: &'static str,
+    pub open_links_in_default_browser: &'static str,
 }
 
 impl Text {
@@ -201,6 +206,11 @@ static EN: Text = Text {
     address_files_elsewhere: "Files open only when the server runs on this Mac.",
     address_missing: "{path} doesn’t exist, or tern can’t read it.",
     address_folder: "{path} is a folder. Enter a file in it.",
+    setting_open_links: "Open links",
+    setting_open_links_help: "Where web links open in conversations and on the Issues and Pull Requests pages. In tern, they open in a browser tab in the panel. Shift-click a link to open just that link the other way.",
+    setting_open_links_keywords: "web url http https link browser default preview panel tab shift",
+    open_links_in_tern: "In tern",
+    open_links_in_default_browser: "In Default Browser",
 };
 
 static KO: Text = Text {
@@ -262,4 +272,9 @@ static KO: Text = Text {
     address_files_elsewhere: "파일은 서버가 이 Mac에서 실행될 때만 열 수 있어요.",
     address_missing: "{path} 파일이 없거나 tern이 읽을 수 없어요.",
     address_folder: "{path} 경로는 폴더예요. 폴더 안의 파일을 입력하세요.",
+    setting_open_links: "링크 열기",
+    setting_open_links_help: "대화와 이슈, 풀 리퀘스트 페이지에서 웹 링크를 어디에 열지 정해요. tern에서 열면 패널의 브라우저 탭에 열려요. Shift 키를 누른 채 링크를 클릭하면 그 링크만 반대쪽에서 열려요.",
+    setting_open_links_keywords: "웹 URL 주소 링크 브라우저 기본 브라우저 미리 보기 패널 탭 web url link browser shift",
+    open_links_in_tern: "tern에서",
+    open_links_in_default_browser: "기본 브라우저에서",
 };

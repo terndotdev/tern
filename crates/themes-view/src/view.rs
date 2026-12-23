@@ -8,20 +8,22 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_ui::look::Lucide;
+use tern_ui::look::{self, Lucide};
 use tern_ui::theme::custom::{CustomTheme, MODES, Palette, Role, import_theme, role, roles};
 
 use super::editor::{Draft, ESSENTIALS, Group};
 use super::{Error, Panel, ThemesView, library, text};
 
 impl Render for ThemesView {
+    /// The custom themes under a heading as a settings row's, with the
+    /// library or the editor below it and the row's line under them.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = match &self.panel {
             Panel::Library { .. } => self.library(cx),
             Panel::Import(input) => self.import_panel(input, cx),
             Panel::Edit(draft) => self.editor(draft, cx),
         };
-        v_flex()
+        let body = v_flex()
             .w_full()
             .gap_3()
             .py_3()
@@ -30,7 +32,27 @@ impl Render for ThemesView {
                     .as_ref()
                     .map(|error| error_line(text::error(error, cx), cx)),
             )
-            .child(panel)
+            .child(panel);
+        let (t, theme) = (text(cx), cx.theme());
+        v_flex()
+            .w_full()
+            .pt_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                v_flex()
+                    .min_h(px(look::SETTING_ROW_HEIGHT - 16.))
+                    .justify_center()
+                    .gap_0p5()
+                    .child(div().text_sm().font_medium().child(t.title))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t.help),
+                    ),
+            )
+            .child(body)
     }
 }
 
