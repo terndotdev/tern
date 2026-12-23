@@ -8,7 +8,8 @@
 //!   ([`state::Workflows::receive`]).
 //! - [`older`] holds the runs that ended before those the server sends by
 //!   itself.
-//! - [`steps`] says how far the steps of the open run are.
+//! - [`steps`] says how far the steps of the open run are, and [`layout`]
+//!   where each sits when they are drawn as a flow.
 //! - [`server`] asks the server: for the run that is open, for the runs again
 //!   or for older ones, and to carry out a [`Command`].
 
@@ -20,6 +21,7 @@ use tern_protocol::workflow::{
     WorkflowStartInput, WorkflowStartResult, WorkflowWait, WorkflowWithdrawInput,
 };
 
+pub mod layout;
 pub mod older;
 pub mod server;
 pub mod state;
