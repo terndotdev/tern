@@ -304,12 +304,18 @@ impl Own {
         let scheduled_tasks =
             scheduled_tasks::ScheduledTasks::new(db.clone(), threads.clone(), state.clone());
         let workflows = {
-            use scheduled_tasks::workflows::{engine, store::WorkflowStore};
-            engine::Engine::new(
-                WorkflowStore::new(db.clone()),
-                engine::Templates::builtin(),
+            use scheduled_tasks::workflows::{agent, engine, store::WorkflowStore};
+            let store = WorkflowStore::new(db.clone());
+            let state = state.clone();
+            let steps = agent::AgentSteps::new(
+                threads.clone(),
+                store.clone(),
+                Arc::new(move || {
+                    environment::environment_id(&state).map_err(|error| error.to_string())
+                }),
                 Arc::new(engine::BuiltinSteps),
-            )
+            );
+            engine::Engine::new(store, engine::Templates::builtin(), Arc::new(steps))
         };
         let file_reads = crate::reads::Reads::new(crate::reads::ServerPaths::own(
             &base_dir,

@@ -717,6 +717,28 @@ impl WorkflowStore {
         attempt: u32,
         thread: &StepThread,
     ) -> Result<(), StoreError> {
+        self.set_step_thread(run_id, step, attempt, Some(thread))
+    }
+
+    /// Takes back the thread and turn recorded for an attempt that never got its turn: the step
+    /// is linked again to the `earlier` ones, those of the attempt before it, or to none.
+    pub fn step_thread_taken_back(
+        &self,
+        run_id: &str,
+        step: &str,
+        attempt: u32,
+        earlier: Option<&StepThread>,
+    ) -> Result<(), StoreError> {
+        self.set_step_thread(run_id, step, attempt, earlier)
+    }
+
+    fn set_step_thread(
+        &self,
+        run_id: &str,
+        step: &str,
+        attempt: u32,
+        thread: Option<&StepThread>,
+    ) -> Result<(), StoreError> {
         self.db.write(|transaction| {
             running_attempt(transaction, run_id, step, attempt)?;
             transaction
@@ -727,11 +749,42 @@ impl WorkflowStore {
                 .execute(params![
                     run_id,
                     step,
-                    thread.thread_id,
-                    thread.environment_id,
-                    thread.turn_id
+                    thread.map(|thread| &thread.thread_id),
+                    thread.and_then(|thread| thread.environment_id.as_ref()),
+                    thread.and_then(|thread| thread.turn_id.as_ref())
                 ])?;
             Ok(())
+        })
+    }
+
+    /// Whether `attempt` is still the step's running one, in a run that has not ended; the error
+    /// says why it is not.
+    pub fn step_running(&self, run_id: &str, step: &str, attempt: u32) -> Result<(), StoreError> {
+        self.db
+            .read(|transaction| running_attempt(transaction, run_id, step, attempt))
+    }
+
+    /// The threads of the steps that runs which have ended stopped ([`run_ended`](Self::run_ended)
+    /// returned them then). A server that stopped before it had stopped their turns stops them
+    /// once it starts again.
+    pub fn stopped_threads(&self) -> Result<Vec<StepThread>, StoreError> {
+        self.db.read(|transaction| {
+            let stopped = transaction
+                .prepare_cached(
+                    "SELECT s.thread_id, s.environment_id, s.turn_id FROM workflow_steps s \
+                     JOIN workflow_runs r ON r.run_id = s.run_id \
+                     WHERE r.ended_at IS NOT NULL AND s.status = 'failed' \
+                       AND s.detail = r.status AND s.thread_id IS NOT NULL",
+                )?
+                .query_map([], |row| {
+                    Ok(StepThread {
+                        thread_id: row.get(0)?,
+                        environment_id: row.get(1)?,
+                        turn_id: row.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(stopped)
         })
     }
 

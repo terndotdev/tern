@@ -154,14 +154,15 @@ pub trait Executor: Send + Sync + 'static {
         })
     }
 
-    /// Stops what a cancelled run's step was doing in its thread.
+    /// Stops what a step was doing in its thread when its run ended, and nothing else there. Asked
+    /// again for the same step after a restart, when it may have nothing left to stop.
     fn stop(&self, _thread: StepThread) -> Boxed<()> {
         Box::pin(async {})
     }
 }
 
-/// The operations tern's templates use. There are none yet: each comes with the template that
-/// needs it, starting with agent steps (#1179).
+/// The operations tern's templates use besides agent steps ([`super::agent`]). There are none
+/// yet: each comes with the template that needs it.
 pub struct BuiltinSteps;
 
 impl Executor for BuiltinSteps {
@@ -381,8 +382,19 @@ impl Engine {
     }
 
     /// Looks for runs to go on with now and every [`SWEEP_EVERY`], for as long as the engine
-    /// lives.
+    /// lives. First it stops what the steps of runs that have ended still do, which a server that
+    /// stopped while it cancelled a run left.
     pub fn run(self: &Arc<Self>) {
+        let live = self.clone();
+        tokio::spawn(async move {
+            match live.store.blocking(|store| store.stopped_threads()).await {
+                Ok(threads) => live.stop_all(threads).await,
+                Err(error) => tracing::warn!(
+                    %error,
+                    "could not look for the turns of ended workflow runs to stop"
+                ),
+            }
+        });
         let engine = Arc::downgrade(self);
         tokio::spawn(async move {
             loop {
@@ -452,12 +464,19 @@ impl Engine {
         if let Some(drive) = self.lock_drives().get(run_id) {
             drive.wake.notify_one();
         }
-        for thread in stopped {
-            self.executor.stop(thread).await;
-        }
+        self.stop_all(stopped).await;
         // Its places are free once its turns have stopped.
         self.hand_out(Vec::new()).await;
         Ok(())
+    }
+
+    /// Stops what steps were doing in their `threads`, side by side.
+    async fn stop_all(&self, threads: Vec<StepThread>) {
+        let mut stops = JoinSet::new();
+        for thread in threads {
+            stops.spawn(self.executor.stop(thread));
+        }
+        while stops.join_next().await.is_some() {}
     }
 
     /// Every open question of a run that has not ended, oldest first.
@@ -1055,9 +1074,7 @@ impl Engine {
             .store
             .blocking(move |store| store.run_ended(&id, outcome, detail.as_deref(), &result))
             .await?;
-        for thread in stopped {
-            self.executor.stop(thread).await;
-        }
+        self.stop_all(stopped).await;
         Ok(())
     }
 
