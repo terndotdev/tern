@@ -6,7 +6,7 @@ use tern_server_projection::reads;
 use tern_server_wire::time::parse_millis;
 use tern_server_wire::uri::encode_uri_component;
 
-use super::{AgentTools, ToolResult, answer, check_limit, text};
+use super::{AgentTools, ToolResult, answer, check_limit, text, workflow_step::is_step};
 
 impl AgentTools<'_> {
     /// A Markdown link tern opens on this server or its named environment.
@@ -36,6 +36,7 @@ impl AgentTools<'_> {
         let shell = self.shell.clone();
         let filter = input.clone();
         let project_id = project.clone();
+        let step = is_step(&caller).then(|| text(&caller, "id").to_owned());
         let list = tokio::task::spawn_blocking(move || {
             let list = reads::active_threads(&db, project_id.as_deref())?;
             let mut candidates = list.as_array().cloned().unwrap_or_default();
@@ -49,8 +50,10 @@ impl AgentTools<'_> {
                 let lineage = &thread["lineage"];
                 lineage["sideChat"] != true
                     && (filter["includeSubagents"] != false
-                        || (lineage["relationshipToParent"] != "subagent"
-                            && lineage["workflowStep"] != true))
+                        || (lineage["relationshipToParent"] != "subagent" && !is_step(thread)))
+                    && step
+                        .as_deref()
+                        .is_none_or(|step| !is_step(thread) || text(thread, "id") == step)
                     && filter["settled"]
                         .as_bool()
                         .is_none_or(|value| value == settled(thread))

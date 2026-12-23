@@ -18,6 +18,7 @@ mod remembered_options;
 mod scheduled;
 mod steering;
 mod wait_hint;
+mod workflow_steps;
 
 use std::time::Duration;
 
