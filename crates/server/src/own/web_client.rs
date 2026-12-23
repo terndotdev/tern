@@ -17,11 +17,17 @@ use super::Body;
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
                    img-src 'self'; font-src 'self'; connect-src 'self'; \
-                   worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+                   worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const NO_STORE: &str = "no-store";
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const NOT_INCLUDED: &str = "This tern-server build does not include the web client.\n";
-const WORKERS: [&str; 2] = ["sw.js", "service-worker.js"];
+const PUBLIC_FILES: [(&str, &str); 5] = [
+    ("sw.js", "text/javascript; charset=utf-8"),
+    ("service-worker.js", "text/javascript; charset=utf-8"),
+    ("manifest.webmanifest", "application/manifest+json"),
+    ("tern-192.png", "image/png"),
+    ("tern-512.png", "image/png"),
+];
 
 #[derive(Default)]
 pub(super) struct WebClient {
@@ -105,8 +111,8 @@ impl WebClient {
                 NO_STORE,
             )?,
         );
-        for name in WORKERS {
-            match File::read(&dist.join(name), "text/javascript; charset=utf-8", NO_STORE) {
+        for (name, content_type) in PUBLIC_FILES {
+            match File::read(&dist.join(name), content_type, NO_STORE) {
                 Ok(file) => {
                     files.insert(name.into(), file);
                 }
@@ -280,6 +286,9 @@ mod tests {
         fs::write(dist.join("index.html"), PAGE)?;
         fs::write(dist.join(SCRIPT), "console.log('tern');")?;
         fs::write(dist.join("sw.js"), "// worker")?;
+        fs::write(dist.join("manifest.webmanifest"), "{}")?;
+        fs::write(dist.join("tern-192.png"), "icon fixture")?;
+        fs::write(dist.join("extra.png"), "not public")?;
         fs::write(
             dist.join(".vite/manifest.json"),
             format!(r#"{{"index.html":{{"file":"{SCRIPT}"}}}}"#),
@@ -334,6 +343,16 @@ mod tests {
         );
         let worker = client.respond(&navigation("/sw.js")).unwrap();
         assert_eq!(worker.headers()[header::CACHE_CONTROL], NO_STORE);
+        for (path, mime) in [
+            ("/manifest.webmanifest", "application/manifest+json"),
+            ("/tern-192.png", "image/png"),
+        ] {
+            let response = client.respond(&navigation(path)).unwrap();
+            assert_eq!(response.headers()[header::CACHE_CONTROL], NO_STORE);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], mime);
+            assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], CSP);
+        }
+        assert!(client.respond(&navigation("/extra.png")).is_none());
         Ok(())
     }
 

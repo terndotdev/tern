@@ -1,6 +1,55 @@
-import { defineConfig } from "vite";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { defineConfig, type Plugin } from "vite";
+
+function pwa(): Plugin {
+	return {
+		name: "tern-pwa",
+		apply: "build",
+		generateBundle: {
+			order: "post",
+			handler(_options, bundle) {
+				const entry = bundle["index.html"];
+				if (entry?.type !== "asset" || typeof entry.source !== "string") {
+					this.error("Missing tern web entry");
+				}
+				const assets = Object.keys(bundle)
+					.filter((name) => name.startsWith("assets/"))
+					.sort()
+					.map((name) => `/${name}`);
+				const worker = readFileSync(
+					new URL("./sw.js", import.meta.url),
+					"utf8",
+				);
+				const id = createHash("sha256")
+					.update(entry.source)
+					.update(JSON.stringify(assets))
+					.update(worker)
+					.digest("hex");
+				entry.source = entry.source.replace(
+					"</head>",
+					`<meta name="tern-shell" content="${id}" data-assets="${assets.join(" ")}">\n</head>`,
+				);
+				this.emitFile({
+					type: "asset",
+					fileName: "sw.js",
+					source: worker
+						.replace(
+							'const cacheName = "";',
+							`const cacheName = "tern-shell-${id}";`,
+						)
+						.replace(
+							"const assets = [];",
+							`const assets = ${JSON.stringify(assets)};`,
+						),
+				});
+			},
+		},
+	};
+}
 
 export default defineConfig({
+	plugins: [pwa()],
 	build: {
 		assetsInlineLimit: 0,
 		manifest: true,

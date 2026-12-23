@@ -58,3 +58,17 @@ use the browser's `'self'` matching for HTTP and same-origin WebSockets. Some
 older browsers differ in how they apply `'self'` to WebSockets.
 [Content Security Policy Level 3](https://www.w3.org/TR/CSP3/#match-url-to-source-expression)
 · [MDN browser compatibility note](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/connect-src)
+
+## Install and use offline
+
+On localhost or HTTPS, use the browser's install or Add to Home Screen command.
+tern opens in a standalone window. Plain HTTP on a LAN still supports the
+browser client. To install from another device, use an HTTPS address provided
+by [secure remote access](https://github.com/terndotdev/tern/issues/1168).
+
+Each build caches only its public, content-hashed scripts, styles and icons.
+The starting page always comes from the server, so the next online launch
+uses the new build after a server upgrade. If the server is unreachable,
+a previously opened app shows a retry screen. Pairing, live threads and
+attachments require the server. Signing out or session expiry clears tern's
+shell cache across tabs. The cache stays empty until you pair again.
