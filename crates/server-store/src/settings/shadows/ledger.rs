@@ -3,6 +3,7 @@
 //! missing ledger is damage, never permission to start a fresh one.
 
 use super::{Row, reserved, sha256_hex, valid_name};
+use crate::file_lock::FileLock;
 use crate::secrets;
 use rustix::fs::{Mode, OFlags, open, openat};
 use std::collections::HashSet;
@@ -31,7 +32,7 @@ fn exists(dir: &Path) -> io::Result<bool> {
     }
 }
 
-pub(super) fn lock(path: &Path, create: bool) -> io::Result<File> {
+pub(super) fn lock(path: &Path, create: bool) -> io::Result<FileLock> {
     let dir = directory(path);
     if !exists(&dir)? {
         // The runtime must put homes under this separate root. Never adopt
@@ -58,9 +59,7 @@ pub(super) fn lock(path: &Path, create: bool) -> io::Result<File> {
             result?;
         }
     }
-    let handle = open_directory(&dir)?;
-    handle.try_lock()?;
-    Ok(handle)
+    Ok(FileLock::exclusive(open_directory(&dir)?)?)
 }
 
 pub(super) fn load(path: &Path) -> io::Result<Vec<Row>> {
