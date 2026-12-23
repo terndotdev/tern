@@ -80,7 +80,11 @@ pub fn process_environment() -> HashMap<String, String> {
 /// `PATH` it started with (`resolveWindowsEnvironment`). Elsewhere it goes to
 /// the profile of the user's shell, which the server asks itself.
 pub fn installed_environment() -> HashMap<String, String> {
-    let environment = process_environment();
+    with_installed(process_environment())
+}
+
+/// `environment` with those folders after the ones on its own `PATH`.
+pub fn with_installed(environment: HashMap<String, String>) -> HashMap<String, String> {
     #[cfg(windows)]
     let environment = windows::with_installed(environment, &windows::installed_paths());
     environment

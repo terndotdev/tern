@@ -17,13 +17,24 @@ const STARTED: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
 /// See [`super::find`].
 #[cfg(windows)]
 pub fn find(command: &str, environment: &HashMap<String, String>) -> Option<PathBuf> {
-    find_with(command, environment, |path| Path::new(path).is_file()).map(PathBuf::from)
+    find_with(command, environment, |path| {
+        is_program_file(Path::new(path))
+    })
+    .map(PathBuf::from)
+}
+
+/// Whether `path` is a file to start. A program from the Microsoft Store, such
+/// as PowerShell, is on `PATH` as an alias that starts it but cannot be opened
+/// as a file, so [`Path::is_file`] finds none there.
+#[cfg(windows)]
+fn is_program_file(path: &Path) -> bool {
+    path.is_file() || std::fs::symlink_metadata(path).is_ok_and(|entry| entry.is_file())
 }
 
 /// Whether `path` is a file a process can be started from.
 #[cfg(windows)]
 pub fn runnable(path: &Path) -> bool {
-    path.is_file()
+    is_program_file(path)
         && path
             .to_str()
             .is_some_and(|path| has_extension(path, &extensions(std::env::var("PATHEXT").ok())))
