@@ -614,6 +614,23 @@ An agent step of a workflow run is one turn in a regular thread of its own (`cra
 - **Provider and account.** A step never moves to another provider, account or model by itself. The usage-limit recovery does not arm a step's thread, and tern does not resume its turn after switching Claude accounts: the run is resumed by a person, and the step then asks again.
 - **Retry.** Resuming a failed step sends its prompt again in the same thread, behind whatever runs there, or in a new thread when that one was deleted or archived. A thread whose model or modes a person changed is not used until they are changed back.
 - **Cancel.** Cancelling a run interrupts the step's own turn, or takes its prompt out of the queue, and nothing else in the thread. A cancel a restart cut short is finished when the server starts.
+- **Earlier answers.** A step knows of another step's work only what its plan gives it. `AgentStep::plan_quoting` ends the prompt with what earlier agent steps answered, each in a tag of its own, and makes the step run after them. An answer longer than 45,000 UTF-16 units is cut, and the prompt says so, as it does when the provider ended an answer early.
+- **tern's own tools.** A step's agent never sees the thread of another step: `tern_thread_list` and `tern_thread_search` leave it out, and every other tool answers as if it were not there. In `approval-required` mode the agent gets only the tools that read, and one that changes or sends something is refused with `capability_denied` (`crates/server-agent-tools/src/workflow_step.rs`), because Claude runs tern's tools without asking and the step's thread is in no list where someone would see it ask. The MCP servers a user added are not held to this: they follow the provider's own permission rules.
+
+### The Second opinion workflow
+
+tern's own templates are in `crates/server-scheduled/src/workflows/templates.rs`, each in a module of its own. A run builds its plan again from its inputs whenever it goes on, so the plan of a version that shipped never changes: a change to it is a new version, listed beside the one older runs still follow.
+
+`second-opinion` (#1185, `templates/second_opinion.rs`) puts one question to two models and lets a person decide between the answers:
+
+1. `first-answer` and `second-answer` start side by side from the same prompt, each in a thread of its own. Neither prompt mentions the other answer.
+2. `compare` waits for both and gets the question and what each answered, without the models that wrote them. It covers agreements, disagreements, supporting evidence, unresolved assumptions and a synthesis.
+3. `decide` asks the person to pick `first`, `second`, `synthesis` or `none`, with links to the three threads. The decision, with the reason when one was given, is the run's result.
+
+- **Inputs.** `project`, `question` (up to 20,000 UTF-16 units), `firstModel`, `secondModel` and `comparisonModel`. The two answers may come from one provider, or from one model. A start that leaves `comparisonModel` out gets the model new threads of the project take (`ParameterKind::ProjectModel`), and is refused when the project has none. The run keeps that model with its other inputs, so changing the project's model later does not change a run.
+- **Read only.** Every step runs in `approval-required` mode in the project's own folder, with no worktree, and its prompt asks for analysis only. Whatever the person picks, nothing outside the run's record changes.
+- **Ending.** Every choice completes the run, `none` included. A question withdrawn without an answer stops it.
+- **Going on.** An answer that failed is asked again when the run is resumed, and the other one is kept. A run a restart finds at the decision still waits there with the same question.
 
 ### Workflow worktrees in own mode
 
