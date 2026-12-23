@@ -9063,6 +9063,7 @@ dependencies = [
  "tern-server-paths",
  "tern-server-process",
  "tern-server-provider",
+ "tern-server-stand-ins",
  "tern-server-store",
  "tern-server-wire",
  "thiserror 2.0.21",

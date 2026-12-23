@@ -372,6 +372,10 @@ async fn probe_output(
         .env("USERPROFILE", home)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
+    // Only Windows has it, and Node, which npm's Codex starts, ends at once without it.
+    if let Some(windows) = std::env::var_os("SystemRoot") {
+        process.env("SystemRoot", windows);
+    }
     let mut child = tern_server_process::spawn(process)?;
     let stdout = child.stdout.take();
     let mut output = Vec::new();

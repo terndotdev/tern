@@ -43,6 +43,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
 
 [dev-dependencies]
 tern-server-paths = { workspace = true, features = ["testing"] }
+tern-server-stand-ins.workspace = true
 
 [lints]
 workspace = true

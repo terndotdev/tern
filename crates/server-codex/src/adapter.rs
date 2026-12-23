@@ -694,6 +694,8 @@ fn resume_error(error: Error, source: &Value) -> AdapterError {
 
 #[cfg(test)]
 mod tests {
+    use tern_server_paths::testing::local;
+
     use super::*;
 
     #[test]
@@ -728,10 +730,12 @@ mod tests {
 
     #[test]
     fn managed_runtime_replaces_home_and_rejects_ambient_auth_overrides() {
+        let codex = local("/scratch/bin/codex");
+        let managed = local("/scratch/managed");
         let prepared = ManagedSpawn {
-            command: "/scratch/bin/codex".into(),
+            command: codex.clone(),
             args: vec!["app-server".into(), "-c".into(), "fixture=true".into()],
-            home: "/scratch/managed".into(),
+            home: managed.clone(),
             binding: Default::default(),
         };
         let (binary, args, home) = prepared.into_command().unwrap();
@@ -754,13 +758,16 @@ mod tests {
         )
         .unwrap();
         let cmd = cmd.as_std();
-        assert_eq!(cmd.get_program(), "/scratch/bin/codex");
+        assert_eq!(cmd.get_program(), &*codex);
         assert_eq!(
             cmd.get_args().collect::<Vec<_>>(),
             ["app-server", "-c", "fixture=true"]
         );
-        assert!(cmd.get_envs().any(|(key, value)| key == "CODEX_HOME"
-            && value.is_some_and(|home| home == "/scratch/managed")));
+        assert!(
+            cmd.get_envs()
+                .any(|(key, value)| key == "CODEX_HOME"
+                    && value.is_some_and(|home| home == &*managed))
+        );
         for key in [
             "OPENAI_API_KEY",
             "OPENAI_BASE_URL",
@@ -776,7 +783,7 @@ mod tests {
             ManagedSpawn {
                 command: "relative/codex".into(),
                 args: vec!["app-server".into()],
-                home: "/scratch/managed".into(),
+                home: managed.clone(),
                 binding: Default::default(),
             }
             .into_command()

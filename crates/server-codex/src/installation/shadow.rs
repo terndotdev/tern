@@ -6,7 +6,7 @@ use ring::digest::{Context, SHA256};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use tern_server_store::file_lock::FileLock;
+use tern_server_store::file_lock::{self, FileLock};
 
 const FILES: [&str; 3] = ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"];
 type Manifest = [(u64, &'static str); 3];
@@ -80,7 +80,7 @@ fn pinned(release: &Release) -> Result<Manifest, Error> {
 }
 
 pub(super) fn maintenance(directory: &Path) -> Result<FileLock, Error> {
-    let tools = File::open(directory.parent().ok_or(Error::Record)?)?;
+    let tools = file_lock::of_folder(directory.parent().ok_or(Error::Record)?)?;
     FileLock::exclusive(tools).map_err(|_| Error::InUse)
 }
 

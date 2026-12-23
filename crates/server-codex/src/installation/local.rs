@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
+use tern_server_paths::access::{self, Identity};
+use tern_server_paths::programs;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
@@ -25,7 +27,7 @@ struct Candidate {
     real: PathBuf,
     modified: Option<SystemTime>,
     size: u64,
-    identity: Option<u64>,
+    identity: Option<Identity>,
     launcher: bool,
 }
 
@@ -107,10 +109,10 @@ impl LocalCodex {
 }
 
 fn find(path: &OsStr, managed_directory: &Path, target: Target) -> Option<Candidate> {
-    let name = target.executable("codex");
+    let names = programs::file_names("codex");
     let (invoked, metadata) = std::env::split_paths(path)
         .filter(|directory| directory.is_absolute())
-        .map(|directory| directory.join(&name))
+        .flat_map(|directory| names.iter().map(move |name| directory.join(name)))
         .find_map(|path| {
             let metadata = fs::metadata(&path).ok()?;
             runnable(&metadata).then_some((path, metadata))
@@ -131,10 +133,10 @@ fn find(path: &OsStr, managed_directory: &Path, target: Target) -> Option<Candid
     }
     Some(Candidate {
         invoked,
-        real,
         modified: metadata.modified().ok(),
         size: metadata.len(),
-        identity: file_identity(&metadata),
+        identity: access::identity_at(&real).ok(),
+        real,
         launcher,
     })
 }
@@ -148,6 +150,15 @@ fn is_launcher(real: &Path, target: Target) -> bool {
         return true;
     }
     if target.windows() {
+        // npm puts a batch file on `PATH`.
+        let batch = |extension: &OsStr| {
+            ["bat", "cmd"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        };
+        if real.extension().is_some_and(batch) {
+            return true;
+        }
         return ["bunx", "shim"].iter().any(|suffix| {
             fs::metadata(real.with_extension(suffix))
                 .is_ok_and(|info| info.is_file() && info.len() != 0)
@@ -171,18 +182,5 @@ fn runnable(metadata: &Metadata) -> bool {
     metadata.is_file() && metadata.len() != 0
 }
 
-fn file_identity(metadata: &Metadata) -> Option<u64> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Some(metadata.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-        None
-    }
-}
-
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
