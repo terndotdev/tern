@@ -62,25 +62,15 @@ pub fn link_folder(target: &Path, link: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 pub fn link_folder(target: &Path, link: &Path) -> std::io::Result<()> {
-    let made = Command::new("cmd")
+    let mut command = Command::new("cmd");
+    command
         .args(["/d", "/c", "mklink", "/J"])
-        .args([link, target])
-        .output()?;
-    if made.status.success() {
-        return Ok(());
-    }
-    Err(std::io::Error::other(format!(
-        "mklink /J {}: {}",
-        link.display(),
-        String::from_utf8_lossy(&made.stderr)
-    )))
+        .args([link, target]);
+    run_bounded(command, &format!("mklink /J {}", link.display()))
 }
 
 fn run_git(mut command: Command, dir: &Path, args: &[&str]) -> std::io::Result<()> {
-    use std::io::{Read, Seek};
-    // A pipe can fill before the parent finishes waiting.
-    let mut errors = tempfile::tempfile()?;
-    let mut child = command
+    command
         .arg("-C")
         .arg(dir)
         .args([
@@ -90,7 +80,16 @@ fn run_git(mut command: Command, dir: &Path, args: &[&str]) -> std::io::Result<(
             "user.email=tern@example.invalid",
         ])
         .args(["-c", "init.defaultBranch=main"])
-        .args(args)
+        .args(args);
+    run_bounded(command, &format!("git {args:?} in {}", dir.display()))
+}
+
+/// Runs a fixture's `command`, which errors name `what`, and stops it when it stalls.
+fn run_bounded(mut command: Command, what: &str) -> std::io::Result<()> {
+    use std::io::{Read, Seek};
+    // A pipe can fill before the parent finishes waiting.
+    let mut errors = tempfile::tempfile()?;
+    let mut child = command
         .stdout(Stdio::null())
         .stderr(errors.try_clone()?)
         .spawn()?;
@@ -103,8 +102,7 @@ fn run_git(mut command: Command, dir: &Path, args: &[&str]) -> std::io::Result<(
                 let mut message = Vec::new();
                 errors.read_to_end(&mut message)?;
                 return Err(std::io::Error::other(format!(
-                    "git {args:?} in {} exited with {status}: {}",
-                    dir.display(),
+                    "{what} exited with {status}: {}",
                     String::from_utf8_lossy(&message)
                 )));
             }
@@ -114,7 +112,7 @@ fn run_git(mut command: Command, dir: &Path, args: &[&str]) -> std::io::Result<(
             }
             Ok(None) => std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
-                format!("git {args:?} in {} took over 60 seconds", dir.display()),
+                format!("{what} took over 60 seconds"),
             ),
             Err(error) => error,
         };
