@@ -619,7 +619,7 @@ mod tests {
                 mime_type: mime_type.to_owned(),
                 download: false,
                 changes: true,
-                file: crate::files::Opened::new(file, metadata),
+                file: crate::files::Opened::new(file, metadata).unwrap(),
             };
             let response = file_response(resolved, None, None, false).unwrap();
             assert_eq!(response.status(), StatusCode::OK);

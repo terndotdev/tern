@@ -8973,7 +8973,6 @@ dependencies = [
  "quick-xml",
  "regex",
  "ring",
- "rustix",
  "serde",
  "serde_json",
  "tempfile",

@@ -6,14 +6,6 @@
 # Add a line only for a test whose feature Windows lacks yet, never to hide
 # a failure in something Windows already does.
 
-# Files from this computer are not shown in a thread on Windows, with an error
-# that says so, and an agent's page reads its images only from POSIX paths.
-# (#1219)
-binary_id(tern-server-assets) & test(=tests::a_media_url_serves_only_the_file_it_was_made_for)
-binary_id(tern-server-assets) & test(=tests::an_attachment_shown_inline_is_a_download_unless_a_preview_can_show_it)
-binary_id(tern-server-agent-tools) & test(=html::tests::a_page_stays_within_its_size_however_often_it_names_an_image)
-binary_id(tern-server::it) & test(=own_agent_tools::preview::an_agent_drives_the_tabs_of_the_app_that_shows_its_thread)
-
 # The preview reads file addresses as POSIX paths, so a Windows file is
 # refused, blocked or left unnamed. (#1220)
 binary_id(tern-preview) & test(=address::tests::files_open_only_on_this_mac)

@@ -182,7 +182,7 @@ impl Page {
         let mime_type = type_of(&file)?;
         let (opened, metadata) = open_resolved(&file).ok()?;
         let path = file.into_os_string().into_string().ok()?;
-        Some((path, mime_type, Opened::new(opened, metadata)))
+        Some((path, mime_type, Opened::new(opened, metadata).ok()?))
     }
 
     /// Whether `file`, with its links followed, is the page or one an HTML page may load: inside
@@ -474,35 +474,34 @@ mod tests {
         assert!(!site.serves(&token, "shared/app.js"));
     }
 
-    // Links need Developer Mode on Windows.
-    #[cfg(unix)]
     #[test]
     fn links_are_followed_before_the_folder_is_checked() {
-        use std::os::unix::fs::symlink;
+        // Not a second name, which Windows may give a file instead of a link.
+        use tern_server_files::links::make_lasting as symlink;
         let site = site();
         let inside = site.folder.join("site");
-        symlink(site.base.join("private.html"), inside.join("leak.html")).unwrap();
-        symlink(&site.base, inside.join("up")).unwrap();
+        symlink(&site.base.join("private.html"), &inside.join("leak.html")).unwrap();
+        symlink(&site.base, &inside.join("up")).unwrap();
         for leak in ["leak.html", "up/private.html"] {
             let (tag, _) = site.refusal(&inside.join(leak));
             assert_eq!(tag, "AssetWorkspacePathValidationError", "{leak}");
         }
         let (token, _) = site.url(&Site::text(&inside.join("index.html"))).unwrap();
-        symlink(site.folder.join(".git"), inside.join("git")).unwrap();
+        symlink(&site.folder.join(".git"), &inside.join("git")).unwrap();
         for leak in ["site/leak.html", "site/up/private.js", "site/git/hook.js"] {
             assert!(!site.serves(&token, leak), "{leak}");
         }
         // A link that stays in the folder is the file it names, and so is the page's address.
-        symlink(inside.join("index.html"), site.folder.join("start.html")).unwrap();
+        symlink(&inside.join("index.html"), &site.folder.join("start.html")).unwrap();
         let start = Site::text(&site.folder.join("start.html"));
         assert_eq!(site.url(&start).unwrap().1, "site/index.html");
         // The folder itself may be named through a link.
-        symlink(&site.folder, site.base.join("link")).unwrap();
+        symlink(&site.folder, &site.base.join("link")).unwrap();
         let linked = site.base.join("link/site/index.html");
         assert_eq!(site.url(&Site::text(&linked)).unwrap().1, "site/index.html");
         // A page that became a link out of the folder is served no more.
         std::fs::remove_file(inside.join("index.html")).unwrap();
-        symlink(site.base.join("private.html"), inside.join("index.html")).unwrap();
+        symlink(&site.base.join("private.html"), &inside.join("index.html")).unwrap();
         assert!(!site.serves(&token, "site/index.html"));
     }
 
