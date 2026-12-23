@@ -317,6 +317,101 @@ impl Progress {
     }
 }
 
+/// The action running for the thread on screen, one at a time, and what the
+/// last one did.
+#[derive(Debug, Default)]
+pub struct Runs {
+    running: Option<Running>,
+    /// What the last action did, in which folder, for a while.
+    report: Option<(String, Summary)>,
+}
+
+#[derive(Debug)]
+struct Running {
+    id: String,
+    folder: String,
+    progress: Progress,
+}
+
+/// Why an action failed, and the step it was at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub phase: Option<ActionPhase>,
+    pub reason: String,
+}
+
+impl Runs {
+    /// The action with this id started in `folder`.
+    pub fn start(&mut self, id: String, folder: String) {
+        self.running = Some(Running {
+            id,
+            folder,
+            progress: Progress::default(),
+        });
+        self.report = None;
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Where the action running in `folder` is.
+    pub fn progress(&self, folder: &str) -> Option<&Progress> {
+        self.running
+            .as_ref()
+            .filter(|running| running.folder == folder)
+            .map(|running| &running.progress)
+    }
+
+    /// What the last action did in `folder`, while that shows.
+    pub fn report(&self, folder: &str) -> Option<&Summary> {
+        self.report
+            .as_ref()
+            .filter(|(ran_in, _)| ran_in == folder)
+            .map(|(_, summary)| summary)
+    }
+
+    /// Lets go of what the last action did, once it showed long enough.
+    pub fn clear_report(&mut self) {
+        self.report = None;
+    }
+
+    /// Takes in a step of the running action, and returns how it ended once
+    /// it has. Another action's steps change nothing.
+    pub fn follow(&mut self, event: ActionProgressEvent) -> Option<Result<(), Failed>> {
+        let running = self.running.as_mut()?;
+        if event.action_id() != Some(running.id.as_str()) {
+            return None;
+        }
+        let result = match running.progress.apply(event)? {
+            Outcome::Finished(summary) => Ok(summary),
+            Outcome::Failed(reason) => Err(reason),
+        };
+        self.end(result)
+    }
+
+    /// Ends the action with this id, if it still runs, as its stream ended
+    /// without saying how: with `error` when the server refused it.
+    pub fn stream_ended(&mut self, id: &str, error: Option<String>) -> Option<Result<(), Failed>> {
+        self.running.as_ref().filter(|running| running.id == id)?;
+        self.end(error.map_or_else(|| Ok(Summary::default()), Err))
+    }
+
+    fn end(&mut self, result: Result<Summary, String>) -> Option<Result<(), Failed>> {
+        let running = self.running.take()?;
+        Some(match result {
+            Ok(summary) => {
+                self.report = Some((running.folder, summary));
+                Ok(())
+            }
+            Err(reason) => Err(Failed {
+                phase: running.progress.phase,
+                reason,
+            }),
+        })
+    }
+}
+
 /// What a finished action did, for the line that reports it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Summary {
@@ -809,5 +904,46 @@ mod tests {
         }))
         .unwrap();
         assert!(Summary::of(&nothing).is_empty());
+    }
+
+    #[test]
+    fn only_the_running_actions_steps_count_and_its_report_stays_in_its_folder() {
+        let failed = |id: &str| ActionProgressEvent::ActionFailed {
+            action_id: id.into(),
+            message: "Hook failed".into(),
+        };
+        let mut runs = Runs::default();
+        assert_eq!(runs.follow(failed("one")), None);
+
+        runs.start("one".into(), "/project".into());
+        assert_eq!(runs.follow(failed("other")), None);
+        assert_eq!(runs.stream_ended("other", None), None);
+        assert!(runs.progress("/project").is_some());
+        assert!(runs.progress("/worktree").is_none());
+
+        // The step it was at says where it failed.
+        let committing = ActionProgressEvent::PhaseStarted {
+            action_id: "one".into(),
+            phase: ActionPhase::Commit,
+        };
+        assert_eq!(runs.follow(committing), None);
+        assert_eq!(
+            runs.follow(failed("one")),
+            Some(Err(Failed {
+                phase: Some(ActionPhase::Commit),
+                reason: "Hook failed".into(),
+            }))
+        );
+        assert!(!runs.is_running());
+
+        // A stream that ended without saying how leaves an empty report.
+        runs.start("two".into(), "/project".into());
+        assert_eq!(runs.stream_ended("two", None), Some(Ok(())));
+        assert_eq!(runs.report("/project"), Some(&Summary::default()));
+        assert_eq!(runs.report("/worktree"), None);
+
+        // Another action takes its place.
+        runs.start("three".into(), "/worktree".into());
+        assert_eq!(runs.report("/project"), None);
     }
 }

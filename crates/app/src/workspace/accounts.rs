@@ -17,8 +17,10 @@ use tern_providers::claude_auto_switch::{
     AutoSwitching, Held, Late, Look, Reached, Rules, Run, Seen, Step, Why,
 };
 use tern_providers::claude_homes::{self, HomeWritten, Homes, Watched};
+use tern_providers::claude_profiles as profiles;
 use tern_providers::claude_sign_in;
 use tern_providers::claude_switch::{self as switching, Reason};
+use tern_providers::claude_switch_log as switch_log;
 use tern_providers::claude_usage::{self, CheckFailure, Checks};
 use tern_providers::provider_settings::{self, Service};
 use tern_providers::usage_comparison::{self, Source};
@@ -26,8 +28,6 @@ use tern_providers::usage_comparison::{self, Source};
 use super::claude_install::home_or_root;
 use super::*;
 use crate::claude_accounts::{self as store, AccountError};
-use crate::claude_profiles as profiles;
-use crate::claude_switch_log as switch_log;
 use tern_providers_view::host::{AccountsShown, AddShown, ClaudeAddShown};
 use tern_terminal_view::{TerminalEvent, TerminalView};
 

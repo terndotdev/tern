@@ -254,7 +254,8 @@ impl Workspace {
         let (Some(project), Some(_)) = (self.draft.clone(), self.backend()) else {
             return Err(t(cx).not_connected.into());
         };
-        let Some(workspace) = branches::strategy(&self.git.choice, self.git.refs()) else {
+        let Some(workspace) = branches::strategy(self.git.draft.choice(), self.git.draft.refs())
+        else {
             return Err(tern_git_view::text::t(cx).no_base_branch.into());
         };
         let settings = self.draft_settings(&project, &self.draft_overrides);

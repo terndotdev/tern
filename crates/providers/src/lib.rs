@@ -15,12 +15,17 @@ pub mod claude_auto_switch;
 pub mod claude_folders;
 pub mod claude_homes;
 pub mod claude_install;
+pub mod claude_profiles;
+pub mod claude_sdk;
 pub mod claude_sign_in;
 pub mod claude_switch;
+pub mod claude_switch_log;
 pub mod claude_usage;
 pub mod claude_warning;
 pub mod custom_hooks;
 pub mod custom_skills;
+#[cfg(debug_assertions)]
+pub mod debug_limits;
 pub mod google_accounts;
 pub mod model_options;
 pub mod model_picker;

@@ -168,7 +168,7 @@ impl Workspace {
             #[cfg_attr(not(debug_assertions), allow(unused_mut))]
             Event::Config(mut config) => {
                 #[cfg(debug_assertions)]
-                limits::add_debug_limits(&mut config.providers);
+                tern_providers::debug_limits::add(&mut config.providers);
                 server.remember_usage(&config.providers);
                 server.check_usage_prompt(&config.settings);
                 server.check_limits_prompt(&config.providers);
@@ -186,7 +186,7 @@ impl Workspace {
             #[cfg_attr(not(debug_assertions), allow(unused_mut))]
             Event::Providers(mut providers) => {
                 #[cfg(debug_assertions)]
-                limits::add_debug_limits(&mut providers);
+                tern_providers::debug_limits::add(&mut providers);
                 server.remember_usage(&providers);
                 server.check_limits_prompt(&providers);
                 if let Some(config) = &mut server.config {

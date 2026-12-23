@@ -51,6 +51,7 @@ use tern_sidebar_view::text::t as sidebar_text;
 use tern_thread_panel_view::performance::PerformanceView;
 use tern_thread_panel_view::text::t as thread_panel_text;
 use tern_ui::look::{self, Lucide, choices};
+use tern_updater_view::updater;
 
 /// The page's key context, where Esc goes back to the app.
 pub const CONTEXT: &str = "Settings";
@@ -1007,11 +1008,11 @@ impl SettingsPage {
             // Where the update stands changes under it, so its help is
             // written as it draws.
             Item::Version => {
-                let phase = crate::updater::phase(cx);
+                let phase = updater::phase(cx);
                 let help = tern_updater_view::version_help(phase, cx);
-                let control = tern_updater_view::version_control(phase, cx, crate::updater::act);
+                let control = tern_updater_view::version_control(phase, cx, updater::act);
                 return tern_ui::look::setting_row_titled(
-                    tern_updater_view::version_title(crate::updater::running(), cx),
+                    tern_updater_view::version_title(updater::running(), cx),
                     Some(help),
                     control,
                     cx,

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 use tern_protocol::provider_setup::{AuthInteraction, AuthMethod, AuthState, InstallState};
-use tern_protocol::server::{AuthStatus, ProviderStatus, ServerProvider};
+use tern_protocol::server::{AuthStatus, ProviderStatus, ServerConfig, ServerProvider};
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers_interface::provider_status::{
     CLAUDE_CLI_MISSING, CLAUDE_SDK_MISSING, lacks_claude_cli, lacks_claude_sdk,
@@ -240,6 +240,17 @@ pub fn google_mode(saved: Option<&Value>, provider: Option<&ServerProvider>) -> 
         Some("existing") => GoogleMode::Existing,
         _ => GoogleMode::Managed,
     }
+}
+
+/// The enabled Google instances of a server that run with the user's own
+/// `agy` CLI and its sign-in.
+pub fn local_google(config: &ServerConfig) -> impl Iterator<Item = &ServerProvider> {
+    let saved = &config.settings.provider_instances;
+    config.providers.iter().filter(|provider| {
+        provider.driver.as_deref() == Some(ANTIGRAVITY)
+            && provider.enabled
+            && google_mode(saved.get(&provider.instance_id), Some(provider)) == GoogleMode::Existing
+    })
 }
 
 /// Codex's mode in its saved settings, as upstream's `readCodexSetupMode`.

@@ -6,10 +6,10 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, TestAppContext, Window,
 };
 
-use super::PanelHover;
+use super::{Hover, focused_guard};
 
 struct Inputs {
-    hover: PanelHover,
+    hover: Hover,
     inside: Entity<InputState>,
     outside: Entity<InputState>,
     button: FocusHandle,
@@ -18,7 +18,7 @@ struct Inputs {
 impl Inputs {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            hover: PanelHover::new(cx),
+            hover: Hover::new(cx),
             inside: cx.new(|cx| InputState::new(window, cx)),
             outside: cx.new(|cx| InputState::new(window, cx)),
             button: cx.focus_handle(),
@@ -59,10 +59,7 @@ fn only_an_input_inside_the_panel_guards_dismissal(cx: &mut TestAppContext) {
             focus.focus(window, cx);
             window.draw(cx).clear(cx);
             let panel = inputs.read(cx).hover.focus.clone();
-            assert_eq!(
-                PanelHover::focused_guard(&panel, window, cx),
-                guarded.then_some(focus)
-            );
+            assert_eq!(focused_guard(&panel, window, cx), guarded.then_some(focus));
         });
     }
 }

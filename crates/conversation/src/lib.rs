@@ -16,6 +16,7 @@ pub mod file_links;
 pub mod file_open;
 pub mod file_preview;
 pub mod file_save;
+pub mod file_saves;
 pub mod find;
 pub mod folder_changes;
 pub mod html_images;

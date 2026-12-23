@@ -24,6 +24,7 @@ tern-thread-panel.workspace = true
 tern-ui.workspace = true
 
 [dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
 # The examples show a fake task list and fake subagents.
 tern-thread-panel = { workspace = true, features = ["testing"] }
 

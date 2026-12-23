@@ -19,6 +19,10 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde_json::Value;
 
+mod cli;
+
+pub use cli::Cli;
+
 /// The Keychain service `agy` keeps its OAuth token under.
 pub const KEYCHAIN_SERVICE: &str = "gemini";
 /// The Keychain account `agy` keeps its OAuth token under.

@@ -6,29 +6,21 @@
 //! itself is `tern_git_view::stash_list`, which reads the stashes and asks
 //! for commands through its `Host`.
 
-use std::cell::RefCell;
 use std::path::PathBuf;
 
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_git::cli as git_cli;
-use tern_git::stash::{self, Action, Blocked, Done, Failure, Op, Stash};
+use tern_git::stash::{self, Action, Blocked, Done, Failure, Op, Stash, Stashes};
 use tern_git_view::stash as git_stash;
 use tern_git_view::stash_list;
 
 use super::*;
 
-/// The stashes of the thread's folder, and the command running on them.
+/// The stashes of the thread's folder, with the tasks that read and run them.
 #[derive(Default)]
 pub(super) struct ThreadStashes {
-    /// The `git` CLI found, with the path setting it was looked up for.
-    git: RefCell<Option<(Option<String>, Option<PathBuf>)>>,
-    /// The folder the list is of.
-    folder: Option<String>,
-    /// The list once read, or why it could not be.
-    list: Option<Result<Vec<Stash>, String>>,
-    running: Option<Op>,
-    /// How the last command ended, in the folder it ran in.
-    report: Option<(String, Op, Result<Done, Failure>)>,
+    git: git_cli::Located,
+    shown: Stashes,
     _list_task: Option<Task<()>>,
     _run_task: Option<Task<()>>,
     _show_task: Option<Task<()>>,
@@ -37,16 +29,7 @@ pub(super) struct ThreadStashes {
 impl Workspace {
     /// The `git` CLI to run, looked up again when its setting changes.
     fn git_cli(&self, cx: &App) -> Option<PathBuf> {
-        let chosen = prefs::get(cx).git_cli;
-        let mut cached = self.stashes.git.borrow_mut();
-        match &*cached {
-            Some((setting, found)) if *setting == chosen => found.clone(),
-            _ => {
-                let found = git_cli::locate(chosen.as_deref());
-                *cached = Some((chosen, found.clone()));
-                found
-            }
-        }
+        self.stashes.git.get(prefs::get(cx).git_cli)
     }
 
     /// Where tern stands to run stash commands on the thread's folder.
@@ -58,7 +41,7 @@ impl Workspace {
             unsettled: self
                 .git_target()
                 .and_then(|(_, _, cwd)| self.git_status_unsettled(&cwd)),
-            busy: self.stashes.running.is_some(),
+            busy: self.stashes.shown.running().is_some(),
         }
     }
 
@@ -114,17 +97,12 @@ impl Workspace {
         // An agent may have opened the tab of a thread in the same folder while
         // another thread showed, with nothing read yet.
         let unread = self.source_control_open()
-            && self.stashes.list.is_none()
+            && self.stashes.shown.list().is_none()
             && self.stashes._list_task.is_none();
-        if folder == self.stashes.folder && !unread {
+        if folder.as_deref() == self.stashes.shown.folder() && !unread {
             return;
         }
-        self.stashes.folder = folder;
-        self.stashes.list = None;
-        // How a command that ran while another thread showed ended still shows.
-        self.stashes
-            .report
-            .take_if(|(ran_in, _, _)| Some(&*ran_in) != self.stashes.folder.as_ref());
+        self.stashes.shown.follow(folder);
         self.stashes._list_task = None;
         let shows_stash = self
             .panel
@@ -139,10 +117,10 @@ impl Workspace {
     /// Reads the stashes of the thread's folder.
     fn load_stashes(&mut self, cx: &mut Context<Self>) {
         let folder = self.thread_folder().filter(|_| self.draft.is_none());
-        self.stashes.folder = folder.clone();
+        self.stashes.shown.start_read(folder.clone());
         let (Some(folder), Some(git), true) = (folder, self.git_cli(cx), self.on_this_mac()) else {
             self.stashes._list_task = None;
-            self.stashes.list = None;
+            self.stashes.shown.forget_list();
             return;
         };
         let read = {
@@ -152,7 +130,7 @@ impl Workspace {
         self.stashes._list_task = Some(cx.spawn(async move |this, cx| {
             let list = read.await;
             let _ = this.update(cx, |this, cx| {
-                if this.stashes.folder.as_deref() != Some(folder.as_str()) {
+                if this.stashes.shown.folder() != Some(folder.as_str()) {
                     return;
                 }
                 this.stashes._list_task = None;
@@ -164,7 +142,7 @@ impl Workspace {
                         panel.update(cx, |panel, cx| panel.leave_stash(cx));
                     }
                 }
-                this.stashes.list = Some(list);
+                this.stashes.shown.finish_read(list);
                 cx.notify();
             });
         }));
@@ -181,8 +159,7 @@ impl Workspace {
         else {
             return;
         };
-        self.stashes.running = Some(op.clone());
-        self.stashes.report = None;
+        self.stashes.shown.start(op.clone());
         let owner = self.panels.on_screen().clone();
         let run = {
             let (folder, op) = (folder.clone(), op.clone());
@@ -192,7 +169,7 @@ impl Workspace {
             let result = run.await;
             let _ = this.update(cx, |this, cx| {
                 // Its outcome shows in the thread it ran in.
-                this.stashes.running = None;
+                this.stashes.shown.end();
                 this.on_panel_of(owner, cx, |this, cx| this.end_stash(folder, op, result, cx));
             });
         }));
@@ -225,7 +202,7 @@ impl Workspace {
         if followup.refresh_status {
             self.refresh_git();
         }
-        self.stashes.report = Some((folder, op, result));
+        self.stashes.shown.set_report(folder, op, result);
         // The line saying how it went shows in the Source Control tab, even
         // when the command ran from the Changes tab.
         self.panel.tabs.open(
@@ -319,13 +296,14 @@ impl Workspace {
 
 impl stash_list::Host for Workspace {
     fn stash_tab(&self, cx: &App) -> stash_list::Tab<'_> {
+        let shown = &self.stashes.shown;
         stash_list::Tab {
             context: self.stash_context(cx),
-            folder: self.stashes.folder.as_deref(),
-            list: self.stashes.list.as_ref(),
+            folder: shown.folder(),
+            list: shown.list(),
             reading: self.stashes._list_task.is_some(),
-            running: self.stashes.running.as_ref(),
-            report: self.stashes.report.as_ref(),
+            running: shown.running(),
+            report: shown.report(),
         }
     }
 
@@ -341,7 +319,7 @@ impl stash_list::Host for Workspace {
     }
 
     fn reload_stashes(&mut self, cx: &mut Context<Self>) {
-        self.stashes.report = None;
+        self.stashes.shown.clear_report();
         self.load_stashes(cx);
         self.refresh_git();
         cx.notify();

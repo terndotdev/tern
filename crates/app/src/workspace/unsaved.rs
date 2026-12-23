@@ -23,14 +23,7 @@ impl Workspace {
         if prefs::auto_save(cx) {
             return Vec::new();
         }
-        let mut unsaved: Vec<SaveTarget> = self
-            .file_saves
-            .keys()
-            .filter(|target| self.file_pending(Some(target)))
-            .cloned()
-            .collect();
-        unsaved.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-        unsaved
+        self.file_saves.unsaved()
     }
 
     /// The files with edits not saved that a panel shows, with auto save
@@ -128,7 +121,7 @@ impl Workspace {
             let deadline = Instant::now() + file_saves::QUIT_WAIT;
             loop {
                 let settled = this.read_with(cx, |this, _| {
-                    targets.iter().all(|target| this.file_settled(target))
+                    targets.iter().all(|target| this.file_saves.settled(target))
                 });
                 if settled.unwrap_or(true) || Instant::now() >= deadline {
                     break;

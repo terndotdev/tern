@@ -2,7 +2,7 @@
 //! a row of the thread panel's Git section, as upstream's Git actions
 //! control does. `tern_git_view::thread_panel` draws the row.
 
-use tern_git::git_actions::{self, Outcome, Progress, Reason, Request, Summary};
+use tern_git::git_actions::{self, Failed, Reason, Request, Runs};
 use tern_git::status_reads::GitReads;
 use tern_git_view::git_actions::{RunAction, commit_dialog, push_to_default_dialog, reason_text};
 use tern_git_view::thread_panel as git_panel;
@@ -19,16 +19,8 @@ const REPORT_TIME: std::time::Duration = std::time::Duration::from_secs(10);
 #[derive(Default)]
 pub(super) struct ThreadGit {
     pub(super) reads: GitReads,
-    running: Option<Running>,
-    /// What the last action did, in which folder, for a while.
-    report: Option<(String, Summary)>,
+    runs: Runs,
     _report_expiry: Option<Task<()>>,
-}
-
-struct Running {
-    id: String,
-    cwd: String,
-    progress: Progress,
 }
 
 impl Workspace {
@@ -49,16 +41,8 @@ impl Workspace {
 
     /// Follows a step of the running action.
     pub(super) fn git_progress(&mut self, event: ActionProgressEvent, cx: &mut Context<Self>) {
-        let Some(running) = self.thread_git.running.as_mut() else {
-            return;
-        };
-        if event.action_id() != Some(running.id.as_str()) {
-            return;
-        }
-        match running.progress.apply(event) {
-            Some(Outcome::Finished(summary)) => self.end_git_action(Ok(summary), cx),
-            Some(Outcome::Failed(reason)) => self.end_git_action(Err(reason), cx),
-            None => {}
+        if let Some(result) = self.thread_git.runs.follow(event) {
+            self.end_git_action(result, cx);
         }
     }
 
@@ -70,37 +54,23 @@ impl Workspace {
         error: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .thread_git
-            .running
-            .as_ref()
-            .is_some_and(|running| running.id == action_id)
-        {
-            let result = match error {
-                Some(reason) => Err(reason),
-                None => Ok(Summary::default()),
-            };
+        if let Some(result) = self.thread_git.runs.stream_ended(action_id, error) {
             self.end_git_action(result, cx);
         }
     }
 
-    fn end_git_action(&mut self, result: Result<Summary, String>, cx: &mut Context<Self>) {
-        let Some(running) = self.thread_git.running.take() else {
-            return;
-        };
+    fn end_git_action(&mut self, result: Result<(), Failed>, cx: &mut Context<Self>) {
         match result {
-            Ok(summary) => {
-                self.thread_git.report = Some((running.cwd, summary));
+            Ok(()) => {
                 self.thread_git._report_expiry = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(REPORT_TIME).await;
                     let _ = this.update(cx, |this, cx| {
-                        this.thread_git.report = None;
+                        this.thread_git.runs.clear_report();
                         cx.notify();
                     });
                 }));
             }
-            Err(reason) => {
-                let phase = running.progress.phase;
+            Err(Failed { phase, reason }) => {
                 self.error = Some((t(cx).git_step_failed)(phase, &reason).into());
             }
         }
@@ -197,7 +167,7 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                if this.thread_git.running.is_none() {
+                if !this.thread_git.runs.is_running() {
                     this.run_git_action(action, &message, feature_branch, cx);
                 }
             });
@@ -228,12 +198,7 @@ impl Workspace {
         }
         .input();
         backend.run_git_action(input);
-        self.thread_git.running = Some(Running {
-            id,
-            cwd,
-            progress: Progress::default(),
-        });
-        self.thread_git.report = None;
+        self.thread_git.runs.start(id, cwd);
         self.error = None;
         cx.notify();
     }
@@ -244,15 +209,10 @@ impl Workspace {
     pub(super) fn render_git_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (_, _, folder) = self.git_target()?;
         let status = self.git_status().filter(|status| status.is_repo)?;
-        let running = self
-            .thread_git
-            .running
-            .as_ref()
-            .filter(|running| running.cwd == folder);
-        if let Some(running) = running {
-            return Some(git_panel::running_action_row(&running.progress, cx));
+        let runs = &self.thread_git.runs;
+        if let Some(progress) = runs.progress(&folder) {
+            return Some(git_panel::running_action_row(progress, cx));
         }
-        let busy = self.thread_git.running.is_some();
         // While the status is read again, the row keeps what it showed but
         // starts nothing until the answer.
         let unsettled = self.git_status_unsettled(&folder);
@@ -261,18 +221,12 @@ impl Workspace {
         let stashes = self
             .offers_stashes()
             .then(|| self.stash_push_blocked(cx).is_none());
-        let report = self
-            .thread_git
-            .report
-            .as_ref()
-            .filter(|(cwd, _)| *cwd == folder)
-            .map(|(_, summary)| summary);
         let row = git_panel::ActionRow {
             status,
-            busy,
+            busy: runs.is_running(),
             unsettled,
             stashes,
-            report,
+            report: runs.report(&folder),
         };
         Some(git_panel::action_row(row, cx))
     }

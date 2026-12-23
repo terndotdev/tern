@@ -760,6 +760,21 @@ pub fn open_in_refusal(error: &RpcError, editor: &str, name: &str, cx: &App) -> 
     }
 }
 
+/// Why the server would not write a file, in words the user reads.
+pub fn save_refusal(error: &RpcError, cx: &App) -> String {
+    use tern_protocol::project::{ReadFileError, ReadFileFailure::*};
+    let t = crate::text::t(cx);
+    let RpcError::Failed(value) = error else {
+        return error.to_string();
+    };
+    match ReadFileError::from_server(value, error.to_string()).failure {
+        Some(WorkspacePathOutsideRoot) => t.save_refused_folder.to_owned(),
+        Some(ResolvedPathOutsideRoot) => t.save_refused_link.to_owned(),
+        Some(OperationFailed | PathNotFile | BinaryFile) => t.save_refused_write.to_owned(),
+        None => error.to_string(),
+    }
+}
+
 /// The markdown at `path`, rendered as the conversation renders it, in a
 /// centered column that scrolls, as upstream's `FileMarkdownPreview`. Its
 /// images are read by tern, files beside it too when `local`

@@ -2,10 +2,11 @@
 //! version row of the settings' About section, with a button that checks,
 //! downloads, then restarts to install; the sidebar footer's round update
 //! button, shown once there is a release to get; and the dialog before tern
-//! restarts. The app keeps the updater's state and runs its steps
-//! (`tern-updater`); these only draw it.
+//! restarts. [`updater`] keeps where the update stands while tern runs and
+//! takes its steps (`tern-updater`).
 
 pub mod text;
+pub mod updater;
 
 use std::rc::Rc;
 use std::time::Duration;

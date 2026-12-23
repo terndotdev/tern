@@ -1,7 +1,7 @@
 //! The Claude accounts tern keeps, as a list in `claude-accounts.json` in
 //! tern's folder. What to do with them is decided in
 //! `tern_providers::claude_accounts`, and the folders they are signed in to
-//! are in [`crate::claude_profiles`]; the design is in `docs/accounts.md`.
+//! are in [`tern_providers::claude_profiles`]; the design is in `docs/accounts.md`.
 //!
 //! Everything here blocks, so it runs off the UI thread.
 
@@ -13,13 +13,12 @@ use std::sync::Mutex;
 use jiff::Timestamp;
 pub use tern_providers::claude_accounts::AccountError;
 use tern_providers::claude_accounts::{self as logic, Account, Accounts, Added, Identity};
+use tern_providers::claude_profiles::{
+    discard_folder, identity_in, identity_read, profile_path, profiles_dir,
+};
 
 use tern_connections::saved::{self, TokenStore};
 use tern_core::dirs;
-
-use crate::claude_profiles::{
-    discard_folder, identity_in, identity_read, profile_path, profiles_dir,
-};
 
 fn list_path() -> Option<PathBuf> {
     Some(dirs::data()?.join("claude-accounts.json"))

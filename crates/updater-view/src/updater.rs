@@ -3,7 +3,7 @@
 //! and downloads and installs one only when the person asks, from the
 //! settings' version row or the sidebar's update button. Each step runs on
 //! a background thread (`tern-updater`); this keeps where the update stands
-//! and redraws the screens that show it. `tern-updater-view` draws them.
+//! and redraws the screens that show it.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,7 +14,8 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use tern_updater::openpgp::{self, PublicKey};
 use tern_updater::{Action, Check, Failure, Phase, Release, Unavailable, Version, Web};
-use tern_updater_view::Asked;
+
+use crate::{Asked, confirm_install};
 
 /// Where the update stands, for every window.
 pub struct Updater {
@@ -22,6 +23,7 @@ pub struct Updater {
     /// The bundle tern runs from, once it is known to update itself.
     bundle: Option<PathBuf>,
     http: Arc<Web>,
+    quit: fn(&mut App),
 }
 
 impl Global for Updater {}
@@ -41,7 +43,8 @@ pub fn running() -> &'static str {
 
 /// Sets up the updater: finds out whether this tern updates itself, then
 /// looks for a release now and every [`tern_updater::CHECK_INTERVAL`].
-pub fn init(cx: &mut App) {
+/// `quit` quits tern once an update is in place, to open the new version.
+pub fn init(quit: fn(&mut App), cx: &mut App) {
     if cx.has_global::<Updater>() {
         return;
     }
@@ -50,6 +53,7 @@ pub fn init(cx: &mut App) {
         phase: Phase::Idle,
         bundle: None,
         http: Arc::new(Web::new(&user_agent)),
+        quit,
     });
     cx.spawn(async move |cx| {
         // codesign reads the whole app to check its signature, so off the
@@ -129,7 +133,7 @@ fn ask_to_install(asked: Asked, window: &mut Window, cx: &mut App) {
         return;
     };
     let version = release.version.to_string();
-    tern_updater_view::confirm_install(&version, asked, window, cx, move |_, cx| {
+    confirm_install(&version, asked, window, cx, move |_, cx| {
         install(release.clone(), archive.clone(), cx)
     });
 }
@@ -268,7 +272,8 @@ fn install(release: Release, archive: PathBuf, cx: &mut App) {
             // first, as any quit does.
             Ok(()) => {
                 set(Phase::Installed { release }, cx);
-                crate::workspace::quit_when_saved(cx);
+                let quit = cx.global::<Updater>().quit;
+                quit(cx);
             }
             Err(error) => set(
                 Phase::Failed(Failure::Install {

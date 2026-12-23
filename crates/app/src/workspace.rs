@@ -82,6 +82,7 @@ use tern_sidebar_view::text::t as sidebar_text;
 use tern_terminal_view::{
     CloseTerminal, NewTerminal, NextTerminal, PreviousTerminal, ToggleTerminal,
 };
+use tern_thread_panel_view::hover::{self, Hover};
 use tern_ui::look::{self, Lucide};
 use tern_ui::text;
 
@@ -319,7 +320,7 @@ pub struct Workspace {
     /// Whether the thread panel is open, pinned beside the conversation or
     /// as a popover under the top bar's button.
     thread_panel_open: bool,
-    thread_panel_hover: thread_panel::PanelHover,
+    thread_panel_hover: Hover,
     thread_resources: thread_panel::Resources,
     host_pressure: performance::HostPressure,
     subagents_fold: tern_thread_panel::agents::SubagentsFold,
@@ -357,12 +358,7 @@ pub struct Workspace {
     add_menu_open: bool,
     _launcher_events: [Subscription; 2],
     /// The edits of files on their way to the server, by file.
-    file_saves:
-        std::collections::HashMap<tern_conversation::file_save::SaveTarget, file_saves::FileSave>,
-    /// How each file a tab shows was on disk when tern last read or wrote
-    /// it ([`file_saves::fingerprint`]), so a save with auto save off can
-    /// tell that it changed since.
-    file_disk: std::collections::HashMap<tern_conversation::file_save::SaveTarget, u64>,
+    file_saves: tern_conversation::file_saves::FileSaves<file_saves::Writer>,
     /// Restore the prior drawer only when its first existing terminal is available.
     restore_drawer_on_launch: bool,
     /// Set when the terminal on screen ended, so the next frame gives focus
@@ -420,7 +416,7 @@ pub struct Workspace {
     /// Claude Code being installed from its card.
     claude_install: Option<claude_install::Installing>,
     /// Messages to Claude Code waiting for its server's Claude Agent SDK.
-    claude_sdk_waits: Vec<claude_sdk::Wait>,
+    claude_sdk_waits: tern_providers::claude_sdk::Waits<ServerKey, claude_sdk::Wait>,
     /// The dialog asking to install the SDK, while it is open.
     claude_sdk_asking: std::rc::Weak<()>,
     /// The connect form, shown while no server is connected.
@@ -573,7 +569,7 @@ impl Workspace {
                 // A drag whose release went to another window ends here.
                 this.end_player_drag(cx);
                 tern_ui::hover_card::dismiss_window(window, cx);
-                this.schedule_thread_popover_dismissal(window, cx);
+                hover::schedule_dismissal(this, window, cx);
             }
             if this.window_active {
                 // Back in tern, the user sees for themselves, and may have
@@ -652,7 +648,7 @@ impl Workspace {
             sidebar_hidden: false,
             providers_refreshing: false,
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
-            thread_panel_hover: thread_panel::PanelHover::new(cx),
+            thread_panel_hover: Hover::new(cx),
             thread_resources: Default::default(),
             host_pressure: Default::default(),
             subagents_fold: Default::default(),
@@ -674,7 +670,6 @@ impl Workspace {
             add_menu_open: false,
             _launcher_events: launcher_events,
             file_saves: Default::default(),
-            file_disk: Default::default(),
             restore_drawer_on_launch: saved_panels.terminal.mode != PanelMode::Collapsed,
             refocus_after_terminal: None,
             #[cfg(target_os = "macos")]
@@ -736,7 +731,7 @@ impl Workspace {
                 }
             }),
             _thread_view_events: thread_view_events,
-            claude_sdk_waits: Vec::new(),
+            claude_sdk_waits: Default::default(),
             claude_sdk_asking: std::rc::Weak::new(),
             side_view,
             _side_view_events: side_view_events,
@@ -1761,7 +1756,7 @@ impl Render for Workspace {
                 },
             ))
             .child(tern_ui::hover_card::window_exit_listener(cx.listener(
-                |this, _, window, cx| this.schedule_thread_popover_dismissal(window, cx),
+                |this, _, window, cx| hover::schedule_dismissal(this, window, cx),
             )))
             .child(self.presence.pointer_listener())
             .on_action(cx.listener(|this, _: &NewThread, _, cx| this.new_thread_here(cx)))

@@ -13,6 +13,7 @@ use tern_protocol::thread_resources::{Sample, SharedUsage, Usage};
 use tern_thread_panel::card::{self as placement, CARD_WIDTH, GAP, PanelFlags};
 use tern_thread_panel::sections::{Section, SectionChoices};
 use tern_thread_panel_view::card::{self, Host, row};
+use tern_thread_panel_view::hover::Hover;
 use tern_thread_panel_view::{resources, tasks};
 use tern_ui::look::Lucide;
 use tern_ui::text;
@@ -30,7 +31,7 @@ struct Example {
     open: bool,
     pinned: bool,
     area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
-    focus: FocusHandle,
+    hover: Hover,
 }
 
 impl Host for Example {
@@ -53,8 +54,12 @@ impl Host for Example {
         self.area.get()
     }
 
-    fn panel_focus(&self) -> &FocusHandle {
-        &self.focus
+    fn panel_hover(&self) -> &Hover {
+        &self.hover
+    }
+
+    fn panel_hover_mut(&mut self) -> &mut Hover {
+        &mut self.hover
     }
 
     fn panel_sections(&self, cx: &mut Context<Self>) -> Vec<(Section, Option<String>, AnyElement)> {
@@ -96,15 +101,6 @@ impl Host for Example {
         self.open = self.panel_flags(cx).pin(pinned).open;
         self.pinned = pinned;
         cx.notify();
-    }
-
-    fn panel_pointer_moved(&mut self, inside: bool, _: &mut Window, cx: &mut Context<Self>) {
-        // The app waits a moment and keeps the card while a menu in it is
-        // open; here it closes as soon as the pointer leaves.
-        if !inside && self.panel_flags(cx).transient() {
-            self.open = false;
-            cx.notify();
-        }
     }
 
     fn section_choices(cx: &App) -> SectionChoices {
@@ -217,7 +213,7 @@ fn main() {
                     open: true,
                     pinned: true,
                     area: Default::default(),
-                    focus: cx.focus_handle(),
+                    hover: Hover::new(cx),
                 })
             })
             .unwrap_or_else(|error| {

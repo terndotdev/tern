@@ -95,8 +95,8 @@ fn close_tab(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
 /// server answers none, so each save fails.
 fn state(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Option<String>, bool) {
     workspace.read_with(cx, |this, _| {
-        let (unsaved, failure, _) = this.save_state(&target());
-        (unsaved.map(str::to_owned), failure.is_some())
+        let save = this.file_saves.standing(&target());
+        (save.unconfirmed.map(str::to_owned), save.failure.is_some())
     })
 }
 
@@ -295,7 +295,9 @@ fn a_file_changed_on_disk_is_not_overwritten_without_asking() {
 fn disk_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let changed = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
-        workspace.read_with(cx, |this, _| this.save_state(&target()).2)
+        workspace.read_with(cx, |this, _| {
+            this.file_saves.standing(&target()).changed_on_disk
+        })
     };
     edit(&workspace, "edited", cx);
     // Opened again after it changed on disk: the edits still show, and the
