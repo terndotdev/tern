@@ -12,23 +12,19 @@ mod scenario;
 mod support;
 
 use crate::common::*;
-use support::prepare_workspace;
+use support::{node_path, prepare_workspace};
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Node; see the file's comment"]
 async fn terminals() -> TestResult {
     let node = node().unwrap();
     let (_scratch, scratch) = scratch().unwrap();
-    let path = format!(
-        "{}:/usr/bin:/bin:/usr/sbin:/sbin",
-        node.parent().unwrap().display()
-    );
     let root = scratch.join("workspace");
     prepare_workspace(&root).unwrap();
     let base = scratch.join("own");
     std::fs::create_dir_all(base.join("userdata")).unwrap();
     let home = scratch.join("home");
-    pinned_home(&home, &path).unwrap();
+    pinned_home(&home, &node_path(&node).unwrap()).unwrap();
     let (own, address) = start_own_with(&base, scratch_tools(&home)).await?;
 
     let summary = scenario::run(

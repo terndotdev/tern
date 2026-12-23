@@ -29,12 +29,6 @@ binary_id(tern-server-codex) & test(/^adapter::shadow_tests::/)
 binary_id(tern-server-providers) & test(=drivers::codex::tests::shadow_requires_a_server_row_and_never_uses_a_personal_launch)
 binary_id(tern-server::it) & test(/^codex_shadow_switch::/)
 
-# The servers a terminal's or an agent's commands run are not found or stopped
-# on Windows, and the IPv6 localhost probe does not reach a listener there.
-# (#1219)
-binary_id(tern-server::it) & test(=terminals::terminals)
-binary_id(tern-server-terminals) & test(=ports::tests::localhost_probe_reaches_an_ipv6_only_listener)
-
 # Files from this computer are not shown in a thread on Windows, with an error
 # that says so, and an agent's page reads its images only from POSIX paths.
 # (#1219)
