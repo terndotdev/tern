@@ -72,6 +72,10 @@ uuid.workspace = true
 # Clears the signal mask a parent hands over, so SIGTERM and SIGINT reach it.
 nix = { version = "0.32", default-features = false, features = ["signal", "user"] }
 
+[target.'cfg(windows)'.dependencies]
+# Which program opens folders.
+windows-registry = "0.6"
+
 [dev-dependencies]
 flate2 = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

@@ -1,16 +1,18 @@
 //! The editors own mode can open files in, and `shell.openInEditor`.
 //!
 //! Ported from `apps/server/src/process/externalLauncher.ts` and
-//! `packages/shared/src/editor.ts` for macOS and Linux desktops: an editor is
-//! available when one of its commands is on `PATH` or in the places its
-//! installer puts it, and the file manager is the system's (`open` on macOS,
-//! `xdg-open` in a Linux desktop session). A launch runs detached, so the
-//! editor outlives the call.
+//! `packages/shared/src/editor.ts`: an editor is available when one of its
+//! commands is on `PATH` or in the places its installer puts it, and the file
+//! manager is the system's (`open` on macOS, `xdg-open` in a Linux desktop
+//! session, Explorer on Windows). A launch runs detached, so the editor
+//! outlives the call.
 //!
-//! Left out, with no server tern runs there: Windows and WSL (PowerShell,
-//! Explorer and their path translation), the `--version` probes that tell
-//! Cursor's IDE from its agent CLI and Zed from OpenZFS's `zed` on `PATH`,
-//! Linux's `xdg-mime` and D-Bus checks, and remote open links.
+//! Left out: WSL (Explorer and path translation from Linux), the `--version`
+//! probes that tell Cursor's IDE from its agent CLI and Zed from OpenZFS's
+//! `zed` on `PATH`, Linux's `xdg-mime` and D-Bus checks, and remote open
+//! links.
+
+mod windows;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,12 +25,14 @@ use tern_protocol::editor::{
     self, EDITORS, Editor, FILE_MANAGER, LaunchEditorInput, LaunchError, LaunchStyle, Position,
     RevealKind,
 };
+use tern_server_paths::programs;
 
 /// The system the server runs on, as far as launching editors goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Os {
     Mac,
     Linux,
+    Windows,
     Other,
 }
 
@@ -38,6 +42,8 @@ impl Os {
             Self::Mac
         } else if cfg!(target_os = "linux") {
             Self::Linux
+        } else if cfg!(windows) {
+            Self::Windows
         } else {
             Self::Other
         }
@@ -48,8 +54,8 @@ impl Os {
 #[derive(Debug, Clone)]
 pub struct Host {
     pub os: Os,
-    /// The environment launches get, and whose `PATH` and `HOME` lookups
-    /// read.
+    /// The environment launches get, and whose `PATH` and home folder
+    /// lookups read.
     pub env: HashMap<String, String>,
     /// The system's applications folder on macOS, `/Applications`.
     pub applications: PathBuf,
@@ -74,7 +80,9 @@ impl Host {
     }
 
     fn home(&self) -> Option<PathBuf> {
-        self.var("HOME").map(PathBuf::from)
+        programs::home(&self.env)
+            .filter(|home| !home.trim().is_empty())
+            .map(PathBuf::from)
     }
 
     /// Whether a Linux desktop session is there to open windows in.
@@ -102,6 +110,7 @@ pub fn reveal_kind(host: &Host) -> Option<RevealKind> {
     match host.os {
         Os::Mac => Some(RevealKind::Finder),
         Os::Linux if host.graphical() => Some(RevealKind::Files),
+        Os::Windows => Some(RevealKind::FileExplorer),
         Os::Linux | Os::Other => None,
     }
 }
@@ -148,14 +157,8 @@ pub fn decode(payload: &str, host: &Host) -> Option<LaunchEditorInput> {
 
 /// `path` with a leading `~` for the home folder (`expandHomePath`).
 fn expand_home(path: &str, host: &Host) -> String {
-    let Some(home) = host.home() else {
-        return path.to_owned();
-    };
-    if path == "~" {
-        return home.display().to_string();
-    }
-    match path.strip_prefix("~/") {
-        Some(rest) => home.join(rest).display().to_string(),
+    match host.home() {
+        Some(home) => tern_server_paths::expand_home(path, &home.to_string_lossy()),
         None => path.to_owned(),
     }
 }
@@ -172,38 +175,10 @@ fn file_manager_command(host: &Host) -> Option<&'static str> {
     let command = match host.os {
         Os::Mac => "open",
         Os::Linux if host.graphical() => "xdg-open",
+        Os::Windows => windows::EXPLORER,
         Os::Linux | Os::Other => return None,
     };
-    find_command(command, host).map(|_| command)
-}
-
-/// Where `command` runs from: itself when it is a path, else the first
-/// executable of its name on `PATH` (`resolveCommandPath`).
-fn find_command(command: &str, host: &Host) -> Option<PathBuf> {
-    if command.contains('/') {
-        let path = PathBuf::from(command);
-        return is_executable(&path).then_some(path);
-    }
-    host.var("PATH")?
-        .split(':')
-        .filter(|dir| !dir.is_empty())
-        .map(|dir| Path::new(dir).join(command))
-        .find(|path| is_executable(path))
-}
-
-fn is_executable(path: &Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        metadata.is_file()
-    }
+    programs::find(command, &host.env).map(|_| command)
 }
 
 /// An editor's command, found, with what goes before the file.
@@ -213,9 +188,14 @@ struct Resolved {
     base_args: Vec<String>,
 }
 
-/// The names an editor's app bundle goes by, where they are not its label
-/// (`installNames`).
-fn install_names(editor: &Editor) -> &'static [&'static str] {
+/// JetBrains Toolbox's launch scripts, and how the name of one ends.
+struct Toolbox {
+    scripts: PathBuf,
+    suffix: &'static str,
+}
+
+/// The names an editor is installed under (`installNames`).
+fn install_names(editor: &'static Editor) -> &'static [&'static str] {
     match editor.id {
         "vscode" => &["Visual Studio Code"],
         "vscode-insiders" => &["Visual Studio Code - Insiders"],
@@ -228,7 +208,7 @@ fn install_names(editor: &Editor) -> &'static [&'static str] {
         ],
         "pycharm" => &["PyCharm", "PyCharm CE"],
         "rider" => &["Rider", "JetBrains Rider"],
-        _ => &[],
+        _ => std::slice::from_ref(&editor.label),
     }
 }
 
@@ -258,16 +238,17 @@ fn entries(dir: &Path) -> Vec<String> {
 
 /// Finds how to start `editor` on `host` (`resolveEditorCommand`): its
 /// commands on `PATH` first, then where its installer puts it.
-fn resolve_command(editor: &Editor, host: &Host) -> Option<Resolved> {
+fn resolve_command(editor: &'static Editor, host: &Host) -> Option<Resolved> {
     let commands = editor.commands?;
     let base_args: Vec<String> = editor.base_args.iter().map(|&arg| arg.to_owned()).collect();
     // Zed's macOS bundle comes first, as OpenZFS installs a zed too; Linux
-    // packages name it zeditor for the same reason.
-    let prefer_bundle = host.os == Os::Mac && editor.id == "zed";
+    // packages name it zeditor for the same reason. On Windows its previews
+    // put a zed on `PATH` as well, maybe before the stable one.
+    let prefer_install = matches!(host.os, Os::Mac | Os::Windows) && editor.id == "zed";
     let prefer_zeditor = host.os == Os::Linux && editor.id == "zed";
-    if !prefer_bundle && !prefer_zeditor {
+    if !prefer_install && !prefer_zeditor {
         for &command in commands {
-            if find_command(command, host).is_some() {
+            if programs::find(command, &host.env).is_some() {
                 return Some(Resolved {
                     command: command.to_owned(),
                     base_args,
@@ -277,14 +258,11 @@ fn resolve_command(editor: &Editor, host: &Host) -> Option<Resolved> {
     }
 
     let home = host.home();
-    let names = match install_names(editor) {
-        [] => std::slice::from_ref(&editor.label),
-        names => names,
-    };
+    let names = install_names(editor);
     let command = commands[0];
     let jetbrains = editor.launch_style == LaunchStyle::LineColumn;
     let mut candidates: Vec<PathBuf> = Vec::new();
-    let mut toolbox: Option<PathBuf> = None;
+    let mut toolbox: Option<Toolbox> = None;
     match host.os {
         Os::Mac => {
             let roots = home
@@ -317,7 +295,10 @@ fn resolve_command(editor: &Editor, host: &Host) -> Option<Resolved> {
             if let Some(home) = home.as_ref().filter(|_| jetbrains) {
                 let dir = home.join("Library/Application Support/JetBrains/Toolbox/scripts");
                 candidates.push(dir.join(command));
-                toolbox = Some(dir);
+                toolbox = Some(Toolbox {
+                    scripts: dir,
+                    suffix: "",
+                });
             }
         }
         Os::Linux => {
@@ -333,7 +314,10 @@ fn resolve_command(editor: &Editor, host: &Host) -> Option<Resolved> {
             if let Some(data_home) = data_home.filter(|_| jetbrains) {
                 let dir = data_home.join("JetBrains/Toolbox/scripts");
                 dirs.push(dir.clone());
-                toolbox = Some(dir);
+                toolbox = Some(Toolbox {
+                    scripts: dir,
+                    suffix: "",
+                });
             }
             if prefer_zeditor {
                 for name in ["zeditor", "zed"] {
@@ -346,33 +330,37 @@ fn resolve_command(editor: &Editor, host: &Host) -> Option<Resolved> {
                 }
             }
         }
+        Os::Windows => (candidates, toolbox) = windows::installed(editor, command, host),
         Os::Other => {}
     }
-    if prefer_bundle {
+    if prefer_install {
         candidates.extend(commands.iter().map(PathBuf::from));
     }
-    if let Some(dir) = toolbox {
+    if let Some(Toolbox { scripts, suffix }) = toolbox {
         // Toolbox names a script `idea1`, `idea2`, ... while `idea` is
         // taken, and keeps that name after the other install is gone. They
         // come after every usual place.
-        let mut numbered: Vec<String> = entries(&dir)
+        let mut numbered: Vec<String> = entries(&scripts)
             .into_iter()
             .filter(|entry| {
-                entry.strip_prefix(command).is_some_and(|suffix| {
-                    !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit())
-                })
+                entry
+                    .strip_prefix(command)
+                    .and_then(|rest| rest.strip_suffix(suffix))
+                    .is_some_and(|number| {
+                        !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
+                    })
             })
             .collect();
         numbered.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-        candidates.extend(numbered.iter().map(|entry| dir.join(entry)));
+        candidates.extend(numbered.iter().map(|entry| scripts.join(entry)));
     }
     let found = candidates
         .into_iter()
-        .find(|candidate| find_command(&candidate.to_string_lossy(), host).is_some())?;
+        .find(|candidate| programs::find(&candidate.to_string_lossy(), &host.env).is_some())?;
     Some(Resolved {
         command: found.to_string_lossy().into_owned(),
         // Kiro's bundled command takes the file without `ide`.
-        base_args: if editor.id == "kiro" && host.os == Os::Mac {
+        base_args: if editor.id == "kiro" && matches!(host.os, Os::Mac | Os::Windows) {
             Vec::new()
         } else {
             base_args
@@ -390,6 +378,9 @@ struct Launch {
     /// Whether the launch reports its failure only through its exit status,
     /// as `open -R` does, so the call waits for it.
     wait: bool,
+    /// Whether the arguments are the command line as it is, for a program on
+    /// Windows that reads it its own way.
+    verbatim: bool,
 }
 
 /// `path:line[:column]` at the end of a target (`TARGET_WITH_POSITION_PATTERN`).
@@ -518,6 +509,14 @@ fn editor_args(
     }
 }
 
+/// Whether there is a file `path`, or it cannot be told. Windows refuses a
+/// name no file can have, such as one with a position after it.
+fn may_exist(path: &str) -> bool {
+    Path::new(path)
+        .try_exists()
+        .unwrap_or_else(|error| error.kind() != std::io::ErrorKind::InvalidFilename)
+}
+
 /// What to start for `input` on `host` (`resolveEditorLaunch`).
 fn plan(input: LaunchEditorInput, host: &Host) -> Result<Launch, LaunchError> {
     let Some(editor) = editor::find(&input.editor) else {
@@ -526,6 +525,13 @@ fn plan(input: LaunchEditorInput, host: &Host) -> Result<Launch, LaunchError> {
         });
     };
     let target = input.cwd;
+    // No Windows path holds one, and each ends an argument of a script or of
+    // Explorer.
+    if host.os == Os::Windows && target.contains(['"', '\r', '\n']) {
+        return Err(LaunchError::UnsupportedTarget {
+            editor: editor.id.to_owned(),
+        });
+    }
     let mut position = input.position;
     if editor.id == "zed"
         && let Some(line) = position.and_then(|position| position.line)
@@ -537,7 +543,7 @@ fn plan(input: LaunchEditorInput, host: &Host) -> Result<Launch, LaunchError> {
             .map(|column| format!(":{column}"))
             .unwrap_or_default();
         let spelled = format!("{target}:{line}{column}");
-        if NUMBER_SEGMENT.is_match(&target) || Path::new(&spelled).try_exists().unwrap_or(true) {
+        if NUMBER_SEGMENT.is_match(&target) || may_exist(&spelled) {
             position = Some(Position::default());
         }
     }
@@ -563,6 +569,7 @@ fn plan(input: LaunchEditorInput, host: &Host) -> Result<Launch, LaunchError> {
             command: resolved.command,
             args,
             wait: false,
+            verbatim: false,
         });
     }
     let unsupported = || LaunchError::UnsupportedEditor {
@@ -572,19 +579,26 @@ fn plan(input: LaunchEditorInput, host: &Host) -> Result<Launch, LaunchError> {
         return Err(unsupported());
     }
     let command = file_manager_command(host).ok_or_else(unsupported)?;
-    if input.reveal != Some(true) {
+    let reveal = input.reveal == Some(true);
+    // Explorer opens a folder of its own in place of one that is not there.
+    if (reveal || host.os == Os::Windows) && !may_exist(&target) {
+        return Err(LaunchError::RevealTargetMissing {
+            editor: editor.id.to_owned(),
+            target,
+        });
+    }
+    if host.os == Os::Windows {
+        let replaced = windows::explorer_is_replaced();
+        return Ok(windows::file_manager(target, reveal, replaced, host));
+    }
+    if !reveal {
         return Ok(Launch {
             editor: editor.id,
             args: vec![target.clone()],
             target,
             command: command.to_owned(),
             wait: false,
-        });
-    }
-    if !Path::new(&target).try_exists().unwrap_or(true) {
-        return Err(LaunchError::RevealTargetMissing {
-            editor: editor.id.to_owned(),
-            target,
+            verbatim: false,
         });
     }
     if host.os == Os::Mac {
@@ -596,6 +610,7 @@ fn plan(input: LaunchEditorInput, host: &Host) -> Result<Launch, LaunchError> {
             target,
             command: "open".to_owned(),
             wait: true,
+            verbatim: false,
         });
     }
     let parent = Path::new(&target)
@@ -608,6 +623,7 @@ fn plan(input: LaunchEditorInput, host: &Host) -> Result<Launch, LaunchError> {
         command: command.to_owned(),
         args: vec![parent],
         wait: false,
+        verbatim: false,
     })
 }
 
@@ -642,7 +658,7 @@ fn run(launch: &Launch, host: &Host) -> Result<(), LaunchError> {
     // A command named on `PATH` runs from where the lookup found it, as
     // the spawn's own lookup reads the server's `PATH`, not the login
     // shell's.
-    let Some(program) = find_command(&launch.command, host) else {
+    let Some(program) = programs::find(&launch.command, &host.env) else {
         return Err(LaunchError::CommandNotFound {
             editor: launch.editor.to_owned(),
             command: launch.command.clone(),
@@ -656,8 +672,8 @@ fn run(launch: &Launch, host: &Host) -> Result<(), LaunchError> {
         target: launch.target.clone(),
     };
     let mut command = Command::new(program);
+    platform::arguments(&mut command, launch);
     command
-        .args(&launch.args)
         .env_clear()
         // Inherited, it would make an Electron editor run as Node and exit.
         .envs(
@@ -668,12 +684,8 @@ fn run(launch: &Launch, host: &Host) -> Result<(), LaunchError> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // Its own process group, so stopping the server leaves it open.
-        command.process_group(0);
-    }
+    // Its own process group, so stopping the server leaves it open.
+    platform::own_group(&mut command);
     if launch.wait {
         let mut child = command.spawn().map_err(|error| failed(error.to_string()))?;
         let status = wait_bounded(&mut child, WAITED_LAUNCH_TIMEOUT)
@@ -700,6 +712,45 @@ fn run(launch: &Launch, host: &Host) -> Result<(), LaunchError> {
     // Reaped when it ends, so it leaves no zombie behind.
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+#[cfg(unix)]
+mod platform {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Command;
+
+    pub(super) fn arguments(command: &mut Command, launch: &super::Launch) {
+        command.args(&launch.args);
+    }
+
+    pub(super) fn own_group(command: &mut Command) {
+        command.process_group(0);
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::os::windows::process::CommandExt as _;
+    use std::process::Command;
+
+    /// `CREATE_NEW_PROCESS_GROUP`.
+    const NEW_GROUP: u32 = 0x0000_0200;
+    /// `CREATE_NO_WINDOW`: an editor's `.cmd` would open a console window.
+    const NO_WINDOW: u32 = 0x0800_0000;
+
+    pub(super) fn arguments(command: &mut Command, launch: &super::Launch) {
+        for argument in &launch.args {
+            if launch.verbatim {
+                command.raw_arg(argument);
+            } else {
+                command.arg(argument);
+            }
+        }
+    }
+
+    pub(super) fn own_group(command: &mut Command) {
+        command.creation_flags(NEW_GROUP | NO_WINDOW);
+    }
 }
 
 #[cfg(test)]
@@ -730,18 +781,27 @@ mod tests {
         }
     }
 
+    /// The program `name` in `dir`, as a command names it: Windows runs a
+    /// file by its extension, which a command leaves out.
     fn executable(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&path, "#!/bin/sh\n").unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        #[cfg(windows)]
+        for name in &programs::file_names(name)[..1] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
         path
+    }
+
+    fn command(id: &str, host: &Host) -> PathBuf {
+        let resolved = resolve_command(editor::find(id).unwrap(), host).unwrap();
+        PathBuf::from(resolved.command)
     }
 
     fn args(id: &str, target: &str, root: Option<&str>, position: Option<Position>) -> Vec<String> {
@@ -885,11 +945,11 @@ mod tests {
             &host.applications,
             "Kiro.app/Contents/Resources/app/bin/kiro",
         );
-        let found = |id| resolve_command(editor::find(id).unwrap(), &host).unwrap();
-        assert_eq!(found("vscode").command, code.to_string_lossy());
-        assert_eq!(found("idea").command, idea.to_string_lossy());
+        assert_eq!(command("vscode", &host), code);
+        assert_eq!(command("idea", &host), idea);
         // Kiro's bundled command takes no `ide`.
-        assert!(found("kiro").base_args.is_empty());
+        let kiro = resolve_command(editor::find("kiro").unwrap(), &host).unwrap();
+        assert!(kiro.base_args.is_empty());
     }
 
     #[test]
@@ -899,35 +959,66 @@ mod tests {
         let mut host = host(Os::Mac, dir.path());
         host.applications = dir.path().join("Applications");
         let cli = executable(&host.applications, "Zed.app/Contents/MacOS/cli");
-        let zed = editor::find("zed").unwrap();
-        assert_eq!(
-            resolve_command(zed, &host).unwrap().command,
-            cli.to_string_lossy()
-        );
-        std::fs::remove_file(&cli).unwrap();
-        assert_eq!(resolve_command(zed, &host).unwrap().command, "zed");
+        assert_eq!(command("zed", &host), cli);
+        std::fs::remove_dir_all(&host.applications).unwrap();
+        assert_eq!(command("zed", &host), Path::new("zed"));
     }
 
     #[test]
     fn toolbox_s_numbered_scripts_come_after_the_usual_one() {
+        let systems = [
+            (
+                Os::Mac,
+                "Library/Application Support/JetBrains/Toolbox/scripts",
+                "",
+            ),
+            (Os::Windows, "JetBrains/Toolbox/scripts", ".cmd"),
+        ];
+        // A script without an extension is no program on Windows.
+        for (os, scripts, suffix) in systems.into_iter().skip(usize::from(cfg!(windows))) {
+            let dir = tempfile::tempdir().unwrap();
+            let mut host = host(os, &dir.path().join("empty"));
+            for folder in ["HOME", "LOCALAPPDATA"] {
+                host.env
+                    .insert(folder.to_owned(), dir.path().display().to_string());
+            }
+            let script =
+                |name: &str| executable(&dir.path().join(scripts), &format!("{name}{suffix}"));
+            script("goland12");
+            let second = script("goland2");
+            assert_eq!(command("goland", &host), second);
+            let usual = script("goland");
+            assert_eq!(command("goland", &host), usual);
+        }
+    }
+
+    #[test]
+    fn on_windows_an_installed_editor_is_found_off_path() {
         let dir = tempfile::tempdir().unwrap();
-        let mut host = host(Os::Mac, &dir.path().join("empty"));
-        host.applications = dir.path().join("Applications");
+        let mut host = host(Os::Windows, &dir.path().join("empty"));
+        let folder = |name: &str| dir.path().join(name).display().to_string();
+        host.env.insert("LOCALAPPDATA".to_owned(), folder("Local"));
         host.env
-            .insert("HOME".to_owned(), dir.path().display().to_string());
-        let scripts = "Library/Application Support/JetBrains/Toolbox/scripts";
-        executable(&dir.path().join(scripts), "goland12");
-        let second = executable(&dir.path().join(scripts), "goland2");
-        let goland = editor::find("goland").unwrap();
-        assert_eq!(
-            resolve_command(goland, &host).unwrap().command,
-            second.to_string_lossy()
+            .insert("ProgramFiles".to_owned(), folder("Program Files"));
+        let install = |name: &str| executable(dir.path(), name);
+        let code = install("Local/Programs/Microsoft VS Code/bin/code.cmd");
+        let kiro = install("Local/Programs/Kiro/bin/kiro.cmd");
+        let idea = install(
+            "Program Files/JetBrains/IntelliJ IDEA Community Edition 2025.3/bin/idea64.exe",
         );
-        let usual = executable(&dir.path().join(scripts), "goland");
-        assert_eq!(
-            resolve_command(goland, &host).unwrap().command,
-            usual.to_string_lossy()
-        );
+        assert_eq!(command("vscode", &host), code);
+        assert_eq!(command("kiro", &host), kiro);
+        assert_eq!(command("idea", &host), idea);
+        assert_eq!(available(&host), ["kiro", "vscode", "idea"]);
+
+        // The stable Zed is taken over a preview that is on `PATH`.
+        let preview = dir.path().join("Zed Preview");
+        executable(&preview, "zed");
+        host.env
+            .insert("PATH".to_owned(), preview.display().to_string());
+        assert_eq!(command("zed", &host), Path::new("zed"));
+        let zed = install("Local/Programs/Zed/bin/zed.exe");
+        assert_eq!(command("zed", &host), zed);
     }
 
     #[test]
@@ -951,7 +1042,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         executable(dir.path(), "open");
         let host = host(Os::Mac, dir.path());
-        let file = dir.path().join("open").display().to_string();
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "").unwrap();
+        let file = file.display().to_string();
         let input = |reveal, cwd: &str| LaunchEditorInput {
             cwd: cwd.to_owned(),
             editor: FILE_MANAGER.to_owned(),
@@ -970,6 +1063,36 @@ mod tests {
         assert!(matches!(
             plan(input(Some(true), &missing), &host),
             Err(LaunchError::RevealTargetMissing { .. })
+        ));
+    }
+
+    #[test]
+    fn explorer_gets_only_what_is_there_and_no_quote() {
+        let dir = tempfile::tempdir().unwrap();
+        executable(dir.path(), "explorer");
+        let host = host(Os::Windows, dir.path());
+        assert_eq!(
+            config(&host)["shellRevealInFileManagerKind"],
+            json!("file-explorer")
+        );
+        let open = |cwd: &Path| {
+            let input = LaunchEditorInput {
+                cwd: cwd.display().to_string(),
+                editor: FILE_MANAGER.to_owned(),
+                position: None,
+                project_root: None,
+                reveal: None,
+            };
+            plan(input, &host)
+        };
+        assert!(open(dir.path()).is_ok());
+        assert!(matches!(
+            open(&dir.path().join("gone")),
+            Err(LaunchError::RevealTargetMissing { .. })
+        ));
+        assert!(matches!(
+            open(&dir.path().join("a\" /select,b")),
+            Err(LaunchError::UnsupportedTarget { .. })
         ));
     }
 
@@ -1028,7 +1151,7 @@ mod tests {
             &host,
         )
         .unwrap();
-        assert_eq!(input.cwd, "/Users/me/a/b.rs");
+        assert_eq!(input.cwd, tern_server_paths::normalize("/Users/me/a/b.rs"));
         assert_eq!(input.project_root.as_deref(), Some("/Users/me"));
         for refused in [
             r#"{"cwd":"  ","editor":"zed"}"#,
@@ -1051,6 +1174,7 @@ mod tests {
             command: "zeditor".to_owned(),
             args: Vec::new(),
             wait: false,
+            verbatim: false,
         };
         assert_eq!(
             run(&launch, &host),
