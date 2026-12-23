@@ -5,7 +5,7 @@
 
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_crash_reports::testing;
+use tern_crash_reports::{Redactor, SystemReports, testing};
 use tern_ui::text;
 
 struct Example;
@@ -42,7 +42,8 @@ fn main() -> std::io::Result<()> {
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.set_global(text::SystemLocale(text::system_locale()));
-            tern_crash_reports_view::install(reports, cx);
+            let system = SystemReports::in_folders(Vec::new(), Redactor::default());
+            tern_crash_reports_view::install(reports, system, cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let bounds = Bounds::centered(None, size(px(1000.), px(720.)), cx);
             let options = WindowOptions {
