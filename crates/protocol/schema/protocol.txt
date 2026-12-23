@@ -33,7 +33,7 @@ method orchestration.searchThreads takes search::SearchThreadsInput gives search
 method orchestration.subscribeCommandOutput takes thread::SubscribeCommandOutputInput gives thread::CommandOutputFrame
 method orchestration.subscribePromptSuggestion takes thread::SubscribePromptSuggestionInput gives thread::PromptSuggestion
 method orchestration.subscribeShell gives shell::ShellStreamItem
-method orchestration.subscribeThread gives thread::ThreadStreamItem
+method orchestration.subscribeThread takes thread::SubscribeThreadInput gives thread::ThreadStreamItem
 method preview.stopLocalServer takes preview::StopLocalServerInput gives preview::StopLocalServerError
 method previewAutomation.report takes preview_automation::ReportInput
 method previewAutomation.respond takes preview_automation::RespondInput

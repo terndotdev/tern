@@ -17,7 +17,8 @@ pub use subagents::{NativeTaskRef, Subagent, SubagentOrigin, SubagentStatus};
 
 mod subagents;
 
-/// Streams [`ThreadStreamItem`]s: a snapshot first, then one item per change.
+/// Takes a [`SubscribeThreadInput`] and streams [`ThreadStreamItem`]s: a snapshot
+/// first, then one item per change.
 pub const SUBSCRIBE_THREAD: &str = "orchestration.subscribeThread";
 
 /// Takes a [`GetTurnItemInput`] and returns a [`GetTurnItemResult`]: one turn
