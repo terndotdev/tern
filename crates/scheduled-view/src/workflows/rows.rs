@@ -9,8 +9,9 @@ use gpui_kit::*;
 /// A list's rows in the order they were last drawn, and where it is scrolled.
 pub(super) struct Rows<K> {
     rows: Vec<(K, FocusHandle)>,
-    /// How many children of the scrolled element come before the rows.
-    before: usize,
+    /// How many children of the scrolled element come before the rows. `None`
+    /// when they are not its children, and whoever draws them scrolls to them.
+    before: Option<usize>,
     pub(super) scroll: ScrollHandle,
 }
 
@@ -53,7 +54,7 @@ impl<K> Default for Rows<K> {
     fn default() -> Self {
         Self {
             rows: Vec::new(),
-            before: 0,
+            before: None,
             scroll: ScrollHandle::new(),
         }
     }
@@ -61,12 +62,13 @@ impl<K> Default for Rows<K> {
 
 impl<K: Clone + Eq + Hash> Rows<K> {
     /// The focus of a row for each of `keys`, which are drawn after `before`
-    /// other children. A row that stays keeps its focus. Tab comes to the
-    /// focused row, else to `current`'s, else to the first.
+    /// other children of the scrolled element, or elsewhere. A row that stays
+    /// keeps its focus. Tab comes to the focused row, else to `current`'s, else
+    /// to the first.
     pub(super) fn draw(
         &mut self,
         keys: Vec<K>,
-        before: usize,
+        before: Option<usize>,
         current: Option<&K>,
         window: &Window,
         cx: &App,
@@ -106,31 +108,40 @@ impl<K: Clone + Eq + Hash> Rows<K> {
         self.focused(window).is_some()
     }
 
-    /// Focuses the row `to` leads to and scrolls to it. With no row focused,
-    /// up and down start from `current`'s.
-    pub(super) fn go(&self, to: Move, current: Option<&K>, window: &mut Window, cx: &mut App) {
-        let current = current.and_then(|key| self.position(key));
-        if let Some(index) = to.target(self.focused(window), current, self.rows.len()) {
-            self.focus_at(index, window, cx);
-        }
+    /// The row that has focus.
+    pub(super) fn focused_key(&self, window: &Window) -> Option<&K> {
+        let (key, _) = &self.rows[self.focused(window)?];
+        Some(key)
     }
 
-    /// Focuses `key`'s row, if there is one, and scrolls to it.
+    /// Focuses the row `to` leads to, and says which it is. With no row
+    /// focused, up and down start from `current`'s.
+    pub(super) fn go(
+        &self,
+        to: Move,
+        current: Option<&K>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<K> {
+        let current = current.and_then(|key| self.position(key));
+        let index = to.target(self.focused(window), current, self.rows.len())?;
+        let (key, focus) = &self.rows[index];
+        focus.focus(window, cx);
+        Some(key.clone())
+    }
+
+    /// Focuses `key`'s row, if there is one.
     pub(super) fn focus(&self, key: &K, window: &mut Window, cx: &mut App) {
         if let Some(index) = self.position(key) {
-            self.focus_at(index, window, cx);
+            self.rows[index].1.focus(window, cx);
         }
     }
 
+    /// Scrolls to `key`'s row, if the scrolled element has one.
     pub(super) fn scroll_to(&self, key: &K) {
-        if let Some(index) = self.position(key) {
-            self.scroll.scroll_to_item(self.before + index);
+        if let (Some(before), Some(index)) = (self.before, self.position(key)) {
+            self.scroll.scroll_to_item(before + index);
         }
-    }
-
-    fn focus_at(&self, index: usize, window: &mut Window, cx: &mut App) {
-        self.rows[index].1.focus(window, cx);
-        self.scroll.scroll_to_item(self.before + index);
     }
 }
 

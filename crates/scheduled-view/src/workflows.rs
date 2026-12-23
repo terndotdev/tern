@@ -3,7 +3,8 @@
 //! open. The workspace shows it and puts its functions in a [`Host`].
 //!
 //! The list and the open run stand side by side. Where there is no room for
-//! both, the open run takes the list's place until the user goes back.
+//! both, the open run takes the list's place until the user goes back. The
+//! run's steps show as a flow, and as a list where there is no room for one.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -20,14 +21,18 @@ use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_ui::look::{self, Lucide};
 use tern_ui::redraw;
 
+use flow::FlowView;
 use rows::{Move, Rows};
 use text::t;
 
+mod activity;
+mod flow;
 pub mod launcher;
 mod list;
 pub(crate) mod marks;
 mod rows;
 mod run;
+mod steps;
 #[cfg(test)]
 mod tests;
 pub mod text;
@@ -93,8 +98,15 @@ pub struct WorkflowsPage {
     /// Whether the step that is picked is yet to be scrolled to, once the
     /// server sent the open run.
     reveal: bool,
+    /// The run that was last drawn.
+    shown: Option<WorkflowRunId>,
+    /// Whether the step `shown` is at is yet to be scrolled to.
+    opened: bool,
     runs: Rows<WorkflowRunId>,
     steps: Rows<String>,
+    flow: FlowView,
+    /// Draws the page again when a time on it changes.
+    clock: Option<Task<()>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     _focus_lost: Subscription,
 }
@@ -113,8 +125,12 @@ impl WorkflowsPage {
             focus: cx.focus_handle(),
             filter: None,
             reveal: true,
+            shown: None,
+            opened: false,
             runs: Rows::default(),
             steps: Rows::default(),
+            flow: FlowView::default(),
+            clock: None,
             bounds: Rc::default(),
             _focus_lost: focus_lost,
         }
@@ -141,7 +157,8 @@ impl WorkflowsPage {
     }
 
     /// Up, down, Home and End move among the rows that have focus, those of
-    /// the list otherwise. Left and right go through the list's filters.
+    /// the list otherwise. Left and right go through the list's filters, or
+    /// along the lines of the flow.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         if keystroke.modifiers.modified() {
@@ -151,26 +168,37 @@ impl WorkflowsPage {
         let Some(workflows) = app.workflows(cx) else {
             return;
         };
-        let open = workflows
-            .open_run()
-            .map(|open| (open.id().clone(), open.step().map(str::to_owned)));
+        let open = workflows.open_run();
         let on_list = !self.steps.has_focus(window) && (open.is_none() || !self.is_narrow());
-        let (run, step) = open.unzip();
+        let run = open.map(|open| open.id().clone());
+        let step = open.and_then(|open| open.step().map(str::to_owned));
         if let Some(to) = Move::of(&keystroke.key) {
             if on_list {
-                self.runs.go(to, run.as_ref(), window, cx);
-            } else {
-                self.steps.go(to, step.flatten().as_ref(), window, cx);
+                if let Some(run) = self.runs.go(to, run.as_ref(), window, cx) {
+                    self.runs.scroll_to(&run);
+                }
+            } else if let Some(step) = self.steps.go(to, step.as_ref(), window, cx) {
+                self.scroll_to_step(&step);
             }
-        } else if let Some(filter) = self
-            .filter
-            .filter(|_| on_list)
-            .and_then(|filter| list::beside(filter, &keystroke.key))
-        {
+        } else if on_list {
+            let Some(filter) = self
+                .filter
+                .and_then(|filter| list::beside(filter, &keystroke.key))
+            else {
+                return;
+            };
             self.show(filter, cx);
             self.focus.focus(window, cx);
         } else {
-            return;
+            let from = self.steps.focused_key(window).or(step.as_ref());
+            let Some(step) = open
+                .filter(|_| self.flow.shows())
+                .and_then(|open| flow::beside(open.detail()?, from?, &keystroke.key))
+            else {
+                return;
+            };
+            self.steps.focus(&step, window, cx);
+            self.scroll_to_step(&step);
         }
         cx.stop_propagation();
         cx.notify();
@@ -251,9 +279,10 @@ impl WorkflowsPage {
             state => state,
         };
         let narrow = self.is_narrow();
+        let width = self.bounds.get().size.width;
         let panes = h_flex().flex_1().min_h_0().w_full().items_stretch();
         let panes = if narrow && let Some(open) = open {
-            panes.child(self.render_run(workflows, open, true, window, cx))
+            panes.child(self.render_run(workflows, open, true, width, window, cx))
         } else {
             let list = match state {
                 Some(state) => state,
@@ -277,7 +306,11 @@ impl WorkflowsPage {
                 )
                 .children((!narrow).then(|| {
                     match open {
-                        Some(open) => self.render_run(workflows, open, false, window, cx),
+                        Some(open) => {
+                            // Of a page that was not measured yet, none is left.
+                            let width = (width - px(LIST_WIDTH)).max(px(0.));
+                            self.render_run(workflows, open, false, width, window, cx)
+                        }
                         None => look::empty_state(Lucide::Workflow, t(cx).pick_run, None, cx)
                             .flex_1()
                             .into_any_element(),
@@ -303,23 +336,26 @@ impl Focusable for WorkflowsPage {
 impl Render for WorkflowsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.app.clone();
-        let mut revealed = None;
+        let mut target = None;
         let content = match app.workflows(cx) {
             Some(workflows) => {
                 if self.filter.is_none() && workflows.has_runs() {
                     self.filter = Some(workflows.opening_filter());
                 }
-                revealed = self.take_revealed(workflows);
+                let open = workflows.open_run();
+                self.turn_to(open);
+                self.keep_time(open, cx);
+                target = self.take_target(open);
                 self.render_workflows(workflows, window, cx)
             }
             None => {
                 look::empty_state(Lucide::Workflow, t(cx).no_server, None, cx).into_any_element()
             }
         };
-        if let Some(step) = revealed {
-            // Its row is there once this is drawn.
+        if let Some(target) = target {
+            // It has its place once this is drawn.
             cx.defer_in(window, move |page, window, cx| {
-                page.reveal(&step, window, cx)
+                page.reveal(target, window, cx)
             });
         }
         v_flex()

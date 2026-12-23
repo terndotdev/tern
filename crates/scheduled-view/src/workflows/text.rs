@@ -3,9 +3,10 @@
 
 use gpui_kit::App;
 use jiff::Timestamp;
-use tern_core::timestamps::Ago;
+use tern_core::timestamps::{Ago, Elapsed};
 use tern_l10n::Locale;
 use tern_protocol::workflow::{WorkflowDecision, WorkflowDecisionOutcome, WorkflowStepKind};
+use tern_scheduled::workflows::activity::What;
 use tern_scheduled::workflows::steps::StepState;
 use tern_scheduled::workflows::{Failure, Filter, State};
 
@@ -68,7 +69,19 @@ pub struct Text {
     pub(super) steps: &'static str,
     pub(super) no_plan: &'static str,
     pub(super) kind: &'static str,
+    pub(super) model: &'static str,
+    pub(super) took: &'static str,
+    pub(super) elapsed: fn(Elapsed) -> String,
     pub(super) attempts: &'static str,
+    pub(super) attempt: fn(u32) -> String,
+    pub(super) result: &'static str,
+    pub(super) activity: &'static str,
+    run_started: &'static str,
+    run_ended: fn(State) -> &'static str,
+    started_again: fn(u32) -> String,
+    queued_behind: fn(u32) -> String,
+    asked: &'static str,
+    chose: fn(&str) -> String,
     pub(super) ahead: &'static str,
     pub(super) decision: &'static str,
     pub(super) withdrawn: &'static str,
@@ -116,6 +129,28 @@ impl Text {
             WorkflowDecisionOutcome::Unknown => self.decided.to_owned(),
         }
     }
+
+    /// What happened to a step, beside its name, or to the run.
+    pub(super) fn happened(&self, what: &What) -> String {
+        match what {
+            What::RunStarted => self.run_started.to_owned(),
+            What::RunEnded(state) => (self.run_ended)(*state).to_owned(),
+            What::Queued { ahead: 0 } => (self.step_state)(StepState::Queued).to_owned(),
+            What::Queued { ahead } => (self.queued_behind)(*ahead),
+            What::Started { attempt: 0 | 1 } => self.started.to_owned(),
+            What::Started { attempt } => (self.started_again)(*attempt),
+            What::Asked => self.asked.to_owned(),
+            What::Decided(decision) => match &decision.choice {
+                Some(choice) if decision.outcome == WorkflowDecisionOutcome::Answered => {
+                    (self.chose)(choice)
+                }
+                _ => self.decision_line(decision),
+            },
+            What::Completed => (self.step_state)(StepState::Completed).to_owned(),
+            What::Failed => (self.step_state)(StepState::Failed).to_owned(),
+            What::Interrupted => (self.step_state)(StepState::Interrupted).to_owned(),
+        }
+    }
 }
 
 static EN: Text = Text {
@@ -149,7 +184,9 @@ static EN: Text = Text {
     step_state: |state| match state {
         StepState::Pending => "Not started",
         StepState::Queued => "Queued",
+        StepState::Paused => "Paused",
         StepState::Working => "Working",
+        StepState::Waiting => "Waiting",
         StepState::NeedsYou => "Needs you",
         StepState::Completed => "Done",
         StepState::Failed => "Failed",
@@ -204,7 +241,29 @@ static EN: Text = Text {
     steps: "Steps",
     no_plan: "The server no longer has this run's plan, so steps that haven't started don't show.",
     kind: "Type",
+    model: "Model",
+    took: "Duration",
+    elapsed: |elapsed| match elapsed {
+        Elapsed::Seconds(seconds) => format!("{seconds}s"),
+        Elapsed::Minutes(minutes) => format!("{minutes}m"),
+        Elapsed::HoursMinutes(hours, minutes) => format!("{hours}h {minutes}m"),
+    },
     attempts: "Attempts",
+    attempt: |attempt| format!("Attempt {attempt}"),
+    result: "Result",
+    activity: "Activity",
+    run_started: "Run started",
+    run_ended: |state| match state {
+        State::Completed => "Run done",
+        State::Stopped => "Run stopped",
+        State::Skipped => "Run skipped",
+        State::Cancelled => "Run cancelled",
+        _ => "Run ended",
+    },
+    started_again: |attempt| format!("Started again, attempt {attempt}"),
+    queued_behind: |ahead| format!("Queued, {ahead} ahead"),
+    asked: "Asked for an answer",
+    chose: |choice| format!("Decision: {choice}"),
     ahead: "Ahead in the queue",
     decision: "Decision",
     withdrawn: "Closed without an answer",
@@ -249,7 +308,9 @@ static KO: Text = Text {
     step_state: |state| match state {
         StepState::Pending => "시작 전",
         StepState::Queued => "순서 대기 중",
+        StepState::Paused => "일시 중지",
         StepState::Working => "작업 중",
+        StepState::Waiting => "대기 중",
         StepState::NeedsYou => "확인 필요",
         StepState::Completed => "완료",
         StepState::Failed => "실패",
@@ -301,7 +362,29 @@ static KO: Text = Text {
     steps: "단계",
     no_plan: "서버에 이 실행의 계획이 없어서 시작하지 않은 단계는 보이지 않아요.",
     kind: "종류",
+    model: "모델",
+    took: "소요 시간",
+    elapsed: |elapsed| match elapsed {
+        Elapsed::Seconds(seconds) => format!("{seconds}초"),
+        Elapsed::Minutes(minutes) => format!("{minutes}분"),
+        Elapsed::HoursMinutes(hours, minutes) => format!("{hours}시간 {minutes}분"),
+    },
     attempts: "시도 횟수",
+    attempt: |attempt| format!("{attempt}번째 시도"),
+    result: "결과",
+    activity: "활동",
+    run_started: "실행 시작",
+    run_ended: |state| match state {
+        State::Completed => "실행 완료",
+        State::Stopped => "실행 중지됨",
+        State::Skipped => "실행 건너뜀",
+        State::Cancelled => "실행 취소됨",
+        _ => "실행 종료",
+    },
+    started_again: |attempt| format!("다시 시작, {attempt}번째 시도"),
+    queued_behind: |ahead| format!("순서 대기 중, 앞에 {ahead}개"),
+    asked: "답변 요청",
+    chose: |choice| format!("결정: {choice}"),
     ahead: "앞선 작업",
     decision: "결정",
     withdrawn: "답 없이 닫음",

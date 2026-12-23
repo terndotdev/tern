@@ -3,6 +3,7 @@
 
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_protocol::workflow::WorkflowStepKind;
 use tern_scheduled::workflows::State;
 use tern_scheduled::workflows::steps::StepState;
 use tern_ui::look::{Lucide, Spinner};
@@ -58,7 +59,9 @@ fn step(state: StepState) -> (Mark, Tone) {
     match state {
         StepState::Pending => (Mark::Icon(Lucide::CircleDashed), Tone::Quiet),
         StepState::Queued => (Mark::Icon(Lucide::Clock3), Tone::Quiet),
+        StepState::Paused => (Mark::Icon(Lucide::CirclePause), Tone::Attention),
         StepState::Working => (Mark::Working, Tone::Plain),
+        StepState::Waiting => (Mark::Icon(Lucide::Hourglass), Tone::Plain),
         StepState::NeedsYou => (
             Mark::Icon(Lucide::MessageCircleQuestionMark),
             Tone::Attention,
@@ -86,6 +89,19 @@ pub(super) fn run_icon(state: State, cx: &App) -> AnyElement {
 
 pub(super) fn step_icon(state: StepState, cx: &App) -> AnyElement {
     icon(step(state), cx)
+}
+
+/// What a step is, beside its word.
+pub(super) fn kind_icon(kind: WorkflowStepKind) -> Lucide {
+    match kind {
+        WorkflowStepKind::Step => Lucide::Server,
+        WorkflowStepKind::Wait => Lucide::RadioTower,
+        WorkflowStepKind::Agent => Lucide::Bot,
+        WorkflowStepKind::Ask => Lucide::UserRound,
+        WorkflowStepKind::Sleep => Lucide::Timer,
+        WorkflowStepKind::Queue => Lucide::ListOrdered,
+        WorkflowStepKind::Unknown => Lucide::CircleDot,
+    }
 }
 
 /// 14px, beside a line of `text_sm`.
