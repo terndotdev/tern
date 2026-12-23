@@ -39,7 +39,7 @@ use tern_protocol::command::{
 };
 use tern_protocol::diff::{GET_TURN_DIFF, GetTurnDiffInput, TurnDiff};
 use tern_protocol::git::{ActionProgressEvent, GIT_RUN_STACKED_ACTION, RunStackedActionInput};
-use tern_protocol::ids::{MessageId, ThreadId, TurnItemId};
+use tern_protocol::ids::{MessageId, ThreadId, TurnItemId, WorkflowRunId};
 use tern_protocol::mcp::{
     MCP_SIGN_IN_COMPLETE, MCP_SIGN_IN_START, McpSignInCompleteInput, McpSignInCompleteResult,
     McpSignInStartInput, McpSignInStartResult,
@@ -89,8 +89,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 mod live;
 mod route;
+mod workflows;
 pub use live::Session;
 pub use route::Route;
+pub use workflows::WorkflowEvent;
 
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 /// A server that leaves a quota read unanswered must not stop later refreshes.
@@ -240,6 +242,8 @@ pub enum Event {
     /// The server refused or ended the scheduled task stream, as one
     /// without scheduled tasks does.
     ScheduledTasksUnavailable,
+    /// The server's workflow runs, or the one the UI has open.
+    Workflows(WorkflowEvent),
 }
 
 /// What a backend made with [`Backend::record_requests`] was asked.
@@ -349,6 +353,10 @@ enum Request {
     WatchProviderSetup(Vec<String>),
     ProviderSetup(SetupCall, oneshot::Sender<Result<(), String>>),
     FindRefs(String, oneshot::Sender<Result<ListRefsResult, String>>),
+    /// Follow this workflow run instead of the one followed so far, if any.
+    OpenWorkflowRun(Option<WorkflowRunId>),
+    /// Ask for the workflow runs again.
+    FollowWorkflows,
 }
 
 /// A feature's call: sends itself on the connection and answers on its own.
@@ -992,6 +1000,7 @@ async fn run(
     // Kept across connections, so a reconnect picks the threads up again.
     let mut open = None;
     let mut side = None;
+    let mut workflow_run = None;
     let mut features = Features::default();
     let mut follows = Vec::new();
     let mut connects = Vec::new();
@@ -1013,6 +1022,7 @@ async fn run(
                     requests,
                     &mut open,
                     &mut side,
+                    &mut workflow_run,
                     &mut features,
                     &mut follows,
                     &mut connects,
@@ -1091,6 +1101,7 @@ async fn session(
     requests: &mut mpsc::UnboundedReceiver<Request>,
     open: &mut Option<ThreadId>,
     side: &mut Option<ThreadId>,
+    workflow_run: &mut Option<WorkflowRunId>,
     features: &mut Features,
     follows: &mut Vec<Follow>,
     connects: &mut Vec<Connect>,
@@ -1142,6 +1153,8 @@ async fn session(
     if scheduled.is_none() {
         let _ = events.send(Event::ScheduledTasksUnavailable);
     }
+    // Followed once the config says the server has workflows.
+    let mut workflows = workflows::WorkflowStreams::default();
 
     loop {
         tokio::select! {
@@ -1171,6 +1184,9 @@ async fn session(
                         id: id.clone(),
                         environment: config.environment.clone(),
                     }));
+                    if config.supports_workflows() {
+                        workflows.start(&connection, workflow_run.as_ref());
+                    }
                     let _ = events.send(Event::Config(*config));
                 }
                 Ok(ConfigStreamEvent::ProviderStatuses { payload }) => {
@@ -1197,6 +1213,9 @@ async fn session(
                     scheduled = None;
                     let _ = events.send(Event::ScheduledTasksUnavailable);
                 }
+            },
+            event = workflows.next() => {
+                let _ = events.send(Event::Workflows(event));
             },
             Some(request) = requests.recv() => match request {
                 Request::Call(call) => call(&connection),
@@ -1246,6 +1265,11 @@ async fn session(
                     };
                     *side = id;
                 }
+                Request::OpenWorkflowRun(run) => {
+                    workflows.open(&connection, run.as_ref());
+                    *workflow_run = run;
+                }
+                Request::FollowWorkflows => workflows.follow(&connection),
                 Request::FollowOutput(thread, item) => {
                     let input = SubscribeCommandOutputInput {
                         thread_id: thread.clone(),
