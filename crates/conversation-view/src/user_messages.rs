@@ -12,12 +12,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_conversation::user_message::{self, Attribution, Fold, SteerMark};
 use tern_protocol::ids::{ScheduledTaskId, ThreadId};
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
 use crate::find_marks::RowMarks;
@@ -326,7 +326,7 @@ pub fn message<V: Host>(
             } else {
                 t.steer_mark
             })
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .live_tooltip(tooltip)
     });
     let server_mark = (attribution == Some(Attribution::Server) && fold != Some(Fold::Server))
         .then(|| {

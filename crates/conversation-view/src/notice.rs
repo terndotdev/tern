@@ -2,10 +2,10 @@
 //! where upstream's error toasts show: the file's name on one line, with the
 //! reason and the whole path in its tooltip.
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_core::label_text::composed;
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
 use crate::text::t;
@@ -79,6 +79,6 @@ pub fn render(
                     look::row_icon_button("file-notice-dismiss", Lucide::X, t.dismiss_notice)
                         .on_click(move |_, window, cx| on_dismiss(window, cx)),
                 )
-                .tooltip(move |window, cx| Tooltip::new(details.clone()).build(window, cx)),
+                .live_tooltip(details),
         )
 }

@@ -3,7 +3,6 @@
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -13,6 +12,7 @@ use tern_listings::read::{Failure, Problem, ViewMode};
 use tern_protocol::pull_request_list::{PullRequestActor, PullRequestLabel};
 use tern_ui::avatar::Avatar;
 use tern_ui::github_label::github_label;
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, SkeletonShape::*};
 
 use crate::text::Text;
@@ -426,7 +426,7 @@ fn person(
         .gap_1()
         .child(Avatar::new(login.to_owned(), url).size(px(size)))
         .child(div().min_w_0().truncate().child(login.to_owned()))
-        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        .live_tooltip(label)
 }
 
 /// Who `actor` is, for a tooltip: "Mona Lisa (@octocat)", or the login
@@ -484,7 +484,7 @@ pub(crate) fn assignees(
             .when(more > 0, |this| {
                 this.child(div().flex_none().child(format!("+{more}")))
             })
-            .tooltip(move |window, cx| Tooltip::new(everyone.clone()).build(window, cx)),
+            .live_tooltip(everyone),
     )
 }
 

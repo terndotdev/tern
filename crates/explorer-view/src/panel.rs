@@ -15,7 +15,6 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{self, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -26,6 +25,7 @@ use tern_explorer::tree::{self, FileTree, Key, Listing, Row, RowKind, Step, Tick
 use tern_l10n::Locale;
 use tern_protocol::project::{ListEntriesResult, SearchEntriesInput, SearchEntriesResult};
 use tern_ui::banner::{self, Banner, Tone};
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 use tern_ui::text;
 
@@ -798,7 +798,7 @@ impl FilesPanel {
                 .text_color(theme.foreground)
                 .font_weight(FontWeight::MEDIUM)
                 .child(label)
-                .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                .live_tooltip(hint)
                 .into_any_element();
         }
         let (path, kind) = (crumb.path.clone(), crumb.kind);
@@ -816,7 +816,7 @@ impl FilesPanel {
             })
             .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
             .child(label)
-            .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+            .live_tooltip(hint)
             .on_click(cx.listener(move |this, _, _, cx| this.go_to(&path, kind, cx)))
             .into_any_element()
     }
