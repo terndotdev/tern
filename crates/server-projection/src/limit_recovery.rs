@@ -83,6 +83,8 @@ WHERE t.deleted_at IS NULL
         ?2
         OR (?3 AND julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(?1))
       )
+      -- A workflow's step pauses its run, and the thread goes on when the run is resumed.
+      AND json_extract(t.payload_json, '$.lineage.workflowStep') IS NOT 1
       -- A subagent of a settled, archived or deleted parent is abandoned work.
       AND NOT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_threads parent
@@ -363,6 +365,28 @@ mod tests {
             "2026-01-01T01:30:00.000Z",
         );
 
+        // Thread 4: a workflow's step, which waits for its run to be resumed.
+        insert_thread(
+            &db,
+            "t-workflow-step",
+            &json!({
+                "id": "t-workflow-step",
+                "lineage": { "workflowStep": true },
+                "updatedAt": "2026-01-01T00:10:00.000Z",
+            }),
+            None,
+            None,
+        );
+        insert_run(
+            &db,
+            "run-4",
+            "t-workflow-step",
+            1,
+            "failed",
+            Some("2026-01-01T00:05:00.000Z"),
+        );
+        insert_usage_limit_error(&db, "item-4", "t-workflow-step", "run-4", reset_future);
+
         let found_due_only = db
             .snapshot(|tx| candidates(&Snapshot::owned(tx), false, false, now_ms))
             .unwrap();
@@ -375,7 +399,7 @@ mod tests {
         );
 
         let found_with_arming = db
-            .snapshot(|tx| candidates(&Snapshot::owned(tx), true, false, now_ms))
+            .snapshot(|tx| candidates(&Snapshot::owned(tx), true, true, now_ms))
             .unwrap();
         assert_eq!(
             found_with_arming

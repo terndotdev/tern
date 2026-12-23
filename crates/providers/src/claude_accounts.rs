@@ -958,6 +958,13 @@ impl LimitedRuns {
         }
     }
 
+    /// Whether a switch, or an account's limit resetting, resumes a stopped
+    /// run of `thread`. Not a workflow step's: the limit paused its
+    /// workflow, and it goes on when a person resumes that.
+    pub fn resumed_after_switch(thread: &ThreadShell) -> bool {
+        thread.lineage.workflow_step != Some(true)
+    }
+
     /// Takes in `threads`, those `is_claude` runs on Claude, and returns
     /// the runs a usage limit stopped since the last look. The first look
     /// only remembers, so a limit hit before tern started sets nothing off.
@@ -1668,6 +1675,16 @@ mod tests {
             runs.observe(&fourth, claude),
             vec![(ThreadId("t1".into()), RunId("r4".into()))]
         );
+    }
+
+    #[test]
+    fn a_switch_leaves_a_workflow_steps_run_to_its_workflow() {
+        let mut step = thread("t1", Some("r1"), true);
+        assert!(LimitedRuns::resumed_after_switch(&step));
+        step.lineage.workflow_step = Some(true);
+        assert!(!LimitedRuns::resumed_after_switch(&step));
+        // Its notice still offers a switch by hand.
+        assert_eq!(LimitedRuns::stopped_run(&step), Some(&RunId("r1".into())));
     }
 
     #[test]
