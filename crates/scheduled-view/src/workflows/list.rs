@@ -14,7 +14,7 @@ use tern_ui::look::{self, Lucide, SkeletonShape::*};
 
 use super::rows::Place;
 use super::text::t;
-use super::{Host, LIST_WIDTH, WorkflowsPage, marks};
+use super::{Host, LIST_WIDTH, WorkflowsPage, marks, names};
 
 const FILTERS: [Filter; 3] = [Filter::NeedsYou, Filter::Running, Filter::All];
 
@@ -292,23 +292,23 @@ impl WorkflowsPage {
         let text = t(cx);
         let theme = cx.theme();
         let run = listed.run;
+        let names = names(&run.workflow, cx);
         let state = listed.state();
         let word = (text.state)(state);
         let at = match run.current_steps.is_empty() {
             // Once it ended it says why, in as many lines as it takes.
-            true => run
-                .detail
-                .as_deref()
-                .and_then(|detail| detail.lines().next())
-                .unwrap_or_default()
-                .to_owned(),
-            false => run.current_steps.join(", "),
+            true => {
+                let detail = run.detail.as_deref().map(|detail| names.detail(detail));
+                let first = detail.as_deref().and_then(|detail| detail.lines().next());
+                first.unwrap_or_default().to_owned()
+            }
+            false => names.steps(run.current_steps.iter().map(String::as_str)),
         };
         let waiting = listed.questions.len();
         let waiting = (waiting > 0).then(|| (text.questions_waiting)(waiting));
         let label = format!(
             "{}. {word}. {}",
-            run.title,
+            names.title(run),
             waiting.as_deref().unwrap_or(&at)
         );
         let about = |icon: Lucide, name: &str| {
@@ -347,7 +347,7 @@ impl WorkflowsPage {
                             .min_w_0()
                             .truncate()
                             .text_sm()
-                            .child(run.title.clone()),
+                            .child(names.title(run).to_owned()),
                     )
                     .children(text.ago(&run.updated_at).map(|ago| {
                         div()
@@ -391,7 +391,7 @@ impl WorkflowsPage {
                     .when_some(subject.filter(|title| !title.is_empty()), |line, title| {
                         line.child(about(Lucide::FolderOpen, title))
                     })
-                    .child(about(Lucide::Workflow, &run.workflow)),
+                    .child(about(Lucide::Workflow, names.workflow())),
             )
             .on_click(move |_, window, cx| {
                 if narrow {

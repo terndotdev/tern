@@ -17,11 +17,12 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_protocol::ids::WorkflowQuestionId;
+use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
+use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::decisions::{Finding, Stage};
 
-use super::Host;
 use super::stops::Stops;
+use super::{Host, names};
 
 mod card;
 mod choices;
@@ -170,6 +171,15 @@ impl Decisions {
             input,
             _typed: typed,
         }
+    }
+
+    /// What the parts of `run` are called.
+    fn names<'a>(&self, run: &WorkflowRunId, cx: &'a App) -> Names<'a> {
+        let run = self
+            .app
+            .workflows(cx)
+            .and_then(|workflows| workflows.run(run));
+        names(run.map_or("", |run| &run.workflow), cx)
     }
 
     /// What the first of the fields holds.

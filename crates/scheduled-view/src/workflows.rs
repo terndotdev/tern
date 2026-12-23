@@ -19,6 +19,7 @@ use gpui_kit::*;
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::workflows::Filter;
+use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::{CommandId, Standing, Workflows};
 use tern_ui::look::{self, Lucide};
 use tern_ui::redraw;
@@ -357,6 +358,11 @@ impl WorkflowsPage {
             .child(panes)
             .into_any_element()
     }
+}
+
+/// What `workflow` and its parts are called in the language the window shows.
+pub(crate) fn names<'a>(workflow: &'a str, cx: &App) -> Names<'a> {
+    Names::of(workflow, tern_ui::text::locale(cx))
 }
 
 impl Focusable for WorkflowsPage {

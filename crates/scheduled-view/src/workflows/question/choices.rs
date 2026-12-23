@@ -99,11 +99,12 @@ impl Decisions {
         let id = format!("workflow-choice-{}-{}", question.question_id, choice.value);
         let id = SharedString::from(id);
         let focus = self.stops.focus(&id, cx);
-        let means = choice.description.as_deref().map(str::trim);
-        let means = means.filter(|means| !means.is_empty() && *means != choice.value.trim());
-        let label = match means {
-            Some(means) => format!("{}. {means}", choice.value),
-            None => choice.value.clone(),
+        let names = self.names(&question.run_id, cx);
+        let name = names.choice(&choice.value).to_owned();
+        let means = names.means(choice);
+        let label = match &means {
+            Some(means) => format!("{name}. {means}"),
+            None => name.clone(),
         };
         let (hover, ring) = (theme.muted.opacity(0.3), theme.ring);
         let row = h_flex()
@@ -146,12 +147,12 @@ impl Decisions {
                     .flex_1()
                     .min_w_0()
                     .gap_0p5()
-                    .child(div().text_sm().font_medium().child(choice.value.clone()))
+                    .child(div().text_sm().font_medium().child(name))
                     .children(means.map(|means| {
                         div()
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
-                            .child(means.to_owned())
+                            .child(means.into_owned())
                     })),
             )
             .children((index < DIGITS).then(|| digit(index + 1, cx)));

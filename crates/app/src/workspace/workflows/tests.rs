@@ -30,7 +30,7 @@ fn step() -> WorkflowOrigin {
         environment_id: "home".into(),
         run_id: WorkflowRunId("run-1".into()),
         workflow: "second-opinion".into(),
-        step: "comparison".into(),
+        step: "compare".into(),
     }
 }
 
@@ -68,7 +68,7 @@ fn a_step_opens_its_run_and_leaving_lets_it_go() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn step_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
-    let opened = Some(("run-1".into(), Some("comparison".into())));
+    let opened = Some(("run-1".into(), Some("compare".into())));
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             assert!(this.render_workflows_section(cx).is_some());

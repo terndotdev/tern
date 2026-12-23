@@ -322,11 +322,11 @@ fn a_run_opened_at_a_step_shows_that_step(cx: &mut TestAppContext) {
     shown.change(|workflows| {
         let run = Some(WorkflowRunId("run-1".into()));
         testing::open_workflow_run(workflows, run, Timestamp::now());
-        workflows.pick_step(Some("decision".into()));
+        workflows.pick_step(Some("decide".into()));
     });
     // Its row is focused, so the next arrow goes on from it.
     shown.press("up enter");
-    assert_eq!(shown.picked().as_deref(), Some("comparison"));
+    assert_eq!(shown.picked().as_deref(), Some("compare"));
     // A picked step is let go of the way it was picked.
     shown.press("enter");
     assert_eq!(shown.picked(), None);

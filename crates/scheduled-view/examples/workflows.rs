@@ -38,7 +38,7 @@ use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage};
 use tern_ui::text::{self, ChosenLocale};
 
 /// The thread the panel's sections are about.
-const THREAD: &str = "thread-comparison";
+const THREAD: &str = "thread-compare";
 
 /// How long the server takes to answer.
 const ANSWERS_AFTER: Duration = Duration::from_millis(1_500);
@@ -415,7 +415,7 @@ impl Render for Example {
             environment_id: "home".into(),
             run_id: WorkflowRunId("run-1".into()),
             workflow: "second-opinion".into(),
-            step: "comparison".into(),
+            step: "compare".into(),
         };
         let workflows = self.workflows.take();
         let step = workflows

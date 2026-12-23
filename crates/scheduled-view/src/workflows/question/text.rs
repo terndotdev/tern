@@ -4,6 +4,7 @@
 use gpui_kit::App;
 use tern_core::timestamps::Ago;
 use tern_protocol::workflow::{WorkflowDecision, WorkflowDecisionOutcome};
+use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::{Command, Failure};
 
 /// The text in the language the window shows.
@@ -74,9 +75,9 @@ pub(super) struct Text {
 
 impl Text {
     /// How a question ended: the choice, or that there was none.
-    pub fn outcome<'a>(&self, decision: &'a WorkflowDecision) -> &'a str {
+    pub fn outcome<'a>(&self, decision: &'a WorkflowDecision, names: Names) -> &'a str {
         match (&decision.choice, decision.outcome) {
-            (Some(choice), _) => choice,
+            (Some(choice), _) => names.choice(choice),
             (None, WorkflowDecisionOutcome::Withdrawn) => self.withdrawn,
             (None, WorkflowDecisionOutcome::Expired) => self.expired,
             (None, _) => self.decided_elsewhere,
@@ -188,10 +189,10 @@ static KO: Text = Text {
     open_thread: |step| format!("{step} 스레드 열기"),
     reason_for: |question| format!("{question} 이 질문에 답하는 이유"),
     reason_placeholder: "이유를 적으면 고른 답과 함께 보내요.",
-    needs_reason: |choice| format!("‘{choice}’ 답에는 이유가 필요해요."),
-    enter_sends: |choice| format!("Enter 키를 누르면 이 이유와 함께 ‘{choice}’ 답을 보내요."),
+    needs_reason: |choice| format!("‘{choice}’ 선택에는 이유가 필요해요."),
+    enter_sends: |choice| format!("Enter 키를 누르면 이 이유와 함께 ‘{choice}’ 선택을 보내요."),
     reason_too_long: "앞에서부터 2,000자까지만 저장돼요.",
-    sending: |choice| format!("‘{choice}’ 답을 보내는 중…"),
+    sending: |choice| format!("‘{choice}’ 선택을 보내는 중…"),
     cancelling: "실행을 끝내는 중…",
     offline: "서버와 연결이 끊겼어요. 다시 연결되면 답할 수 있어요.",
     updating: "새로 불러오는 중이에요. 잠시 뒤에 답할 수 있어요.",
@@ -200,7 +201,7 @@ static KO: Text = Text {
     decided_elsewhere: "다른 곳에서 결정했어요",
     withdrawn: "답 없이 닫음",
     expired: "기한이 지남",
-    answer_unused: |choice| format!("다른 답이 먼저 와서 ‘{choice}’ 답은 반영되지 않았어요."),
+    answer_unused: |choice| format!("다른 답이 먼저 와서 ‘{choice}’ 선택은 반영되지 않았어요."),
     run_ended: "답하기 전에 실행이 끝났어요.",
     closed: "닫힌 질문이에요. 결정한 내용을 불러오는 중…",
     not_sent: "서버와 연결되지 않아서 답을 보내지 못했어요. 다시 보내 주세요.",

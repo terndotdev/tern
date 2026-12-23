@@ -25,12 +25,13 @@ use tern_protocol::workflow::{
     WorkflowStepKind,
 };
 use tern_providers_interface::ModelChoice;
+use tern_scheduled::workflows::Failure;
 use tern_scheduled::workflows::launch::{self, SECOND_OPINION, Setup, Starts};
 use tern_scheduled::workflows::layout::stages;
-use tern_scheduled::workflows::{Failure, names};
 use tern_ui::look::{self, Lucide, SkeletonShape::*};
 use tern_ui::surfaces;
 
+use super::names;
 use crate::host::{self, TaskProject};
 use crate::pickers;
 use text::t;
@@ -88,7 +89,7 @@ fn show(launcher: Entity<Launcher>, window: &mut Window, cx: &mut App) {
                 start.update(cx, |launcher, cx| launcher.start(window, cx))
             });
         let footer = surfaces::form_footer(state.problem(cx), text.cancel, confirm, cx);
-        let title = names::workflow(SECOND_OPINION, tern_ui::text::locale(cx));
+        let title = names(SECOND_OPINION, cx).workflow();
         surfaces::dialog(dialog, title, launcher.clone(), cx).footer(footer)
     });
 }
@@ -445,7 +446,7 @@ impl Launcher {
             }
             // Without a plan to show them in, the models can still be changed.
             None if failure.is_some() => card.gap_1p5().children(Part::ALL.map(|part| {
-                let name = names::step(SECOND_OPINION, part.step(), tern_ui::text::locale(cx));
+                let name = names(SECOND_OPINION, cx).step(part.step());
                 h_flex()
                     .justify_between()
                     .gap_3()
@@ -509,7 +510,7 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let name = names::step(SECOND_OPINION, &step.name, tern_ui::text::locale(cx)).to_owned();
+        let name = names(SECOND_OPINION, cx).step(&step.name).into_owned();
         let models = &self.form.models;
         let quiet = |words: String| div().truncate().text_color(muted).child(words);
         let (icon, by, model) = match step.kind {

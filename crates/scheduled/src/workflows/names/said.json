@@ -1,0 +1,78 @@
+{
+  "second-opinion": {
+    "steps": [
+      "first-answer",
+      "second-answer",
+      "compare",
+      "decide"
+    ],
+    "questions": [
+      "Which answer do you go with?"
+    ],
+    "choices": {
+      "first": "The first answer, by {model}.",
+      "second": "The second answer, by {model}.",
+      "synthesis": "What the comparison makes of both answers.",
+      "none": "None of them. The run ends here."
+    },
+    "endings": [
+      "None of the answers was chosen.",
+      "The question ended without a decision."
+    ]
+  },
+  "implement-review": {
+    "steps": [
+      "implement",
+      "changes",
+      "review",
+      "summary",
+      "decide",
+      "fix-2",
+      "changes-2",
+      "review-2",
+      "summary-2",
+      "decide-2",
+      "fix-3",
+      "changes-3",
+      "review-3",
+      "summary-3",
+      "decide-3"
+    ],
+    "questions": [
+      "Do you accept the changes?"
+    ],
+    "choices": {
+      "accept": "Take the changes as they were reviewed. They stay in their worktree, and nothing is pushed.",
+      "another-round": "Say what should change. The same agent works on it, and it is reviewed again.",
+      "stop": "End the run. The changes stay in their worktree as is."
+    },
+    "endings": [
+      "The changes were accepted. They are in the run's worktree.",
+      "The changes were not accepted. They are still in the run's worktree.",
+      "The question ended without a decision. The changes are still in the run's worktree."
+    ]
+  },
+  "compare-implementations": {
+    "steps": [
+      "implement-a",
+      "implement-b",
+      "results",
+      "compare",
+      "decide"
+    ],
+    "questions": [
+      "Which implementation do you keep?"
+    ],
+    "choices": {
+      "keep-a": "Go on with A, by {model}. B stays in its worktree until you remove it.",
+      "keep-b": "Go on with B, by {model}. A stays in its worktree until you remove it.",
+      "keep-both": "Go on with both, each in its own worktree."
+    },
+    "endings": [
+      "A was kept. B is still in its worktree, until you remove it from the run.",
+      "B was kept. A is still in its worktree, until you remove it from the run.",
+      "Both were kept, each in its own worktree.",
+      "The question ended without a decision. Both implementations are still in their worktrees."
+    ]
+  }
+}

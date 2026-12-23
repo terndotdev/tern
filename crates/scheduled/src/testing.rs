@@ -142,7 +142,7 @@ pub fn workflow_runs(now: Timestamp) -> WorkflowRunsSnapshot {
             WorkflowRun {
                 status: WorkflowRunStatus::Waiting,
                 waits_on: Some(WorkflowWait::Question),
-                current_steps: vec!["decision".into()],
+                current_steps: vec!["decide".into()],
                 ..run("run-1", "Cache the list or index it?", iso(-90), iso(-20))
             },
             WorkflowRun {
@@ -159,12 +159,12 @@ pub fn workflow_runs(now: Timestamp) -> WorkflowRunsSnapshot {
         history: None,
         questions: vec![WorkflowQuestion {
             run_id: WorkflowRunId("run-1".into()),
-            name: "decision".into(),
+            name: "decide".into(),
             question_id: WorkflowQuestionId("question-1".into()),
             title: "Which answer do you go with?".into(),
             text: Some("Both agree on an index. They differ on when to add the cache.".into()),
             choices: choices(),
-            references: ["first-answer", "second-answer", "comparison"]
+            references: ["first-answer", "second-answer", "compare"]
                 .map(|step| WorkflowReference {
                     step: step.into(),
                     thread: Some(thread(step)),
@@ -193,15 +193,15 @@ pub fn workflow_run(now: Timestamp) -> WorkflowRunDetail {
         run: WorkflowRun {
             status: WorkflowRunStatus::Waiting,
             waits_on: Some(WorkflowWait::Question),
-            current_steps: vec!["decision".into()],
+            current_steps: vec!["decide".into()],
             ..run("run-1", "Cache the list or index it?", iso(-90), iso(-20))
         },
         plan: Some(plan()),
         steps: vec![
             answered("first-answer", "Add an index first.", -90, -60),
             answered("second-answer", "Add an index and a cache.", -90, -40),
-            answered("comparison", "Both start with an index.", -40, -20),
-            step("decision", WorkflowStepKind::Ask, iso(-20)),
+            answered("compare", "Both start with an index.", -40, -20),
+            step("decide", WorkflowStepKind::Ask, iso(-20)),
         ],
         worktrees: Vec::new(),
         result: None,
@@ -379,7 +379,7 @@ pub fn workflow_run_detail(id: &WorkflowRunId, now: Timestamp) -> Option<Workflo
         "run-4" => vec![
             agent("first-answer", Completed, -360, Some(-350)),
             agent("second-answer", Completed, -360, Some(-345)),
-            agent("comparison", Completed, -345, Some(-340)),
+            agent("compare", Completed, -345, Some(-340)),
             WorkflowStep {
                 status: Completed,
                 decision: Some(WorkflowDecision {
@@ -390,7 +390,7 @@ pub fn workflow_run_detail(id: &WorkflowRunId, now: Timestamp) -> Option<Workflo
                     at: iso(-300),
                 }),
                 ended_at: Some(iso(-300)),
-                ..step("decision", WorkflowStepKind::Ask, iso(-340))
+                ..step("decide", WorkflowStepKind::Ask, iso(-340))
             },
         ],
         _ => vec![
@@ -485,11 +485,11 @@ fn plan() -> WorkflowPlan {
     WorkflowPlan {
         start: vec!["first-answer".into(), "second-answer".into()],
         steps: vec![
-            agent("first-answer", "gpt-5", "comparison"),
-            agent("second-answer", "gpt-5-mini", "comparison"),
-            agent("comparison", "gpt-5", "decision"),
+            agent("first-answer", "gpt-5", "compare"),
+            agent("second-answer", "gpt-5-mini", "compare"),
+            agent("compare", "gpt-5", "decide"),
             WorkflowPlanStep {
-                name: "decision".into(),
+                name: "decide".into(),
                 kind: WorkflowStepKind::Ask,
                 model_selection: None,
                 question: Some(WorkflowPlanQuestion {
@@ -513,11 +513,14 @@ fn choices() -> Vec<WorkflowChoice> {
         require_reason: false,
     };
     vec![
-        choice("first", "Go with the first answer."),
-        choice("second", "Go with the second answer."),
+        choice("first", "The first answer, by gpt-5."),
+        choice("second", "The second answer, by gpt-5-mini."),
+        choice("synthesis", "What the comparison makes of both answers."),
+        // The template asks no reason for any of its choices. Here one needs
+        // it, as in tern's other workflows.
         WorkflowChoice {
             require_reason: true,
-            ..choice("none", "Go with neither, and say why.")
+            ..choice("none", "None of them. The run ends here.")
         },
     ]
 }

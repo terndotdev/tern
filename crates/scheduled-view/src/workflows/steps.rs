@@ -13,7 +13,7 @@ use tern_ui::look::{self, Lucide};
 
 use super::run::facts;
 use super::text::t;
-use super::{WorkflowsPage, marks};
+use super::{WorkflowsPage, marks, names};
 use crate::pickers;
 
 /// How far what stands under a step's name starts in: its icon and the gap
@@ -32,6 +32,11 @@ pub(super) struct Shown<'a> {
 }
 
 impl Shown<'_> {
+    /// What `step` is called.
+    pub(super) fn name(&self, step: &Step, cx: &App) -> String {
+        names(&self.run.workflow, cx).step(step.name).into_owned()
+    }
+
     /// How long `step` took, or has taken so far. `None` for one under way
     /// that may have ended since.
     pub(super) fn elapsed(&self, step: &Step) -> Option<Elapsed> {
@@ -69,7 +74,7 @@ impl Shown<'_> {
         let text = t(cx);
         let attempts = step.taken.map_or(0, |taken| taken.attempts);
         [
-            Some(step.name.to_owned()),
+            Some(self.name(step, cx)),
             Some((text.step_state)(step.state).to_owned()),
             Some((text.step_kind)(step.kind).to_owned()),
             self.model(step),
@@ -158,7 +163,7 @@ impl WorkflowsPage {
                             .text_sm()
                             .line_height(rems(1.25))
                             .font_medium()
-                            .child(step.name.to_owned()),
+                            .child(shown.name(step, cx)),
                     )
                     .child(h_flex().flex_none().h_6().child(render_state(step, cx)))
                     .children(thread.map(|thread| {
@@ -208,7 +213,7 @@ fn render_facts(step: &Step, shown: &Shown, cx: &App) -> Div {
     let taken = step.taken;
     let when = |at: &str| timestamps::day_aware_now(at, tern_ui::text::locale(cx));
     let decision = |decision: &WorkflowDecision| {
-        let line = text.decision_line(decision);
+        let line = text.decision_line(decision, names(&shown.run.workflow, cx));
         match &decision.reason {
             Some(reason) => format!("{line}\n{reason}"),
             None => line,

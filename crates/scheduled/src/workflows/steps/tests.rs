@@ -43,8 +43,8 @@ fn steps_follow_the_plan_whatever_order_they_started_in() {
         [
             ("first-answer", StepState::Completed),
             ("second-answer", StepState::Completed),
-            ("comparison", StepState::Pending),
-            ("decision", StepState::NeedsYou),
+            ("compare", StepState::Pending),
+            ("decide", StepState::NeedsYou),
         ]
     );
 
@@ -53,7 +53,7 @@ fn steps_follow_the_plan_whatever_order_they_started_in() {
     assert_eq!(
         states(&detail),
         [
-            ("decision", StepState::NeedsYou),
+            ("decide", StepState::NeedsYou),
             ("second-answer", StepState::Completed),
             ("first-answer", StepState::Completed),
         ]
@@ -75,8 +75,8 @@ fn an_ended_run_has_no_step_left_to_wait_for() {
         [
             ("first-answer", StepState::Completed),
             ("second-answer", StepState::Failed),
-            ("comparison", StepState::NeverRan),
-            ("decision", StepState::Ended),
+            ("compare", StepState::NeverRan),
+            ("decide", StepState::Ended),
         ]
     );
 }

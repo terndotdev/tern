@@ -2,21 +2,25 @@
 //! again and how far each step got, the latest first, after upstream's
 //! `WorkflowRunFeed`.
 
+use std::borrow::Cow;
+
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_core::timestamps;
 use tern_protocol::workflow::WorkflowRunDetail;
 use tern_scheduled::workflows::activity::{Event, What, events};
+use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::steps::StepState;
 use tern_ui::look::Lucide;
 
-use super::marks;
 use super::run::section;
 use super::text::t;
+use super::{marks, names};
 
 pub(super) fn render(detail: &WorkflowRunDetail, cx: &App) -> AnyElement {
     let text = t(cx);
+    let names = names(&detail.run.workflow, cx);
     section(text.activity, cx)
         .pt_5()
         .child(
@@ -27,19 +31,25 @@ pub(super) fn render(detail: &WorkflowRunDetail, cx: &App) -> AnyElement {
                 .w_full()
                 .pt_1()
                 .gap_2()
-                .children(events(detail).iter().map(|event| render_event(event, cx))),
+                .children(
+                    events(detail)
+                        .iter()
+                        .map(|event| render_event(event, names, cx)),
+                ),
         )
         .into_any_element()
 }
 
-fn render_event(event: &Event, cx: &App) -> AnyElement {
+fn render_event(event: &Event, names: Names, cx: &App) -> AnyElement {
     let text = t(cx);
     let theme = cx.theme();
-    let what = text.happened(&event.what);
+    let what = text.happened(&event.what, names);
     let reason = match event.what {
         What::Decided(decision) => decision.reason.as_deref(),
         _ => None,
     };
+    let reason = reason.map(Cow::Borrowed);
+    let why = event.why.map(|why| names.detail(why));
     let when = timestamps::day_aware_now(event.at, tern_ui::text::locale(cx));
     let what = div().min_w_0().child(what);
     h_flex()
@@ -58,15 +68,20 @@ fn render_event(event: &Event, cx: &App) -> AnyElement {
                     Some(step) => h_flex()
                         .flex_wrap()
                         .gap_x_2()
-                        .child(div().min_w_0().truncate().child(step.to_owned()))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(names.step(step).into_owned()),
+                        )
                         .child(what.text_color(theme.muted_foreground)),
                     None => what,
                 })
-                .children([reason, event.why].into_iter().flatten().map(|why| {
+                .children([reason, why].into_iter().flatten().map(|why| {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(why.to_owned())
+                        .child(why.into_owned())
                 })),
         )
         .when_some(when, |row, when| {

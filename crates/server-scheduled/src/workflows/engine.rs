@@ -1045,6 +1045,8 @@ impl Engine {
                     let pauses = store.run(&id)?.map_or(0, |run| {
                         usize::try_from(run.summary.pauses).unwrap_or(usize::MAX)
                     });
+                    // tern's app words these again in the user's language
+                    // (`tern_scheduled::workflows::names`), as it does those above.
                     let (detail, held) = match RESUME_AFTER.get(pauses) {
                         Some(rest) if retryable => (
                             format!(

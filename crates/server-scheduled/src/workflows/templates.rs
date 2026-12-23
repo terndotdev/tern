@@ -44,9 +44,82 @@ fn conclusion(output: &Value, label: &str, words: &[&'static str]) -> Option<&'s
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Map, json};
 
     use super::*;
+    use crate::workflows::engine::ParameterKind;
+    use crate::workflows::plan::{PlanStep, Source, Target, Transition};
+
+    /// What tern's app has names for, in the languages it speaks.
+    const SAID: &str = include_str!("../../../scheduled/src/workflows/names/said.json");
+
+    /// What a template says to a person: its steps' ids, and the questions, choices and endings
+    /// its plan words itself.
+    fn said(template: &Template) -> Value {
+        let model = json!({ "instanceId": "codex", "model": "{model}" });
+        let mut input: Map<String, Value> = Map::new();
+        for parameter in template.parameters {
+            let value = match parameter.kind {
+                ParameterKind::Model | ParameterKind::ProjectModel => model.clone(),
+                ParameterKind::Project | ParameterKind::Text { .. } => json!("words"),
+            };
+            input.insert(parameter.name.to_owned(), value);
+        }
+        let plan = (template.plan)(&input.into()).unwrap();
+        let mut questions: Vec<Value> = Vec::new();
+        let mut endings: Vec<Value> = Vec::new();
+        let mut choices = Map::new();
+        let add = |to: &mut Vec<Value>, text: Value| {
+            if !to.contains(&text) {
+                to.push(text);
+            }
+        };
+        for step in &plan.steps {
+            if let Some(ask) = &step.ask {
+                if let Source::Value(title) = &ask.title {
+                    add(&mut questions, title.clone());
+                }
+                for choice in &ask.choices {
+                    choices.insert(choice.value.clone(), json!(choice.description));
+                }
+            }
+            for ending in endings_of(step) {
+                add(&mut endings, json!(ending));
+            }
+        }
+        let steps: Vec<&str> = plan.steps.iter().map(|step| step.id.as_str()).collect();
+        json!({ "steps": steps, "questions": questions, "choices": choices, "endings": endings })
+    }
+
+    fn endings_of(step: &PlanStep) -> Vec<&str> {
+        let targets = match &step.next {
+            Transition::To(target) => vec![target],
+            Transition::Branch {
+                cases, otherwise, ..
+            } => {
+                let cases = cases.iter().map(|(_, target)| target);
+                cases.chain([otherwise]).collect()
+            }
+        };
+        let details = targets.into_iter().filter_map(|target| match target {
+            Target::End(end) => end.detail.as_deref(),
+            _ => None,
+        });
+        details.collect()
+    }
+
+    /// The app shows these in its own words, so what is new here needs a name there too: add it
+    /// to `said.json`, then to `names.rs` beside it.
+    #[test]
+    fn the_app_knows_all_that_the_templates_say() {
+        let said: Map<String, Value> = builtin()
+            .iter()
+            .map(|template| (template.workflow.to_owned(), said(template)))
+            .collect();
+        let known: Value = serde_json::from_str(SAID).unwrap();
+        let said = Value::Object(said);
+        assert_eq!(said, known, "{said:#}");
+    }
 
     #[test]
     fn only_a_last_line_that_says_so_concludes_an_answer() {

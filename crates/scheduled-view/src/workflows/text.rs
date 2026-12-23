@@ -7,6 +7,7 @@ use tern_core::timestamps::{Ago, Elapsed};
 use tern_l10n::Locale;
 use tern_protocol::workflow::{WorkflowDecision, WorkflowDecisionOutcome, WorkflowStepKind};
 use tern_scheduled::workflows::activity::What;
+use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::steps::StepState;
 use tern_scheduled::workflows::{Failure, Filter, State};
 
@@ -121,14 +122,14 @@ impl Text {
         }
     }
 
-    /// How a question ended: the choice, which the template names, or that
-    /// there was none.
-    pub(super) fn decision_line(&self, decision: &WorkflowDecision) -> String {
+    /// How a question ended: the choice, or that there was none.
+    pub(super) fn decision_line(&self, decision: &WorkflowDecision, names: Names) -> String {
         match decision.outcome {
             WorkflowDecisionOutcome::Answered => decision
                 .choice
-                .clone()
-                .unwrap_or_else(|| self.decided.to_owned()),
+                .as_deref()
+                .map_or(self.decided, |choice| names.choice(choice))
+                .to_owned(),
             WorkflowDecisionOutcome::Withdrawn => self.withdrawn.to_owned(),
             WorkflowDecisionOutcome::Expired => self.expired.to_owned(),
             WorkflowDecisionOutcome::Unknown => self.decided.to_owned(),
@@ -136,7 +137,7 @@ impl Text {
     }
 
     /// What happened to a step, beside its name, or to the run.
-    pub(super) fn happened(&self, what: &What) -> String {
+    pub(super) fn happened(&self, what: &What, names: Names) -> String {
         match what {
             What::RunStarted => self.run_started.to_owned(),
             What::RunEnded(state) => (self.run_ended)(*state).to_owned(),
@@ -147,9 +148,9 @@ impl Text {
             What::Asked => self.asked.to_owned(),
             What::Decided(decision) => match &decision.choice {
                 Some(choice) if decision.outcome == WorkflowDecisionOutcome::Answered => {
-                    (self.chose)(choice)
+                    (self.chose)(names.choice(choice))
                 }
-                _ => self.decision_line(decision),
+                _ => self.decision_line(decision, names),
             },
             What::Completed => (self.step_state)(StepState::Completed).to_owned(),
             What::Failed => (self.step_state)(StepState::Failed).to_owned(),

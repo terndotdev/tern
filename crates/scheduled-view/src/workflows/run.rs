@@ -18,7 +18,7 @@ use super::question::cancel_button;
 use super::rows::{Move, Place};
 use super::steps::Shown;
 use super::text::t;
-use super::{WorkflowsPage, activity, marks};
+use super::{WorkflowsPage, activity, marks, names};
 use crate::host;
 
 /// The widest the run's lines go. A flow can be wider.
@@ -274,10 +274,12 @@ impl WorkflowsPage {
 fn render_heading(listed: &Listed, cancel: Option<Div>, cx: &App) -> AnyElement {
     let text = t(cx);
     let run = listed.run;
+    let names = names(&run.workflow, cx);
     let state = listed.state();
     let when = |at: &str| timestamps::day_aware_now(at, tern_ui::text::locale(cx));
     let subject = run.subject.as_ref().map(|subject| subject.title.clone());
-    let current = (!run.current_steps.is_empty()).then(|| run.current_steps.join(", "));
+    let current = run.current_steps.iter().map(String::as_str);
+    let current = (!run.current_steps.is_empty()).then(|| names.steps(current));
     v_flex()
         .gap_3()
         .pb_4()
@@ -298,7 +300,7 @@ fn render_heading(listed: &Listed, cancel: Option<Div>, cx: &App) -> AnyElement 
                                 .text_lg()
                                 .font_semibold()
                                 .debug_selector(|| "workflow-run-title".into())
-                                .child(run.title.clone()),
+                                .child(names.title(run).to_owned()),
                         )
                         .children(cancel.map(|cancel| cancel.flex_none())),
                 )
@@ -316,7 +318,7 @@ fn render_heading(listed: &Listed, cancel: Option<Div>, cx: &App) -> AnyElement 
         )
         .child(facts(
             [
-                (text.workflow, Some(run.workflow.clone())),
+                (text.workflow, Some(names.workflow().to_owned())),
                 (text.subject, subject.filter(|title| !title.is_empty())),
                 (text.current_step, current),
                 (text.started, when(&run.started_at)),
@@ -338,10 +340,10 @@ fn render_notes(listed: &Listed, cx: &App) -> Vec<AnyElement> {
     if run.status == WorkflowRunStatus::Paused {
         return Vec::new();
     }
-    let detail = run
-        .detail
-        .as_ref()
-        .map(|detail| note(theme.muted_foreground, detail.clone()));
+    let detail = run.detail.as_deref().map(|detail| {
+        let detail = names(&run.workflow, cx).detail(detail);
+        note(theme.muted_foreground, detail.into_owned())
+    });
     let retired = run
         .retired
         .then(|| note(theme.warning, t(cx).retired.to_owned()));

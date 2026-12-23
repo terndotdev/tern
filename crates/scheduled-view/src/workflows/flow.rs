@@ -201,7 +201,7 @@ impl WorkflowsPage {
                                 StepState::NeverRan => muted,
                                 _ => theme.foreground,
                             })
-                            .child(step.name.to_owned()),
+                            .child(shown.name(step, cx)),
                     )
                     .children(self.thread_button(step, cx)),
             )
