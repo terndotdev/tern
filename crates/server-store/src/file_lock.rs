@@ -36,12 +36,18 @@ pub fn of_folder(folder: &Path) -> io::Result<File> {
 /// file in it, which stays there.
 #[cfg(windows)]
 pub fn of_folder(folder: &Path) -> io::Result<File> {
+    open(&folder.join(".tern.lock"))
+}
+
+/// The file at `path` that is there only to be locked.
+#[cfg(windows)]
+pub(crate) fn open(path: &Path) -> io::Result<File> {
     File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(folder.join(".tern.lock"))
+        .open(path)
 }
 
 impl Deref for FileLock {

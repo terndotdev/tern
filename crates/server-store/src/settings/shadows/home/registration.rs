@@ -3,12 +3,9 @@
 //! never an invitation to claim a home. Keep this outside the CLI directory
 //! and the settings projection, without changing the shared ledger format.
 
-use super::{Binding, CodexShadowHome, State, conflict, invalid, owned, require, sha256_hex};
-use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
+use super::{Binding, CodexShadowHome, State, conflict, invalid, require, sha256_hex};
 use serde_json::Value;
-use std::fs::File;
-use std::io::{self, Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::io::{self, Read};
 use uuid::Uuid;
 
 impl CodexShadowHome {
@@ -54,34 +51,16 @@ fn record(binding: &Binding, status: &str) -> String {
     format!("{status}\n{checksum}")
 }
 
-fn create(dir: &File, filename: &str, contents: &str) -> io::Result<()> {
-    let mut file = File::from(openat(
-        dir,
-        filename,
-        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )?);
-    file.write_all(contents.as_bytes())?;
-    file.sync_all()
-}
-
 impl State {
     pub(super) fn issue_registration(&self, binding: &Binding) -> io::Result<()> {
-        create(&self.ledger, &name(binding), &record(binding, "pending"))?;
-        self.ledger.sync_all()
+        self.ledger
+            .create(&name(binding), record(binding, "pending").as_bytes())?;
+        self.ledger.sync()
     }
 
     pub(super) fn registration(&self) -> io::Result<Option<String>> {
         let binding = self.binding()?;
-        let file = File::from(openat(
-            &*self.ledger,
-            name(binding),
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?);
-        owned(&file, true)?;
-        let info = file.metadata()?;
-        require(info.is_file() && info.nlink() == 1)?;
+        let file = self.ledger.private_file(&name(binding))?;
         let mut text = String::new();
         // One byte beyond two hexadecimal SHA-256 values and the newline.
         file.take(130).read_to_string(&mut text)?;
@@ -96,11 +75,12 @@ impl State {
 
     fn register(&self, binding: &Binding, digest: &str) -> io::Result<()> {
         let temp = format!(".register-{}", Uuid::new_v4());
-        create(&self.ledger, &temp, &record(binding, digest))?;
-        if let Err(error) = renameat(&*self.ledger, &temp, &*self.ledger, name(binding)) {
-            let _ = unlinkat(&*self.ledger, &temp, AtFlags::empty());
-            return Err(error.into());
+        self.ledger
+            .create(&temp, record(binding, digest).as_bytes())?;
+        if let Err(error) = self.ledger.replace(&temp, &name(binding)) {
+            let _ = self.ledger.remove_file(&temp);
+            return Err(error);
         }
-        self.ledger.sync_all()
+        self.ledger.sync()
     }
 }

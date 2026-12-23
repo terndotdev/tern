@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn a_previously_issued_home_without_registration_cannot_restart_login() {
     let root = tempdir().unwrap();
-    let base = root.path().canonicalize().unwrap();
+    let base = canonicalize(root.path()).unwrap();
     let settings = Settings::open(base.join("userdata/settings.json"));
     let id = issue(&settings).await;
     let home = settings.prepare_codex_shadow_home(&id).unwrap();
@@ -23,7 +23,7 @@ fn registration_path(base: &Path, home: &CodexShadowHome) -> PathBuf {
 #[tokio::test]
 async fn only_an_exclusive_login_can_confirm_the_first_verified_account() {
     let root = tempdir().unwrap();
-    let base = root.path().canonicalize().unwrap();
+    let base = canonicalize(root.path()).unwrap();
     let settings = Settings::open(base.join("userdata/settings.json"));
     let id = issue(&settings).await;
     let email = "a@example.test";
@@ -31,7 +31,7 @@ async fn only_an_exclusive_login_can_confirm_the_first_verified_account() {
     let ordinary = settings.prepare_codex_shadow_home(&id).unwrap();
     let record = registration_path(&base, &ordinary);
     let initial = fs::read(&record).unwrap();
-    assert_eq!(fs::metadata(&record).unwrap().mode() & 0o777, 0o600);
+    assert!(is_private(&record));
     assert!(!initial.is_empty());
     assert!(ordinary.confirm_account(email, workspace).is_err());
     drop(ordinary);
@@ -53,7 +53,7 @@ async fn only_an_exclusive_login_can_confirm_the_first_verified_account() {
     assert_eq!(fs::read(&record).unwrap(), initial);
     drop(login);
     let login = CodexShadowHome::prepare_for_login(&base, &id).unwrap();
-    let directory = fs::File::open(record.parent().unwrap()).unwrap();
+    let directory = crate::file_lock::of_folder(record.parent().unwrap()).unwrap();
     directory.try_lock().unwrap();
     assert!(login.confirm_account(email, workspace).is_err());
     drop(directory);
@@ -62,14 +62,14 @@ async fn only_an_exclusive_login_can_confirm_the_first_verified_account() {
     let bound = fs::read_to_string(&record).unwrap();
     assert_ne!(bound.as_bytes(), initial);
     assert!(!bound.contains(email) && !bound.contains(workspace));
-    let inode = fs::metadata(&record).unwrap().ino();
+    let identity = access::identity_at(&record).unwrap();
     drop(login);
     let retry = CodexShadowHome::prepare_for_login(&base, &id).unwrap();
     retry.confirm_account(email, workspace).unwrap();
     assert!(retry.confirm_account(email, "other-workspace").is_err());
     assert!(retry.confirm_account("b@example.test", workspace).is_err());
     drop(retry);
-    assert_eq!(fs::metadata(&record).unwrap().ino(), inode);
+    assert_eq!(access::identity_at(&record).unwrap(), identity);
     assert_eq!(fs::read_to_string(&record).unwrap(), bound);
     let restarted = Settings::open(settings.path());
     let lease = restarted.open_codex_shadow_home(&id).unwrap();
@@ -88,7 +88,7 @@ async fn only_an_exclusive_login_can_confirm_the_first_verified_account() {
 #[tokio::test]
 async fn registration_cannot_be_copied_truncated_or_linked() {
     let root = tempdir().unwrap();
-    let base = root.path().canonicalize().unwrap();
+    let base = canonicalize(root.path()).unwrap();
     let settings = Settings::open(base.join("userdata/settings.json"));
     let other_id = issue(&settings).await;
     let other = CodexShadowHome::prepare_for_login(&base, &other_id).unwrap();
@@ -114,10 +114,10 @@ async fn registration_cannot_be_copied_truncated_or_linked() {
             "broken" => fs::write(&file, "pending\ninvalid").unwrap(),
             "link" => {
                 fs::remove_file(&file).unwrap();
-                symlink(&foreign, &file).unwrap();
+                links::make(&foreign, &file).unwrap();
             }
             "hardlink" => fs::hard_link(&file, base.join("linked-record")).unwrap(),
-            "permissions" => fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap(),
+            "permissions" => let_others_in(&file, false).unwrap(),
             _ => fs::remove_file(&file).unwrap(),
         }
         assert!(
@@ -159,7 +159,7 @@ async fn an_interrupted_home_cannot_publish_without_its_original_pending_record(
 #[tokio::test]
 async fn concurrent_confirmations_of_distinct_accounts_have_one_winner() {
     let root = tempdir().unwrap();
-    let base = root.path().canonicalize().unwrap();
+    let base = canonicalize(root.path()).unwrap();
     let settings = Settings::open(base.join("userdata/settings.json"));
     let id = issue(&settings).await;
     let home = CodexShadowHome::prepare_for_login(&base, &id).unwrap();

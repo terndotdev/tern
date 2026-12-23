@@ -1,8 +1,9 @@
 use super::*;
 use serde_json::json;
-use std::os::unix::fs::{PermissionsExt, symlink};
 use std::sync::Arc;
 use tempfile::{TempDir, tempdir};
+use tern_server_paths::testing::let_others_in;
+use tern_server_paths::{canonicalize, links};
 
 mod registration;
 
@@ -34,9 +35,9 @@ async fn legacy_reservations_need_explicit_login_before_open_and_survive_restart
     let path = login.path().to_owned();
     assert_eq!(
         path.parent().unwrap(),
-        root.path().canonicalize().unwrap().join(HOMES)
+        canonicalize(root.path()).unwrap().join(HOMES)
     );
-    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o700);
+    assert!(is_private(&path));
     assert!(!s.path().exists());
     drop(login);
     let restarted = Settings::open(s.path());
@@ -115,7 +116,7 @@ async fn pending_reservation_rejects_missing_or_ambiguous_sources() {
             "collision" => fs::create_dir(&final_path).unwrap(),
             "link" => {
                 fs::rename(&stage, &final_path).unwrap();
-                symlink(&final_path, &stage).unwrap();
+                links::make(&final_path, &stage).unwrap();
             }
             _ => fs::remove_file(stage.join(MARKER)).unwrap(),
         }
@@ -144,37 +145,53 @@ async fn changed_paths_and_replaced_markers_never_rebind_a_ready_home() {
     ] {
         let (root, s, id) = setup().await;
         let lease = s.prepare_codex_shadow_home(&id).unwrap();
-        let path = lease.path();
+        let path = lease.path().to_owned();
         let moved = root.path().join("moved");
         let marker = path.join(MARKER);
         let redirect = |p: &Path| {
-            fs::rename(p, &moved).unwrap();
-            symlink(&moved, p).unwrap();
+            fs::rename(p, &moved)?;
+            links::make(&moved, p)
         };
-        match damage {
-            "lost" => fs::rename(path, &moved).unwrap(),
+        let harm = || match damage {
+            "lost" => fs::rename(&path, &moved),
             "replaced" => {
-                fs::rename(path, &moved).unwrap();
-                fs::create_dir(path).unwrap();
-                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-                fs::rename(moved.join(MARKER), &marker).unwrap();
+                fs::rename(&path, &moved)?;
+                access::make_private(&path)?;
+                fs::rename(moved.join(MARKER), &marker)
             }
-            "marker" => fs::write(marker, [0; 16]).unwrap(),
+            "marker" => fs::write(&marker, [0; 16]),
             "marker-link" => redirect(&marker),
-            "home-link" => redirect(path),
+            "home-link" => redirect(&path),
             "root-link" => redirect(path.parent().unwrap()),
             "ledger-link" => redirect(&root.path().join("codex-shadows")),
             "ledger-file" => redirect(&root.path().join("codex-shadows/instances.bin")),
-            "mode" => fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap(),
-            "parent-mode" => {
-                fs::set_permissions(root.path(), fs::Permissions::from_mode(0o777)).unwrap()
-            }
-            _ => fs::hard_link(marker, &moved).unwrap(),
-        }
-        assert!(lease.revalidate().is_err(), "{damage}");
-        drop(lease);
+            "mode" => let_others_in(&path, false),
+            "parent-mode" => let_others_in(root.path(), true),
+            _ => fs::hard_link(&marker, &moved),
+        };
+        harm_leased(lease, harm, damage);
         assert!(s.prepare_codex_shadow_home(&id).is_err(), "{damage}");
         assert!(s.open_codex_shadow_home(&id).is_err(), "{damage}");
+    }
+}
+
+fn is_private(path: &Path) -> bool {
+    access::is_private(&access::open(path).unwrap()).unwrap()
+}
+
+/// Does `harm` to a home while it is leased, which revokes the lease. Windows moves no folder that
+/// something is open in, so there some of it can only be done once the lease has ended.
+fn harm_leased(lease: CodexShadowHome, harm: impl Fn() -> io::Result<()>, name: &str) {
+    match harm() {
+        Ok(()) => assert!(lease.revalidate().is_err(), "{name}"),
+        Err(error) if cfg!(windows) => {
+            lease
+                .revalidate()
+                .unwrap_or_else(|_| panic!("{name} failed after it did harm: {error}"));
+            drop(lease);
+            harm().unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+        Err(error) => panic!("{name}: {error}"),
     }
 }
 
@@ -204,8 +221,7 @@ async fn stale_cache_cannot_authorize_a_replaced_ledger_directory() {
     let ledger = root.path().join("codex-shadows");
     let moved = root.path().join("moved");
     fs::rename(&ledger, &moved).unwrap();
-    fs::create_dir(&ledger).unwrap();
-    fs::set_permissions(&ledger, fs::Permissions::from_mode(0o700)).unwrap();
+    access::make_private(&ledger).unwrap();
     fs::rename(moved.join("instances.bin"), ledger.join("instances.bin")).unwrap();
     assert!(lease.revalidate().is_err());
     drop(lease);
@@ -216,7 +232,7 @@ async fn stale_cache_cannot_authorize_a_replaced_ledger_directory() {
 #[tokio::test]
 async fn login_entry_never_migrates_inline_settings_even_on_rejection() {
     let root = tempdir().unwrap();
-    let base = root.path().canonicalize().unwrap();
+    let base = canonicalize(root.path()).unwrap();
     let data = base.join("userdata");
     let path = data.join("settings.json");
     let s = Settings::open(&path);
@@ -242,23 +258,23 @@ async fn login_entry_never_migrates_inline_settings_even_on_rejection() {
 #[tokio::test]
 async fn login_needs_an_existing_absolute_server_base_and_its_own_reservation() {
     let root = tempdir().unwrap();
-    let parent = root.path().canonicalize().unwrap();
+    let parent = canonicalize(root.path()).unwrap();
     let base = parent.join("server");
     let other = parent.join("other");
     let s = Settings::open(base.join("userdata/settings.json"));
     let id = issue(&s).await;
     let missing = parent.join("absent");
     let alias = parent.join("alias");
-    symlink(&base, &alias).unwrap();
+    links::make(&base, &alias).unwrap();
     let via_link = parent.join("via-link");
-    symlink(&parent, &via_link).unwrap();
+    links::make(&parent, &via_link).unwrap();
     let foreign = Settings::open(other.join("userdata/settings.json"));
     issue(&foreign).await;
     let empty = parent.join("empty");
     fs::create_dir(&empty).unwrap();
     let linked_data = parent.join("linked-data");
     fs::create_dir(&linked_data).unwrap();
-    symlink(base.join("userdata"), linked_data.join("userdata")).unwrap();
+    links::make(&base.join("userdata"), &linked_data.join("userdata")).unwrap();
     for bad in [
         missing.clone(),
         empty.clone(),
@@ -277,9 +293,9 @@ async fn login_needs_an_existing_absolute_server_base_and_its_own_reservation() 
         assert!(!dir.join("userdata").join(HOMES).exists());
     }
     for dir in [base.clone(), base.join("userdata")] {
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        let_others_in(&dir, true).unwrap();
         assert!(CodexShadowHome::prepare_for_login(&base, &id).is_err());
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        access::keep_private(&dir).unwrap();
     }
     let login = CodexShadowHome::prepare_for_login(&base, &id).unwrap();
     login.revalidate().unwrap();
@@ -298,14 +314,16 @@ async fn login_needs_an_existing_absolute_server_base_and_its_own_reservation() 
 #[tokio::test]
 async fn login_detects_a_replaced_server_base_even_if_userdata_is_moved_back() {
     let root = tempdir().unwrap();
-    let parent = root.path().canonicalize().unwrap();
+    let parent = canonicalize(root.path()).unwrap();
     let base = parent.join("server");
     let moved = parent.join("moved");
     let s = Settings::open(base.join("userdata/settings.json"));
     let id = issue(&s).await;
     let login = CodexShadowHome::prepare_for_login(&base, &id).unwrap();
-    fs::rename(&base, &moved).unwrap();
-    fs::create_dir(&base).unwrap();
-    fs::rename(moved.join("userdata"), base.join("userdata")).unwrap();
-    assert!(login.revalidate().is_err());
+    let replace = || {
+        fs::rename(&base, &moved)?;
+        fs::create_dir(&base)?;
+        fs::rename(moved.join("userdata"), base.join("userdata"))
+    };
+    harm_leased(login, replace, "replaced base");
 }
