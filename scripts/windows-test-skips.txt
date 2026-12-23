@@ -6,13 +6,9 @@
 # Add a line only for a test whose feature Windows lacks yet, never to hide
 # a failure in something Windows already does.
 
-# The tests run stand-in programs as POSIX scripts or /bin/sleep and stop them
-# with signals, which Windows cannot run, and managed Codex, which tern
-# installs itself, is not offered there yet. (#1219)
-binary_id(tern-server-vcs) & test(=git_actions::tests::generation_failure_preserves_the_index)
-binary_id(tern-server-vcs) & test(=git_actions::tests::poisoned_action_table_preserves_the_index)
-binary_id(tern-server-vcs) & test(=git_actions::tests::pushing_publishes_a_branch_and_keeps_tracking_on_a_separate_push_remote)
-binary_id(tern-server-vcs) & test(=git_actions::tests::unresolved_merge_markers_are_never_staged)
+# The tests run a stand-in Codex as a POSIX script, which Windows cannot run,
+# and managed Codex and Antigravity, which tern installs itself, are not
+# offered there yet. (#1219)
 binary_id(tern-server-providers) & test(=drivers::codex::tests::a_login_outside_tern_and_a_redeemed_reset_show_on_the_row)
 binary_id(tern-server-providers) & test(=drivers::codex::tests::a_managed_check_lists_the_accounts_chatgpt_catalog)
 binary_id(tern-server-providers) & test(=drivers::codex::tests::a_managed_check_says_what_is_missing_before_it_probes)

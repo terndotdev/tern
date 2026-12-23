@@ -16,7 +16,6 @@ mod limits;
 mod questions;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -44,6 +43,36 @@ struct Replay {
     binary: PathBuf,
 }
 
+/// A `codex` in `folder` that runs `program` with the arguments it is given after the program's
+/// own, as npm installs one: a shell script, or `codex.cmd` on Windows.
+#[cfg(unix)]
+fn launcher(folder: &Path, program: &[&Path]) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = folder.join("codex");
+    let program: Vec<_> = program
+        .iter()
+        .map(|part| format!("'{}'", part.to_string_lossy().replace('\'', "'\\''")))
+        .collect();
+    fs::write(
+        &path,
+        format!("#!/bin/sh\nexec {} \"$@\"\n", program.join(" ")),
+    )?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+    Ok(path)
+}
+
+#[cfg(windows)]
+fn launcher(folder: &Path, program: &[&Path]) -> std::io::Result<PathBuf> {
+    let path = folder.join("codex.cmd");
+    let program: Vec<_> = program
+        .iter()
+        .map(|part| format!("\"{}\"", part.display()))
+        .collect();
+    fs::write(&path, format!("@{} %*\r\n", program.join(" ")))?;
+    Ok(path)
+}
+
 impl Replay {
     fn setup_with(
         scratch: &Path,
@@ -57,20 +86,10 @@ impl Replay {
         let userdata = base.join("userdata");
         fs::create_dir_all(&home)?;
         fs::create_dir_all(&userdata)?;
-        let binary = base.join("codex");
         let log = base.join("codex-replay.jsonl");
         let fixtures = Path::new(FIXTURES);
-        let args = [
-            node,
-            &fixtures.join("fake-codex.mjs"),
-            &fixtures.join(transcript),
-            workspace,
-            log.as_path(),
-        ]
-        .map(|path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''")))
-        .join(" ");
-        fs::write(&binary, format!("#!/bin/sh\nexec {args} \"$@\"\n"))?;
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
+        let (fake, transcript) = (fixtures.join("fake-codex.mjs"), fixtures.join(transcript));
+        let binary = launcher(&base, &[node, &fake, &transcript, workspace, &log])?;
         let settings = json!({
             "providerInstances": {
                 INSTANCE: {
@@ -210,7 +229,6 @@ async fn tool_turn() -> TestResult {
     let (_scratch, scratch) = scratch().unwrap();
     let workspace = scratch.join("workspace");
     fs::create_dir(&workspace).unwrap();
-    let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
     let transcript = tool_transcript(&scratch).unwrap();
     let replay = Replay::setup_with(
         &scratch,
@@ -223,14 +241,7 @@ async fn tool_turn() -> TestResult {
     let bridge_home = scratch.join("bridge-home");
     fs::create_dir(&bridge_home).unwrap();
     let (own, address) = start_own_with(&replay.base, scratch_tools(&bridge_home)).await?;
-    let mut command = source_bridge(&node)
-        .unwrap()
-        .env("HOME", &bridge_home)
-        .env("PATH", path)
-        .env("TMPDIR", &scratch)
-        .env("npm_config_offline", "true");
-    command.clear_env = true;
-    own.attach_bridge(command);
+    own.attach_bridge(clean_bridge(&node, &bridge_home, &scratch).unwrap());
     replay
         .run(&address, own.db.path(), &workspace)
         .await
@@ -298,6 +309,7 @@ async fn client() {
     command
         .arg("app-server")
         .env_clear()
+        .envs(system_root())
         .env("HOME", &replay.base)
         .env("CODEX_HOME", replay.base.join("codex-home"));
     let (client, mut events) = Client::spawn(command).unwrap();
@@ -477,6 +489,7 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) -> TestR
     command
         .arg("app-server")
         .env_clear()
+        .envs(system_root())
         .env("HOME", &replay.base)
         .env("CODEX_HOME", replay.base.join("codex-home"));
     let (session, _, mut events) = Session::open(

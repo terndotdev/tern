@@ -5,8 +5,6 @@ mod allocator_setting;
 mod antigravity_switch;
 mod bridge;
 mod claude_pipe;
-// A fake Codex behind a shell script; Codex on Windows comes with #1219.
-#[cfg(unix)]
 mod codex_app_server;
 mod codex_shadow_switch;
 mod common;

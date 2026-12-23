@@ -40,19 +40,7 @@ pub(super) async fn run() -> TestResult {
             transcript.to_str().ok_or("invalid replay path")?,
         )?;
         let (own, address) = start_own_with(&replay.base, scratch_tools(&bridge_home)).await?;
-        let mut command = source_bridge(&node)?
-            .env("HOME", &bridge_home)
-            .env(
-                "PATH",
-                format!(
-                    "{}:/usr/bin:/bin",
-                    node.parent().ok_or("missing Node directory")?.display()
-                ),
-            )
-            .env("TMPDIR", &scratch)
-            .env("npm_config_offline", "true");
-        command.clear_env = true;
-        own.attach_bridge(command);
+        own.attach_bridge(clean_bridge(&node, &bridge_home, &scratch)?);
         replay.run(&address, own.db.path(), &workspace).await?;
         check(&address, case).await?;
     }
