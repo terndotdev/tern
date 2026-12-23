@@ -38,8 +38,7 @@ target/debug/tern-server --own "$(mktemp -d)" --listen 127.0.0.1:4319 --no-dev-s
 ```
 
 In another terminal, run `cd web && npm ci && npm run dev` and open the local
-URL Vite prints. The [web client](docs/web.md) reports whether it found the
-server. Stop both processes with Ctrl-C.
+URL Vite prints. The [web client](docs/web.md) can pair with that server and list its threads. Stop both processes with Ctrl-C.
 
 From `web/`, run `npm run lint`, `npm run typecheck`, `npm test` and
 `npm run build` before pushing.
