@@ -367,6 +367,28 @@ fn say_doing(transaction: &Transaction<'_>, run_id: &str, at: &str) -> Result<()
     Ok(())
 }
 
+/// Goes on with a paused run, and with `since`, only from the pause that began then and rests.
+fn resume(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    since: Option<&str>,
+    at: &str,
+) -> Result<bool, StoreError> {
+    live(transaction, run_id)?;
+    let resumed = transaction
+        .prepare_cached(
+            "UPDATE workflow_runs SET status = 'running', detail = NULL, held = 0, \
+             updated_at = ?3 WHERE run_id = ?1 AND status = 'paused' \
+               AND (?2 IS NULL OR (held = 0 AND updated_at = ?2))",
+        )?
+        .execute(params![run_id, since, at])?
+        == 1;
+    if resumed {
+        say_doing(transaction, run_id, at)?;
+    }
+    Ok(resumed)
+}
+
 /// Starts the step's next attempt in `transaction` and returns its number; see
 /// [`WorkflowStore::step_started`].
 pub(super) fn start_step(
@@ -750,11 +772,21 @@ impl WorkflowStore {
     }
 
     /// Pauses the run and says why. A `held` run waits for a person to resume it; any other is
-    /// resumed by itself after a rest. `false` when it already was paused.
+    /// resumed by itself after a rest. `false` when it already was paused, for a reason it keeps;
+    /// but one that only rests waits for a person after all once a step beside the one that failed
+    /// needs that.
     pub fn run_paused(&self, run_id: &str, detail: &str, held: bool) -> Result<bool, StoreError> {
         let at = self.stamp();
         self.db.write(|transaction| {
             if live(transaction, run_id)? == RunStatus::Paused {
+                if held {
+                    transaction
+                        .prepare_cached(
+                            "UPDATE workflow_runs SET detail = ?2, held = 1, updated_at = ?3 \
+                             WHERE run_id = ?1 AND held = 0",
+                        )?
+                        .execute(params![run_id, cut(detail, DETAIL_KEPT), at])?;
+                }
                 return Ok(false);
             }
             transaction
@@ -770,19 +802,16 @@ impl WorkflowStore {
     /// A paused run goes on again. `false` when it was not paused.
     pub fn run_resumed(&self, run_id: &str) -> Result<bool, StoreError> {
         let at = self.stamp();
-        self.db.write(|transaction| {
-            if live(transaction, run_id)? != RunStatus::Paused {
-                return Ok(false);
-            }
-            transaction
-                .prepare_cached(
-                    "UPDATE workflow_runs SET status = 'running', detail = NULL, held = 0, \
-                     updated_at = ?2 WHERE run_id = ?1",
-                )?
-                .execute(params![run_id, at])?;
-            say_doing(transaction, run_id, &at)?;
-            Ok(true)
-        })
+        self.db
+            .write(|transaction| resume(transaction, run_id, None, &at))
+    }
+
+    /// A paused run that `rested` long enough goes on again. `false` when it is no longer in that
+    /// pause: it was resumed, or waits for a person since.
+    pub fn run_rested(&self, rested: &RunSummary) -> Result<bool, StoreError> {
+        let at = self.stamp();
+        self.db
+            .write(|transaction| resume(transaction, &rested.id, Some(&rested.updated_at), &at))
     }
 
     /// Ends the run, after which nothing of it changes. Its steps still running fail with the
@@ -1256,7 +1285,7 @@ mod tests {
                 .run_paused(&id, "The provider failed.", false)
                 .unwrap()
         );
-        assert!(!store.run_paused(&id, "Again.", true).unwrap());
+        assert!(!store.run_paused(&id, "Again.", false).unwrap());
         // A step beside the one that failed is no progress past it.
         store
             .step_completed(&id, "answer", attempt, &json!("yes"), None)
@@ -1266,6 +1295,15 @@ mod tests {
             (paused.status, paused.pauses, paused.detail.as_deref()),
             (RunStatus::Paused, 1, Some("The provider failed."))
         );
+
+        // A step that needs a person takes over from the rest, whose end then resumes nothing.
+        assert!(!store.run_paused(&id, "Check its work.", true).unwrap());
+        let held = store.run(&id).unwrap().unwrap().summary;
+        assert_eq!(
+            (held.held, held.pauses, held.detail.as_deref()),
+            (true, 1, Some("Check its work."))
+        );
+        assert!(!store.run_rested(&paused).unwrap());
 
         assert!(store.run_resumed(&id).unwrap());
         assert!(!store.run_resumed(&id).unwrap());

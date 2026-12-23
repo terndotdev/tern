@@ -537,10 +537,10 @@ impl Engine {
                 if !Self::resumes_at(&summary).is_some_and(|at| at <= now) {
                     continue;
                 }
-                let id = summary.id.clone();
+                let rested = summary.clone();
                 if !self
                     .store
-                    .blocking(move |store| store.run_resumed(&id))
+                    .blocking(move |store| store.run_rested(&rested))
                     .await?
                 {
                     continue;
