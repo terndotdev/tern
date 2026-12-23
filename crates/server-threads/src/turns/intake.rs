@@ -24,7 +24,8 @@ use tern_server_threads_model::turns::intake::{
 use tern_server_threads_model::turns::{admit, begin};
 
 pub use tern_server_threads_model::turns::intake::{
-    Create, Limit, Undecoded, WORKSPACE_PREPARATION_INPUT, decode_create, model_selection,
+    Create, Limit, Undecoded, WORKSPACE_PREPARATION_INPUT, WorkflowOrigin, decode_create,
+    model_selection,
 };
 pub(crate) use tern_server_threads_model::turns::intake::{SUBAGENT_READ_ONLY, is_native_subagent};
 

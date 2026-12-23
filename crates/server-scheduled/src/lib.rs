@@ -1660,6 +1660,7 @@ impl ScheduledTasks {
                 creation_source: task.creation_source.clone(),
                 tool_overrides: None,
                 link_origin: None,
+                workflow_run: None,
             },
         };
         match self.threads.launch_decoded(launch, true).await {

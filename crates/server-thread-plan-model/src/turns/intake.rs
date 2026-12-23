@@ -40,6 +40,31 @@ pub struct Create {
     /// `toolOverrides`: an agent's launch hands the new thread its caller's tools.
     pub tool_overrides: Option<Value>,
     pub link_origin: Option<Value>,
+    /// `workflowRun`: the workflow step the thread is for. Nothing a client or an agent sends
+    /// decodes to one, so only the server's own workflows name it.
+    pub workflow_run: Option<WorkflowOrigin>,
+}
+
+/// `OrchestrationV2WorkflowOrigin`: the step of a workflow run a thread works for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowOrigin {
+    /// The server that carries out the run.
+    pub environment_id: String,
+    pub run_id: String,
+    /// The workflow's name.
+    pub workflow: String,
+    pub step: String,
+}
+
+impl WorkflowOrigin {
+    fn encode(&self) -> Value {
+        json!({
+            "environmentId": self.environment_id,
+            "runId": self.run_id,
+            "workflow": self.workflow,
+            "step": self.step,
+        })
+    }
 }
 
 /// `DispatchModeLimit`: the modes of the agent a command is sent for, which the thread it
@@ -370,6 +395,7 @@ pub fn decode_create(object: &Map<String, Value>) -> Result<Create, Undecoded> {
         creation_source: literal(object, "creationSource", SOURCES)?,
         tool_overrides: None,
         link_origin: None,
+        workflow_run: None,
     })
 }
 
@@ -411,13 +437,17 @@ pub fn create(exists: bool, thread_id: &str, create: &Create, now: i64) -> Resul
     if let Some(origin) = &create.link_origin {
         fields.push(("linkOrigin", origin.clone()));
     }
+    let mut lineage =
+        json!({ "parentThreadId": null, "relationshipToParent": null, "rootThreadId": thread_id });
+    if let Some(origin) = &create.workflow_run {
+        fields.push(("workflowRun", origin.encode()));
+        // Lists leave the thread out, and it opens from its run.
+        lineage["workflowStep"] = json!(true);
+    }
     fields.extend([
         ("activeProviderThreadId", Value::Null),
         ("pullRequests", json!([])),
-        (
-            "lineage",
-            json!({ "parentThreadId": null, "relationshipToParent": null, "rootThreadId": thread_id }),
-        ),
+        ("lineage", lineage),
         ("forkedFrom", Value::Null),
         ("createdAt", json!(now)),
         ("updatedAt", json!(now)),
