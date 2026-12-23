@@ -146,7 +146,7 @@ impl From<rusqlite::Error> for StoreError {
 }
 
 /// Why a column does not hold what this module reads from it.
-fn unreadable(what: String) -> FromSqlError {
+pub(super) fn unreadable(what: String) -> FromSqlError {
     FromSqlError::Other(what.into())
 }
 

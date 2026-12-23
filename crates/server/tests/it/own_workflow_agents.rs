@@ -1,5 +1,8 @@
 //! A workflow's agent steps in threads of their own, on an in-process provider: the threads they
 //! link to, the failures that pause a run, stopping one step's turn, and what a restart leaves.
+//! `worktrees` has the steps that work in worktrees of their run's own.
+
+mod worktrees;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -14,6 +17,7 @@ use tern_server_scheduled::workflows::agent::{AgentStep, AgentSteps, Environment
 use tern_server_scheduled::workflows::engine::{BuiltinSteps, Engine, Template, Templates};
 use tern_server_scheduled::workflows::plan::{Plan, Source, Target, Transition};
 use tern_server_scheduled::workflows::store::WorkflowStore;
+use tern_server_scheduled::workflows::workspace::Workspaces;
 use tern_server_scheduled::workflows::{
     NewRun, Outcome, Run, RunStatus, Step, StepKind, StepStatus, StepThread,
 };
@@ -40,6 +44,7 @@ fn plan(input: &Value) -> Result<Plan, String> {
             timeout_minutes: input
                 .get("minutes")
                 .map(|minutes| Source::Value(minutes.clone())),
+            worktree: None,
         }
         .plan(id)
     };
@@ -63,6 +68,7 @@ fn model(instance: &str, model: &str) -> Value {
 struct Server {
     own: Arc<Own>,
     engine: Arc<Engine>,
+    worktrees: Arc<Workspaces>,
     turns: UnboundedReceiver<Turn>,
 }
 
@@ -77,20 +83,27 @@ impl Server {
     fn with_steps(own: Arc<Own>, environment: EnvironmentId) -> Self {
         let turns = fake_provider::controlled(&own);
         let store = WorkflowStore::new(own.db.clone());
+        let worktrees = Workspaces::new(own.threads.clone(), store.clone());
         let steps = AgentSteps::new(
             own.threads.clone(),
             store.clone(),
+            worktrees.clone(),
             environment,
             Arc::new(BuiltinSteps),
         );
-        let templates = Templates::new(vec![Template {
-            workflow: WORKFLOW,
+        let template = |workflow, plan| Template {
+            workflow,
             version: 1,
             parameters: &[],
             plan,
-        }]);
+        };
+        let templates = Templates::new(vec![
+            template(WORKFLOW, plan),
+            template(worktrees::WORKFLOW, worktrees::plan),
+        ]);
         Self {
             engine: Engine::new(store, templates, Arc::new(steps)),
+            worktrees,
             own,
             turns,
         }
@@ -156,10 +169,14 @@ impl Server {
     }
 
     async fn run(&self, input: Value) -> TestResult<String> {
+        self.run_of(WORKFLOW, input).await
+    }
+
+    async fn run_of(&self, workflow: &str, input: Value) -> TestResult<String> {
         let (run, _) = self
             .engine
             .start(NewRun {
-                workflow: WORKFLOW.to_owned(),
+                workflow: workflow.to_owned(),
                 version: 1,
                 idempotency_key: "one".to_owned(),
                 title: "Second opinion".to_owned(),

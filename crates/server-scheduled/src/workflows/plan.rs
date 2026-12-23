@@ -17,6 +17,10 @@
 //! A step can take a place in named [`Pool`]s while it works, and a plan can limit how many agent
 //! steps of its template work at once; [`super::pools`] says who goes first.
 //!
+//! An agent step can work in a worktree the run owns ([`super::workspace`]) instead of the
+//! project's own folder. The plan only names it, and steps that name the same one share it, one
+//! after the other.
+//!
 //! An ask step puts a question to a person and goes on by the choice they make. Its transition
 //! names a step or an end for every choice, and one more for a question that ends unanswered,
 //! withdrawn or expired, so not answering never takes a path a choice takes.
@@ -24,8 +28,8 @@
 //! [`Plan::validate`] refuses a plan before any run starts from it: an unsupported format,
 //! duplicate ids, a reference to a step that does not exist, a cycle, a step no path reaches, a
 //! step that reads a step that may not have run before it, branches that are not independent or do
-//! not join, a step that would wait for a pool it already holds, or a question whose choices its
-//! transition does not each lead from.
+//! not join, a step that would wait for a pool it already holds, branches that would work in one
+//! worktree at the same time, or a question whose choices its transition does not each lead from.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -36,6 +40,9 @@ use super::{Outcome, RunStatus, StepKind};
 
 /// The plan format this version of tern carries out.
 pub const PLAN_FORMAT: u32 = 1;
+
+/// How long a worktree's name can be, which leaves room for the rest of its branch's.
+const WORKTREE_NAME_MAX: usize = 40;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
@@ -65,6 +72,9 @@ pub struct PlanStep {
     pub retryable: bool,
     /// The pools the step holds a place in while it works.
     pub pools: Vec<Pool>,
+    /// The run's worktree an agent step works in, by the plan's own name for it: lowercase
+    /// letters, digits and hyphens. `None` for the project's own folder.
+    pub worktree: Option<String>,
     /// The question an ask step puts to a person; `None` for every other kind.
     pub ask: Option<Ask>,
     pub next: Transition,
@@ -81,6 +91,7 @@ impl PlanStep {
             after: Vec::new(),
             retryable: false,
             pools: Vec::new(),
+            worktree: None,
             ask: None,
             next: Transition::To(Target::End(End::new(Ending::Completed))),
         }
@@ -116,6 +127,12 @@ impl PlanStep {
     /// Takes a place in the pool `name` while the step works, which at most `limit` steps do.
     pub fn pool(mut self, name: &str, limit: u32) -> Self {
         self.pools.push(Pool::new(name, limit));
+        self
+    }
+
+    /// Works in the run's worktree `name`, made when the first step that names it starts.
+    pub fn worktree(mut self, name: &str) -> Self {
+        self.worktree = Some(name.to_owned());
         self
     }
 
@@ -535,6 +552,18 @@ pub enum PlanError {
     PoolWhileAsking(String),
     /// The plan lets none of its agent steps work.
     NoAgents,
+    /// The step names a worktree by something else than its plain name.
+    BadWorktree {
+        step: String,
+        worktree: String,
+    },
+    /// Only an agent works in a worktree.
+    WorktreeWithoutAgent(String),
+    /// Branches that run at the same time would work in one worktree, and each other's changes.
+    WorktreeShared {
+        worktree: String,
+        steps: [String; 2],
+    },
     /// An ask step without its question, or a question on a step of another kind.
     QuestionKind(String),
     NoChoices(String),
@@ -623,6 +652,25 @@ impl fmt::Display for PlanError {
             Self::NoAgents => {
                 f.write_str("its limit of agent steps is 0, so none of them would ever start")
             }
+            Self::BadWorktree { step, worktree } => write!(
+                f,
+                "step {step} names its worktree {worktree:?}, but a name is at most \
+                 {WORKTREE_NAME_MAX} lowercase letters, digits and hyphens"
+            ),
+            Self::WorktreeWithoutAgent(step) => {
+                write!(
+                    f,
+                    "step {step} names a worktree, but only an agent step works in one"
+                )
+            }
+            Self::WorktreeShared {
+                worktree,
+                steps: [one, other],
+            } => write!(
+                f,
+                "steps {one} and {other} may run at the same time, so they cannot both work in the \
+                 worktree {worktree}"
+            ),
             Self::QuestionKind(step) => write!(
                 f,
                 "step {step} must be an ask step to carry a question, and an ask step needs one"
@@ -815,6 +863,7 @@ impl Plan {
             reads(&format!("step {id}'s input {}", input.name), &input.from)?;
         }
         check_pools(step)?;
+        check_worktree(step)?;
         if (step.kind == StepKind::Ask) != step.ask.is_some() {
             return Err(PlanError::QuestionKind(id.clone()));
         }
@@ -905,7 +954,7 @@ impl Plan {
                 paths.lead(&step.id, target, branch, &done)?;
             }
         }
-        Ok(())
+        paths.check_worktrees()
     }
 }
 
@@ -1026,6 +1075,39 @@ impl<'a> Paths<'a> {
         }
         Ok(())
     }
+
+    /// Checks that no two steps that can run at the same time work in one worktree.
+    fn check_worktrees(&self) -> Result<(), PlanError> {
+        let mut users: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (at, step) in self.steps.iter().enumerate() {
+            let Some(worktree) = &step.worktree else {
+                continue;
+            };
+            let users = users.entry(worktree).or_default();
+            if let Some(&other) = users.iter().find(|&&other| self.beside(at, other)) {
+                return Err(PlanError::WorktreeShared {
+                    worktree: worktree.clone(),
+                    steps: [other, at].map(|at| self.steps[at].id.clone()),
+                });
+            }
+            users.push(at);
+        }
+        Ok(())
+    }
+
+    /// Whether the steps are in different branches of one fork, wherever in them they are.
+    fn beside(&self, one: usize, other: usize) -> bool {
+        let others: HashMap<usize, usize> = self.branches(other).collect();
+        self.branches(one)
+            .any(|(fork, nth)| others.get(&fork).is_some_and(|&other| other != nth))
+    }
+
+    /// The branches the step is in, the innermost first.
+    fn branches(&self, step: usize) -> impl Iterator<Item = Branch> {
+        std::iter::successors(self.branch[step].flatten(), |&(fork, _)| {
+            self.forks[fork].within
+        })
+    }
 }
 
 /// The steps a transition or the plan's start leads to, and what an end reads.
@@ -1064,6 +1146,24 @@ fn check_pools(step: &PlanStep) -> Result<(), PlanError> {
         if !held.insert(name) {
             return Err(PlanError::PoolHeld { step, pool });
         }
+    }
+    Ok(())
+}
+
+/// A worktree's name goes into its branch's and its folder's, and never leads elsewhere.
+fn check_worktree(step: &PlanStep) -> Result<(), PlanError> {
+    let Some(worktree) = &step.worktree else {
+        return Ok(());
+    };
+    if step.kind != StepKind::Agent {
+        return Err(PlanError::WorktreeWithoutAgent(step.id.clone()));
+    }
+    let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+    if worktree.is_empty() || worktree.len() > WORKTREE_NAME_MAX || !worktree.bytes().all(plain) {
+        return Err(PlanError::BadWorktree {
+            step: step.id.clone(),
+            worktree: worktree.clone(),
+        });
     }
     Ok(())
 }
@@ -1345,6 +1445,96 @@ mod tests {
 
         let orphan = plan(vec![step("a"), step("b")]);
         assert_eq!(orphan.validate(), Err(PlanError::Unreachable("b".into())));
+    }
+
+    #[test]
+    fn only_steps_that_never_run_at_the_same_time_share_a_worktree() {
+        let work = |id: &str, worktree: &str, next: Transition| {
+            PlanStep::new(id, StepKind::Agent, "agent")
+                .worktree(worktree)
+                .then(next)
+        };
+        let end = || Transition::To(Target::End(End::new(Ending::Completed)));
+        // `first`, then `a` and `b1` with `b2` after it at the same time, then `last`.
+        let parallel = |a: &str, b1: &str, b2: &str| {
+            Plan::new(
+                Target::step("first"),
+                vec![
+                    work(
+                        "first",
+                        "shared",
+                        Transition::To(Target::fork(&["a", "b1"], "last")),
+                    ),
+                    work("a", a, to("last")),
+                    work("b1", b1, to("b2")),
+                    work("b2", b2, to("last")),
+                    work("last", "shared", end()),
+                ],
+            )
+        };
+        assert_eq!(parallel("shared", "b", "b").validate(), Ok(()));
+        let shared = |one: &str, other: &str| {
+            Err(PlanError::WorktreeShared {
+                worktree: "shared".into(),
+                steps: [one.into(), other.into()],
+            })
+        };
+        assert_eq!(
+            parallel("shared", "b", "shared").validate(),
+            shared("a", "b2")
+        );
+
+        // A fork inside a branch runs beside the other branch as well.
+        let mut nested = parallel("shared", "b", "b");
+        nested.steps[2].next = Transition::To(Target::fork(&["c", "d"], "b2"));
+        nested.steps.push(work("c", "c", to("b2")));
+        nested.steps.push(work("d", "d", to("b2")));
+        assert_eq!(nested.validate(), Ok(()));
+        nested.steps[6].worktree = Some("shared".into());
+        assert_eq!(nested.validate(), shared("a", "d"));
+
+        // Of two ways to go on, a run takes one.
+        let either = Plan::new(
+            Target::step("first"),
+            vec![
+                work(
+                    "first",
+                    "shared",
+                    Transition::Branch {
+                        on: "/again".into(),
+                        cases: vec![(json!(true), Target::step("a"))],
+                        otherwise: Target::step("b"),
+                    },
+                ),
+                work("a", "shared", end()),
+                work("b", "shared", end()),
+            ],
+        );
+        assert_eq!(either.validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_worktree_is_named_and_never_a_path() {
+        let named = |kind: StepKind, worktree: &str| {
+            plan(vec![PlanStep::new("a", kind, "work").worktree(worktree)]).validate()
+        };
+        assert_eq!(named(StepKind::Agent, "fix-2"), Ok(()));
+        let long = "a".repeat(WORKTREE_NAME_MAX + 1);
+        for path in [
+            "", "..", "../mine", "/tmp", r"C:\mine", "a/b", "빌드", "Fix", &long,
+        ] {
+            assert_eq!(
+                named(StepKind::Agent, path),
+                Err(PlanError::BadWorktree {
+                    step: "a".into(),
+                    worktree: path.into()
+                })
+            );
+        }
+        assert_eq!(
+            named(StepKind::Step, "fix"),
+            Err(PlanError::WorktreeWithoutAgent("a".into()))
+        );
     }
 
     #[test]

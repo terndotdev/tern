@@ -40,6 +40,7 @@ fn draft(_: &Value) -> Result<Plan, String> {
         interaction_mode: Source::Value(json!("default")),
         prompt: Source::input("/request"),
         timeout_minutes: None,
+        worktree: None,
     };
     Ok(Plan::new(
         Target::step("draft"),

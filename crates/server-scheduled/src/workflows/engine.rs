@@ -141,6 +141,8 @@ pub struct StepCall {
     pub attempt: u32,
     /// The step's inputs by name, each of the type the plan declares.
     pub input: Map<String, Value>,
+    /// The run's worktree the plan has the step work in.
+    pub worktree: Option<String>,
     /// The thread an earlier attempt worked in, where a retry goes on.
     pub thread: Option<StepThread>,
 }
@@ -915,6 +917,7 @@ impl Engine {
                 operation: step.operation.clone(),
                 attempt: record.map_or(0, |record| record.attempts),
                 input,
+                worktree: step.worktree.clone(),
                 thread: record.and_then(|record| record.thread.clone()),
             },
         };

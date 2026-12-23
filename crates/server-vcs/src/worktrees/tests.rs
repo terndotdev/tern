@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{Base, Project, Worktrees, is_temporary_branch};
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -24,7 +24,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 /// A repository with one commit on `main`, in a real folder (macOS's temp folder is a link).
-fn repository(root: &Path, name: &str) -> String {
+pub(super) fn repository(root: &Path, name: &str) -> String {
     let dir = root.join(name);
     std::fs::create_dir_all(&dir).unwrap();
     git(&dir, &["init", "-q", "-b", "main"]);
@@ -37,7 +37,7 @@ fn repository(root: &Path, name: &str) -> String {
         .to_string()
 }
 
-fn project(root: &str) -> Project<'_> {
+pub(super) fn project(root: &str) -> Project<'_> {
     Project {
         id: "p",
         title: "Main",

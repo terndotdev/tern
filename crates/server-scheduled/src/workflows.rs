@@ -12,7 +12,8 @@
 //!   up the runs a restart left unfinished from their checkpoints.
 //! - Branches run side by side, and [`pools`] limit how many steps work at once across every run:
 //!   a step without a place waits in line for one, which a restart keeps.
-//! - An agent step works in a regular thread of its own, which it links to ([`agent`]).
+//! - An agent step works in a regular thread of its own, which it links to ([`agent`]), in the
+//!   project's folder or in a worktree the run owns ([`workspace`]).
 //! - An ask step puts a question to a person, and the run waits for the answer, which a restart
 //!   keeps; [`questions`] lists, answers and withdraws them.
 //! - Clients follow and act on runs over their connection: [`requests`] checks and carries out what
@@ -30,6 +31,7 @@ pub mod questions;
 pub mod requests;
 pub mod store;
 mod views;
+pub mod workspace;
 
 use jiff::Timestamp;
 use serde_json::Value;
@@ -142,6 +144,22 @@ names! {
     }
 }
 
+names! {
+    /// What became of a worktree a run made ([`workspace`]).
+    WorktreeState {
+        /// It is being made, or was when the server stopped or Git failed.
+        Making => "making",
+        /// It is whole, and stays until a person removes it.
+        Kept => "kept",
+        /// Only part of it was made. It stays as it is, and the run made another instead.
+        Unfinished => "unfinished",
+        /// A person removed it, and its branch stays, which Git does not see merged.
+        BranchKept => "branch-kept",
+        /// A person removed it with its branch.
+        Removed => "removed",
+    }
+}
+
 /// The one thing a run is about (`WorkflowRunSubject`), such as an issue or a thread.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Subject {
@@ -249,4 +267,14 @@ pub struct Step {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Checkpoint {
     pub output: Value,
+}
+
+/// `text` ending as a sentence, so another can follow it.
+fn sentence(text: &str) -> String {
+    let text = text.trim();
+    if text.ends_with(['.', '!', '?', ')', ':']) {
+        text.to_owned()
+    } else {
+        format!("{text}.")
+    }
 }

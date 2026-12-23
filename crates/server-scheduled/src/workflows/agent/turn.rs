@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use tern_server_threads::turns::ids;
 
 use crate::outcome::{Ended, Followed, Missing, Run, followed, text};
+use crate::workflows::sentence;
 
 /// Where a step's turn stands. A run is the one to stop to stop the turn.
 #[derive(Debug, Clone, PartialEq)]
@@ -266,14 +267,4 @@ fn failure_reason(run: &Run, failure: Option<&Value>) -> String {
         said.unwrap_or_default(),
         reset.unwrap_or_default()
     )
-}
-
-/// `text` ending as a sentence, so another can follow it.
-pub(super) fn sentence(text: &str) -> String {
-    let text = text.trim();
-    if text.ends_with(['.', '!', '?', ')', ':']) {
-        text.to_owned()
-    } else {
-        format!("{text}.")
-    }
 }

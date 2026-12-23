@@ -112,7 +112,7 @@ impl Worktrees {
     }
 
     /// `branchExists`.
-    async fn branch_exists(&self, cwd: &str, name: &str) -> Result<bool> {
+    pub(super) async fn branch_exists(&self, cwd: &str, name: &str) -> Result<bool> {
         let reference = format!("refs/heads/{name}");
         self.verify_ref(
             Call::new(
