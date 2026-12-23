@@ -1,7 +1,8 @@
 //! The device views: the device tab and its setup, the device's screen in its
 //! frame, the Xcode tern reads simulator art from, the debug tab that mirrors
-//! another Mac app, where a screen's picture is drawn, and the player that
-//! floats a screen over the conversation or in a window of its own.
+//! another Mac app, where a screen's picture is drawn, the player that floats
+//! a screen over the conversation or in a window of its own, and the rows of
+//! the device settings (`settings`).
 
 #[cfg(target_os = "macos")]
 pub mod device_art;
@@ -17,5 +18,6 @@ pub mod place;
 #[cfg(target_os = "macos")]
 pub mod pop_out;
 pub mod prefs;
+pub mod settings;
 pub mod text;
 pub mod xcode;

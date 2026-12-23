@@ -112,6 +112,8 @@ pub struct Text {
     pub setting_mac_app_agents_keywords: &'static str,
     /// Why the setting waits: it is this Mac's server's.
     pub setting_mac_app_agents_elsewhere: &'static str,
+    /// Under a server setting until the server sends its settings.
+    pub setting_mac_app_agents_unknown: &'static str,
     pub xcode_automatic: &'static str,
     pub choose_ellipsis: &'static str,
     pub reset_to_automatic: &'static str,
@@ -506,6 +508,7 @@ static EN: Text = Text {
     setting_mac_app_agents_help: "Agents on this Mac can take pictures of the window the Mac app tab mirrors, and click and type in it. They reach no other window. Agents that start after it is on can use it, and turning it off stops them at once.",
     setting_mac_app_agents_keywords: "agent computer use mcp screenshot click type mac app window control",
     setting_mac_app_agents_elsewhere: "Connect to this Mac's server to change it.",
+    setting_mac_app_agents_unknown: "Shown once the server sends its settings.",
     xcode_automatic: "Automatic",
     choose_ellipsis: "Choose…",
     reset_to_automatic: "Reset to Automatic",
@@ -561,6 +564,7 @@ static KO: Text = Text {
     setting_mac_app_agents_help: "이 Mac의 에이전트가 Mac 앱 탭에 띄운 창을 캡처하고 클릭하거나 입력할 수 있어요. 다른 창에는 닿지 않아요. 켠 뒤에 시작한 에이전트부터 쓸 수 있어요. 끄면 바로 막혀요.",
     setting_mac_app_agents_keywords: "에이전트 컴퓨터 유즈 조작 클릭 입력 스크린샷 창 agent computer use mcp mac app",
     setting_mac_app_agents_elsewhere: "이 Mac의 서버에 연결하면 바꿀 수 있어요.",
+    setting_mac_app_agents_unknown: "서버에서 설정을 받으면 표시돼요.",
     xcode_automatic: "자동",
     choose_ellipsis: "선택…",
     reset_to_automatic: "자동으로 되돌리기",

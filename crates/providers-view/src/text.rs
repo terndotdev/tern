@@ -1317,6 +1317,16 @@ static KO_MODEL_PICKER: ModelPickerStrings = ModelPickerStrings {
 pub struct LimitsStrings {
     pub all_hidden: &'static str,
     pub order_save_failed: &'static str,
+    pub section: &'static str,
+    pub section_help: &'static str,
+    pub auto_resume: &'static str,
+    pub auto_resume_help: &'static str,
+    pub auto_resume_keywords: &'static str,
+    pub snooze: &'static str,
+    pub snooze_help: &'static str,
+    pub snooze_keywords: &'static str,
+    /// Under a server setting until the server sends its settings.
+    pub setting_unknown: &'static str,
     /// The menu item that opens a provider's usage page.
     pub usage_page_of: fn(&str) -> String,
     /// A provider's entry in the menu that chooses which show in the thread panel.
@@ -1355,6 +1365,15 @@ pub struct LimitsStrings {
 static EN_LIMITS: LimitsStrings = LimitsStrings {
     all_hidden: "Every agent is hidden. Right-click here to show them.",
     order_save_failed: "Could not save the usage limits order.",
+    section: "Usage limits",
+    section_help: "Choose what threads do when they reach a limit",
+    auto_resume: "Resume after usage limits",
+    auto_resume_help: "Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.",
+    auto_resume_keywords: "usage quota rate limit reset recover continue",
+    snooze: "Snooze until limits reset",
+    snooze_help: "Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset.",
+    snooze_keywords: "usage quota rate limit reset wake recover continue",
+    setting_unknown: "Shown once the server sends its settings.",
     usage_page_of: |name| format!("Open {name} Usage Page"),
     menu_item: |name| format!("{name} Usage"),
     needs_access: "Allow usage access to show this provider's limits.",
@@ -1404,6 +1423,15 @@ static EN_LIMITS: LimitsStrings = LimitsStrings {
 static KO_LIMITS: LimitsStrings = LimitsStrings {
     all_hidden: "모든 에이전트를 숨겼어요. 여기를 우클릭해서 다시 보이게 하세요.",
     order_save_failed: "사용량 한도를 표시할 순서를 저장하지 못했어요.",
+    section: "사용량 한도",
+    section_help: "한도에 도달한 스레드의 동작을 설정해요",
+    auto_resume: "사용량 한도 후 재개",
+    auto_resume_help: "사용량 한도가 초기화되면 스레드를 자동으로 다시 실행해요. 스레드마다 자동 재개를 취소할 수 있어요.",
+    auto_resume_keywords: "usage quota rate limit 사용량 한도 초기화 재개 계속",
+    snooze: "한도가 초기화될 때까지 미루기",
+    snooze_help: "사용량 한도가 초기화될 때까지 스레드를 미뤄요. 초기화 뒤 에이전트가 이어서 하게 하려면 자동 재개를 켜세요.",
+    snooze_keywords: "usage quota rate limit 사용량 한도 초기화 미루기 재개",
+    setting_unknown: "서버에서 설정을 받으면 표시돼요.",
     usage_page_of: |name| format!("{name} 사용량 페이지 열기"),
     menu_item: |name| format!("{name} 사용량"),
     needs_access: "한도를 보려면 사용량 접근을 허용하세요.",

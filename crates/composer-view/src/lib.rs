@@ -3,7 +3,7 @@
 //! `@`, `/` and `$` menu (`menu`) with its catalog, taking in files to attach
 //! (`intake`), the chips and web links in its text, browsing sent prompts
 //! (`history`), what it holds with the drafts of the places it is not on
-//! (`held`), and the composer's text. The thread view holds their state and
+//! (`held`), the rows of its settings (`settings`), and the composer's text. The thread view holds their state and
 //! acts on them through each module's `Host`; the queue draws in the
 //! conversation (see `docs/crates.md`).
 
@@ -17,6 +17,7 @@ pub mod history;
 pub mod intake;
 pub mod links;
 pub mod menu;
+pub mod settings;
 pub mod text;
 
 #[cfg(feature = "testing")]

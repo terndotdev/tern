@@ -139,6 +139,9 @@ pub struct Text {
     pub setting_follow_up_help: &'static str,
     pub setting_follow_up_shortcut_help: fn(&str) -> String,
     pub setting_follow_up_keywords: &'static str,
+    pub setting_continue_markdown_lists: &'static str,
+    pub setting_continue_markdown_lists_help: &'static str,
+    pub setting_continue_markdown_lists_keywords: &'static str,
     /// The two choices of what a message sent during a run does.
     pub follow_up_queue: &'static str,
     pub follow_up_steer: &'static str,
@@ -274,6 +277,9 @@ static EN: Text = Text {
     },
     setting_follow_up_shortcut_help: |shortcut| format!("You can also press {shortcut}."),
     setting_follow_up_keywords: "follow-up queue steer send run composer",
+    setting_continue_markdown_lists: "Continue Markdown lists",
+    setting_continue_markdown_lists_help: "Start the next numbered, bulleted or task item when you add a line at the end of a list item.",
+    setting_continue_markdown_lists_keywords: "list numbering bullet checkbox newline shift enter",
     follow_up_queue: "Queue",
     follow_up_steer: "Steer",
 };
@@ -398,6 +404,9 @@ static KO: Text = Text {
     },
     setting_follow_up_shortcut_help: |shortcut| format!("{shortcut} 키를 눌러도 돼요."),
     setting_follow_up_keywords: "follow-up queue steer 대기 지금 보내기 실행 입력창",
+    setting_continue_markdown_lists: "마크다운 목록 이어 쓰기",
+    setting_continue_markdown_lists_help: "입력창에서 목록 항목 끝에 줄을 바꾸면 다음 번호나 글머리 기호, 체크박스가 들어가요.",
+    setting_continue_markdown_lists_keywords: "번호 매기기 글머리 기호 할 일 체크박스 줄바꿈 markdown list newline shift enter",
     follow_up_queue: "끝나면 보내기",
     follow_up_steer: "지금 보내기",
 };

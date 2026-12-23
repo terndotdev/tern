@@ -1,0 +1,128 @@
+//! The device settings: the frame around a device's screen, whether a device
+//! floats over the conversation on its own, the Xcode tern reads simulator
+//! frames from, and whether agents may use the Mac app tab's window.
+
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::*;
+use gpui_kit::*;
+use tern_ui::look;
+
+use crate::prefs;
+use crate::text::t;
+use crate::xcode::{XcodeCheck, XcodeSetting, XcodeStatus};
+
+/// One setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    DeviceFrame,
+    AutoFloat,
+    Xcode,
+    /// Whether agents may use the Mac app tab's window, on macOS.
+    MacAppAgents,
+}
+
+/// Whether agents may use the Mac app tab's window, a setting of this Mac's
+/// server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacAppAgents {
+    /// Another server is on screen, so it cannot be changed here.
+    Elsewhere,
+    /// The server has not sent its settings yet.
+    Unknown,
+    Set(bool),
+}
+
+/// The settings [`prefs`] does not hold, and how to save a change to each.
+pub struct Settings<'a> {
+    pub xcode: &'a Entity<XcodeSetting>,
+    pub auto_float: bool,
+    pub mac_app_agents: MacAppAgents,
+    pub save_auto_float: fn(bool, &mut App),
+    /// The switch shows the change once the server confirms it.
+    pub save_mac_app_agents: fn(bool, &mut App),
+}
+
+impl Item {
+    /// The Devices section's settings on this platform, in the order it
+    /// lists them. Xcode, and the simulator frames tern reads from it, are
+    /// only on macOS.
+    pub fn in_section() -> Vec<Item> {
+        let mut items = vec![Item::DeviceFrame, Item::AutoFloat];
+        if cfg!(target_os = "macos") {
+            items.push(Item::Xcode);
+        }
+        items
+    }
+
+    /// A label, what the setting does, and words it is also found by.
+    pub fn texts(self, cx: &App) -> [&'static str; 3] {
+        let t = t(cx);
+        match self {
+            Item::DeviceFrame => [
+                t.setting_device_frame,
+                t.setting_device_frame_help,
+                t.setting_device_frame_keywords,
+            ],
+            Item::AutoFloat => [
+                t.setting_auto_float,
+                t.setting_auto_float_help,
+                t.setting_auto_float_keywords,
+            ],
+            Item::Xcode => [
+                t.setting_xcode,
+                t.setting_xcode_help,
+                t.setting_xcode_keywords,
+            ],
+            Item::MacAppAgents => [
+                t.setting_mac_app_agents,
+                t.setting_mac_app_agents_help,
+                t.setting_mac_app_agents_keywords,
+            ],
+        }
+    }
+}
+
+/// `item`'s row.
+pub fn row(item: Item, settings: &Settings, cx: &App) -> AnyElement {
+    let [label, mut help, _] = item.texts(cx);
+    let switch = |id: &'static str, on: bool, save: fn(bool, &mut App)| {
+        Switch::new(id)
+            .checked(on)
+            .on_change(move |on, _, cx| save(*on, cx))
+    };
+    let control = match item {
+        // The frame comes from Xcode, so it waits for one with frames.
+        Item::DeviceFrame => switch(
+            "device-frame",
+            prefs::get(cx).device_frame,
+            prefs::set_device_frame,
+        )
+        .disabled(!matches!(
+            cx.try_global::<XcodeStatus>(),
+            Some(XcodeStatus(Some(XcodeCheck::Found { .. })))
+        )),
+        Item::AutoFloat => switch("auto-float", settings.auto_float, settings.save_auto_float),
+        Item::Xcode => return settings.xcode.clone().into_any_element(),
+        Item::MacAppAgents => {
+            let set = match settings.mac_app_agents {
+                MacAppAgents::Elsewhere => {
+                    help = t(cx).setting_mac_app_agents_elsewhere;
+                    None
+                }
+                MacAppAgents::Unknown => {
+                    help = t(cx).setting_mac_app_agents_unknown;
+                    None
+                }
+                MacAppAgents::Set(on) => Some(on),
+            };
+            switch(
+                "mac-app-agents",
+                set == Some(true),
+                settings.save_mac_app_agents,
+            )
+            .disabled(set.is_none())
+        }
+    };
+    let help = look::with_code(help, cx);
+    look::setting_row(label, Some(help), control.into_any_element(), cx)
+}
