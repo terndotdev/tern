@@ -27,17 +27,21 @@ pub(super) struct Start {
     pub base_ref_name: String,
 }
 
-/// `buildTemporaryWorktreeBranchName`, or under the static naming the project's settings choose
-/// (`branchNamingMode`, `branchNamePrefix`), the same token under their prefix.
+/// `buildTemporaryWorktreeBranchName`.
 pub(super) fn temporary_branch(settings: &Value, project_id: &str) -> String {
-    let token: String = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
-    let branch = format!("tern/{token}");
+    let token = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    prefixed_branch(settings, project_id, token)
+}
+
+/// `tern/<name>`, or under the static naming the project's settings choose (`branchNamingMode`,
+/// `branchNamePrefix`), the same name under their prefix.
+pub(super) fn prefixed_branch(settings: &Value, project_id: &str, name: &str) -> String {
     if project_setting(settings, project_id, "branchNamingMode") != "static" {
-        return branch;
+        return format!("tern/{name}");
     }
     let prefix = project_setting(settings, project_id, "branchNamePrefix");
     let naming = json!({ "mode": "static", "prefix": prefix });
-    tern_server_text_generation::generated_branch_name(&token, &naming)
+    tern_server_text_generation::generated_branch_name(name, &naming)
 }
 
 /// `flattenTemporaryWorktreeBranchName`: `tern-<token>`, since a `tern` branch blocks
@@ -67,18 +71,11 @@ impl Worktrees {
         };
 
         let start = self.resolve_start(cwd, base).await?;
-        if temporary || is_temporary_branch(&branch) {
-            let parts: Vec<&str> = branch.split('/').collect();
-            for depth in 1..parts.len() {
-                let parent = format!("refs/heads/{}", parts[..depth].join("/"));
-                if self.has_commit(cwd, &parent).await? {
-                    branch = match temporary {
-                        true => branch.replace('/', "-"),
-                        false => flatten_temporary(&branch),
-                    };
-                    break;
-                }
-            }
+        if (temporary || is_temporary_branch(&branch)) && self.has_parent(cwd, &branch).await? {
+            branch = match temporary {
+                true => branch.replace('/', "-"),
+                false => flatten_temporary(&branch),
+            };
         }
 
         let path = self
@@ -100,6 +97,17 @@ impl Worktrees {
             branch,
             temporary,
         })
+    }
+
+    /// Whether a branch is named as a folder of `branch`, which Git then cannot create.
+    pub(super) async fn has_parent(&self, cwd: &str, branch: &str) -> Result<bool> {
+        for (at, _) in branch.match_indices('/') {
+            let parent = format!("refs/heads/{}", &branch[..at]);
+            if self.has_commit(cwd, &parent).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(super) async fn resolve_start(&self, cwd: &str, base: &Base<'_>) -> Result<Start> {

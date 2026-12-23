@@ -24,6 +24,15 @@ struct BranchBase {
     branch_name: String,
 }
 
+/// How a worktree's files are checked out and what its branch records, read before anything is made.
+pub(super) struct Checkout {
+    /// `checkout.workers` as a config argument.
+    workers: String,
+    /// The sparse patterns of the start ref's project file; `None` for every file.
+    sparse: Option<String>,
+    base: Option<BranchBase>,
+}
+
 pub(super) struct TaskDestination<'a> {
     pub path: &'a str,
     /// The outer rollback must keep this path and any checkout containing it when Git
@@ -122,11 +131,7 @@ impl Worktrees {
         settings: &Value,
     ) -> Result<String> {
         const OPERATION: &str = "GitVcsDriver.createWorktree";
-        let Start {
-            start_ref,
-            base_ref_name,
-        } = start;
-        let start_ref = start_ref.as_str();
+        let start_ref = start.start_ref.as_str();
         for name in [start_ref, new_branch] {
             if name != "-" && name.starts_with('-') {
                 return Err(Error::git(
@@ -147,16 +152,7 @@ impl Worktrees {
             }
         };
         // Read before the branch exists, so a missing pattern file leaves nothing behind.
-        let sparse = self.sparse_patterns(cwd, start_ref).await?;
-
-        let (workers, base) = tokio::join!(self.config_value(cwd, "checkout.workers"), async {
-            match base_ref_name.is_empty() {
-                true => Ok(None),
-                false => self.branch_base(cwd, base_ref_name).await,
-            }
-        },);
-        let workers = format!("checkout.workers={}", workers?.as_deref().unwrap_or("0"));
-        let base = base?;
+        let checkout = self.read_checkout(cwd, start).await?;
         if !exists {
             self.create_branch_at(cwd, new_branch, start_ref).await?;
         }
@@ -166,7 +162,7 @@ impl Worktrees {
             NO_TIMEOUT
         };
         if let Err(error) = self
-            .check_out(cwd, &path, new_branch, &workers, sparse.as_deref(), timeout)
+            .check_out(cwd, &path, new_branch, &checkout, timeout, task.is_none())
             .await
         {
             // Its branch goes too. A failed hook keeps its worktree, as Git does and upstream keeps
@@ -188,22 +184,47 @@ impl Worktrees {
             return Err(error);
         }
 
-        self.init_submodules(project_id, &path, settings, timeout)
+        self.complete_files(project_id, &path, settings, timeout)
             .await;
-        if let Err(error) = self.refresh_index(&path).await {
+        self.record_base(cwd, new_branch, &checkout).await;
+        Ok(path)
+    }
+
+    /// What checking out `start` needs, read without making anything.
+    pub(super) async fn read_checkout(&self, cwd: &str, start: &Start) -> Result<Checkout> {
+        let sparse = self.sparse_patterns(cwd, &start.start_ref).await?;
+        let (workers, base) = tokio::join!(self.config_value(cwd, "checkout.workers"), async {
+            match start.base_ref_name.is_empty() {
+                true => Ok(None),
+                false => self.branch_base(cwd, &start.base_ref_name).await,
+            }
+        });
+        Ok(Checkout {
+            workers: format!("checkout.workers={}", workers?.as_deref().unwrap_or("0")),
+            sparse,
+            base: base?,
+        })
+    }
+
+    /// What follows a new worktree's checkout: its submodules, and an index Git need not read
+    /// its files again for. It can run again on a worktree whose creation was cut short here.
+    pub(super) async fn complete_files(
+        &self,
+        project_id: &str,
+        path: &str,
+        settings: &Value,
+        timeout: Duration,
+    ) {
+        self.init_submodules(project_id, path, settings, timeout)
+            .await;
+        if let Err(error) = self.refresh_index(path).await {
             tracing::warn!(error = %error.message, "worktree index refresh failed; Git keeps re-reading its files until the index is rewritten");
         }
-        if let Some(base) = base
-            && let Err(error) = self.record_base(cwd, new_branch, &base).await
-        {
-            tracing::warn!(error = %error.message, "worktree base-ref configuration failed; using base-branch fallback");
-        }
-        Ok(path)
     }
 
     /// A tracked subfolder is a monorepo package; an untracked one only sits inside the
     /// repository, which has no worktree of it to make.
-    async fn refuse_untracked_folder(&self, cwd: &str) -> Result<()> {
+    pub(super) async fn refuse_untracked_folder(&self, cwd: &str) -> Result<()> {
         let quick = Duration::from_secs(5);
         let prefix = self
             .stdout(
@@ -247,7 +268,7 @@ impl Worktrees {
 
     /// `<worktrees folder>/<repository folder>/<folder name>`, with a numbered suffix while a
     /// folder an earlier worktree left is in the way.
-    async fn worktree_path(
+    pub(super) async fn worktree_path(
         &self,
         cwd: &str,
         branch: &str,
@@ -358,7 +379,12 @@ impl Worktrees {
 
     /// `createBranchAt`: the branch without tracking, then tracking recorded by a write that
     /// retries when the start point is a remote's branch.
-    async fn create_branch_at(&self, cwd: &str, branch: &str, start_point: &str) -> Result<()> {
+    pub(super) async fn create_branch_at(
+        &self,
+        cwd: &str,
+        branch: &str,
+        start_point: &str,
+    ) -> Result<()> {
         const OPERATION: &str = "GitVcsDriver.createWorktree.createBranch";
         // `git branch` does not read a lone - as the previous checkout.
         let start_point = super::check::revision(start_point);
@@ -455,16 +481,19 @@ impl Worktrees {
     }
 
     /// `git worktree add` on the new branch, then the sparse checkout when there are patterns;
-    /// a worktree whose sparse checkout fails is removed.
-    async fn check_out(
+    /// with `undo`, a worktree whose sparse checkout fails is removed.
+    pub(super) async fn check_out(
         &self,
         cwd: &str,
         path: &str,
         branch: &str,
-        workers: &str,
-        sparse: Option<&str>,
+        checkout: &Checkout,
         timeout: Duration,
+        undo: bool,
     ) -> Result<()> {
+        let Checkout {
+            workers, sparse, ..
+        } = checkout;
         let mut args = vec!["-c", workers, "worktree", "add"];
         if sparse.is_some() {
             args.push("--no-checkout");
@@ -507,7 +536,7 @@ impl Worktrees {
         }
         .await;
         if let Err(error) = checked_out {
-            if timeout == NO_TIMEOUT {
+            if undo {
                 let _ = self.remove_worktree(cwd, path).await;
             }
             return Err(error);
@@ -515,15 +544,22 @@ impl Worktrees {
         Ok(())
     }
 
-    /// The branch records its base for the Git actions, and the remote ref it came from.
-    async fn record_base(&self, cwd: &str, branch: &str, base: &BranchBase) -> Result<()> {
-        let key = format!("branch.{branch}.tern-merge-base");
-        self.write_config(cwd, &key, &base.branch_name).await?;
-        if base.base_ref.starts_with("refs/remotes/") {
-            let key = format!("branch.{branch}.tern-merge-base-ref");
-            self.write_config(cwd, &key, &base.base_ref).await?;
+    /// The branch records its base for the Git actions, and the remote ref it came from. They
+    /// go without it when it cannot be written.
+    pub(super) async fn record_base(&self, cwd: &str, branch: &str, checkout: &Checkout) {
+        let Some(base) = &checkout.base else { return };
+        let recorded = async {
+            let key = format!("branch.{branch}.tern-merge-base");
+            self.write_config(cwd, &key, &base.branch_name).await?;
+            if base.base_ref.starts_with("refs/remotes/") {
+                let key = format!("branch.{branch}.tern-merge-base-ref");
+                self.write_config(cwd, &key, &base.base_ref).await?;
+            }
+            Ok::<_, Error>(())
+        };
+        if let Err(error) = recorded.await {
+            tracing::warn!(error = %error.message, "worktree base-ref configuration failed; using base-branch fallback");
         }
-        Ok(())
     }
 
     /// `refreshNewWorktreeIndex`: a checkout stamps its files in the second it writes the index,
