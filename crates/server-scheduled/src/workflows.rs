@@ -92,14 +92,6 @@ impl RunStatus {
 }
 
 names! {
-    /// What a run that has not ended is doing, when it is not paused.
-    Activity {
-        Running => "running",
-        Waiting => "waiting",
-    }
-}
-
-names! {
     /// How a run ended (`runEnded`'s statuses).
     Outcome {
         Completed => "completed",

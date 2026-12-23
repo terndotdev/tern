@@ -404,14 +404,6 @@ impl WorkflowStore {
                         at,
                     ])?;
             }
-            // Said once: a run that already waits for the question keeps when it last changed.
-            transaction
-                .prepare_cached(
-                    "UPDATE workflow_runs SET status = 'waiting', detail = ?2, updated_at = ?3 \
-                     WHERE run_id = ?1 AND status != 'paused' \
-                       AND NOT (status = 'waiting' AND detail IS ?2)",
-                )?
-                .execute(params![run_id, format!("question {step}"), at])?;
             Ok(true)
         })
     }
@@ -607,13 +599,6 @@ impl WorkflowStore {
             transaction
                 .prepare_cached("DELETE FROM workflow_waits WHERE run_id = ?1 AND name = ?2")?
                 .execute([run_id, step])?;
-            // The run goes on; one paused meanwhile goes on once it is resumed.
-            transaction
-                .prepare_cached(
-                    "UPDATE workflow_runs SET status = 'running', detail = NULL, updated_at = ?2 \
-                     WHERE run_id = ?1 AND status = 'waiting'",
-                )?
-                .execute(params![run_id, at])?;
             Ok(output)
         })
     }

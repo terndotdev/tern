@@ -36,9 +36,7 @@ use tokio::sync::Notify;
 use super::plan::{Ask, End, Plan, PlanError, PlanStep, Target};
 use super::questions::{self, Answer, Question, QuestionError, Respondent};
 use super::store::{StoreError, WorkflowStore};
-use super::{
-    Activity, NewRun, Outcome, Run, RunStatus, RunSummary, Step, StepKind, StepStatus, StepThread,
-};
+use super::{NewRun, Outcome, Run, RunStatus, RunSummary, Step, StepKind, StepStatus, StepThread};
 
 /// How long a run paused by a failing retryable step rests before it is resumed by itself, per
 /// pause in a row: upstream's `DEFAULT_RESUME_AFTER`.
@@ -758,20 +756,10 @@ impl Engine {
             }
         }
 
-        let (activity, detail) = match step.kind {
-            StepKind::Agent => (Activity::Waiting, Some(format!("agent {}", step.id))),
-            _ => (Activity::Running, None),
-        };
         let (id, name, kind) = (run_id.to_owned(), step.id.clone(), step.kind);
         let attempt = self
             .store
-            .blocking(move |store| {
-                if !store.run_status(&id, activity, detail.as_deref())? {
-                    // Paused meanwhile.
-                    return Ok(None);
-                }
-                store.step_started(&id, &name, kind).map(Some)
-            })
+            .blocking(move |store| store.step_begun(&id, &name, kind))
             .await?;
         let Some(attempt) = attempt else {
             return Ok(false);
