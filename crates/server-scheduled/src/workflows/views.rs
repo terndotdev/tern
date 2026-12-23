@@ -133,6 +133,7 @@ impl Engine {
                 .into_iter()
                 .map(|record| step(record, &outputs))
                 .collect(),
+            worktrees: Vec::new(),
             result: result.map(shown),
         })
     }

@@ -138,6 +138,7 @@ export type ProtocolMethods = {
   "workflows.cancel": { input: workflow$WorkflowCancelInput; result: void; };
   "workflows.history": { input: workflow$WorkflowHistoryInput; result: workflow$WorkflowHistoryPage; };
   "workflows.plan": { input: workflow$WorkflowPlanInput; result: workflow$WorkflowPlan; };
+  "workflows.removeWorktree": { input: workflow$WorkflowWorktreeRef; result: workflow$WorkflowWorktree; };
   "workflows.resume": { input: workflow$WorkflowRunRef; result: workflow$WorkflowResumeResult; };
   "workflows.start": { input: workflow$WorkflowStartInput; result: workflow$WorkflowStartResult; };
   "workflows.subscribe": { input: void; result: workflow$WorkflowRunsSnapshot; };
@@ -2315,7 +2316,7 @@ export type workflow$WorkflowDecision = {
   "at": string;
 };
 export type workflow$WorkflowDecisionOutcome = "answered" | "withdrawn" | "expired" | "unknown";
-export type workflow$WorkflowErrorReason = "off" | "invalid" | "not_found" | "ended" | "stale" | "decided" | "failed" | "unknown";
+export type workflow$WorkflowErrorReason = "off" | "invalid" | "not_found" | "ended" | "stale" | "decided" | "kept" | "failed" | "unknown";
 export type workflow$WorkflowHistoryCursor = { "endedAt": string; "runId": ids$WorkflowRunId; };
 export type workflow$WorkflowHistoryInput = { "before"?: workflow$WorkflowHistoryCursor; };
 export type workflow$WorkflowHistoryPage = {
@@ -2390,6 +2391,7 @@ export type workflow$WorkflowRunDetail = {
   "run": workflow$WorkflowRun;
   "plan": workflow$WorkflowPlan | null;
   "steps": Array<workflow$WorkflowStep>;
+  "worktrees": Array<workflow$WorkflowWorktree>;
   "result": JsonValue | null;
 };
 export type workflow$WorkflowRunRef = { "runId": ids$WorkflowRunId; };
@@ -2440,3 +2442,15 @@ export type workflow$WorkflowWithdrawInput = {
   "questionId": ids$WorkflowQuestionId;
   "reason"?: string;
 };
+export type workflow$WorkflowWorktree = {
+  "key": string;
+  "state": workflow$WorkflowWorktreeState;
+  "projectId": ids$ProjectId;
+  "path": string;
+  "branch": string;
+  "baseRef": string;
+  "baseCommit": string;
+  "steps": Array<string>;
+};
+export type workflow$WorkflowWorktreeRef = { "runId": ids$WorkflowRunId; "key": string; };
+export type workflow$WorkflowWorktreeState = "making" | "kept" | "unfinished" | "branch_kept" | "removed" | "unknown";
