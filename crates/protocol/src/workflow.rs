@@ -1,10 +1,11 @@
 //! Workflows: runs of several steps built from the server's own templates, the
-//! questions they put to a person, and what a client may do with them.
+//! questions they put to a person, what starts them on a schedule, and what a
+//! client may do with them.
 //!
 //! Methods and fields named as in `upstream/packages/contracts/src/workflow.ts`
 //! mean the same there. tern adds the methods that start and plan a run,
-//! withdraw a question, page through the runs that have ended, follow one run
-//! and remove a worktree it made.
+//! withdraw a question, page through the runs that have ended, follow one run,
+//! remove a worktree it made, and save what starts runs on a schedule.
 //!
 //! - A client names a template and its inputs, and never sends a plan, a path
 //!   or a command: the server builds every plan from its own templates.
@@ -22,6 +23,15 @@ use serde_json::{Map, Value};
 
 use crate::ids::{ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId};
 use crate::shell::ModelSelection;
+
+pub use triggers::{
+    DELETE_WORKFLOW_TRIGGER, MAX_WORKFLOW_INTERVAL_MS, SAVE_WORKFLOW_TRIGGER,
+    SET_WORKFLOW_TRIGGER_ENABLED, SUBSCRIBE_WORKFLOW_TRIGGERS, WorkflowSkipReason,
+    WorkflowSkippedOccurrence, WorkflowTrigger, WorkflowTriggerRef, WorkflowTriggerRun,
+    WorkflowTriggerSaveInput, WorkflowTriggerSwitchInput, WorkflowTriggersSnapshot,
+};
+
+mod triggers;
 
 /// Streams [`WorkflowRunsSnapshot`]s, a whole one each time it changes.
 pub const SUBSCRIBE_WORKFLOWS: &str = "workflows.subscribe";
@@ -565,12 +575,13 @@ pub enum WorkflowErrorReason {
     /// The request cannot be done as it was made, such as an input that is
     /// missing, too long or not the template's.
     Invalid,
-    /// The template, the project, the provider, the run or its worktree is not
-    /// on the server.
+    /// The template, the project, the provider, the run, its worktree or the
+    /// trigger is not on the server.
     NotFound,
     /// The run has ended, so it cannot change.
     Ended,
-    /// The question was asked again since the client read it.
+    /// The question was asked again, or the trigger was changed, since the
+    /// client read it.
     Stale,
     /// The question was decided already; [`WorkflowRequestError::decision`]
     /// says how.
