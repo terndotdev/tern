@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
+use tern_core::paths;
 use tern_protocol::ids::{RunId, TurnItemId};
 use tern_protocol::thread::{Run, RunStatus};
 
@@ -655,7 +656,7 @@ pub fn program(command: &str) -> Option<String> {
         .split_whitespace()
         .find(|word| !word.contains('=') || word.starts_with('-'))
         .map(|word| word.trim_matches(|c| c == '"' || c == '\''))
-        .map(|word| word.rsplit('/').next().unwrap_or(word).to_owned())
+        .map(|word| program_name(word).to_owned())
         .filter(|word| {
             !word.is_empty()
                 && word
@@ -664,20 +665,58 @@ pub fn program(command: &str) -> Option<String> {
         })
 }
 
+/// The name of the program at `path`. Windows writes it with `.exe`, in any case.
+fn program_name(path: &str) -> &str {
+    let name = paths::name(path).unwrap_or(path);
+    match name.len().checked_sub(".exe".len()) {
+        Some(end) if name.is_char_boundary(end) && name[end..].eq_ignore_ascii_case(".exe") => {
+            &name[..end]
+        }
+        _ => name,
+    }
+}
+
+/// The script a provider runs in the shell `command` starts, still quoted, or
+/// `None` where it is no shell's.
+fn wrapped_script(command: &str) -> Option<&str> {
+    let (shell, mut rest) = match command.strip_prefix(['"', '\'']) {
+        // Windows keeps programs in `C:\Program Files`.
+        Some(quoted) => quoted.split_once(command.chars().next()?)?,
+        None => command.split_once(char::is_whitespace)?,
+    };
+    let shell = program_name(shell).to_ascii_lowercase();
+    loop {
+        let (written, after) = rest.trim_start().split_once(char::is_whitespace)?;
+        // The shells of Windows take a flag in any case; `bash -C` is no `-c`.
+        let flag = written.to_ascii_lowercase();
+        let (script, goes_on) = match shell.as_str() {
+            "sh" | "bash" | "zsh" | "fish" | "dash" => {
+                (matches!(written, "-c" | "-lc" | "-ic" | "-lic"), false)
+            }
+            "pwsh" | "powershell" => (
+                matches!(&*flag, "-command" | "-c"),
+                matches!(&*flag, "-nologo" | "-noprofile" | "-noninteractive"),
+            ),
+            "cmd" => (flag == "/c", matches!(&*flag, "/d" | "/s")),
+            _ => (false, false),
+        };
+        if script {
+            return Some(after.trim());
+        }
+        if !goes_on {
+            return None;
+        }
+        rest = after;
+    }
+}
+
 /// A command as the user would type it, without the shell a provider wraps
 /// it in, such as `bash -lc '…'`, as upstream's `commandDisplayText`.
 pub fn display_command(command: &str) -> String {
     let trimmed = command.trim();
-    let mut words = trimmed.splitn(3, char::is_whitespace);
-    let (Some(shell), Some(flag), Some(script)) = (words.next(), words.next(), words.next()) else {
+    let Some(script) = wrapped_script(trimmed) else {
         return trimmed.to_owned();
     };
-    let shell = shell.rsplit('/').next().unwrap_or(shell);
-    let shells = ["sh", "bash", "zsh", "fish", "dash"];
-    if !shells.contains(&shell) || !matches!(flag, "-c" | "-lc" | "-ic" | "-lic") {
-        return trimmed.to_owned();
-    }
-    let script = script.trim();
     for quote in ['\'', '"'] {
         if let Some(inner) = script
             .strip_prefix(quote)
@@ -1668,5 +1707,22 @@ mod tests {
         assert_eq!(program("zsh -lc 'npm run build'").as_deref(), Some("npm"));
         assert_eq!(display_command("bash -lc \"ls -la\""), "ls -la");
         assert_eq!(display_command("echo 'a' && ls"), "echo 'a' && ls");
+        for shell in [
+            r"'C:\Program Files\PowerShell\7\pwsh.exe' -Command",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -Command",
+            "cmd.exe /d /s /c",
+        ] {
+            let command = format!("{shell} \"cargo.exe test\"");
+            assert_eq!(display_command(&command), "cargo.exe test");
+            assert_eq!(program(&command).as_deref(), Some("cargo"));
+        }
+        for kept in [
+            "pwsh -File 'a.ps1'",
+            "'pwsh -c ls'",
+            "bash -l -c 'ls'",
+            "bash -C 'a.sh'",
+        ] {
+            assert_eq!(display_command(kept), kept);
+        }
     }
 }
