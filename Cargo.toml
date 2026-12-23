@@ -91,6 +91,7 @@ tern-server-provider = { path = "crates/server-provider" }
 tern-server-providers = { path = "crates/server-providers" }
 tern-server-scheduled = { path = "crates/server-scheduled" }
 tern-server-settings-secrets = { path = "crates/server-settings-secrets" }
+tern-server-stand-ins = { path = "crates/server-stand-ins" }
 tern-server-store = { path = "crates/server-store" }
 tern-server-terminals = { path = "crates/server-terminals" }
 tern-server-text-generation = { path = "crates/server-text-generation" }
