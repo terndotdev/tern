@@ -3,13 +3,12 @@
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, DirBuilder, Metadata};
+use std::fs::{self, Metadata};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use rustix::process::geteuid;
+use tern_server_paths::{access, links};
 use tern_server_provider::instance_environment::expand_home_path;
 use tokio::sync::Mutex;
 
@@ -41,6 +40,10 @@ pub enum Error {
     Auth,
     #[error("A Codex shadow home entry is already in use. Check the home or stop Codex and retry.")]
     Conflict,
+    #[error(
+        "Windows shares the files of a Codex home between accounts only in Developer Mode. Turn it on in Windows Settings and retry."
+    )]
+    DeveloperMode,
     #[error("Could not prepare the managed Codex home.")]
     Io(#[from] io::Error),
 }
@@ -79,17 +82,14 @@ impl ManagedHomes {
         }
         let home = home.trim();
         let shadow = shadow.trim();
-        let shared = if home.is_empty() {
-            self.home.join(".codex")
-        } else {
-            self.resolve(home)
-        };
+        let shared = self.shared(home);
         let effective = if !shadow.is_empty() {
             Some(self.resolve(shadow))
         } else if instance != "codex" {
             Some(
                 self.state_dir
-                    .join("providers/codex")
+                    .join("providers")
+                    .join("codex")
                     .join(instance)
                     .join("shadow"),
             )
@@ -110,6 +110,14 @@ impl ManagedHomes {
         })
         .await
         .map_err(io::Error::other)?
+    }
+
+    /// The home every instance configured with `home` shares.
+    pub fn shared(&self, home: &str) -> PathBuf {
+        match home.trim() {
+            "" => self.home.join(".codex"),
+            home => self.resolve(home),
+        }
     }
 
     fn resolve(&self, config: &str) -> PathBuf {
@@ -137,8 +145,23 @@ fn normalize(path: PathBuf) -> PathBuf {
 }
 
 fn create_directory(path: &Path) -> Result<(), Error> {
-    DirBuilder::new().recursive(true).mode(0o700).create(path)?;
-    Ok(())
+    Ok(access::make_private_all(path)?)
+}
+
+/// Where Codex is to keep its databases (`CODEX_SQLITE_HOME`) when it runs on `home`, which links
+/// to `shared`, if it does not find them there by itself.
+///
+/// SQLite keeps a log beside the name a database was opened by, and follows a link to a file only
+/// on Unix. On Windows two homes with links to one database would each write a log for it, and
+/// lose what is in it. So there it is not linked, and every home is told where it is.
+pub(crate) fn database_home<'a>(shared: &'a Path, home: &Path) -> Option<&'a Path> {
+    (cfg!(windows) && shared != home).then_some(shared)
+}
+
+fn is_linked(name: &OsStr) -> bool {
+    !matches_name(name, PRIVATE_ENTRIES)
+        && !matches_name(name, LOCAL_ENTRIES)
+        && !(cfg!(windows) && name.to_string_lossy().contains(".sqlite"))
 }
 
 /// Links `effective` to `shared`, keeping its own sign-in. Existing instances with a shadow home
@@ -149,8 +172,8 @@ pub(crate) fn materialize(shared: &Path, effective: &Path) -> Result<(), Error> 
     }
     create_directory(shared)?;
     create_directory(effective)?;
-    let shared = fs::canonicalize(shared)?;
-    let effective = fs::canonicalize(effective)?;
+    let shared = tern_server_paths::canonicalize(shared)?;
+    let effective = tern_server_paths::canonicalize(effective)?;
     if shared == effective {
         return Err(Error::Overlap);
     }
@@ -164,14 +187,18 @@ pub(crate) fn materialize(shared: &Path, effective: &Path) -> Result<(), Error> 
     }) {
         return Err(Error::Overlap);
     }
-    let info = fs::symlink_metadata(&effective)?;
-    if info.uid() != geteuid().as_raw() || info.mode() & 0o022 != 0 {
+    if !access::is_users_own(&access::open(&effective)?)? {
         return Err(Error::Auth);
     }
-    if let Some(auth) = metadata(&effective.join("auth.json"))?
-        && (!auth.is_file() || auth.uid() != info.uid() || auth.nlink() != 1)
-    {
-        return Err(Error::Auth);
+    let auth = effective.join("auth.json");
+    if let Some(info) = metadata(&auth)? {
+        if !info.is_file() {
+            return Err(Error::Auth);
+        }
+        let auth = access::open(&auth)?;
+        if !access::is_owned(&auth)? || access::names(&auth)? != 1 {
+            return Err(Error::Auth);
+        }
     }
 
     let mut entries: BTreeSet<OsString> = SHARED_DIRECTORIES.iter().map(OsString::from).collect();
@@ -180,10 +207,7 @@ pub(crate) fn materialize(shared: &Path, effective: &Path) -> Result<(), Error> 
     }
     for entry in fs::read_dir(&shared)? {
         let name = entry?.file_name();
-        if nested != Some(name.as_os_str())
-            && !matches_name(&name, PRIVATE_ENTRIES)
-            && !matches_name(&name, LOCAL_ENTRIES)
-        {
+        if nested != Some(name.as_os_str()) && is_linked(&name) {
             entries.insert(name);
         }
     }
@@ -191,7 +215,7 @@ pub(crate) fn materialize(shared: &Path, effective: &Path) -> Result<(), Error> 
     for name in &PRIVATE_ENTRIES[1..] {
         let private = effective.join(name);
         if metadata(&private)?.is_some_and(|info| info.is_symlink()) {
-            fs::remove_file(private)?;
+            links::remove(&private)?;
         }
     }
     for entry in entries {
@@ -228,11 +252,11 @@ fn link(name: &OsStr, shared: &Path, effective: &Path) -> Result<(), Error> {
     let destination = effective.join(name);
     if let Some(existing) = metadata(&destination)? {
         if existing.is_symlink() {
-            let actual = fs::read_link(&destination)?;
+            let actual = tern_server_paths::plain(fs::read_link(&destination)?);
             if normalize(effective.join(actual)) == target {
                 return Ok(());
             }
-            fs::remove_file(&destination)?;
+            links::remove(&destination)?;
         } else if existing.is_dir() && name == "thread-writer-locks" {
             // Codex deletes a thread lock on release, so one left may still guard a live writer:
             // keep the local directory until a later setup finds none (`CodexHomeLayout.ts`).
@@ -256,8 +280,13 @@ fn link(name: &OsStr, shared: &Path, effective: &Path) -> Result<(), Error> {
             return Err(Error::Conflict);
         }
     }
-    symlink(target, destination)?;
-    Ok(())
+    links::make_lasting(&target, &destination).map_err(|error| {
+        if links::needs_developer_mode(&error) {
+            Error::DeveloperMode
+        } else {
+            Error::Io(error)
+        }
+    })
 }
 
 #[cfg(test)]

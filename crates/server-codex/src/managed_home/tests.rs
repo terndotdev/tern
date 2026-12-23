@@ -29,11 +29,8 @@ async fn default_and_secondary_instances_keep_the_expected_homes() {
     assert!(!shadow.join("auth.json").exists());
     assert!(!shadow.join("memories").exists());
 
-    let target = shared.join("config.toml");
-    assert_eq!(
-        fs::read_link(shadow.join("config.toml")).unwrap(),
-        fs::canonicalize(target).unwrap()
-    );
+    let target = tern_server_paths::canonicalize(shared.join("config.toml")).unwrap();
+    assert!(links::leads_to(&shadow.join("config.toml"), &target).unwrap());
     assert_eq!(homes.prepare("codex-work", "", "").await.unwrap(), shadow);
 }
 
@@ -46,7 +43,7 @@ async fn keeps_shared_credentials_and_conflicting_files_untouched() {
     create_directory(&shared).unwrap();
     create_directory(&shadow).unwrap();
     fs::write(shared.join("auth.json"), b"fixture-auth").unwrap();
-    symlink(shared.join("auth.json"), shadow.join("auth.json")).unwrap();
+    links::make(&shared.join("auth.json"), &shadow.join("auth.json")).unwrap();
 
     assert!(matches!(
         homes.prepare("codex", "~/shared", "shadow").await,
@@ -74,7 +71,7 @@ async fn rejects_shadow_aliases_and_preserves_existing_locks() {
     let homes = setup(scratch.path());
     let shared = homes.prepare("codex", "", "").await.unwrap();
     let alias = scratch.path().join("alias");
-    symlink(&shared, &alias).unwrap();
+    links::make(&shared, &alias).unwrap();
     assert!(matches!(
         homes.prepare("codex", "", alias.to_str().unwrap()).await,
         Err(Error::Overlap)
@@ -97,10 +94,31 @@ async fn rejects_shadow_aliases_and_preserves_existing_locks() {
     fs::write(shared.join(".sqlite-maintenance.lock"), b"").unwrap();
     assert_eq!(homes.prepare("codex-work", "", "").await.unwrap(), shadow);
     assert!(fs::symlink_metadata(locks).unwrap().is_symlink());
-    assert!(
+    // On Windows the databases stay in the shared home, and with them this lock.
+    assert_eq!(
         fs::symlink_metadata(shadow.join(".sqlite-maintenance.lock"))
             .unwrap()
-            .is_symlink()
+            .is_symlink(),
+        cfg!(unix)
+    );
+}
+
+#[tokio::test]
+async fn one_database_is_never_opened_by_two_names_on_windows() {
+    let scratch = tempfile::tempdir().unwrap();
+    let homes = setup(scratch.path());
+    let shared = homes.prepare("codex", "", "").await.unwrap();
+    for name in ["state_5.sqlite", "state_5.sqlite-wal"] {
+        fs::write(shared.join(name), b"fixture").unwrap();
+    }
+    let shadow = homes.prepare("codex-work", "", "").await.unwrap();
+    assert_eq!(shadow.join("state_5.sqlite").exists(), cfg!(unix));
+    assert_eq!(shadow.join("state_5.sqlite-wal").exists(), cfg!(unix));
+    assert_eq!(homes.shared(""), shared);
+    assert_eq!(database_home(&shared, &shared), None);
+    assert_eq!(
+        database_home(&shared, &shadow),
+        cfg!(windows).then_some(&*shared)
     );
 }
 

@@ -9063,6 +9063,7 @@ dependencies = [
  "tern-server-paths",
  "tern-server-process",
  "tern-server-provider",
+ "tern-server-stand-ins",
  "tern-server-store",
  "tern-server-wire",
  "thiserror 2.0.21",
@@ -9070,6 +9071,7 @@ dependencies = [
  "tracing",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9286,6 +9288,7 @@ dependencies = [
  "tern-server-paths",
  "tern-server-process",
  "tern-server-provider",
+ "tern-server-stand-ins",
  "tern-server-store",
  "tern-server-text-generation",
  "tern-server-wire",
@@ -9330,6 +9333,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-server-stand-ins"
+version = "1.20261219.1"
+
+[[package]]
 name = "tern-server-store"
 version = "1.20261219.1"
 dependencies = [
@@ -9343,6 +9350,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tern-protocol",
+ "tern-server-paths",
  "tern-server-settings-secrets",
  "tern-server-wire",
  "tokio",

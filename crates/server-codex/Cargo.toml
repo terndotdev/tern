@@ -37,8 +37,13 @@ url.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
 
+# The error a named pipe gives while it lets others in.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
+
 [dev-dependencies]
 tern-server-paths = { workspace = true, features = ["testing"] }
+tern-server-stand-ins.workspace = true
 
 [lints]
 workspace = true

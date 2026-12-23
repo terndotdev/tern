@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tempfile::NamedTempFile;
+use tern_server_paths::move_folder;
 use tokio::sync::watch;
 
 use super::{Error, Executable, Installation, Release, Target, blocking};
@@ -452,7 +453,7 @@ fn remove_directory(directory: &Path, protected: &[PathBuf]) -> Result<(), Error
     // rename leaves the installed release available.
     let outside = directory.parent().ok_or(Error::Record)?;
     let removed = tempfile::tempdir_in(outside)?;
-    fs::rename(directory, removed.path().join("codex"))?;
+    move_folder(directory, &removed.path().join("codex"))?;
     Ok(())
 }
 

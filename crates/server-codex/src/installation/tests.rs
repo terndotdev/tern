@@ -17,8 +17,11 @@ fn package(base: &Path, version: &str, probe_version: &str) -> (Release, PathBuf
     let target = target();
     let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
     let codex = target.executable("codex");
-    add(&mut tar, &format!("bin/{codex}"),
-        format!("#!/bin/sh\n[ \"$HOME\" = \"$CODEX_HOME\" ] || exit 1\nprintf 'codex-cli {probe_version}\\n'\n").as_bytes());
+    let program = tern_server_stand_ins::contents(&format!(
+        "#!/bin/sh\n[ \"$(cd \"$HOME\" && pwd)\" = \"$(cd \"$CODEX_HOME\" && pwd)\" ] || exit 1\nprintf 'codex-cli {probe_version}\\n'\n"
+    ))
+    .unwrap();
+    add(&mut tar, &format!("bin/{codex}"), &program);
     add(
         &mut tar,
         &format!("bin/{}", target.executable("codex-code-mode-host")),
@@ -75,7 +78,6 @@ async fn absent_and_invalid_active_records_are_distinct() {
     assert!(matches!(install.active().await, Err(Error::Record)));
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn activates_a_verified_release_and_keeps_it_on_a_failed_update() {
     let temp = tempfile::tempdir().unwrap();
@@ -138,7 +140,6 @@ async fn archive_with_a_link_is_refused_even_after_verification() {
     assert_eq!(install.active().await.unwrap(), None);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn active_lease_and_custom_executable_prevent_removal() {
     let temp = tempfile::tempdir().unwrap();
@@ -151,10 +152,12 @@ async fn active_lease_and_custom_executable_prevent_removal() {
     assert!(matches!(installer.remove(vec![]).await, Err(Error::InUse)));
     drop(lease);
 
-    let custom_link = temp.path().join("custom");
-    std::os::unix::fs::symlink(&executable.path, &custom_link).unwrap();
+    let custom = temp.path().join("custom");
+    let bin = executable.path.parent().unwrap();
+    tern_server_paths::links::make(bin, &custom).unwrap();
+    let custom = custom.join(executable.path.file_name().unwrap());
     assert!(matches!(
-        installer.remove(vec![custom_link]).await,
+        installer.remove(vec![custom]).await,
         Err(Error::ProtectedPath)
     ));
     assert_eq!(installer.active(), Some(executable));

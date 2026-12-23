@@ -1,15 +1,19 @@
 //! Bounded, versioned framing for the local Codex authentication helper.
 //! The listener supplies peer protection and authorizes the request's selector.
 
-#[cfg(unix)]
+mod broker;
 mod launch;
 #[cfg(unix)]
-pub use launch::app_server_args;
-
-#[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+mod windows;
+
+pub use broker::{Broker, exchange};
+pub use launch::app_server_args;
 #[cfg(unix)]
-pub use unix::{Broker, exchange};
+use unix as platform;
+#[cfg(windows)]
+use windows as platform;
 
 use std::time::Duration;
 

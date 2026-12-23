@@ -54,6 +54,7 @@ tempfile = "3"
 tern-server-acp-core = { workspace = true, features = ["testing"] }
 tern-server-claude = { workspace = true, features = ["testing"] }
 tern-server-paths = { workspace = true, features = ["testing"] }
+tern-server-stand-ins.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 
 [lints]

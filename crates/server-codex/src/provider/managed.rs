@@ -15,11 +15,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use futures_util::future::BoxFuture;
+use tokio::sync::OnceCell;
 
 use super::chatgpt::{Failure, Record};
 use super::install::{Installs, Source};
 use super::settings::Settings;
-use crate::managed_token::{self, Token};
+use crate::managed_home::ManagedHomes;
+use crate::managed_token::{self, Broker, Token};
 
 /// Only the broker can construct a request for a particular live launch.
 pub struct TokenGrant {
@@ -44,9 +46,6 @@ const STRIPPED: [&str; 4] = [
     "OPENAI_BASE_URL",
 ];
 
-// Only the Unix token broker reads a grant back (`platform` below), as
-// `Endpoint::path` notes.
-#[cfg_attr(not(unix), allow(dead_code))]
 struct Entry {
     selector: String,
     binding: Binding,
@@ -56,7 +55,6 @@ struct Entry {
     _held: Mutex<Option<Box<dyn Send>>>,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 struct Grants {
     live: Mutex<HashMap<u64, Arc<Entry>>>,
     next: AtomicU64,
@@ -112,7 +110,6 @@ impl Grants {
         }
     }
 
-    #[cfg(unix)]
     async fn access(&self, request: managed_token::Request) -> Result<Token, managed_token::Error> {
         let grant = self
             .live
@@ -169,7 +166,8 @@ pub struct ManagedRuntime {
     program: PathBuf,
     environment_id: EnvironmentId,
     grants: Arc<Grants>,
-    platform: platform::Runtime,
+    homes: ManagedHomes,
+    broker: OnceCell<(Broker, String)>,
 }
 
 impl ManagedRuntime {
@@ -184,7 +182,8 @@ impl ManagedRuntime {
         access: Access,
     ) -> Self {
         Self {
-            platform: platform::Runtime::new(state_dir.clone(), home_dir, cwd),
+            homes: ManagedHomes::new(state_dir.clone(), home_dir, cwd),
+            broker: OnceCell::new(),
             state_dir,
             program,
             environment_id,
@@ -211,10 +210,7 @@ impl ManagedRuntime {
         credentials: BoxFuture<'_, Result<Record, Failure>>,
         held: Box<dyn Send>,
     ) -> Result<Prepared, Failure> {
-        let endpoint = self
-            .platform
-            .endpoint(&self.grants, &self.environment_id)
-            .await?;
+        let endpoint = self.endpoint().await?;
         let acquired = installs.acquire().await.map_err(|_| {
             Failure::new("install", "Set up managed Codex before starting a session.")
         })?;
@@ -235,15 +231,19 @@ impl ManagedRuntime {
         )
         .map_err(|_| Failure::new("runtime", "Could not prepare the managed Codex runtime."))?;
         let home = self
-            .platform
-            .home(instance_id, &settings.home_path, &settings.shadow_home_path)
-            .await?;
-        let args = self.platform.args(&self.program, &endpoint, &request)?;
+            .homes
+            .prepare(instance_id, &settings.home_path, &settings.shadow_home_path)
+            .await
+            .map_err(|error| Failure::new("runtime", &error.to_string()))?;
+        let args = managed_token::app_server_args(&self.program, &endpoint.path, &request)
+            .map_err(|_| Failure::new("runtime", "Could not prepare the managed Codex runtime."))?;
         let mut stripped = environment.clone();
         for key in STRIPPED {
             stripped.remove(key);
         }
         stripped.remove("CODEX_HOME");
+        let shared = self.homes.shared(&settings.home_path);
+        super::launch::keep_databases_together(&mut stripped, &shared, &home);
         let grant = self.grants.add(
             instance_id,
             &selector,
@@ -261,12 +261,48 @@ impl ManagedRuntime {
             grant,
         })
     }
+
+    /// Starts the broker once: in the temporary folder, else on Unix in `/tmp`, where a socket's
+    /// path is short enough.
+    async fn endpoint(&self) -> Result<Endpoint, Failure> {
+        let (broker, id) = self
+            .broker
+            .get_or_try_init(|| async {
+                let read = self.environment_id.clone();
+                let id = tokio::task::spawn_blocking(move || read())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .ok_or_else(listener_failure)?;
+                let listen = |folder: PathBuf| {
+                    let grants = self.grants.clone();
+                    let id = id.clone();
+                    async move {
+                        Broker::start(&folder, id, move |request| {
+                            let grants = grants.clone();
+                            async move { grants.access(request).await }
+                        })
+                        .await
+                    }
+                };
+                let broker = match listen(std::env::temp_dir()).await {
+                    #[cfg(unix)]
+                    Err(_) => listen(PathBuf::from("/tmp")).await,
+                    broker => broker,
+                };
+                Ok::<_, Failure>((broker.map_err(|_| listener_failure())?, id))
+            })
+            .await?;
+        Ok(Endpoint {
+            environment_id: id.clone(),
+            path: broker.endpoint().to_owned(),
+        })
+    }
 }
 
 /// The broker's endpoint for this server.
-pub struct Endpoint {
-    pub environment_id: String,
-    #[cfg_attr(not(unix), allow(dead_code))]
+struct Endpoint {
+    environment_id: String,
     path: PathBuf,
 }
 
@@ -277,137 +313,7 @@ fn listener_failure() -> Failure {
     )
 }
 
-#[cfg(unix)]
-mod platform {
-    use std::path::{Path, PathBuf};
-    use std::sync::Arc;
-
-    use tokio::sync::OnceCell;
-
-    use super::{Endpoint, EnvironmentId, Failure, Grants, listener_failure};
-    use crate::managed_home::ManagedHomes;
-    use crate::managed_token::{self, Broker};
-
-    pub(super) struct Runtime {
-        homes: ManagedHomes,
-        broker: OnceCell<(Broker, String)>,
-    }
-
-    impl Runtime {
-        pub(super) fn new(state_dir: PathBuf, home_dir: PathBuf, cwd: PathBuf) -> Self {
-            Self {
-                homes: ManagedHomes::new(state_dir, home_dir, cwd),
-                broker: OnceCell::new(),
-            }
-        }
-
-        /// Starts the broker once: in the temporary folder, else `/tmp`.
-        pub(super) async fn endpoint(
-            &self,
-            grants: &Arc<Grants>,
-            environment_id: &EnvironmentId,
-        ) -> Result<Endpoint, Failure> {
-            let (broker, id) = self
-                .broker
-                .get_or_try_init(|| async {
-                    let read = environment_id.clone();
-                    let id = tokio::task::spawn_blocking(move || read())
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .ok_or_else(listener_failure)?;
-                    let listen = |folder: PathBuf| {
-                        let grants = grants.clone();
-                        let id = id.clone();
-                        async move {
-                            Broker::start(&folder, id, move |request| {
-                                let grants = grants.clone();
-                                async move { grants.access(request).await }
-                            })
-                            .await
-                        }
-                    };
-                    let broker = match listen(std::env::temp_dir()).await {
-                        Ok(broker) => broker,
-                        Err(_) => listen(PathBuf::from("/tmp"))
-                            .await
-                            .map_err(|_| listener_failure())?,
-                    };
-                    Ok::<_, Failure>((broker, id))
-                })
-                .await?;
-            Ok(Endpoint {
-                environment_id: id.clone(),
-                path: broker.endpoint().to_owned(),
-            })
-        }
-
-        pub(super) async fn home(
-            &self,
-            instance_id: &str,
-            home: &str,
-            shadow: &str,
-        ) -> Result<PathBuf, Failure> {
-            self.homes
-                .prepare(instance_id, home, shadow)
-                .await
-                .map_err(|error| Failure::new("runtime", &error.to_string()))
-        }
-
-        pub(super) fn args(
-            &self,
-            program: &Path,
-            endpoint: &Endpoint,
-            request: &managed_token::Request,
-        ) -> Result<Vec<String>, Failure> {
-            managed_token::app_server_args(program, &endpoint.path, request).map_err(|_| {
-                Failure::new("runtime", "Could not prepare the managed Codex runtime.")
-            })
-        }
-    }
-}
-
-#[cfg(not(unix))]
-mod platform {
-    use std::path::{Path, PathBuf};
-    use std::sync::Arc;
-
-    use super::{Endpoint, EnvironmentId, Failure, Grants};
-    use crate::managed_token;
-
-    const UNAVAILABLE: &str = "Managed Codex is not available on this platform yet. Use an existing Codex installation instead.";
-
-    pub(super) struct Runtime;
-
-    impl Runtime {
-        pub(super) fn new(_state_dir: PathBuf, _home_dir: PathBuf, _cwd: PathBuf) -> Self {
-            Self
-        }
-
-        pub(super) async fn endpoint(
-            &self,
-            _grants: &Arc<Grants>,
-            _environment_id: &EnvironmentId,
-        ) -> Result<Endpoint, Failure> {
-            Err(Failure::new("runtime", UNAVAILABLE))
-        }
-
-        pub(super) async fn home(&self, _: &str, _: &str, _: &str) -> Result<PathBuf, Failure> {
-            Err(Failure::new("runtime", UNAVAILABLE))
-        }
-
-        pub(super) fn args(
-            &self,
-            _: &Path,
-            _: &Endpoint,
-            _: &managed_token::Request,
-        ) -> Result<Vec<String>, Failure> {
-            Err(Failure::new("runtime", UNAVAILABLE))
-        }
-    }
-}
-
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -424,11 +330,7 @@ mod tests {
             Arc::new(|| Ok("fixture-environment".into())),
             access,
         );
-        let endpoint = runtime
-            .platform
-            .endpoint(&runtime.grants, &runtime.environment_id)
-            .await
-            .unwrap();
+        let endpoint = runtime.endpoint().await.unwrap();
         let key = "a".repeat(64);
         let request = |profile: &str| {
             managed_token::Request::new(

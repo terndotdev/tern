@@ -12,7 +12,6 @@ use tern_server_acp_antigravity::profile::{BROWSER_HELPER_SUBCOMMAND, run_browse
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
-#[cfg(unix)]
 mod managed_codex_token;
 
 const USAGE: &str = "usage: tern-server [--listen <address:port>] --own <dir> [--exit-with-stdin]
@@ -288,15 +287,12 @@ fn main() -> ExitCode {
     // wait forever, and Ctrl-C and child exits would never arrive.
     #[cfg(unix)]
     let _ = nix::sys::signal::SigSet::empty().thread_set_mask();
-    #[cfg(unix)]
+    let mut args = std::env::args_os().skip(1);
+    if args
+        .next()
+        .is_some_and(|name| name == tern_server_codex::managed_token::AUTH_COMMAND)
     {
-        let mut args = std::env::args_os().skip(1);
-        if args
-            .next()
-            .is_some_and(|name| name == tern_server_codex::managed_token::AUTH_COMMAND)
-        {
-            return managed_codex_token::run(args);
-        }
+        return managed_codex_token::run(args);
     }
     if std::env::args_os()
         .nth(1)

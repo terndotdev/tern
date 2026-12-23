@@ -27,7 +27,8 @@ case "$1" in
       method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
       file="$dir/$(printf '%s' "$method" | tr '/' '_').json"
       if [ "$method" = initialize ]; then
-        printf '{"id":%s,"result":{"userAgent":"codex_cli_rs/0.166.0 (fake)","codexHome":"%s"}}\n' "$id" "$CODEX_HOME"
+        home=$(printf '%s' "$CODEX_HOME" | sed 's/\\/\\\\/g')
+        printf '{"id":%s,"result":{"userAgent":"codex_cli_rs/0.166.0 (fake)","codexHome":"%s"}}\n' "$id" "$home"
       elif [ -f "$file" ]; then
         printf '{"id":%s,"result":%s}\n' "$id" "$(cat "$file")"
       else
@@ -44,6 +45,7 @@ struct Fixture {
     root: PathBuf,
     /// The folder of the fake `codex`, and of the answers it reads.
     bin: PathBuf,
+    codex: PathBuf,
     host: Arc<Host>,
 }
 
@@ -57,23 +59,22 @@ impl Fixture {
         let root = tern_server_paths::canonicalize(scratch.path()).unwrap();
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let codex = bin.join("codex");
-        std::fs::write(&codex, FAKE_CODEX).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let codex = tern_server_stand_ins::write(&bin, "codex", FAKE_CODEX).unwrap();
+        // A Codex that is no script has it beside it.
+        tern_server_stand_ins::write(&bin, "codex-code-mode-host", "#!/bin/sh\n").unwrap();
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let base = crate::testing::host(&root.join("base"), settings).unwrap();
-        let environment = HashMap::from([
-            (
-                "PATH".to_owned(),
-                format!("{}:/usr/bin:/bin", bin.display()),
-            ),
-            ("HOME".to_owned(), home.display().to_string()),
-        ]);
+        let path = [bin.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()];
+        let path = std::env::join_paths(path).unwrap().into_string().unwrap();
+        let mut environment = HashMap::from([("PATH".to_owned(), path)]);
+        for name in ["HOME", "USERPROFILE"] {
+            environment.insert(name.to_owned(), home.display().to_string());
+        }
+        // Windows' programs do not start without it. There is none elsewhere.
+        if let Ok(windows) = std::env::var("SystemRoot") {
+            environment.insert("SystemRoot".to_owned(), windows);
+        }
         let host = Arc::new(Host {
             base_dir: base.base_dir.clone(),
             state_dir: base.state_dir.clone(),
@@ -88,8 +89,15 @@ impl Fixture {
             _scratch: scratch,
             root,
             bin,
+            codex,
             host,
         }
+    }
+
+    /// The home of the managed instance `work`.
+    fn shadow_home(&self) -> PathBuf {
+        let names = ["providers", "codex", "work", "shadow"];
+        self.host.state_dir.join(PathBuf::from_iter(names))
     }
 
     /// What the fake answers `method` with.
@@ -221,7 +229,7 @@ async fn an_existing_check_reads_the_login_its_models_and_usage() {
     )
     .unwrap();
     let driver = fixture.driver("http://127.0.0.1:1/v1/models");
-    let codex = fixture.bin.join("codex").display().to_string();
+    let codex = fixture.codex.display().to_string();
     let instance = fixture
         .create(
             &driver,
@@ -298,7 +306,7 @@ async fn an_existing_check_says_why_codex_cannot_be_used() {
         json!({ "account": null, "requiresOpenaiAuth": true }),
     );
     let home = fixture.root.join("signed-out");
-    let codex = fixture.bin.join("codex").display().to_string();
+    let codex = fixture.codex.display().to_string();
     let signed_out = fixture
         .create(
             &driver,
@@ -352,7 +360,7 @@ async fn a_managed_check_says_what_is_missing_before_it_probes() {
     let driver = fixture.driver("http://127.0.0.1:1/v1/models");
     // No Codex on PATH and none installed.
     let no_codex = Fixture::new();
-    std::fs::remove_file(no_codex.bin.join("codex")).unwrap();
+    std::fs::remove_file(&no_codex.codex).unwrap();
     let not_installed = no_codex
         .create(
             &no_codex.driver("http://127.0.0.1:1"),
@@ -373,12 +381,7 @@ async fn a_managed_check_says_what_is_missing_before_it_probes() {
     assert_eq!(row["message"], "Sign in with ChatGPT to use Codex.");
     assert_eq!(
         row["runtimePaths"]["shadowHomePath"],
-        fixture
-            .host
-            .state_dir
-            .join("providers/codex/work/shadow")
-            .display()
-            .to_string()
+        fixture.shadow_home().display().to_string()
     );
 
     fixture.save("work", record("openid"));
@@ -447,14 +450,12 @@ async fn a_managed_check_lists_the_accounts_chatgpt_catalog() {
     // The probe ran on the token-sharing provider, in the instance's own shadow home.
     let args = fixture.log("args.log");
     assert!(args.contains("model_provider=\"openai_token_sharing\""));
-    assert!(fixture.log("env.log").contains(&format!(
-                "CODEX_HOME={}",
-                fixture.host.state_dir.join("providers/codex/work/shadow").display()
-            )));
+    let home = format!("CODEX_HOME={}", fixture.shadow_home().display());
+    assert!(fixture.log("env.log").contains(&home));
 
     let codex = codex_instance(&instance).unwrap();
     let spawn = codex.prepare_managed("codex-1").await.unwrap();
-    assert!(spawn.command.ends_with("/bin/codex"));
+    assert_eq!(PathBuf::from(&spawn.command), fixture.codex);
     assert_eq!(spawn.args[0], "app-server");
     assert_eq!(
         codex.prepare_managed("codex-1").await.unwrap_err(),
@@ -515,7 +516,7 @@ async fn a_login_outside_tern_and_a_redeemed_reset_show_on_the_row() {
     )
     .unwrap();
     let driver = fixture.driver("http://127.0.0.1:1/v1/models");
-    let codex = fixture.bin.join("codex").display().to_string();
+    let codex = fixture.codex.display().to_string();
     let instance = fixture
         .create(
             &driver,
@@ -604,7 +605,6 @@ fn installer_publishes_coupled_services_only_after_initialization() {
     assert_eq!(reads.load(Ordering::Relaxed), initialized_reads);
 }
 
-#[cfg(unix)]
 mod selection;
 
 #[tokio::test]

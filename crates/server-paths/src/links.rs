@@ -15,6 +15,20 @@ pub fn make(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
+/// [`make`], but on Windows never a second name for a file, for files that
+/// programs replace. [`needs_developer_mode`] says when that is why it
+/// failed.
+#[cfg(unix)]
+pub fn make_lasting(target: &Path, link: &Path) -> io::Result<()> {
+    make(target, link)
+}
+
+/// Whether Windows made no link to a file since it is not in Developer Mode.
+#[cfg(unix)]
+pub fn needs_developer_mode(_error: &io::Error) -> bool {
+    false
+}
+
 /// Makes `link` lead to `target`, an absolute path of a file or folder that
 /// is there.
 ///
@@ -24,21 +38,8 @@ pub fn make(target: &Path, link: &Path) -> io::Result<()> {
 /// program replaces one of them instead of writing into it.
 #[cfg(windows)]
 pub fn make(target: &Path, link: &Path) -> io::Result<()> {
-    use std::os::windows::fs::{FileTypeExt, symlink_file};
-    use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
-
-    let is_folder = match std::fs::metadata(target) {
-        Ok(metadata) => metadata.is_dir(),
-        // A link that leads nowhere still says what it was made for.
-        Err(_) => std::fs::symlink_metadata(target)?
-            .file_type()
-            .is_symlink_dir(),
-    };
-    if is_folder {
-        return make_folder(target, link);
-    }
-    match symlink_file(target, link) {
-        Err(error) if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD.cast_signed()) => {
+    match make_lasting(target, link) {
+        Err(error) if needs_developer_mode(&error) => {
             std::fs::hard_link(target, link).map_err(|error| {
                 if error.kind() == io::ErrorKind::CrossesDevices {
                     io::Error::new(
@@ -55,6 +56,34 @@ pub fn make(target: &Path, link: &Path) -> io::Result<()> {
         }
         made => made,
     }
+}
+
+/// [`make`], but never a second name for a file, for files that programs
+/// replace. [`needs_developer_mode`] says when that is why it failed.
+#[cfg(windows)]
+pub fn make_lasting(target: &Path, link: &Path) -> io::Result<()> {
+    use std::os::windows::fs::{FileTypeExt, symlink_file};
+
+    let is_folder = match std::fs::metadata(target) {
+        Ok(metadata) => metadata.is_dir(),
+        // A link that leads nowhere still says what it was made for.
+        Err(_) => std::fs::symlink_metadata(target)?
+            .file_type()
+            .is_symlink_dir(),
+    };
+    if is_folder {
+        make_folder(target, link)
+    } else {
+        symlink_file(target, link)
+    }
+}
+
+/// Whether Windows made no link to a file since it is not in Developer Mode.
+#[cfg(windows)]
+pub fn needs_developer_mode(error: &io::Error) -> bool {
+    use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+
+    error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD.cast_signed())
 }
 
 /// Makes `link` lead to the folder at `target`, an absolute path, there or

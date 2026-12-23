@@ -1,8 +1,7 @@
-//! Exercise the binary's token command against a private socket with fake credentials.
-#![cfg(unix)]
+//! Exercise the binary's token command against a private socket, or on Windows a private pipe, with
+//! fake credentials.
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
@@ -10,7 +9,28 @@ use std::time::Duration;
 use tern_server_codex::managed_token::{Broker, Error, Token};
 use tokio::process::Command;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+use crate::common::{TestResult, system_root};
+
+/// A folder whose path leaves room for a socket's name on Unix.
+fn scratch() -> std::io::Result<tempfile::TempDir> {
+    if cfg!(unix) {
+        tempfile::tempdir_in("/tmp")
+    } else {
+        tempfile::tempdir()
+    }
+}
+
+/// An argument that is no text on either system.
+#[cfg(unix)]
+fn no_text() -> OsString {
+    std::os::unix::ffi::OsStringExt::from_vec(b"invalid-\xff".to_vec())
+}
+
+#[cfg(windows)]
+fn no_text() -> OsString {
+    // Half of a surrogate pair.
+    std::os::windows::ffi::OsStringExt::from_wide(&[0xd800])
+}
 
 async fn request(endpoint: &Path, scratch: &Path, arguments: &[&OsStr]) -> TestResult<Output> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tern-server"));
@@ -19,6 +39,7 @@ async fn request(endpoint: &Path, scratch: &Path, arguments: &[&OsStr]) -> TestR
         .arg(endpoint)
         .args(arguments)
         .env_clear()
+        .envs(system_root())
         .env("HOME", scratch)
         .env("CODEX_HOME", scratch)
         .env("TERN_KEYCHAIN", "off")
@@ -32,7 +53,7 @@ async fn request(endpoint: &Path, scratch: &Path, arguments: &[&OsStr]) -> TestR
 
 #[tokio::test]
 async fn emits_only_the_token_when_the_broker_authorizes_the_request() -> TestResult {
-    let scratch = tempfile::tempdir_in("/tmp")?;
+    let scratch = scratch()?;
     let profile_key = "1".repeat(64);
     let allowed_profile = profile_key.clone();
     let broker = Broker::start(scratch.path(), "environment".into(), move |request| {
@@ -84,14 +105,9 @@ async fn emits_only_the_token_when_the_broker_authorizes_the_request() -> TestRe
 
 #[tokio::test]
 async fn rejects_malformed_arguments_without_starting_the_server() -> TestResult {
-    let scratch = tempfile::tempdir_in("/tmp")?;
+    let scratch = scratch()?;
     let endpoint = scratch.path().join("no-socket");
-    let output = request(
-        &endpoint,
-        scratch.path(),
-        &[OsStr::from_bytes(b"invalid-\xff")],
-    )
-    .await?;
+    let output = request(&endpoint, scratch.path(), &[&no_text()]).await?;
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert_eq!(

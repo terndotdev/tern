@@ -1,0 +1,16 @@
+[package]
+name = "tern-server-stand-ins"
+description = "Programs the server's tests start in place of real ones, each a short script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+# The crate's layer and tier; see docs/crates.md. Only tests depend on it.
+[package.metadata.tern]
+layer = "server"
+tier = "core"
+
+[lints]
+workspace = true

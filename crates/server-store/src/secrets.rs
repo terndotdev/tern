@@ -1,15 +1,14 @@
 //! Own mode's secrets: files in `userdata/secrets`, as upstream's `ServerSecretStore` keeps
 //! them. Each is `<name>.bin`, mode 0600, in a folder of mode 0700, and is published with a
-//! link from a temporary file so a concurrent reader never sees one half written.
-//!
-//! Windows has no file modes: a file takes its folder's access list, which in the user's
-//! profile (`%LOCALAPPDATA%`, where tern keeps the state) lets in only the user, SYSTEM and
-//! administrators. A list of the user's own, for a base folder elsewhere, comes with #1219.
+//! link from a temporary file so a concurrent reader never sees one half written. Windows has no
+//! modes: there the folder's access list, which each file takes, lets in only the user.
 
 use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+
+use tern_server_paths::access;
 
 /// The secrets folder of a state folder.
 pub fn dir(state_dir: &Path) -> PathBuf {
@@ -22,9 +21,7 @@ fn path(secrets_dir: &Path, name: &str) -> PathBuf {
 
 fn prepare(secrets_dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(secrets_dir)?;
-    #[cfg(unix)]
-    std::fs::set_permissions(secrets_dir, std::fs::Permissions::from_mode(0o700))?;
-    Ok(())
+    access::keep_private(secrets_dir)
 }
 
 fn read_secret(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -164,13 +161,7 @@ fn failed_publication_preserves_the_saved_secret() {
         Some(b"fake-first".to_vec())
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-    #[cfg(unix)]
-    assert_eq!(
-        std::fs::metadata(path(dir.path(), "sample"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
+    for kept in [dir.path().to_owned(), path(dir.path(), "sample")] {
+        assert!(access::is_private(&access::open(&kept).unwrap()).unwrap());
+    }
 }

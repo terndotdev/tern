@@ -1,151 +1,62 @@
-//! Private Unix transport for the managed Codex token helper.
+//! A socket in a folder of its own that only the user may enter.
 
 use std::fs::{self, Metadata, Permissions};
-use std::future::Future;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener as StdListener;
 use std::path::{Path, PathBuf};
 
 use rustix::process::geteuid;
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::oneshot;
-use tokio::task::{JoinHandle, JoinSet};
 
-use super::{COMMAND_TIMEOUT, Error, Request, Token};
+use super::Error;
 
-const MAX_CONNECTIONS: usize = 32;
 const SOCKET_PATH_BYTES: usize = 103;
 const SOCKET_NAME: &str = "s";
 
-/// A private endpoint for one environment. The source checks that the requested
-/// instance still owns the selected profile before it supplies an access token.
-pub struct Broker {
-    endpoint: PathBuf,
-    stop: Option<oneshot::Sender<()>>,
-    task: Option<JoinHandle<()>>,
+pub(super) type Accepted = UnixStream;
+
+pub(super) struct Listener {
+    listener: UnixListener,
+    socket: Socket,
 }
 
-impl Broker {
-    pub async fn start<Source, Access>(
-        parent: &Path,
-        environment: String,
-        source: Source,
-    ) -> Result<Self, Error>
-    where
-        Source: Fn(Request) -> Access + Send + Sync + 'static,
-        Access: Future<Output = Result<Token, Error>> + Send + 'static,
-    {
+impl Listener {
+    pub(super) async fn bind(parent: &Path) -> Result<Self, Error> {
         let parent = parent.to_owned();
         let (listener, socket) = tokio::task::spawn_blocking(move || bind(&parent))
             .await
             .map_err(|_| Error)??;
-        let endpoint = socket.endpoint.clone();
-        let listener = UnixListener::from_std(listener).map_err(|_| Error)?;
-        let (stop, shutdown) = oneshot::channel();
-        let task = tokio::spawn(run(listener, socket, environment, source, shutdown));
         Ok(Self {
-            endpoint,
-            stop: Some(stop),
-            task: Some(task),
+            listener: UnixListener::from_std(listener).map_err(|_| Error)?,
+            socket,
         })
     }
 
-    pub fn endpoint(&self) -> &Path {
-        &self.endpoint
+    pub(super) fn endpoint(&self) -> &Path {
+        &self.socket.endpoint
     }
 
-    pub async fn close(mut self) {
-        self.stop();
-        if let Some(task) = self.task.take() {
-            let _ = task.await;
-        }
-    }
-
-    fn stop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+    pub(super) async fn accept(&mut self) -> Result<UnixStream, Error> {
+        let (stream, _) = self.listener.accept().await.map_err(|_| Error)?;
+        Ok(stream)
     }
 }
 
-impl Drop for Broker {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-async fn run<Source, Access>(
-    listener: UnixListener,
-    socket: Socket,
-    environment: String,
-    source: Source,
-    mut shutdown: oneshot::Receiver<()>,
-) where
-    Source: Fn(Request) -> Access + Send + Sync + 'static,
-    Access: Future<Output = Result<Token, Error>> + Send + 'static,
-{
-    let source = std::sync::Arc::new(source);
-    let mut jobs = JoinSet::new();
-    loop {
-        tokio::select! {
-            biased;
-            _ = &mut shutdown => break,
-            _ = jobs.join_next(), if !jobs.is_empty() => {}
-            connection = listener.accept() => {
-                let Ok((stream, _)) = connection else { break };
-                if jobs.len() >= MAX_CONNECTIONS || !same_user(&stream) {
-                    continue;
-                }
-                let source = source.clone();
-                let environment = environment.clone();
-                jobs.spawn(async move {
-                    let _ = answer(stream, &environment, &*source).await;
-                });
-            }
-        }
-    }
-    drop(listener);
-    while jobs.join_next().await.is_some() {}
-    drop(socket);
-}
-
-async fn answer<Access>(
-    mut stream: UnixStream,
-    environment: &str,
-    source: &impl Fn(Request) -> Access,
-) -> Result<(), Error>
-where
-    Access: Future<Output = Result<Token, Error>>,
-{
-    let request = Request::read(&mut stream).await?;
-    if request.environment_id() != environment {
-        return Err(Error);
-    }
-    let token = tokio::time::timeout(COMMAND_TIMEOUT, source(request))
-        .await
-        .map_err(|_| Error)??;
-    token.write(&mut stream).await
-}
-
-/// Exchange a selector and token over a socket protected by its private directory.
-pub async fn exchange(endpoint: &Path, request: &Request) -> Result<Token, Error> {
+pub(super) async fn check_endpoint(endpoint: &Path) -> Result<(), Error> {
     let path = endpoint.to_owned();
-    tokio::task::spawn_blocking(move || check_endpoint(&path))
+    tokio::task::spawn_blocking(move || check(&path))
         .await
-        .map_err(|_| Error)??;
-    tokio::time::timeout(COMMAND_TIMEOUT, async {
-        let mut stream = UnixStream::connect(endpoint).await.map_err(|_| Error)?;
-        if !same_user(&stream) {
-            return Err(Error);
-        }
-        request.write(&mut stream).await?;
-        Token::read(&mut stream).await
-    })
-    .await
-    .map_err(|_| Error)?
+        .map_err(|_| Error)?
 }
 
-fn same_user(stream: &UnixStream) -> bool {
+pub(super) async fn connect(endpoint: &Path) -> Result<UnixStream, Error> {
+    UnixStream::connect(endpoint).await.map_err(|_| Error)
+}
+
+/// What was written stays for the other side after this one is closed.
+pub(super) async fn finish(_stream: UnixStream) {}
+
+pub(super) fn is_users(stream: &UnixStream) -> bool {
     stream
         .peer_cred()
         .is_ok_and(|peer| peer.uid() == geteuid().as_raw())
@@ -201,7 +112,7 @@ fn bind(parent: &Path) -> Result<(StdListener, Socket), Error> {
     ))
 }
 
-fn check_endpoint(endpoint: &Path) -> Result<(), Error> {
+fn check(endpoint: &Path) -> Result<(), Error> {
     let parent = endpoint.parent().ok_or(Error)?;
     if !endpoint.is_absolute() || endpoint.file_name().is_none_or(|name| name != SOCKET_NAME) {
         return Err(Error);

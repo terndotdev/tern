@@ -14,6 +14,7 @@ use tern_server_provider::instance_environment::{expand_home_path, merge_instanc
 
 use super::settings::{HomeLayout, Settings};
 use crate::ExistingSpawn;
+use crate::managed_home::database_home;
 
 /// When it is not blank, it replaces an instance's `launchArgs` entirely.
 pub const LAUNCH_ARGS_VARIABLE: &str = "TERN_CODEX_LAUNCH_ARGS";
@@ -205,6 +206,23 @@ pub fn process_environment(
     process
 }
 
+/// Tells a Codex that runs on `home` where its databases are, when that is in the `shared` home it
+/// links to and it would not find them. A place the user set stays.
+pub(crate) fn keep_databases_together(
+    environment: &mut HashMap<String, String>,
+    shared: &Path,
+    home: &Path,
+) {
+    const VARIABLE: &str = "CODEX_SQLITE_HOME";
+    if let Some(folder) = database_home(shared, home)
+        && !environment
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case(VARIABLE) && !value.trim().is_empty())
+    {
+        programs::set(environment, VARIABLE, folder.display().to_string());
+    }
+}
+
 /// A Codex command with exactly `environment`, in `cwd`.
 pub fn command(
     binary: &str,
@@ -300,7 +318,7 @@ impl Existing {
         cwd: &Path,
     ) -> Result<Self, String> {
         let settings = Settings::decode(&entry["config"])?;
-        let environment = merge_instance_environment(&entry["environment"], host_environment);
+        let mut environment = merge_instance_environment(&entry["environment"], host_environment);
         let home_dir = PathBuf::from(programs::home(&environment).unwrap_or_default());
         let home_path = match environment
             .get("CODEX_HOME")
@@ -310,6 +328,9 @@ impl Existing {
             None => settings.home_path.clone(),
         };
         let layout = HomeLayout::resolve(&home_path, &settings.shadow_home_path, &home_dir, cwd);
+        if let Some(home) = &layout.effective {
+            keep_databases_together(&mut environment, &layout.shared, home);
+        }
         Ok(Self {
             binary_path: expand_home_path(&settings.binary_path, &home_dir),
             home_path: layout

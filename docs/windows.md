@@ -25,7 +25,8 @@ Both programs carry the C runtime, which the script links in, so the PC needs no
 - tern's window, with a console window beside it. Closing the console ends tern.
 - The sidebar, with no projects in it, within a few seconds, and no notice that the server did not start. In Settings, "Local server" shows the version of Node tern found and where.
 - A folder of this PC can be added as a project. Its files, its branches and what Git changed show when [Git for Windows](https://git-scm.com/downloads/win) is installed. It opens in File Explorer and in the editors found on the PC.
-- A thread runs [Claude Code](https://code.claude.com/docs/en/setup) or [Codex](https://developers.openai.com/codex) when its CLI is installed on the PC and signed in there. Settings, Providers says what is missing. Stopping the thread or quitting tern leaves nothing the agent started in Task Manager.
+- A thread runs [Claude Code](https://code.claude.com/docs/en/setup) or [Codex](https://developers.openai.com/codex) when its CLI is installed on the PC and signed in there. Settings, Providers says what is missing. It also installs a Codex of tern's own and signs in to it with ChatGPT. Stopping the thread or quitting tern leaves nothing the agent started in Task Manager.
+- A second ChatGPT account for Codex shares the files in `.codex` of the user's folder, such as `config.toml`, with the first. Windows lets a program link files only in [Developer Mode](https://learn.microsoft.com/windows/apps/get-started/enable-your-device-for-development), so where it is off and there are such files, Settings, Providers says to turn it on.
 - A terminal opens with PowerShell 7, or with the PowerShell in Windows where that is not installed. To open another shell, such as Git Bash, set the environment variable `TERN_TERMINAL_SHELL` to its path and start tern again. Closing a terminal ends what runs in it, and leaves a program with a window of its own, such as an editor opened from it.
 - A server started in a terminal, such as `npm run dev`, is listed as that thread's local server within a few seconds, and stopping it there ends it. Windows cannot ask it to clean up first.
 - Task Manager shows `tern.exe` and `tern-server.exe`, and both are gone after tern's window is closed.
@@ -38,7 +39,7 @@ If the server does not start, the notice in the window says why, and `%LOCALAPPD
 
 | What | Until |
 | --- | --- |
-| Antigravity, a Codex that tern installs and signs in itself, and files from this PC in a thread | #1219 |
+| Antigravity, Codex accounts with a home of their own, and files from this PC in a thread | #1219 |
 | The browser preview, notifications, saved tokens in Credential Manager (they are kept in `%LOCALAPPDATA%\tern` instead), shortcuts with Ctrl | #1220 |
 | An installer and a Start menu entry | #1221 |
 
