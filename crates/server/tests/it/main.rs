@@ -40,6 +40,7 @@ mod own_thread_resources;
 mod own_threads;
 mod own_turn_failure;
 mod own_vcs;
+mod own_workflow_agents;
 mod project_thread_defaults;
 mod sessions;
 mod terminals;

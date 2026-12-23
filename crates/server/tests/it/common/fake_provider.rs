@@ -12,6 +12,7 @@ use tern_server_provider::Registry;
 use tern_server_provider::adapter::{Answer, Opened, Operation, ProviderAdapter, SessionRuntime};
 use tern_server_provider::error::AdapterError;
 use tern_server_provider::event::SessionEvent;
+use tern_server_provider::selection_transition::turn_scoped_selection_transition;
 use tokio::sync::mpsc;
 
 /// The instance a thread names to run on the fake provider.
@@ -45,6 +46,8 @@ pub fn controlled(own: &Own) -> mpsc::UnboundedReceiver<Turn> {
 
 pub struct Turn {
     pub thread: String,
+    /// What the turn was started with: the message, its model selection and policy.
+    pub input: Value,
     events: mpsc::Sender<SessionEvent>,
     session_id: String,
     pending: Arc<Mutex<Option<Value>>>,
@@ -52,14 +55,59 @@ pub struct Turn {
 
 impl Turn {
     pub async fn finish(self, status: &str) -> super::TestResult {
+        self.end(status, None).await
+    }
+
+    /// Completes the turn with `answer` as what the agent said.
+    pub async fn answer(self, answer: &str) -> super::TestResult {
+        let id = |kind: &str| format!("fake-{kind}-{}", self.input["runId"]);
+        self.send(json!({
+            "type": "message.updated", "driver": "codex",
+            "message": {
+                "createdBy": "agent", "creationSource": "provider", "id": id("message"),
+                "threadId": self.thread, "runId": self.input["runId"],
+                "nodeId": self.input["rootNodeId"], "role": "assistant", "text": answer,
+                "attachments": [], "streaming": false, "createdAt": AT, "updatedAt": AT,
+            },
+        }))
+        .await?;
+        self.send(json!({
+            "type": "turn_item.updated", "driver": "codex",
+            "turnItem": {
+                "id": id("item"), "threadId": self.thread, "runId": self.input["runId"],
+                "nodeId": self.input["rootNodeId"],
+                "providerThreadId": self.input["providerThread"]["id"], "providerTurnId": null,
+                "nativeItemRef": null, "parentItemId": null, "ordinal": 1, "status": "completed",
+                "title": null, "startedAt": AT, "completedAt": AT, "updatedAt": AT,
+                "type": "assistant_message", "messageId": id("message"), "text": answer,
+                "streaming": false,
+            },
+        }))
+        .await?;
+        self.end("completed", None).await
+    }
+
+    /// Ends the turn as a provider that reports `failure` does.
+    pub async fn fail(self, failure: Value) -> super::TestResult {
+        self.end("failed", Some(failure)).await
+    }
+
+    async fn end(self, status: &str, failure: Option<Value>) -> super::TestResult {
         let mut terminal = pending_turn(&self.pending)?
             .take()
             .ok_or_else(|| format!("turn for {} is no longer pending", self.thread))?;
         terminal["status"] = json!(status);
+        if let Some(failure) = failure {
+            terminal["failure"] = failure;
+        }
+        self.send(terminal).await
+    }
+
+    async fn send(&self, event: Value) -> super::TestResult {
         self.events
             .send(SessionEvent::Event {
-                session_id: self.session_id,
-                event: terminal,
+                session_id: self.session_id.clone(),
+                event,
             })
             .await
             .map_err(|_| format!("fake provider event channel closed for {}", self.thread))?;
@@ -158,7 +206,7 @@ impl ProviderAdapter for FakeProvider {
     }
 
     fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
-        Box::pin(async { Ok(json!({})) })
+        Box::pin(async { Ok(turn_scoped_selection_transition()) })
     }
 
     fn open_session(&self, instance: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
@@ -308,6 +356,7 @@ impl SessionRuntime for FakeSession {
                             control
                                 .send(Turn {
                                     thread: thread.to_owned(),
+                                    input: input.clone(),
                                     session_id,
                                     events: events.clone(),
                                     pending: pending_terminal.clone(),
