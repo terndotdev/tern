@@ -466,6 +466,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(saved: saved::Saved, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        tern_notifications_view::notify::attach_main_window(window);
         let locale = text::locale(cx);
         let connect_form = ConnectForm::new(locale, window, cx);
         let thread_view = cx.new(|cx| ThreadView::new(window, cx));
