@@ -31,6 +31,10 @@ target="$("$cargo" metadata --format-version 1 --no-deps --locked |
 # The programs carry the C runtime, so they start on a PC without the Visual C++
 # Redistributable. .cargo/config.toml is left to each checkout, so it is set here.
 export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
+# A crash report names the commit (docs/crash-reports.md). Outside a checkout it
+# leaves it out.
+TERN_COMMIT="$(git rev-parse HEAD 2>/dev/null || true)"
+export TERN_COMMIT
 "$cargo" build --release --locked -p tern -p tern-server
 
 cp "$target/release/tern.exe" "$target/release/tern-server.exe" "$out/"

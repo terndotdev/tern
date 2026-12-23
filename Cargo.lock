@@ -8214,6 +8214,8 @@ dependencies = [
  "tern-conversation",
  "tern-conversation-view",
  "tern-core",
+ "tern-crash-reports",
+ "tern-crash-reports-view",
  "tern-devices",
  "tern-devices-view",
  "tern-docker",
@@ -8413,6 +8415,32 @@ dependencies = [
  "tokio-tungstenite",
  "unicode-properties",
  "uuid",
+]
+
+[[package]]
+name = "tern-crash-reports"
+version = "1.20261219.1"
+dependencies = [
+ "jiff",
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "sysinfo 0.40.5",
+ "tempfile",
+ "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tern-crash-reports-view"
+version = "1.20261219.1"
+dependencies = [
+ "gpui-kit",
+ "serde_json",
+ "tempfile",
+ "tern-core",
+ "tern-crash-reports",
+ "tern-ui",
 ]
 
 [[package]]

@@ -1,0 +1,39 @@
+[package]
+name = "tern-crash-reports"
+description = "Reports of the runs of tern that ended unexpectedly: what a panic leaves behind, the marker of the run under way, what is taken out of a report, and the reports kept on this computer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md.
+[package.metadata.tern]
+layer = "feature"
+feature = "crash-reports"
+part = "logic"
+
+[features]
+# Made-up reports, for the view crate's tests and example.
+testing = []
+
+[dependencies]
+jiff = { workspace = true, features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+# The memory tern uses, and when this computer started.
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+url.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
+
+# Takes the marker of the run away when a signal ends tern.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["signal"] }
+
+# The same for Ctrl-C and a console that closes.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }

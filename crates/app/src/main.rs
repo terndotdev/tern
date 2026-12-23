@@ -2,6 +2,7 @@ mod app_nap;
 mod claude_accounts;
 mod claude_profiles;
 mod claude_switch_log;
+mod crash_reports;
 mod google_accounts;
 mod keymap;
 mod l10n;
@@ -466,6 +467,7 @@ fn main() -> std::process::ExitCode {
     let status = std::rc::Rc::new(std::cell::Cell::new(std::process::ExitCode::SUCCESS));
     let launch = status.clone();
     perf::init();
+    let run = crash_reports::begin();
     let servers = servers();
     gpui_kit::application()
         .with_assets(tern_ui::assets::AppAssets)
@@ -564,10 +566,12 @@ fn main() -> std::process::ExitCode {
             }
             set_menus(cx);
             updater::init(cx);
+            crash_reports::install(run, cx);
             // tern's server stops with it, after the last file edits.
             cx.on_app_quit(|cx| {
                 workspace::finish_file_saves(cx);
                 workspace::finish_fronts(cx);
+                crash_reports::end(cx);
                 async {}
             })
             .detach();
@@ -621,6 +625,7 @@ fn main() -> std::process::ExitCode {
                 let workspace = cx.new(|cx| Workspace::new(servers, window, cx));
                 workspace.update(cx, |_, cx| window_state::track(window, cx));
                 cx.set_global(workspace::Links(workspace.downgrade()));
+                crash_reports::follow(&workspace, cx);
                 workspace
             });
             let Ok((main_window, _)) = opened else {
