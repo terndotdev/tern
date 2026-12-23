@@ -52,7 +52,8 @@ pub struct Moved {
 
 /// Whether two paths name one folder, through links.
 fn same_folder(a: &Path, b: &Path) -> bool {
-    let resolve = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let resolve =
+        |path: &Path| tern_server_files::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     resolve(a) == resolve(b)
 }
 
@@ -380,9 +381,9 @@ mod tests {
     #[tokio::test]
     async fn a_copied_no_project_moves_into_this_base_and_leaves_the_other_untouched() {
         let (dir, projects) = crate::tests::projects();
-        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let base = tern_server_files::canonicalize(dir.path()).unwrap();
         let other_dir = tempfile::tempdir().unwrap();
-        let other = std::fs::canonicalize(other_dir.path()).unwrap();
+        let other = tern_server_files::canonicalize(other_dir.path()).unwrap();
         let old = other.join("scratch");
         let notes = old.join("2026-11-29-notes-abcd1234");
         std::fs::create_dir_all(notes.join("src")).unwrap();
@@ -505,7 +506,7 @@ mod tests {
     #[tokio::test]
     async fn a_base_that_has_its_own_no_project_keeps_the_copied_one_where_it_is() {
         let (dir, projects) = crate::tests::projects();
-        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let base = tern_server_files::canonicalize(dir.path()).unwrap();
         let other_dir = tempfile::tempdir().unwrap();
         let old = other_dir.path().join("scratch");
         std::fs::create_dir_all(&old).unwrap();

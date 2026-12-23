@@ -95,6 +95,7 @@ impl<'a> Stage<'a> {
             })?;
         let cwd = tokio::fs::canonicalize(self.cwd)
             .await
+            .map(tern_server_files::plain)
             .map_err(|error| self.temp_failure(error))?;
         let index_path = cwd.join(index_path);
         let object_path = cwd.join(object_path);
@@ -558,5 +559,6 @@ fn alternates(object_path: &Path, count_objects: &str) -> String {
                 }
             }),
     );
-    paths.join(":")
+    // Git reads the list as the OS writes one, since a drive has a colon.
+    paths.join(if cfg!(windows) { ";" } else { ":" })
 }

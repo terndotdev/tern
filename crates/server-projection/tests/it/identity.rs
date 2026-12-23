@@ -60,7 +60,7 @@ impl Scratch {
     fn new() -> std::io::Result<Self> {
         let dir = tempfile::tempdir()?;
         // Git prints real paths, and macOS's temporary folder is behind a symlink.
-        let base = dir.path().canonicalize()?;
+        let base = tern_server_files::canonicalize(dir.path())?;
         let (cases, ssh_dir, home) = (base.join("cases"), base.join("ssh"), base.join("home"));
         for folder in [&cases, &ssh_dir, &home] {
             std::fs::create_dir_all(folder)?;

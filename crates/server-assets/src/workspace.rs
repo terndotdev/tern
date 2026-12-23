@@ -111,12 +111,12 @@ impl Page {
     ) -> Result<Self, Refused> {
         let folder = Path::new(folder);
         let asked = folder.join(node::expand_home(asked, home));
-        let root = std::fs::canonicalize(folder)
+        let root = tern_server_files::canonicalize(folder)
             .map_err(|error| Refused::FolderGone(error.to_string()))?;
         if on_a_share(&asked) && !asked.starts_with(folder) {
             return Err(Refused::Outside);
         }
-        let file = std::fs::canonicalize(&asked).map_err(|error| match error.kind() {
+        let file = tern_server_files::canonicalize(&asked).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => Refused::Missing,
             _ => Refused::Unreadable(error.to_string()),
         })?;
@@ -175,7 +175,7 @@ impl Page {
         {
             return None;
         }
-        let file = std::fs::canonicalize(self.root.join(relative)).ok()?;
+        let file = tern_server_files::canonicalize(self.root.join(relative)).ok()?;
         if !self.serves(&file) || is_servers(&file, server) {
             return None;
         }
@@ -255,7 +255,7 @@ mod tests {
 
     fn site() -> Site {
         let dir = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let base = tern_server_files::canonicalize(dir.path()).unwrap();
         let folder = base.join("my project");
         for (path, text) in [
             (

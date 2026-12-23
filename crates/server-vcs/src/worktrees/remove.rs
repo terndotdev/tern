@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::Worktrees;
 use super::run::{Call, Error, Out, Result};
-use tern_server_files::node;
+use tern_server_files::{links, node};
 
 /// `WORKTREE_REMOVE_TIMEOUT_MS`.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -38,7 +38,10 @@ fn same_file(left: &Path, right: &Path) -> bool {
 /// so both resolve to the same full path, as the file system spells it.
 #[cfg(windows)]
 fn same_file(left: &Path, right: &Path) -> bool {
-    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+    match (
+        tern_server_files::canonicalize(left),
+        tern_server_files::canonicalize(right),
+    ) {
         (Ok(left), Ok(right)) => left == right,
         _ => false,
     }
@@ -49,7 +52,7 @@ fn same_file(left: &Path, right: &Path) -> bool {
 fn remove_leftover_links(target: &Path) -> io::Result<bool> {
     let metadata = std::fs::symlink_metadata(target)?;
     if metadata.file_type().is_symlink() {
-        std::fs::remove_file(target)?;
+        links::remove(target)?;
         return Ok(true);
     }
     if !metadata.is_dir() {
@@ -78,6 +81,7 @@ fn delete_folder(worktree: &str, git_file: &str) -> std::result::Result<(), ()> 
         // A link is unlinked, never followed.
         let removed = match entry.file_type() {
             Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+            Ok(kind) if kind.is_symlink() => links::remove(&path),
             _ => std::fs::remove_file(&path),
         };
         removed.map_err(drop)?;
@@ -130,7 +134,9 @@ impl Worktrees {
             if !worktree.split('\0').any(|line| line == listed_branch) {
                 return Err(refuse(cwd, "the task checkout's branch changed"));
             }
-            let physical = tokio::fs::canonicalize(path).await;
+            let physical = tokio::fs::canonicalize(path)
+                .await
+                .map(tern_server_files::plain);
             match physical {
                 Ok(physical)
                     if physical == Path::new(path)
@@ -240,7 +246,7 @@ impl Worktrees {
             }
         };
         // Deleting through a symlink would only unlink the alias.
-        let worktree = std::fs::canonicalize(target)
+        let worktree = tern_server_files::canonicalize(target)
             .map(|path| path.display().to_string())
             .unwrap_or_else(|_| target.to_owned());
         let git_file = node::join(&[&worktree, ".git"]);

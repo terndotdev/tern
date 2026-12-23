@@ -168,8 +168,8 @@ pub(crate) fn is_symlink(path: &Path) -> bool {
 /// `isInsideDirectory`: `path` sits under `directory`, both as written and once real.
 fn inside(path: &Path, directory: &Path) -> bool {
     let (Ok(path), Ok(directory)) = (
-        std::fs::canonicalize(path),
-        std::fs::canonicalize(directory),
+        tern_server_paths::canonicalize(path),
+        tern_server_paths::canonicalize(directory),
     ) else {
         return false;
     };

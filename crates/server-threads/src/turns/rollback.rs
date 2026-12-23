@@ -190,7 +190,7 @@ pub(crate) fn provider_turn_for_run(
 /// `path.resolve` after `realPath`: the folder as the file system names it, or as written when
 /// it is gone.
 fn resolved(path: &str) -> std::path::PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path))
+    tern_server_paths::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path))
 }
 
 /// The folders of `thread_id`'s query, each once.
@@ -280,7 +280,7 @@ fn restore_isolated(
             if !checked.insert(path.clone()) {
                 continue;
             }
-            let Ok(other_cwd) = std::fs::canonicalize(&path) else {
+            let Ok(other_cwd) = tern_server_paths::canonicalize(&path) else {
                 continue;
             };
             if overlaps(&restored, &other_cwd) {

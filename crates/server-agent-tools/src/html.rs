@@ -293,9 +293,9 @@ impl Files {
         if !path.is_absolute() {
             return None;
         }
-        let real = std::fs::canonicalize(path).ok()?;
+        let real = tern_server_files::canonicalize(path).ok()?;
         let inside = match &self.within {
-            Some(folder) => real.starts_with(std::fs::canonicalize(folder).ok()?),
+            Some(folder) => real.starts_with(tern_server_files::canonicalize(folder).ok()?),
             None => true,
         };
         (inside && !self.server.is_internal(real.to_str()?)).then_some(real)
@@ -390,7 +390,7 @@ mod tests {
 
     fn place() -> Place {
         let base = tempfile::tempdir().unwrap();
-        let root = base.path().canonicalize().unwrap();
+        let root = tern_server_files::canonicalize(base.path()).unwrap();
         let folder = root.join("project");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::create_dir_all(root.join("state/secrets")).unwrap();

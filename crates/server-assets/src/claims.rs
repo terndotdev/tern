@@ -193,6 +193,7 @@ async fn claim_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tern_server_files::node;
 
     fn assets() -> (tempfile::TempDir, std::sync::Arc<Assets>) {
         let base = tempfile::tempdir().unwrap();
@@ -219,7 +220,10 @@ mod tests {
         let id = claimed.attachments[0]["id"].as_str().unwrap();
         assert!(id.starts_with("thread-1-"));
         assert_eq!(claimed.attachments[0]["mimeType"], "image/png");
-        assert_eq!(claimed.paths, vec![format!("{dir}/{id}.png")]);
+        assert_eq!(
+            claimed.paths,
+            vec![node::join(&[&dir, &format!("{id}.png")])]
+        );
         assert!(std::path::Path::new(&format!("{dir}/{PENDING}.png")).exists());
         // A retry that replays the first answer leaves no second copy.
         let again = claim(&assets, "Thread 1", &[image(PENDING, 5)])

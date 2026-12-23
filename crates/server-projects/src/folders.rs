@@ -9,12 +9,13 @@
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Value, json};
+use tern_server_files::node;
 
 /// `PROJECT_TRACKED_FOLDERS_MAX` in upstream's contracts.
 pub const TRACKED_FOLDERS_MAX: usize = 128;
@@ -59,25 +60,7 @@ pub fn to_json_text(folders: &[Folder]) -> String {
 /// Node's `path.resolve`: absolute against the current folder, with `.`,
 /// `..` and repeated or trailing separators taken out, links left alone.
 pub fn resolve(path: &str) -> PathBuf {
-    let path = Path::new(path);
-    let joined = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("/"))
-            .join(path)
-    };
-    let mut resolved = PathBuf::from("/");
-    for component in joined.components() {
-        match component {
-            Component::Normal(part) => resolved.push(part),
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
-        }
-    }
-    resolved
+    PathBuf::from(node::resolve_here(&[path]))
 }
 
 /// `path.resolve(base, path)`.
@@ -116,7 +99,7 @@ pub fn is_within_root(candidate: &Path, root: &Path) -> bool {
 
 /// What a path resolves to, or the path itself when it does not resolve.
 fn real_path(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    tern_server_files::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Whether the path, followed through links, exists.
@@ -558,8 +541,8 @@ pub fn is_worktree_container(workspace_root: &Path) -> bool {
         return false;
     };
     let (Ok(root), Ok(git_dir)) = (
-        std::fs::canonicalize(workspace_root),
-        std::fs::canonicalize(resolve_from(workspace_root, target)),
+        tern_server_files::canonicalize(workspace_root),
+        tern_server_files::canonicalize(resolve_from(workspace_root, target)),
     ) else {
         return false;
     };
@@ -595,7 +578,9 @@ pub fn is_worktree_container(workspace_root: &Path) -> bool {
         .filter(|field| !field.is_empty())
         .filter_map(|field| field.strip_prefix("worktree "))
         .skip(1)
-        .any(|path| std::fs::canonicalize(path).is_ok_and(|worktree| is_inside(&root, &worktree)))
+        .any(|path| {
+            tern_server_files::canonicalize(path).is_ok_and(|worktree| is_inside(&root, &worktree))
+        })
 }
 
 /// Folders as a stored list holds them, skipping malformed entries.

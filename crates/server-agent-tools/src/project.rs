@@ -1,6 +1,7 @@
 //! The local project launch tool. It validates client-selected locations before handing them
 //! to the ordinary launch service.
 use serde_json::{Value, json};
+use tern_server_files::node;
 use tern_server_threads::{threads::Answer, turns::intake::model_selection};
 use tern_server_vcs::worktrees::project_setting;
 use tern_server_wire::encoding::sha256_hex;
@@ -300,13 +301,16 @@ async fn registered_worktree(root: String, requested: String) -> Result<String, 
             .checked()
             .run()
             .ok()?;
-        let requested = std::fs::canonicalize(requested).ok()?;
+        let requested = tern_server_files::canonicalize(requested).ok()?;
         output
             .stdout
             .split('\0')
             .filter_map(|line| line.strip_prefix("worktree "))
-            .find(|path| std::fs::canonicalize(path).is_ok_and(|actual| actual == requested))
-            .map(str::to_owned)
+            .find(|path| {
+                tern_server_files::canonicalize(path).is_ok_and(|actual| actual == requested)
+            })
+            // Git prints `/` on Windows too, where a thread's folder is kept as the OS writes it.
+            .map(node::normalize)
     })
     .await
     .ok()

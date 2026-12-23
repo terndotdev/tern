@@ -519,7 +519,8 @@ pub fn is_scratch_root(state_dir: &Path, root: &str) -> bool {
     let Some(scratch) = super::scratch::scratch_root(state_dir) else {
         return false;
     };
-    let resolve = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let resolve =
+        |path: &Path| tern_server_paths::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     resolve(Path::new(root)) == resolve(&scratch)
 }
 

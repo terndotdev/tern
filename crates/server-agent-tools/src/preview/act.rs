@@ -196,7 +196,7 @@ fn read(paths: &[String], within: Option<&Path>) -> Result<Vec<File>, String> {
 
     let within = within
         .map(|folder| {
-            std::fs::canonicalize(folder)
+            tern_server_files::canonicalize(folder)
                 .map_err(|_| "This thread's folder cannot be read.".to_owned())
         })
         .transpose()?;
@@ -216,7 +216,7 @@ fn read(paths: &[String], within: Option<&Path>) -> Result<Vec<File>, String> {
                     "{asked} is not in this thread's folder. A thread without full access uploads only files from there."
                 )
             };
-            let real = std::fs::canonicalize(path).map_err(|error| match within {
+            let real = tern_server_files::canonicalize(path).map_err(|error| match within {
                 Some(_) => outside(),
                 None => unreadable(error),
             })?;

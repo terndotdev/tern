@@ -3,7 +3,7 @@
 //! (`TaskFolderStore.findContaining`). Only these two records come from the database, so Rust
 //! reads them once per checkpoint operation and passes them to `tern-server-vcs`.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Value, json};
@@ -70,24 +70,9 @@ pub fn for_thread(
     }))
 }
 
-/// `path.resolve` on an absolute path: `.` and `..` dropped, links left as they are.
-fn lexical(path: &Path) -> PathBuf {
-    let mut resolved = PathBuf::from("/");
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::Normal(name) => resolved.push(name),
-            _ => {}
-        }
-    }
-    resolved
-}
-
 /// `realLocation`: the nearest ancestor that exists, as the file system names it, then the rest.
 fn real_location(path: &Path) -> PathBuf {
-    if let Ok(real) = std::fs::canonicalize(path) {
+    if let Ok(real) = tern_server_paths::canonicalize(path) {
         return real;
     }
     match (path.parent(), path.file_name()) {
@@ -110,7 +95,7 @@ pub fn containing(transaction: &Transaction<'_>, target: &str) -> rusqlite::Resu
     if !path.is_absolute() {
         return Ok(None);
     }
-    let named = lexical(path);
+    let named = tern_server_paths::lexical(path);
     let real = real_location(&named);
     let mut candidates: Vec<String> = Vec::new();
     for candidate in ancestors(&named).chain(ancestors(&real)) {
@@ -146,6 +131,7 @@ pub fn containing(transaction: &Transaction<'_>, target: &str) -> rusqlite::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tern_server_paths::testing::local;
 
     fn database() -> rusqlite::Connection {
         let connection = rusqlite::Connection::open_in_memory().unwrap();
@@ -154,13 +140,27 @@ mod tests {
                 "CREATE TABLE task_folders (root TEXT PRIMARY KEY, real_root TEXT NOT NULL, \
                    project_id TEXT NOT NULL, project_root TEXT NOT NULL, anchor TEXT NOT NULL, \
                    project_path TEXT NOT NULL, project_is_worktree INTEGER NOT NULL, \
-                   repositories_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL);
-                 INSERT INTO task_folders VALUES ('/w/task', '/real/task', 'p', '/p', '/p', \
-                   '/w/task/p', 1, '[]', 'now');
-                 INSERT INTO task_folders VALUES ('/w/task/p/inner', '/w/task/p/inner', 'p', \
-                   '/p', '/p', '/w/task/p/inner/p', 0, '[]', 'now');",
+                   repositories_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL);",
             )
             .unwrap();
+        for (root, real_root, project_path, is_worktree) in [
+            ("/w/task", "/real/task", "/w/task/p", 1),
+            ("/w/task/p/inner", "/w/task/p/inner", "/w/task/p/inner/p", 0),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO task_folders \
+                     VALUES (?1, ?2, 'p', ?3, ?3, ?4, ?5, '[]', 'now')",
+                    rusqlite::params![
+                        local(root),
+                        local(real_root),
+                        local("/p"),
+                        local(project_path),
+                        is_worktree
+                    ],
+                )
+                .unwrap();
+        }
         connection
     }
 
@@ -173,13 +173,14 @@ mod tests {
                 .unwrap()
                 .map(|found| found["root"].as_str().unwrap().to_owned())
         };
-        assert_eq!(root("/w/task/p").as_deref(), Some("/w/task"));
+        let task = local("/w/task");
+        assert_eq!(root(&local("/w/task/p")).as_ref(), Some(&task));
         assert_eq!(
-            root("/w/task/p/x/../inner/p").as_deref(),
-            Some("/w/task/p/inner")
+            root(&format!("{task}/p/x/../inner/p")),
+            Some(local("/w/task/p/inner"))
         );
-        assert_eq!(root("/real/task/p").as_deref(), Some("/w/task"));
-        assert_eq!(root("/w/other"), None);
+        assert_eq!(root(&local("/real/task/p")), Some(task));
+        assert_eq!(root(&local("/w/other")), None);
         assert_eq!(root("relative/task"), None);
     }
 }

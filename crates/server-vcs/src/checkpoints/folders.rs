@@ -294,7 +294,7 @@ pub fn nested_scope_paths(scopes: &[(&str, &str)]) -> HashMap<String, Vec<String
     let resolved: Vec<(&str, String)> = scopes
         .iter()
         .map(|(id, cwd)| {
-            let real = std::fs::canonicalize(cwd)
+            let real = tern_server_files::canonicalize(cwd)
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|_| resolve_path(cwd));
             (*id, real)
@@ -305,7 +305,7 @@ pub fn nested_scope_paths(scopes: &[(&str, &str)]) -> HashMap<String, Vec<String
         let mut inside = Vec::new();
         for (_, inner_cwd) in &resolved {
             let rel = node::relative(outer_cwd, inner_cwd);
-            if rel.is_empty() || rel == ".." || rel.starts_with("../") || node::is_absolute(&rel) {
+            if rel.is_empty() || node::is_outside(&rel) {
                 continue;
             }
             if !inside.contains(&rel) {
@@ -766,26 +766,15 @@ pub fn parse_gitmodules_paths(text: &str) -> Vec<String> {
 }
 
 fn resolve_path(path: &str) -> String {
-    if node::is_absolute(path) {
-        node::resolve(&[path]).unwrap_or_else(|| path.to_owned())
-    } else {
-        let cwd = std::env::current_dir()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| "/".to_owned());
-        node::resolve(&[&cwd, path]).unwrap_or_else(|| path.to_owned())
-    }
+    node::resolve_here(&[path])
 }
 
 fn resolve_from(base: &str, path: &str) -> String {
-    if node::is_absolute(path) {
-        resolve_path(path)
-    } else {
-        node::resolve(&[base, path]).unwrap_or_else(|| node::join(&[base, path]))
-    }
+    node::resolve_here(&[base, path])
 }
 
 fn real_path(path: &str) -> String {
-    std::fs::canonicalize(path)
+    tern_server_files::canonicalize(path)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| path.to_owned())
 }

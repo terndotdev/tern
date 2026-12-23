@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tern_protocol::preview_automation::{Operation, PanelOpened, PanelTarget};
-use tern_server_files::ServerPaths;
+use tern_server_files::{ServerPaths, node};
 
 use super::{AgentTools, ToolResult, text};
 
@@ -139,7 +139,7 @@ fn asked(input: &Value) -> Result<Asked, String> {
 /// `..` nor a link leads outside. What is outside is not told apart from what
 /// does not exist.
 fn in_folder(path: &str, folder: &Path, server: &ServerPaths) -> Result<String, String> {
-    let folder = std::fs::canonicalize(folder)
+    let folder = tern_server_files::canonicalize(folder)
         .map_err(|_| "This thread's folder cannot be read.".to_owned())?;
     let outside = || {
         format!(
@@ -147,18 +147,30 @@ fn in_folder(path: &str, folder: &Path, server: &ServerPaths) -> Result<String, 
             folder.display()
         )
     };
-    let real = std::fs::canonicalize(folder.join(path)).map_err(|_| outside())?;
+    let asked = folder.join(path);
+    if node::is_on_unknown_share(
+        &asked.to_string_lossy(),
+        &[folder.to_string_lossy().into_owned()],
+    ) {
+        return Err(outside());
+    }
+    let real = tern_server_files::canonicalize(asked).map_err(|_| outside())?;
+    // With `/` between its names on every OS, as the panel's files are named.
     let inside = real
         .strip_prefix(&folder)
         .ok()
-        .filter(|inside| {
+        .and_then(|inside| {
             inside
                 .components()
-                .all(|part| matches!(part, Component::Normal(_)))
+                .map(|part| match part {
+                    Component::Normal(name) => name.to_str(),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
         })
-        .and_then(Path::to_str)
         .filter(|_| real.to_str().is_some_and(|real| !server.is_internal(real)))
-        .ok_or_else(outside)?;
+        .ok_or_else(outside)?
+        .join("/");
     if real.is_dir() {
         return Err(format!(
             "{path} is a folder. Pass a file, or open the explorer tab."
@@ -167,7 +179,7 @@ fn in_folder(path: &str, folder: &Path, server: &ServerPaths) -> Result<String, 
     if !real.is_file() {
         return Err(outside());
     }
-    Ok(inside.to_owned())
+    Ok(inside)
 }
 
 #[cfg(test)]

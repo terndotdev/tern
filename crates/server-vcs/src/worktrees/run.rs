@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use tern_server_files::node;
+
 use super::Worktrees;
 use crate::checkpoints::process::{GitInput, OutputMode, VcsError};
 use crate::git::{classify_failure, failure_detail, trim};
@@ -295,7 +297,7 @@ impl Worktrees {
         if lines.next().map(trim) != Some("true") {
             return Ok(None);
         }
-        Ok(lines.next().map(str::to_owned))
+        Ok(lines.next().map(node::normalize))
     }
 
     /// `readGitCommonDir`: the repository's common Git folder, real, or `None` outside Git.
@@ -324,13 +326,12 @@ impl Worktrees {
             ));
         }
         let output = out.stdout.strip_suffix('\n').unwrap_or(&out.stdout);
-        let physical = std::fs::canonicalize(cwd)
+        let physical = tern_server_files::canonicalize(cwd)
             .map(|path| path.display().to_string())
             .unwrap_or_else(|_| cwd.to_owned());
-        let resolved = tern_server_files::node::resolve(&[&physical, output])
-            .unwrap_or_else(|| output.to_owned());
+        let resolved = node::resolve(&[&physical, output]).unwrap_or_else(|| output.to_owned());
         Ok(Some(
-            std::fs::canonicalize(&resolved)
+            tern_server_files::canonicalize(&resolved)
                 .map(|path| path.display().to_string())
                 .unwrap_or(resolved),
         ))

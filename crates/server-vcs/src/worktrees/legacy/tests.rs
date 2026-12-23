@@ -87,7 +87,7 @@ struct Place {
 fn place() -> std::io::Result<Place> {
     let dir = tempfile::tempdir()?;
     // macOS's temp folder is a link; Git answers real paths.
-    let root = dir.path().canonicalize()?;
+    let root = tern_server_files::canonicalize(dir.path())?;
     let repo = root.join("code/app");
     std::fs::create_dir_all(&repo)?;
     git(&repo, &["init", "-q", "-b", "main"])?;

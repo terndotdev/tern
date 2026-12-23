@@ -16,7 +16,10 @@ fn io_error(operation: &'static str, path: &Path, error: io::Error) -> super::Er
 
 async fn physical_parent(path: &Path) -> Result<PathBuf> {
     for ancestor in path.ancestors() {
-        match tokio::fs::canonicalize(ancestor).await {
+        match tokio::fs::canonicalize(ancestor)
+            .await
+            .map(tern_server_files::plain)
+        {
             Ok(real) => {
                 #[expect(
                     clippy::expect_used,
@@ -93,6 +96,7 @@ pub(super) fn relative_to_anchor<'a>(anchor: &Path, source: &'a Path) -> Result<
 async fn ensure_real_directory(path: &Path, operation: &'static str) -> Result<()> {
     let physical = tokio::fs::canonicalize(path)
         .await
+        .map(tern_server_files::plain)
         .map_err(|error| io_error(operation, path, error))?;
     if physical != path
         || !tokio::fs::metadata(&physical)

@@ -27,11 +27,7 @@ pub fn is_env_truthy(value: Option<&str>) -> bool {
 
 /// `path.resolve(base ?? ".", path)`: a relative base resolves against the server's own folder.
 fn resolve(base: Option<&str>, path: &str) -> String {
-    let process = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| cwd.to_str().map(str::to_owned))
-        .unwrap_or_else(|| "/".to_owned());
-    node::resolve(&[&process, base.unwrap_or("."), path]).unwrap_or_else(|| path.to_owned())
+    node::resolve_here(&[base.unwrap_or("."), path])
 }
 
 /// `resolveClaudeHomePath`: the instance's home setting, else an inherited `CLAUDE_CONFIG_DIR`
@@ -625,7 +621,8 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "Claude could not read the --settings launch argument at {cwd}/missing.json as a JSON object. Fix it in the Claude launch arguments, then send the message again."
+                "Claude could not read the --settings launch argument at {} as a JSON object. Fix it in the Claude launch arguments, then send the message again.",
+                node::join(&[&cwd, "missing.json"])
             )
         );
         // Malformed inline JSON never lands in the message.
@@ -709,7 +706,7 @@ mod tests {
         assert_eq!(
             reader.mode_files(true),
             Err(ModeFilesError {
-                path: format!("{claude_home}/settings.json")
+                path: node::join(&[&claude_home, "settings.json"])
             })
         );
     }

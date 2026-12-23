@@ -186,7 +186,8 @@ impl GitActions {
             self.git(OP, cwd, &["switch", "--", &branch]).await?;
             None
         } else if let Some(path) = at {
-            Some(path)
+            // Git prints `/` on Windows too, where a thread's folder is kept as the OS writes it.
+            Some(node::normalize(&path))
         } else {
             Some(
                 worktrees
