@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 
+use jiff::tz::TimeZone;
 use serde_json::json;
 use tern_server_store::db::Database;
 
@@ -9,16 +10,22 @@ use super::*;
 use crate::workflows::Clock;
 use crate::workflows::plan::{Ending, InputKind, Source, Target, Transition};
 
-/// A clock that moves only when a test moves it.
-struct TestClock(Mutex<Timestamp>);
+/// A clock that moves only when a test moves it, in the zone the test puts it in.
+struct TestClock {
+    now: Mutex<Timestamp>,
+    zone: Mutex<TimeZone>,
+}
 
 impl TestClock {
     fn new() -> Arc<Self> {
-        Arc::new(Self(Mutex::new("2026-12-20T09:00:00Z".parse().unwrap())))
+        Arc::new(Self {
+            now: Mutex::new("2026-12-20T09:00:00Z".parse().unwrap()),
+            zone: Mutex::new(TimeZone::UTC),
+        })
     }
 
     fn advance(&self, by: Duration) {
-        let mut now = self.0.lock().unwrap();
+        let mut now = self.now.lock().unwrap();
         *now = now
             .checked_add(SignedDuration::try_from(by).unwrap())
             .unwrap();
@@ -27,7 +34,11 @@ impl TestClock {
 
 impl Clock for TestClock {
     fn now(&self) -> Timestamp {
-        *self.0.lock().unwrap()
+        *self.now.lock().unwrap()
+    }
+
+    fn time_zone(&self) -> TimeZone {
+        self.zone.lock().unwrap().clone()
     }
 }
 
@@ -249,6 +260,7 @@ fn templates(versions: &[u32]) -> Templates {
         plan: parallel_tests::opinions,
     });
     all.extend(pools_tests::templates());
+    all.extend(triggers_tests::templates());
     Templates::new(all)
 }
 
@@ -865,5 +877,7 @@ mod parallel_tests;
 mod pools_tests;
 #[path = "questions_tests.rs"]
 mod question_tests;
+#[path = "triggers_tests.rs"]
+mod triggers_tests;
 #[path = "views_tests.rs"]
 mod views_tests;

@@ -15,6 +15,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
@@ -630,6 +631,61 @@ pub(super) fn run(transaction: &Transaction<'_>, run_id: &str) -> Result<Option<
         .optional()?)
 }
 
+/// The run started under the workflow and key.
+pub(super) fn run_by_key(
+    transaction: &Transaction<'_>,
+    workflow: &str,
+    key: &str,
+) -> Result<Option<Run>, StoreError> {
+    Ok(transaction
+        .prepare_cached(&format!(
+            "SELECT {SUMMARY_COLUMNS}, input_json FROM workflow_runs \
+             WHERE workflow = ?1 AND idempotency_key = ?2"
+        ))?
+        .query_row([workflow, key], read_run)
+        .optional()?)
+}
+
+/// Starts a run in `transaction`; see [`WorkflowStore::start`].
+pub(super) fn start_run(
+    transaction: &Transaction<'_>,
+    run: &NewRun,
+    at: &str,
+) -> Result<(Run, bool), StoreError> {
+    let title = if run.title.trim().is_empty() {
+        format!("{} {}", run.workflow, run.idempotency_key)
+    } else {
+        run.title.clone()
+    };
+    let subject = run.subject.as_ref();
+    let started = transaction
+        .prepare_cached(
+            "INSERT INTO workflow_runs (run_id, workflow, version, engine_tag, \
+             idempotency_key, title, status, input_json, subject_kind, subject_key, \
+             subject_url, subject_json, started_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9, ?10, ?11, ?12, ?12) \
+             ON CONFLICT (workflow, idempotency_key) DO NOTHING",
+        )?
+        .execute(params![
+            uuid::Uuid::new_v4().to_string(),
+            run.workflow,
+            run.version,
+            ENGINE,
+            run.idempotency_key,
+            cut(&title, TITLE_KEPT),
+            run.input.to_string(),
+            subject.map(|subject| &subject.kind),
+            subject.map(|subject| &subject.key),
+            subject.and_then(|subject| subject.url.as_ref()),
+            subject.map(subject_json),
+            at,
+        ])?
+        == 1;
+    let kept = run_by_key(transaction, &run.workflow, &run.idempotency_key)?
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    Ok((kept, started))
+}
+
 /// The workflow records of one database.
 pub struct WorkflowStore {
     db: Arc<Database>,
@@ -660,6 +716,11 @@ impl WorkflowStore {
     /// The time the clock gives now.
     pub fn now(&self) -> Timestamp {
         self.clock.now()
+    }
+
+    /// The zone the server is in now.
+    pub(super) fn time_zone(&self) -> TimeZone {
+        self.clock.time_zone()
     }
 
     pub(super) fn stamp(&self) -> String {
@@ -732,44 +793,7 @@ impl WorkflowStore {
     /// was started with and however it ended. `true` when this call started it.
     pub fn start(&self, run: &NewRun) -> Result<(Run, bool), StoreError> {
         let at = self.stamp();
-        let title = if run.title.trim().is_empty() {
-            format!("{} {}", run.workflow, run.idempotency_key)
-        } else {
-            run.title.clone()
-        };
-        let subject = run.subject.as_ref();
-        self.write(|transaction| {
-            let started = transaction
-                .prepare_cached(
-                    "INSERT INTO workflow_runs (run_id, workflow, version, engine_tag, \
-                     idempotency_key, title, status, input_json, subject_kind, subject_key, \
-                     subject_url, subject_json, started_at, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9, ?10, ?11, ?12, ?12) \
-                     ON CONFLICT (workflow, idempotency_key) DO NOTHING",
-                )?
-                .execute(params![
-                    uuid::Uuid::new_v4().to_string(),
-                    run.workflow,
-                    run.version,
-                    ENGINE,
-                    run.idempotency_key,
-                    cut(&title, TITLE_KEPT),
-                    run.input.to_string(),
-                    subject.map(|subject| &subject.kind),
-                    subject.map(|subject| &subject.key),
-                    subject.and_then(|subject| subject.url.as_ref()),
-                    subject.map(subject_json),
-                    at,
-                ])?
-                == 1;
-            let kept = transaction
-                .prepare_cached(&format!(
-                    "SELECT {SUMMARY_COLUMNS}, input_json FROM workflow_runs \
-                     WHERE workflow = ?1 AND idempotency_key = ?2"
-                ))?
-                .query_row([&run.workflow, &run.idempotency_key], read_run)?;
-            Ok((kept, started))
-        })
+        self.write(|transaction| start_run(transaction, run, &at))
     }
 
     pub fn run(&self, run_id: &str) -> Result<Option<Run>, StoreError> {

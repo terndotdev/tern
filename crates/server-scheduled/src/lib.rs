@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime as Zoned};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Map, Value, json};
@@ -578,10 +579,12 @@ fn now() -> Zoned {
 
 /// `timeZone`: the server's IANA zone, which fixed-time schedules are in.
 pub fn time_zone() -> String {
-    jiff::tz::TimeZone::system()
-        .iana_name()
-        .unwrap_or("UTC")
-        .to_owned()
+    zone_name(&TimeZone::system())
+}
+
+/// What a zone is called: its IANA name, or UTC when it has none.
+fn zone_name(zone: &TimeZone) -> String {
+    zone.iana_name().unwrap_or("UTC").to_owned()
 }
 
 fn read_task(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<Row>> {

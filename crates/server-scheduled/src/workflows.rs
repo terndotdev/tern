@@ -16,6 +16,8 @@
 //!   project's folder or in a worktree the run owns ([`workspace`]).
 //! - An ask step puts a question to a person, and the run waits for the answer, which a restart
 //!   keeps; [`questions`] lists, answers and withdraws them.
+//! - A template's saved inputs can start a run by themselves, every so often or at a time of day
+//!   ([`triggers`]).
 //! - Clients follow and act on runs over their connection: [`requests`] checks and carries out what
 //!   they ask, and the engine reads the records as they see them ([`engine::Engine::overview`],
 //!   [`detail`](engine::Engine::detail) and [`history`](engine::Engine::history)).
@@ -31,15 +33,23 @@ pub mod questions;
 pub mod requests;
 pub mod store;
 pub mod templates;
+pub mod triggers;
 mod views;
 pub mod workspace;
 
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Where the workflows read the time, so tests can move it.
 pub trait Clock: Send + Sync + 'static {
     fn now(&self) -> Timestamp;
+
+    /// The zone the server is in now, whose wall clock a time of day is read on.
+    fn time_zone(&self) -> TimeZone {
+        TimeZone::system()
+    }
 }
 
 /// The system's clock.
@@ -162,7 +172,7 @@ names! {
 }
 
 /// The one thing a run is about (`WorkflowRunSubject`), such as an issue or a thread.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Subject {
     pub kind: String,
     pub key: String,

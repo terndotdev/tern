@@ -248,11 +248,13 @@ fn check(connection: &Connection) -> rusqlite::Result<Result<(), Mismatch>> {
 }
 
 /// tern's additions, installed after the baseline check so its recorded ledger stays intact: a
-/// project's defaults, and a workflow step's checkpoint (`server-scheduled`'s `workflows::store`).
-const TERN_COLUMNS: [(&str, &str); 3] = [
+/// project's defaults, a workflow step's checkpoint (`server-scheduled`'s `workflows::store`), and
+/// what a workflow's schedule starts and when (`workflows::triggers`).
+const TERN_COLUMNS: [(&str, &str); 4] = [
     ("projection_projects", "tern_fallback_model_selection_json"),
     ("projection_projects", "tern_default_runtime_mode"),
     ("workflow_steps", "tern_checkpoint_json"),
+    ("workflow_triggers", "tern_trigger_json"),
 ];
 
 fn ensure_tern_columns(connection: &Connection) -> rusqlite::Result<()> {
@@ -354,15 +356,17 @@ mod tests {
                      '{}', '{}', 'full-access', 'default', 'user', 'web', 'then', 'then', \
                      'later', 'earlier', 'failed', 'Run was interrupted.', 3); \
              INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at) \
-             VALUES ('run', 'ask', 'agent', 'completed', 2, 'then');",
+             VALUES ('run', 'ask', 'agent', 'completed', 2, 'then'); \
+             INSERT INTO workflow_triggers (trigger_id, next_at) VALUES ('nightly/0', 'soon');",
             )
             .unwrap();
     }
 
     #[test]
     fn tern_columns_are_added_to_older_files_and_keep_their_data() {
-        // A file from before tern's columns, and one from before the workflow checkpoint.
-        for installed in [&TERN_COLUMNS[..0], &TERN_COLUMNS[..2]] {
+        // A file from before tern's columns, one from before the workflow checkpoint, and one from
+        // before workflow schedules.
+        for installed in [&TERN_COLUMNS[..0], &TERN_COLUMNS[..2], &TERN_COLUMNS[..3]] {
             let dir = tempfile::tempdir().unwrap();
             older_database(dir.path(), installed);
             // The second open finds every column already there.
@@ -374,14 +378,16 @@ mod tests {
                             "SELECT p.default_model_selection_json, p.default_thread_env_mode, \
                              p.tern_fallback_model_selection_json, p.tern_default_runtime_mode, \
                              t.last_run_status, t.last_run_error, t.run_count, t.next_run_at, \
-                             s.status, s.attempts, s.tern_checkpoint_json \
-                             FROM projection_projects p, scheduled_tasks t, workflow_steps s \
+                             s.status, s.attempts, s.tern_checkpoint_json, \
+                             g.next_at, g.tern_trigger_json \
+                             FROM projection_projects p, scheduled_tasks t, workflow_steps s, \
+                               workflow_triggers g \
                              WHERE p.project_id = 'existing' AND t.task_id = 'task' \
-                               AND s.run_id = 'run'",
+                               AND s.run_id = 'run' AND g.trigger_id = 'nightly/0'",
                             [],
                             |row| {
                                 Ok(format!(
-                                    "{} {} {:?} {:?} {} {} {} {} {} {} {:?}",
+                                    "{} {} {:?} {:?} {} {} {} {} {} {} {:?} {} {:?}",
                                     row.get::<_, String>(0)?,
                                     row.get::<_, String>(1)?,
                                     row.get::<_, Option<String>>(2)?,
@@ -393,6 +399,8 @@ mod tests {
                                     row.get::<_, String>(8)?,
                                     row.get::<_, i64>(9)?,
                                     row.get::<_, Option<String>>(10)?,
+                                    row.get::<_, String>(11)?,
+                                    row.get::<_, Option<String>>(12)?,
                                 ))
                             },
                         )
@@ -400,7 +408,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     kept,
-                    r#"{"instanceId":"codex","model":"existing-model"} worktree None None failed Run was interrupted. 3 later completed 2 None"#
+                    r#"{"instanceId":"codex","model":"existing-model"} worktree None None failed Run was interrupted. 3 later completed 2 None soon None"#
                 );
             }
         }

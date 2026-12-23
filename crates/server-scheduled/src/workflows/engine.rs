@@ -20,6 +20,8 @@
 //! - An ask step opens its question and lets go of the run, which waits until a person answers
 //!   or withdraws it ([`super::questions`]); the answer is the step's checkpoint, and the run goes
 //!   on from it however many restarts come between. Branches beside it go on meanwhile.
+//! - The saved schedules of templates start runs by themselves ([`super::triggers`]), which each
+//!   sweep looks at, as upstream's does.
 //! - Turned off, the engine starts nothing: a run lets the steps it is running finish, then
 //!   pauses. Existing runs are kept as they are, and their questions can still be answered.
 //!
@@ -617,8 +619,9 @@ impl Engine {
     }
 
     /// Goes on with every run that has not ended and is not paused, resumes the paused runs whose
-    /// rest is over, and gives out the places in pools that are free, among them what a server
-    /// that stopped left taken. Nothing while workflows are off.
+    /// rest is over, gives out the places in pools that are free, among them what a server that
+    /// stopped left taken, and starts what the schedules are due for ([`super::triggers`]).
+    /// Nothing while workflows are off.
     pub async fn sweep(self: &Arc<Self>) -> Result<(), StoreError> {
         if !self.enabled() {
             return Ok(());
@@ -657,7 +660,7 @@ impl Engine {
             }
             self.drive(summary.id);
         }
-        Ok(())
+        self.fire_triggers().await
     }
 
     async fn sweep_logged(self: &Arc<Self>) {
@@ -701,7 +704,7 @@ impl Engine {
 
     /// Drives the run on a task of its own, unless one already does: that one then looks at the
     /// run again.
-    fn drive(self: &Arc<Self>, run_id: String) {
+    pub(super) fn drive(self: &Arc<Self>, run_id: String) {
         let wake = {
             let mut drives = self.lock_drives();
             if let Some(drive) = drives.get_mut(&run_id) {
