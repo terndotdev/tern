@@ -13,26 +13,26 @@ use super::*;
 use crate::testing::{workflow_run, workflow_runs};
 use crate::workflows::State;
 
-fn now() -> Timestamp {
+pub(super) fn now() -> Timestamp {
     "2026-12-23T09:00:00Z".parse().unwrap()
 }
 
-fn id(run: &str) -> WorkflowRunId {
+pub(super) fn id(run: &str) -> WorkflowRunId {
     WorkflowRunId(run.into())
 }
 
-fn question(question: &str) -> WorkflowQuestionId {
+pub(super) fn question(question: &str) -> WorkflowQuestionId {
     WorkflowQuestionId(question.into())
 }
 
-fn runs(revision: u64) -> WorkflowRunsSnapshot {
+pub(super) fn runs(revision: u64) -> WorkflowRunsSnapshot {
     WorkflowRunsSnapshot {
         revision,
         ..workflow_runs(now())
     }
 }
 
-fn detail(revision: u64) -> WorkflowRunDetail {
+pub(super) fn detail(revision: u64) -> WorkflowRunDetail {
     WorkflowRunDetail {
         revision,
         ..workflow_run(now())
@@ -50,26 +50,26 @@ fn config(environment: &str, workflows: bool) -> ServerConfig {
     .unwrap()
 }
 
-fn connect(workflows: &mut Workflows, environment: &str) {
+pub(super) fn connect(workflows: &mut Workflows, environment: &str) {
     workflows.status(&ConnectionStatus::Connecting);
     workflows.status(&ConnectionStatus::Connected);
     workflows.config(&config(environment, true));
 }
 
-fn lose(workflows: &mut Workflows) {
+pub(super) fn lose(workflows: &mut Workflows) {
     workflows.status(&ConnectionStatus::Disconnected("the network went".into()));
 }
 
-fn receive(workflows: &mut Workflows, runs: WorkflowRunsSnapshot) {
+pub(super) fn receive(workflows: &mut Workflows, runs: WorkflowRunsSnapshot) {
     workflows.receive(WorkflowEvent::Runs(Box::new(runs)));
 }
 
-fn receive_run(workflows: &mut Workflows, detail: WorkflowRunDetail) {
+pub(super) fn receive_run(workflows: &mut Workflows, detail: WorkflowRunDetail) {
     workflows.receive(WorkflowEvent::Run(Box::new(detail)));
 }
 
 /// A server whose runs came, with `run-1` on screen.
-fn loaded() -> Workflows {
+pub(super) fn loaded() -> Workflows {
     let mut workflows = Workflows::default();
     connect(&mut workflows, "home");
     receive(&mut workflows, runs(10));
@@ -110,7 +110,7 @@ fn cancel(run: &str, asked: Option<&str>) -> Command {
     })
 }
 
-fn decision() -> WorkflowDecision {
+pub(super) fn decision() -> WorkflowDecision {
     WorkflowDecision {
         outcome: WorkflowDecisionOutcome::Answered,
         choice: Some("second".into()),
@@ -120,7 +120,7 @@ fn decision() -> WorkflowDecision {
     }
 }
 
-fn refusal(reason: WorkflowErrorReason) -> WorkflowRequestError {
+pub(super) fn refusal(reason: WorkflowErrorReason) -> WorkflowRequestError {
     WorkflowRequestError {
         message: "The server says why.".into(),
         reason,
@@ -128,7 +128,7 @@ fn refusal(reason: WorkflowErrorReason) -> WorkflowRequestError {
     }
 }
 
-fn finish(
+pub(super) fn finish(
     workflows: &mut Workflows,
     command: CommandId,
     result: Result<Done, Failure>,

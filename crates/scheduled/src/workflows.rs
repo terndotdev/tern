@@ -160,6 +160,12 @@ impl Command {
         }
     }
 
+    /// Whether it says how a question ends, rather than what becomes of the
+    /// run.
+    fn is_answer(&self) -> bool {
+        matches!(self, Self::Answer(_) | Self::Withdraw(_))
+    }
+
     fn target(&self) -> Target<'_> {
         match self {
             Self::Start(input) => Target::Start(&input.idempotency_key),
@@ -216,6 +222,14 @@ impl Failure {
         match error {
             RpcError::Interrupted | RpcError::Closed(_) | RpcError::Decode(_) => Self::Unanswered,
             RpcError::Failed(_) | RpcError::Defect(_) | RpcError::Encode(_) => Self::said(error),
+        }
+    }
+
+    /// How the question was decided, when that is why the server refused.
+    fn decision(&self) -> Option<&WorkflowDecision> {
+        match self {
+            Self::Refused(refusal) => refusal.decision.as_deref(),
+            _ => None,
         }
     }
 
