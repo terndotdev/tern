@@ -3,8 +3,9 @@
 //! the AI services settings, the usage limits and the access to read them,
 //! the Claude Code CLI's install and sign-in, the Claude accounts tern keeps,
 //! adding an account to an agent, which Claude account tern switches to and
-//! when, which picks change a thread's Google account or Codex home, and the
-//! skills and hooks the user writes in tern.
+//! when, which picks change a thread's Google account or Codex home, the
+//! skills and hooks the user writes in tern, and how a command is typed in a
+//! server's terminal.
 
 pub mod account_setup;
 pub mod account_switch;
@@ -31,6 +32,7 @@ pub mod model_options;
 pub mod model_picker;
 pub mod models;
 pub mod provider_settings;
+pub mod shell;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod usage_access;

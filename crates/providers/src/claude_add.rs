@@ -16,6 +16,7 @@ use tern_protocol::server::ServerConfig;
 use crate::claude_folders;
 use crate::claude_homes;
 use crate::provider_settings::{self, Service};
+use crate::shell::Shell;
 
 /// The thread the sign-in terminal belongs to on the server, the one
 /// upstream's onboarding opens its sign-in terminal under.
@@ -24,9 +25,10 @@ pub const TERMINAL_THREAD: &str = "onboarding-agent-setup";
 /// What the terminal runs to sign the account folder `folder` in, with the
 /// binary of the server whose settings are `config`, once it sent them.
 pub fn sign_in_command(config: Option<&ServerConfig>, folder: &Path) -> Option<String> {
+    let shell = Shell::of(config.and_then(|config| config.environment.as_ref()));
     let binary = config.and_then(claude_homes::binary);
-    let login = provider_settings::login_command(Service::Claude, binary.as_deref())?;
-    Some(claude_folders::in_folder(folder, &login))
+    let login = provider_settings::login_command(Service::Claude, binary.as_deref(), shell)?;
+    Some(claude_folders::in_folder(folder, &login, shell))
 }
 
 /// Where adding an account is.

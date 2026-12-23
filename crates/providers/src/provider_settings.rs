@@ -20,6 +20,7 @@ use tern_providers_interface::provider_status::{
 };
 
 use crate::claude_folders;
+use crate::shell::Shell;
 
 /// A card of the section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1331,24 +1332,17 @@ pub fn mask_email_in(text: &str, email: Option<&str>) -> String {
     }
 }
 
-/// The command that runs `service`'s own sign-in, with the binary the user
-/// set or the one on `PATH`, quoted for a shell.
-pub fn login_command(service: Service, binary: Option<&str>) -> Option<String> {
+/// The command that runs `service`'s own sign-in in `shell`, with the binary
+/// the user set or the one on `PATH`.
+pub fn login_command(service: Service, binary: Option<&str>, shell: Shell) -> Option<String> {
     let args = service.login_args()?;
     let binary = binary
         .map(str::trim)
         .filter(|binary| !binary.is_empty())
         .or(service.default_binary())?;
-    let quoted = if binary
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b"/._-~+".contains(&byte))
-    {
-        binary.to_owned()
-    } else {
-        format!("'{}'", binary.replace('\'', r"'\''"))
-    };
+    let run = shell.run(binary);
     Some(
-        std::iter::once(quoted.as_str())
+        std::iter::once(run.as_str())
             .chain(args.iter().copied())
             .collect::<Vec<_>>()
             .join(" "),
@@ -2538,23 +2532,32 @@ mod tests {
     #[test]
     fn the_cli_sign_in_runs_the_binary_the_user_set() {
         assert_eq!(
-            login_command(Service::Codex, None).as_deref(),
+            login_command(Service::Codex, None, Shell::Posix).as_deref(),
             Some("codex login")
         );
         assert_eq!(
-            login_command(Service::Claude, Some(" ")).as_deref(),
+            login_command(Service::Claude, Some(" "), Shell::PowerShell).as_deref(),
             Some("claude auth login")
         );
         assert_eq!(
-            login_command(Service::Claude, Some("/opt/my tools/claude")).as_deref(),
+            login_command(Service::Claude, Some("/opt/my tools/claude"), Shell::Posix).as_deref(),
             Some("'/opt/my tools/claude' auth login")
         );
         assert_eq!(
-            login_command(Service::Google, None).as_deref(),
+            login_command(
+                Service::Codex,
+                Some(r"C:\my tools\codex.exe"),
+                Shell::PowerShell
+            )
+            .as_deref(),
+            Some(r"& 'C:\my tools\codex.exe' login")
+        );
+        assert_eq!(
+            login_command(Service::Google, None, Shell::Posix).as_deref(),
             Some("agy acp --login")
         );
         assert_eq!(
-            login_command(Service::Google, Some("/opt/homebrew/bin/agy")).as_deref(),
+            login_command(Service::Google, Some("/opt/homebrew/bin/agy"), Shell::Posix).as_deref(),
             Some("/opt/homebrew/bin/agy acp --login")
         );
     }

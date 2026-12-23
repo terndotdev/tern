@@ -18,6 +18,7 @@ use tern_core::dirs;
 
 use crate::claude_accounts::AccountError;
 use crate::claude_sign_in;
+use crate::shell::Shell;
 
 /// The folder in tern's folder that holds the accounts' folders.
 pub const PROFILES: &str = "claude-profiles";
@@ -141,18 +142,10 @@ pub fn new_folder(now: Timestamp) -> String {
     format!("account-{}", now.as_millisecond())
 }
 
-/// `text` quoted for a POSIX shell.
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
-/// `command`, a Claude Code command line, as typed in a shell to run it
-/// with `folder` as its config folder.
-pub fn in_folder(folder: &Path, command: &str) -> String {
-    format!(
-        "CLAUDE_CONFIG_DIR={} {command}",
-        quoted(&folder.to_string_lossy())
-    )
+/// `command`, a Claude Code command line, as typed in `shell` to run it with
+/// `folder` as its config folder.
+pub fn in_folder(folder: &Path, command: &str, shell: Shell) -> String {
+    shell.with_variable("CLAUDE_CONFIG_DIR", &folder.to_string_lossy(), command)
 }
 
 #[cfg(test)]
@@ -246,12 +239,20 @@ mod tests {
     fn the_sign_in_runs_with_the_folder_quoted() {
         let folder = Path::new("/Users/me/Library/Application Support/tern/claude-profiles/a");
         assert_eq!(
-            in_folder(folder, "claude auth login"),
+            in_folder(folder, "claude auth login", Shell::Posix),
             "CLAUDE_CONFIG_DIR='/Users/me/Library/Application Support/tern/claude-profiles/a' claude auth login"
         );
         assert_eq!(
-            in_folder(Path::new("/it's"), "claude"),
+            in_folder(Path::new("/it's"), "claude", Shell::Posix),
             r"CLAUDE_CONFIG_DIR='/it'\''s' claude"
+        );
+        assert_eq!(
+            in_folder(
+                Path::new(r"C:\Users\it's me\a"),
+                "claude auth login",
+                Shell::PowerShell
+            ),
+            r"$env:CLAUDE_CONFIG_DIR='C:\Users\it''s me\a'; claude auth login"
         );
     }
 }
