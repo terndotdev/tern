@@ -556,10 +556,10 @@ static KO: Text = Text {
     cancel: "취소",
 
     branch_checking: "브랜치 확인 중…",
-    branch_detached: "분리된 HEAD",
+    branch_detached: "Detached HEAD",
     branch_unavailable: "브랜치를 확인할 수 없어요",
-    branch_recorded: |branch| format!("기록된 브랜치 {branch}"),
-    branch_expected: |branch| format!("스레드가 작업하던 브랜치 {branch}"),
+    branch_recorded: |branch| format!("원래 브랜치 {branch}"),
+    branch_expected: |branch| format!("스레드 브랜치 {branch}"),
     hover_handed_off_from: |names| format!("{names}에서 넘겨받음"),
     hover_terminals: |count| format!("터미널 프로세스 {count}개 실행 중"),
     hover_usage_limit: "한도 도달",

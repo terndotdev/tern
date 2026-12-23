@@ -534,7 +534,7 @@ pub static EN: Text = Text {
     open_sender_thread: "Open thread",
     show_full_message: "Show full message",
     steer_mark: "Steer",
-    steer_unread: "Steer · waiting to be read",
+    steer_unread: "Steer (waiting to be read)",
     steer_tooltip: "Steered the active turn",
     steer_promoted_tooltip: "Originally queued, then promoted to steer the active turn",
     steer_unread_tooltip: "Waiting for the agent to read this. It reads steers between steps, after a running command finishes.",
