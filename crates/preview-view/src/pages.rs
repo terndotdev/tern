@@ -256,6 +256,9 @@ impl Pages {
         if before.is_none_or(|before| before == at) || follows {
             return;
         }
+        for live in &self.frames {
+            live.frame.read(cx).scrolled_past();
+        }
         self.resting = Some(cx.spawn(async move |view, cx| {
             cx.background_executor().timer(RESTS).await;
             let _ = view.update(cx, |view, cx| {

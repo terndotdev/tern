@@ -10,6 +10,7 @@ use gtk::gdk::{Key, ModifierType};
 use gtk::prelude::*;
 use smithay::backend::input::{ButtonState, KeyState};
 use smithay::input::keyboard::xkb;
+use tern_preview::host::HostEvent;
 use tern_preview::wheel::{Swipe, WheelTo};
 use webkit6::prelude::WebViewExt as _;
 
@@ -89,15 +90,16 @@ pub(super) fn element(
                     TouchPhase::Started => Swipe::Starts,
                     _ => Swipe::Unknown,
                 };
-                if surface.shares_wheel.get()
-                    && surface.wheel.borrow_mut().route(
-                        f64::from(f32::from(delta.x)),
-                        f64::from(f32::from(delta.y)),
-                        swipe,
-                        Instant::now(),
-                    ) == WheelTo::Holder
-                {
-                    return;
+                if let Some((wheel, events)) = &*surface.wheel.borrow() {
+                    let (x, y) = (f32::from(delta.x), f32::from(delta.y));
+                    let to = wheel
+                        .borrow_mut()
+                        .route(x.into(), y.into(), swipe, Instant::now());
+                    if let WheelTo::Holder(by) = to {
+                        let _ = events.send(HostEvent::Wheel(by as f32));
+                        cx.stop_propagation();
+                        return;
+                    }
                 }
                 let scroll = match event.delta {
                     ScrollDelta::Pixels(delta) => Scroll::Pixels(

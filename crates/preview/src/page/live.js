@@ -53,11 +53,15 @@ window.__ternPage ??= (() => {
   };
   const resized = new ResizeObserver(measure);
   resized.observe(root);
+  let ready = false;
   const whole = () => {
     if (document.body) resized.observe(document.body);
     measure();
+    if (!ready) say("ready");
+    ready = true;
   };
-  if (document.readyState === "complete") whole();
+  // Read whole already, though an image or a style sheet may still load.
+  if (document.readyState === "complete" || performance.timing.domContentLoadedEventEnd) whole();
   else {
     addEventListener("DOMContentLoaded", whole);
     addEventListener("load", whole);
@@ -85,6 +89,21 @@ window.__ternPage ??= (() => {
       say({ open: url.href });
     });
   }
+  // Whether `at` scrolls the way a wheel turned by `y` scrolls it.
+  const scrolls = (at, y) =>
+    at instanceof Element &&
+    at.scrollHeight > at.clientHeight &&
+    (y > 0 ? at.scrollTop + at.clientHeight < at.scrollHeight - 1 : at.scrollTop > 0) &&
+    /auto|scroll/.test(getComputedStyle(at).overflowY);
+  // The page's own scripts hear the wheel after this, and may keep it from
+  // hearing more, so what they did with it is read once they are done.
+  const wheel = (event) => {
+    const y = event.deltaY;
+    if (!event.isTrusted || !y || Math.abs(event.deltaX) > Math.abs(y)) return;
+    const inside = event.composedPath().some((at) => scrolls(at, y));
+    setTimeout(() => say({ wheel: inside || event.defaultPrevented }));
+  };
+  addEventListener("wheel", wheel, { capture: true, passive: true });
   root.addEventListener("mouseenter", () => say({ over: true }));
   root.addEventListener("mouseleave", () => say({ over: false }));
   return async () => {

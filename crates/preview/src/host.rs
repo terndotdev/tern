@@ -17,6 +17,7 @@ use crate::address::Target;
 use crate::automation::World;
 use crate::failure::Failure;
 use crate::find::{Find, Found, Marks};
+use crate::wheel::SharedWheel;
 use tern_protocol::preview_automation::{Dialog, Screenshot};
 
 /// Where the page is drawn, in the window's points from its top left.
@@ -83,10 +84,11 @@ pub trait WebView {
     /// Lays the page out at `size` in CSS pixels, drawn `scale` times as large
     /// so it fits where the tab has less room, or at the tab's own size.
     fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64);
-    /// Hands the wheel over the page to what the page is in, but for a swipe
-    /// to the side, which the page keeps ([`crate::wheel`]). A web view that
-    /// takes the wheel from the system reports it as [`HostEvent::Wheel`].
-    fn share_wheel(&mut self, share: bool);
+    /// Sends the wheel over the page where `wheel` says, to the page or to
+    /// what the page is in ([`crate::wheel`]), or all of it to the page without
+    /// one. A web view that takes the wheel from the system reports what is
+    /// not the page's as [`HostEvent::Wheel`].
+    fn share_wheel(&mut self, wheel: Option<SharedWheel>);
     /// Runs the function with body `script` in the page and answers the text it
     /// returns, once any promise in it settles. A page that could not run it
     /// answers why.
@@ -158,7 +160,7 @@ pub enum HostEvent {
     /// The page asked for a link only another app opens, such as
     /// `mailto:`, which the tab hands to the desktop.
     OpenElsewhere(String),
-    /// The wheel turned this far over a page that shares it, in points, down the
+    /// The wheel turned this far over a page that left it, in points, down the
     /// page when negative.
     Wheel(f32),
     /// What a find answered. A page that could not run it answers nothing.
