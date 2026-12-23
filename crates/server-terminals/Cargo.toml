@@ -42,6 +42,13 @@ objc2-core-foundation = "0.3"
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", default-features = false, features = ["signal"] }
 
+# `tern-server-process` ends a local server with what it started, and
+# `windows-sys` says where a library of the terminal may load from, which the
+# standard library has nothing for.
+[target.'cfg(windows)'.dependencies]
+tern-server-process.workspace = true
+windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }
+
 [dev-dependencies]
 tern-server-paths = { workspace = true, features = ["testing"] }
 

@@ -12,6 +12,17 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::util::LockExt;
 use crate::viewers::Grid;
 
+mod conpty;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as platform;
+#[cfg(windows)]
+use windows as platform;
+
 fn size(grid: Grid) -> PtySize {
     PtySize {
         cols: grid.cols,
@@ -32,10 +43,15 @@ pub enum PtyEvent {
 
 type WriteRequest = (Vec<u8>, oneshot::Sender<anyhow::Result<()>>);
 
+/// The terminal's end that tern holds, `None` once it closed.
+type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
+
 /// Handle to a running PTY child process.
 pub struct PtyHandle {
     pub pid: u32,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    master: Master,
+    #[cfg(windows)]
+    killer: windows::Killer,
     write_tx: std::sync::mpsc::Sender<WriteRequest>,
     exited: watch::Receiver<bool>,
     closed: watch::Sender<bool>,
@@ -68,6 +84,7 @@ impl PtyHandle {
         env: &[(OsString, OsString)],
         grid: Grid,
     ) -> anyhow::Result<(Arc<Self>, mpsc::UnboundedReceiver<PtyEvent>)> {
+        platform::prepare();
         let pair = native_pty_system().openpty(size(grid))?;
         let reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
@@ -98,13 +115,29 @@ impl PtyHandle {
         let (closed_tx, _closed_rx) = watch::channel(false);
         let exit_status: ExitSlot = Arc::new(Mutex::new(None));
         let write_tx = spawn_writer(pid, writer);
+        #[cfg(windows)]
+        let killer = windows::Killer::of(child.as_ref());
+        let master: Master = Arc::new(Mutex::new(Some(pair.master)));
 
-        spawn_waiter_and_reader(child, reader, tx, exit_tx, exit_status);
+        spawn_waiter(
+            child,
+            master.clone(),
+            tx.clone(),
+            exit_tx,
+            exit_status.clone(),
+        );
+        let output = Output {
+            tx,
+            start: cfg!(windows).then(|| (conpty::Start::default(), write_tx.clone())),
+        };
+        spawn_reader(reader, output, exit_status);
 
         Ok((
             Arc::new(Self {
                 pid,
-                master: Mutex::new(pair.master),
+                master,
+                #[cfg(windows)]
+                killer,
                 write_tx,
                 exited: exit_rx,
                 closed: closed_tx,
@@ -113,8 +146,12 @@ impl PtyHandle {
         ))
     }
 
+    /// Sizes the terminal. One that has just closed has nothing to size.
     pub fn resize(&self, grid: Grid) -> anyhow::Result<()> {
-        self.master.lock_unpoisoned().resize(size(grid))
+        match self.master.lock_unpoisoned().as_ref() {
+            Some(master) => master.resize(size(grid)),
+            None => Ok(()),
+        }
     }
 
     pub fn cancel_writes(&self) {
@@ -189,33 +226,72 @@ fn signal_number(name: &str) -> Option<i64> {
     }
 }
 
-fn spawn_waiter_and_reader(
+fn spawn_waiter(
     mut child: Box<dyn Child + Send + Sync>,
-    mut reader: Box<dyn Read + Send>,
+    master: Master,
     tx: mpsc::UnboundedSender<PtyEvent>,
     exit_tx: watch::Sender<bool>,
     exit_status: ExitSlot,
 ) {
-    let tx_wait = tx.clone();
-    let status_wait = exit_status.clone();
     std::thread::spawn(move || {
         let status = child.wait().map(map_exit_status).unwrap_or(ExitInfo {
             code: None,
             signal: None,
         });
-        *status_wait.lock_unpoisoned() = Some(status);
+        *exit_status.lock_unpoisoned() = Some(status);
         let _ = exit_tx.send(true);
+        // Windows ends the output only once the console closes.
+        platform::close(&master);
         // Give the reader thread a brief window to drain any remaining buffered output and emit
         // Exit after it; if a background child still holds the slave fd open, emit Exit anyway.
-        std::thread::sleep(Duration::from_millis(75));
-        if let Some(info) = status_wait.lock_unpoisoned().take() {
-            let _ = tx_wait.send(PtyEvent::Exit {
+        std::thread::sleep(platform::DRAIN);
+        if let Some(info) = exit_status.lock_unpoisoned().take() {
+            let _ = tx.send(PtyEvent::Exit {
                 exit_code: info.code,
                 exit_signal: info.signal,
             });
         }
     });
+}
 
+/// Where the reader sends what it reads.
+struct Output {
+    tx: mpsc::UnboundedSender<PtyEvent>,
+    /// ConPTY's start and where to answer it, until it is over.
+    start: Option<(conpty::Start, std::sync::mpsc::Sender<WriteRequest>)>,
+}
+
+impl Output {
+    /// Whether anyone still takes the output.
+    fn send(&mut self, text: String) -> bool {
+        let text = match self.start.as_mut() {
+            Some((start, writer)) => {
+                let (output, answer) = start.read(&text);
+                if !answer.is_empty() {
+                    let _ = writer.send((answer.into_bytes(), oneshot::channel().0));
+                }
+                if start.is_over() {
+                    self.start = None;
+                }
+                output
+            }
+            None => text,
+        };
+        text.is_empty() || self.tx.send(PtyEvent::Output(text)).is_ok()
+    }
+
+    /// Sends what is held back, as no more output comes.
+    fn end(&mut self) {
+        if let Some((mut start, _)) = self.start.take() {
+            let rest = start.end();
+            if !rest.is_empty() {
+                let _ = self.tx.send(PtyEvent::Output(rest));
+            }
+        }
+    }
+}
+
+fn spawn_reader(mut reader: Box<dyn Read + Send>, mut output: Output, exit_status: ExitSlot) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         let mut pending_utf8 = Vec::new();
@@ -226,14 +302,16 @@ fn spawn_waiter_and_reader(
                     if !pending_utf8.is_empty() {
                         let tail = String::from_utf8_lossy(&pending_utf8).into_owned();
                         pending_utf8.clear();
-                        let _ = tx.send(PtyEvent::Output(tail));
+                        output.send(tail);
                     }
+                    output.end();
                     break;
                 }
                 Ok(n) => {
                     pending_utf8.extend_from_slice(&buf[..n]);
                     let text = drain_valid_utf8(&mut pending_utf8);
-                    if !text.is_empty() && tx.send(PtyEvent::Output(text)).is_err() {
+                    // A console that closes waits on Windows until its last output is read.
+                    if !output.send(text) && !cfg!(windows) {
                         return;
                     }
                 }
@@ -242,7 +320,7 @@ fn spawn_waiter_and_reader(
         // Wait briefly for waiter if reader hit EOF slightly before wait() completed.
         for _ in 0..40 {
             if let Some(info) = exit_status.lock_unpoisoned().take() {
-                let _ = tx.send(PtyEvent::Exit {
+                let _ = output.tx.send(PtyEvent::Exit {
                     exit_code: info.code,
                     exit_signal: info.signal,
                 });
@@ -279,12 +357,57 @@ fn drain_valid_utf8(pending: &mut Vec<u8>) -> String {
     out
 }
 
-// The tests run `/bin/sh` in the PTY; Windows gets ConPTY with #1219.
 #[cfg(test)]
-#[cfg(unix)]
 mod tests {
     use super::*;
 
+    /// The Windows PowerShell that comes with Windows, as a shell of a terminal.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn powershell_uses_the_requested_grid_and_environment() {
+        let mut env = tern_server_paths::programs::process_environment();
+        env.remove("TERM");
+        env.insert("TERN_PTY_TEST".to_owned(), "scratch".to_owned());
+        let shell = tern_server_paths::programs::find("powershell", &env).unwrap();
+        let env: Vec<(OsString, OsString)> = env
+            .into_iter()
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect();
+        let print = "\"$env:TERN_PTY_TEST $([Console]::WindowWidth)x$([Console]::WindowHeight) $env:TERM\"; exit 7";
+        let (_pty, mut rx) = PtyHandle::spawn(
+            &shell,
+            &[
+                "-NoLogo".into(),
+                "-NoProfile".into(),
+                "-Command".into(),
+                print.into(),
+            ],
+            &std::env::current_dir().unwrap(),
+            &env,
+            Grid { cols: 80, rows: 24 },
+        )
+        .unwrap();
+        let mut output = String::new();
+        let exit_code = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                match rx.recv().await {
+                    Some(PtyEvent::Output(chunk)) => output.push_str(&chunk),
+                    Some(PtyEvent::Exit { exit_code, .. }) => return exit_code,
+                    None => return None,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            output.contains("scratch 80x24 xterm-256color"),
+            "{output:?}"
+        );
+        assert!(!output.contains("\x1b[6n"), "{output:?}");
+        assert_eq!(exit_code, Some(7));
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn shell_uses_the_requested_grid_and_environment() {
         let cwd = std::env::current_dir().unwrap();
@@ -341,6 +464,7 @@ mod tests {
         assert!(buf.is_empty());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn write_bytes_does_not_block_current_thread_runtime() {
         let cwd = std::env::current_dir().unwrap();
@@ -380,6 +504,7 @@ mod tests {
         blocked_write.abort();
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn cancellation_is_remembered_before_a_writer_subscribes() {
         let cwd = std::env::current_dir().unwrap();
@@ -399,6 +524,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn shell_defaults_term_when_omitted() {
         let cwd = std::env::current_dir().unwrap();

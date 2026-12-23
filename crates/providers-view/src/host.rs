@@ -22,6 +22,7 @@ use tern_providers::claude_accounts::{
 use tern_providers::claude_add::{Choice, Phase};
 use tern_providers::claude_switch::{self as switching, Mode, Reason};
 use tern_providers::claude_usage::Checks;
+use tern_providers::shell::Shell;
 use tokio::sync::oneshot;
 
 /// Where a provider instance's setup through the server is, once the server
@@ -57,6 +58,8 @@ pub struct ProvidersState {
     pub refreshing: std::collections::HashSet<String>,
     /// The command that installs Claude Code on the server's system.
     pub claude_install_command: String,
+    /// What a command the user is told to run is written for.
+    pub shell: Shell,
 }
 
 impl ProvidersState {

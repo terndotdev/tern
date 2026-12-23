@@ -8,6 +8,8 @@
 use tern_protocol::server::{EnvironmentDescriptor, ServerProvider};
 use tern_providers_interface::provider_status::lacks_claude_cli;
 
+use crate::shell::Shell;
+
 /// Anthropic's installer on macOS and Linux, as upstream's
 /// `NATIVE_INSTALL_COMMANDS` runs it.
 pub const POSIX_COMMAND: &str = "curl -fsSL https://claude.ai/install.sh | bash";
@@ -19,13 +21,9 @@ pub const WINDOWS_COMMAND: &str = "irm https://claude.ai/install.ps1 | iex";
 /// this computer's. A server that does not say gets the POSIX command, as
 /// upstream gives every system but Windows.
 pub fn command(environment: Option<&EnvironmentDescriptor>) -> &'static str {
-    let windows = environment
-        .and_then(|environment| environment.platform.as_ref())
-        .is_some_and(|platform| platform.os == "windows");
-    if windows {
-        WINDOWS_COMMAND
-    } else {
-        POSIX_COMMAND
+    match Shell::of(environment) {
+        Shell::PowerShell => WINDOWS_COMMAND,
+        Shell::Posix => POSIX_COMMAND,
     }
 }
 

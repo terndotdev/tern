@@ -6,13 +6,14 @@ mod env;
 mod inspect;
 mod locale;
 mod shell;
+#[cfg(unix)]
 mod signal;
 #[cfg(test)]
 mod tests;
 
 pub use env::{
     create_spawn_env, current_base_env, expand_home_path, home_directory,
-    resolve_provider_instance_env,
+    resolve_provider_instance_env, with_installed_programs,
 };
 pub use inspect::{
     ProcessTable, SubprocessInspectResult, derive_subprocess_inspect, inspect_terminal_subprocess,
@@ -20,11 +21,8 @@ pub use inspect::{
     snapshot_process_table,
 };
 pub use locale::system_utf8_locale;
-pub use shell::{
-    ShellCandidate, normalize_shell_command, probe_shell_executable, resolve_shell_candidates,
-};
-pub use signal::escalate_kill;
+pub use shell::{ShellCandidate, find_shell, normalize_shell_command, resolve_shell_candidates};
 #[cfg(unix)]
-pub use signal::signal_process;
+pub use signal::{escalate_kill, signal_process};
 
 pub const AGENT_THREAD_ENV: &str = "TERN_THREAD_ID";

@@ -277,8 +277,12 @@ pub async fn start_own(base_dir: &Path) -> TestResult<(Arc<Own>, String)> {
 /// developer's own config, shell startup files or shell history.
 pub fn scratch_tools(home: &Path) -> Tools {
     let mut tools = Tools::system();
+    let app_data = home.join("AppData");
     tools.env = vec![
         ("HOME".into(), Some(home.into())),
+        ("USERPROFILE".into(), Some(home.into())),
+        ("APPDATA".into(), Some(app_data.join("Roaming").into())),
+        ("LOCALAPPDATA".into(), Some(app_data.join("Local").into())),
         ("XDG_CONFIG_HOME".into(), None),
         ("ZDOTDIR".into(), None),
     ];
@@ -809,6 +813,16 @@ const PROFILES: &[&str] = &[
     ".profile",
     ".bashrc",
 ];
+
+/// A project script that writes `text` to `file` in its folder, in the shell a script runs in:
+/// PowerShell on Windows.
+pub fn writes(text: &str, file: &str) -> String {
+    if cfg!(windows) {
+        format!("Set-Content -Path {file} -Value {text} -NoNewline")
+    } else {
+        format!("printf {text} > {file}")
+    }
+}
 
 /// A scratch home whose shell profiles pin `PATH`, so a server that reads its login shell's
 /// `PATH` gets `path`, not the developer's.

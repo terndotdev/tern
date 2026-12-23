@@ -26,7 +26,7 @@ async fn shutdown_flushes_unpersisted_exited_and_running_history() {
             .await
             .unwrap();
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + WAIT;
         let mut exited = false;
         while !exited && Instant::now() < deadline {
             if let Ok(Some(ev)) =
@@ -101,7 +101,7 @@ async fn clear_publishes_cleared_event_before_flush_persist_and_subsequent_outpu
         .await
         .unwrap();
 
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WAIT, async {
         while let Some(ev) = sub.receiver.recv().await {
             if matches!(ev, TerminalEvent::Started { .. }) {
                 break;
@@ -119,7 +119,7 @@ async fn clear_publishes_cleared_event_before_flush_persist_and_subsequent_outpu
         .await
         .unwrap();
 
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WAIT, async {
         let mut seen = String::new();
         while let Some(ev) = sub.receiver.recv().await {
             if let TerminalEvent::Output { data, .. } = ev {
@@ -157,7 +157,7 @@ async fn clear_publishes_cleared_event_before_flush_persist_and_subsequent_outpu
     });
 
     // Wait for `Cleared` BEFORE releasing `persist_lock`: it must be published before persistence completes.
-    let cleared_seq = tokio::time::timeout(Duration::from_secs(5), async {
+    let cleared_seq = tokio::time::timeout(WAIT, async {
         loop {
             match sub.receiver.recv().await.unwrap() {
                 TerminalEvent::Cleared { sequence, .. } => return sequence,
@@ -188,7 +188,7 @@ async fn clear_publishes_cleared_event_before_flush_persist_and_subsequent_outpu
         .await
         .unwrap();
 
-    let output_seq = tokio::time::timeout(Duration::from_secs(5), async {
+    let output_seq = tokio::time::timeout(WAIT, async {
         let mut seen = String::new();
         while let Some(ev) = sub.receiver.recv().await {
             if let TerminalEvent::Output { sequence, data, .. } = ev {
@@ -210,7 +210,7 @@ async fn clear_publishes_cleared_event_before_flush_persist_and_subsequent_outpu
 
     let _ = release_tx.send(());
     holder.join().unwrap();
-    tokio::time::timeout(Duration::from_secs(5), clear_handle)
+    tokio::time::timeout(WAIT, clear_handle)
         .await
         .unwrap()
         .unwrap()

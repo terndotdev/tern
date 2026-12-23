@@ -7,6 +7,7 @@ use tern_protocol::provider_setup::{AuthState, InstallState};
 use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::provider_settings::{self, Service};
+use tern_providers::shell::Shell;
 use tern_providers_view::host::{
     AccountRequest, AccountServer, Host, ProvidersShown, ProvidersState,
 };
@@ -56,6 +57,7 @@ impl Workspace {
                 config.and_then(|config| config.environment.as_ref()),
             )
             .to_owned(),
+            shell: Shell::of(config.and_then(|config| config.environment.as_ref())),
         };
         if let Some(server) = self.servers.active_mut() {
             server.setup_watched = watched;

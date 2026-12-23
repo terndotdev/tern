@@ -40,7 +40,7 @@ use uuid::Uuid;
 
 use crate::buffer::PersistenceCursor;
 use crate::ports::PortDiscovery;
-use crate::process::current_base_env;
+use crate::process::{current_base_env, home_directory};
 use crate::store::HistoryStore;
 use crate::util::LockExt;
 use crate::viewers::Viewers;
@@ -76,6 +76,8 @@ pub struct TerminalManager {
     poll_started: AtomicBool,
     quiet_sessions: Mutex<HashMap<SessionKey, QuietState>>,
     base_env: BTreeMap<String, String>,
+    /// Whether `base_env` names another home than this process's.
+    moved_home: bool,
 }
 
 impl TerminalManager {
@@ -100,7 +102,8 @@ impl TerminalManager {
 
     /// [`new`](Self::new), with `overrides` set (`Some`) or removed (`None`) over this process's
     /// environment for every terminal and script, as if this process had them, such as a
-    /// scratch `HOME` in tests.
+    /// scratch `HOME` in tests. A shell in another home than this process's leaves the user's
+    /// startup files and history alone.
     pub fn with_environment(
         logs_dir: impl Into<PathBuf>,
         settings: Option<Arc<Settings>>,
@@ -108,12 +111,14 @@ impl TerminalManager {
         overrides: impl IntoIterator<Item = (String, Option<String>)>,
     ) -> anyhow::Result<Arc<Self>> {
         let mut base_env = current_base_env();
+        let own_home = home_directory(&base_env);
         for (key, value) in overrides {
             match value {
                 Some(value) => base_env.insert(key, value),
                 None => base_env.remove(&key),
             };
         }
+        let moved_home = home_directory(&base_env) != own_home;
         let history_store = Arc::new(HistoryStore::new(
             logs_dir,
             DEFAULT_HISTORY_LINE_LIMIT,
@@ -142,6 +147,7 @@ impl TerminalManager {
             poll_started: AtomicBool::new(false),
             quiet_sessions: Mutex::default(),
             base_env,
+            moved_home,
         });
         let _ = manager.self_weak.set(Arc::downgrade(&manager));
         manager.ensure_workers_started();

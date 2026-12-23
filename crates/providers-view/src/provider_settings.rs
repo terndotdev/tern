@@ -375,7 +375,9 @@ impl ProvidersView {
     /// set.
     #[cfg(target_os = "macos")]
     fn run_login(&self, service: Service, binary: Option<String>) {
-        let Some(command) = settings::login_command(service, binary.as_deref()) else {
+        // Terminal runs on this Mac.
+        let shell = tern_providers::shell::Shell::Posix;
+        let Some(command) = settings::login_command(service, binary.as_deref(), shell) else {
             return;
         };
         let script = std::env::temp_dir().join(format!("tern-{}-login.command", service.driver()));
@@ -1639,8 +1641,9 @@ impl ProvidersView {
                 help_text(pt.sign_in_in_app, cx)
             }
             AccountLine::SignInWithCli => {
-                let command =
-                    settings::login_command(service, saved_binary.as_deref()).unwrap_or_default();
+                let shell = state.as_ref().map(|state| state.shell).unwrap_or_default();
+                let command = settings::login_command(service, saved_binary.as_deref(), shell)
+                    .unwrap_or_default();
                 help_text(&(pt.sign_in_with_cli)(&command), cx)
             }
             // Without a path the user set, the install's row shows instead.
@@ -2397,6 +2400,7 @@ fn saved_account_row(index: usize, grip: Option<Stateful<Div>>, content: Div, cx
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tern_providers::shell::Shell;
 
     #[::core::prelude::v1::test]
     fn external_terminal_is_only_offered_when_the_launch_adapter_exists() {
@@ -2409,8 +2413,9 @@ mod tests {
                 can_launch_cli_login(service, true),
                 cfg!(target_os = "macos")
             );
-            let command = settings::login_command(service, Some("/opt/fake tools/provider"))
-                .expect("the CLI fallback has a command");
+            let command =
+                settings::login_command(service, Some("/opt/fake tools/provider"), Shell::Posix)
+                    .expect("the CLI fallback has a command");
             assert!(command.starts_with("'/opt/fake tools/provider' "));
         }
     }

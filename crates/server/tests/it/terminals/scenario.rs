@@ -71,7 +71,7 @@ impl<'a> Scenario<'a> {
         let cwd = workspace.join("main").to_string_lossy().into_owned();
         let wt = workspace.join("wt").to_string_lossy().into_owned();
         let env = json!({
-            "PATH": format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", node.parent().ok_or("missing Node directory")?.display()),
+            "PATH": node_path(node)?,
             "TERM": "xterm-256color",
         });
 
@@ -195,7 +195,7 @@ impl<'a> Scenario<'a> {
             .ok(
                 2,
                 "terminal.write",
-                &write("term-1", "printf 'TERN_FIRST_LINE\\n'\n"),
+                &write("term-1", &prints("TERN_FIRST_LINE")),
             )
             .await?;
         attached.until_output("TERN_FIRST_LINE").await?;
@@ -230,7 +230,7 @@ impl<'a> Scenario<'a> {
             .ok(
                 5,
                 "terminal.write",
-                &write("term-1", "printf 'KEEP_IN_HISTORY\\n'; exit 7\n"),
+                &write("term-1", &format!("{}; exit 7", prints("KEEP_IN_HISTORY"))),
             )
             .await?;
         attached
@@ -299,7 +299,7 @@ impl<'a> Scenario<'a> {
             .ok(
                 2,
                 "terminal.write",
-                &write("term-1", "printf 'AFTER_RESTART\\n'\n"),
+                &write("term-1", &prints("AFTER_RESTART")),
             )
             .await?;
         restarted.until_output("AFTER_RESTART").await?;
@@ -339,8 +339,10 @@ impl<'a> Scenario<'a> {
         )
         .await?;
         port_terminal.until_snapshot().await?;
+        // PowerShell runs a quoted path only after an `&`.
+        let run = if cfg!(windows) { "& " } else { "" };
         let server_cmd = format!(
-            "{} -e \"require('http').createServer((_,r)=>r.end('ok')).listen(0,'127.0.0.1',function(){{console.log('TERN_PORT='+this.address().port)}})\"\n",
+            "{run}'{}' -e \"require('http').createServer((_,r)=>r.end('ok')).listen(0,'127.0.0.1',function(){{console.log('TERN_PORT='+this.address().port)}})\"",
             node.display()
         );
         port_terminal
@@ -488,6 +490,7 @@ impl<'a> Scenario<'a> {
     }
 }
 
-fn write(terminal_id: &str, data: &str) -> Value {
-    json!({ "threadId": "t-term", "terminalId": terminal_id, "data": data })
+/// Types `command` and Enter in one of `t-term`'s terminals.
+fn write(terminal_id: &str, command: &str) -> Value {
+    json!({ "threadId": "t-term", "terminalId": terminal_id, "data": format!("{command}\r") })
 }

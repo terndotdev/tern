@@ -128,7 +128,12 @@ async fn terminals() -> TestResult {
     .await?;
     assert!(first.exit.is_none(), "{:?}", first.exit);
 
-    let write = json!({ "threadId": "t-term", "terminalId": "first", "data": "echo tern-$((40+2)) \"$PWD\"\r" });
+    let print = if cfg!(windows) {
+        "\"tern-$(40+2) $PWD\"\r"
+    } else {
+        "echo tern-$((40+2)) \"$PWD\"\r"
+    };
+    let write = json!({ "threadId": "t-term", "terminalId": "first", "data": print });
     let exit = call_beside(&mut socket, 4, "terminal.write", &write, 3, &mut first).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     let expected = format!("tern-42 {}", cwd.display());
@@ -322,7 +327,7 @@ async fn worktree_launches() -> TestResult {
     let db = own.db.path().to_owned();
     let mut socket = open(&address).await?;
     // tern sends no scripts; a project copied from T3 Code carries them.
-    set_setup_script(&db, "printf prepared > setup.txt")?;
+    set_setup_script(&db, &writes("prepared", "setup.txt"))?;
 
     // Refused before anything is written.
     let exit = call(
@@ -601,7 +606,7 @@ async fn automatic_settlement() -> TestResult {
     common::git(&repository, &["commit", "-qm", "first"])?;
     let db = own.db.path().to_owned();
     let mut socket = open(&address).await?;
-    set_settle_script(&db, "printf settled > settled.txt")?;
+    set_settle_script(&db, &writes("settled", "settled.txt"))?;
 
     for (id, thread) in [(2, "t-quiet"), (3, "t-busy"), (4, "t-recent")] {
         let exit = call(
@@ -645,7 +650,13 @@ async fn automatic_settlement() -> TestResult {
         Duration::from_secs(60),
     )
     .await?;
-    let write = json!({ "threadId": "t-busy", "terminalId": "work", "data": "sleep 600\r" });
+    // PowerShell's own `sleep` is no program.
+    let wait = if cfg!(windows) {
+        "ping -n 600 127.0.0.1\r"
+    } else {
+        "sleep 600\r"
+    };
+    let write = json!({ "threadId": "t-busy", "terminalId": "work", "data": wait });
     assert_eq!(
         call(&mut socket, 5, "terminal.write", &write).await?["_tag"],
         "Success"
@@ -693,8 +704,9 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
         _dir,
     } = setup().await?;
     let project = tern_server_files::canonicalize(root.join("main"))?;
-    let first = project.join("nested/first");
-    let excluded = project.join("nested/z-excluded");
+    let nested = project.join("nested");
+    let first = nested.join("first");
+    let excluded = nested.join("z-excluded");
     for repository in [&first, &excluded] {
         std::fs::create_dir_all(repository)?;
         common::git(repository, &["init", "-qb", "main"])?;
@@ -704,7 +716,7 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
     }
     std::fs::write(project.join("notes"), "linked source file")?;
     let db = own.db.path().to_owned();
-    set_setup_script(&db, "printf ready > setup-resource")?;
+    set_setup_script(&db, &writes("ready", "setup-resource"))?;
     let mut socket = open(&address).await?;
     let method = "orchestration.launchThread";
     let config = project.join("tern.json");
@@ -760,7 +772,7 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
     let (branch, path) = workspace_of(&db, "t-tracked")?;
     assert_eq!(branch.as_deref(), Some("task"));
     let path = PathBuf::from(path.ok_or("fixture thread has no worktree path")?);
-    let checkout = path.join("nested/first");
+    let checkout = path.join("nested").join("first");
     assert!(checkout.join(".git").is_file());
     assert!(!path.join("nested/z-excluded").exists());
     assert!(tern_server_files::links::leads_to(
@@ -846,7 +858,9 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
     );
     assert!(!registered.contains("failed-attempt"), "{registered}");
 
-    set_settle_script(&db, "rm setup-resource && printf cleaned > settled.txt")?;
+    // Both PowerShell and a POSIX shell know `rm`.
+    let clean = format!("rm setup-resource; {}", writes("cleaned", "settled.txt"));
+    set_settle_script(&db, &clean)?;
     let exit = call(
         &mut socket,
         6,

@@ -1,11 +1,15 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+#[cfg(windows)]
+use std::ffi::{OsStr, OsString};
+
 #[cfg(unix)]
 use nix::sys::signal::Signal;
 
 use tern_server_paths::testing::local;
 
+use super::inspect::windows_program_name;
 use super::shell::shell_args;
 use super::*;
 
@@ -31,6 +35,22 @@ fn inspects_subprocesses_and_ignores_childless_shell_helpers() {
     assert_eq!(active.process_ids, vec![100, 101, 102, 103]);
 }
 
+#[test]
+fn a_windows_program_is_named_without_its_folder_and_extension() {
+    for (command, name) in [
+        (r"C:\Program Files\Git\cmd\git.exe", Some("git")),
+        ("Node.EXE", Some("Node")),
+        ("System Idle Process", Some("System Idle Process")),
+        ("한글.exe", Some("한글")),
+        (".exe", None),
+        ("", None),
+    ] {
+        assert_eq!(windows_program_name(command).as_deref(), name, "{command}");
+    }
+}
+
+// Windows has no `exec`: the shell stays, with the command under it.
+#[cfg(unix)]
 #[test]
 fn resolves_exec_replaced_root_as_active_command() {
     let mut table = ProcessTable::default();
@@ -84,6 +104,38 @@ fn builds_spawn_env_stripping_the_servers_own_and_preserving_explicit_colorterm(
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn a_variable_has_one_spelling_and_no_locale_is_made_up() {
+    let base = BTreeMap::from([
+        ("Term_Program".to_owned(), "vscode".to_owned()),
+        ("PATH".to_owned(), r"C:\Windows".to_owned()),
+    ]);
+    let runtime = BTreeMap::from([
+        ("Path".to_owned(), r"C:\mine".to_owned()),
+        ("codex_home".to_owned(), r"~\codex".to_owned()),
+    ]);
+    let env: BTreeMap<OsString, OsString> = create_spawn_env(
+        &base,
+        Some(&runtime),
+        Path::new(r"C:\Users\me"),
+        "t-1",
+        "0.1.0",
+        "C.UTF-8",
+    )
+    .into_iter()
+    .collect();
+    let value = |name: &str| env.get(OsStr::new(name)).and_then(|value| value.to_str());
+    assert_eq!(value("Term_Program"), Some("tern"));
+    assert_eq!(value("TERM_PROGRAM"), None);
+    assert_eq!(value("PATH"), Some(r"C:\mine"));
+    assert_eq!(value("Path"), None);
+    assert_eq!(value("codex_home"), Some(r"C:\Users\me\codex"));
+    assert_eq!(value("LANG"), None);
+}
+
+// Windows sets none, for the reason above.
+#[cfg(unix)]
 #[test]
 fn a_terminal_gets_a_utf8_locale_only_when_its_environment_names_none() {
     let lang = |base: &[(&str, &str)], runtime: &[(&str, &str)]| {
@@ -121,10 +173,12 @@ fn a_terminal_gets_a_utf8_locale_only_when_its_environment_names_none() {
     assert_eq!(lang(&[], &[("LC_CTYPE", "UTF-8")]), None);
 }
 
+// `shell/windows.rs` has the shells of Windows.
+#[cfg(unix)]
 #[test]
 fn resolves_shell_candidates_with_override_and_deduplication() {
     let base = BTreeMap::from([("SHELL".to_owned(), "/bin/zsh".to_owned())]);
-    let candidates = resolve_shell_candidates(Some("/bin/bash"), &base);
+    let candidates = resolve_shell_candidates(Some("/bin/bash"), &base, false);
     assert_eq!(candidates[0].shell, "/bin/bash");
     assert_eq!(candidates[1].shell, "/bin/zsh");
     let zsh_args: &[&str] = if cfg!(target_os = "macos") {

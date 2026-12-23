@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::common::*;
 
 /// How long a stream may stay quiet before a wait gives up.
-pub const QUIET: Duration = Duration::from_secs(10);
+pub const QUIET: Duration = Duration::from_secs(60);
 
 /// A repository at `root/main` with one commit, and a worktree of it at `root/wt` on `wt-branch`.
 pub fn prepare_workspace(root: &Path) -> std::io::Result<()> {
@@ -43,6 +43,26 @@ pub fn prepare_workspace(root: &Path) -> std::io::Result<()> {
         ],
     )?;
     Ok(())
+}
+
+/// `node`'s folder and the system's programs, for `PATH`.
+pub fn node_path(node: &Path) -> TestResult<String> {
+    let mut folders = vec![node.parent().ok_or("missing Node directory")?.to_owned()];
+    match system_root() {
+        Some((_, root)) => folders.push(Path::new(&root).join("System32")),
+        None => folders.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(Into::into)),
+    }
+    let path = std::env::join_paths(folders)?;
+    Ok(path.into_string().map_err(|_| "PATH is not UTF-8")?)
+}
+
+/// What to type for the terminal's shell to print `text`.
+pub fn prints(text: &str) -> String {
+    if cfg!(windows) {
+        format!("'{text}'")
+    } else {
+        format!("printf '{text}\\n'")
+    }
 }
 
 /// One stream and the socket it runs on, which also carries the requests sent beside it.

@@ -574,6 +574,9 @@ mod tests {
         let logs = Arc::new(Mutex::new(Vec::new()));
         let warned = Arc::new(Notify::new());
         let _capture = tracing::subscriber::set_default(Capture(logs.clone(), warned.clone()));
+        // With a single subscriber, a test on another thread, which has none, could turn an event
+        // off for every thread by reaching it first.
+        let _second = tracing::Dispatch::new(Capture(Arc::default(), Arc::default()));
         for concurrent_eof in [false, true] {
             logs.lock().unwrap().clear();
             let (reader, input) = tokio::io::duplex(1);

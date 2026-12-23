@@ -124,3 +124,45 @@ async fn a_program_in_a_tree_runs_to_its_end() -> TestResult {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "done\r\n");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_running_program_ends_with_what_it_started() -> TestResult {
+    // The launcher waits for a program that waits for another.
+    let mut child = cmd(&format!(r#"cmd /D /C "{WAIT} & echo late""#)).spawn()?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let id = child.id().ok_or("no process")?;
+    tokio::time::timeout(PATIENCE, async {
+        while started_by(id)? < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        io::Result::Ok(())
+    })
+    .await
+    .map_err(|_| "the programs do not run")??;
+    // Keeps the id the launcher's after its end.
+    let launcher = list::open(id, 0)?.ok_or("the launcher is gone")?;
+    tokio::task::spawn_blocking(move || end_running(id)).await??;
+    exits(&mut child).await?;
+    ends(stdout).await?;
+    // One that is gone already is fine.
+    end_running(id)?;
+    drop(launcher);
+    Ok(())
+}
+
+/// How many programs `id` started, and those started.
+fn started_by(id: u32) -> io::Result<usize> {
+    let listed = list::processes()?;
+    let mut tree = vec![id];
+    let mut at = 0;
+    while let Some(&parent) = tree.get(at) {
+        tree.extend(
+            listed
+                .iter()
+                .filter(|process| process.parent == parent)
+                .map(|process| process.id),
+        );
+        at += 1;
+    }
+    Ok(tree.len() - 1)
+}

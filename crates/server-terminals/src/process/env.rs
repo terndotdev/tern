@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use tern_server_paths::programs;
 
 use super::AGENT_THREAD_ENV;
 use super::locale::names_locale;
@@ -35,11 +36,29 @@ pub fn expand_home_path(value: &str, home: &Path) -> String {
 }
 
 fn expand_home_variable(name: &str, value: &str, home: &Path) -> String {
-    if matches!(name, "CODEX_HOME" | "CLAUDE_CONFIG_DIR") {
+    if ["CODEX_HOME", "CLAUDE_CONFIG_DIR"]
+        .iter()
+        .any(|known| same_name(known, name))
+    {
         expand_home_path(value, home)
     } else {
         value.to_owned()
     }
+}
+
+/// Whether two names are one variable. Windows reads a name in any case.
+fn same_name(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+/// Sets `name` in `env`, whichever way `env` spells it.
+fn set(env: &mut BTreeMap<String, String>, name: &str, value: String) {
+    let known = env.keys().find(|known| same_name(known, name)).cloned();
+    env.insert(known.unwrap_or_else(|| name.to_owned()), value);
 }
 
 fn should_exclude_env_key(key: &str) -> bool {
@@ -125,20 +144,26 @@ pub fn create_spawn_env(
         }
         spawn_env.insert(key.clone(), value.clone());
     }
-    spawn_env.insert("TERM_PROGRAM".to_owned(), "tern".to_owned());
-    spawn_env.insert("TERM_PROGRAM_VERSION".to_owned(), app_version.to_owned());
+    set(&mut spawn_env, "TERM_PROGRAM", "tern".to_owned());
+    set(
+        &mut spawn_env,
+        "TERM_PROGRAM_VERSION",
+        app_version.to_owned(),
+    );
     if let Some(runtime) = runtime_env {
         for (key, value) in runtime {
-            spawn_env.insert(key.clone(), expand_home_variable(key, value, home));
+            set(&mut spawn_env, key, expand_home_variable(key, value, home));
         }
     }
-    spawn_env.insert(AGENT_THREAD_ENV.to_owned(), thread_id.to_owned());
+    set(&mut spawn_env, AGENT_THREAD_ENV, thread_id.to_owned());
     let colorterm_unset = spawn_env.get("COLORTERM").is_none_or(String::is_empty);
     let runtime_overrode_colorterm = runtime_env.is_some_and(|env| env.contains_key("COLORTERM"));
     if colorterm_unset && !runtime_overrode_colorterm {
         spawn_env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
     }
-    if !names_locale(&spawn_env) {
+    // Windows programs read UTF-8 whatever this says, and Git Bash asks the system for the
+    // user's own locale only without it.
+    if !cfg!(windows) && !names_locale(&spawn_env) {
         spawn_env.insert("LANG".to_owned(), utf8_locale.to_owned());
     }
     let fish_features = spawn_env.get("fish_features").cloned();
@@ -160,17 +185,20 @@ pub fn create_spawn_env(
 }
 
 pub fn current_base_env() -> BTreeMap<String, String> {
-    tern_server_paths::programs::process_environment()
-        .into_iter()
-        .collect()
+    programs::process_environment().into_iter().collect()
+}
+
+/// `base_env` with the folders on `PATH` that an installer added since the server started, which
+/// a new terminal has on Windows. Elsewhere its shell reads them from the user's profile.
+pub fn with_installed_programs(base_env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let base_env = base_env.clone().into_iter().collect();
+    programs::with_installed(base_env).into_iter().collect()
 }
 
 pub fn home_directory(base_env: &BTreeMap<String, String>) -> PathBuf {
-    base_env
-        .get("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+    programs::home(&base_env.clone().into_iter().collect())
+        .filter(|home| !home.is_empty())
+        .map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
 /// Resolves `providerInstanceId` environment variables from settings (`for_bridge` view so secrets

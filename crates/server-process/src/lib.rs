@@ -18,7 +18,11 @@ use std::process::{Output, Stdio};
 use tokio::process::Command;
 
 #[cfg(windows)]
+mod list;
+#[cfg(windows)]
 mod parent;
+#[cfg(windows)]
+mod running;
 #[cfg(all(test, windows))]
 mod tests;
 #[cfg(unix)]
@@ -28,6 +32,8 @@ mod windows;
 
 #[cfg(windows)]
 pub use parent::wait_for_parent;
+#[cfg(windows)]
+pub use running::end_running;
 #[cfg(unix)]
 use unix as platform;
 #[cfg(windows)]

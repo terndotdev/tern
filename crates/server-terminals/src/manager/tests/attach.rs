@@ -31,7 +31,7 @@ async fn opens_writes_clears_reattaches_with_history_and_closes() {
         .unwrap();
 
     let mut output = String::new();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     while !output.contains("hello-18d") && Instant::now() < deadline {
         if let Ok(Some(ev)) =
             tokio::time::timeout(Duration::from_millis(500), stream.receiver.recv()).await
@@ -239,7 +239,7 @@ async fn attach_cancellation_mid_startup_completes_for_reconnect() {
 
     let manager_poll = manager.clone();
     let key_poll = key.clone();
-    let wait_starting = tokio::time::timeout(Duration::from_secs(5), async move {
+    let wait_starting = tokio::time::timeout(WAIT, async move {
         loop {
             let is_starting = {
                 let sessions = manager_poll.sessions.lock_unpoisoned();
@@ -261,7 +261,7 @@ async fn attach_cancellation_mid_startup_completes_for_reconnect() {
 
     // Reconnect with `resume: true`: background startup must have completed with a live PTY.
     let mut resumed = tokio::time::timeout(
-        Duration::from_secs(5),
+        WAIT,
         manager.attach_stream(
             AttachInput {
                 restart_if_not_running: true,
@@ -290,7 +290,7 @@ async fn attach_cancellation_mid_startup_completes_for_reconnect() {
         .await
         .unwrap();
 
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WAIT, async {
         let mut seen = String::new();
         while let Some(ev) = resumed.receiver.recv().await {
             if ev["type"] == "output"
