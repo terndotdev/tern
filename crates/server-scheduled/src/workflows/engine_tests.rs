@@ -865,3 +865,5 @@ mod parallel_tests;
 mod pools_tests;
 #[path = "questions_tests.rs"]
 mod question_tests;
+#[path = "views_tests.rs"]
+mod views_tests;
