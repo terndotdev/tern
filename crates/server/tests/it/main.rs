@@ -41,6 +41,7 @@ mod own_threads;
 mod own_turn_failure;
 mod own_vcs;
 mod own_workflow_agents;
+mod own_workflows;
 mod project_thread_defaults;
 mod sessions;
 mod terminals;

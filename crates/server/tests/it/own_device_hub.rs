@@ -27,6 +27,7 @@ use tern_server_devices::{
     Detail, Device, DeviceHost, DeviceService, HostKind, HostSummary, HostTask, Inventory,
     PlatformAvailability,
 };
+use tern_server_scheduled::workflows::engine::Templates;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
@@ -390,6 +391,7 @@ impl Harness {
             scratch.path(),
             tern_server::orchestration::identity::Tools::system(),
             false,
+            Templates::builtin(),
             |settings, _, _| DeviceService::new(settings, hosts),
         )?;
         own.settings

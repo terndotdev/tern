@@ -51,6 +51,7 @@ pub use tern_server_scheduled as scheduled_tasks;
 mod scheduled_tasks_tests;
 use tern_server_auth::scopes;
 pub use tern_server_projection::shell_reads as shell;
+use tern_server_scheduled::workflows::engine::Templates;
 use tern_server_store::secrets;
 pub use tern_server_store::settings;
 pub use tern_server_store::settings_secrets;
@@ -177,7 +178,13 @@ impl Own {
         base_dir: impl Into<PathBuf>,
         cwd: impl Into<PathBuf>,
     ) -> Result<Arc<Self>, OpenError> {
-        Self::open_with_local_devices(base_dir, cwd, identity::Tools::system(), true)
+        Self::open_with_local_devices(
+            base_dir,
+            cwd,
+            identity::Tools::system(),
+            true,
+            Templates::builtin(),
+        )
     }
 
     /// [`open`](Self::open), with the Git and ssh that look up repository identities, so tests
@@ -187,7 +194,18 @@ impl Own {
         cwd: impl Into<PathBuf>,
         tools: identity::Tools,
     ) -> Result<Arc<Self>, OpenError> {
-        Self::open_with_local_devices(base_dir, cwd, tools, false)
+        Self::open_with_workflows(base_dir, cwd, tools, Templates::builtin())
+    }
+
+    /// [`open_with`](Self::open_with), with the workflows a run can be started from, so tests can
+    /// give it theirs.
+    pub fn open_with_workflows(
+        base_dir: impl Into<PathBuf>,
+        cwd: impl Into<PathBuf>,
+        tools: identity::Tools,
+        templates: Templates,
+    ) -> Result<Arc<Self>, OpenError> {
+        Self::open_with_local_devices(base_dir, cwd, tools, false, templates)
     }
 
     fn open_with_local_devices(
@@ -195,12 +213,14 @@ impl Own {
         cwd: impl Into<PathBuf>,
         tools: identity::Tools,
         local_provider_defaults: bool,
+        templates: Templates,
     ) -> Result<Arc<Self>, OpenError> {
         Self::open_with_device_service(
             base_dir,
             cwd,
             tools,
             local_provider_defaults,
+            templates,
             |settings, base, cwd| {
                 // Devices find node, adb and the Android SDK where the user's shell does.
                 tern_server_devices::DeviceService::local_with_environment(
@@ -219,6 +239,7 @@ impl Own {
         cwd: impl Into<PathBuf>,
         tools: identity::Tools,
         local_provider_defaults: bool,
+        templates: Templates,
         make_devices: impl FnOnce(Arc<Settings>, &Path, &Path) -> tern_server_devices::DeviceService,
     ) -> Result<Arc<Self>, OpenError> {
         let base_dir = base_dir.into();
@@ -315,7 +336,7 @@ impl Own {
                 }),
                 Arc::new(engine::BuiltinSteps),
             );
-            engine::Engine::new(store, engine::Templates::builtin(), Arc::new(steps))
+            engine::Engine::new(store, templates, Arc::new(steps))
         };
         let file_reads = crate::reads::Reads::new(crate::reads::ServerPaths::own(
             &base_dir,
