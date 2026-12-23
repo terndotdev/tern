@@ -7,8 +7,9 @@ use tern_conversation::file_links::FileLink;
 use tern_conversation_view::file_panel::FilePanel;
 use tern_core::RpcError;
 use tern_core::panel::PanelTab;
+use tern_core::paths;
 use tern_explorer_view::files_tab::{self, ShownFile};
-use tern_explorer_view::panel::{FilesEvent, FilesPanel, absolute_path};
+use tern_explorer_view::panel::{FilesEvent, FilesPanel};
 use tern_protocol::project::{
     LIST_ENTRIES, ListEntriesResult, SEARCH_ENTRIES, SearchEntriesResult,
 };
@@ -201,10 +202,7 @@ impl Workspace {
             .iter()
             .find(|shown| Some(&shown.id) == project.as_ref())
             .map(|shown| shown.title.clone())
-            .or_else(|| {
-                let folder = folder?.trim_end_matches('/');
-                folder.rsplit('/').next().map(str::to_owned)
-            })
+            .or_else(|| paths::name(folder?).map(str::to_owned))
             .unwrap_or_default()
     }
 
@@ -367,7 +365,7 @@ impl Workspace {
             }
             FilesEvent::Open(path) => {
                 let file = FileLink {
-                    path: absolute_path(&folder, path),
+                    path: paths::join(&folder, path),
                     line: None,
                 };
                 // Text read for this path shows in the tab, not its own.
@@ -392,7 +390,7 @@ impl Workspace {
                 );
             }
             FilesEvent::OpenInBrowser(path) => {
-                let path = absolute_path(&folder, path);
+                let path = paths::join(&folder, path);
                 self.open_file_in_browser_tab(&path, Some(&folder), window, cx);
             }
             FilesEvent::AddToChat(path) => self

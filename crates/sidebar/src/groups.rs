@@ -7,41 +7,24 @@
 //! where upstream adds the environment's id.
 
 use jiff::Timestamp;
+use tern_core::paths::{self, key as folder_key};
 use tern_protocol::ids::ProjectId;
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 
 use super::settings::{Grouping, ProjectSort, SidebarSettings, ThreadSort};
 
-/// `folder` as groups and overrides compare it: trimmed, without a
-/// trailing separator unless it is the root.
-pub fn folder_key(folder: &str) -> String {
-    let trimmed = folder.trim();
-    let without = trimmed.trim_end_matches('/');
-    if without.is_empty() && trimmed.starts_with('/') {
-        "/".into()
-    } else {
-        without.into()
-    }
-}
-
 /// Where `project`'s folder sits in its repository: `Some("")` at the
 /// root, `Some("sub/dir")` below it, `None` outside it or when unknown.
 fn path_in_repository(project: &ProjectShell) -> Option<String> {
     let root = project.repository_identity.as_ref()?.root_path.as_deref()?;
-    let root = folder_key(root);
-    let folder = folder_key(&project.workspace_root);
+    let (root, folder) = (folder_key(root), folder_key(&project.workspace_root));
     if root.is_empty() || folder.is_empty() {
         return None;
     }
     if folder == root {
         return Some(String::new());
     }
-    let prefix = if root.ends_with('/') {
-        root
-    } else {
-        format!("{root}/")
-    };
-    folder.strip_prefix(&prefix).map(str::to_owned)
+    paths::relative(&folder, &root)
 }
 
 /// The key of the group `project` joins under `grouping`.

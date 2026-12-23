@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use tern_core::paths;
 use tern_protocol::ids::{ProviderThreadId, RunId, ThreadId, TurnItemId};
 use tern_protocol::thread::{
     McpStartupFailure, McpStartupNotice, NoticeLevel, PlanStepStatus, ProjectedTurnItem, TurnItem,
@@ -534,7 +535,7 @@ fn work<'a>(
     let status = status(item);
     let action = action(item);
     let files = files(&body.content, action);
-    let shown = |path: &str| relative(path, root).to_owned();
+    let shown = |path: &str| relative(path, root);
     let (label, detail, tone) = match &item.content {
         TurnItemContent::Reasoning { text } => {
             let label = if text.trim().is_empty() {
@@ -999,13 +1000,12 @@ fn searched(
     }
 }
 
-/// `path` relative to `root` when it lies under it.
-fn relative<'a>(path: &'a str, root: Option<&str>) -> &'a str {
-    root.map(|root| root.trim_end_matches('/'))
-        .filter(|root| !root.is_empty())
-        .and_then(|root| path.strip_prefix(root)?.strip_prefix('/'))
-        .filter(|rest| !rest.is_empty())
-        .unwrap_or(path)
+/// `path` relative to `root` when it lies under it, unless that is the whole
+/// disk.
+fn relative(path: &str, root: Option<&str>) -> String {
+    root.filter(|root| paths::name(root).is_some())
+        .and_then(|root| paths::relative(path, root))
+        .unwrap_or_else(|| path.to_owned())
 }
 
 /// Whether `path` names an image the conversation can show.

@@ -14,6 +14,7 @@ part = "view"
 
 [dependencies]
 gpui-kit.workspace = true
+tern-core.workspace = true
 tern-explorer.workspace = true
 tern-protocol.workspace = true
 tern-l10n.workspace = true

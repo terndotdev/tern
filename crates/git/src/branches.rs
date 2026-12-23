@@ -8,7 +8,7 @@ use tern_protocol::command::WorkspaceStrategy;
 use tern_protocol::ids::ProjectId;
 use tern_protocol::vcs::VcsRef;
 
-use tern_core::Shell;
+use tern_core::{Shell, paths};
 
 /// The folder a new thread works in.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -256,9 +256,8 @@ pub fn pick(choice: &Choice, project_root: &str, picked: &VcsRef) -> Pick {
 
 /// Whether `checkout` is the checkout the project's folder is in.
 fn is_projects_checkout(checkout: &str, project_root: &str) -> bool {
-    let checkout = checkout.trim_end_matches('/');
-    let root = project_root.trim_end_matches('/');
-    root == checkout || root.starts_with(&format!("{checkout}/"))
+    let (checkout, root) = (paths::key(checkout), paths::key(project_root));
+    root == checkout || paths::relative(&root, &checkout).is_some()
 }
 
 /// The folder a new branch is created and checked out in: where the thread
@@ -357,11 +356,7 @@ pub fn branch_label(choice: &Choice, refs: Option<&Refs>) -> BranchLabel {
 
 /// The last part of a folder's path, which names a worktree.
 pub fn folder_name(path: &str) -> &str {
-    path.trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .filter(|name| !name.is_empty())
-        .unwrap_or(path)
+    paths::name(path).unwrap_or(path)
 }
 
 #[cfg(test)]

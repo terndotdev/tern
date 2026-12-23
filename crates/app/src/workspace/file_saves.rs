@@ -14,6 +14,7 @@ use tern_conversation::file_saves::{Newer, Step, Write, changed_since};
 use tern_conversation_view::file_panel::{Saver, save_refusal};
 use tern_core::RpcError;
 use tern_core::panel::PanelTab;
+use tern_core::paths;
 use tern_protocol::project::{
     READ_FILE, ReadFileInput, ReadFileResult, WRITE_FILE, WriteFileInput, WriteFileResult,
 };
@@ -216,10 +217,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> FilePanel {
         // The Files tab and links name a file by its absolute path.
-        let relative = path
-            .strip_prefix(cwd.trim_end_matches('/'))
-            .and_then(|rest| rest.strip_prefix('/'))
-            .unwrap_or(&read.relative_path);
+        let relative = paths::relative(&path, cwd);
+        let relative = relative.as_deref().unwrap_or(&read.relative_path);
         let target =
             SaveTarget::of_read(from.origin(), cwd, relative, read.truncated, read.read_only);
         if let Some(target) = &target

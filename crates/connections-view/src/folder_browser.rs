@@ -76,7 +76,7 @@ impl FolderBrowser {
     /// one asked for last.
     fn request(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
-        let folder = folders::browsable(&query).then(|| folders::directory(&query).to_owned());
+        let folder = folders::browsable(&query).then(|| folders::directory(&query));
         if self.listing.change_folder(folder.clone()) {
             // Each dialog only receives answers to its own requests. Moving
             // to another folder drops the previous request's UI task.

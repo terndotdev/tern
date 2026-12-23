@@ -676,7 +676,7 @@ fn path_menu(
         .upgrade()
         .and_then(|panel| panel.read(cx).folder().map(str::to_owned))
         .unwrap_or_default();
-    let absolute = tern_search::project_search::absolute_path(&folder, path);
+    let absolute = tern_core::paths::join(&folder, path);
     let menu = menu
         .item(
             PopupMenuItem::new(t.link_open_in_tern)
