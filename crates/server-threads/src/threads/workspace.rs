@@ -74,7 +74,8 @@ impl Project {
         }
     }
 
-    fn vcs(&self) -> worktrees::Project<'_> {
+    /// The project as its worktrees' Git reads it.
+    pub fn vcs(&self) -> worktrees::Project<'_> {
         worktrees::Project {
             id: &self.id,
             title: &self.title,

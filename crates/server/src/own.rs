@@ -128,6 +128,8 @@ pub struct Own {
     pub scheduled_tasks: Arc<scheduled_tasks::ScheduledTasks>,
     /// The workflow runs, carried out while `workflowsEnabled` is on.
     pub workflows: Arc<scheduled_tasks::workflows::engine::Engine>,
+    /// The worktrees workflow runs made, which stay until a person removes them.
+    pub workflow_worktrees: Arc<scheduled_tasks::workflows::workspace::Workspaces>,
     /// Token usage read from the providers' transcripts (`server.getUsageSummary`).
     pub usage: Arc<tern_server_usage::Usage>,
     /// The stateless reads: host resources, browsing, file reads and search.
@@ -324,19 +326,22 @@ impl Own {
         let vcs = vcs::Vcs::new(db.clone(), settings.clone(), source_control.clone());
         let scheduled_tasks =
             scheduled_tasks::ScheduledTasks::new(db.clone(), threads.clone(), state.clone());
-        let workflows = {
-            use scheduled_tasks::workflows::{agent, engine, store::WorkflowStore};
+        let (workflows, workflow_worktrees) = {
+            use scheduled_tasks::workflows::{agent, engine, store::WorkflowStore, workspace};
             let store = WorkflowStore::new(db.clone());
+            let worktrees = workspace::Workspaces::new(threads.clone(), store.clone());
             let state = state.clone();
             let steps = agent::AgentSteps::new(
                 threads.clone(),
                 store.clone(),
+                worktrees.clone(),
                 Arc::new(move || {
                     environment::environment_id(&state).map_err(|error| error.to_string())
                 }),
                 Arc::new(engine::BuiltinSteps),
             );
-            engine::Engine::new(store, templates, Arc::new(steps))
+            let engine = engine::Engine::new(store, templates, Arc::new(steps));
+            (engine, worktrees)
         };
         let file_reads = crate::reads::Reads::new(crate::reads::ServerPaths::own(
             &base_dir,
@@ -375,6 +380,7 @@ impl Own {
             device_hub: Default::default(),
             scheduled_tasks,
             workflows,
+            workflow_worktrees,
             usage,
             file_reads,
             server_program: OnceLock::new(),

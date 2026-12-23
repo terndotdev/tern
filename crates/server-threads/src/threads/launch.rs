@@ -165,7 +165,7 @@ pub struct Launch {
 impl Launch {
     /// Where the launch works, with the branch and worktree its thread starts with and the
     /// strategy its first message's run prepares, as `decode` sets them.
-    fn set_strategy(&mut self, strategy: Strategy) {
+    pub fn set_strategy(&mut self, strategy: Strategy) {
         self.create.branch = strategy
             .branch()
             .map_or(Value::Null, |branch| json!(branch));

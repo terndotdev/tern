@@ -17,6 +17,8 @@
 //! - A retry goes on in the step's thread, with what the agent already did there. A thread whose
 //!   model or modes a person changed since is not used behind their back: the step fails and says
 //!   what differs.
+//! - A step works in the project's own folder, or in a worktree the run owns when it names one
+//!   ([`StepWorktree`], [`super::workspace`]), which is made or checked before the thread is asked.
 //! - Stopping a step stops the turn it asked for and nothing else of the thread, also when a
 //!   restart cut that turn and another continues it.
 
@@ -33,11 +35,12 @@ use tern_server_threads::turns::ids;
 use tern_server_threads::turns::intake::{Create, Limit, Message, WorkflowOrigin, model_selection};
 use tern_server_threads::turns::selection::selections_equal;
 
-use self::turn::{End, Turn, sentence};
+use self::turn::{End, Turn};
 use super::engine::{Boxed, Executor, Recovery, StepCall, StepOutcome};
 use super::plan::{InputKind, PlanStep, Source};
 use super::store::{StoreError, WorkflowStore};
-use super::{StepKind, StepThread};
+use super::workspace::{Workspaces, Worktree};
+use super::{StepKind, StepThread, sentence};
 use crate::{RUN_OUTCOME_WAIT, failure_message, outcome};
 
 /// The operation an agent step names.
@@ -49,6 +52,7 @@ const RUNTIME_MODE: &str = "runtimeMode";
 const INTERACTION_MODE: &str = "interactionMode";
 const PROMPT: &str = "prompt";
 const TIMEOUT_MINUTES: &str = "timeoutMinutes";
+const BASE_REF: &str = "baseRef";
 
 /// How long the engine waits for a turn it stops. The turn is seen to its end after that too.
 const STOP_WAIT: Duration = Duration::from_secs(10);
@@ -72,6 +76,18 @@ pub struct AgentStep {
     /// How long the agent may take, in minutes, waiting for its turn included; a day when `None`.
     /// Counted anew when a restarted server follows the turn on.
     pub timeout_minutes: Option<Source>,
+    /// Where the agent works; `None` for the project's own folder.
+    pub worktree: Option<StepWorktree>,
+}
+
+/// A worktree of the run's own for an agent step.
+#[derive(Debug, Clone)]
+pub struct StepWorktree {
+    /// The plan's name for it ([`PlanStep::worktree`]). Steps that name the same one share it.
+    pub name: String,
+    /// The branch, tag or commit it starts from, for the step that has it made; `None` for what
+    /// the project has checked out.
+    pub base: Option<Source>,
 }
 
 impl AgentStep {
@@ -83,8 +99,16 @@ impl AgentStep {
             .input(RUNTIME_MODE, InputKind::Text, self.runtime_mode)
             .input(INTERACTION_MODE, InputKind::Text, self.interaction_mode)
             .input(PROMPT, InputKind::Text, self.prompt);
-        match self.timeout_minutes {
+        let step = match self.timeout_minutes {
             Some(minutes) => step.input(TIMEOUT_MINUTES, InputKind::Number, minutes),
+            None => step,
+        };
+        let Some(StepWorktree { name, base }) = self.worktree else {
+            return step;
+        };
+        let step = step.worktree(&name);
+        match base {
+            Some(base) => step.input(BASE_REF, InputKind::Text, base),
             None => step,
         }
     }
@@ -99,6 +123,7 @@ struct Asked {
     interaction_mode: String,
     prompt: String,
     timeout: Duration,
+    base_ref: Option<String>,
 }
 
 impl Asked {
@@ -135,6 +160,10 @@ impl Asked {
             interaction_mode: words(INTERACTION_MODE)?,
             prompt: words(PROMPT)?,
             timeout,
+            base_ref: match input.get(BASE_REF) {
+                Some(_) => Some(words(BASE_REF)?),
+                None => None,
+            },
         })
     }
 
@@ -192,6 +221,7 @@ pub type EnvironmentId = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
 pub struct AgentSteps {
     threads: Arc<Threads>,
     store: Arc<WorkflowStore>,
+    workspaces: Arc<Workspaces>,
     environment_id: EnvironmentId,
     others: Arc<dyn Executor>,
 }
@@ -230,12 +260,14 @@ impl AgentSteps {
     pub fn new(
         threads: Arc<Threads>,
         store: Arc<WorkflowStore>,
+        workspaces: Arc<Workspaces>,
         environment_id: EnvironmentId,
         others: Arc<dyn Executor>,
     ) -> Self {
         Self {
             threads,
             store,
+            workspaces,
             environment_id,
             others,
         }
@@ -299,7 +331,15 @@ impl AgentSteps {
                  choose another by itself."
             ));
         }
-        let existing = self.reusable(call, asked).await?;
+        let worktree = match &call.worktree {
+            None => None,
+            Some(name) => Some(
+                self.workspaces
+                    .place(call, name, &asked.project_id, asked.base_ref.as_deref())
+                    .await?,
+            ),
+        };
+        let existing = self.reusable(call, asked, worktree.as_ref()).await?;
         let launches = existing.is_none();
         let own = OwnTurn {
             thread_id: existing.unwrap_or_else(|| ids::allocate_thread(&asked.project_id)),
@@ -311,7 +351,7 @@ impl AgentSteps {
             .await
             .map_err(|error| sentence(&error.to_string()))?;
         let sent = if launches {
-            self.launch(call, asked, &own).await
+            self.launch(call, asked, worktree, &own).await
         } else {
             self.ask_again(call, asked, &own).await
         };
@@ -368,8 +408,14 @@ impl AgentSteps {
     }
 
     /// The thread an earlier attempt worked in, when a retry can go on there: `None` when there is
-    /// none, or it was deleted or archived since. `Err` when a person changed what it runs on.
-    async fn reusable(&self, call: &StepCall, asked: &Asked) -> Result<Option<String>, String> {
+    /// none, or it was deleted or archived since. `Err` when a person changed what it runs on, or
+    /// where it works when the step has a `worktree`.
+    async fn reusable(
+        &self,
+        call: &StepCall,
+        asked: &Asked,
+        worktree: Option<&Worktree>,
+    ) -> Result<Option<String>, String> {
         let Some(thread) = &call.thread else {
             return Ok(None);
         };
@@ -411,6 +457,16 @@ impl AgentSteps {
                 changed.push(format!("its {name} is now {now}, not {wanted}"));
             }
         }
+        if let Some(worktree) = worktree {
+            let now = thread.text("worktreePath");
+            if now != Some(&worktree.path) {
+                changed.push(format!(
+                    "it now works in {}, not {}",
+                    now.unwrap_or("the project's folder"),
+                    worktree.path
+                ));
+            }
+        }
         if changed.is_empty() {
             return Ok(Some(thread.id().to_owned()));
         }
@@ -420,8 +476,14 @@ impl AgentSteps {
         ))
     }
 
-    /// Starts the step's thread with its prompt.
-    async fn launch(&self, call: &StepCall, asked: &Asked, own: &OwnTurn) -> Result<(), String> {
+    /// Starts the step's thread with its prompt, in the run's `worktree` or the project's folder.
+    async fn launch(
+        &self,
+        call: &StepCall,
+        asked: &Asked,
+        worktree: Option<Worktree>,
+        own: &OwnTurn,
+    ) -> Result<(), String> {
         let environment_id = self.environment_id.clone();
         let environment_id = tokio::task::spawn_blocking(move || environment_id())
             .await
@@ -437,7 +499,7 @@ impl AgentSteps {
             .ok_or_else(|| "its run was deleted.".to_owned())?
             .summary;
         let strategy = Strategy::Root { branch: None };
-        let launch = Launch {
+        let mut launch = Launch {
             command_id: command_id(call),
             project_id: asked.project_id.clone(),
             thread_id: own.thread_id.clone(),
@@ -469,6 +531,12 @@ impl AgentSteps {
                 }),
             },
         };
+        if let Some(worktree) = worktree {
+            launch.set_strategy(Strategy::ExistingWorktree {
+                worktree_path: worktree.path,
+                branch: Some(worktree.branch),
+            });
+        }
         accepted(self.threads.launch_decoded(launch, false).await).map_err(|reason| {
             format!(
                 "tern could not start its thread on {}: {}",

@@ -1292,6 +1292,11 @@ impl Threads {
     pub fn db(&self) -> &Arc<Database> {
         &self.db
     }
+
+    /// The settings as they are now.
+    pub fn settings(&self) -> Value {
+        self.turns.settings()
+    }
 }
 
 #[cfg(test)]
