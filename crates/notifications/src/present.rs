@@ -86,6 +86,7 @@ pub fn toast_timeout(kind: AlertKind) -> Option<std::time::Duration> {
 
 /// What makes an in-app alert obsolete. The keys include the server because
 /// threads on different servers can share the same id.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DismissToasts {
     All,
     /// The one alert with this key, such as a thread's.

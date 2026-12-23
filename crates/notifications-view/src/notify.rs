@@ -256,10 +256,19 @@ fn count(key: &str, cx: &mut App) {
 }
 
 /// Forgets the alerts whose keys `gone` names, as when the user mutes a
-/// thread, removes a server or decided a workflow's question.
+/// thread, removes a server or decided a workflow's question: they leave the
+/// screen and the count.
 pub fn forget(gone: impl Fn(&str) -> bool, cx: &mut App) {
     #[cfg(target_os = "macos")]
-    update_badge(cx, |badge| badge.forget(gone));
+    {
+        // The badge counts each one that shows until the user has seen it.
+        let mut gone_from = Vec::new();
+        update_badge(cx, |badge| {
+            gone_from = badge.forget(gone);
+            !gone_from.is_empty()
+        });
+        crate::user_notifications::remove(&gone_from);
+    }
     #[cfg(target_os = "linux")]
     crate::linux::forget(gone, cx);
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]

@@ -19,7 +19,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AllocAnyThread, define_class, msg_send};
-use objc2_foundation::{NSBundle, NSError, NSString};
+use objc2_foundation::{NSArray, NSBundle, NSError, NSString};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
@@ -304,6 +304,23 @@ fn add(center: &UNUserNotificationCenter, pending: &Pending) {
 pub fn clear() {
     if let Some(center) = center() {
         center.removeAllDeliveredNotifications();
+    }
+}
+
+/// Takes the notifications named `identifiers` out of Notification Center,
+/// once nobody needs to see them any more.
+pub fn remove(identifiers: &[String]) {
+    if identifiers.is_empty() {
+        return;
+    }
+    if let Some(center) = center() {
+        let identifiers: Vec<_> = identifiers
+            .iter()
+            .map(|identifier| NSString::from_str(identifier))
+            .collect();
+        center.removeDeliveredNotificationsWithIdentifiers(&NSArray::from_retained_slice(
+            &identifiers,
+        ));
     }
 }
 
