@@ -233,8 +233,8 @@ impl std::fmt::Display for EngineError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Off => f.write_str(
-                "Workflows are off on this server. Turn them on with \"workflowsEnabled\": true \
-                 in its settings to start or resume runs.",
+                "Workflows are off on this server. Turn them on in tern's Settings > Labs to start \
+                 or resume runs.",
             ),
             Self::NotRegistered {
                 workflow,

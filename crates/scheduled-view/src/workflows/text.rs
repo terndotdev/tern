@@ -29,6 +29,8 @@ pub struct Text {
     pub palette_open: &'static str,
     pub close: &'static str,
     pub palette_keywords: &'static str,
+    pub(super) setting_help: &'static str,
+    pub(super) setting_unknown: &'static str,
     pub(super) filters: &'static str,
     pub(super) filter: fn(Filter) -> &'static str,
     pub(super) nothing: fn(Filter) -> &'static str,
@@ -157,6 +159,8 @@ static EN: Text = Text {
     palette_open: "Open Workflows",
     close: "Close Workflows",
     palette_keywords: "workflow workflows run runs step steps agents automation needs you",
+    setting_help: "Run several agents step by step and decide yourself where it counts. While this is off, runs that haven't ended wait until it's on again.",
+    setting_unknown: "Shown once the server sends its settings.",
     filters: "Which runs",
     filter: |filter| match filter {
         Filter::NeedsYou => "Needs you",
@@ -280,6 +284,8 @@ static KO: Text = Text {
     palette_open: "워크플로우 열기",
     close: "워크플로우 닫기",
     palette_keywords: "워크플로우 실행 단계 에이전트 확인 필요 workflow workflows runs",
+    setting_help: "여러 에이전트에게 일을 단계별로 맡기고 중요한 결정은 직접 해요. 꺼 두면 끝나지 않은 실행은 다시 켤 때까지 기다려요.",
+    setting_unknown: "서버에서 설정을 받으면 표시돼요.",
     filters: "보여 줄 실행",
     filter: |filter| match filter {
         Filter::NeedsYou => "확인 필요",

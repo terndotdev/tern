@@ -42,6 +42,7 @@ gpui_kit::assets::icon_assets!(
         Eye,
         FileDiff,
         Files,
+        FlaskConical,
         FoldHorizontal,
         FolderGit,
         FolderGit2,

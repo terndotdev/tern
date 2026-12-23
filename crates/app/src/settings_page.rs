@@ -46,6 +46,7 @@ use tern_providers_view::provider_settings::{AccountPageChanged, ProvidersView};
 use tern_providers_view::text::t as providers_text;
 use tern_scheduled_view::scheduled_tasks::ScheduledTasksView;
 use tern_scheduled_view::text::t as scheduled_text;
+use tern_scheduled_view::workflows::setting as workflows_setting;
 use tern_sidebar_view::settings::Item as SidebarItem;
 use tern_sidebar_view::text::t as sidebar_text;
 use tern_thread_panel_view::performance::PerformanceView;
@@ -76,6 +77,7 @@ enum Section {
     Hooks,
     Ai,
     UsageLimits,
+    Labs,
     Shortcuts,
     About,
 }
@@ -108,6 +110,8 @@ enum Item {
     /// The Usage limits section's settings, which `tern-providers-view`
     /// draws.
     Limits(LimitItem),
+    /// Whether the server runs workflows, which `tern-scheduled-view` draws.
+    Workflows,
     /// The Git CLI path, which `tern-git-view` draws.
     GitCli,
     /// The Docker CLI path, which `tern-docker-view` draws.
@@ -139,7 +143,7 @@ enum Item {
 }
 
 impl Section {
-    const ALL: [Section; 20] = [
+    const ALL: [Section; 21] = [
         Section::Appearance,
         Section::Chat,
         Section::Sidebar,
@@ -158,6 +162,7 @@ impl Section {
         Section::Hooks,
         Section::Ai,
         Section::UsageLimits,
+        Section::Labs,
         Section::Shortcuts,
         Section::About,
     ];
@@ -183,6 +188,7 @@ impl Section {
             Section::Hooks => custom_hooks::text(cx).title,
             Section::Ai => t.section_ai,
             Section::UsageLimits => providers_text(cx).limits.section,
+            Section::Labs => t.section_labs,
             Section::Shortcuts => t.section_shortcuts,
             Section::About => tern_updater_view::text::t(cx).section,
         }
@@ -209,6 +215,7 @@ impl Section {
             Section::Hooks => Lucide::Zap,
             Section::Ai => Lucide::Sparkles,
             Section::UsageLimits => Lucide::Gauge,
+            Section::Labs => Lucide::FlaskConical,
             Section::Shortcuts => Lucide::Keyboard,
             Section::About => Lucide::Info,
         }
@@ -235,6 +242,7 @@ impl Section {
             Section::Hooks => custom_hooks::text(cx).help,
             Section::Ai => t.section_ai_help,
             Section::UsageLimits => providers_text(cx).limits.section_help,
+            Section::Labs => t.section_labs_help,
             Section::Shortcuts => t.section_shortcuts_help,
             Section::About => tern_updater_view::text::t(cx).section_help,
         }
@@ -300,6 +308,7 @@ impl Section {
                 items
             }
             Section::UsageLimits => LimitItem::ALL.map(Item::Limits).to_vec(),
+            Section::Labs => vec![Item::Workflows],
             Section::Shortcuts => (0..crate::keymap::SHORTCUTS.len())
                 .map(Item::Shortcut)
                 .collect(),
@@ -337,6 +346,7 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
                 Section::Hooks,
                 Section::Ai,
                 Section::UsageLimits,
+                Section::Labs,
             ],
         ),
         (t.group_help, &[Section::Shortcuts, Section::About]),
@@ -394,6 +404,7 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
         Item::Notifications(item) => item.texts(cx),
         Item::Devices(item) => item.texts(cx),
         Item::Limits(item) => item.texts(cx),
+        Item::Workflows => workflows_setting::texts(cx),
         Item::GitCli => [
             git_text(cx).setting_git_cli,
             git_text(cx).setting_git_cli_help,
@@ -996,6 +1007,13 @@ impl SettingsPage {
             Item::Limits(item) => {
                 return limit_settings::row(
                     item,
+                    server_settings(cx),
+                    workspace::update_server_settings,
+                    cx,
+                );
+            }
+            Item::Workflows => {
+                return workflows_setting::row(
                     server_settings(cx),
                     workspace::update_server_settings,
                     cx,

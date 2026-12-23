@@ -36,6 +36,7 @@ pub(crate) mod marks;
 mod question;
 mod rows;
 mod run;
+pub mod setting;
 mod steps;
 mod stops;
 #[cfg(test)]
