@@ -15,7 +15,7 @@
 //! branches are independent: none has a step of another, reads one, or ends the run by itself.
 //!
 //! A step can take a place in named [`Pool`]s while it works, and a plan can limit how many agent
-//! steps of its template work at once.
+//! steps of its template work at once; [`super::pools`] says who goes first.
 //!
 //! An ask step puts a question to a person and goes on by the choice they make. Its transition
 //! names a step or an end for every choice, and one more for a question that ends unanswered,

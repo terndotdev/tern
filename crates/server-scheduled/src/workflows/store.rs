@@ -15,6 +15,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
 
+use super::pools;
 use super::{
     Checkpoint, Clock, NewRun, Outcome, Run, RunStatus, RunSummary, Step, StepKind, StepStatus,
     StepThread, Subject, SystemClock,
@@ -255,6 +256,8 @@ fn read_step(row: &Row<'_>) -> rusqlite::Result<Step> {
         status: row.get(2)?,
         attempts: count(row, 3)?,
         detail: row.get(4)?,
+        // Where it stands in line is read from the pools.
+        queue: None,
         thread: match thread_id {
             Some(thread_id) => Some(StepThread {
                 thread_id,
@@ -337,20 +340,31 @@ fn display_result(output: &Value) -> String {
 }
 
 /// Says what the run is doing, from its steps under way, unless it is paused: a question waits
-/// for a person whatever else goes on beside it, then the server's own work counts as running, and
-/// a run with neither waits for its agent. Said once, so a run keeps when it last changed.
-fn say_doing(transaction: &Transaction<'_>, run_id: &str, at: &str) -> Result<(), StoreError> {
-    let doing: Option<(StepKind, String)> = transaction
+/// for a person whatever else goes on beside it, then the server's own work counts as running, a
+/// run with neither waits for its agent, and one whose every step is in line waits for a place.
+/// Said once, so a run keeps when it last changed.
+pub(super) fn say_doing(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    at: &str,
+) -> Result<(), StoreError> {
+    let doing: Option<(StepKind, String, Option<String>)> = transaction
         .prepare_cached(
-            "SELECT kind, name FROM workflow_steps WHERE run_id = ?1 AND status = 'running' \
-             ORDER BY CASE kind WHEN 'ask' THEN 0 WHEN 'step' THEN 1 ELSE 2 END, \
-                 started_at, rowid LIMIT 1",
+            "SELECT kind, name, \
+                 (SELECT pool FROM workflow_pool_places p \
+                  WHERE p.run_id = s.run_id AND p.name = s.name || '/' || p.pool \
+                    AND p.state = 'queued' ORDER BY p.seq LIMIT 1) AS queue \
+             FROM workflow_steps s WHERE run_id = ?1 AND status IN ('queued', 'running') \
+             ORDER BY queue IS NOT NULL, \
+                 CASE kind WHEN 'ask' THEN 0 WHEN 'step' THEN 1 ELSE 2 END, started_at, rowid \
+             LIMIT 1",
         )?
-        .query_row([run_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .query_row([run_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .optional()?;
     let (status, detail) = match doing {
-        Some((StepKind::Ask, step)) => (RunStatus::Waiting, Some(format!("question {step}"))),
-        Some((StepKind::Agent, step)) => (RunStatus::Waiting, Some(format!("agent {step}"))),
+        Some((_, _, Some(pool))) => (RunStatus::Waiting, Some(format!("queue {pool}"))),
+        Some((StepKind::Ask, step, None)) => (RunStatus::Waiting, Some(format!("question {step}"))),
+        Some((StepKind::Agent, step, None)) => (RunStatus::Waiting, Some(format!("agent {step}"))),
         _ => (RunStatus::Running, None),
     };
     transaction
@@ -389,15 +403,8 @@ fn resume(
     Ok(resumed)
 }
 
-/// Starts the step's next attempt in `transaction` and returns its number; see
-/// [`WorkflowStore::step_started`].
-pub(super) fn start_step(
-    transaction: &Transaction<'_>,
-    run_id: &str,
-    step: &str,
-    kind: StepKind,
-    at: &str,
-) -> Result<u32, StoreError> {
+/// Checks that the step can have another attempt: it has not completed, nor has its run ended.
+fn startable(transaction: &Transaction<'_>, run_id: &str, step: &str) -> Result<(), StoreError> {
     live(transaction, run_id)?;
     let status: Option<StepStatus> = transaction
         .prepare_cached("SELECT status FROM workflow_steps WHERE run_id = ?1 AND name = ?2")?
@@ -409,6 +416,42 @@ pub(super) fn start_step(
             step: step.to_owned(),
         });
     }
+    Ok(())
+}
+
+/// Records that the step waits for a place before its next attempt, since `at` unless it waits
+/// already.
+pub(super) fn queue_step(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    step: &str,
+    kind: StepKind,
+    at: &str,
+) -> Result<(), StoreError> {
+    startable(transaction, run_id, step)?;
+    transaction
+        .prepare_cached(
+            "INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at) \
+             VALUES (?1, ?2, ?3, 'queued', 0, ?4) \
+             ON CONFLICT (run_id, name) DO UPDATE \
+             SET status = 'queued', detail = NULL, ended_at = NULL, \
+                 started_at = excluded.started_at \
+             WHERE status != 'queued'",
+        )?
+        .execute(params![run_id, step, kind.as_str(), at])?;
+    Ok(())
+}
+
+/// Starts the step's next attempt in `transaction` and returns its number; see
+/// [`WorkflowStore::step_started`].
+pub(super) fn start_step(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    step: &str,
+    kind: StepKind,
+    at: &str,
+) -> Result<u32, StoreError> {
+    startable(transaction, run_id, step)?;
     // The thread stays, so a retry goes on in the thread the step already had.
     let attempt = transaction
         .prepare_cached(
@@ -610,14 +653,19 @@ impl WorkflowStore {
     /// The run's steps in the order they were last started.
     pub fn steps(&self, run_id: &str) -> Result<Vec<Step>, StoreError> {
         self.db.snapshot(|transaction| {
-            Ok(transaction
+            let mut steps: Vec<Step> = transaction
                 .prepare_cached(
                     "SELECT name, kind, status, attempts, detail, thread_id, environment_id, \
                      turn_id, result_json, said, started_at, ended_at \
                      FROM workflow_steps WHERE run_id = ?1 ORDER BY started_at, rowid",
                 )?
                 .query_map([run_id], read_step)?
-                .collect::<rusqlite::Result<_>>()?)
+                .collect::<rusqlite::Result<_>>()?;
+            let mut queues = pools::positions(transaction, run_id)?;
+            for step in &mut steps {
+                step.queue = queues.remove(&step.name);
+            }
+            Ok(steps)
         })
     }
 
@@ -659,23 +707,6 @@ impl WorkflowStore {
         let at = self.stamp();
         self.db
             .write(|transaction| start_step(transaction, run_id, step, kind, &at))
-    }
-
-    /// [`step_started`](Self::step_started), unless the run is paused, when nothing starts and
-    /// this is `None`.
-    pub fn step_begun(
-        &self,
-        run_id: &str,
-        step: &str,
-        kind: StepKind,
-    ) -> Result<Option<u32>, StoreError> {
-        let at = self.stamp();
-        self.db.write(|transaction| {
-            if live(transaction, run_id)? == RunStatus::Paused {
-                return Ok(None);
-            }
-            start_step(transaction, run_id, step, kind, &at).map(Some)
-        })
     }
 
     /// Records the thread and turn an agent step's attempt works in.
@@ -814,9 +845,9 @@ impl WorkflowStore {
             .write(|transaction| resume(transaction, &rested.id, Some(&rested.updated_at), &at))
     }
 
-    /// Ends the run, after which nothing of it changes. Its steps still running fail with the
-    /// outcome as their detail, its waits close and its places in pools go to the next in line.
-    /// Returns the threads of the steps it stopped, whose turns the caller still has to stop.
+    /// Ends the run, after which nothing of it changes. Its steps still running or in line fail
+    /// with the outcome as their detail, its waits close and its places in pools go to the next in
+    /// line. Returns the threads of the steps it stopped, whose turns the caller still has to stop.
     pub fn run_ended(
         &self,
         run_id: &str,
@@ -842,7 +873,7 @@ impl WorkflowStore {
             let stopped = transaction
                 .prepare_cached(
                     "UPDATE workflow_steps SET status = 'failed', detail = ?2, ended_at = ?3 \
-                     WHERE run_id = ?1 AND status = 'running' \
+                     WHERE run_id = ?1 AND status IN ('queued', 'running') \
                      RETURNING thread_id, environment_id, turn_id",
                 )?
                 .query_map(params![run_id, outcome.as_str(), at], |row| {

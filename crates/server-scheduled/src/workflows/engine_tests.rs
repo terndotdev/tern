@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::atomic::AtomicUsize;
 
 use serde_json::json;
 use tern_server_store::db::Database;
@@ -48,6 +49,10 @@ struct Fake {
     scripts: Mutex<HashMap<String, VecDeque<Script>>>,
     recovery: Mutex<Option<Recovery>>,
     calls: Mutex<Vec<(String, u32)>>,
+    /// The run and step of each call, in order.
+    order: Mutex<Vec<(String, String)>>,
+    /// How many agent steps are under way, and the most there have been.
+    agents: Arc<[AtomicUsize; 2]>,
     recovered: Mutex<Vec<(String, u32)>>,
     stopped: Mutex<Vec<StepThread>>,
 }
@@ -73,6 +78,37 @@ impl Fake {
     fn called(&self, step: &str) -> usize {
         self.calls().iter().filter(|(name, _)| name == step).count()
     }
+
+    /// The runs whose `step` was called, in order.
+    fn order(&self, step: &str) -> Vec<String> {
+        let order = self.order.lock().unwrap();
+        order
+            .iter()
+            .filter(|(_, name)| name == step)
+            .map(|(run, _)| run.clone())
+            .collect()
+    }
+
+    fn most_agents(&self) -> usize {
+        self.agents[1].load(Ordering::SeqCst)
+    }
+}
+
+/// Counts an agent step as under way for as long as its attempt lives.
+struct Working(Arc<[AtomicUsize; 2]>);
+
+impl Working {
+    fn new(agents: &Arc<[AtomicUsize; 2]>) -> Self {
+        let now = agents[0].fetch_add(1, Ordering::SeqCst) + 1;
+        agents[1].fetch_max(now, Ordering::SeqCst);
+        Self(agents.clone())
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        self.0[0].fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Executor for Fake {
@@ -81,6 +117,11 @@ impl Executor for Fake {
             .lock()
             .unwrap()
             .push((call.step.clone(), call.attempt));
+        self.order
+            .lock()
+            .unwrap()
+            .push((call.run_id.clone(), call.step.clone()));
+        let working = (call.kind == StepKind::Agent).then(|| Working::new(&self.agents));
         let script = self
             .scripts
             .lock()
@@ -88,6 +129,7 @@ impl Executor for Fake {
             .get_mut(&call.step)
             .and_then(VecDeque::pop_front);
         Box::pin(async move {
+            let _working = working;
             match script {
                 None => StepOutcome::Done {
                     output: json!({ "step": call.step, "input": call.input }),
@@ -201,6 +243,7 @@ fn templates(versions: &[u32]) -> Templates {
         version: 1,
         plan: parallel_tests::opinions,
     });
+    all.extend(pools_tests::templates());
     Templates::new(all)
 }
 
@@ -212,6 +255,18 @@ fn life<T>(
     clock: &Arc<TestClock>,
     body: impl AsyncFnOnce(Arc<Engine>) -> T,
 ) -> T {
+    limited_life(dir, versions, fake, clock, pools::AGENT_LIMIT, body)
+}
+
+/// A [`life`] in which `agent_limit` agent steps work at once.
+fn limited_life<T>(
+    dir: &Path,
+    versions: &[u32],
+    fake: &Arc<Fake>,
+    clock: &Arc<TestClock>,
+    agent_limit: u32,
+    body: impl AsyncFnOnce(Arc<Engine>) -> T,
+) -> T {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -220,10 +275,11 @@ fn life<T>(
         Arc::new(Database::open(dir).unwrap()),
         clock.clone() as Arc<dyn Clock>,
     );
-    let engine = Engine::new(
+    let engine = Engine::with_agent_limit(
         store,
         templates(versions),
         fake.clone() as Arc<dyn Executor>,
+        agent_limit,
     );
     let result = runtime.block_on(async {
         engine.set_enabled(true);
@@ -800,5 +856,7 @@ fn a_paused_run_finishes_its_step_and_waits_for_its_resume() {
 
 #[path = "parallel_tests.rs"]
 mod parallel_tests;
+#[path = "pools_tests.rs"]
+mod pools_tests;
 #[path = "questions_tests.rs"]
 mod question_tests;

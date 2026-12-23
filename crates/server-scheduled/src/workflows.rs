@@ -10,6 +10,8 @@
 //! - A run follows a [`plan::Plan`] that one of tern's templates builds from the run's inputs,
 //!   and [`engine::Engine`] carries it out: it starts, pauses, resumes and cancels runs, and picks
 //!   up the runs a restart left unfinished from their checkpoints.
+//! - Branches run side by side, and [`pools`] limit how many steps work at once across every run:
+//!   a step without a place waits in line for one, which a restart keeps.
 //! - An ask step puts a question to a person, and the run waits for the answer, which a restart
 //!   keeps; [`questions`] lists, answers and withdraws them.
 //!
@@ -18,6 +20,7 @@
 
 pub mod engine;
 pub mod plan;
+pub mod pools;
 pub mod questions;
 pub mod store;
 
@@ -121,6 +124,8 @@ names! {
 names! {
     /// Where a step is (`WorkflowStep.status`).
     StepStatus {
+        /// It waits for a place in a pool, and has not started; see [`Step::queue`].
+        Queued => "queued",
         Running => "running",
         Completed => "completed",
         Failed => "failed",
@@ -169,7 +174,8 @@ pub struct RunSummary {
     pub title: String,
     pub subject: Option<Subject>,
     pub status: RunStatus,
-    /// Why it is paused, what it waits on, or how it ended.
+    /// Why it is paused or how it ended, or what it waits on: `question` or `agent` and the step,
+    /// or `queue` and the pool.
     pub detail: Option<String>,
     /// What an ended run produced.
     pub result: Option<Value>,
@@ -199,6 +205,14 @@ pub struct StepThread {
     pub turn_id: Option<String>,
 }
 
+/// Where a step stands in line for a place in a pool ([`pools`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuePosition {
+    pub pool: String,
+    /// How many asked for a place before it and still wait.
+    pub ahead: u32,
+}
+
 /// A step as a person reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Step {
@@ -208,6 +222,9 @@ pub struct Step {
     /// How many times it has been started; the latest is the one that counts.
     pub attempts: u32,
     pub detail: Option<String>,
+    /// Set while it waits for a place in a pool: before it starts, or before it goes on once the
+    /// run it was running in is resumed after a restart.
+    pub queue: Option<QueuePosition>,
     pub thread: Option<StepThread>,
     /// What it produced, cut to a length a page can show. [`Checkpoint`] holds all of it.
     pub result: Option<Value>,

@@ -15,6 +15,8 @@
 //!   ([`RESUME_AFTER`]), and waits for a person once they are used up. Any other failure waits
 //!   for a person at once. The steps beside it finish and keep their outputs, and the resume runs
 //!   only what did not complete.
+//! - A step whose [`pools`] are full waits in line and lets go of the run, which goes on once the
+//!   step is given its place. By default two agent steps work at once ([`pools::AGENT_LIMIT`]).
 //! - An ask step opens its question and lets go of the run, which waits until a person answers
 //!   or withdraws it ([`super::questions`]); the answer is the step's checkpoint, and the run goes
 //!   on from it however many restarts come between. Branches beside it go on meanwhile.
@@ -36,7 +38,8 @@ use serde_json::{Map, Value};
 use tokio::sync::Notify;
 use tokio::task::{self, JoinSet};
 
-use super::plan::{Ask, End, Next, Plan, PlanError, PlanStep};
+use super::plan::{Ask, End, Next, Plan, PlanError, PlanStep, Pool};
+use super::pools::{self, Begun};
 use super::questions::{self, Answer, Question, QuestionError, Respondent};
 use super::store::{StoreError, WorkflowStore};
 use super::{NewRun, Outcome, Run, RunStatus, RunSummary, Step, StepKind, StepStatus, StepThread};
@@ -134,7 +137,8 @@ pub enum Recovery {
     Ended(StepOutcome),
 }
 
-/// Performs the built-in operations steps name.
+/// Performs the built-in operations steps name. Several can be under way at once, of one run as of
+/// many, and one that is under way when its run is cancelled is dropped.
 pub trait Executor: Send + Sync + 'static {
     fn execute(&self, call: StepCall) -> Boxed<StepOutcome>;
 
@@ -264,6 +268,7 @@ struct Drive {
 /// A step's attempt under way.
 struct Doing {
     step: PlanStep,
+    pools: Vec<Pool>,
     call: StepCall,
 }
 
@@ -320,6 +325,8 @@ pub struct Engine {
     store: Arc<WorkflowStore>,
     templates: Templates,
     executor: Arc<dyn Executor>,
+    /// How many agent steps work at once.
+    agent_limit: u32,
     enabled: AtomicBool,
     drives: Mutex<HashMap<String, Drive>>,
     /// Told whenever a drive ends.
@@ -333,10 +340,22 @@ impl Engine {
         templates: Templates,
         executor: Arc<dyn Executor>,
     ) -> Arc<Self> {
+        Self::with_agent_limit(store, templates, executor, pools::AGENT_LIMIT)
+    }
+
+    /// An engine that lets `agent_limit` agent steps, at least one, work at once across all its
+    /// runs.
+    pub fn with_agent_limit(
+        store: Arc<WorkflowStore>,
+        templates: Templates,
+        executor: Arc<dyn Executor>,
+        agent_limit: u32,
+    ) -> Arc<Self> {
         Arc::new(Self {
             store,
             templates,
             executor,
+            agent_limit,
             enabled: AtomicBool::new(false),
             drives: Mutex::default(),
             settled: Notify::new(),
@@ -391,12 +410,8 @@ impl Engine {
 
     /// Pauses a run for a person: the step it is running finishes, and the next waits for a
     /// resume. `false` when it already was paused.
-    pub async fn pause(&self, run_id: &str) -> Result<bool, EngineError> {
-        let run_id = run_id.to_owned();
-        Ok(self
-            .store
-            .blocking(move |store| store.run_paused(&run_id, PAUSED_BY_YOU, true))
-            .await?)
+    pub async fn pause(self: &Arc<Self>, run_id: &str) -> Result<bool, EngineError> {
+        Ok(self.paused(run_id, PAUSED_BY_YOU.to_owned(), true).await?)
     }
 
     /// Resumes a paused run, running its failed or interrupted step again. `false` when it was
@@ -417,11 +432,11 @@ impl Engine {
     }
 
     /// Ends a run as cancelled, for good, and stops the step it is running.
-    pub async fn cancel(&self, run_id: &str) -> Result<(), EngineError> {
+    pub async fn cancel(self: &Arc<Self>, run_id: &str) -> Result<(), EngineError> {
         Ok(self.cancelled(run_id).await?)
     }
 
-    async fn cancelled(&self, run_id: &str) -> Result<(), StoreError> {
+    async fn cancelled(self: &Arc<Self>, run_id: &str) -> Result<(), StoreError> {
         let id = run_id.to_owned();
         let stopped = self
             .store
@@ -440,6 +455,8 @@ impl Engine {
         for thread in stopped {
             self.executor.stop(thread).await;
         }
+        // Its places are free once its turns have stopped.
+        self.hand_out(Vec::new()).await;
         Ok(())
     }
 
@@ -493,7 +510,7 @@ impl Engine {
     /// Cancels the run that asked the asking `id` of its step's question, as a person deciding
     /// it can: the run ends for good, and nothing its question guards is done.
     pub async fn cancel_asked(
-        &self,
+        self: &Arc<Self>,
         run_id: &str,
         step: &str,
         id: &str,
@@ -543,8 +560,9 @@ impl Engine {
             .ok()
     }
 
-    /// Goes on with every run that has not ended and is not paused, and resumes the paused runs
-    /// whose rest is over. Nothing while workflows are off.
+    /// Goes on with every run that has not ended and is not paused, resumes the paused runs whose
+    /// rest is over, and gives out the places in pools that are free, among them what a server
+    /// that stopped left taken. Nothing while workflows are off.
     pub async fn sweep(self: &Arc<Self>) -> Result<(), StoreError> {
         if !self.enabled() {
             return Ok(());
@@ -554,6 +572,17 @@ impl Engine {
             .blocking(|store| store.questions_expired())
             .await?;
         let runs = self.store.blocking(|store| store.unfinished()).await?;
+        // A step under way keeps its place while its run is paused, but only a run that is driven
+        // has one.
+        let idle = {
+            let drives = self.lock_drives();
+            runs.iter()
+                .filter(|run| run.summary.status == RunStatus::Paused)
+                .map(|run| run.summary.id.clone())
+                .filter(|id| !drives.contains_key(id))
+                .collect()
+        };
+        self.hand_out(idle).await;
         let now = self.store.now();
         for run in runs {
             let summary = run.summary;
@@ -578,6 +607,33 @@ impl Engine {
     async fn sweep_logged(self: &Arc<Self>) {
         if let Err(error) = self.sweep().await {
             tracing::warn!(%error, "could not look for workflow runs to go on with");
+        }
+    }
+
+    /// Gives the places in pools that are free to the next in line, and goes on with their runs.
+    /// Nothing of the `idle` runs is under way. While workflows are off, the places wait for the
+    /// sweep that follows turning them on.
+    async fn hand_out(self: &Arc<Self>, idle: Vec<String>) {
+        if !self.enabled() {
+            return;
+        }
+        match self
+            .store
+            .blocking(move |store| store.places_given(&idle))
+            .await
+        {
+            Ok(given) => self.go_on(given),
+            Err(error) => tracing::warn!(
+                %error,
+                "could not give out the free places for workflow steps; the next sweep tries again"
+            ),
+        }
+    }
+
+    /// Goes on with the runs of the steps given a place.
+    fn go_on(self: &Arc<Self>, given: Vec<pools::Given>) {
+        for (run_id, _) in given {
+            self.drive(run_id);
         }
     }
 
@@ -624,7 +680,8 @@ impl Engine {
     }
 
     /// Carries the run on until it is over, or until it waits for something that drives it again:
-    /// an answer, a resume or a sweep. Every step that can start does, beside the ones under way.
+    /// an answer, a place in a pool, a resume or a sweep. Every step that can start does, beside
+    /// the ones under way.
     async fn carry_on(self: &Arc<Self>, run_id: &str, wake: &Notify) {
         let mut work = Work::default();
         loop {
@@ -682,12 +739,21 @@ impl Engine {
         Ok(plan)
     }
 
-    async fn paused(&self, run_id: &str, detail: String, held: bool) -> Result<(), StoreError> {
+    /// Pauses the run, whose steps that have not started let others have their places. `false`
+    /// when it already was paused.
+    async fn paused(
+        self: &Arc<Self>,
+        run_id: &str,
+        detail: String,
+        held: bool,
+    ) -> Result<bool, StoreError> {
         let id = run_id.to_owned();
-        self.store
+        let paused = self
+            .store
             .blocking(move |store| store.run_paused(&id, &detail, held))
             .await?;
-        Ok(())
+        self.hand_out(Vec::new()).await;
+        Ok(paused)
     }
 
     /// Looks at the run as it is recorded and starts every step that can start. `true` once the
@@ -745,7 +811,19 @@ impl Engine {
             Next::Steps(ready) => {
                 for step in ready {
                     let under_way = work.steps.values().any(|doing| doing.step.id == step.id);
-                    if !under_way && !self.take_up(&run, step, &outputs, &steps, work).await? {
+                    if under_way {
+                        continue;
+                    }
+                    let pools = pools::of(
+                        step,
+                        &run.summary.workflow,
+                        plan.agent_limit,
+                        self.agent_limit,
+                    );
+                    if !self
+                        .take_up(&run, step, pools, &outputs, &steps, work)
+                        .await?
+                    {
                         break;
                     }
                 }
@@ -758,9 +836,10 @@ impl Engine {
     /// how an attempt the server lost sight of ended, or starts its next attempt. `false` when the
     /// run paused instead.
     async fn take_up(
-        &self,
+        self: &Arc<Self>,
         run: &Run,
         step: &PlanStep,
+        pools: Vec<Pool>,
         outputs: &HashMap<String, Value>,
         steps: &[Step],
         work: &mut Work,
@@ -784,6 +863,7 @@ impl Engine {
         let record = steps.iter().find(|record| record.name == step.id);
         let doing = Doing {
             step: step.clone(),
+            pools,
             call: StepCall {
                 run_id: run_id.clone(),
                 step: step.id.clone(),
@@ -796,37 +876,46 @@ impl Engine {
         };
         // An attempt that was running when the server stopped: a retryable step runs again, and
         // any other is asked about first.
-        if record.is_some_and(|record| record.status == StepStatus::Running) && !step.retryable {
-            let recovery = self.executor.recover(doing.call.clone());
-            work.start(doing, recovery);
-            return Ok(true);
-        }
-        self.begin(doing, work).await
+        let running = record.is_some_and(|record| record.status == StepStatus::Running);
+        self.begin(doing, running && !step.retryable, work).await
     }
 
-    /// Starts the step's next attempt. `false` when the run was paused meanwhile.
-    async fn begin(&self, mut doing: Doing, work: &mut Work) -> Result<bool, StoreError> {
-        let (id, name, kind) = (
-            doing.call.run_id.clone(),
-            doing.step.id.clone(),
-            doing.step.kind,
-        );
-        let begun = self
+    /// Starts the step's next attempt, or asks about its `lost` one, once it has a place in each
+    /// of its pools; until then it waits in line, and is taken up again when it is given one.
+    /// `false` when the run was paused meanwhile.
+    async fn begin(
+        self: &Arc<Self>,
+        mut doing: Doing,
+        lost: bool,
+        work: &mut Work,
+    ) -> Result<bool, StoreError> {
+        let (id, name) = (doing.call.run_id.clone(), doing.step.id.clone());
+        let (kind, pools) = (doing.step.kind, doing.pools.clone());
+        let (begun, given) = self
             .store
-            .blocking(move |store| store.step_begun(&id, &name, kind))
+            .blocking(move |store| store.step_begun(&id, &name, kind, &pools, lost))
             .await?;
-        let Some(attempt) = begun else {
-            return Ok(false);
-        };
-        doing.call.attempt = attempt;
-        let outcome = self.executor.execute(doing.call.clone());
-        work.start(doing, async move { Recovery::Ended(outcome.await) });
+        self.go_on(given);
+        match begun {
+            Begun::Paused => return Ok(false),
+            Begun::Queued => {}
+            Begun::Started(None) => {
+                let recovery = self.executor.recover(doing.call.clone());
+                work.start(doing, recovery);
+            }
+            Begun::Started(Some(attempt)) => {
+                doing.call.attempt = attempt;
+                let outcome = self.executor.execute(doing.call.clone());
+                work.start(doing, async move { Recovery::Ended(outcome.await) });
+            }
+        }
         Ok(true)
     }
 
-    /// Records how a step under way ended, or starts it when it turns out it never did.
+    /// Records how a step under way ended and gives its places to the next in line, or starts it
+    /// when it turns out it never did.
     async fn ended(
-        &self,
+        self: &Arc<Self>,
         work: &mut Work,
         ended: Result<(task::Id, Recovery), task::JoinError>,
     ) -> Result<(), StoreError> {
@@ -838,12 +927,14 @@ impl Engine {
             return Ok(());
         };
         match recovery {
-            Recovery::NotStarted => self.begin(doing, work).await.map(drop),
+            Recovery::NotStarted => self.begin(doing, false, work).await.map(drop),
             Recovery::Ended(outcome) => {
                 let StepCall {
                     run_id, attempt, ..
                 } = &doing.call;
-                self.record(run_id, &doing.step, *attempt, outcome).await
+                self.record(run_id, &doing.step, *attempt, outcome).await?;
+                self.hand_out(Vec::new()).await;
+                Ok(())
             }
         }
     }
@@ -851,7 +942,7 @@ impl Engine {
     /// Opens the ask step's question, unless it is open already; its answer drives the run again.
     /// `false` when the run paused instead.
     async fn ask(
-        &self,
+        self: &Arc<Self>,
         run: &Run,
         step: &PlanStep,
         ask: &Ask,
@@ -935,7 +1026,7 @@ impl Engine {
     }
 
     async fn end(
-        &self,
+        self: &Arc<Self>,
         run: &Run,
         end: &End,
         outputs: &HashMap<String, Value>,
@@ -951,7 +1042,8 @@ impl Engine {
                     "The run cannot end, because {why}. This is a problem in tern: cancel the \
                      run, and report the problem."
                 );
-                return self.paused(&run.summary.id, detail, true).await;
+                self.paused(&run.summary.id, detail, true).await?;
+                return Ok(());
             }
         };
         let (id, outcome, detail) = (

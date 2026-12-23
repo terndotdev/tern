@@ -225,7 +225,8 @@ fn a_cancelled_or_turned_off_run_starts_no_further_branch_step() {
         engine.set_enabled(false);
         gates[0].notify_one();
         until_step(&engine, &id, "first", StepStatus::Completed).await;
-        engine.sweep().await.unwrap();
+        // Time for the drive to look at the run again, were it to pause it too early.
+        tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(summary(&engine, &id).await.status, RunStatus::Waiting);
         gates[1].notify_one();
         engine.idle().await;
