@@ -18,6 +18,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::live_tooltip::LiveTooltip as _;
+
 /// The top bar's height, upstream's `--workspace-topbar-height`.
 pub const TOP_BAR_HEIGHT: f32 = 52.;
 
@@ -442,7 +444,7 @@ impl DownloadArc {
 }
 
 impl RenderOnce for DownloadArc {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         const LINE: f32 = 2.;
         /// An eighth of a turn stays open, centered at the top. The arc runs
         /// clockwise from its right end, and an angle of 0 points up.
@@ -455,11 +457,6 @@ impl RenderOnce for DownloadArc {
             share,
             label,
         } = self;
-        // GPUI builds a tooltip's view once, as it opens. The view reads the
-        // label from here each time it draws, and it draws after the arc in
-        // every frame, so an open tooltip says what the arc shows.
-        let shown = window.use_keyed_state(id.clone(), cx, |_, _| label.clone());
-        shown.update(cx, |shown, _| shown.clone_from(&label));
         let color = cx.theme().foreground;
         let arc = canvas(
             |_, _, _| (),
@@ -478,22 +475,13 @@ impl RenderOnce for DownloadArc {
         .size_full();
         gpui_kit::base::Progress::new(id)
             .value(share * 100.)
-            .accessibility_label(label)
+            .accessibility_label(label.clone())
             .child(
                 div()
                     .id("arc")
                     .flex_none()
                     .size(px(side))
-                    .tooltip(move |window, cx| {
-                        let shown = shown.clone();
-                        Tooltip::element(move |_, cx| {
-                            let label = shown.read(cx).clone();
-                            div()
-                                .debug_selector(|| label.to_string())
-                                .child(label.clone())
-                        })
-                        .build(window, cx)
-                    })
+                    .live_tooltip(label)
                     .child(arc),
             )
     }

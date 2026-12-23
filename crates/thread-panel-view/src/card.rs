@@ -15,12 +15,12 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_thread_panel::card::{CARD_WIDTH, GAP, PanelFlags, heading_summary};
 use tern_thread_panel::sections::{Section, SectionChoices};
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
 use crate::text::t;
@@ -328,9 +328,7 @@ fn render_section<H: Host>(
                 )
             },
         )
-        .when_some(tooltip, |heading, tooltip| {
-            heading.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-        })
+        .when_some(tooltip, |heading, tooltip| heading.live_tooltip(tooltip))
         .on_click(move |_, _, cx| {
             H::update_section_choices(cx, |sections| sections.set_folded(section, !folded))
         });

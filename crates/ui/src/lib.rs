@@ -1,9 +1,9 @@
 //! tern's look, shared by every view: the theme and its colors, the shared
 //! controls and sizes, GitHub's labels, people's pictures, the find bar of a
-//! panel, the message list, the icons, the hover card, the banners over a
-//! panel, the edge dragged to resize a pane, where palettes and dialogs open,
-//! the language a window shows its text in, and drawing a view again from what
-//! it measured.
+//! panel, the message list, the icons, the hover card, the tooltip that keeps
+//! up with its row, the banners over a panel, the edge dragged to resize a
+//! pane, where palettes and dialogs open, the language a window shows its text
+//! in, and drawing a view again from what it measured.
 
 pub mod assets;
 pub mod avatar;
@@ -12,6 +12,7 @@ pub mod copy_feedback;
 pub mod find_bar;
 pub mod github_label;
 pub mod hover_card;
+pub mod live_tooltip;
 pub mod look;
 pub mod redraw;
 pub mod resize;

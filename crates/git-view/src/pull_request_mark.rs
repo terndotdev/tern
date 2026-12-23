@@ -1,11 +1,11 @@
 //! The mark of a thread's pull request beside its title in the window's top
 //! bar: its state's icon and its number.
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_git::pull_request::DisplayState;
 use tern_protocol::pull_request::ThreadPullRequestLink;
+use tern_ui::live_tooltip::LiveTooltip as _;
 
 use crate::pull_request_panel::{state_icon, tone_color};
 use crate::text::t;
@@ -38,7 +38,7 @@ pub fn mark<H: 'static>(
         .hover(move |style| style.bg(hover))
         .child(Icon::empty().path(state_icon(state)).size_3())
         .child(format!("#{}", link.number))
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .live_tooltip(tooltip)
         .on_click(cx.listener(move |host, _, window, cx| open(host, window, cx)))
         .into_any_element()
 }

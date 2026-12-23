@@ -8,13 +8,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use tern_protocol::usage::{CONTRACT_VERSION, GET_SUMMARY, UsageSummary, UsageSummaryInput};
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look;
 use tern_usage::format;
 use tern_usage::metric::{Figure, Metric};
@@ -528,7 +528,7 @@ impl UsagePage {
                         .size_3()
                         .text_color(theme.muted_foreground),
                 )
-                .tooltip(move |window, cx| Tooltip::new(note.clone()).build(window, cx))
+                .live_tooltip(note)
         });
         let side = v_flex()
             .w(px(SIDE_WIDTH))

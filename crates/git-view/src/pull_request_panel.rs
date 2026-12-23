@@ -7,7 +7,6 @@
 //! its checks are asked for when the tab shows it.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -21,6 +20,7 @@ use tern_protocol::pull_request::{
     ThreadPullRequestLink,
 };
 use tern_ui::copy_feedback::CopyButton;
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, SkeletonShape};
 
 use crate::changes_panel;
@@ -577,7 +577,7 @@ fn check_row(
             let tooltip = url.clone();
             this.cursor_pointer()
                 .hover(move |style| style.bg(hover))
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .live_tooltip(tooltip)
                 .on_click(move |_, _, cx| cx.open_url(&url))
         })
 }

@@ -3,13 +3,13 @@
 
 use std::sync::{Arc, OnceLock};
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_core::usage_pace;
 use tern_protocol::usage_limits::UsageWindow;
 use tern_providers::usage_limits::{self, Status};
+use tern_ui::live_tooltip::LiveTooltip as _;
 
 use crate::text::t;
 
@@ -205,7 +205,7 @@ pub fn window_row(
             row.id(ElementId::Name(
                 format!("usage-window-{}", window.id).into(),
             ))
-            .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+            .live_tooltip(text)
             .into_any_element()
         }
         None => row.into_any_element(),

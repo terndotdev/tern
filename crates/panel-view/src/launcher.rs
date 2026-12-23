@@ -7,12 +7,12 @@
 //! The workspace tells it what it offers as it draws, names the surfaces
 //! other features own (`Label`), and opens what it picks (`Open`).
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_core::panel::ToolTab;
 use tern_core::panel::launcher::{self, Highlight, Offer, Surface, Unavailable};
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{Lucide, TOP_BAR_HEIGHT};
 
 use crate::text::t;
@@ -188,7 +188,7 @@ impl Launcher {
                     .into();
                 row.cursor_default()
                     .opacity(if menu { 0.64 } else { 0.5 })
-                    .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                    .live_tooltip(reason)
                     .into_any_element()
             }
         }

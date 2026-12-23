@@ -7,7 +7,6 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -22,6 +21,7 @@ use tern_protocol::shell::ModelSelection;
 use tern_providers::accounts;
 use tern_providers::model_picker::{self, OptionLayout, Row, Tab};
 use tern_providers::models::{self, ModelChoice, OptionValue};
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
 use super::{
@@ -402,7 +402,7 @@ fn render_rail(
             .when(selected && focused, |this| {
                 this.bg(theme.foreground.opacity(0.1))
             })
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .live_tooltip(tooltip)
             .on_click(move |_, window, cx| {
                 let tab = tab.clone();
                 let _ = weak.update(cx, |this, cx| {
@@ -631,12 +631,7 @@ fn render_list(
                                             .bg(theme.muted)
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .tooltip({
-                                                let account = account.clone();
-                                                move |window, cx| {
-                                                    Tooltip::new(account.clone()).build(window, cx)
-                                                }
-                                            })
+                                            .live_tooltip(account.clone())
                                             .child(email_and_plan.map_or(account, |(email, _)| {
                                                 email.to_owned().into()
                                             }))

@@ -12,12 +12,12 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_core::panel::launcher::{self, Offer};
 use tern_core::panel::{PanelTab, Tabs, ToolTab};
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
 use crate::launcher::Launcher;
@@ -276,20 +276,14 @@ fn render_tab<H: Host>(
         close,
         cx,
     )
-    .when_some(path, |this, path| {
-        this.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
-    })
+    .when_some(path, |this, path| this.live_tooltip(path))
     .when_some(named, |this, (label, status)| {
-        this.tooltip(move |window, cx| {
-            let (label, status) = (label.clone(), status.clone());
-            Tooltip::element(move |_, cx| {
-                v_flex().child(label.clone()).child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(status.clone()),
-                )
-            })
-            .build(window, cx)
+        this.live_tooltip_element(move |_, cx| {
+            v_flex().child(label.clone()).child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(status.clone()),
+            )
         })
     })
     .on_click(cx.listener(move |this: &mut H, _, _, cx| {

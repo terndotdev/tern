@@ -6,7 +6,6 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -16,6 +15,7 @@ use tern_git::pull_request::DisplayState;
 use tern_protocol::git::StackedAction;
 use tern_protocol::pull_request::ThreadPullRequestLink;
 use tern_protocol::vcs::VcsStatus;
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide, Spinner};
 
 use crate::git_actions::{action_icon, action_label, menu_label, progress_label, reason_text};
@@ -72,7 +72,7 @@ pub fn workspace_section(
             .when(worktree, |this| {
                 this.child(look::thread_panel_end_text(git.worktree.into(), muted))
             })
-            .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+            .live_tooltip(path)
     });
     let body = v_flex()
         .children(machine.map(|name| {
@@ -253,7 +253,7 @@ pub fn running_action_row(progress: &Progress, cx: &App) -> AnyElement {
         .into_any_element();
     look::thread_panel_row(spinner, SharedString::from(label), cx)
         .id("git-action")
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .live_tooltip(tooltip)
         .into_any_element()
 }
 
@@ -333,9 +333,7 @@ pub fn action_row<H: Host>(state: ActionRow<'_>, cx: &mut Context<H>) -> AnyElem
         .id("git-action")
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
-        .when_some(tip, |this, reason| {
-            this.tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
-        })
+        .when_some(tip, |this, reason| this.live_tooltip(reason))
         .on_click(cx.listener(move |this, _, window, cx| match quick.action {
             Some(action) => this.start_git_action(action, label, window, cx),
             None if quick.reason == Some(Reason::ReadFailed) => {
