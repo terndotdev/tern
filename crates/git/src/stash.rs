@@ -328,6 +328,84 @@ pub fn still_listed(list: &[Stash], shown: &str) -> bool {
     list.iter().any(|stash| stash.oid == shown)
 }
 
+/// The stashes of the thread's folder, and the command running on them.
+#[derive(Debug, Default)]
+pub struct Stashes {
+    folder: Option<String>,
+    /// The list once read, or why it could not be.
+    list: Option<Result<Vec<Stash>, String>>,
+    running: Option<Op>,
+    /// How the last command ended, in the folder it ran in.
+    report: Option<(String, Op, Result<Done, Failure>)>,
+}
+
+impl Stashes {
+    /// The folder the list is of.
+    pub fn folder(&self) -> Option<&str> {
+        self.folder.as_deref()
+    }
+
+    /// The list once read, or why it could not be.
+    pub fn list(&self) -> Option<&Result<Vec<Stash>, String>> {
+        self.list.as_ref()
+    }
+
+    /// The command running, one at a time.
+    pub fn running(&self) -> Option<&Op> {
+        self.running.as_ref()
+    }
+
+    /// How the last command ended, in the folder it ran in.
+    pub fn report(&self) -> Option<&(String, Op, Result<Done, Failure>)> {
+        self.report.as_ref()
+    }
+
+    /// Follows the thread to `folder`, whose stashes are not read yet. How a
+    /// command that ran while another thread showed ended still shows, in
+    /// the folder it ran in.
+    pub fn follow(&mut self, folder: Option<String>) {
+        self.folder = folder;
+        self.list = None;
+        self.report
+            .take_if(|(ran_in, _, _)| Some(&*ran_in) != self.folder.as_ref());
+    }
+
+    /// Reads the stashes of `folder`. The list shown stays until the answer.
+    pub fn start_read(&mut self, folder: Option<String>) {
+        self.folder = folder;
+    }
+
+    /// Takes in the list, or why it could not be read.
+    pub fn finish_read(&mut self, list: Result<Vec<Stash>, String>) {
+        self.list = Some(list);
+    }
+
+    /// Lets go of the list, when nothing can read it.
+    pub fn forget_list(&mut self) {
+        self.list = None;
+    }
+
+    /// `op` started.
+    pub fn start(&mut self, op: Op) {
+        self.running = Some(op);
+        self.report = None;
+    }
+
+    /// The command running ended.
+    pub fn end(&mut self) {
+        self.running = None;
+    }
+
+    /// Says how `op` ended in `folder`.
+    pub fn set_report(&mut self, folder: String, op: Op, result: Result<Done, Failure>) {
+        self.report = Some((folder, op, result));
+    }
+
+    pub fn clear_report(&mut self) {
+        self.report = None;
+    }
+}
+
 /// Why a stash command cannot run now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blocked {
@@ -661,5 +739,25 @@ mod tests {
             Some("2.39.5 (Apple Git-154)")
         );
         assert_eq!(parse_version("nope"), None);
+    }
+
+    #[test]
+    fn another_folder_forgets_the_list_but_keeps_how_its_own_command_ended() {
+        let op = Op::Entry(Action::Pop, "aaa".into());
+        let mut stashes = Stashes::default();
+        stashes.start_read(Some("/project".into()));
+        stashes.finish_read(Ok(Vec::new()));
+        stashes.start(op.clone());
+        // The command ends in its folder while another thread shows.
+        stashes.follow(Some("/worktree".into()));
+        assert!(stashes.list().is_none());
+        assert_eq!(stashes.running(), Some(&op));
+        stashes.end();
+        stashes.set_report("/project".into(), op, Ok(Done::Popped));
+
+        stashes.follow(Some("/project".into()));
+        assert!(stashes.report().is_some());
+        stashes.follow(Some("/worktree".into()));
+        assert!(stashes.report().is_none());
     }
 }

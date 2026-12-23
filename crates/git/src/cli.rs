@@ -2,6 +2,7 @@
 //! Mac. The server offers no stash call, so tern runs `git` itself, off the
 //! UI thread and with a timeout.
 
+use std::cell::RefCell;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -25,6 +26,26 @@ pub fn locate(chosen: Option<&str>) -> Option<PathBuf> {
     stash::git_candidates(chosen, path.as_deref(), dirs::home().as_deref())
         .into_iter()
         .find(|candidate| is_executable(candidate))
+}
+
+/// The `git` CLI found, kept until the path setting it was looked up for
+/// changes.
+#[derive(Debug, Default)]
+pub struct Located(RefCell<Option<(Option<String>, Option<PathBuf>)>>);
+
+impl Located {
+    /// The `git` CLI to run, as [`locate`] finds it.
+    pub fn get(&self, chosen: Option<String>) -> Option<PathBuf> {
+        let mut cached = self.0.borrow_mut();
+        match &*cached {
+            Some((setting, found)) if *setting == chosen => found.clone(),
+            _ => {
+                let found = locate(chosen.as_deref());
+                *cached = Some((chosen, found.clone()));
+                found
+            }
+        }
+    }
 }
 
 /// The path a typed setting names, `~/` read as the home folder.
