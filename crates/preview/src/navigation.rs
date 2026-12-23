@@ -41,7 +41,13 @@ pub fn decide(url: &str, file_root: Option<&Path>, main_frame: bool) -> Decision
         // WebKit hands a blob URL the page made to its own frame.
         "blob" => Decision::Allow,
         "file" => match (url.to_file_path(), file_root) {
-            (Ok(path), Some(root)) if within(&path, root) => Decision::Allow,
+            (Ok(path), Some(root))
+                if crate::address::local_preview_path(&path)
+                    && crate::address::local_preview_path(root)
+                    && within(&path, root) =>
+            {
+                Decision::Allow
+            }
             _ => Decision::Block,
         },
         scheme if ELSEWHERE.contains(&scheme) && main_frame => Decision::OpenElsewhere,

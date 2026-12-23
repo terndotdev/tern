@@ -35,9 +35,9 @@ pub const COMPOSITED: bool = cfg!(any(target_os = "linux", target_os = "macos"))
 /// page out as it draws it.
 pub const SIZED_HIDDEN: bool = cfg!(target_os = "macos");
 
-/// Each page can be light or dark by itself. WebKitGTK reads the one GTK
-/// setting the whole app has.
-pub const PAGE_APPEARANCE: bool = cfg!(any(target_os = "macos", windows));
+/// Each page can be light or dark by itself. WebKitGTK uses one app setting,
+/// and WebView2 sets the preference on the profile shared by the tabs.
+pub const PAGE_APPEARANCE: bool = cfg!(target_os = "macos");
 
 /// A tab's web view, and the handle that shows it in the window when the
 /// window holds it.

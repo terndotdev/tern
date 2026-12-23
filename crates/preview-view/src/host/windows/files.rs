@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Read as _;
 use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -55,12 +55,18 @@ impl Files {
     pub(super) fn grant(&self, path: &Path, root: &Path) -> Option<String> {
         // Only the approved file/root arrive here. UNC and device paths
         // never become paths that a page can open.
-        local_drive(root)?;
-        local_drive(path)?;
+        if !(tern_preview::address::local_preview_path(root)
+            && tern_preview::address::local_preview_path(path))
+        {
+            return None;
+        }
         let root = root.canonicalize().ok()?;
         let path = path.canonicalize().ok()?;
-        local_drive(&root)?;
-        local_drive(&path)?;
+        if !(tern_preview::address::local_preview_path(&root)
+            && tern_preview::address::local_preview_path(&path))
+        {
+            return None;
+        }
         let relative = path.strip_prefix(&root).ok()?;
         let encoded = Url::from_file_path(Path::new(r"C:\").join(relative)).ok()?;
         let encoded = encoded.path().strip_prefix("/C:")?;
@@ -75,11 +81,13 @@ impl Files {
                 content.roots.insert(key.clone(), root);
                 key
             });
-        Some(format!("{FILE_SCHEME}://{id}.localhost{encoded}"))
+        // Wry rewrites an initial custom URL, but load_url calls Navigate
+        // as-is. Relative resource URLs stay on this intercepted origin.
+        Some(format!("http://{FILE_SCHEME}.{id}.localhost{encoded}"))
     }
 
     pub(super) fn private(uri: &str) -> bool {
-        Url::parse(uri).is_ok_and(|url| file_origin(&url).is_some())
+        Url::parse(uri).is_ok_and(|url| url.scheme() == "http" && file_origin(&url).is_some())
     }
 
     fn path(&self, url: &Url) -> Option<(PathBuf, PathBuf)> {
@@ -177,7 +185,8 @@ fn file_origin(url: &Url) -> Option<&str> {
     let id = match url.scheme() {
         FILE_SCHEME => host.strip_suffix(".localhost")?,
         "http" => host
-            .strip_prefix("tern-preview-file.")?
+            .strip_prefix(FILE_SCHEME)?
+            .strip_prefix('.')?
             .strip_suffix(".localhost")?,
         _ => return None,
     };
@@ -191,24 +200,12 @@ fn normal(part: Component<'_>) -> bool {
     }
 }
 
-fn local_drive(path: &Path) -> Option<()> {
-    match path.components().next()? {
-        Component::Prefix(prefix)
-            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) =>
-        {
-            Some(())
-        }
-        _ => None,
-    }
-}
-
 /// Open every directory without following reparse points and hold it without
 /// write/delete sharing until its child has been opened. Opening a reparse
 /// point without following it also prevents a rename from turning the final
 /// read into a read of a link target.
 fn open_confined(root: &Path, relative: &Path) -> Option<File> {
-    local_drive(root)?;
-    if !relative.components().all(normal) {
+    if !tern_preview::address::local_preview_path(root) || !relative.components().all(normal) {
         return None;
     }
     let mut path = PathBuf::new();
@@ -259,4 +256,31 @@ mod tests {
             "index.html:alternate"
         ))));
     }
+}
+#[test]
+fn granted_http_origin_serves_relative_assets_and_rejects_ungranted_hosts() {
+    let site = tempfile::tempdir().unwrap();
+    let path = site.path().join("index.html");
+    std::fs::write(&path, "page").unwrap();
+    std::fs::write(site.path().join("style.css"), "style").unwrap();
+    let files = Files::default();
+    let page = Url::parse(&files.grant(&path, site.path()).unwrap()).unwrap();
+    assert_eq!(page.scheme(), "http");
+    let root = page.host_str().unwrap();
+    assert!(root.starts_with("tern-preview-file."));
+    let asset = page.join("style.css").unwrap();
+    assert_eq!(asset.origin(), page.origin());
+    let request = |uri: &str| Request::get(uri).body(Vec::new()).unwrap();
+    let from_wry = asset
+        .as_str()
+        .replace("http://tern-preview-file.", "tern-preview-file://");
+    assert!(Files::private(asset.as_str()));
+    assert!(!Files::private(&from_wry));
+    assert_eq!(files.response(request(&from_wry)).body().as_ref(), b"style");
+    let alien = "http://tern-preview-file.00000000000000000000000000000000.localhost/style.css";
+    assert_eq!(
+        files.response(request(alien)).status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(files.address("file:///C:/style.css").is_none());
 }

@@ -54,6 +54,14 @@ pub const CONTEXT: &str = "PreviewPanel";
 /// The key context of the page while it has the keys.
 pub const PAGE_CONTEXT: &str = "PreviewPage";
 
+/// The browser controls that take precedence over input to the page.
+pub(crate) fn is_browser_chord(key: &Keystroke) -> bool {
+    tern_ui::shortcut::primary_only(key.modifiers)
+        && !key.modifiers.alt
+        && !key.modifiers.shift
+        && matches!(key.key.as_str(), "f" | "l" | "r" | "[" | "]")
+}
+
 const WEBVIEW2_DOWNLOAD: &str =
     "https://developer.microsoft.com/microsoft-edge/webview2/#download-section";
 
@@ -488,7 +496,7 @@ impl PreviewPanel {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
-        if tern_ui::shortcut::primary_only(modifiers) && !modifiers.alt && !modifiers.shift {
+        if is_browser_chord(keystroke) {
             match keystroke.key.as_str() {
                 "f" => self.open_find(window, cx),
                 "l" => self.focus_address_bar(window, cx),

@@ -269,10 +269,7 @@ impl PreviewPanel {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if scheme != ColorScheme::System && !crate::host::PAGE_APPEARANCE {
-            return Err(
-                "On Linux every browser tab has the appearance of tern itself, so one page cannot have its own. Nothing was changed."
-                    .to_owned(),
-            );
+            return Err("The browser engine on this platform uses one shared color scheme. This tab cannot use a separate appearance.".to_owned());
         }
         self.set_color_scheme(scheme, cx);
         Ok(())

@@ -4,6 +4,7 @@
 #![allow(unsafe_code)] // WebView2 interfaces are UI-thread-only and COM owns their callbacks.
 
 mod files;
+mod keyboard;
 mod scripts;
 
 use std::cell::{Cell, RefCell};
@@ -211,6 +212,8 @@ impl WindowsWebView {
                 .map_err(|_| OpenError::Unavailable)?;
         }
         connect(&page, state.clone()).map_err(|_| OpenError::Unavailable)?;
+        keyboard::attach(&native.raw().controller(), window, cx)
+            .map_err(|_| OpenError::Unavailable)?;
         let focused = state.clone();
         // SAFETY: The controller owns the callback until the view closes.
         unsafe {
@@ -486,13 +489,8 @@ impl WebView for WindowsWebView {
         self.place();
     }
 
-    fn set_dark(&mut self, dark: bool) {
-        let _ = self.native.set_theme(if dark {
-            wry::Theme::Dark
-        } else {
-            wry::Theme::Light
-        });
-    }
+    // WebView2's preferred color scheme belongs to the shared profile.
+    fn set_dark(&mut self, _: bool) {}
 
     fn load(&mut self, target: &Target) {
         let uri = match target {

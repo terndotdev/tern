@@ -85,6 +85,7 @@ pub struct Text {
     stop_failed: &'static str,
     address_unsupported: &'static str,
     address_files_elsewhere: &'static str,
+    address_local_drive: &'static str,
     address_missing: &'static str,
     address_folder: &'static str,
     pub setting_open_links: &'static str,
@@ -139,6 +140,7 @@ impl Text {
                 self.address_unsupported.replace("{scheme}", scheme)
             }
             AddressError::FilesElsewhere => self.address_files_elsewhere.into(),
+            AddressError::UnsupportedLocalPath => self.address_local_drive.into(),
             AddressError::Missing(path) => self
                 .address_missing
                 .replace("{path}", &path.to_string_lossy()),
@@ -208,6 +210,7 @@ static EN: Text = Text {
     stop_failed: "The server could not be stopped.",
     address_unsupported: "A preview opens only web pages and files ({scheme}:).",
     address_files_elsewhere: "Files open only when the server runs on this Mac.",
+    address_local_drive: "Enter a file on a local Windows drive.",
     address_missing: "{path} doesn’t exist, or tern can’t read it.",
     address_folder: "{path} is a folder. Enter a file in it.",
     setting_open_links: "Open links",
@@ -276,6 +279,7 @@ static KO: Text = Text {
     stop_failed: "서버를 중지하지 못했어요.",
     address_unsupported: "미리보기는 웹 페이지와 파일만 열 수 있어요 ({scheme}:).",
     address_files_elsewhere: "파일은 서버가 이 Mac에서 실행될 때만 열 수 있어요.",
+    address_local_drive: "Windows 로컬 드라이브의 파일 경로를 입력하세요.",
     address_missing: "{path} 파일이 없거나 tern이 읽을 수 없어요.",
     address_folder: "{path} 경로는 폴더예요. 폴더 안의 파일을 입력하세요.",
     setting_open_links: "링크 열기",
