@@ -15,6 +15,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
@@ -715,6 +716,11 @@ impl WorkflowStore {
     /// The time the clock gives now.
     pub fn now(&self) -> Timestamp {
         self.clock.now()
+    }
+
+    /// The zone the server is in now.
+    pub(super) fn time_zone(&self) -> TimeZone {
+        self.clock.time_zone()
     }
 
     pub(super) fn stamp(&self) -> String {

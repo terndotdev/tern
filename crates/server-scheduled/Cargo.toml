@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-scheduled"
-description = "tern-server's scheduled tasks: subscribe, upsert, setEnabled, delete and runNow, and the runner that starts due tasks; and workflows: the records of their runs, their plans, the engine that carries them out, the agent steps that work in threads, the worktrees they own, and what clients read and ask of them"
+description = "tern-server's scheduled tasks: subscribe, upsert, setEnabled, delete and runNow, and the runner that starts due tasks; and workflows: the records of their runs, their plans, the engine that carries them out, the agent steps that work in threads, the worktrees they own, the schedules that start them, and what clients read and ask of them"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
