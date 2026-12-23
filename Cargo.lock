@@ -8203,6 +8203,7 @@ dependencies = [
  "jiff",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "same-file",
  "serde_json",
  "tempfile",
  "tern-backend",
@@ -8255,6 +8256,7 @@ dependencies = [
  "tern-usage-view",
  "tokio",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9139,7 +9141,9 @@ dependencies = [
 name = "tern-server-paths"
 version = "1.20261219.1"
 dependencies = [
+ "same-file",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

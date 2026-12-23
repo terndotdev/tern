@@ -15,7 +15,7 @@ tern keeps several Claude accounts, each signed in with Claude Code's own `claud
 | What runs in each Claude home on the server | `crates/server-claude/src/homes.rs` |
 | The thresholds ahead of the CLI's limit warning | `crates/providers/src/claude_warning.rs` |
 | The list on disk, and removing tern's old sign-ins | `crates/app/src/claude_accounts.rs` |
-| The folders on disk, and signing one out | `crates/app/src/claude_profiles.rs` |
+| The folders on disk, what links them to the default home, and signing one out | `crates/app/src/claude_profiles.rs` |
 | A running session moving to another folder | `crates/server-claude/src/adapter/session.rs` |
 
 ## Where Claude Code keeps its sign-in on macOS
@@ -47,7 +47,7 @@ A Claude Code process keeps the config folder it started with. So `tern-server`'
 ## What tern does
 
 - **Accounts.** The list, with names, homes and last known limits, is `claude-accounts.json` in tern's folder. Each account has a home (`claude_accounts::Home`):
-  - **The default account** is whatever the Claude instance's own home is signed in to: `~/.claude`, or the home the user set for it. tern reads which account that is from its `.claude.json` and never changes, moves or signs out that home. Signing in to another account there with the CLI makes that one the default, and the one before reads as needing sign-in.
+  - **The default account** is whatever the Claude instance's own home is signed in to: `~/.claude`, or the home the user set for it. tern reads which account that is from its `.claude.json` and never moves or signs out that home, and changes nothing in it itself. Signing in to another account there with the CLI makes that one the default, and the one before reads as needing sign-in.
   - **Every other account** has a folder tern made, `claude-profiles/<folder>` in tern's folder, readable only by the user.
   - **An account no folder is signed in to** ("로그인 필요") keeps its name, its place and its last limits. Signing in to it gives it a folder again. tern never switches to it.
 - **What a folder shares** (`claude_folders::SHARED`). Each entry is a link to the default home's own, so there is one copy and a change made under either account is everywhere:
@@ -56,6 +56,8 @@ A Claude Code process keeps the config folder it started with. So `tern-server`'
   | --- | --- |
   | The user's own content, when the default home has it | `CLAUDE.md`, `settings.json`, `keybindings.json`, `skills`, `agents`, `commands`, `plugins`, `output-styles` |
   | What `--resume` reads, made in the default home when missing | `projects`, `session-env`, `file-history`, `shell-snapshots`, `todos`, `plans`, `tasks`, `paste-cache` |
+
+  On Windows a symlink needs Developer Mode, so a folder is a junction, and a file without that right gets a second name (a hard link), listed in the folder's `.tern-links.json`. Claude Code replaces `settings.json` when it changes it, which leaves the other name with the old text. tern joins the two again before each switch, for the folder it leaves and the one it goes to, and the text written last stays (`crates/app/src/claude_profiles/links`).
 
   The skills the user writes in tern are not in `skills`: Claude gets them as an additional directory in every folder, so tern never writes them into the default home ([server](server.md#how-tern-runs-it), "Skills"). Likewise the hooks the user writes in tern are not in `settings.json`: every query gets them in its flag settings, beside the hooks of the linked `settings.json` ([server](server.md#how-tern-runs-it), "Hooks").
 

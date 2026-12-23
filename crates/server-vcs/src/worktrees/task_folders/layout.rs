@@ -4,6 +4,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use tern_server_files::links;
+
 use crate::checkpoints::folders::{ProjectTrackedFolder, TaskFolderRecord};
 
 use super::super::add::folder_name;
@@ -197,25 +199,10 @@ fn link_folder(source: &Path, target: &Path, tracked: &[PathBuf]) -> io::Result<
             }
             link_folder(&path, &link, tracked)?;
         } else {
-            symlink(path, link)?;
+            links::make(&path, &link)?;
         }
     }
     Ok(())
-}
-
-#[cfg(unix)]
-fn symlink(path: PathBuf, link: PathBuf) -> io::Result<()> {
-    std::os::unix::fs::symlink(path, link)
-}
-
-/// Windows lets only Developer Mode or an administrator make a link, so a
-/// task folder that links a project's files cannot be made there yet (#1219).
-#[cfg(windows)]
-fn symlink(_path: PathBuf, _link: PathBuf) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "Task folders that link a project's files are not available on Windows yet.",
-    ))
 }
 
 pub(super) async fn remove_scaffolding(task: &TaskFolderRecord) -> Result<()> {
@@ -248,11 +235,10 @@ fn remove_links_and_empty_dirs(path: &Path, project: &Path, source: &Path) -> io
         let entry = entry.path();
         if kind.is_dir() {
             remove_links_and_empty_dirs(&entry, project, source)?;
-        } else if kind.is_symlink()
-            && let Ok(relative) = entry.strip_prefix(project)
-            && std::fs::read_link(&entry)? == source.join(relative)
+        } else if let Ok(relative) = entry.strip_prefix(project)
+            && links::leads_to(&entry, &source.join(relative))?
         {
-            std::fs::remove_file(&entry)?;
+            links::remove(&entry)?;
         }
     }
     std::fs::remove_dir(path)

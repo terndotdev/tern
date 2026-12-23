@@ -35,7 +35,7 @@ If the server does not start, the notice in the window says why, and `%LOCALAPPD
 
 | What | Until |
 | --- | --- |
-| Agents, commands and terminals, task folders that link a project's files, and files from this PC in a thread | #1219 |
+| Agents, commands and terminals, and files from this PC in a thread | #1219 |
 | The browser preview, notifications, saved tokens in Credential Manager (they are kept in `%LOCALAPPDATA%\tern` instead), shortcuts with Ctrl | #1220 |
 | An installer and a Start menu entry | #1221 |
 
