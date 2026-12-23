@@ -117,7 +117,7 @@ The version check assumes agy honors the file storage option. If a CLI reports a
 
 **Verification scope.** On Linux x86-64, two isolated sign-ins to the same Google account and one to another account with agy 1.6.2 produced matching and different email addresses as expected. The CLI supplied a tier name for only one of the accounts. Duplicate handling, logout and removal were tested with a stand-in for agy. These checks do not establish Unified credential compatibility or behavior on macOS or Windows.
 
-**Switching.** Choose the instance in the model picker. Claude's automatic switching rules do not apply. The picker asks before switching away from the Google instance that ran the conversation. If tern cannot verify the switch, it leaves the selection alone.
+**Switching.** Choose the instance in the model picker. Claude's automatic switching rules do not apply. The picker asks before switching away from the Google instance that ran the conversation. On a long thread, where tern holds only the recent turns, the newest message tells which instance that is. If tern cannot verify the switch, it leaves the selection alone.
 
 - The next message starts a new session. The thread keeps its history, but the new session receives neither earlier messages nor a summary.
 - If you pick Work and return to Personal before sending anything, you keep the Personal session. If you send a message with Work first, switching back starts a new Personal session on the next send.

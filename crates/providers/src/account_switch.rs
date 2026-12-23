@@ -174,21 +174,31 @@ fn conversation(p: &ThreadProjection) -> Option<&ProviderThread> {
                 && run.started_at.is_none()
                 && run.restart_continuation_of_run_id.is_none())
     };
-    // Bounded snapshots may omit old prompts. Only newer boundaries can
-    // displace the active thread. Never guess when a relevant prompt is missing.
-    let mut fresh: Vec<_> = p
-        .runs
-        .iter()
-        .filter(started)
-        .filter(|r| r.fresh_context)
-        .collect();
-    fresh.sort_unstable_by_key(|r| std::cmp::Reverse(r.ordinal));
+    let mut runs: Vec<_> = p.runs.iter().filter(started).collect();
+    runs.sort_unstable_by_key(|r| std::cmp::Reverse(r.ordinal));
+    // A bounded snapshot leaves out the older runs of a long thread and the
+    // prompts of some it keeps. The newest message still tells where the
+    // conversation is, since the server sends every message there that does not
+    // start afresh. This is whether it went to `thread`, after `ordinal`.
+    let continued = |thread: &ProviderThread, ordinal: u64| {
+        runs.iter()
+            .find(|run| scheduled(p, run) != Some(true))
+            .is_some_and(|run| {
+                !run.fresh_context
+                    && run.ordinal > ordinal
+                    && run.provider_thread_id.as_ref() == Some(&thread.id)
+            })
+    };
+    // Only newer boundaries can displace the active thread. Never guess when a
+    // relevant prompt is missing: only a later message to the active thread
+    // proves that the run moved no boundary past it.
     let mut boundary = 0;
-    for run in fresh {
+    for run in runs.iter().filter(|r| r.fresh_context) {
         if run.ordinal < current.first_run_ordinal.unwrap_or(0) {
             break;
         }
-        if !scheduled(p, run)? {
+        let side = scheduled(p, run).or_else(|| continued(current, run.ordinal).then_some(true))?;
+        if !side {
             boundary = run.ordinal;
             break;
         }
@@ -201,16 +211,18 @@ fn conversation(p: &ThreadProjection) -> Option<&ProviderThread> {
         if first == 0 {
             return Some(true);
         }
-        Some(!scheduled(p, p.runs.iter().find(|r| r.ordinal == first)?)?)
+        let run = p.runs.iter().find(|r| r.ordinal == first);
+        match run.and_then(|run| scheduled(p, run)) {
+            Some(scheduled) => Some(!scheduled),
+            None => continued(thread, first).then_some(true),
+        }
     };
     if carries(current, boundary)? {
         return Some(current);
     }
     // The wire projection has no lastRunOrdinal. Walk the started runs
     // newest first and take the first eligible root.
-    let mut runs: Vec<_> = p.runs.iter().filter(started).collect();
-    runs.sort_unstable_by_key(|r| std::cmp::Reverse(r.ordinal));
-    for run in runs {
+    for &run in &runs {
         if run.ordinal < boundary {
             break;
         }
@@ -265,12 +277,13 @@ mod tests {
         p.turn_items.clear();
         assert!(conversation(&p).is_none());
     }
-    /// A server with two Google accounts, Codex and a home of its own for
-    /// another Codex account.
+    /// A server with two Google accounts, Claude, Codex and a home of its own
+    /// for another Codex account.
     fn config() -> ServerConfig {
         let providers = [
             ("home", "antigravity"),
             ("work", "antigravity"),
+            ("claude", "claudeAgent"),
             ("codex", "codex"),
             ("managed", "codex"),
             ("shadow", "codex"),
@@ -331,6 +344,131 @@ mod tests {
         assert_eq!(pick("codex", "shadow", true), (true, Ok(true)));
         assert_eq!(pick("shadow", "codex", true), (true, Ok(true)));
         assert_eq!(pick("home", "codex", true), (false, Ok(false)));
+    }
+
+    /// What a run in a bounded snapshot started with.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Start {
+        Message,
+        /// A message that starts afresh, as one to another account does.
+        Fresh,
+        /// A scheduled task's session of its own.
+        Scheduled,
+        /// A fresh run whose prompt the snapshot left out.
+        Unknown,
+    }
+
+    /// Picks `to` in a long thread whose snapshot holds only `runs`, oldest
+    /// first: each one's ordinal, the instance it ran on and how it started.
+    /// `threads` are the conversations with those instances, each with its
+    /// first run, and the thread is on the last of them.
+    fn pick_in_long_thread(
+        threads: &[(&str, u64)],
+        runs: &[(u64, &str, Start)],
+        to: &str,
+    ) -> Result<Option<String>, Unverified> {
+        let config = config();
+        let models = choices(&config);
+        let active = threads.last().unwrap().0;
+        let projection: ThreadProjection = serde_json::from_value(json!({
+            "thread": { "id": "a", "activeProviderThreadId": active },
+            "providerThreads": threads.iter().map(|(instance, first)| json!({
+                "id": instance, "appThreadId": "a", "providerInstanceId": instance,
+                "firstRunOrdinal": first,
+            })).collect::<Vec<_>>(),
+            "runs": runs.iter().map(|(ordinal, instance, start)| json!({
+                "id": format!("run-{ordinal}"), "ordinal": ordinal,
+                "userMessageId": format!("message-{ordinal}"), "status": "completed",
+                "providerThreadId": instance, "freshContext": *start != Start::Message,
+            })).collect::<Vec<_>>(),
+            "turnItems": runs.iter().filter(|run| run.2 != Start::Unknown).map(
+                |(ordinal, _, start)| json!({
+                    "id": format!("item-{ordinal}"), "threadId": "a",
+                    "runId": format!("run-{ordinal}"), "ordinal": ordinal, "status": "completed",
+                    "type": "user_message", "messageId": format!("message-{ordinal}"),
+                    "inputIntent": "turn_start", "text": "hello",
+                    "scheduledTaskId": (*start == Start::Scheduled).then_some("task"),
+                })
+            ).collect::<Vec<_>>(),
+            "messages": [], "runtimeRequests": [], "attempts": [], "visibleTurnItems": [],
+        }))
+        .unwrap();
+        // The model of a thread can change several times between messages.
+        let selection = ModelSelection(json!({ "instanceId": "codex", "model": "m" }));
+        let switch = Pick {
+            choice: models.iter().find(|model| model.instance_id == to).unwrap(),
+            selection: Some(&selection),
+            conversation: Some(&projection),
+            config: Some(&config),
+            models: &models,
+            connected: true,
+        }
+        .switch()?;
+        Ok(switch.map(|switch| switch.source))
+    }
+
+    #[test]
+    fn a_long_thread_is_judged_by_the_newest_message_it_holds() {
+        use Start::*;
+        let asks = |source: &str| Ok(Some(source.to_owned()));
+        let recent = |instance| [(129, instance, Message), (130, instance, Message)];
+        // The first run of each conversation is older than the snapshot.
+        let claude = recent("claude");
+        assert_eq!(
+            pick_in_long_thread(&[("claude", 1)], &claude, "home"),
+            Ok(None)
+        );
+        let home = recent("home");
+        assert_eq!(
+            pick_in_long_thread(&[("home", 1)], &home, "work"),
+            asks("home")
+        );
+        assert_eq!(pick_in_long_thread(&[("home", 1)], &home, "home"), Ok(None));
+        // The thread went back to Claude after some turns with Google.
+        let threads = [("home", 90), ("claude", 1)];
+        let runs = [(120, "home", Message), (121, "claude", Message)];
+        assert_eq!(pick_in_long_thread(&threads, &runs, "work"), Ok(None));
+        // A scheduled task's own session does not hide the conversation.
+        let threads = [("home", 1), ("claude", 130)];
+        let runs = [(129, "home", Message), (130, "claude", Scheduled)];
+        assert_eq!(pick_in_long_thread(&threads, &runs, "work"), asks("home"));
+        // A fresh start with Google leaves the Claude conversation behind.
+        let threads = [("home", 130), ("claude", 1)];
+        let runs = [(129, "claude", Message), (130, "home", Fresh)];
+        assert_eq!(pick_in_long_thread(&threads, &runs, "work"), asks("home"));
+        // The oldest runs can lose their prompts to the snapshot's limit.
+        for first in [1, 119] {
+            let runs = [(119, "home", Unknown), (120, "home", Message)];
+            assert_eq!(
+                pick_in_long_thread(&[("home", first)], &runs, "work"),
+                asks("home")
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_thread_with_an_unclear_conversation_cannot_be_verified() {
+        use Start::*;
+        // The newest message went to Google, or may have.
+        for newest in [Message, Unknown] {
+            assert_eq!(
+                pick_in_long_thread(
+                    &[("home", 120), ("claude", 1)],
+                    &[(129, "claude", Message), (130, "home", newest)],
+                    "work",
+                ),
+                Err(Unverified)
+            );
+        }
+        // Only a scheduled task's session is left of the thread's own runs.
+        assert_eq!(
+            pick_in_long_thread(
+                &[("home", 130), ("claude", 1)],
+                &[(130, "home", Scheduled)],
+                "work",
+            ),
+            Err(Unverified)
+        );
     }
 
     #[test]
