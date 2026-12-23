@@ -24,6 +24,7 @@ use super::Host;
 use super::stops::Stops;
 
 mod card;
+mod choices;
 mod course;
 mod text;
 

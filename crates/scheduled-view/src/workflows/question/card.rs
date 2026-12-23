@@ -5,11 +5,10 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::*;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 use tern_core::timestamps::{self, Ago};
-use tern_protocol::workflow::{WorkflowChoice, WorkflowDecision, WorkflowQuestion};
+use tern_protocol::workflow::{WorkflowDecision, WorkflowQuestion};
 use tern_scheduled::workflows::state::decisions::{Evidence, Finding, Stage};
 use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_scheduled::workflows::{Command, Failure};
@@ -20,8 +19,6 @@ use super::text::t;
 
 /// How much of a step's result shows until the user asks for all of it.
 const RESULT_LINES: usize = 4;
-/// The widest a choice's description goes, upstream's `max-w-60`.
-const CHOICE_WIDTH: f32 = 240.;
 
 /// A box of the run's page, tinted with `color`.
 pub(super) fn tinted(color: Hsla) -> Div {
@@ -71,6 +68,8 @@ impl Decisions {
         stage: Stage<'_>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let asks = matches!(stage, Stage::Open | Stage::Sent(_));
+        let can_answer = stage == Stage::Open && workflows.can_decide();
         let card = match stage {
             Stage::Open => self.render_open(workflows, question, None, cx),
             Stage::Sent(command) => self.render_open(workflows, question, Some(command), cx),
@@ -82,11 +81,16 @@ impl Decisions {
         };
         let id = SharedString::from(format!("workflow-question-{}", question.question_id));
         let selector = id.to_string();
-        card.id(id)
+        let card = card
+            .id(id)
             .debug_selector(|| selector)
             .role(Role::Group)
-            .aria_label(question.title.clone())
-            .into_any_element()
+            .aria_label(question.title.clone());
+        match asks {
+            true => self.take_digits(card, question, can_answer, cx),
+            false => card,
+        }
+        .into_any_element()
     }
 
     /// A question that waits for an answer, or for the server to take the one
@@ -114,12 +118,6 @@ impl Decisions {
                 .draft(&question.question_id)
                 .and_then(|draft| draft.picked()),
         };
-        let choices = question.choices.iter().enumerate().map(|(index, choice)| {
-            // One stands out: what was picked, and the first until then.
-            let is_picked = picked == Some(choice.value.as_str());
-            let filled = is_picked || picked.is_none() && index == 0;
-            self.render_choice(question, choice, filled, is_picked, can_answer, cx)
-        });
         tinted(theme.warning)
             .child(
                 h_flex()
@@ -149,66 +147,10 @@ impl Decisions {
                 div().text_sm().child(web_links(body))
             }))
             .children(self.render_evidence(workflows, question, cx))
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .items_start()
-                    .mt_1()
-                    .gap_2()
-                    .children(choices),
-            )
+            .child(self.render_choices(question, picked, can_answer, cx))
             .child(self.render_reason(workflows, question, can_answer, cx))
             .children(closes)
             .children(self.render_progress(workflows, question, sent, cx))
-    }
-
-    fn render_choice(
-        &self,
-        question: &WorkflowQuestion,
-        choice: &WorkflowChoice,
-        filled: bool,
-        picked: bool,
-        enabled: bool,
-        cx: &Context<Self>,
-    ) -> Div {
-        let id = format!("workflow-choice-{}-{}", question.question_id, choice.value);
-        let label = match &choice.description {
-            Some(description) => format!("{}. {description}", choice.value),
-            None => choice.value.clone(),
-        };
-        let (app, view) = (self.app.clone(), cx.weak_entity());
-        let (asked, value) = (question.question_id.clone(), choice.value.clone());
-        let button = Button::new(SharedString::from(id.clone()))
-            .small()
-            .map(|button| match filled {
-                true => button.primary(),
-                false => button.outline(),
-            })
-            .label(choice.value.clone())
-            .accessibility_label(label)
-            .selected(picked)
-            .disabled(!enabled)
-            .on_click(move |_, window, cx| {
-                app.answer(&asked, &value, cx);
-                let draft = app
-                    .workflows(cx)
-                    .and_then(|workflows| workflows.draft(&asked));
-                if draft.is_some_and(|draft| draft.unexplained().is_some()) {
-                    // The view outlives its buttons.
-                    let _ = view.update(cx, |view, cx| view.write(&asked, window, cx));
-                }
-            });
-        v_flex()
-            .items_start()
-            .gap_1()
-            .max_w(px(CHOICE_WIDTH))
-            .child(self.stops.button(id, button, cx))
-            .children(choice.description.as_ref().map(|description| {
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(description.clone())
-            }))
     }
 
     /// The reason for the answer, once the user starts one or a choice needs
@@ -259,7 +201,7 @@ impl Decisions {
             .gap_1()
             .child(
                 self.stops
-                    .field(format!("workflow-reason-{id}"), focus, field),
+                    .stop(format!("workflow-reason-{id}"), focus, field),
             )
             .children(note.map(|note| aside(&note, cx)))
             .into_any_element()

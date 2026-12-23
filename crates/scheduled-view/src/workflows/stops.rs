@@ -1,5 +1,6 @@
-//! What Tab comes to in the open run beside its steps: the buttons and the
-//! fields. The page scrolls to the one that focus came to.
+//! What takes the focus in the open run beside its steps: the buttons, the
+//! choices, the fields and the cards around them. The page scrolls to the one
+//! that focus came to.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -17,7 +18,7 @@ pub(super) struct Stops {
 
 struct Stop {
     focus: FocusHandle,
-    /// Where it was last drawn. Empty before that.
+    /// Where it was last drawn. Empty before that, and always for a card.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Whether the frame that is being drawn has it.
     drawn: bool,
@@ -38,35 +39,38 @@ impl Stops {
         held.retain(|_, stop| std::mem::take(&mut stop.drawn));
     }
 
+    /// The focus of the one with this `id`, the same from frame to frame.
+    pub(super) fn focus(&self, id: &SharedString, cx: &App) -> FocusHandle {
+        let held = self.held.borrow().get(id).map(|stop| stop.focus.clone());
+        held.unwrap_or_else(|| cx.focus_handle())
+    }
+
     /// `button`, which has the `id`.
     pub(super) fn button(&self, id: impl Into<SharedString>, button: Button, cx: &App) -> Div {
         let id = id.into();
-        let held = self.held.borrow().get(&id).map(|stop| stop.focus.clone());
-        let focus = held.unwrap_or_else(|| cx.focus_handle());
+        let focus = self.focus(&id, cx);
         let button = button.track_focus(&focus);
         self.stop(id, focus, button)
     }
 
-    /// `field`, which keeps its own `focus`.
-    pub(super) fn field(
+    /// The focus of a card that takes keys. The page does not scroll to it, so
+    /// it is given no place.
+    pub(super) fn card(&self, id: impl Into<SharedString>, cx: &App) -> FocusHandle {
+        let id = id.into();
+        let focus = self.focus(&id, cx);
+        self.hold(id, focus.clone());
+        focus
+    }
+
+    /// `child`, which tracks the `focus` and has the `id`.
+    pub(super) fn stop(
         &self,
         id: impl Into<SharedString>,
         focus: FocusHandle,
-        field: impl IntoElement,
+        child: impl IntoElement,
     ) -> Div {
-        self.stop(id.into(), focus, field)
-    }
-
-    fn stop(&self, id: SharedString, focus: FocusHandle, child: impl IntoElement) -> Div {
-        let mut held = self.held.borrow_mut();
-        let stop = held.entry(id.clone()).or_insert_with(|| Stop {
-            focus: focus.clone(),
-            bounds: Rc::default(),
-            drawn: true,
-        });
-        stop.focus = focus;
-        stop.drawn = true;
-        let (bounds, page) = (stop.bounds.clone(), self.page);
+        let id = id.into();
+        let (bounds, page) = (self.hold(id.clone(), focus), self.page);
         // Not `redraw::measure`, which would draw each step of a scroll twice.
         let place = canvas(
             move |area, _, cx| {
@@ -81,6 +85,18 @@ impl Stops {
             .debug_selector(|| id.to_string())
             .child(child)
             .child(place.absolute().top_0().left_0().size_full())
+    }
+
+    fn hold(&self, id: SharedString, focus: FocusHandle) -> Rc<Cell<Bounds<Pixels>>> {
+        let mut held = self.held.borrow_mut();
+        let bounds = held.remove(&id).map(|stop| stop.bounds).unwrap_or_default();
+        let stop = Stop {
+            focus,
+            bounds: bounds.clone(),
+            drawn: true,
+        };
+        held.insert(id, stop);
+        bounds
     }
 
     /// The one that has focus, and where the last frame drew it.

@@ -3,7 +3,7 @@
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{TestAppContext, px, size};
+use gpui_kit::{Modifiers, TestAppContext, point, px, size};
 use jiff::Timestamp;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
 use tern_protocol::ids::WorkflowRunId;
@@ -322,4 +322,29 @@ fn the_run_scrolls_to_what_has_the_focus_and_by_the_arrows(cx: &mut TestAppConte
     shown.press("home");
     assert!(view(&mut shown).contains(&at(&mut shown, "workflow-run-title").center()));
     assert_eq!(shown.open_run(), list);
+}
+
+#[gpui_kit::test]
+fn the_digits_pick_a_choice_while_the_card_has_the_focus(cx: &mut TestAppContext) {
+    let mut shown = on_run("run-1", cx);
+    // The page alone sends nothing: a decision cannot be taken back.
+    shown.press("1");
+    assert!(shown.answers().is_empty());
+
+    // A click beside what the card holds.
+    let corner = shown.cx.debug_bounds(CARD).unwrap().origin + point(px(4.), px(4.));
+    shown.cx.simulate_click(corner, Modifiers::default());
+    shown.draw();
+    shown.press("0 4 cmd-1");
+    assert!(shown.answers().is_empty());
+    // The one that needs a reason goes to the field, where digits are text.
+    shown.press("3");
+    assert_eq!(shown.reason().as_deref(), Some(""));
+    shown.write("2 of 3 fail");
+    shown.press("1");
+    assert!(shown.answers().is_empty());
+    shown.press("shift-tab 2");
+    let sent = shown.answers();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "second");
 }

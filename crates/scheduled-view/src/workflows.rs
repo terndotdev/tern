@@ -137,8 +137,9 @@ impl WorkflowsPage {
         // A row or a button that goes while it has focus would leave the
         // keys nowhere to go.
         let focus_lost = cx.on_focus_lost(window, |page, window, cx| {
-            if window.focus_lost_restore_target(cx).as_ref() == Some(&page.focus) {
-                page.focus.focus(window, cx);
+            let target = window.focus_lost_restore_target(cx);
+            if let Some(target) = target.filter(|target| page.focus.contains(target, window)) {
+                target.focus(window, cx);
             }
         });
         let stops = Stops::new(cx.entity_id());
