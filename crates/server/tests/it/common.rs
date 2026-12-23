@@ -597,7 +597,7 @@ pub fn node() -> TestResult<PathBuf> {
     std::env::var_os("PATH")
         .into_iter()
         .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-        .map(|dir| dir.join("node"))
+        .map(|dir| dir.join(if cfg!(windows) { "node.exe" } else { "node" }))
         .find(|node| node.is_file())
         .ok_or_else(|| "install Node on PATH or set TERN_NODE".into())
 }

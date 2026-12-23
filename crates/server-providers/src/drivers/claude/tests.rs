@@ -216,10 +216,16 @@ pub(super) fn scratch() -> Scratch {
 }
 
 impl Scratch {
-    /// A `claude` that runs `body` as a shell script.
-    fn cli(&self, body: &str) -> String {
-        let path = self.dir.path().join("claude");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    /// A `claude` that writes `says` and exits with `code`: a script, as npm's launcher is.
+    fn cli(&self, says: &str, code: i32) -> String {
+        let (name, script) = if cfg!(windows) {
+            let script = format!("@echo {says}\r\n@exit /B {code}\r\n");
+            ("claude.cmd", script)
+        } else {
+            ("claude", format!("#!/bin/sh\necho '{says}'; exit {code}\n"))
+        };
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, script).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -229,7 +235,7 @@ impl Scratch {
     }
 
     fn released(&self) -> String {
-        self.cli("echo '2.1.281 (Claude Code)'")
+        self.cli("2.1.281 (Claude Code)", 0)
     }
 
     pub async fn instance(&self, config: Value) -> Arc<dyn Instance> {
@@ -288,7 +294,7 @@ async fn a_check_says_why_the_cli_does_not_run() {
         "Claude Agent CLI (`claude`) was not found on PATH."
     );
 
-    let failing = scratch.cli("echo 'v9.9.9'; exit 3");
+    let failing = scratch.cli("v9.9.9", 3);
     let snapshot = scratch
         .instance(json!({ "binaryPath": failing }))
         .await

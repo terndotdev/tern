@@ -9,7 +9,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 
 import { ErrorCode, RpcError, type Peer } from "../protocol.ts";
-import { signalProcessGroup, spawnClaudeProcessGroup } from "./process.ts";
+import { signalProcessGroup, spawnClaudeProcessGroup, WINDOWS } from "./process.ts";
 import { Ask, Notify } from "./protocol.ts";
 import type { Sdk } from "./sdk.ts";
 
@@ -20,6 +20,9 @@ const STDERR_TAIL_LENGTH = 2_048;
 const STDERR_DRAIN_MS = 1_000;
 // How long a killed CLI may take to exit.
 const KILL_WAIT_MS = 10_000;
+/** How long CLIs that were told to stop get to exit before this program does, as long as a group's
+ * watcher (`process.ts`) gives them. */
+const EXIT_WAIT_MS = 5_000;
 
 /** Resolves after `ms`, without keeping this program alive. */
 function delay(ms: number): Promise<void> {
@@ -336,7 +339,13 @@ export class Queries {
 
   /** Ends every query, as this program stops. */
   async closeAll(): Promise<void> {
-    await Promise.all([...this.running.keys()].map((queryId) => this.close(queryId, false)));
+    const running = [...this.running.entries()];
+    await Promise.all(running.map(([queryId]) => this.close(queryId, false)));
+    // Their CLIs save what they did before they exit. A process group outlives this program for
+    // that; on Windows they end with it, so it waits for them.
+    if (WINDOWS) {
+      await Promise.race([Promise.all(running.map(([, { exited }]) => exited)), delay(EXIT_WAIT_MS)]);
+    }
   }
 
   private get(queryId: string): Running {

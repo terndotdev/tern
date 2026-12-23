@@ -9028,6 +9028,7 @@ dependencies = [
  "tern-server-bridge",
  "tern-server-files",
  "tern-server-paths",
+ "tern-server-process",
  "tern-server-provider",
  "tern-server-wire",
  "tokio",

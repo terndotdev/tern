@@ -256,6 +256,10 @@ impl Handler for Router {
                         .as_u64()
                         .and_then(|pid| u32::try_from(pid).ok())
                         .ok_or_else(|| RpcError::new(RpcError::INVALID_PARAMS, "pid is missing"))?;
+                    // Claude Code runs without this; only what it leaves running may then stay.
+                    if let Err(error) = tern_server_process::follow(pid) {
+                        tracing::warn!(pid, %error, "could not take hold of what Claude Code starts");
+                    }
                     callbacks.spawned(pid).await.map_err(failed)?;
                     Ok(Value::Null)
                 }
