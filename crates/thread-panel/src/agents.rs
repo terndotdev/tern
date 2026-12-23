@@ -1,6 +1,6 @@
 //! The subagents of a thread, as the agents section lists them: which there
-//! are, how each stands, what runs it and how it stops, and how many of those
-//! that ended show.
+//! are, how each stands, what runs it and how it stops, whether their group is
+//! open and how many of them show.
 
 use std::collections::HashMap;
 
@@ -17,53 +17,64 @@ use tern_providers_interface::instances;
 const INITIAL_COUNT: usize = 6;
 const PAGE_COUNT: usize = 12;
 
-/// How much of the subagents that ended shows: none until the user opens
-/// them, then a page at a time.
-pub struct PreviousAgents {
-    expanded: bool,
+/// How much of the group of a thread's subagents shows. It opens on its own
+/// while a subagent is at work, so the user can watch and stop it, and folds
+/// again after, unless the user opened or folded it. Open, it shows every
+/// subagent at work, then those that ended, a page at a time.
+pub struct SubagentsFold {
+    /// Whether the user opened or folded it, `None` while it is as it would
+    /// be on its own.
+    choice: Option<bool>,
     visible: usize,
 }
 
-impl Default for PreviousAgents {
+impl Default for SubagentsFold {
     fn default() -> Self {
         Self {
-            expanded: false,
+            choice: None,
             visible: INITIAL_COUNT,
         }
     }
 }
 
-impl PreviousAgents {
-    pub fn is_expanded(&self) -> bool {
-        self.expanded
+impl SubagentsFold {
+    /// Whether the group is open, with a subagent at work or none.
+    pub fn is_open(&self, working: bool) -> bool {
+        self.choice.unwrap_or(working)
     }
 
-    /// How many of `total` show.
-    pub fn visible_count(&self, total: usize) -> usize {
-        if self.expanded {
-            self.visible.min(total)
+    /// How many of `groups` show, those at work first.
+    pub fn visible_count(&self, groups: &AgentGroups<'_>) -> usize {
+        if self.is_open(groups.is_working()) {
+            self.visible.max(groups.active.len()).min(groups.total())
         } else {
             0
         }
     }
 
-    /// How many more of `total` the next page adds.
-    pub fn next_count(&self, total: usize) -> usize {
-        if self.expanded {
-            total.saturating_sub(self.visible).min(PAGE_COUNT)
+    /// How many more of `groups` the next page adds.
+    pub fn next_count(&self, groups: &AgentGroups<'_>) -> usize {
+        if self.is_open(groups.is_working()) {
+            (groups.total() - self.visible_count(groups)).min(PAGE_COUNT)
         } else {
             0
         }
     }
 
-    /// Opens the list, or folds it, keeping how many it shows.
-    pub fn toggle(&mut self) {
-        self.expanded = !self.expanded;
+    /// Opens the group the user saw folded, or folds the one they saw open,
+    /// with a subagent at work or none then. It keeps how many it shows. A
+    /// group put back as it would be on its own follows the subagents again,
+    /// so folding the ones that ended does not hide the next one to start.
+    pub fn toggle(&mut self, working: bool) {
+        let open = !self.is_open(working);
+        self.choice = (open != working).then_some(open);
     }
 
-    /// Shows one more page.
-    pub fn show_more(&mut self) {
-        self.visible = self.visible.saturating_add(PAGE_COUNT);
+    /// Shows one more page after the `shown` rows, and stays open for it once
+    /// the subagents at work end.
+    pub fn show_more(&mut self, shown: usize) {
+        self.visible = shown.saturating_add(PAGE_COUNT);
+        self.choice = Some(true);
     }
 }
 
@@ -207,6 +218,15 @@ fn shell_status(status: ShellThreadStatus) -> SubagentStatus {
     }
 }
 
+/// How many agents the section's heading says there are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeadingCount {
+    /// The subagents that run.
+    Running(usize),
+    /// Every agent the section lists.
+    Listed(usize),
+}
+
 /// The subagents of a thread, the newest first: those at work, and those
 /// that ended.
 #[derive(Default)]
@@ -268,6 +288,28 @@ impl<'a> AgentGroups<'a> {
         Self { active, previous }
     }
 
+    /// Those at work, then those that ended, as their group lists them.
+    pub fn rows(&self) -> impl Iterator<Item = &AgentRow<'a>> {
+        self.active.iter().chain(&self.previous)
+    }
+
+    pub fn total(&self) -> usize {
+        self.active.len() + self.previous.len()
+    }
+
+    /// Whether any is at work, which opens their group.
+    pub fn is_working(&self) -> bool {
+        !self.active.is_empty()
+    }
+
+    /// How many run, without those that wait or have yet to start.
+    pub fn running_count(&self) -> usize {
+        self.active
+            .iter()
+            .filter(|row| row.status() == SubagentStatus::Running)
+            .count()
+    }
+
     /// How many that ended failed.
     pub fn failed_count(&self) -> usize {
         self.previous
@@ -276,11 +318,17 @@ impl<'a> AgentGroups<'a> {
             .count()
     }
 
-    /// Whether the section shows its heading, which only a list of ended
-    /// subagents goes without.
-    pub fn show_heading(&self, has_handoffs: bool, folded: bool) -> bool {
-        // Keep the heading when folded so the user can reopen the section.
-        folded || has_handoffs || !self.active.is_empty()
+    /// What the section's heading counts over these subagents and `handoffs`
+    /// more agents. `None` for a section without a heading: the subagents'
+    /// group names and counts itself, so only a section that lists handoffs
+    /// too has one, and a folded one, which it opens again.
+    pub fn heading(&self, handoffs: usize, folded: bool) -> Option<HeadingCount> {
+        let running = self.running_count();
+        if folded && running > 0 {
+            Some(HeadingCount::Running(running))
+        } else {
+            (folded || handoffs > 0).then(|| HeadingCount::Listed(self.total() + handoffs))
+        }
     }
 }
 

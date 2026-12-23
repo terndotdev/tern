@@ -1,9 +1,9 @@
 //! The thread panel's agents section and a subagent's tab, without a server:
 //! `cargo run -p tern-thread-panel-view --example subagents`.
 //!
-//! The section lists `tern_thread_panel::testing`'s subagents, two at work
-//! and nine that ended, folded under a row of their own, and an agent that
-//! ran the thread before. A click on a subagent opens its tab on the right,
+//! The section lists `tern_thread_panel::testing`'s subagents in their group,
+//! open while two are at work, with nine that ended below them, and an agent
+//! that ran the thread before. A click on a subagent opens its tab on the right,
 //! which closes back to the tab that starts a new one. Stopping a subagent
 //! and opening one in the main view print what they would do. Every
 //! provider has the neutral mark, as the logos are the providers' own. Pass
@@ -15,7 +15,7 @@ use jiff::Timestamp;
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::thread::Subagent;
-use tern_thread_panel::agents::{AgentGroups, PreviousAgents};
+use tern_thread_panel::agents::{AgentGroups, SubagentsFold};
 use tern_thread_panel::card::CARD_WIDTH;
 use tern_thread_panel::testing;
 use tern_thread_panel_view::agents::{self, Agents};
@@ -25,7 +25,7 @@ use tern_ui::text;
 /// The window's content: the section on the left, a tab on the right.
 struct Example {
     subagents: Vec<Subagent>,
-    previous: PreviousAgents,
+    fold: SubagentsFold,
     /// The subagent whose tab shows, `None` for the tab that starts one.
     opened: Option<ThreadId>,
 }
@@ -38,8 +38,8 @@ impl agents::Host for Example {
             .into_any_element()
     }
 
-    fn previous_agents(&mut self) -> &mut PreviousAgents {
-        &mut self.previous
+    fn subagents_fold(&mut self) -> &mut SubagentsFold {
+        &mut self.fold
     }
 
     fn show_subagent(&mut self, child: ThreadId, _: &mut Window, cx: &mut Context<Self>) {
@@ -70,7 +70,7 @@ impl Render for Example {
             groups: AgentGroups::collect(&parent, &self.subagents, &[]),
             handoffs: vec![(None, "Codex".into())],
             providers: &[],
-            previous: &self.previous,
+            fold: &self.fold,
         };
         let section = agents::section(agents, false, cx).map(|(body, summary)| {
             v_flex()
@@ -146,7 +146,7 @@ fn main() {
                 }
                 cx.new(|_| Example {
                     subagents,
-                    previous: PreviousAgents::default(),
+                    fold: SubagentsFold::default(),
                     opened: None,
                 })
             })
