@@ -423,7 +423,7 @@ static KO: Text = Text {
     start_thread: "스레드 시작",
     threads_working: "작업 중인 스레드",
     threads_worked: "작업했던 스레드",
-    no_linked_threads: "연결된 스레드가 없습니다",
+    no_linked_threads: "연결된 스레드가 없어요",
     reviewers: "리뷰어",
     checks: "검사",
     no_checks: "보고된 검사가 없어요",

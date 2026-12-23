@@ -561,7 +561,7 @@ static KO: Text = Text {
     not_on_pull_request_head: "로컬 변경 사항이 있어서 워크트리를 풀 리퀘스트의 최신 커밋으로 옮기지 않았어요.",
     git_commit: "커밋",
     git_commit_push: "커밋 후 푸시",
-    git_commit_push_pr: "커밋, 푸시 후 PR",
+    git_commit_push_pr: "커밋, 푸시 후 PR 만들기",
     git_push: "푸시",
     git_push_pr: "푸시 후 PR 만들기",
     git_create_pr: "PR 만들기",
@@ -630,7 +630,7 @@ static KO: Text = Text {
             parts.join(", ")
         }
     },
-    not_on_remote: "원격에 없음",
+    not_on_remote: "로컬 전용",
     panel_files_changed: |count| format!("변경된 파일 {count}개"),
     no_changes: "변경 사항 없음",
     source_control: "소스 제어",
