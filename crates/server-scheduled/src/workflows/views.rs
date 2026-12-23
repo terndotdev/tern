@@ -7,20 +7,26 @@
 //!   the names of its pools, the patch a review read, and the session that decided a question,
 //!   whose client a view names instead. A run's worktrees are shown with their folders, as a
 //!   thread's is, for a person to find what is in them.
+//! - A schedule's view also holds the inputs its runs start with, as a scheduled task's holds its
+//!   prompt, since a person edits them.
 
 use std::collections::HashMap;
 
 use rusqlite::{Transaction, params};
-use serde_json::Value;
-use tern_protocol::ids::{ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId};
+use serde_json::{Map, Value};
+use tern_protocol::ids::{
+    ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
+};
+use tern_protocol::scheduled_task::Schedule;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
     WORKFLOW_HISTORY_PAGE, WorkflowChoice, WorkflowDecision, WorkflowDecisionOutcome,
     WorkflowHistoryCursor, WorkflowHistoryPage, WorkflowPath, WorkflowPlan, WorkflowPlanQuestion,
     WorkflowPlanStep, WorkflowQuestion, WorkflowReference, WorkflowRun, WorkflowRunDetail,
-    WorkflowRunStatus, WorkflowRunSubject, WorkflowRunsSnapshot, WorkflowStep, WorkflowStepKind,
-    WorkflowStepStatus, WorkflowTemplate, WorkflowThread, WorkflowWait, WorkflowWorktree,
-    WorkflowWorktreeState,
+    WorkflowRunStatus, WorkflowRunSubject, WorkflowRunsSnapshot, WorkflowSkipReason,
+    WorkflowSkippedOccurrence, WorkflowStep, WorkflowStepKind, WorkflowStepStatus,
+    WorkflowTemplate, WorkflowThread, WorkflowTrigger, WorkflowTriggerRun,
+    WorkflowTriggersSnapshot, WorkflowWait, WorkflowWorktree, WorkflowWorktreeState,
 };
 use tern_server_threads::turns::intake::model_selection;
 
@@ -28,9 +34,14 @@ use super::engine::{Engine, Templates};
 use super::plan::{Ask, Choice, Plan, PlanStep, Target, Transition};
 use super::questions::{self, Question};
 use super::store::{self, SUMMARY_COLUMNS, StoreError, kept, read_summary, revision};
+use super::triggers::{self, SkipReason, Skipped, Trigger};
 use super::workspace::changes::PATCH;
 use super::workspace::{Worktree, worktrees};
-use super::{RunStatus, RunSummary, Step, StepKind, StepStatus, StepThread, WorktreeState, agent};
+use super::{
+    RunStatus, RunSummary, Step, StepKind, StepStatus, StepThread, Subject, WorktreeState, agent,
+};
+use crate::schedule::iso;
+use crate::zone_name;
 
 impl Engine {
     /// Every run that has not ended, the first page of those that have, and the open questions.
@@ -142,6 +153,25 @@ impl Engine {
             result: result.map(shown),
         })
     }
+
+    /// Every schedule that starts workflows, and the zone their times of day are in.
+    pub async fn schedules(&self) -> Result<WorkflowTriggersSnapshot, StoreError> {
+        let (revision, saved, zone) = self
+            .store()
+            .blocking(|store| {
+                let zone = zone_name(&store.time_zone());
+                store.snapshot(|transaction| {
+                    Ok::<_, StoreError>((revision(transaction)?, triggers::all(transaction)?, zone))
+                })
+            })
+            .await?;
+        let shown = |saved| trigger(saved, self.templates());
+        Ok(WorkflowTriggersSnapshot {
+            revision,
+            triggers: saved.into_iter().map(shown).collect(),
+            time_zone: zone,
+        })
+    }
 }
 
 /// The runs that have not ended, newest first, each with the steps it is at.
@@ -224,20 +254,13 @@ fn run(summary: RunSummary, current_steps: Vec<String>, templates: &Templates) -
         (summary.detail.clone(), None)
     };
     WorkflowRun {
-        resumes_at: Engine::resumes_at(&summary).map(crate::schedule::iso),
-        retired: !templates.iter().any(|template| {
-            template.workflow == summary.workflow && template.version == summary.version
-        }),
+        resumes_at: Engine::resumes_at(&summary).map(iso),
+        retired: retired(templates, &summary.workflow, summary.version),
         run_id: WorkflowRunId(summary.id),
         workflow: summary.workflow,
         version: summary.version,
         title: summary.title,
-        subject: summary.subject.map(|subject| WorkflowRunSubject {
-            kind: subject.kind,
-            key: subject.key,
-            title: subject.title,
-            url: subject.url,
-        }),
+        subject: summary.subject.map(subject),
         status: status(summary.status),
         detail,
         waits_on,
@@ -246,6 +269,67 @@ fn run(summary: RunSummary, current_steps: Vec<String>, templates: &Templates) -
         started_at: summary.started_at,
         updated_at: summary.updated_at,
         ended_at: summary.ended_at,
+    }
+}
+
+/// Whether this server lacks the workflow at that version.
+fn retired(templates: &Templates, workflow: &str, version: u32) -> bool {
+    !templates
+        .iter()
+        .any(|template| template.workflow == workflow && template.version == version)
+}
+
+fn subject(subject: Subject) -> WorkflowRunSubject {
+    WorkflowRunSubject {
+        kind: subject.kind,
+        key: subject.key,
+        title: subject.title,
+        url: subject.url,
+    }
+}
+
+pub(super) fn trigger(saved: Trigger, templates: &Templates) -> WorkflowTrigger {
+    let kept = saved.configuration;
+    WorkflowTrigger {
+        trigger_id: WorkflowTriggerId(saved.id),
+        configuration_version: saved.version,
+        retired: retired(templates, &kept.workflow, kept.template_version),
+        workflow: kept.workflow,
+        version: kept.template_version,
+        title: kept.title,
+        input: by_name(kept.input),
+        subject: kept.subject.map(subject),
+        schedule: serde_json::from_value(kept.schedule).unwrap_or(Schedule::Other),
+        enabled: kept.enabled,
+        next_at: saved.next_at.map(iso),
+        last_run: saved.last_run.map(|last| WorkflowTriggerRun {
+            run_id: WorkflowRunId(last.run_id),
+            due_at: last.due_at,
+        }),
+        skipped: saved.skipped.into_iter().rev().map(skipped).collect(),
+        created_at: saved.created_at,
+        updated_at: saved.updated_at,
+    }
+}
+
+fn skipped(skipped: Skipped) -> WorkflowSkippedOccurrence {
+    WorkflowSkippedOccurrence {
+        due_at: skipped.due_at,
+        reason: match skipped.reason {
+            SkipReason::Missed => WorkflowSkipReason::Missed,
+            SkipReason::Overlap => WorkflowSkipReason::Overlap,
+            SkipReason::Refused => WorkflowSkipReason::Refused,
+        },
+        detail: skipped.detail,
+        run_id: skipped.run_id.map(WorkflowRunId),
+    }
+}
+
+/// The inputs a schedule keeps, which are saved as an object.
+pub(super) fn by_name(input: Value) -> Map<String, Value> {
+    match input {
+        Value::Object(input) => input,
+        _ => Map::new(),
     }
 }
 

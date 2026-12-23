@@ -6,10 +6,14 @@
 //!   length it takes. An input the template does not declare is refused, so nothing that looks like
 //!   a plan, a path or a command gets any further. A model the project can stand in for is filled
 //!   in here, so the run keeps the one it started with.
+//! - `triggers` has what they ask of the schedules that start workflows, whose inputs are checked
+//!   the same way when a person saves one or turns one on.
 //! - What a request changes is carried through on a task of its own, so a client that goes away
 //!   right after asking leaves nothing half done, such as a cancelled run whose agents work on.
 //! - A refusal says what went wrong and what to do next ([`WorkflowRequestError`]). What failed
 //!   inside the server goes to its log, not to the client.
+
+mod triggers;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -22,8 +26,9 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
-    ANSWER_WORKFLOW_QUESTION, CANCEL_WORKFLOW_RUN, PLAN_WORKFLOW, REMOVE_WORKFLOW_WORKTREE,
-    RESUME_WORKFLOW_RUN, START_WORKFLOW, WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY,
+    ANSWER_WORKFLOW_QUESTION, CANCEL_WORKFLOW_RUN, DELETE_WORKFLOW_TRIGGER, PLAN_WORKFLOW,
+    REMOVE_WORKFLOW_WORKTREE, RESUME_WORKFLOW_RUN, SAVE_WORKFLOW_TRIGGER,
+    SET_WORKFLOW_TRIGGER_ENABLED, START_WORKFLOW, WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY,
     WorkflowAnswerInput, WorkflowCancelInput, WorkflowDecision, WorkflowErrorReason,
     WorkflowHistoryInput, WorkflowPlan, WorkflowPlanInput, WorkflowRequestError,
     WorkflowResumeResult, WorkflowRunRef, WorkflowStartInput, WorkflowStartResult,
@@ -107,6 +112,18 @@ async fn answered(
             let input = read(payload)?;
             exit(remove(&workspaces, input).await)
         }
+        SAVE_WORKFLOW_TRIGGER => {
+            let input = read(payload)?;
+            exit(carried(async move { triggers::save(&engine, &threads, input).await }).await)
+        }
+        SET_WORKFLOW_TRIGGER_ENABLED => {
+            let input = read(payload)?;
+            exit(carried(async move { triggers::switch(&engine, &threads, input).await }).await)
+        }
+        DELETE_WORKFLOW_TRIGGER => {
+            let input = read(payload)?;
+            exit(carried(async move { triggers::delete(&engine, input).await }).await)
+        }
         _ => Answer::Defect(format!("Unknown request tag: {method}")),
     })
 }
@@ -141,7 +158,8 @@ async fn carried<T: Send + 'static>(
     tokio::spawn(work).await.unwrap_or_else(|error| {
         tracing::error!(%error, "a workflow request ended early");
         Err(failed(
-            "tern had an internal error while it did this. Reload the run to see how it stands.",
+            "tern had an internal error while it did this. Reload the workflows to see how they \
+             stand.",
         ))
     })
 }
@@ -170,22 +188,12 @@ async fn start(
     }
     let (inputs, subject) =
         checked(engine, threads, &input.workflow, input.version, input.input).await?;
-    let title = [
-        input.title.as_deref(),
-        subject.as_ref().map(|subject| subject.title.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-    .map(js_trim)
-    .find(|title| !title.is_empty())
-    .unwrap_or(&input.workflow)
-    .to_owned();
     let (run, started) = engine
         .start(NewRun {
             idempotency_key: key.to_owned(),
+            title: title(input.title.as_deref(), subject.as_ref(), &input.workflow),
             workflow: input.workflow,
             version: input.version,
-            title,
             input: inputs,
             subject,
         })
@@ -194,6 +202,17 @@ async fn start(
         run_id: WorkflowRunId(run.summary.id),
         started,
     })
+}
+
+/// What a run is called: what its client named it, or what it is about, or its workflow.
+fn title(given: Option<&str>, subject: Option<&Subject>, workflow: &str) -> String {
+    [given, subject.map(|subject| subject.title.as_str())]
+        .into_iter()
+        .flatten()
+        .map(js_trim)
+        .find(|title| !title.is_empty())
+        .unwrap_or(workflow)
+        .to_owned()
 }
 
 async fn resume(engine: &Arc<Engine>, input: WorkflowRunRef) -> Asked<WorkflowResumeResult> {

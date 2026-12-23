@@ -30,9 +30,10 @@ use jiff::tz::TimeZone;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tern_protocol::workflow::MAX_WORKFLOW_INTERVAL_MS;
 
 use super::engine::{Engine, EngineError};
-use super::store::{self, Json, StoreError, WorkflowStore};
+use super::store::{self, Json, StoreError, TITLE_KEPT, WorkflowStore, cut};
 use super::{NewRun, RunStatus, RunSummary, Subject};
 use crate::schedule::{
     decode_upsert, is_missed_fixed_time_run, is_same_schedule, iso, next_scheduled_run_at,
@@ -41,9 +42,6 @@ use crate::zone_name;
 
 /// The record format this version writes and reads.
 const TRIGGER_FORMAT: u64 = 1;
-
-/// The longest interval a schedule takes: a year, a leap one too.
-const INTERVAL_MAX_MS: i64 = 366 * 24 * 60 * 60 * 1000;
 
 /// How many skipped occurrences a trigger keeps, the latest ones.
 const SKIPS_KEPT: usize = 20;
@@ -59,7 +57,7 @@ pub struct Configuration {
     pub workflow: String,
     /// The template's version, which its runs keep starting with until a person picks another.
     pub template_version: u32,
-    /// What its runs are called; empty for the template's name.
+    /// What its runs are called; empty for the template's name. A save cuts it as a run's is.
     pub title: String,
     /// The template's parameters.
     pub input: Value,
@@ -194,7 +192,7 @@ impl Trigger {
 /// The schedule as it is kept, when a workflow can run on it.
 fn schedule_of(value: &Value) -> Option<Value> {
     decode_upsert(value).filter(|schedule| match schedule["type"].as_str() {
-        Some("interval") => schedule["everyMs"].as_i64() <= Some(INTERVAL_MAX_MS),
+        Some("interval") => schedule["everyMs"].as_u64() <= Some(MAX_WORKFLOW_INTERVAL_MS),
         Some("fixed_time") => true,
         _ => false,
     })
@@ -358,6 +356,12 @@ fn list(transaction: &Transaction<'_>) -> Result<Listed, StoreError> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// Every trigger in the order they were made; see [`WorkflowStore::triggers`].
+pub(super) fn all(transaction: &Transaction<'_>) -> Result<Vec<Trigger>, StoreError> {
+    let triggers = list(transaction)?.into_iter().map(|(_, trigger)| trigger);
+    Ok(triggers.collect::<rusqlite::Result<_>>()?)
+}
+
 fn save(transaction: &Transaction<'_>, trigger: &Trigger) -> Result<(), StoreError> {
     let kept = json!({ "format": TRIGGER_FORMAT, "trigger": trigger });
     transaction
@@ -456,12 +460,7 @@ impl WorkflowStore {
 
     /// Every trigger, in the order they were made.
     pub fn triggers(&self) -> Result<Vec<Trigger>, StoreError> {
-        self.snapshot(|transaction| {
-            Ok(list(transaction)?
-                .into_iter()
-                .map(|(_, trigger)| trigger)
-                .collect::<rusqlite::Result<_>>()?)
-        })
+        self.snapshot(all)
     }
 
     /// The triggers a sweep has something to do for. One that cannot be read keeps none of the
@@ -614,6 +613,7 @@ impl Engine {
         if configuration.title.trim().is_empty() {
             configuration.title.clone_from(&configuration.workflow);
         }
+        configuration.title = cut(&configuration.title, TITLE_KEPT).to_owned();
         self.schedulable(&configuration)?;
         let id = id.to_owned();
         self.store()
