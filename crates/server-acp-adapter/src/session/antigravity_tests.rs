@@ -3,7 +3,6 @@
 //! completing its tool call, and a pending edit placed in the file it changes.
 
 use std::collections::HashMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,18 +30,15 @@ use crate::{AcpAdapter, AcpHost, SelfInvocation, resolve_instance};
 
 const LINK: &str = "https://accounts.google.com/o/oauth2/v2/auth?state=abc&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2F";
 
-fn executable(path: &Path, text: &str) {
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 /// An existing-mode instance whose PATH finds `bin/agy` in `dir`, with its profile in `dir`.
 fn entry(dir: &Path, mode: &str) -> Value {
+    let path = [dir.join("bin"), "/usr/bin".into(), "/bin".into()];
+    let path = std::env::join_paths(path).unwrap().into_string().unwrap();
     json!({
         "driver": "antigravity",
         "config": { "setupMode": mode },
         "environment": [
-            { "name": "PATH", "value": format!("{}:/usr/bin:/bin", dir.join("bin").display()) },
+            { "name": "PATH", "value": path },
             { "name": "GEMINI_HOME", "value": dir.join("gemini").display().to_string() },
             { "name": "chrome_crashpad_pipe_name", "value": "pipe" },
         ],
@@ -56,6 +52,7 @@ fn fixed(environment: HashMap<String, String>) -> HostEnvironment {
 fn server_environment(dir: &Path) -> HashMap<String, String> {
     HashMap::from([
         ("HOME".to_owned(), dir.display().to_string()),
+        ("USERPROFILE".to_owned(), dir.display().to_string()),
         ("ELECTRON_RUN_AS_NODE".to_owned(), "1".to_owned()),
         ("SERVER_ONLY".to_owned(), "kept".to_owned()),
     ])
@@ -64,8 +61,9 @@ fn server_environment(dir: &Path) -> HashMap<String, String> {
 /// A folder with an `agy` that does nothing; the FakeAgent speaks for it.
 fn agy_folder() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("bin")).unwrap();
-    executable(&dir.path().join("bin/agy"), "#!/bin/sh\nexit 0\n");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    tern_server_stand_ins::write(&bin, "agy", "#!/bin/sh\nexit 0\n").unwrap();
     dir
 }
 
@@ -166,7 +164,7 @@ fn each_driver_runs_with_its_own_flavor_and_a_registry_agent_does_not_run() {
     };
     let generic = json!({
         "driver": "acpRegistry",
-        "config": { "source": "local", "commandPath": "/bin/sh" },
+        "config": { "source": "local", "commandPath": std::env::current_exe().unwrap() },
     });
     let driver =
         |entry: &Value| resolve_instance("agy", entry, &host).map(|(_, flavor)| flavor.driver());
@@ -412,14 +410,16 @@ async fn a_version_the_registry_refuses_fails_the_start_and_a_needed_sign_in_tel
 async fn the_users_agy_starts_with_its_environment_and_a_sign_in_link_on_stderr_fails_the_open() {
     let dir = agy_folder();
     let record = dir.path().join("record");
-    executable(
-        &dir.path().join("bin/agy"),
+    tern_server_stand_ins::write(
+        &dir.path().join("bin"),
+        "agy",
         &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{record}.args'\nenv > '{record}.env'\n\
              printf '%s%s\\n' '{ANTIGRAVITY_AUTH_STDOUT_PREFIX}' '{LINK}' >&2\nexec sleep 30\n",
             record = record.display(),
         ),
-    );
+    )
+    .unwrap();
     let instances = HashMap::from([("agy".to_owned(), entry(dir.path(), "existing"))]);
     let host = AcpHost {
         instance: Arc::new(move |id| instances.get(id).cloned()),
@@ -813,10 +813,10 @@ async fn a_pending_edit_is_placed_at_its_line_in_the_file_it_changes() {
 async fn an_agent_that_speaks_acp_v2_fails_to_open_with_why() {
     let dir = tempfile::tempdir().unwrap();
     let starts = dir.path().join("starts");
-    let agent = dir.path().join("v2-agent");
     // Answers `initialize` as a v2 agent does, with `info`.
-    executable(
-        &agent,
+    let agent = tern_server_stand_ins::write(
+        dir.path(),
+        "v2-agent",
         &format!(
             "#!/bin/sh\necho started >> '{starts}'\nread line\n\
              id=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\n\
@@ -824,7 +824,8 @@ async fn an_agent_that_speaks_acp_v2_fails_to_open_with_why() {
              exec sleep 30\n",
             starts = starts.display(),
         ),
-    );
+    )
+    .unwrap();
     let entry = json!({
         "driver": "acpRegistry",
         "config": { "source": "local", "commandPath": agent, "commandArgs": [] },

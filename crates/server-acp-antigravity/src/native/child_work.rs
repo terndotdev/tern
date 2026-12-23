@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use tern_server_acp_core::flavor::{Sibling, TranscriptEntry, TranscriptRequest};
+use tern_server_paths::access;
 use tern_server_provider::failure::date_millis;
 use url::Url;
 
 use super::entries::{EntryOptions, transcript_to_subagent_entries};
 use super::launches::BatchLaunch;
-use super::paths::{EntryKind, managed_path, open_no_follow, profile_root, read_range};
+use super::paths::{EntryKind, managed_path, profile_root, read_range};
 use super::proto::{InvokeChild, InvokeRecord};
 use super::records::{InvokeQuery, resolve_invoke_record};
 use super::transcript::{NativeChildStep, transcript_steps};
@@ -90,7 +91,7 @@ fn read_child_transcript_raw(
             return None;
         }
     }
-    let file = open_no_follow(&expected).ok()?;
+    let file = access::open(&expected).ok()?;
     let info = file.metadata().ok()?;
     if !info.is_file() {
         return None;

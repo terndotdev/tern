@@ -27,12 +27,13 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Map, Value};
 use tern_server_acp_core::flavor::{PromptOutcome, PromptOutcomeCheck};
 use tern_server_acp_core::model::js::{JS_WS_CLASS, js_trim};
+use tern_server_paths::access::{Identity, identity_at};
 use tern_server_provider::failure::{
     ProviderFailureInput, date_millis, iso_string, make_provider_failure,
 };
 
 use super::AppDataDir;
-use super::paths::{EntryKind, file_identity, managed_path, profile_root};
+use super::paths::{EntryKind, managed_path, profile_root};
 
 /// `CORTEX_STEP_TYPE_ERROR_MESSAGE` in the native trajectory.
 const ERROR_STEP_TYPE: f64 = 17.0;
@@ -591,8 +592,8 @@ fn unlinked_directory_prefix(profile_root: &Path, segments: &[&str]) -> bool {
 /// The session's log as it was before the prompt.
 struct Before {
     root: PathBuf,
-    /// The database's device and inode, or `None` when this prompt creates it.
-    identity: Option<(u64, u64)>,
+    /// The database as a file, or `None` when this prompt creates it.
+    identity: Option<Identity>,
     start_index: f64,
 }
 
@@ -628,7 +629,7 @@ impl PromptOutcomeCheck for OutcomeCheck {
         let same_file = after.as_ref().is_some_and(|after| {
             before
                 .identity
-                .is_none_or(|identity| Some(identity) == file_identity(&after.info))
+                .is_none_or(|identity| identity_at(&after.path).is_ok_and(|now| now == identity))
         });
         let step = match after.filter(|_| same_file) {
             Some(after) => read_steps(&after.path, |database| {
@@ -696,7 +697,10 @@ pub(crate) fn watch_prompt_outcome(
                 .is_ok();
                 (!present).then_some((root, None, Some(-1.0)))
             }
-            Some(database) => Some((root, file_identity(&database.info), None)),
+            Some(database) => {
+                let identity = identity_at(&database.path).ok()?;
+                Some((root, Some(identity), None))
+            }
         }
     })();
     let Some((root, identity, start_index)) = before else {

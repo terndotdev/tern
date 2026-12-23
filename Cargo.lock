@@ -8883,6 +8883,7 @@ dependencies = [
  "tern-server-bridge",
  "tern-server-paths",
  "tern-server-provider",
+ "tern-server-stand-ins",
  "tern-server-wire",
  "tokio",
  "tracing",
@@ -8895,7 +8896,6 @@ version = "1.20261219.1"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
- "nix 0.32.0",
  "regex",
  "rusqlite",
  "serde",
@@ -8905,6 +8905,7 @@ dependencies = [
  "tern-server-paths",
  "tern-server-process",
  "tern-server-provider",
+ "tern-server-stand-ins",
  "tern-server-wire",
  "tokio",
  "tracing",

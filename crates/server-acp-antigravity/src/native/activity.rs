@@ -6,9 +6,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::paths::{
-    EntryKind, managed_path, open_no_follow, profile_root, read_dir_names, read_range, read_text,
-};
+use super::paths::{EntryKind, managed_path, profile_root, read_dir_names, read_range, read_text};
 use super::records::{
     detached_launch_call, list_detached_child_ids, optional_object, optional_string, parse_object,
     read_detached_subagent, read_inbox,
@@ -16,6 +14,7 @@ use super::records::{
 use super::transcript::{TranscriptStep, decode_transcript_line};
 use super::{AppDataDir, MAX_STEP_BYTES, TRANSCRIPT_BYTE_CAP, brain_segments, is_native_id};
 use tern_server_acp_core::model::js::js_trim;
+use tern_server_paths::access;
 
 const PENDING_REPLY_TAIL_BYTES: u64 = 64 * 1024;
 const MAX_MESSAGE_FILES: usize = 256;
@@ -260,7 +259,7 @@ fn open_transcript(
 ) -> Option<(std::fs::File, u64)> {
     let segments = brain_segments(app_data, session_id, &["logs", "transcript.jsonl"]);
     let transcript = managed_path(profile_root, &segments, EntryKind::File)?;
-    let file = open_no_follow(&transcript.path).ok()?;
+    let file = access::open(&transcript.path).ok()?;
     let info = file.metadata().ok()?;
     info.is_file().then_some((file, info.len()))
 }

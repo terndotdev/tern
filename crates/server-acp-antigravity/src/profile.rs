@@ -14,9 +14,13 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tern_server_acp_core::rpc::AcpError;
+use tern_server_paths::{access, links};
 use tokio::io::AsyncReadExt;
 
 use super::auth::ANTIGRAVITY_AUTH_BROWSER_MARKER;
+
+#[cfg(any(windows, test))]
+mod copies;
 
 /// The subcommand of tern-server that stands in for a browser.
 pub const BROWSER_HELPER_SUBCOMMAND: &str = "antigravity-browser-helper";
@@ -219,6 +223,12 @@ impl BrowserHelper {
     /// `BROWSER` on the path separator before it reads quotes, so a path with one cannot work.
     fn command(&self) -> Result<String, AcpError> {
         let program = self.program.display().to_string();
+        // As upstream writes it: Windows takes both, and Python may read a `\` as an escape.
+        let program = if cfg!(windows) {
+            program.replace('\\', "/")
+        } else {
+            program
+        };
         let quote = |word: &str| format!("'{}'", word.replace('\'', r#"'"'"'"#));
         let command = std::iter::once(program.as_str())
             .chain(self.args.iter().map(String::as_str))
@@ -368,17 +378,9 @@ fn write_profile(profile: &Profile, settings: &str, user_home: &Path) -> Result<
         std::fs::create_dir_all(directory).map_err(|_| {
             AcpError::transport("The Antigravity profile directory could not be created.")
         })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).map_err(
-                |_| {
-                    AcpError::transport(
-                        "The Antigravity profile directory permissions could not be set.",
-                    )
-                },
-            )?;
-        }
+        access::keep_private(directory).map_err(|_| {
+            AcpError::transport("The Antigravity profile directory permissions could not be set.")
+        })?;
     }
     std::fs::write(profile.acp_directory.join("settings.json"), settings).map_err(|_| {
         AcpError::transport("The Antigravity profile settings could not be written.")
@@ -392,12 +394,12 @@ fn write_profile(profile: &Profile, settings: &str, user_home: &Path) -> Result<
 /// link that cannot be made only warns.
 fn link_user_config(profile: &Path, user_home: &Path) {
     let user = user_home.join(".gemini");
-    let mut links: Vec<&str> = vec!["config/skills", "antigravity-cli/skills"];
-    // File links need elevation on Windows; upstream copies them there, which tern does not yet.
-    if cfg!(unix) {
-        links.extend(["AGENTS.md", "GEMINI.md", "config/skills.json"]);
-    }
-    for relative in links {
+    let folders = ["config/skills", "antigravity-cli/skills"];
+    let files = ["AGENTS.md", "GEMINI.md", "config/skills.json"];
+    #[cfg(windows)]
+    copies::refresh(profile, &user, &files);
+    let linked = if cfg!(windows) { &[][..] } else { &files };
+    for relative in folders.iter().chain(linked) {
         let (link, target) = (profile.join(relative), user.join(relative));
         if let Err(error) = link_one(&link, &target) {
             tracing::warn!(link = %link.display(), %error, "Antigravity user configuration is not linked into the profile.");
@@ -409,12 +411,15 @@ fn link_one(link: &Path, target: &Path) -> std::io::Result<()> {
     // agy makes these folders itself, and its mkdir fails on a dangling link.
     if !target.exists() {
         if std::fs::read_link(link).is_ok() {
-            std::fs::remove_file(link)?;
+            links::remove(link)?;
         }
         return Ok(());
     }
     let existing = match std::fs::read_link(link) {
-        Ok(value) => Some(link.parent().unwrap_or(Path::new("/")).join(value)),
+        Ok(value) => {
+            let value = tern_server_paths::plain(value);
+            Some(link.parent().unwrap_or(Path::new("/")).join(value))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         // An empty folder is agy's placeholder from a launch without the link; rmdir refuses one
         // with content, so nothing added meanwhile is deleted.
@@ -427,24 +432,12 @@ fn link_one(link: &Path, target: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     if existing.is_some() {
-        std::fs::remove_file(link)?;
+        links::remove(link)?;
     }
     if let Some(parent) = link.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    symlink(target, link)
-}
-
-#[cfg(unix)]
-fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
-#[cfg(not(unix))]
-fn symlink(_target: &Path, _link: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::other(
-        "linking the user's Antigravity configuration is not supported on this platform yet",
-    ))
+    links::make(target, link)
 }
 
 #[cfg(test)]
