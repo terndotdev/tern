@@ -345,7 +345,7 @@ fn clicked(banners: &mut HashMap<u32, Banner>, signal: Message) -> Option<(u32, 
                 return Some((
                     id,
                     Click {
-                        thread: banner.thread,
+                        key: banner.thread,
                         linux: banner.activation,
                     },
                 ));
@@ -396,11 +396,11 @@ mod tests {
         assert!(clicked(&mut banners, action(99, "default")).is_none());
         assert!(clicked(&mut banners, action(2, "other")).is_none());
         let (_, click) = clicked(&mut banners, action(2, "default")).unwrap();
-        assert_eq!(click.thread, "ws://second#same-thread");
+        assert_eq!(click.key, "ws://second#same-thread");
         assert_eq!(click.linux.token.as_deref(), Some("compositor-token"));
         assert!(clicked(&mut banners, action(2, "default")).is_none());
         let (_, click) = clicked(&mut banners, action(1, "default")).unwrap();
-        assert_eq!(click.thread, "ws://first#same-thread");
+        assert_eq!(click.key, "ws://first#same-thread");
         assert!(click.linux.token.is_none());
     }
 

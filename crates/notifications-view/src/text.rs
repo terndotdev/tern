@@ -26,7 +26,10 @@ pub struct Text {
     pub input_needed: &'static str,
     pub usage_limit_reached: &'static str,
     pub thread_failed: &'static str,
+    pub workflow_question: &'static str,
+    pub workflow_paused: &'static str,
     pub open_thread: &'static str,
+    pub open_workflow: &'static str,
     pub dismiss_toast: &'static str,
 
     // The settings page's Notifications section.
@@ -60,7 +63,10 @@ static EN: Text = Text {
     input_needed: "Input needed",
     usage_limit_reached: "Usage limit reached",
     thread_failed: "Thread failed",
+    workflow_question: "Workflow needs a decision",
+    workflow_paused: "Workflow paused",
     open_thread: "Open thread",
+    open_workflow: "Open workflow",
     dismiss_toast: "Dismiss notification",
 
     section_notifications: "Notifications",
@@ -89,7 +95,10 @@ static KO: Text = Text {
     input_needed: "입력 필요",
     usage_limit_reached: "한도 도달",
     thread_failed: "스레드 실패",
+    workflow_question: "워크플로우 결정 필요",
+    workflow_paused: "워크플로우 일시 중지",
     open_thread: "스레드 열기",
+    open_workflow: "워크플로우 열기",
     dismiss_toast: "알림 닫기",
 
     section_notifications: "알림",

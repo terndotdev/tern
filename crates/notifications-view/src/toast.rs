@@ -1,4 +1,5 @@
-//! In-app thread alerts, drawn above the focused window's content and dialogs.
+//! In-app alerts of threads and workflow runs, drawn above the focused window's
+//! content and dialogs.
 //! GPUI Kit owns the stack layout, interaction, and timeout accounting.
 
 use std::time::Duration;
@@ -16,8 +17,7 @@ use gpui_kit::{
     deferred, div, px,
 };
 use tern_notifications::present::{DismissToasts, Focus, show_toast, toast_timeout};
-use tern_notifications::{Alert, AlertKind};
-use tern_protocol::ids::ThreadId;
+use tern_notifications::{About, Alert, AlertKind};
 use tern_ui::look::{self, Lucide};
 
 use clearance::Kept;
@@ -30,13 +30,14 @@ pub use clearance::keep_clear;
 
 struct Routing {
     main: Option<AnyWindowHandle>,
-    open_thread: fn(&str, &mut App),
+    open: fn(&str, &mut App),
 }
 
 impl Global for Routing {}
 
 /// Installs the toast layer in every tern window before the first one opens.
-pub fn install(open_thread: fn(&str, &mut App), cx: &mut App) {
+/// `open` opens what an alert is about, by the key [`show`] named it.
+pub fn install(open: fn(&str, &mut App), cx: &mut App) {
     Root::register_plugin(cx, |_, cx| ThreadToasts {
         stack: ToastStackState::default(),
         focus: cx.focus_handle().tab_stop(true),
@@ -44,10 +45,7 @@ pub fn install(open_thread: fn(&str, &mut App), cx: &mut App) {
         ticking: false,
         clear: Vec::new(),
     });
-    cx.set_global(Routing {
-        main: None,
-        open_thread,
-    });
+    cx.set_global(Routing { main: None, open });
 }
 
 /// Fallback for a native panel that belongs to tern but has no GPUI window.
@@ -57,8 +55,8 @@ pub fn set_main_window(window: AnyWindowHandle, cx: &mut App) {
 
 pub fn show(
     alerts: &[Alert],
-    scoped_key: impl Fn(&ThreadId) -> String,
-    focus: impl Fn(&ThreadId) -> Focus,
+    scoped_key: impl Fn(&About) -> String,
+    focus: impl Fn(&About) -> Focus,
     viewing_page: bool,
     cx: &mut App,
 ) {
@@ -74,11 +72,11 @@ pub fn show(
     let alerts = alerts
         .iter()
         .filter_map(|alert| {
-            let key = scoped_key(&alert.thread);
+            let key = scoped_key(&alert.about);
             show_toast(
                 true,
                 mutes::is_muted(&key, cx),
-                focus(&alert.thread),
+                focus(&alert.about),
                 viewing_page,
             )
             .then(|| (SharedString::from(key), alert.clone()))
@@ -235,10 +233,14 @@ impl ThreadToasts {
             AlertKind::Input => Icon::new(Lucide::MessageCircleQuestionMark).text_color(theme.info),
             AlertKind::Limited => Icon::new(Lucide::CircleAlert).text_color(theme.warning),
             AlertKind::Failed => Icon::new(Lucide::CircleAlert).text_color(theme.danger),
+            AlertKind::WorkflowQuestion => {
+                Icon::new(Lucide::MessageCircleQuestionMark).text_color(theme.info)
+            }
+            AlertKind::WorkflowPaused => Icon::new(Lucide::CircleAlert).text_color(theme.warning),
         };
         let open_key = key.clone();
         let close_key = key.clone();
-        let open = cx.global::<Routing>().open_thread;
+        let open = cx.global::<Routing>().open;
 
         Toast::new("thread-alert")
             .debug_selector(|| format!("toast-{key}"))
@@ -282,12 +284,12 @@ impl ThreadToasts {
                                     .child(SharedString::from(alert.body.clone())),
                             )
                             .child(
-                                Button::new("open-thread")
+                                Button::new("open")
                                     .outline()
                                     .xsmall()
                                     .self_start()
                                     .mt_1()
-                                    .label(t.open_thread)
+                                    .label(notify::open_label(&alert.about, t))
                                     .on_click(cx.listener(move |view, _, window, cx| {
                                         if view.dismiss(&open_key, window, cx) {
                                             let key = open_key.clone();

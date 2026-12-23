@@ -25,7 +25,7 @@ use tern_git::changes::Scope;
 use tern_l10n::Locale;
 use tern_listings_view::link_menu::LinkMenu;
 use tern_notifications::Notifier;
-use tern_notifications::present::{DismissToasts, Focus};
+use tern_notifications::present::DismissToasts;
 use tern_notifications_view::toast;
 use tern_panel_view::docks::{self as panel_docks, DockResize, Docks};
 use tern_panel_view::placement::PanelMode;
@@ -87,6 +87,7 @@ use tern_ui::look::{self, Lucide};
 use tern_ui::text;
 
 mod accounts;
+mod alerts;
 mod archive_page;
 mod claude_install;
 mod claude_sdk;
@@ -558,7 +559,7 @@ impl Workspace {
             let route = this.toast_thread();
             if route != previous_route {
                 if let Some(thread) = &route {
-                    toast::forget(DismissToasts::Thread(thread.key()), cx);
+                    toast::forget(DismissToasts::Alert(thread.key()), cx);
                 }
                 previous_route = route;
             }
@@ -577,7 +578,7 @@ impl Workspace {
                 tern_notifications_view::notify::seen(cx);
                 tern_notifications_view::notify::refresh_permission(cx);
                 if let Some(thread) = this.toast_thread() {
-                    toast::forget(DismissToasts::Thread(thread.key()), cx);
+                    toast::forget(DismissToasts::Alert(thread.key()), cx);
                 }
                 // Work outside tern, such as a commit in a terminal, shows on return.
                 this.refresh_git();
@@ -1561,27 +1562,6 @@ impl Workspace {
         self.focus_before_settings = None;
         self.focus_handle.focus(window, cx);
         self.select_on(ServerThread::new(server, link.thread), cx);
-    }
-
-    /// Where the user is as it bears on a thread of a server, the active one
-    /// when `active`: a notification's sound and banner follow it. Any window
-    /// of tern in front, not only this one, means the user is in tern.
-    fn focus_on(&self, active: bool, cx: &App) -> impl Fn(&ThreadId) -> Focus + use<> {
-        let app_in_front = tern_notifications_view::notify::app_in_front(cx);
-        let window_active = self.window_active;
-        // The thread on screen: not one behind the settings, a page or a new
-        // thread's draft.
-        let on_screen =
-            (active && self.settings.is_none() && !self.page_shows() && self.draft.is_none())
-                .then(|| self.selected.clone())
-                .flatten();
-        move |thread| {
-            Focus::of(
-                app_in_front,
-                window_active,
-                on_screen.as_ref() == Some(thread),
-            )
-        }
     }
 
     /// The route the user has opened, regardless of which window has focus.

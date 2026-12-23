@@ -3,7 +3,7 @@
 //! Project and thread ids are only unique within one server, so whatever
 //! spans servers names a server beside each id.
 
-use tern_protocol::ids::{ProjectId, ThreadId};
+use tern_protocol::ids::{ProjectId, ThreadId, WorkflowRunId};
 
 /// Names a server among those tern follows: its WebSocket origin, such as
 /// `ws://127.0.0.1:3773`, as pairing gives it.
@@ -34,6 +34,7 @@ pub struct Scoped<Id> {
 
 pub type ServerThread = Scoped<ThreadId>;
 pub type ServerProject = Scoped<ProjectId>;
+pub type ServerRun = Scoped<WorkflowRunId>;
 
 impl<Id> Scoped<Id> {
     pub fn new(server: ServerKey, id: Id) -> Self {
@@ -50,12 +51,41 @@ impl ServerThread {
     }
 
     /// Reads a [`ServerThread::key`] back, or `None` for one that names no
-    /// server, such as an older notification's bare thread id.
+    /// server, such as an older notification's bare thread id, or that names a
+    /// workflow run.
     pub fn from_key(key: &str) -> Option<Self> {
         // An origin holds no `#`, so the first one ends it.
         let (server, thread) = key.split_once('#')?;
-        (!server.is_empty() && !thread.is_empty())
+        (!server.is_empty() && !thread.is_empty() && !thread.starts_with(RUN_MARK))
             .then(|| Self::new(ServerKey(server.to_owned()), ThreadId(thread.to_owned())))
+    }
+}
+
+/// Stands before the run in a [`ServerRun::key`], where a thread's key has the
+/// thread.
+const RUN_MARK: &str = "workflow#";
+
+impl ServerRun {
+    /// One string that names the workflow run among every server's threads
+    /// and runs.
+    pub fn key(&self) -> String {
+        format!("{}#{RUN_MARK}{}", self.server.0, self.id.0)
+    }
+
+    /// One string that names one thing the run needs, such as the answer to a
+    /// question, as a notification's identifier.
+    pub fn need_key(&self, need: &str) -> String {
+        format!("{}#{need}", self.key())
+    }
+
+    /// Reads the run back from its [`ServerRun::key`] or a
+    /// [`ServerRun::need_key`].
+    pub fn from_key(key: &str) -> Option<Self> {
+        let (server, run) = key.split_once('#')?;
+        let run = run.strip_prefix(RUN_MARK)?;
+        let run = run.split_once('#').map_or(run, |(run, _)| run);
+        (!server.is_empty() && !run.is_empty())
+            .then(|| Self::new(ServerKey(server.to_owned()), WorkflowRunId(run.to_owned())))
     }
 }
 
@@ -266,6 +296,19 @@ mod tests {
         assert_eq!(ServerThread::from_key("thread-1"), None);
         assert_eq!(ServerThread::from_key("#thread-1"), None);
         assert_eq!(ServerThread::from_key("ws://127.0.0.1:4317#"), None);
+    }
+
+    #[test]
+    fn a_workflow_runs_key_names_its_server_and_never_reads_as_a_thread() {
+        let run = ServerRun::new(key(B), WorkflowRunId("run-1".to_owned()));
+        for named in [run.key(), run.need_key("question:1")] {
+            assert_eq!(ServerRun::from_key(&named), Some(run.clone()));
+            assert_eq!(ServerThread::from_key(&named), None);
+        }
+        assert_ne!(run.need_key("question:1"), run.need_key("question:2"));
+        let thread = ServerThread::new(key(B), ThreadId("run-1".to_owned()));
+        assert_eq!(ServerRun::from_key(&thread.key()), None);
+        assert_eq!(ServerRun::from_key("ws://127.0.0.1:4317#workflow#"), None);
     }
 
     #[test]

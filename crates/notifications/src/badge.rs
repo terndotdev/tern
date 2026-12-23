@@ -1,5 +1,6 @@
 //! The count on tern's Dock icon: the threads with a macOS notification the
-//! user has not seen yet.
+//! user has not seen yet, and the questions and pauses of workflow runs that
+//! have one.
 //!
 //! Ported from how `ThreadNotificationCoordinator.tsx` keeps its `pending`
 //! notifications, one per thread tag, and hands their number to
@@ -9,14 +10,14 @@
 
 use std::collections::BTreeSet;
 
-/// The threads counted, each named by its key (`ServerThread::key` in
+/// What is counted: threads, and what workflow runs need of the user. Each is
+/// named by its key (`ServerThread::key` and `ServerRun::need_key` in
 /// `tern-connections`), since ids repeat across servers.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Badge(BTreeSet<String>);
 
 impl Badge {
-    /// Counts the thread a notification was shown for. Whether the count
-    /// changed.
+    /// Counts what a notification was shown for. Whether the count changed.
     pub fn notified(&mut self, key: &str) -> bool {
         self.0.insert(key.to_owned())
     }
@@ -29,8 +30,9 @@ impl Badge {
         changed
     }
 
-    /// Stops counting the threads `gone` names, as when the user mutes one
-    /// or removes its server. Whether the count changed.
+    /// Stops counting what `gone` names, as when the user mutes a thread,
+    /// removes a server or decided a workflow's question. Whether the count
+    /// changed.
     pub fn forget(&mut self, gone: impl Fn(&str) -> bool) -> bool {
         let before = self.0.len();
         self.0.retain(|key| !gone(key));

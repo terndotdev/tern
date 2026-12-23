@@ -6,13 +6,15 @@
 //! (`ThreadNotificationCoordinator.tsx`), as tern does: any of its windows in
 //! front keeps the notifications back ([`Focus::of`]). tern adds one rule of
 //! its own: an alert about the thread the user is looking at in the active
-//! main window says nothing, as they see it happen. The rules are in `docs/notifications.md`.
+//! main window says nothing, as they see it happen. An alert about a workflow
+//! run goes by the same rules, with the run in the thread's place. The rules
+//! are in `docs/notifications.md`.
 
 use crate::AlertKind;
 use crate::mode::NotificationMode;
 
 /// Where the user is when an alert arrives, as it bears on that alert's
-/// thread.
+/// thread or workflow run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     /// Another app is in front: no window of tern is.
@@ -86,7 +88,10 @@ pub fn toast_timeout(kind: AlertKind) -> Option<std::time::Duration> {
 /// threads on different servers can share the same id.
 pub enum DismissToasts {
     All,
-    Thread(String),
+    /// The one alert with this key, such as a thread's.
+    Alert(String),
+    /// Those of the workflow run with this key, whatever it needs.
+    Run(String),
     Server(String),
 }
 
@@ -94,7 +99,10 @@ impl DismissToasts {
     pub fn matches(&self, key: &str) -> bool {
         match self {
             Self::All => true,
-            Self::Thread(thread) => key == thread,
+            Self::Alert(alert) => key == alert,
+            Self::Run(run) => key
+                .strip_prefix(run.as_str())
+                .is_some_and(|need| need.starts_with('#')),
             Self::Server(server) => key
                 .split_once('#')
                 .is_some_and(|(origin, _)| origin == server),
@@ -123,10 +131,19 @@ mod tests {
 
     #[test]
     fn opening_or_muting_a_thread_dismisses_only_its_own_toast() {
-        let close = DismissToasts::Thread("ws://host:3000#same".into());
+        let close = DismissToasts::Alert("ws://host:3000#same".into());
         assert!(close.matches("ws://host:3000#same"));
         assert!(!close.matches("ws://host:3000#another"));
         assert!(!close.matches("ws://host:3001#same"));
+    }
+
+    #[test]
+    fn opening_a_workflow_run_dismisses_all_it_needs_and_no_other_run() {
+        let close = DismissToasts::Run("ws://host:3000#workflow#run-1".into());
+        assert!(close.matches("ws://host:3000#workflow#run-1#question:1"));
+        assert!(close.matches("ws://host:3000#workflow#run-1#paused:1"));
+        assert!(!close.matches("ws://host:3000#workflow#run-10#question:1"));
+        assert!(!close.matches("ws://host:3001#workflow#run-1#question:1"));
     }
 
     #[test]
@@ -146,6 +163,8 @@ mod tests {
             AlertKind::Input,
             AlertKind::Limited,
             AlertKind::Failed,
+            AlertKind::WorkflowQuestion,
+            AlertKind::WorkflowPaused,
         ] {
             assert!(toast_timeout(kind).is_none());
         }

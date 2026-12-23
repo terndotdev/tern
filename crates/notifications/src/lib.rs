@@ -1,6 +1,7 @@
-//! Which thread changes tell the user that a run ended or needs them.
+//! Which thread changes tell the user that a run ended or needs them, and
+//! which changes in workflow runs do ([`workflows`]).
 //!
-//! Ported from `createThreadNotificationGate` in
+//! The threads' are ported from `createThreadNotificationGate` in
 //! `upstream/apps/web/src/components/ThreadNotificationCoordinator.logic.ts`
 //! and from how `ThreadNotificationCoordinator.tsx` reads each thread. The
 //! shell tern holds has no guest requests or background wakes, so those
@@ -10,16 +11,19 @@ pub mod badge;
 pub mod mode;
 pub mod mutes;
 pub mod present;
+pub mod workflows;
 
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
-use tern_protocol::ids::ThreadId;
+use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
 
 use tern_core::Shell;
 use tern_core::is_usage_limited;
 use tern_core::shell::is_snoozed;
+
+use workflows::Need;
 
 /// What a notification says happened, which picks its title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,14 +38,27 @@ pub enum AlertKind {
     Limited,
     /// The latest run failed.
     Failed,
+    /// A workflow run asked the user to decide.
+    WorkflowQuestion,
+    /// A workflow run is paused until the user resumes it.
+    WorkflowPaused,
+}
+
+/// What a notification is about, which its click opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum About {
+    Thread(ThreadId),
+    /// A workflow run, and the one thing it needs that this tells of.
+    Run(WorkflowRunId, Need),
 }
 
 /// A notification to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Alert {
-    pub thread: ThreadId,
+    pub about: About,
     pub kind: AlertKind,
-    /// The thread's title, which upstream shows as the body.
+    /// The thread's title, which upstream shows as the body, or what the
+    /// workflow run is about.
     pub body: String,
 }
 
@@ -149,7 +166,7 @@ impl Notifier {
             let snoozed = snoozed_for(thread, observation.completed_at, now);
             if let Some(kind) = self.gate(&thread.id, prior, &observation, snoozed) {
                 alerts.push(Alert {
-                    thread: thread.id.clone(),
+                    about: About::Thread(thread.id.clone()),
                     kind,
                     body: thread.title.clone(),
                 });
@@ -278,7 +295,7 @@ mod tests {
         assert_eq!(
             alerts,
             [Alert {
-                thread: shell.threads[0].id.clone(),
+                about: About::Thread(shell.threads[0].id.clone()),
                 kind: AlertKind::Completed,
                 body: shell.threads[0].title.clone(),
             }]

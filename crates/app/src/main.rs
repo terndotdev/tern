@@ -422,9 +422,7 @@ fn open_clicked(click: tern_notifications_view::notify::Click, cx: &mut App) {
         };
         workspace
             .clone()
-            .update(cx, |workspace, cx| {
-                workspace.open_notified(&click.thread, cx)
-            })
+            .update(cx, |workspace, cx| workspace.open_notified(&click.key, cx))
             .unwrap_or(false)
     };
     // On Linux a dismissed banner or a thread that has disappeared must
