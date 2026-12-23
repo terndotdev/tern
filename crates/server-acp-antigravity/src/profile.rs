@@ -507,15 +507,21 @@ mod tests {
         assert!(!env.contains_key("SSH_CONNECTION"));
         assert_eq!(env["GEMINI_HOME"], "/p");
         assert_eq!(env["BROWSER"], "'/tern' 'x' '%s'");
-        assert_eq!(env.get("TMPDIR").map(String::as_str), Some("/run"));
+        let temp = if cfg!(windows) { "TEMP" } else { "TMPDIR" };
+        assert_eq!(env.get(temp).map(String::as_str), Some("/run"));
         let personal = profile.environment(&base, &auth("oauth-personal"), None);
         assert_eq!(personal["SSH_CONNECTION"], "127.0.0.1 0 127.0.0.1 0");
-        assert_eq!(personal["TMPDIR"], "/t");
+        assert_eq!(personal[temp], "/t");
     }
 
     #[test]
     fn a_helper_path_python_would_split_is_refused() {
-        let helper = BrowserHelper::tern_server("/Apps/te:rn".into());
+        let split = if cfg!(windows) {
+            r"C:\Apps\te;rn"
+        } else {
+            "/Apps/te:rn"
+        };
+        let helper = BrowserHelper::tern_server(split.into());
         assert!(helper.command().is_err());
         let helper = BrowserHelper::tern_server("/Apps/it's".into());
         assert_eq!(

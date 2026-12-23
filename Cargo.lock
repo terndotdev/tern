@@ -8874,6 +8874,7 @@ dependencies = [
  "tern-server-acp-antigravity",
  "tern-server-acp-core",
  "tern-server-bridge",
+ "tern-server-paths",
  "tern-server-provider",
  "tern-server-wire",
  "tokio",

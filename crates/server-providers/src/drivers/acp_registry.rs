@@ -301,7 +301,9 @@ mod tests {
             cwd: PathBuf::from("/"),
         };
         let local = |command: &str| json!({ "driver": DRIVER, "config": { "source": "local", "commandPath": command } });
-        assert_eq!(driver.blocked(&local("/bin/sh")), None);
+        // Any program: this test's own is one on every OS.
+        let program = std::env::current_exe().unwrap();
+        assert_eq!(driver.blocked(&local(program.to_str().unwrap())), None);
         let registry =
             json!({ "driver": DRIVER, "config": { "source": "registry", "agentId": "x" } });
         assert_eq!(driver.blocked(&registry).as_deref(), Some(REGISTRY_AGENT));
