@@ -3,6 +3,7 @@
 use super::question_tests::{person, pick};
 use super::*;
 use crate::workflows::Subject;
+use crate::workflows::templates::second_opinion;
 use crate::workflows::triggers::{Configuration, SkipReason, Trigger, TriggerError};
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -545,6 +546,27 @@ fn only_what_can_run_by_itself_is_scheduled() {
             TriggerError::Engine(EngineError::Input { .. })
         ));
     });
+}
+
+#[tokio::test]
+async fn the_workflow_tern_comes_with_can_be_scheduled() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = WorkflowStore::with_clock(
+        Arc::new(Database::open(dir.path()).unwrap()),
+        TestClock::new(),
+    );
+    let engine = Engine::new(store, Templates::builtin(), Fake::new());
+    let model = json!({ "instanceId": "codex", "model": "gpt-5.5" });
+    let mut opinion = configuration(second_opinion::WORKFLOW, daily("09:00"));
+    opinion.input = json!({
+        second_opinion::PROJECT: "p",
+        second_opinion::QUESTION: "Which of the two should go first?",
+        second_opinion::FIRST_MODEL: model,
+        second_opinion::SECOND_MODEL: model,
+        second_opinion::COMPARISON_MODEL: model,
+    });
+    let saved = engine.save_trigger("t", None, opinion).await.unwrap();
+    assert!(saved.next_at.is_some());
 }
 
 #[test]
