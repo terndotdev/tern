@@ -49,6 +49,8 @@ gpui_kit::actions!(
         OpenIssues,
         /// Shows the Usage page over the window, or closes it.
         OpenUsage,
+        /// Shows the server's workflow runs, or goes back from them.
+        OpenWorkflows,
         /// Opens a new thread in the project on screen.
         NewThread,
         /// Opens the connect form to pair with one more server.
@@ -323,6 +325,10 @@ pub(crate) fn set_menus(cx: &mut App) {
             ),
             MenuItem::action(tern_listings_view::text::t(cx).issues, OpenIssues),
             MenuItem::action(tern_usage_view::text::t(cx).usage, OpenUsage),
+            MenuItem::action(
+                tern_scheduled_view::workflows::text::t(cx).title,
+                OpenWorkflows,
+            ),
         ]),
         Menu::new(t.menu_thread).items([
             MenuItem::action(sidebar_text(cx).pin_or_unpin, TogglePin),

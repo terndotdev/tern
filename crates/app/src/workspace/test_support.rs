@@ -104,6 +104,7 @@ pub(super) fn fake_server(backend: Backend, shell: Shell, cx: &mut Context<Works
         device_state_loaded: false,
         terminals: Default::default(),
         scheduled: ScheduledState::Loading,
+        workflows: Default::default(),
         provider_setup: Default::default(),
         setup_watched: Vec::new(),
         card_refreshing: Default::default(),

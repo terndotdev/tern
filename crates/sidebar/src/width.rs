@@ -1,13 +1,18 @@
 //! How wide the sidebar is, as the user drags its edge.
 //!
-//! Ported from `upstream/apps/web/src/components/threadSidebarWidth.ts`:
-//! 16rem by default, at least 13rem, and never so wide that the main area
-//! has less than 40rem, at upstream's 16px rem.
+//! Follows `upstream/apps/web/src/components/threadSidebarWidth.ts`: a
+//! default, a minimum, and never so wide that the main area has less than
+//! 40rem, at upstream's 16px rem. Upstream's sidebar is 16rem by default and
+//! at least 13rem. The footer has more buttons here, so both are what those
+//! take.
 
 /// The width a new install starts with, and a double-click on the edge
-/// goes back to.
-pub const DEFAULT: f32 = 256.;
-pub const MIN: f32 = 208.;
+/// goes back to. Upstream's 256 is less than the minimum here.
+pub const DEFAULT: f32 = MIN;
+/// The width of the footer's row of buttons, which keep their size and places:
+/// the pages' six, 32 wide and 4 apart, from 8 in, then an update's after the
+/// same gap, 4 from the sidebar's border of 1.
+pub const MIN: f32 = 8. + 6. * (32. + 4.) + 32. + 4. + 1.;
 /// The room the main area keeps beside the sidebar.
 pub const MAIN_MIN: f32 = 640.;
 
@@ -60,6 +65,8 @@ mod tests {
         assert_eq!(restored(Some(320.)), 320.);
         // A stored width below the minimum, or not a number, does not hold.
         assert_eq!(restored(Some(50.)), MIN);
+        // Nor one from when the minimum was less.
+        assert_eq!(restored(Some(208.)), MIN);
         assert_eq!(restored(Some(f32::NAN)), DEFAULT);
     }
 }

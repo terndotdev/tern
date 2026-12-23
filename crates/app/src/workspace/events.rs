@@ -69,6 +69,7 @@ impl Workspace {
                 }
                 // The Usage page shows how each server's connection stands.
                 let usage_changed = connection_changed || status == ConnectionStatus::Unauthorized;
+                server.workflows.status(&status);
                 server.status = status;
                 self.sidebar_epoch += 1;
                 if active {
@@ -80,6 +81,7 @@ impl Workspace {
                     if connection_changed && let Some(listing) = &self.listing {
                         listing.refresh(cx);
                     }
+                    self.draw_workflows(cx);
                 }
                 // The Usage page reads every server it sums, not only the
                 // active one.
@@ -169,12 +171,14 @@ impl Workspace {
                 server.remember_usage(&config.providers);
                 server.check_usage_prompt(&config.settings);
                 server.check_limits_prompt(&config.providers);
+                server.workflows.config(&config);
                 server.config = Some(config);
                 self.sync_model_options(from);
                 self.limits_arrived(from, cx);
                 self.sidebar_epoch += 1;
                 if active {
                     self.apply_config(cx);
+                    self.draw_workflows(cx);
                 }
                 // The server's name may have come with it.
                 cx.notify();
@@ -269,6 +273,15 @@ impl Workspace {
                 server.scheduled = ScheduledState::Loaded(list);
                 if active {
                     self.show_scheduled(cx);
+                }
+                return;
+            }
+            Event::Workflows(event) => {
+                server.workflows.receive(event);
+                if active {
+                    self.draw_workflows(cx);
+                    // The thread panel says how the thread's run stands.
+                    cx.notify();
                 }
                 return;
             }
@@ -454,14 +467,13 @@ impl Workspace {
             | Event::Settings(_)
             | Event::ScheduledTasks(_)
             | Event::ScheduledTasksUnavailable
+            | Event::Workflows(_)
             | Event::ProviderAuth(..)
             | Event::ProviderInstall(..)
             | Event::Feature(_)
             | Event::Entries { .. } => {
                 return;
             }
-            // No view shows them yet (#1182).
-            Event::Workflows(_) => return,
             Event::SendFailed(message, reason) => {
                 self.subagent_refused(&message);
                 // The thread view takes back a message it showed; any other,

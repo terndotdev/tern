@@ -372,6 +372,7 @@ impl footer::Host for Example {
             Page::Archive => Shown::Archive,
             Page::PullRequests => Shown::PullRequests,
             Page::Issues => Shown::Issues,
+            Page::Workflows => Shown::Workflows,
             Page::Settings | Page::Usage => self.shown,
         };
         self.say(format!("Open {page:?}"), cx);

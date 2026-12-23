@@ -278,8 +278,7 @@ fn card<H: Host>(host: &H, popover: bool, window: &mut Window, cx: &mut Context<
 }
 
 /// A section: its heading, which folds it, and its rows below unless
-/// folded. The heading carries the summary, but the work space's only
-/// while folded, as its rows say the same.
+/// folded. The heading carries the summary where [`heading_summary`] lets it.
 fn render_section<H: Host>(
     section: Section,
     summary: Option<String>,
@@ -365,6 +364,7 @@ fn section_title(section: Section, cx: &App) -> &'static str {
         Section::Resources => t.section_resources,
         Section::Git => t.section_git,
         Section::Automations => t.section_automations,
+        Section::Workflows => t.section_workflows,
         Section::Agents => t.section_agents,
         Section::Tasks => t.section_tasks,
         Section::Limits => t.usage_limits,

@@ -28,7 +28,8 @@ impl Workspace {
             },
             place: self.title_bar_place(cx),
             panel: self.title_bar_panel(tabs_width, cx),
-            tools: self.listing.is_none().then(|| Tools {
+            // The workflows have none of the thread's tools.
+            tools: (self.listing.is_none() && self.workflows.is_none()).then(|| Tools {
                 thread_panel: self.render_thread_panel_button(cx),
                 terminal: Terminal {
                     tooltip: tern_terminal_view::text::t(cx).terminal,
@@ -86,6 +87,8 @@ impl Workspace {
         let listing = self.listing.is_some();
         let (dock, open) = if listing {
             (Dock::Right, self.listing_panel_shown())
+        } else if self.workflows.is_some() {
+            (Dock::Right, false)
         } else {
             (prefs::get(cx).panels.tools.dock, self.panel.tabs.is_shown())
         };
@@ -93,7 +96,7 @@ impl Workspace {
             tabs_width,
             at_bottom: dock == Dock::Bottom,
             open,
-            disabled: listing && self.panel.tabs.is_empty(),
+            disabled: self.workflows.is_some() || listing && self.panel.tabs.is_empty(),
         }
     }
 }

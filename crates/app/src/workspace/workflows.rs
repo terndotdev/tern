@@ -1,0 +1,226 @@
+//! The Workflows page, which `tern-scheduled-view` draws in place of the
+//! conversation, over the active server's workflow runs. It opens from the
+//! sidebar's footer, the Go menu, the command palette, and from the thread
+//! panel of a run's step.
+
+use std::rc::Rc;
+
+use tern_protocol::ids::WorkflowRunId;
+use tern_protocol::shell::WorkflowOrigin;
+use tern_protocol::workflow::WorkflowThread;
+use tern_scheduled::workflows::server;
+use tern_scheduled::workflows::state::Workflows;
+use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage};
+
+use super::*;
+
+#[cfg(test)]
+mod tests;
+
+impl Workspace {
+    /// Shows the active server's workflows in place of the conversation and
+    /// its panel.
+    fn open_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What covers the whole window makes way for it.
+        self.close_usage(window, cx);
+        if self.settings.is_some() {
+            self.close_settings(window, cx);
+        }
+        if self.workflows.is_some() {
+            return;
+        }
+        self.error = None;
+        self.focus_before_workflows = self.replace_page(window, cx);
+        let host = Rc::new(WorkspaceHost(cx.weak_entity()));
+        let page = cx.new(|cx| WorkflowsPage::new(host, window, cx));
+        page.focus_handle(cx).focus(window, cx);
+        self.workflows = Some(page);
+        cx.notify();
+    }
+
+    /// Opens the workflows, or goes back from them.
+    pub(super) fn toggle_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let covered = self.settings.is_some() || self.usage.is_some();
+        if self.workflows.is_some() && !covered {
+            self.close_workflows(window, cx);
+        } else {
+            self.open_workflows(window, cx);
+        }
+    }
+
+    /// Goes back from the workflows to the view they replaced.
+    pub(super) fn close_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workflows.take().is_none() {
+            return;
+        }
+        self.follow_workflow_run(None);
+        match self.focus_before_workflows.take() {
+            Some(before) => before.focus(window, cx),
+            None => self.focus_handle.focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Opens the run of the active server that `step` is of, with that step
+    /// picked.
+    pub(super) fn open_workflow_step(
+        &mut self,
+        step: WorkflowOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_workflows(window, cx);
+        self.follow_workflow_run(Some(step.run_id));
+        if let Some(server) = self.servers.active_mut() {
+            server.workflows.pick_step(Some(step.step));
+        }
+        self.show_workflows_anew(cx);
+    }
+
+    /// Follows the steps of a run of the active server, or of none.
+    pub(super) fn follow_workflow_run(&mut self, run: Option<WorkflowRunId>) {
+        if let Some(server) = self.servers.active_mut()
+            && (run.is_some() || server.workflows.open_run().is_some())
+        {
+            server::open(&mut server.workflows, &server.backend, run);
+        }
+    }
+
+    /// Asks the active server for the next page of the runs that ended.
+    fn load_older_workflow_runs(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.servers.active_key().cloned() else {
+            return;
+        };
+        let Some(server) = self.servers.get_mut(&key) else {
+            return;
+        };
+        let Some(page) = server::load_older(&mut server.workflows, &server.backend) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let page = page.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(server) = this.servers.get_mut(&key) {
+                    server.workflows.take_older(page);
+                    this.draw_workflows(cx);
+                }
+            });
+        })
+        .detach();
+        self.draw_workflows(cx);
+    }
+
+    /// Draws the page again, whose content the workspace holds.
+    pub(super) fn draw_workflows(&self, cx: &mut Context<Self>) {
+        if let Some(page) = &self.workflows {
+            App::notify(cx, page.entity_id());
+        }
+    }
+
+    /// Shows on the page what it is to open with: the server that became
+    /// active, or the run that was opened from elsewhere.
+    pub(super) fn show_workflows_anew(&self, cx: &mut Context<Self>) {
+        if let Some(page) = &self.workflows {
+            page.update(cx, WorkflowsPage::arrive);
+        }
+    }
+
+    /// The thread panel's section for the workflow run the thread is a step
+    /// of. One of a run on another machine has none here.
+    pub(super) fn render_workflows_section(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, String)> {
+        let thread = self.selected_thread().filter(|_| self.draft.is_none())?;
+        let step = thread.workflow_run.clone()?;
+        if self.environment() != Some(&step.environment_id) {
+            return None;
+        }
+        let workflows = &self.servers.active()?.workflows;
+        let section = tern_scheduled_view::thread_panel::workflows_section(workflows, step, cx);
+        Some(section)
+    }
+}
+
+/// The page's way to the workspace that shows it, which outlives it.
+struct WorkspaceHost(WeakEntity<Workspace>);
+
+impl WorkspaceHost {
+    fn update(&self, cx: &mut App, change: impl FnOnce(&mut Workspace, &mut Context<Workspace>)) {
+        let _ = self.0.update(cx, change);
+    }
+
+    /// Changes the active server's workflows, then draws them.
+    fn change(&self, cx: &mut App, change: impl FnOnce(&mut Server)) {
+        self.update(cx, |workspace, cx| {
+            if let Some(server) = workspace.servers.active_mut() {
+                change(server);
+                workspace.draw_workflows(cx);
+            }
+        });
+    }
+}
+
+impl Host for WorkspaceHost {
+    fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows> {
+        let server = self.0.upgrade()?.read(cx).servers.active()?;
+        Some(&server.workflows)
+    }
+
+    fn servers(&self, cx: &App) -> Vec<ServerChoice> {
+        let Some(workspace) = self.0.upgrade() else {
+            return Vec::new();
+        };
+        let workspace = workspace.read(cx);
+        workspace
+            .server_names()
+            .into_iter()
+            .map(|(key, name)| ServerChoice {
+                active: workspace.servers.is_active(&key),
+                key: key.0,
+                name: name.into(),
+            })
+            .collect()
+    }
+
+    fn show_server(&self, key: &str, _: &mut Window, cx: &mut App) {
+        let key = ServerKey(key.to_owned());
+        self.update(cx, |workspace, cx| {
+            workspace.switch_server(key, |_, _| {}, cx)
+        });
+    }
+
+    fn open_run(&self, run: Option<WorkflowRunId>, cx: &mut App) {
+        self.change(cx, |server| {
+            server::open(&mut server.workflows, &server.backend, run)
+        });
+    }
+
+    fn pick_step(&self, step: Option<String>, cx: &mut App) {
+        self.change(cx, |server| server.workflows.pick_step(step));
+    }
+
+    fn reload(&self, cx: &mut App) {
+        self.change(cx, |server| {
+            server::reload(&mut server.workflows, &server.backend)
+        });
+    }
+
+    fn load_older(&self, cx: &mut App) {
+        self.update(cx, Workspace::load_older_workflow_runs);
+    }
+
+    fn open_thread(&self, thread: WorkflowThread, window: &mut Window, cx: &mut App) {
+        let link = ThreadLink {
+            environment: thread.environment_id,
+            thread: thread.thread_id,
+        };
+        self.update(cx, |workspace, cx| {
+            workspace.open_thread_link(link, window, cx)
+        });
+    }
+
+    fn close(&self, window: &mut Window, cx: &mut App) {
+        self.update(cx, |workspace, cx| workspace.close_workflows(window, cx));
+    }
+}

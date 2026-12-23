@@ -6,6 +6,7 @@
 use tern_git::git_actions::Reason;
 use tern_git_view::thread_panel as git_panel;
 use tern_protocol::git::StackedAction;
+use tern_protocol::shell::WorkflowOrigin;
 use tern_scheduled_view::host::ScheduledState;
 use tern_thread_panel::card::{self as placement, CARD_WIDTH, GAP, PanelFlags};
 use tern_thread_panel::sections::{Section, SectionChoices};
@@ -129,6 +130,7 @@ impl Workspace {
                     )?,
                     Section::Git => self.render_git_section(cx)?,
                     Section::Automations => self.render_automations_section(cx)?,
+                    Section::Workflows => self.render_workflows_section(cx)?,
                     Section::Agents => {
                         let (body, summary) =
                             self.render_agents_section(choices.is_folded(section), cx)?;
@@ -314,5 +316,17 @@ impl git_panel::Host for Workspace {
 impl tern_scheduled_view::thread_panel::Host for Workspace {
     fn show_scheduled_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_scheduled_tasks(false, window, cx);
+    }
+}
+
+impl tern_scheduled_view::thread_panel::WorkflowsHost for Workspace {
+    fn show_workflow_step(
+        &mut self,
+        step: WorkflowOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_thread_popover(cx);
+        self.open_workflow_step(step, window, cx);
     }
 }

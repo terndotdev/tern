@@ -12,6 +12,8 @@ pub enum Section {
     Git,
     /// The scheduled tasks that run in the thread.
     Automations,
+    /// The workflow run the thread is a step of.
+    Workflows,
     /// The agents that ran the thread before the one that runs it now.
     Agents,
     /// The agent's task list.
@@ -23,11 +25,12 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 8] = [
+    pub const ALL: [Section; 9] = [
         Section::Workspace,
         Section::Resources,
         Section::Git,
         Section::Automations,
+        Section::Workflows,
         Section::Agents,
         Section::Tasks,
         Section::Limits,
@@ -41,6 +44,7 @@ impl Section {
             Section::Resources => "resources",
             Section::Git => "git",
             Section::Automations => "automations",
+            Section::Workflows => "workflows",
             Section::Agents => "agents",
             Section::Tasks => "tasks",
             Section::Limits => "limits",
@@ -165,6 +169,7 @@ mod tests {
                 Section::Resources,
                 Section::Git,
                 Section::Automations,
+                Section::Workflows,
                 Section::Agents,
                 Section::Limits,
                 Section::Context,
