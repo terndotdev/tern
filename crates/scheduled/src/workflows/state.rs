@@ -1,0 +1,430 @@
+//! What a server said of its workflows, and what the user asked of them.
+//!
+//! - What a connection brought stays when it is lost, marked stale, until
+//!   the next one brings it again. A server that is another one now, or has
+//!   no workflows any more, takes it all away.
+//! - Of two reads the one with the higher revision counts, whichever came
+//!   last (`tern_protocol::workflow::supersedes`).
+//! - A command is on its way until the server answers. One that failed stays
+//!   until the user sends it again or puts it away, and no command is ever
+//!   sent again by itself.
+
+use std::collections::HashSet;
+
+use tern_backend::{ConnectionStatus, WorkflowEvent};
+use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
+use tern_protocol::server::ServerConfig;
+use tern_protocol::workflow::{
+    WorkflowQuestion, WorkflowRun, WorkflowRunDetail, WorkflowRunsSnapshot, WorkflowStepStatus,
+    WorkflowTemplate, supersedes,
+};
+
+use super::server::Answer;
+use super::{Command, Done, Failure, Filter, Group, Listed, has_ended};
+
+/// Where tern stands with a server's workflows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Standing {
+    /// The runs have not come on this connection yet.
+    #[default]
+    Loading,
+    /// The server has no workflows, as an older one.
+    Unsupported,
+    Loaded,
+    /// There is no connection. The backend keeps trying.
+    Disconnected,
+    /// The connection is up, but the server did not send its runs, or none
+    /// tern can read. [`super::server::reload`] asks again.
+    Failed(Failure),
+}
+
+/// The run on screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenRun {
+    id: WorkflowRunId,
+    detail: Option<WorkflowRunDetail>,
+    /// Whether `detail` came on the connection that is up.
+    fresh: bool,
+    failure: Option<Failure>,
+}
+
+impl OpenRun {
+    fn new(id: WorkflowRunId) -> Self {
+        Self {
+            id,
+            detail: None,
+            fresh: false,
+            failure: None,
+        }
+    }
+
+    pub fn id(&self) -> &WorkflowRunId {
+        &self.id
+    }
+
+    /// Its plan and steps, once the server sent them.
+    pub fn detail(&self) -> Option<&WorkflowRunDetail> {
+        self.detail.as_ref()
+    }
+
+    /// Whether the run may have changed since [`Self::detail`]. One that has
+    /// ended can too: a person removes the worktrees it left.
+    pub fn is_stale(&self) -> bool {
+        self.detail.is_some() && !self.fresh
+    }
+
+    /// Why the server does not send it, while the connection is up.
+    /// Opening it again asks again.
+    pub fn failure(&self) -> Option<&Failure> {
+        self.failure.as_ref()
+    }
+}
+
+/// Names a command among those of its server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CommandId(u64);
+
+/// A command that is on its way, or that failed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sent {
+    id: CommandId,
+    command: Command,
+    failure: Option<Failure>,
+}
+
+impl Sent {
+    pub fn id(&self) -> CommandId {
+        self.id
+    }
+
+    pub fn command(&self) -> &Command {
+        &self.command
+    }
+
+    /// Why it was not done, or may not have been. `None` while the server
+    /// has not answered.
+    pub fn failure(&self) -> Option<&Failure> {
+        self.failure.as_ref()
+    }
+}
+
+/// One server's workflows.
+#[derive(Debug, Default)]
+pub struct Workflows {
+    standing: Standing,
+    /// The environment all of this is from.
+    environment: Option<String>,
+    runs: Option<WorkflowRunsSnapshot>,
+    open: Option<OpenRun>,
+    /// The questions the server said are decided, while `runs` still has
+    /// them.
+    settled: HashSet<WorkflowQuestionId>,
+    commands: Vec<Sent>,
+    /// The number of the last command.
+    last_command: u64,
+}
+
+impl Workflows {
+    /// Takes in how the connection to the server is.
+    pub fn status(&mut self, status: &ConnectionStatus) {
+        self.standing = match status {
+            // Trying again after a loss brings nothing back yet. A connection
+            // that moved elsewhere comes here without having been lost.
+            ConnectionStatus::Connecting if self.standing == Standing::Disconnected => return,
+            ConnectionStatus::Connecting | ConnectionStatus::Connected => Standing::Loading,
+            ConnectionStatus::Disconnected(_) | ConnectionStatus::Unauthorized => {
+                Standing::Disconnected
+            }
+        };
+        if let Some(open) = &mut self.open {
+            open.fresh = false;
+            open.failure = None;
+        }
+        if *status != ConnectionStatus::Connected {
+            // Their answers can no longer come. One that did come and is
+            // still to be taken in replaces this.
+            for sent in &mut self.commands {
+                sent.failure.get_or_insert(Failure::Unanswered);
+            }
+        }
+    }
+
+    /// Takes in what the server is and can do, as it says on each
+    /// connection.
+    pub fn config(&mut self, config: &ServerConfig) {
+        let environment = config
+            .environment
+            .as_ref()
+            .map(|environment| &environment.environment_id);
+        if self.environment.is_some() && self.environment.as_ref() != environment {
+            self.forget();
+        }
+        self.environment = environment.cloned();
+        if !config.supports_workflows() {
+            self.forget();
+            self.standing = Standing::Unsupported;
+        }
+    }
+
+    /// Lets go of what a server said and was asked. The run that is open
+    /// stays so, and the server says whether it has it.
+    fn forget(&mut self) {
+        self.runs = None;
+        self.settled.clear();
+        self.commands.clear();
+        if let Some(open) = &mut self.open {
+            *open = OpenRun::new(open.id.clone());
+        }
+    }
+
+    /// Takes in what the server sent.
+    pub fn receive(&mut self, event: WorkflowEvent) {
+        match event {
+            WorkflowEvent::Runs(runs) => self.receive_runs(*runs),
+            WorkflowEvent::RunsFailed(error) => {
+                self.standing = Standing::Failed(Failure::said(&error));
+            }
+            WorkflowEvent::Run(detail) => {
+                if let Some(open) = self.open_as(&detail.run.run_id)
+                    && supersedes(detail.revision, open.detail().map(|held| held.revision))
+                {
+                    open.detail = Some(*detail);
+                    open.fresh = true;
+                    open.failure = None;
+                }
+            }
+            WorkflowEvent::RunFailed(run, error) => {
+                if let Some(open) = self.open_as(&run) {
+                    open.fresh = false;
+                    open.failure = Some(Failure::said(&error));
+                }
+            }
+        }
+    }
+
+    fn receive_runs(&mut self, runs: WorkflowRunsSnapshot) {
+        if !supersedes(runs.revision, self.runs.as_ref().map(|held| held.revision)) {
+            return;
+        }
+        self.settled.retain(|settled| {
+            runs.questions
+                .iter()
+                .any(|question| question.question_id == *settled)
+        });
+        self.runs = Some(runs);
+        self.standing = Standing::Loaded;
+    }
+
+    /// The open run, if it is `run`. The last one's can still be on the way.
+    fn open_as(&mut self, run: &WorkflowRunId) -> Option<&mut OpenRun> {
+        self.open.as_mut().filter(|open| open.id == *run)
+    }
+
+    pub fn standing(&self) -> &Standing {
+        &self.standing
+    }
+
+    /// Whether there are runs from before that may have changed since.
+    pub fn is_stale(&self) -> bool {
+        self.runs.is_some() && self.standing != Standing::Loaded
+    }
+
+    /// The templates a run can be started from.
+    pub fn templates(&self) -> &[WorkflowTemplate] {
+        self.runs.as_ref().map_or(&[], |runs| &runs.workflows)
+    }
+
+    /// The run on screen, if one is.
+    pub fn open_run(&self) -> Option<&OpenRun> {
+        self.open.as_ref()
+    }
+
+    /// The detail of the open run, if it was read after the runs were.
+    fn newer_detail(&self) -> Option<&WorkflowRunDetail> {
+        let runs = self.runs.as_ref().map(|runs| runs.revision);
+        let detail = self.open.as_ref()?.detail()?;
+        (Some(detail.revision) > runs).then_some(detail)
+    }
+
+    /// `run` as it was read last: among the runs, or with its steps.
+    pub fn run(&self, run: &WorkflowRunId) -> Option<&WorkflowRun> {
+        let mut listed = self.runs.iter().flat_map(|runs| &runs.runs);
+        match listed.find(|listed| listed.run_id == *run) {
+            Some(listed) => Some(self.latest(listed)),
+            None => {
+                let detail = self.open.as_ref()?.detail()?;
+                (detail.run.run_id == *run).then_some(&detail.run)
+            }
+        }
+    }
+
+    /// One of the runs as it was read last.
+    fn latest<'a>(&'a self, listed: &'a WorkflowRun) -> &'a WorkflowRun {
+        self.newer_detail()
+            .map(|detail| &detail.run)
+            .filter(|run| run.run_id == listed.run_id)
+            .unwrap_or(listed)
+    }
+
+    /// The runs `filter` shows: those that need a person, those under way,
+    /// then those that ended, the last to change first in each.
+    pub fn list(&self, filter: Filter) -> Vec<Listed<'_>> {
+        let questions: Vec<&WorkflowQuestion> = self.questions().collect();
+        let mut listed: Vec<(Group, Listed<'_>)> = self
+            .runs
+            .iter()
+            .flat_map(|runs| &runs.runs)
+            .map(|run| {
+                let run = self.latest(run);
+                let asked = questions.iter().copied();
+                let listed = Listed {
+                    run,
+                    questions: asked.filter(|asked| asked.run_id == run.run_id).collect(),
+                };
+                (listed.group(), listed)
+            })
+            .filter(|(group, _)| filter.shows(*group))
+            .collect();
+        // The server writes every time the same way, so they sort as text.
+        listed.sort_by(|(group, a), (other, b)| {
+            group
+                .cmp(other)
+                .then_with(|| b.run.updated_at.cmp(&a.run.updated_at))
+        });
+        listed.into_iter().map(|(_, listed)| listed).collect()
+    }
+
+    /// The questions still open on all runs, the first asked first.
+    pub fn questions(&self) -> impl Iterator<Item = &WorkflowQuestion> {
+        self.runs
+            .iter()
+            .flat_map(|runs| &runs.questions)
+            .filter(|question| !self.is_decided(question))
+    }
+
+    /// Whether `question` is decided, though the runs still have it: the
+    /// server said so in an answer, or in a later read of the open run.
+    fn is_decided(&self, question: &WorkflowQuestion) -> bool {
+        self.settled.contains(&question.question_id)
+            || self.newer_detail().is_some_and(|detail| {
+                detail.run.run_id == question.run_id
+                    && (has_ended(&detail.run)
+                        || detail.steps.iter().any(|step| {
+                            step.name == question.name
+                                && step.status == WorkflowStepStatus::Completed
+                        }))
+            })
+    }
+
+    /// The commands on their way and those that failed, the oldest first.
+    pub fn commands(&self) -> &[Sent] {
+        &self.commands
+    }
+
+    /// Those of [`Self::commands`] that are about `run`.
+    pub fn commands_on(&self, run: &WorkflowRunId) -> impl Iterator<Item = &Sent> {
+        self.commands
+            .iter()
+            .filter(move |sent| sent.command.run() == Some(run))
+    }
+
+    /// Whether a decision on `question` is on its way.
+    pub fn is_deciding(&self, question: &WorkflowQuestionId) -> bool {
+        self.commands
+            .iter()
+            .any(|sent| sent.failure.is_none() && sent.command.question() == Some(question))
+    }
+
+    /// Puts a command that failed away. One on its way stays.
+    pub fn dismiss(&mut self, command: CommandId) {
+        self.commands
+            .retain(|sent| sent.id != command || sent.failure.is_none());
+    }
+
+    /// Takes in how the server answered a command, and says what it did.
+    /// `None` when it failed, or was forgotten with its server.
+    pub fn finish(&mut self, answer: Answer) -> Option<Done> {
+        let index = self
+            .commands
+            .iter()
+            .position(|sent| sent.id == answer.command)?;
+        match answer.result {
+            Ok(done) => {
+                let sent = self.commands.remove(index);
+                self.settle(&sent.command, done == Done::Cancelled);
+                Some(done)
+            }
+            Err(failure) => {
+                if failure.settles() {
+                    let command = self.commands[index].command.clone();
+                    self.settle(&command, false);
+                }
+                self.commands[index].failure = Some(failure);
+                None
+            }
+        }
+    }
+
+    /// Takes the question `command` was about off those that are open, and
+    /// all of its run's when that is `cancelled`. The runs still have them
+    /// until the server sends them again.
+    fn settle(&mut self, command: &Command, cancelled: bool) {
+        let asked = self.runs.iter().flat_map(|runs| &runs.questions);
+        self.settled.extend(
+            asked
+                .filter(|asked| {
+                    command.question() == Some(&asked.question_id)
+                        || cancelled && command.run() == Some(&asked.run_id)
+                })
+                .map(|asked| asked.question_id.clone()),
+        );
+    }
+
+    /// Puts `run` on screen, or no run.
+    pub(super) fn open(&mut self, run: Option<WorkflowRunId>) {
+        let held = self.open.take();
+        self.open = run.map(|run| {
+            // Asked for again, it keeps what it has until the server sends it.
+            let mut open = held
+                .filter(|held| held.id == run)
+                .unwrap_or_else(|| OpenRun::new(run));
+            open.fresh = false;
+            open.failure = None;
+            open
+        });
+    }
+
+    /// Whether to ask for the runs again, which are then on their way.
+    pub(super) fn reload(&mut self) -> bool {
+        let failed = matches!(self.standing, Standing::Failed(_));
+        if failed {
+            self.standing = Standing::Loading;
+        }
+        failed
+    }
+
+    /// Takes `command` as on its way, in place of an earlier try that
+    /// failed. `None` while one that acts on the same is on its way.
+    pub(super) fn begin(&mut self, command: Command) -> Option<CommandId> {
+        let same = |sent: &Sent| sent.command.target() == command.target();
+        if self
+            .commands
+            .iter()
+            .any(|sent| sent.failure.is_none() && same(sent))
+        {
+            return None;
+        }
+        self.commands.retain(|sent| !same(sent));
+        self.last_command += 1;
+        let id = CommandId(self.last_command);
+        self.commands.push(Sent {
+            id,
+            command,
+            failure: None,
+        });
+        Some(id)
+    }
+}
+
+#[cfg(test)]
+mod tests;

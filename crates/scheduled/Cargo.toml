@@ -1,6 +1,6 @@
 [package]
 name = "tern-scheduled"
-description = "Scheduled tasks: their schedules in plain words, their next runs, and the calls that change them"
+description = "Scheduled tasks and workflow runs: schedules in plain words, what a server said of its runs, and the calls that change them"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,7 +13,8 @@ feature = "scheduled"
 part = "logic"
 
 [features]
-# Fakes of a server's scheduled tasks, for other crates' tests and examples.
+# Fakes of a server's scheduled tasks and workflow runs, for other crates'
+# tests and examples.
 testing = []
 
 [dependencies]
@@ -24,6 +25,11 @@ tern-core.workspace = true
 tern-protocol.workspace = true
 tern-l10n.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+# The workflow calls' tests play a server on a real socket.
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
 
 [lints]
 workspace = true

@@ -8746,6 +8746,7 @@ dependencies = [
 name = "tern-scheduled"
 version = "1.20261219.1"
 dependencies = [
+ "futures-util",
  "jiff",
  "serde_json",
  "tern-backend",
@@ -8753,6 +8754,7 @@ dependencies = [
  "tern-l10n",
  "tern-protocol",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
