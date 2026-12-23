@@ -12,8 +12,8 @@ const METRICS: Metrics = Metrics {
     column_gap: 40.,
     row_gap: 40.,
 };
-/// From a row to the next.
-const ROW: f32 = 100.;
+/// From a column to the next.
+const COLUMN: f32 = 240.;
 
 fn now() -> Timestamp {
     "2026-12-23T09:00:00Z".parse().unwrap()
@@ -61,15 +61,15 @@ fn step(detail: &mut WorkflowRunDetail, name: &str, status: WorkflowStepStatus) 
     detail.steps.push(step);
 }
 
-/// Where each step sits, by its middle and its row.
+/// Where each step sits, by its column and the middle of its height.
 fn places<'a>(flow: &Flow<'a>) -> Vec<(&'a str, f32, f32)> {
     let nodes = flow.nodes.iter();
     nodes
         .map(|node| {
             (
                 node.step.name,
-                node.x + METRICS.step_width / 2.,
-                node.y / ROW,
+                node.x / COLUMN,
+                node.y + METRICS.step_height / 2.,
             )
         })
         .collect()
@@ -95,7 +95,7 @@ fn shape(flow: &Flow) -> Vec<Vec<Point>> {
 }
 
 /// What every flow keeps to: each step inside it, apart from the others and
-/// below those that lead to it, and no edge through a step.
+/// right of those that lead to it, and no edge through a step.
 fn check(flow: &Flow, metrics: &Metrics) {
     let inside = |x: f32, y: f32| {
         (-0.5..=flow.width + 0.5).contains(&x) && (-0.5..=flow.height + 0.5).contains(&y)
@@ -119,17 +119,17 @@ fn check(flow: &Flow, metrics: &Metrics) {
     }
     for edge in &flow.edges {
         let (from, to) = (&flow.nodes[edge.from], &flow.nodes[edge.to]);
-        assert!(from.y < to.y);
+        assert!(from.x < to.x);
         for ends in edge.points.windows(2) {
             let [one, other] = ends else { unreachable!() };
             assert!(one.x == other.x || one.y == other.y);
-            assert!(one.y <= other.y, "an edge only goes down");
+            assert!(one.x <= other.x, "an edge never goes back");
             assert!(inside(one.x, one.y) && inside(other.x, other.y));
             let through = flow.nodes.iter().find(|node| {
-                one.x.max(other.x) > node.x
-                    && one.x.min(other.x) < node.x + metrics.step_width
-                    && one.y.max(other.y) > node.y + 0.5
-                    && one.y.min(other.y) < node.y + metrics.step_height - 0.5
+                one.x.max(other.x) > node.x + 0.5
+                    && one.x.min(other.x) < node.x + metrics.step_width - 0.5
+                    && one.y.max(other.y) > node.y
+                    && one.y.min(other.y) < node.y + metrics.step_height
             });
             assert_eq!(
                 through.map(|node| node.step.name),
@@ -143,108 +143,108 @@ fn check(flow: &Flow, metrics: &Metrics) {
 }
 
 #[test]
-fn steps_after_each_other_run_straight_down() {
+fn steps_after_each_other_run_straight_across() {
     let run = sequential_run(now());
     let flow = Flow::new(&run, &METRICS);
     assert_eq!(
         places(&flow),
         [
-            ("setup", 100., 0.),
-            ("implementation", 100., 1.),
-            ("checks", 100., 2.)
+            ("setup", 0., 30.),
+            ("implementation", 1., 30.),
+            ("checks", 2., 30.)
         ]
     );
-    assert_eq!((flow.width, flow.height), (200., 260.));
+    assert_eq!((flow.width, flow.height), (680., 60.));
     assert_eq!(
         points(&flow, "setup", "implementation"),
-        [(100., 60.), (100., 100.)]
+        [(200., 30.), (240., 30.)]
     );
     check(&flow, &METRICS);
 }
 
 #[test]
-fn branches_sit_side_by_side_and_what_joins_them_centered_below() {
+fn branches_sit_above_each_other_and_what_joins_them_right_of_their_middle() {
     let run = joined_run(now());
     let flow = Flow::new(&run, &METRICS);
-    // Each branch is in one column, in the order the plan names them.
+    // Each branch is in one row, in the order the plan names them.
     assert_eq!(
         places(&flow),
         [
-            ("first-setup", 100., 0.),
-            ("second-setup", 340., 0.),
-            ("first-implementation", 100., 1.),
-            ("second-implementation", 340., 1.),
-            ("first-checks", 100., 2.),
-            ("second-checks", 340., 2.),
-            ("comparison", 220., 3.),
+            ("first-setup", 0., 30.),
+            ("second-setup", 0., 130.),
+            ("first-implementation", 1., 30.),
+            ("second-implementation", 1., 130.),
+            ("first-checks", 2., 30.),
+            ("second-checks", 2., 130.),
+            ("comparison", 3., 80.),
         ]
     );
     assert_eq!(
         points(&flow, "first-checks", "comparison"),
-        [(100., 260.), (100., 280.), (220., 280.), (220., 300.)]
+        [(680., 30.), (700., 30.), (700., 80.), (720., 80.)]
     );
     check(&flow, &METRICS);
 }
 
 #[test]
-fn a_join_sits_below_the_longest_branch() {
+fn a_join_sits_right_of_the_longest_branch() {
     let run = planned(&[
         ("start", &[&["long", "short"]]),
-        ("long", &[&["left", "right"]]),
-        ("left", &[&["inner"]]),
-        ("right", &[&["inner"]]),
+        ("long", &[&["upper", "lower"]]),
+        ("upper", &[&["inner"]]),
+        ("lower", &[&["inner"]]),
         ("inner", &[&["join"]]),
         ("short", &[&["join"]]),
         ("join", &[]),
     ]);
     let flow = Flow::new(&run, &METRICS);
-    // Branches inside a branch widen it, and never reach into the one beside.
+    // Branches inside a branch make it higher, and never reach into another.
     assert_eq!(
         places(&flow),
         [
-            ("start", 340., 0.),
-            ("long", 220., 1.),
-            ("left", 100., 2.),
-            ("right", 340., 2.),
-            ("inner", 220., 3.),
-            ("short", 580., 1.),
-            ("join", 340., 4.),
+            ("start", 0., 130.),
+            ("long", 1., 80.),
+            ("upper", 2., 30.),
+            ("lower", 2., 130.),
+            ("inner", 3., 80.),
+            ("short", 1., 230.),
+            ("join", 4., 130.),
         ]
     );
-    // The short branch goes down its own column until the join.
+    // The short branch stays in its own row until the join.
     assert_eq!(
         points(&flow, "short", "join"),
-        [(580., 160.), (580., 380.), (340., 380.), (340., 400.)]
+        [(440., 230.), (940., 230.), (940., 130.), (960., 130.)]
     );
     check(&flow, &METRICS);
 }
 
 #[test]
-fn a_path_that_passes_a_step_over_runs_beside_it() {
+fn a_path_that_passes_a_step_over_runs_below_it() {
     let run = branching_run(now());
     let flow = Flow::new(&run, &METRICS);
     assert_eq!(
         places(&flow),
         [
-            ("implementation", 100., 0.),
-            ("review", 100., 1.),
-            ("fixes", 100., 2.),
-            ("approval", 100., 3.),
-            ("merge", 100., 4.),
+            ("implementation", 0., 30.),
+            ("review", 1., 30.),
+            ("fixes", 2., 30.),
+            ("approval", 3., 30.),
+            ("merge", 4., 30.),
         ]
     );
     assert_eq!(
         points(&flow, "review", "approval"),
         [
-            (100., 160.),
-            (100., 180.),
-            (212., 180.),
-            (212., 280.),
-            (100., 280.),
-            (100., 300.)
+            (440., 30.),
+            (460., 30.),
+            (460., 72.),
+            (700., 72.),
+            (700., 30.),
+            (720., 30.)
         ]
     );
-    assert_eq!(flow.width, 212.);
+    assert_eq!(flow.height, 72.);
     check(&flow, &METRICS);
 }
 
@@ -258,7 +258,7 @@ fn paths_that_pass_the_same_steps_keep_apart() {
         ("e", &[]),
     ]);
     let flow = Flow::new(&run, &METRICS);
-    let lanes = [("a", "c"), ("b", "d"), ("c", "e")].map(|(from, to)| points(&flow, from, to)[2].0);
+    let lanes = [("a", "c"), ("b", "d"), ("c", "e")].map(|(from, to)| points(&flow, from, to)[2].1);
     assert!((lanes[0] - lanes[1]).abs() >= LANE, "{lanes:?}");
     assert!((lanes[1] - lanes[2]).abs() >= LANE, "{lanes:?}");
     check(&flow, &METRICS);
@@ -348,22 +348,22 @@ fn a_step_is_found_by_its_name_wherever_the_run_is() {
 }
 
 #[test]
-fn without_a_plan_the_steps_stand_below_each_other() {
+fn without_a_plan_the_steps_stand_after_each_other() {
     let mut run = joined_run(now());
     run.plan = None;
     let flow = Flow::new(&run, &METRICS);
     assert_eq!(
         places(&flow),
         [
-            ("first-setup", 100., 0.),
-            ("second-setup", 100., 1.),
-            ("first-implementation", 100., 2.),
-            ("first-checks", 100., 3.),
-            ("second-implementation", 100., 4.),
+            ("first-setup", 0., 30.),
+            ("second-setup", 1., 30.),
+            ("first-implementation", 2., 30.),
+            ("first-checks", 3., 30.),
+            ("second-implementation", 4., 30.),
         ]
     );
     assert_eq!(flow.edges, []);
-    assert_eq!((flow.width, flow.height), (200., 460.));
+    assert_eq!((flow.width, flow.height), (1160., 60.));
     check(&flow, &METRICS);
 
     // Before its first step there is nothing to show.
@@ -387,11 +387,11 @@ fn a_plan_the_server_would_refuse_still_shows_every_step() {
     assert_eq!(
         places(&flow),
         [
-            ("a", 100., 0.),
-            ("d", 100., 3.),
-            ("b", 100., 1.),
-            ("c", 100., 2.),
-            ("newer", 100., 4.),
+            ("a", 0., 30.),
+            ("d", 3., 30.),
+            ("b", 1., 30.),
+            ("c", 2., 30.),
+            ("newer", 4., 30.),
         ]
     );
     assert_eq!(flow.edges.len(), 2);
