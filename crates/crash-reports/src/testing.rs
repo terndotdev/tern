@@ -3,8 +3,9 @@
 use jiff::{SignedDuration, Timestamp};
 
 use crate::memory::Sample;
+use crate::native::Crash;
 use crate::panics::Panic;
-use crate::report::{Report, Run};
+use crate::report::{Left, Report, Run};
 use crate::screen::{Action, Page};
 
 const MB: u64 = 1024 * 1024;
@@ -62,6 +63,26 @@ pub fn panic(at: Timestamp) -> Panic {
     }
 }
 
+pub fn crash(at: Timestamp) -> Crash {
+    Crash {
+        at,
+        name: "SIGSEGV".into(),
+        address: Some(16),
+        stack_overflow: false,
+        thread: Some("main".into()),
+        backtrace: "   0: AGXMetalG16G + 0x1400\n   1: tern + 0x1000".into(),
+    }
+}
+
+/// The report of a run that native code crashed.
+pub fn crashed() -> Report {
+    let left = Left {
+        panics: Vec::new(),
+        crash: Some(crash(after(599))),
+    };
+    Report::new(run(), left, None)
+}
+
 /// Reports nobody read yet, one for each way a run ends, the latest first.
 pub fn unread() -> Vec<Report> {
     let low = Run {
@@ -72,7 +93,14 @@ pub fn unread() -> Vec<Report> {
         ..run()
     };
     vec![
-        Report::new(run(), vec![panic(after(599))], None),
-        Report::new(low, Vec::new(), None),
+        Report::new(
+            run(),
+            Left {
+                panics: vec![panic(after(599))],
+                crash: None,
+            },
+            None,
+        ),
+        Report::new(low, Left::default(), None),
     ]
 }

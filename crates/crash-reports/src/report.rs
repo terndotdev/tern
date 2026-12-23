@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::memory::{Reading, Sample, written};
+use crate::native::Crash;
 use crate::panics::Panic;
 use crate::screen::{Action, Page};
 
@@ -64,12 +65,21 @@ impl Run {
     }
 }
 
+/// What a run wrote down as it ended, beside its marker.
+#[derive(Debug, Default)]
+pub(crate) struct Left {
+    pub panics: Vec<Panic>,
+    pub crash: Option<Crash>,
+}
+
 /// Why a run ended, as far as it can be told.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Cause {
     /// tern panicked. The first of them is the likely cause of the others.
     Panic { panics: Vec<Panic> },
+    /// Native code crashed, of a library or the system.
+    Crash { crash: Crash },
     /// The run stopped with nothing written down: it was ended from outside,
     /// or the system took its memory back.
     Abnormal,
@@ -91,12 +101,17 @@ pub struct Report {
 }
 
 impl Report {
-    /// The report of `run`, which ended with these `panics` written down, on a
-    /// computer that last started at `booted_at`.
-    pub(crate) fn new(run: Run, mut panics: Vec<Panic>, booted_at: Option<Timestamp>) -> Self {
+    /// The report of `run`, which `left` this, on a computer that last started
+    /// at `booted_at`.
+    pub(crate) fn new(run: Run, left: Left, booted_at: Option<Timestamp>) -> Self {
+        let Left { mut panics, crash } = left;
         // tern outlived the others: something caught them.
         panics.retain(|panic| panic.at + ENDS_WITHIN >= run.seen_at);
-        let cause = if !panics.is_empty() {
+        // A panic that cannot unwind ends in an abort, and says more.
+        let crash = crash.filter(|crash| panics.is_empty() || crash.name != "SIGABRT");
+        let cause = if let Some(crash) = crash {
+            Cause::Crash { crash }
+        } else if !panics.is_empty() {
             Cause::Panic { panics }
         } else if booted_at.is_some_and(|booted_at| booted_at > run.seen_at) {
             Cause::Restart
@@ -117,6 +132,7 @@ impl Report {
     pub fn ended_at(&self) -> Timestamp {
         match &self.cause {
             Cause::Panic { panics } => panics.first().map_or(self.run.seen_at, |panic| panic.at),
+            Cause::Crash { crash } => crash.at,
             Cause::Abnormal | Cause::Restart => self.run.seen_at,
         }
     }
@@ -154,7 +170,7 @@ impl Report {
             // Read as it panicked, so nearer to the end.
             let end = match &self.cause {
                 Cause::Panic { panics } => panics.first().and_then(|panic| panic.resident),
-                Cause::Abnormal | Cause::Restart => None,
+                Cause::Crash { .. } | Cause::Abnormal | Cause::Restart => None,
             };
             let end = end.unwrap_or(last.resident);
             line(format!(
@@ -170,15 +186,24 @@ impl Report {
                 .collect();
             line(format!("- Memory before the end: {}", earlier.join(", ")));
         }
-        if let Cause::Panic { panics } = &self.cause {
-            for (index, panic) in panics.iter().enumerate() {
-                // The summary tells the first one.
-                let heading = match index {
-                    0 => "Backtrace:".into(),
-                    _ => format!("Then {}", said(panic)),
-                };
-                let _ = write!(text, "\n{heading}\n\n```\n{}\n```\n", panic.backtrace);
+        let mut backtrace = |heading: &str, frames: &str| {
+            let _ = write!(text, "\n{heading}\n\n```\n{frames}\n```\n");
+        };
+        match &self.cause {
+            Cause::Panic { panics } => {
+                for (index, panic) in panics.iter().enumerate() {
+                    // The summary tells the first one.
+                    let heading = match index {
+                        0 => "Backtrace:".into(),
+                        _ => format!("Then {}", said(panic)),
+                    };
+                    backtrace(&heading, &panic.backtrace);
+                }
             }
+            Cause::Crash { crash } if !crash.backtrace.is_empty() => {
+                backtrace("Backtrace:", &crash.backtrace);
+            }
+            Cause::Crash { .. } | Cause::Abnormal | Cause::Restart => {}
         }
         text
     }
@@ -192,6 +217,7 @@ impl Report {
         };
         let ended = match &self.cause {
             Cause::Panic { panics } => panics.first().map_or("a panic".into(), said),
+            Cause::Crash { crash } => crashed(crash),
             Cause::Abnormal if run.low_memory => "unknown. Memory was running low, so the system \
                                                   may have ended tern"
                 .into(),
@@ -220,6 +246,7 @@ impl Report {
                 let place = panics.first().and_then(|panic| panic.location.as_deref());
                 format!("tern panicked at {}", place.unwrap_or("an unknown place"))
             }
+            Cause::Crash { crash } => format!("tern crashed with {}", crash.name),
             Cause::Abnormal | Cause::Restart => "tern quit unexpectedly".into(),
         };
         let summary = self.summary();
@@ -245,6 +272,22 @@ fn said(panic: &Panic) -> String {
         let _ = write!(text, " at {location}");
     }
     let _ = write!(text, ": {}", panic.message);
+    text
+}
+
+/// "a crash in native code on the main thread: SIGSEGV at address 0x10".
+fn crashed(crash: &Crash) -> String {
+    let thread = match &crash.thread {
+        Some(thread) => format!("the {thread} thread"),
+        None => "another thread than the main one".into(),
+    };
+    let mut text = format!("a crash in native code on {thread}: {}", crash.name);
+    if let Some(address) = crash.address {
+        let _ = write!(text, " at address {address:#x}");
+    }
+    if crash.stack_overflow {
+        text.push_str(". The thread ran out of stack");
+    }
     text
 }
 
@@ -292,10 +335,17 @@ mod tests {
         }
     }
 
+    fn panicked<const N: usize>(panics: [Panic; N]) -> Left {
+        Left {
+            panics: panics.into(),
+            crash: None,
+        }
+    }
+
     #[test]
     fn a_panic_the_run_went_on_from_is_not_why_it_ended() {
         let (caught, fatal) = (testing::panic(at(120)), testing::panic(at(598)));
-        let report = Report::new(run(), vec![caught.clone(), fatal.clone()], None);
+        let report = Report::new(run(), panicked([caught.clone(), fatal.clone()]), None);
         assert_eq!(
             report.cause,
             Cause::Panic {
@@ -303,22 +353,57 @@ mod tests {
             }
         );
         assert_eq!(report.ended_at(), at(598));
-        let report = Report::new(run(), vec![caught], None);
+        let report = Report::new(run(), panicked([caught]), None);
         assert_eq!(report.cause, Cause::Abnormal);
     }
 
     #[test]
+    fn an_abort_after_a_panic_is_the_panics() {
+        let ended_by = |name: &str, panics: Vec<Panic>| {
+            let crash = Crash {
+                name: name.into(),
+                ..testing::crash(at(599))
+            };
+            let left = Left {
+                panics,
+                crash: Some(crash),
+            };
+            Report::new(run(), left, None).cause
+        };
+        let is_crash = |cause| matches!(cause, Cause::Crash { .. });
+        let panic = || vec![testing::panic(at(598))];
+        assert!(!is_crash(ended_by("SIGABRT", panic())));
+        // Something caught the panic, and then native code crashed.
+        assert!(is_crash(ended_by("SIGSEGV", panic())));
+        assert!(is_crash(ended_by("SIGABRT", vec![testing::panic(at(20))])));
+        assert!(is_crash(ended_by("SIGABRT", Vec::new())));
+    }
+
+    #[test]
+    fn the_details_tell_the_crash() {
+        let report = testing::crashed();
+        let details = report.details();
+        for line in [
+            "- Ended by: a crash in native code on the main thread: SIGSEGV at address 0x10\n",
+            "Backtrace:\n\n```\n   0: AGXMetalG16G + 0x1400\n",
+        ] {
+            assert!(details.contains(line), "{line}\n{details}");
+        }
+        assert!(report.issue_url().contains("crashed+with+SIGSEGV"));
+    }
+
+    #[test]
     fn a_restart_of_the_computer_is_kept_but_not_brought_up() {
-        let report = Report::new(run(), Vec::new(), Some(at(700)));
+        let report = Report::new(run(), Left::default(), Some(at(700)));
         assert_eq!((report.cause, report.read), (Cause::Restart, true));
         // Unless tern may have brought it down.
         let low = Run {
             low_memory: true,
             ..run()
         };
-        assert!(!Report::new(low, Vec::new(), Some(at(700))).read);
+        assert!(!Report::new(low, Left::default(), Some(at(700))).read);
         // The computer started before the run did.
-        let report = Report::new(run(), Vec::new(), Some(at(-700)));
+        let report = Report::new(run(), Left::default(), Some(at(-700)));
         assert_eq!((report.cause, report.read), (Cause::Abnormal, false));
     }
 
@@ -351,7 +436,7 @@ mod tests {
 
     #[test]
     fn the_details_tell_the_run_and_the_panic() {
-        let report = Report::new(run(), vec![testing::panic(at(598))], None);
+        let report = Report::new(run(), panicked([testing::panic(at(598))]), None);
         let details = report.details();
         for line in [
             "- tern: 1.20261226.0 (0123abc)",
@@ -370,7 +455,7 @@ mod tests {
         let mut panic = testing::panic(at(598));
         panic.location = Some("한글/".repeat(200));
         panic.message = "&?#% ".repeat(400);
-        let report = Report::new(run(), vec![panic], None);
+        let report = Report::new(run(), panicked([panic]), None);
         let url = report.issue_url();
         assert!(url.starts_with("https://github.com/terndotdev/tern/issues/new?title="));
         assert!(url.len() <= 2083, "{}", url.len());

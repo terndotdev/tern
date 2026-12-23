@@ -19,10 +19,11 @@ use jiff::{SignedDuration, Timestamp};
 use sysinfo::System;
 
 use crate::memory::{Meter, Reading};
+use crate::native::{self, Images};
 use crate::panics::{self, Recorder};
 use crate::quit_signals;
 use crate::redact::Redactor;
-use crate::report::{Report, Run};
+use crate::report::{Left, Report, Run};
 use crate::screen::{Action, Page, Screen};
 use crate::store;
 
@@ -80,7 +81,7 @@ impl Session {
     pub fn begin(folder: &Path, build: Build, redactor: &Redactor) -> io::Result<Self> {
         make_folder(folder)?;
         let _gate = gate(folder)?;
-        let running = collect(folder, booted_at())?;
+        let running = collect(folder, booted_at(), redactor)?;
         let pid = std::process::id();
         let mut name = MARKER.to_owned();
         if running
@@ -127,9 +128,10 @@ impl Session {
         Ok(session)
     }
 
-    /// Follows the run until it ends: writes down each panic of the process,
-    /// reads its memory now and then, and takes the marker away when a signal
-    /// such as Ctrl-C ends it. Call it once, at launch.
+    /// Follows the run until it ends: writes down each panic of the process
+    /// and a crash of native code, reads its memory now and then, and takes the
+    /// marker away when a signal such as Ctrl-C ends it. Call it once, at
+    /// launch, on the main thread.
     pub fn watch(&self) {
         let recorder = self.0.recorder.clone();
         let before = panic::take_hook();
@@ -137,6 +139,9 @@ impl Session {
             before(info);
             recorder.hear(info);
         }));
+        if let Err(error) = native::watch(&crash_path(&self.0.marker)) {
+            eprintln!("tern does not hear crashes of native code: {error}");
+        }
         if let Err(error) = quit_signals::remove_on_quit(&self.0.marker) {
             eprintln!("tern does not hear the signals that end it: {error}");
         }
@@ -186,11 +191,15 @@ impl Session {
         if let Err(error) = ended {
             eprintln!("tern could not note that it quit: {error}");
         }
-        let _ = fs::remove_file(panics_path(&self.0.marker));
+        for beside in [panics_path(&self.0.marker), crash_path(&self.0.marker)] {
+            let _ = fs::remove_file(beside);
+        }
     }
 
     fn follow(&self) {
         let mut meter = Meter::new();
+        let mut images = Images::default();
+        images.refresh();
         let mut read_at = Instant::now();
         loop {
             // Dropped before the marker is written, so the window never waits
@@ -211,6 +220,7 @@ impl Session {
             }
             let reading = if read_at.elapsed() >= READ_EVERY {
                 read_at = Instant::now();
+                images.refresh();
                 meter.as_mut().and_then(Meter::read)
             } else {
                 None
@@ -268,6 +278,11 @@ fn panics_path(marker: &Path) -> PathBuf {
     marker.with_extension("panics")
 }
 
+/// Where a crash of native code in that run is written.
+fn crash_path(marker: &Path) -> PathBuf {
+    marker.with_extension("crash")
+}
+
 /// The reports' folder, which only its user can read.
 fn make_folder(folder: &Path) -> io::Result<()> {
     let mut builder = DirBuilder::new();
@@ -313,7 +328,11 @@ fn booted_at() -> Option<Timestamp> {
 
 /// Makes a report of each run in `folder` that is over, and says which markers
 /// belong to a tern still open.
-fn collect(folder: &Path, booted_at: Option<Timestamp>) -> io::Result<Vec<PathBuf>> {
+fn collect(
+    folder: &Path,
+    booted_at: Option<Timestamp>,
+    redactor: &Redactor,
+) -> io::Result<Vec<PathBuf>> {
     let mut running = Vec::new();
     for entry in fs::read_dir(folder)? {
         let marker = entry?.path();
@@ -336,18 +355,43 @@ fn collect(folder: &Path, booted_at: Option<Timestamp>) -> io::Result<Vec<PathBu
         file.read_to_end(&mut text)?;
         // Windows removes no file that is open.
         drop(file);
-        let panics = panics_path(&marker);
+        let (panics, crash) = (panics_path(&marker), crash_path(&marker));
         // One that holds no run, such as an empty one, tells nothing.
         let run = serde_json::Deserializer::from_slice(&text)
             .into_iter::<Run>()
             .next();
         if let Some(Ok(run)) = run {
-            store::add(folder, &Report::new(run, panics::read(&panics), booted_at))?;
+            let left = Left {
+                panics: panics::read(&panics),
+                crash: native::read(&crash, redactor),
+            };
+            store::add(folder, &Report::new(run, left, booted_at))?;
         }
-        let _ = fs::remove_file(panics);
+        for beside in [panics, crash] {
+            let _ = fs::remove_file(beside);
+        }
         fs::remove_file(marker)?;
     }
+    clear_leftovers(folder)?;
     Ok(running)
+}
+
+/// Removes what runs that a signal ended left beside their markers.
+fn clear_leftovers(folder: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        let beside = path
+            .extension()
+            .is_some_and(|kind| kind == "panics" || kind == "crash");
+        let name = path.file_stem().and_then(|name| name.to_str());
+        if beside
+            && name.is_some_and(|name| name.starts_with(MARKER))
+            && !path.with_extension("json").exists()
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -455,6 +499,46 @@ mod tests {
                 panics: vec![panic]
             }]
         );
+    }
+
+    #[test]
+    fn a_crash_of_native_code_is_the_cause() {
+        let folder = tempfile::tempdir().unwrap();
+        let session = begin(folder.path());
+        let marker = session.0.marker.clone();
+        let now = Timestamp::now().as_second();
+        let written = format!("at {now}\nname SIGBUS\nthread main\nframe 0x10 tern\n");
+        fs::write(crash_path(&marker), written).unwrap();
+        crash(session);
+        begin(folder.path()).end();
+        let reports = store::unread(folder.path());
+        let [report] = reports.as_slice() else {
+            panic!("{reports:?}");
+        };
+        let Cause::Crash { crash } = &report.cause else {
+            panic!("{report:?}");
+        };
+        assert_eq!(crash.name, "SIGBUS");
+        assert!(!crash_path(&marker).exists());
+    }
+
+    #[test]
+    fn what_a_signal_left_beside_a_marker_is_cleared_away() {
+        let folder = tempfile::tempdir().unwrap();
+        let open = begin(folder.path());
+        // SIGTERM removes the marker alone. The empty record says that native
+        // code did not crash.
+        let gone = marker_path(folder.path(), &format!("{MARKER}-1"));
+        let beside = [crash_path(&gone), panics_path(&gone)];
+        let of_the_open_one = crash_path(&open.0.marker);
+        for path in beside.iter().chain([&of_the_open_one]) {
+            fs::write(path, "").unwrap();
+        }
+        begin(folder.path()).end();
+        assert!(beside.iter().all(|path| !path.exists()));
+        assert!(of_the_open_one.exists());
+        assert_eq!(store::unread(folder.path()), []);
+        open.end();
     }
 
     #[test]

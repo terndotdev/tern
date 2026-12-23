@@ -30,10 +30,19 @@ tempfile = "3"
 [lints]
 workspace = true
 
-# Takes the marker of the run away when a signal ends tern.
+# Takes the marker of the run away when a signal ends tern, and hears the ones
+# of a crash.
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", default-features = false, features = ["signal"] }
 
-# The same for Ctrl-C and a console that closes.
+# The same for Ctrl-C and a console that closes, and for a crash's exception.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }

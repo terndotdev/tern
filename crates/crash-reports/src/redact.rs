@@ -80,11 +80,17 @@ impl Redactor {
     }
 
     pub fn text(&self, text: &str) -> String {
-        let text = match &self.home {
-            Some(home) => without_home(text, home),
-            None => text.to_owned(),
-        };
-        without_secrets(&without_url_details(&without_homes(&text)))
+        without_secrets(&without_url_details(&self.name(text)))
+    }
+
+    /// The name of a function, a library or a source file, which can be as
+    /// long as an id and holds nothing of the user's but where a home folder
+    /// is.
+    pub(crate) fn name(&self, name: &str) -> String {
+        match &self.home {
+            Some(home) => without_homes(&without_home(name, home)),
+            None => without_homes(name),
+        }
     }
 }
 

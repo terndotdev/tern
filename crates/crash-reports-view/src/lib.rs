@@ -180,7 +180,7 @@ fn open(folder: PathBuf, reports: Vec<Report>, window: &mut Window, cx: &mut App
 /// Why the run ended, for the user.
 fn reason(report: &Report, t: &Text) -> &'static str {
     match report.cause {
-        Cause::Panic { .. } => t.panicked,
+        Cause::Panic { .. } | Cause::Crash { .. } => t.failed,
         Cause::Abnormal | Cause::Restart if report.run.low_memory => t.low_memory,
         Cause::Abnormal => t.stopped,
         Cause::Restart => t.restarted,
