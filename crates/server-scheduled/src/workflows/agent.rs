@@ -1,0 +1,810 @@
+//! Agent steps: each is one turn of an agent in a regular thread of its own, which the step links
+//! to (`WorkflowEngine.ts`'s agent activity).
+//!
+//! - The step names a project, a provider instance and its model, the modes and a prompt
+//!   ([`AgentStep`]). Its thread starts through the same launch as a person's
+//!   (`Threads::launch_decoded`), which alone can name the workflow run a thread is for, so no
+//!   client can pass a thread of its own off as a step's. Lists leave the thread out, and it
+//!   opens from its run.
+//! - The thread and the turn are recorded on the step before anything is sent. The command and
+//!   the message are named for the run, the step and the attempt, so an attempt the server lost
+//!   sight of is found again by them: it is followed on when it was sent, and starts over when it
+//!   was not. A thread is never asked twice for one attempt.
+//! - The step's output is what the agent said last, with the thread, the run and the model it
+//!   came from. A provider's failure, a usage limit, a turn that takes too long or one a person
+//!   stops fails the step, which pauses the run and says why. The step stays with its provider,
+//!   account and model: nothing here picks another.
+//! - A retry goes on in the step's thread, with what the agent already did there. A thread whose
+//!   model or modes a person changed since is not used behind their back: the step fails and says
+//!   what differs.
+//! - Stopping a step stops the turn it asked for and nothing else of the thread, also when a
+//!   restart cut that turn and another continues it.
+
+mod turn;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+use tern_server_threads::threads::launch::{Launch, Strategy};
+use tern_server_threads::threads::{Answer, Threads};
+use tern_server_threads::turns::ids;
+use tern_server_threads::turns::intake::{Create, Limit, Message, WorkflowOrigin, model_selection};
+use tern_server_threads::turns::selection::selections_equal;
+
+use self::turn::{End, Turn, sentence};
+use super::engine::{Boxed, Executor, Recovery, StepCall, StepOutcome};
+use super::plan::{InputKind, PlanStep, Source};
+use super::store::{StoreError, WorkflowStore};
+use super::{StepKind, StepThread};
+use crate::{RUN_OUTCOME_WAIT, failure_message, outcome};
+
+/// The operation an agent step names.
+pub const OPERATION: &str = "agent";
+
+const PROJECT: &str = "projectId";
+const MODEL_SELECTION: &str = "modelSelection";
+const RUNTIME_MODE: &str = "runtimeMode";
+const INTERACTION_MODE: &str = "interactionMode";
+const PROMPT: &str = "prompt";
+const TIMEOUT_MINUTES: &str = "timeoutMinutes";
+
+/// How long the engine waits for a turn it stops. The turn is seen to its end after that too.
+const STOP_WAIT: Duration = Duration::from_secs(10);
+/// How long a turn being stopped is seen to its end, such as one a restart is yet to continue.
+const STOP_FOLLOWED: Duration = Duration::from_secs(10 * 60);
+/// How long to leave what was refused or could not be read before trying again.
+const TRY_AGAIN_AFTER: Duration = Duration::from_secs(1);
+
+const STOPPED: &str = "The workflow stopped this step.";
+
+/// What an agent step asks, and of which agent: each part from the run's inputs, an earlier
+/// step's output or the template.
+#[derive(Debug, Clone)]
+pub struct AgentStep {
+    pub project_id: Source,
+    /// The provider instance, the model and its options, as a thread names them.
+    pub model_selection: Source,
+    pub runtime_mode: Source,
+    pub interaction_mode: Source,
+    pub prompt: Source,
+    /// How long the agent may take, in minutes, waiting for its turn included; a day when `None`.
+    /// Counted anew when a restarted server follows the turn on.
+    pub timeout_minutes: Option<Source>,
+}
+
+impl AgentStep {
+    /// The plan's step `id` that asks it.
+    pub fn plan(self, id: &str) -> PlanStep {
+        let step = PlanStep::new(id, StepKind::Agent, OPERATION)
+            .input(PROJECT, InputKind::Text, self.project_id)
+            .input(MODEL_SELECTION, InputKind::Object, self.model_selection)
+            .input(RUNTIME_MODE, InputKind::Text, self.runtime_mode)
+            .input(INTERACTION_MODE, InputKind::Text, self.interaction_mode)
+            .input(PROMPT, InputKind::Text, self.prompt);
+        match self.timeout_minutes {
+            Some(minutes) => step.input(TIMEOUT_MINUTES, InputKind::Number, minutes),
+            None => step,
+        }
+    }
+}
+
+/// A step's inputs, read.
+#[derive(Debug, Clone)]
+struct Asked {
+    project_id: String,
+    model_selection: Value,
+    runtime_mode: String,
+    interaction_mode: String,
+    prompt: String,
+    timeout: Duration,
+}
+
+impl Asked {
+    fn read(input: &Map<String, Value>) -> Result<Self, String> {
+        let words = |name: &str| {
+            input
+                .get(name)
+                .and_then(Value::as_str)
+                .filter(|words| !words.trim().is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("its input {name} is empty."))
+        };
+        let model_selection = model_selection(input.get(MODEL_SELECTION)).map_err(|what| {
+            let what = what.map(|what| format!(": tern cannot read {what}"));
+            format!(
+                "its input {MODEL_SELECTION} names no provider and model{}.",
+                what.unwrap_or_default()
+            )
+        })?;
+        let timeout = match input.get(TIMEOUT_MINUTES) {
+            None => RUN_OUTCOME_WAIT,
+            Some(minutes) => minutes
+                .as_f64()
+                .filter(|minutes| *minutes > 0.0)
+                .and_then(|minutes| Duration::try_from_secs_f64(minutes * 60.0).ok())
+                .ok_or_else(|| {
+                    format!("its input {TIMEOUT_MINUTES} is {minutes}, which is no length of time.")
+                })?,
+        };
+        Ok(Self {
+            project_id: words(PROJECT)?,
+            model_selection,
+            runtime_mode: words(RUNTIME_MODE)?,
+            interaction_mode: words(INTERACTION_MODE)?,
+            prompt: words(PROMPT)?,
+            timeout,
+        })
+    }
+
+    fn instance(&self) -> &str {
+        self.model_selection["instanceId"]
+            .as_str()
+            .unwrap_or_default()
+    }
+}
+
+/// The turn an attempt asks for: its thread, and the id of the message that asks.
+#[derive(Debug, Clone, PartialEq)]
+struct OwnTurn {
+    thread_id: String,
+    message_id: String,
+}
+
+impl OwnTurn {
+    fn recorded(&self) -> StepThread {
+        StepThread {
+            thread_id: self.thread_id.clone(),
+            environment_id: None,
+            turn_id: Some(self.message_id.clone()),
+        }
+    }
+}
+
+/// The ids an attempt sends under, the same however often it is sent.
+fn command_id(call: &StepCall) -> String {
+    format!(
+        "command:workflow-step:{}:{}:{}",
+        call.run_id, call.step, call.attempt
+    )
+}
+
+fn message_id(call: &StepCall) -> String {
+    format!(
+        "message:workflow-step:{}:{}:{}",
+        call.run_id, call.step, call.attempt
+    )
+}
+
+/// How following a step's turn ended.
+enum Finished {
+    Ended(StepOutcome),
+    /// The agent never got the prompt, and why.
+    Unsent(&'static str),
+}
+
+/// Reads this server's environment id, which a step's thread names as where its run is.
+pub type EnvironmentId = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
+
+/// Performs agent steps in threads, and leaves every other operation to `others`.
+#[derive(Clone)]
+pub struct AgentSteps {
+    threads: Arc<Threads>,
+    store: Arc<WorkflowStore>,
+    environment_id: EnvironmentId,
+    others: Arc<dyn Executor>,
+}
+
+impl Executor for AgentSteps {
+    fn execute(&self, call: StepCall) -> Boxed<StepOutcome> {
+        if call.operation != OPERATION {
+            return self.others.execute(call);
+        }
+        let steps = self.clone();
+        Box::pin(async move { steps.work(call).await })
+    }
+
+    fn recover(&self, call: StepCall) -> Boxed<Recovery> {
+        if call.operation != OPERATION {
+            return self.others.recover(call);
+        }
+        let steps = self.clone();
+        Box::pin(async move { steps.find_again(call).await })
+    }
+
+    fn stop(&self, thread: StepThread) -> Boxed<()> {
+        let Some(message_id) = thread.turn_id else {
+            return Box::pin(async {});
+        };
+        let own = OwnTurn {
+            thread_id: thread.thread_id,
+            message_id,
+        };
+        let steps = self.clone();
+        Box::pin(async move { steps.stop_soon(own).await })
+    }
+}
+
+impl AgentSteps {
+    pub fn new(
+        threads: Arc<Threads>,
+        store: Arc<WorkflowStore>,
+        environment_id: EnvironmentId,
+        others: Arc<dyn Executor>,
+    ) -> Self {
+        Self {
+            threads,
+            store,
+            environment_id,
+            others,
+        }
+    }
+
+    /// Asks the agent and waits for its answer.
+    async fn work(self, call: StepCall) -> StepOutcome {
+        let asked = match Asked::read(&call.input) {
+            Ok(asked) => asked,
+            Err(reason) => return StepOutcome::Failed(reason),
+        };
+        let timeout = asked.timeout;
+        // The engine drops a step whose run is cancelled. Sending goes on, so it either finds the
+        // run cancelled before it sends or stops the turn it got.
+        let steps = self.clone();
+        let sent = tokio::spawn(async move { steps.send(&call, &asked).await }).await;
+        let own = match sent {
+            Ok(Ok(own)) => own,
+            Ok(Err(reason)) => return StepOutcome::Failed(reason),
+            Err(error) => {
+                tracing::error!(%error, "asking a workflow step's agent ended early");
+                return StepOutcome::Unknown(
+                    "tern had an internal error while it asked the agent.".to_owned(),
+                );
+            }
+        };
+        match self.follow(&own, timeout).await {
+            Finished::Ended(outcome) => outcome,
+            Finished::Unsent(reason) => StepOutcome::Failed(reason.to_owned()),
+        }
+    }
+
+    /// Goes on with an attempt the server lost sight of.
+    async fn find_again(self, call: StepCall) -> Recovery {
+        let asked = match Asked::read(&call.input) {
+            Ok(asked) => asked,
+            Err(reason) => return Recovery::Ended(StepOutcome::Failed(reason)),
+        };
+        // The step still links to the attempt before when the server stopped ahead of recording
+        // this one's thread, and nothing is sent before that.
+        let message_id = message_id(&call);
+        let own = match call.thread.as_ref() {
+            Some(thread) if thread.turn_id.as_deref() == Some(&message_id) => OwnTurn {
+                thread_id: thread.thread_id.clone(),
+                message_id,
+            },
+            _ => return Recovery::NotStarted,
+        };
+        match self.follow(&own, asked.timeout).await {
+            Finished::Ended(outcome) => Recovery::Ended(outcome),
+            Finished::Unsent(_) => Recovery::NotStarted,
+        }
+    }
+
+    /// Records the attempt's thread and turn, then asks for the turn: in the step's thread, or in
+    /// a new one. `Err` says why no turn is under way.
+    async fn send(&self, call: &StepCall, asked: &Asked) -> Result<OwnTurn, String> {
+        if let Some(what) = self.threads.unavailable(asked.instance()) {
+            return Err(format!(
+                "tern cannot run {what}. Check the provider in tern's settings; tern does not \
+                 choose another by itself."
+            ));
+        }
+        let existing = self.reusable(call, asked).await?;
+        let launches = existing.is_none();
+        let own = OwnTurn {
+            thread_id: existing.unwrap_or_else(|| ids::allocate_thread(&asked.project_id)),
+            message_id: message_id(call),
+        };
+        let (at, thread) = (call.clone(), own.recorded());
+        self.store
+            .blocking(move |store| store.step_thread(&at.run_id, &at.step, at.attempt, &thread))
+            .await
+            .map_err(|error| sentence(&error.to_string()))?;
+        let sent = if launches {
+            self.launch(call, asked, &own).await
+        } else {
+            self.ask_again(call, asked, &own).await
+        };
+        if let Err(reason) = sent {
+            self.take_back(call, &own).await;
+            return Err(reason);
+        }
+        // A run cancelled since its thread was recorded had no turn to stop yet.
+        let at = call.clone();
+        let running = self
+            .store
+            .blocking(move |store| store.step_running(&at.run_id, &at.step, at.attempt))
+            .await;
+        match running {
+            Ok(()) => Ok(own),
+            // Followed on: the engine drops the step if its run has ended.
+            Err(error @ (StoreError::Sqlite(_) | StoreError::Interrupted(_))) => {
+                tracing::warn!(
+                    %error,
+                    thread = own.thread_id,
+                    "could not tell whether a workflow step goes on"
+                );
+                Ok(own)
+            }
+            Err(error) => {
+                self.stop_soon(own).await;
+                Err(sentence(&error.to_string()))
+            }
+        }
+    }
+
+    /// What was asked for was refused: whatever of it is under way is stopped, and the step links
+    /// again to where it was before when it has no turn of its own to link to.
+    async fn take_back(&self, call: &StepCall, own: &OwnTurn) {
+        self.stop_soon(own.clone()).await;
+        if !matches!(self.read(own).await, Ok(Turn::Absent)) {
+            return;
+        }
+        let at = call.clone();
+        let taken_back = self
+            .store
+            .blocking(move |store| {
+                store.step_thread_taken_back(&at.run_id, &at.step, at.attempt, at.thread.as_ref())
+            })
+            .await;
+        // Left as it is, the step links to a thread that was never made, and a retry makes one.
+        if let Err(error) = taken_back {
+            tracing::debug!(
+                %error,
+                thread = own.thread_id,
+                "a workflow step still links to a thread it did not get"
+            );
+        }
+    }
+
+    /// The thread an earlier attempt worked in, when a retry can go on there: `None` when there is
+    /// none, or it was deleted or archived since. `Err` when a person changed what it runs on.
+    async fn reusable(&self, call: &StepCall, asked: &Asked) -> Result<Option<String>, String> {
+        let Some(thread) = &call.thread else {
+            return Ok(None);
+        };
+        let (db, thread_id) = (self.threads.db().clone(), thread.thread_id.clone());
+        let found = tokio::task::spawn_blocking(move || {
+            db.read(|transaction| {
+                tern_server_threads::threads::thread::read(transaction, &thread_id)
+            })
+        })
+        .await
+        .map_err(|error| sentence(&error.to_string()))?
+        .map_err(|error| format!("tern could not read the step's thread: {error}."))?;
+        let thread = match found {
+            None => return Ok(None),
+            Some(Ok(thread)) => thread,
+            Some(Err(_)) => {
+                return Err("tern cannot read the record of the step's thread.".to_owned());
+            }
+        };
+        if thread.deleted() || thread.archived() {
+            return Ok(None);
+        }
+        let selection = thread.get("modelSelection").unwrap_or(&Value::Null);
+        let mode = |key: &str| thread.text(key).unwrap_or_default().to_owned();
+        let mut changed = Vec::new();
+        if !selections_equal(selection, &asked.model_selection) {
+            changed.push(format!(
+                "it now uses {}, not {}",
+                shown(selection),
+                shown(&asked.model_selection)
+            ));
+        }
+        for (key, name, wanted) in [
+            (RUNTIME_MODE, "access", &asked.runtime_mode),
+            (INTERACTION_MODE, "mode", &asked.interaction_mode),
+        ] {
+            let now = mode(key);
+            if now != *wanted {
+                changed.push(format!("its {name} is now {now}, not {wanted}"));
+            }
+        }
+        if changed.is_empty() {
+            return Ok(Some(thread.id().to_owned()));
+        }
+        Err(format!(
+            "the step's thread was changed since: {}. Change it back in the thread first.",
+            changed.join(", and ")
+        ))
+    }
+
+    /// Starts the step's thread with its prompt.
+    async fn launch(&self, call: &StepCall, asked: &Asked, own: &OwnTurn) -> Result<(), String> {
+        let environment_id = self.environment_id.clone();
+        let environment_id = tokio::task::spawn_blocking(move || environment_id())
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|id| id)
+            .map_err(|error| format!("tern could not read this server's id: {error}."))?;
+        let run_id = call.run_id.clone();
+        let run = self
+            .store
+            .blocking(move |store| store.run(&run_id))
+            .await
+            .map_err(|error| sentence(&error.to_string()))?
+            .ok_or_else(|| "its run was deleted.".to_owned())?
+            .summary;
+        let strategy = Strategy::Root { branch: None };
+        let launch = Launch {
+            command_id: command_id(call),
+            project_id: asked.project_id.clone(),
+            thread_id: own.thread_id.clone(),
+            reuse: false,
+            limit: None,
+            message: Some(Message {
+                prepare: Some(strategy.encode()),
+                ..prompt(call, asked)
+            }),
+            strategy,
+            create: Create {
+                project_id: asked.project_id.clone(),
+                title: format!("{}: {}", run.title, call.step),
+                title_renamed: Some(true),
+                model_selection: asked.model_selection.clone(),
+                runtime_mode: asked.runtime_mode.clone(),
+                interaction_mode: asked.interaction_mode.clone(),
+                branch: Value::Null,
+                worktree_path: Value::Null,
+                created_by: "agent".to_owned(),
+                creation_source: "server".to_owned(),
+                tool_overrides: None,
+                link_origin: None,
+                workflow_run: Some(WorkflowOrigin {
+                    environment_id,
+                    run_id: call.run_id.clone(),
+                    workflow: run.workflow,
+                    step: call.step.clone(),
+                }),
+            },
+        };
+        accepted(self.threads.launch_decoded(launch, false).await).map_err(|reason| {
+            format!(
+                "tern could not start its thread on {}: {}",
+                shown(&asked.model_selection),
+                sentence(&reason)
+            )
+        })
+    }
+
+    /// Asks for the attempt's turn in the thread the step already has, after whatever runs there.
+    async fn ask_again(&self, call: &StepCall, asked: &Asked, own: &OwnTurn) -> Result<(), String> {
+        let message = prompt(call, asked);
+        let command = json!({
+            "type": "message.dispatch",
+            "commandId": command_id(call),
+            "threadId": own.thread_id,
+            "messageId": message.message_id,
+            "text": message.text,
+            "attachments": [],
+            "dispatchMode": { "type": "queue_after_active" },
+            "createdBy": message.created_by,
+            "creationSource": message.creation_source,
+        });
+        accepted(self.threads.dispatch(&command).await).map_err(|reason| {
+            format!(
+                "tern could not send the prompt to its thread: {}",
+                sentence(&reason)
+            )
+        })
+    }
+
+    /// Waits for the turn to end, for as long as it may take. One that takes longer is stopped.
+    async fn follow(&self, own: &OwnTurn, timeout: Duration) -> Finished {
+        let Ok(finished) = tokio::time::timeout(timeout, self.end(own)).await else {
+            self.stop_soon(own.clone()).await;
+            // It may have answered just in time.
+            if let Ok(Turn::Ended(End::Answered(answer))) = self.read(own).await {
+                return Finished::Ended(done(own, &answer));
+            }
+            let minutes = timeout.as_secs().div_ceil(60);
+            let unit = if minutes == 1 { "minute" } else { "minutes" };
+            return Finished::Ended(StepOutcome::Failed(format!(
+                "the agent did not finish in {minutes} {unit}, so tern stopped its turn."
+            )));
+        };
+        finished
+    }
+
+    async fn end(&self, own: &OwnTurn) -> Finished {
+        loop {
+            let (thread_id, message_id) = (own.thread_id.clone(), own.message_id.clone());
+            let turn = outcome::read_until(self.threads.db(), move |transaction| {
+                Ok(match turn::read(transaction, &thread_id, &message_id)? {
+                    Turn::Working { .. } | Turn::Continuing => None,
+                    turn => Some(turn),
+                })
+            })
+            .await;
+            match turn {
+                Ok(Some(Turn::Ended(End::Answered(answer)))) => {
+                    return Finished::Ended(done(own, &answer));
+                }
+                Ok(Some(Turn::Ended(End::Unsent(reason)))) => return Finished::Unsent(reason),
+                Ok(Some(Turn::Ended(End::Cut))) => {
+                    return Finished::Ended(StepOutcome::Unknown(
+                        "the server stopped while the agent worked, and its turn was not \
+                         continued."
+                            .to_owned(),
+                    ));
+                }
+                // A turn that a restart cut and that could not start again is queued once more
+                // just after it failed, in a write of its own.
+                Ok(Some(Turn::Ended(End::Failed(reason)))) => {
+                    tokio::time::sleep(TRY_AGAIN_AFTER).await;
+                    let goes_on = matches!(
+                        self.read(own).await,
+                        Ok(Turn::Working { .. } | Turn::Continuing)
+                    );
+                    if !goes_on {
+                        return Finished::Ended(StepOutcome::Failed(reason));
+                    }
+                }
+                // Left there, it would be sent whenever a person lets the queue go on, long after
+                // the run paused. It may have been let go on just now.
+                Ok(Some(Turn::Held { run })) => {
+                    if self.withdraw(own, &run).await {
+                        return Finished::Unsent(
+                            "its thread's queue was stopped before the agent got the prompt. \
+                             Let the queue go on in the thread first.",
+                        );
+                    }
+                    tokio::time::sleep(TRY_AGAIN_AFTER).await;
+                }
+                Ok(Some(_)) => {
+                    return Finished::Unsent("its thread never got the prompt.");
+                }
+                Ok(None) => {
+                    return Finished::Ended(StepOutcome::Unknown(
+                        "the server closed its database.".to_owned(),
+                    ));
+                }
+                Err(error) => {
+                    unread(own, &error);
+                    tokio::time::sleep(TRY_AGAIN_AFTER).await;
+                }
+            }
+        }
+    }
+
+    /// Where the turn stands now.
+    async fn read(&self, own: &OwnTurn) -> Result<Turn, String> {
+        let (db, own) = (self.threads.db().clone(), own.clone());
+        tokio::task::spawn_blocking(move || {
+            db.read(|transaction| turn::read(transaction, &own.thread_id, &own.message_id))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error: rusqlite::Error| error.to_string())
+    }
+
+    /// Takes the prompt out of the thread's queue. `false` when it is no longer in it.
+    async fn withdraw(&self, own: &OwnTurn, run: &str) -> bool {
+        let command = json!({
+            "type": "queued-run.cancel",
+            "commandId": format!("command:workflow-step-withdrawn:{}", uuid::Uuid::new_v4()),
+            "threadId": own.thread_id,
+            "runId": run,
+        });
+        let withdrawn = accepted(self.threads.dispatch(&command).await);
+        if let Err(reason) = &withdrawn {
+            tracing::debug!(%reason, run, "a workflow step's prompt left the queue by itself");
+        }
+        withdrawn.is_ok()
+    }
+
+    /// Stops the turn and waits for it to end for [`STOP_WAIT`]. It is seen to its end after that
+    /// too, and when the caller goes away.
+    async fn stop_soon(&self, own: OwnTurn) {
+        let steps = self.clone();
+        let stopping = tokio::spawn(async move {
+            let stopped = tokio::time::timeout(STOP_FOLLOWED, steps.stop_turn(&own)).await;
+            if stopped.is_err() {
+                tracing::warn!(
+                    thread = own.thread_id,
+                    "the turn of a stopped workflow step did not end"
+                );
+            }
+        });
+        let _ = tokio::time::timeout(STOP_WAIT, stopping).await;
+    }
+
+    /// Stops the turn wherever it stands, until nothing of it is left: a turn a restart cut is
+    /// stopped again once it is continued. Nothing else of the thread stops.
+    async fn stop_turn(&self, own: &OwnTurn) {
+        let mut changes = self.threads.db().changes();
+        let mut asked = HashSet::new();
+        loop {
+            changes.borrow_and_update();
+            let run = match self.read(own).await {
+                Ok(Turn::Absent | Turn::Ended(_)) => return,
+                Ok(Turn::Continuing) => None,
+                Ok(Turn::Held { run } | Turn::Working { run }) => Some(run),
+                Err(error) => {
+                    unread(own, &error);
+                    tokio::time::sleep(TRY_AGAIN_AFTER).await;
+                    continue;
+                }
+            };
+            if let Some(run) = run
+                && !asked.contains(&run)
+            {
+                match self.interrupt(own, &run).await {
+                    Ok(()) => {
+                        asked.insert(run);
+                    }
+                    // As while its thread's folder is being made ready.
+                    Err(reason) => {
+                        tracing::debug!(%reason, run, "could not stop a workflow step's turn yet");
+                        tokio::time::sleep(TRY_AGAIN_AFTER).await;
+                    }
+                }
+                continue;
+            }
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Stops one run, or takes it out of the queue; never the one that runs in its place.
+    async fn interrupt(&self, own: &OwnTurn, run: &str) -> Result<(), String> {
+        accepted(
+            self.threads
+                .interrupt_thread(
+                    &own.thread_id,
+                    format!("command:workflow-step-stopped:{}", uuid::Uuid::new_v4()),
+                    Some(run.to_owned()),
+                    STOPPED.to_owned(),
+                    false,
+                    Limit {
+                        runtime_mode: "full-access".to_owned(),
+                        interaction_mode: "default".to_owned(),
+                    },
+                )
+                .await,
+        )
+    }
+}
+
+/// The message that asks for the attempt's turn. The server sends it, and no one typed it.
+fn prompt(call: &StepCall, asked: &Asked) -> Message {
+    Message {
+        message_id: message_id(call),
+        text: asked.prompt.clone(),
+        attachments: Vec::new(),
+        created_by: "agent".to_owned(),
+        creation_source: "server".to_owned(),
+        prepare: None,
+        title_seed: None,
+        queue: false,
+        delivery_intent: None,
+        notification: None,
+        delegated_completion: None,
+        restart_continuation_of: None,
+        manual_continuation_of: None,
+        usage_limit_continuation_of: None,
+        usage_limit_recovery_request_id: None,
+        switch: None,
+        fork: None,
+        import: None,
+        fresh_context: false,
+        scheduled_task_id: None,
+        explicit_queue: false,
+        steer: None,
+        sender_thread_id: None,
+        explicit_steer: None,
+        context: None,
+        limit: None,
+    }
+}
+
+/// The answer of a command, or why it was refused: what caused the refusal, where the error names
+/// only the command or the part of it that failed.
+fn accepted(answer: Answer) -> Result<(), String> {
+    match answer {
+        Answer::Exit(Ok(_)) => Ok(()),
+        Answer::Exit(Err(error)) => {
+            let cause = &error["cause"]["cause"];
+            Err(cause
+                .as_str()
+                .or_else(|| cause["message"].as_str())
+                .map_or_else(|| failure_message(&error), str::to_owned))
+        }
+        Answer::Defect(defect) => Err(defect),
+    }
+}
+
+fn done(own: &OwnTurn, answer: &turn::Answer) -> StepOutcome {
+    StepOutcome::Done {
+        output: answer.output(&own.thread_id),
+        said: Some(answer.text.clone()),
+    }
+}
+
+/// A model selection as a person reads it.
+fn shown(selection: &Value) -> String {
+    let field = |key: &str| selection[key].as_str().unwrap_or("unknown").to_owned();
+    let options: Vec<String> = selection["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|option| {
+            let value = &option["value"];
+            let value = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            format!("{} {value}", option["id"].as_str().unwrap_or_default())
+        })
+        .collect();
+    let options = if options.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", options.join(", "))
+    };
+    format!("{} on {}{options}", field("model"), field("instanceId"))
+}
+
+fn unread(own: &OwnTurn, error: &str) {
+    tracing::warn!(
+        error,
+        thread = own.thread_id,
+        "could not read a workflow step's turn; tern tries again"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input() -> Map<String, Value> {
+        let input = json!({
+            "projectId": "p", "modelSelection": { "instanceId": "codex", "model": "gpt-5.4" },
+            "runtimeMode": "full-access", "interactionMode": "plan", "prompt": "Review it.",
+        });
+        input.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn a_step_may_take_a_day_unless_it_says_how_long() {
+        assert_eq!(Asked::read(&input()).unwrap().timeout, RUN_OUTCOME_WAIT);
+        let mut timed = input();
+        timed.insert(TIMEOUT_MINUTES.to_owned(), json!(1.5));
+        assert_eq!(
+            Asked::read(&timed).unwrap().timeout,
+            Duration::from_secs(90)
+        );
+        for minutes in [json!(0), json!(-1), json!(1e300)] {
+            timed.insert(TIMEOUT_MINUTES.to_owned(), minutes);
+            let refused = Asked::read(&timed).unwrap_err();
+            assert!(refused.contains("which is no length of time"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_step_without_a_prompt_or_a_model_says_which_input_is_missing() {
+        let mut silent = input();
+        silent.insert(PROMPT.to_owned(), json!("  "));
+        assert_eq!(
+            Asked::read(&silent).unwrap_err(),
+            "its input prompt is empty."
+        );
+        let mut unnamed = input();
+        unnamed.insert(MODEL_SELECTION.to_owned(), json!({ "model": "gpt-5.4" }));
+        assert_eq!(
+            Asked::read(&unnamed).unwrap_err(),
+            "its input modelSelection names no provider and model."
+        );
+    }
+}

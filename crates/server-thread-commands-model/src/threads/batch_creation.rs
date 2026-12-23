@@ -234,6 +234,7 @@ pub fn create(entry: &BatchEntry, selection: &BatchSelection, parent: &Thread) -
         creation_source: "mcp".into(),
         tool_overrides: parent.get("toolOverrides").cloned(),
         link_origin: parent.get("linkOrigin").cloned(),
+        workflow_run: None,
     }
 }
 

@@ -955,10 +955,13 @@ impl Workspace {
             if server.status != ConnectionStatus::Connected {
                 continue;
             }
+            let row = server.shell.threads.iter().find(|row| row.id == thread);
+            if row.is_some_and(|row| !LimitedRuns::resumed_after_switch(row)) {
+                continue;
+            }
             let held = if manual {
-                server.shell.threads.iter().any(|row| {
-                    row.id == thread
-                        && LimitedRuns::stopped_run(row) == Some(&run)
+                row.is_some_and(|row| {
+                    LimitedRuns::stopped_run(row) == Some(&run)
                         && homes.moves(row, server.config.as_ref())
                 })
             } else {

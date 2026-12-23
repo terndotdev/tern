@@ -12,12 +12,14 @@
 //!   up the runs a restart left unfinished from their checkpoints.
 //! - Branches run side by side, and [`pools`] limit how many steps work at once across every run:
 //!   a step without a place waits in line for one, which a restart keeps.
+//! - An agent step works in a regular thread of its own, which it links to ([`agent`]).
 //! - An ask step puts a question to a person, and the run waits for the answer, which a restart
 //!   keeps; [`questions`] lists, answers and withdraws them.
 //!
 //! Which record owns what, and how a run's records change over its life, follow upstream's
 //! `workflows/WorkflowStore.ts`. The operations are in [`store`].
 
+pub mod agent;
 pub mod engine;
 pub mod plan;
 pub mod pools;
@@ -201,7 +203,9 @@ pub struct StepThread {
     pub thread_id: String,
     /// The linked environment the thread is in; `None` for this server.
     pub environment_id: Option<String>,
-    /// The step's own turn, so cancelling the run stops that turn and not the whole thread.
+    /// The step's own turn, so cancelling the run stops that turn and not the whole thread: the id
+    /// of the message that asks for it, which is known before the turn starts and stays the same
+    /// when a restart cuts the turn and another continues it.
     pub turn_id: Option<String>,
 }
 

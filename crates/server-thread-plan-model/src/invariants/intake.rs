@@ -10,7 +10,7 @@ use super::{CASES, Draw};
 use crate::threads::plan::Refusal;
 use crate::turns::intake::{
     Create, INTERACTION_MODES, Limit, RUNTIME_MODES, RunSelection, ShownMessage, Steer, SteerFacts,
-    SteerMessage, UsageLimitFacts, create, model_switch_since, steer_mode,
+    SteerMessage, UsageLimitFacts, WorkflowOrigin, create, model_switch_since, steer_mode,
     usage_limit_continuation,
 };
 use crate::turns::selection::selections_equal;
@@ -71,6 +71,12 @@ fn invariant_create_refuses_existing_and_roundtrips_new() {
             creation_source: pick_str(&mut draw, &["web", "mobile", "mcp", "provider", "server"]),
             tool_overrides: pick_bool(&mut draw, 3).then(|| json!({ "disabled": ["a"] })),
             link_origin: pick_bool(&mut draw, 3).then(|| json!({ "kind": "github" })),
+            workflow_run: pick_bool(&mut draw, 3).then(|| WorkflowOrigin {
+                environment_id: "env".to_owned(),
+                run_id: format!("run-{}", draw.below(4)),
+                workflow: "second-opinion".to_owned(),
+                step: "review".to_owned(),
+            }),
         };
         let exists = pick_bool(&mut draw, 2);
         let result = create(
@@ -99,6 +105,18 @@ fn invariant_create_refuses_existing_and_roundtrips_new() {
             assert_eq!(
                 decoded.get("titleRenamed") == Some(&json!(true)),
                 input.title_renamed == Some(true)
+            );
+            // A thread is a workflow's step in its origin and its lineage alike, or in neither.
+            assert_eq!(
+                decoded.get("workflowRun").cloned(),
+                input.workflow_run.as_ref().map(|origin| json!({
+                    "environmentId": origin.environment_id, "runId": origin.run_id,
+                    "workflow": origin.workflow, "step": origin.step,
+                }))
+            );
+            assert_eq!(
+                decoded.get("lineage").unwrap()["workflowStep"] == true,
+                input.workflow_run.is_some()
             );
         }
     }

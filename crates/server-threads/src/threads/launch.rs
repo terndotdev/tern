@@ -309,8 +309,9 @@ fn decode_as(input: &Value, caller: Caller) -> Result<Launch, Undecoded> {
         what: what.to_owned(),
     };
     if caller == Caller::Agent {
-        // A link's origin and a workflow run come only with linked environments and workflows,
-        // which own mode does not have; `delegatedFrom` is kept only beside a link's origin.
+        // A link's origin comes only with linked environments, which own mode does not have, and
+        // `delegatedFrom` is kept only beside one. A workflow run is named only by the server's
+        // own workflows, in a `Launch` they build themselves (`Create::workflow_run`).
         if let Some(key) = object
             .keys()
             .find(|key| !AGENT_FIELDS.contains(&key.as_str()))
@@ -475,6 +476,7 @@ fn decode_as(input: &Value, caller: Caller) -> Result<Launch, Undecoded> {
             creation_source,
             tool_overrides,
             link_origin: None,
+            workflow_run: None,
         },
         message,
         limit,
@@ -803,8 +805,16 @@ impl Threads {
         }
     }
 
+    /// What keeps the server from running turns on the provider `instance` now, as in "a turn on
+    /// the disabled provider codex"; `None` when nothing does. For a caller that says so in its
+    /// own words before it launches.
+    pub fn unavailable(&self, instance: &str) -> Option<String> {
+        intake::Providers::driver(self.turns.as_ref(), instance).err()
+    }
+
     /// A decoded launch, as `ThreadLaunchService.launch` runs it for the server's own callers
-    /// too (a scheduled task's run). `check_base` runs `checkWorktreeBase` first, as `ws.ts`
+    /// too: a scheduled task's run, and a workflow's agent step, whose launch alone names the run
+    /// it is for (`Create::workflow_run`). `check_base` runs `checkWorktreeBase` first, as `ws.ts`
     /// does.
     pub fn launch_decoded(
         self: &Arc<Self>,
@@ -1396,20 +1406,40 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_launch_refuses_what_needs_links_workflows_or_results() {
-        for (key, value) in [
-            ("linkOrigin", json!({ "environmentId": "e" })),
-            ("workflowRun", json!({ "runId": "w" })),
-        ] {
-            let mut agent = input();
-            agent["createdBy"] = json!("agent");
-            agent["creationSource"] = json!("mcp");
-            agent[key] = value;
-            assert!(matches!(
-                decode_agent(&agent),
-                Err(Undecoded::NotApplied { .. })
-            ));
-        }
+    fn a_launch_a_client_or_an_agent_sends_never_names_a_workflow_run() {
+        let origin = json!({
+            "environmentId": "e", "runId": "w", "workflow": "second-opinion", "step": "review",
+        });
+        // What a client sends beyond the schema is left out, as with a link's origin.
+        let mut client = input();
+        client["workflowRun"] = origin.clone();
+        client["lineage"] = json!({ "workflowStep": true });
+        client["create"] = json!({ "workflowRun": origin });
+        let launch = decode(&client).unwrap();
+        assert_eq!(launch.create.workflow_run, None);
+        assert_eq!(launch.create.link_origin, None);
+        // An agent's launch is refused whole.
+        let mut agent = input();
+        agent["createdBy"] = json!("agent");
+        agent["creationSource"] = json!("mcp");
+        assert_eq!(decode_agent(&agent).unwrap().create.workflow_run, None);
+        agent["workflowRun"] = origin;
+        assert!(matches!(
+            decode_agent(&agent),
+            Err(Undecoded::NotApplied { what, .. }) if what.contains("workflowRun")
+        ));
+    }
+
+    #[test]
+    fn an_agent_launch_refuses_what_needs_links_or_results() {
+        let mut agent = input();
+        agent["createdBy"] = json!("agent");
+        agent["creationSource"] = json!("mcp");
+        agent["linkOrigin"] = json!({ "environmentId": "e" });
+        assert!(matches!(
+            decode_agent(&agent),
+            Err(Undecoded::NotApplied { .. })
+        ));
         let mut result = input();
         result["createdBy"] = json!("agent");
         result["creationSource"] = json!("mcp");
