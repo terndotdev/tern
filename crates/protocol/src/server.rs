@@ -99,6 +99,12 @@ impl ServerConfig {
             .as_ref()
             .is_some_and(|environment| environment.capabilities.custom_hooks)
     }
+
+    pub fn supports_workflows(&self) -> bool {
+        self.environment
+            .as_ref()
+            .is_some_and(|environment| environment.capabilities.workflows)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -151,6 +157,9 @@ pub struct EnvironmentCapabilities {
     /// its settings) and hands them to its agents.
     #[serde(default)]
     pub custom_hooks: bool,
+    /// Whether it runs workflows and answers their methods (`crate::workflow`).
+    #[serde(default)]
+    pub workflows: bool,
 }
 
 /// The server's settings. Only the ones tern shows are here.

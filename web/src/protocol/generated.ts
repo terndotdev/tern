@@ -133,6 +133,15 @@ export type ProtocolMethods = {
   "vcs.refreshStatus": { input: vcs$StatusInput; result: vcs$VcsStatus; };
   "vcs.switchRef": { input: vcs$SwitchRefInput; result: vcs$SwitchRefResult; };
   "workBoard.issues": { input: work_board$WorkBoardIssuesInput; result: work_board$WorkBoardIssues | work_board$WorkBoardIssuesFailure; };
+  "workflows.answer": { input: workflow$WorkflowAnswerInput; result: workflow$WorkflowDecision; };
+  "workflows.cancel": { input: workflow$WorkflowCancelInput; result: void; };
+  "workflows.history": { input: workflow$WorkflowHistoryInput; result: workflow$WorkflowHistoryPage; };
+  "workflows.plan": { input: workflow$WorkflowPlanInput; result: workflow$WorkflowPlan; };
+  "workflows.resume": { input: workflow$WorkflowRunRef; result: workflow$WorkflowResumeResult; };
+  "workflows.start": { input: workflow$WorkflowStartInput; result: workflow$WorkflowStartResult; };
+  "workflows.subscribe": { input: void; result: workflow$WorkflowRunsSnapshot; };
+  "workflows.subscribeRun": { input: workflow$WorkflowRunRef; result: workflow$WorkflowRunDetail; };
+  "workflows.withdraw": { input: workflow$WorkflowWithdrawInput; result: workflow$WorkflowDecision; };
 };
 
 export type activity$AppState = "active" | "background";
@@ -587,6 +596,8 @@ export type ids$RuntimeRequestId = string;
 export type ids$ScheduledTaskId = string;
 export type ids$ThreadId = string;
 export type ids$TurnItemId = string;
+export type ids$WorkflowQuestionId = string;
+export type ids$WorkflowRunId = string;
 
 export type issue_list$IssueComment = {
   "id": string;
@@ -1315,6 +1326,7 @@ export type server$EnvironmentCapabilities = {
   "usageModelAliases"?: boolean;
   "customSkills"?: boolean;
   "customHooks"?: boolean;
+  "workflows"?: boolean;
 };
 export type server$EnvironmentDescriptor = {
   "environmentId": string;
@@ -2276,3 +2288,153 @@ export type work_board$WorkBoardIssues = {
 };
 export type work_board$WorkBoardIssuesFailure = { "reason": work_board$IssuesFailureReason; "message"?: string; };
 export type work_board$WorkBoardIssuesInput = { "projectId": ids$ProjectId; };
+
+export type workflow$WorkflowAnswerInput = {
+  "runId": ids$WorkflowRunId;
+  "name": string;
+  "questionId": ids$WorkflowQuestionId;
+  "choice": string;
+  "reason"?: string;
+};
+export type workflow$WorkflowCancelInput = {
+  "runId": ids$WorkflowRunId;
+  "question"?: workflow$WorkflowQuestionRef;
+};
+export type workflow$WorkflowChoice = {
+  "value": string;
+  "description": string | null;
+  "requireReason": boolean;
+};
+export type workflow$WorkflowDecision = {
+  "outcome": workflow$WorkflowDecisionOutcome;
+  "choice": string | null;
+  "reason": string | null;
+  "by": string | null;
+  "at": string;
+};
+export type workflow$WorkflowDecisionOutcome = "answered" | "withdrawn" | "expired" | "unknown";
+export type workflow$WorkflowErrorReason = "off" | "invalid" | "not_found" | "ended" | "stale" | "decided" | "failed" | "unknown";
+export type workflow$WorkflowHistoryCursor = { "endedAt": string; "runId": ids$WorkflowRunId; };
+export type workflow$WorkflowHistoryInput = { "before"?: workflow$WorkflowHistoryCursor; };
+export type workflow$WorkflowHistoryPage = {
+  "revision": number;
+  "runs": Array<workflow$WorkflowRun>;
+  "next": workflow$WorkflowHistoryCursor | null;
+};
+export type workflow$WorkflowPath = {
+  "when": string | null;
+  "steps": Array<string>;
+  "ends": workflow$WorkflowRunStatus | null;
+};
+export type workflow$WorkflowPlan = {
+  "start": Array<string>;
+  "steps": Array<workflow$WorkflowPlanStep>;
+};
+export type workflow$WorkflowPlanInput = {
+  "workflow": string;
+  "version": number;
+  "input": Record<string, JsonValue>;
+};
+export type workflow$WorkflowPlanQuestion = {
+  "title": string | null;
+  "choices": Array<workflow$WorkflowChoice>;
+};
+export type workflow$WorkflowPlanStep = {
+  "name": string;
+  "kind": workflow$WorkflowStepKind;
+  "modelSelection": shell$ModelSelection | null;
+  "question": workflow$WorkflowPlanQuestion | null;
+  "next": Array<workflow$WorkflowPath>;
+};
+export type workflow$WorkflowQuestion = {
+  "runId": ids$WorkflowRunId;
+  "name": string;
+  "questionId": ids$WorkflowQuestionId;
+  "title": string;
+  "text": string | null;
+  "choices": Array<workflow$WorkflowChoice>;
+  "references": Array<workflow$WorkflowReference>;
+  "askedAt": string;
+  "deadline": string | null;
+};
+export type workflow$WorkflowQuestionRef = { "name": string; "questionId": ids$WorkflowQuestionId; };
+export type workflow$WorkflowReference = { "step": string; "thread": workflow$WorkflowThread | null; };
+export type workflow$WorkflowRequestError = {
+  "_tag": "WorkflowRequestError";
+  "message": string;
+  "reason": workflow$WorkflowErrorReason;
+  "decision"?: workflow$WorkflowDecision;
+};
+export type workflow$WorkflowResumeResult = { "resumed": boolean; };
+export type workflow$WorkflowRun = {
+  "runId": ids$WorkflowRunId;
+  "workflow": string;
+  "version": number;
+  "title": string;
+  "subject": workflow$WorkflowRunSubject | null;
+  "status": workflow$WorkflowRunStatus;
+  "detail": string | null;
+  "waitsOn": workflow$WorkflowWait | null;
+  "currentSteps": Array<string>;
+  "pauses": number;
+  "retired": boolean;
+  "resumesAt": string | null;
+  "startedAt": string;
+  "updatedAt": string;
+  "endedAt": string | null;
+};
+export type workflow$WorkflowRunDetail = {
+  "revision": number;
+  "run": workflow$WorkflowRun;
+  "plan": workflow$WorkflowPlan | null;
+  "steps": Array<workflow$WorkflowStep>;
+  "result": JsonValue | null;
+};
+export type workflow$WorkflowRunRef = { "runId": ids$WorkflowRunId; };
+export type workflow$WorkflowRunStatus = "running" | "waiting" | "paused" | "completed" | "stopped" | "skipped" | "cancelled" | "unknown";
+export type workflow$WorkflowRunSubject = {
+  "kind": string;
+  "key": string;
+  "title": string;
+  "url": string | null;
+};
+export type workflow$WorkflowRunsSnapshot = {
+  "revision": number;
+  "workflows": Array<workflow$WorkflowTemplate>;
+  "runs": Array<workflow$WorkflowRun>;
+  "history": workflow$WorkflowHistoryCursor | null;
+  "questions": Array<workflow$WorkflowQuestion>;
+};
+export type workflow$WorkflowStartInput = {
+  "workflow": string;
+  "version": number;
+  "input": Record<string, JsonValue>;
+  "idempotencyKey": string;
+  "title"?: string;
+};
+export type workflow$WorkflowStartResult = { "runId": ids$WorkflowRunId; "started": boolean; };
+export type workflow$WorkflowStep = {
+  "name": string;
+  "kind": workflow$WorkflowStepKind;
+  "status": workflow$WorkflowStepStatus;
+  "attempts": number;
+  "detail": string | null;
+  "ahead": number | null;
+  "thread": workflow$WorkflowThread | null;
+  "result": JsonValue | null;
+  "said": string | null;
+  "decision": workflow$WorkflowDecision | null;
+  "startedAt": string;
+  "endedAt": string | null;
+};
+export type workflow$WorkflowStepKind = "step" | "wait" | "agent" | "ask" | "sleep" | "queue" | "unknown";
+export type workflow$WorkflowStepStatus = "queued" | "running" | "completed" | "failed" | "interrupted" | "unknown";
+export type workflow$WorkflowTemplate = { "name": string; "version": number; };
+export type workflow$WorkflowThread = { "threadId": ids$ThreadId; "environmentId": string | null; };
+export type workflow$WorkflowWait = "question" | "agent" | "queue" | "unknown";
+export type workflow$WorkflowWithdrawInput = {
+  "runId": ids$WorkflowRunId;
+  "name": string;
+  "questionId": ids$WorkflowQuestionId;
+  "reason"?: string;
+};
