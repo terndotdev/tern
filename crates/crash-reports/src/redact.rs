@@ -35,19 +35,24 @@ const SECRET_STARTS: [&str; 17] = [
     "lin_api_",
 ];
 
-/// Names whose value is a secret.
-const SECRET_NAMES: [&str; 10] = [
+/// Names whose value is a secret, without the `_` or `-` they may have.
+const SECRET_NAMES: [&str; 12] = [
     "token",
     "secret",
     "passw",
+    "passphrase",
+    "passcode",
+    "pwd",
     "authorization",
     "apikey",
-    "api_key",
-    "api-key",
+    "accesskey",
+    "privatekey",
     "cookie",
     "credential",
-    "private_key",
 ];
+
+/// How the files a backtrace names end, such as `token.rs:12`.
+const SOURCES: [&str; 8] = [".rs", ".c", ".cc", ".cpp", ".h", ".m", ".mm", ".s"];
 
 /// A run of letters and digits at least this long is taken for a key, an id
 /// or a digest. The hashes Rust ends a symbol with are shorter.
@@ -142,10 +147,13 @@ fn without_drive(before: &str) -> &str {
 /// so it goes on to the next separator when the line has one.
 fn user_name_len(rest: &str) -> usize {
     let stop = rest
-        .find([
-            '/', '\\', '\n', '\r', '"', '\'', '`', ':', '<', '>', '|', '*', '?',
-        ])
-        .unwrap_or(rest.len());
+        .char_indices()
+        .find(|&(at, c)| match c {
+            // A quote ends the path, but `O'Brien` is a name.
+            '\'' => !rest[at + 1..].starts_with(char::is_alphanumeric),
+            _ => "/\\\n\r\"`:<>|*?".contains(c),
+        })
+        .map_or(rest.len(), |(at, _)| at);
     if rest[stop..].starts_with(['/', '\\']) {
         stop
     } else {
@@ -153,8 +161,8 @@ fn user_name_len(rest: &str) -> usize {
     }
 }
 
-/// `text` with each URL down to its scheme, host and path: a user's name and
-/// password go before the host, and keys and tokens go in the query.
+/// `text` with each URL down to its scheme and host: a user's name and
+/// password go before the host, and keys and tokens in the path and the query.
 fn without_url_details(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut rest = text;
@@ -165,62 +173,100 @@ fn without_url_details(text: &str) -> String {
             .find(|c: char| c.is_whitespace() || "\"'`<>()".contains(c))
             .unwrap_or(after.len());
         let (url, after) = after.split_at(end);
-        let host = url.find(['/', '?', '#']).unwrap_or(url.len());
-        let url = match url[..host].rfind('@') {
-            Some(at) => &url[at + 1..],
-            None => url,
-        };
-        match url.find(['?', '#']) {
-            Some(details) => {
-                kept.push_str(&url[..=details]);
+        let (server, details) = url.split_at(url.find(['/', '?', '#']).unwrap_or(url.len()));
+        let host = server.rsplit('@').next().unwrap_or(server);
+        // A password that was not encoded can hold a `/`, and then the host is
+        // not where it seems.
+        if is_host(host) && !details.contains('@') {
+            kept.push_str(host);
+            if details.len() > 1 {
+                kept.push('/');
                 kept.push_str(HIDDEN);
+            } else {
+                kept.push_str(details);
             }
-            None => kept.push_str(url),
+        } else {
+            kept.push_str(HIDDEN);
         }
         rest = after;
     }
     kept + rest
 }
 
-/// `text` with each word that is a secret, or the value of a name that holds
-/// one, hidden.
+/// Whether `text` is a host's name or address, with its port if it has one.
+fn is_host(text: &str) -> bool {
+    let (name, port) = text.split_once(':').unwrap_or((text, ""));
+    port.bytes().all(|byte| byte.is_ascii_digit())
+        && name
+            .chars()
+            // `~` stands for a home folder in a `file:` URL.
+            .all(|c| c.is_alphanumeric() || "-_.~".contains(c))
+}
+
+/// `text` with each word that is a secret hidden, up to the first secret that
+/// a name or a scheme leads to.
 fn without_secrets(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
-    // The next word is a secret's value.
-    let mut value = false;
     let mut rest = text;
     while !rest.is_empty() {
-        let end = rest.find(ends_word).unwrap_or(rest.len());
-        let (word, after) = rest.split_at(end);
+        let (word, after) = rest.split_at(rest.find(ends_word).unwrap_or(rest.len()));
         let lower = word.to_ascii_lowercase();
-        let scheme = lower == "bearer" || (value && lower == "basic");
-        if word.is_empty() || scheme {
-            kept.push_str(word);
-        } else if value || is_secret(word, &lower) {
-            kept.push_str(HIDDEN);
-            value = false;
+        kept.push_str(if is_secret(word, &lower) {
+            HIDDEN
         } else {
-            kept.push_str(word);
+            word
+        });
+        // It can hold spaces, quotes and line breaks, so where it ends cannot
+        // be told and nothing after it is kept.
+        if let Some(at) = secret_after(&lower, after) {
+            return kept + &after[..at] + HIDDEN;
         }
         let mut next = after.chars();
-        let ended_by = next.next();
-        kept.extend(ended_by);
+        kept.extend(next.next());
         rest = next.as_str();
-        // `token=` and `token: ` name a value. `token::` is a path in Rust, and
-        // `token.rs:12` a line of a file.
-        let names_value = match ended_by {
-            Some('=') => true,
-            Some(':') => !rest.starts_with(':') && !word.ends_with(".rs"),
-            // `"token": `
-            Some('"' | '\'') => rest.starts_with(':') || rest.starts_with('='),
-            _ => false,
-        };
-        value |= scheme || (names_value && SECRET_NAMES.iter().any(|name| lower.contains(name)));
-        if ended_by == Some('\n') {
-            value = false;
-        }
     }
     kept
+}
+
+/// Where in `after` the secret starts that `word`, in lowercase, leads to:
+/// `token=`, `"token": `, `("token", `, `--token `, `Bearer ` and the first
+/// line of a private key do.
+fn secret_after(word: &str, after: &str) -> Option<usize> {
+    let past = |from: usize, skipped: &str| {
+        after[from..]
+            .find(|c: char| !skipped.contains(c))
+            .map(|at| from + at)
+    };
+    if word.starts_with("-----begin") {
+        return past(0, "");
+    }
+    let bearer = word == "bearer";
+    let name = word.replace(['_', '-'], "");
+    // "api key: " ends in a word that says little by itself.
+    let named = name == "key" || SECRET_NAMES.iter().any(|secret| name.contains(secret));
+    if !bearer && !named {
+        return None;
+    }
+    // The quote that closes the name, escaped in a string within another.
+    let quoted = past(0, "\\\"'`")?;
+    // `env["TOKEN"] = `
+    let closed = past(quoted, "]")?;
+    let spaced = past(closed, " \t")?;
+    let leads = match after[spaced..].chars().next()? {
+        '=' => true,
+        // `token::` is a path in Rust, and `token.rs:12` a line of a file.
+        ':' => !after[spaced..].starts_with("::") && !SOURCES.iter().any(|end| word.ends_with(end)),
+        // Not `Box<[Token], Global>` in a backtrace.
+        ',' => quoted > 0 && closed == quoted,
+        _ => false,
+    };
+    if leads {
+        past(spaced + 1, " \t")
+    } else if (bearer || word.starts_with('-')) && spaced > closed {
+        Some(spaced)
+    } else {
+        None
+    }
 }
 
 fn ends_word(c: char) -> bool {
@@ -261,7 +307,9 @@ mod tests {
             (r"c:/users/Jo/tern", "~/tern"),
             (r#""C:\\Users\\Jo Kim\\tern""#, r#""~\\tern""#),
             ("no such folder: /Users/jo", "no such folder: ~"),
-            ("file:///Users/jo/a.html", "file://~/a.html"),
+            ("file:///Users/jo/a.html", "file://~/[redacted]"),
+            (r"D:\Users\Jo O'Brien\tern", r"~\tern"),
+            ("in '/Users/jo'", "in '~'"),
         ] {
             assert_eq!(redact(path), shown, "{path}");
         }
@@ -282,25 +330,67 @@ mod tests {
         for (text, shown) in [
             ("key sk-ant-REDACTED!", "key [redacted]"),
             ("ghp_fakefakefakefake", "[redacted]"),
-            (
-                "Authorization: Bearer abc.def",
-                "Authorization: Bearer [redacted]",
-            ),
-            ("authorization=Basic am86", "authorization=Basic [redacted]"),
-            (
-                r#"{"accessToken": "abc", "n": 1}"#,
-                r#"{"accessToken": "[redacted]", "n": 1}"#,
-            ),
-            ("password=hunter2 next", "password=[redacted] next"),
             ("jo@example.com", "[redacted]"),
             (
                 "thread 0a1b2c3d-0000-4000-8000-0a1b2c3d4e5f gone",
                 "thread [redacted] gone",
             ),
+        ] {
+            assert_eq!(redact(text), shown, "{text}");
+        }
+    }
+
+    #[test]
+    fn nothing_after_the_name_of_a_secret_is_kept() {
+        for (text, shown) in [
+            ("password=first/second third", "password=[redacted]"),
+            ("API key: first second", "API key: [redacted]"),
+            (
+                r#"{"n": 1, "password": "first second", "m": 2}"#,
+                r#"{"n": 1, "password": [redacted]"#,
+            ),
+            (
+                r#""{\"access_token\": \"first\"}""#,
+                r#""{\"access_token\": [redacted]"#,
+            ),
+            (
+                "Login { secret: Some(\n    \"first\",\n) }",
+                "Login { secret: [redacted]",
+            ),
+            (
+                r#"[("x-api-key", "first")]"#,
+                r#"[("x-api-key", [redacted]"#,
+            ),
+            (r#"env["TOKEN"] = "first""#, r#"env["TOKEN"] = [redacted]"#),
+            ("tern --token first/second", "tern --token [redacted]"),
+            ("Authorization: Basic am86/9=", "Authorization: [redacted]"),
+            ("sent Bearer first/second", "sent Bearer [redacted]"),
+            (
+                "-----BEGIN PRIVATE KEY-----\nfirst/second",
+                "-----BEGIN[redacted]",
+            ),
+        ] {
+            assert_eq!(redact(text), shown, "{text}");
+        }
+        for text in ["no token", "the token:", "a token of 3 bytes"] {
+            assert_eq!(redact(text), text);
+        }
+    }
+
+    #[test]
+    fn a_url_keeps_only_its_host() {
+        for (text, shown) in [
             (
                 "https://jo:pw@example.com/a?token=x&b=1 failed",
-                "https://example.com/a?[redacted] failed",
+                "https://example.com/[redacted] failed",
             ),
+            (
+                "https://hooks.example.com/services/T0/first",
+                "https://hooks.example.com/[redacted]",
+            ),
+            ("https://jo:first/second@example.com/", "https://[redacted]"),
+            ("https://jo:first?second@example.com", "https://[redacted]"),
+            ("ws://127.0.0.1:3773/", "ws://127.0.0.1:3773/"),
         ] {
             assert_eq!(redact(text), shown, "{text}");
         }
@@ -309,7 +399,9 @@ mod tests {
     #[test]
     fn a_backtrace_keeps_its_symbols() {
         let frames = "   3: tern_core::token::Token::parse::h0123456789abcdef\n             \
-                      at ./crates/server-thread-commands-model/src/token.rs:12:5\n   \
+                      at ./crates/server-thread-commands-model/src/token.rs:12:5\n             \
+                      at ./vendor/cookie.c:33:1\n   \
+                      5: drop<alloc::boxed::Box<[tern_core::Token], alloc::alloc::Global>>\n   \
                       4: <alloc::boxed::Box<F,A> as core::ops::function::FnOnce<Args>>::call_once\n";
         assert_eq!(redact(frames), frames);
     }
