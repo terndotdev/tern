@@ -19,6 +19,10 @@ use tern_protocol::workflow::{
 use crate::workflows::older::OlderPage;
 use crate::workflows::state::Workflows;
 
+mod shapes;
+
+pub use shapes::{branching_run, joined_run, sequential_run};
+
 /// The project the fake tasks and workflow runs are in.
 pub const PROJECT: &str = "project-1";
 
@@ -262,7 +266,7 @@ pub fn load_older_workflow_runs(workflows: &mut Workflows, now: Timestamp) {
 
 /// One of [`workflow_runs`] with its plan and steps. `None` for a run that is
 /// not among them.
-fn workflow_run_detail(id: &WorkflowRunId, now: Timestamp) -> Option<WorkflowRunDetail> {
+pub fn workflow_run_detail(id: &WorkflowRunId, now: Timestamp) -> Option<WorkflowRunDetail> {
     let iso = |minutes: i64| (now + minutes.minutes()).to_string();
     let runs = workflow_runs(now);
     let run = runs.runs.into_iter().find(|run| run.run_id == *id)?;
