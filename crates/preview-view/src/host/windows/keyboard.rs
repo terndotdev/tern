@@ -9,7 +9,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW, ToUnicode, VK_RMENU, VK_SHIFT,
+    GetKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW, ToUnicode, VIRTUAL_KEY, VK_CONTROL, VK_LWIN,
+    VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT,
 };
 
 pub(super) fn attach(
@@ -36,16 +37,18 @@ pub(super) fn attach(
                 args.VirtualKey(&mut vk)?;
                 let mut status = Default::default();
                 args.PhysicalKeyStatus(&mut status)?;
+                // The child window receives the modifier events. Sample the
+                // native input state before entering GPUI.
+                let down = |key: VIRTUAL_KEY| GetKeyState(key.0.into()) < 0;
+                let modifiers = native_modifiers(down);
+                if !shortcut_candidate(vk, modifiers, down(VK_RMENU)) {
+                    return Ok(());
+                }
                 // The callback must mark handled before returning. GPUI actions
                 // run on its executor afterward, since WebView2 can reject
                 // calls made while this synchronous native callback is active.
                 let handled = window
                     .update(|window, cx| {
-                        let modifiers = window.modifiers();
-                        let right_alt = GetKeyState(VK_RMENU.0.into()) < 0;
-                        if !shortcut_candidate(vk, modifiers, right_alt) {
-                            return false;
-                        }
                         let Some(key) = keystroke(vk, status.ScanCode, modifiers) else {
                             return false;
                         };
@@ -80,6 +83,16 @@ pub(super) fn attach(
     Ok(())
 }
 
+fn native_modifiers(down: impl Fn(VIRTUAL_KEY) -> bool) -> Modifiers {
+    Modifiers {
+        control: down(VK_CONTROL),
+        alt: down(VK_MENU),
+        shift: down(VK_SHIFT),
+        platform: down(VK_LWIN) || down(VK_RWIN),
+        function: false,
+    }
+}
+
 fn handled_by_app(window: &Window, cx: &mut App, key: &Keystroke) -> bool {
     if crate::panel::is_browser_chord(key) {
         return true;
@@ -98,7 +111,20 @@ fn shortcut_candidate(vk: u32, modifiers: Modifiers, right_alt: bool) -> bool {
     // right Alt with the synthetic Ctrl modifier in Windows.
     !matches!(vk, 0xe5 | 0xe7)
         && !(right_alt && modifiers.control && modifiers.alt)
+        && !web_editing_key(vk, modifiers)
         && (modifiers.control || modifiers.alt || modifiers.platform || (0x70..=0x87).contains(&vk))
+}
+
+fn web_editing_key(vk: u32, modifiers: Modifiers) -> bool {
+    if modifiers.alt || modifiers.platform || !modifiers.control {
+        return false;
+    }
+    // Clipboard, select all, undo and redo belong to the web page while it
+    // has native focus. Use VK codes so this matches Windows editing keys.
+    if modifiers.shift {
+        return matches!(vk, 0x56 | 0x5a);
+    }
+    matches!(vk, 0x2d | 0x41 | 0x43 | 0x56 | 0x58 | 0x59 | 0x5a)
 }
 
 fn keystroke(vk: u32, scan: u32, mut modifiers: Modifiers) -> Option<Keystroke> {
@@ -186,6 +212,13 @@ mod tests {
                 assert!(claimed("ctrl-shift-q", cx));
                 assert!(claimed("ctrl-l", cx));
                 assert!(!claimed("ctrl-c", cx));
+                cx.bind_keys([gpui_kit::KeyBinding::new("ctrl-z", CloseFixtureTab, None)]);
+                assert!(claimed("ctrl-z", cx));
+                assert!(!shortcut_candidate(
+                    u32::from(b'Z'),
+                    native_modifiers(|key| key == VK_CONTROL),
+                    false,
+                ));
             })
             .unwrap();
     }
@@ -203,5 +236,28 @@ mod tests {
         assert!(!shortcut_candidate(0x4c, altgr, true));
         assert!(!shortcut_candidate(0xe5, ctrl, false));
         assert!(!shortcut_candidate(0xe7, ctrl, false));
+    }
+
+    #[test]
+    fn native_modifier_state_routes_browser_accelerators_without_a_preceding_gpui_event() {
+        let ctrl = native_modifiers(|key| key == VK_CONTROL);
+        assert!(shortcut_candidate(u32::from(b'L'), ctrl, false));
+        assert!(shortcut_candidate(u32::from(b'W'), ctrl, false));
+        assert!(native_modifiers(|key| key == VK_RWIN).platform);
+        let remapped = native_modifiers(|key| matches!(key, VK_CONTROL | VK_SHIFT));
+        assert!(shortcut_candidate(u32::from(b'Q'), remapped, false));
+    }
+
+    #[test]
+    fn standard_web_editing_keys_are_left_to_the_page_before_keymap_lookup() {
+        let ctrl = native_modifiers(|key| key == VK_CONTROL);
+        for key in *b"ACVXYZ" {
+            assert!(!shortcut_candidate(u32::from(key), ctrl, false));
+        }
+        assert!(!shortcut_candidate(0x2d, ctrl, false));
+        let ctrl_shift = native_modifiers(|key| matches!(key, VK_CONTROL | VK_SHIFT));
+        assert!(!shortcut_candidate(u32::from(b'Z'), ctrl_shift, false));
+        assert!(!shortcut_candidate(u32::from(b'V'), ctrl_shift, false));
+        assert!(shortcut_candidate(u32::from(b'Q'), ctrl_shift, false));
     }
 }
