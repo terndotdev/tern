@@ -40,4 +40,5 @@ string_id!(
     ScheduledTaskId,
     WorkflowRunId,
     WorkflowQuestionId,
+    WorkflowTriggerId,
 );

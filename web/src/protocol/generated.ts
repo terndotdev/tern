@@ -136,13 +136,17 @@ export type ProtocolMethods = {
   "workBoard.issues": { input: work_board$WorkBoardIssuesInput; result: work_board$WorkBoardIssues | work_board$WorkBoardIssuesFailure; };
   "workflows.answer": { input: workflow$WorkflowAnswerInput; result: workflow$WorkflowDecision; };
   "workflows.cancel": { input: workflow$WorkflowCancelInput; result: void; };
+  "workflows.deleteTrigger": { input: workflow$triggers$WorkflowTriggerRef; result: void; };
   "workflows.history": { input: workflow$WorkflowHistoryInput; result: workflow$WorkflowHistoryPage; };
   "workflows.plan": { input: workflow$WorkflowPlanInput; result: workflow$WorkflowPlan; };
   "workflows.removeWorktree": { input: workflow$WorkflowWorktreeRef; result: workflow$WorkflowWorktree; };
   "workflows.resume": { input: workflow$WorkflowRunRef; result: workflow$WorkflowResumeResult; };
+  "workflows.saveTrigger": { input: workflow$triggers$WorkflowTriggerSaveInput; result: workflow$triggers$WorkflowTrigger; };
+  "workflows.setTriggerEnabled": { input: workflow$triggers$WorkflowTriggerSwitchInput; result: workflow$triggers$WorkflowTrigger; };
   "workflows.start": { input: workflow$WorkflowStartInput; result: workflow$WorkflowStartResult; };
   "workflows.subscribe": { input: void; result: workflow$WorkflowRunsSnapshot; };
   "workflows.subscribeRun": { input: workflow$WorkflowRunRef; result: workflow$WorkflowRunDetail; };
+  "workflows.subscribeTriggers": { input: void; result: workflow$triggers$WorkflowTriggersSnapshot; };
   "workflows.withdraw": { input: workflow$WorkflowWithdrawInput; result: workflow$WorkflowDecision; };
 };
 
@@ -600,6 +604,7 @@ export type ids$ThreadId = string;
 export type ids$TurnItemId = string;
 export type ids$WorkflowQuestionId = string;
 export type ids$WorkflowRunId = string;
+export type ids$WorkflowTriggerId = string;
 
 export type issue_list$IssueComment = {
   "id": string;
@@ -2454,3 +2459,46 @@ export type workflow$WorkflowWorktree = {
 };
 export type workflow$WorkflowWorktreeRef = { "runId": ids$WorkflowRunId; "key": string; };
 export type workflow$WorkflowWorktreeState = "making" | "kept" | "unfinished" | "branch_kept" | "removed" | "unknown";
+
+export type workflow$triggers$WorkflowSkipReason = "missed" | "overlap" | "refused" | "unknown";
+export type workflow$triggers$WorkflowSkippedOccurrence = {
+  "dueAt": string;
+  "reason": workflow$triggers$WorkflowSkipReason;
+  "detail": string;
+  "runId": ids$WorkflowRunId | null;
+};
+export type workflow$triggers$WorkflowTrigger = {
+  "triggerId": ids$WorkflowTriggerId;
+  "configurationVersion": number;
+  "workflow": string;
+  "version": number;
+  "title": string;
+  "input": Record<string, JsonValue>;
+  "subject": workflow$WorkflowRunSubject | null;
+  "schedule": scheduled_task$Schedule;
+  "enabled": boolean;
+  "retired": boolean;
+  "nextAt": string | null;
+  "lastRun": workflow$triggers$WorkflowTriggerRun | null;
+  "skipped": Array<workflow$triggers$WorkflowSkippedOccurrence>;
+  "createdAt": string;
+  "updatedAt": string;
+};
+export type workflow$triggers$WorkflowTriggerRef = { "triggerId": ids$WorkflowTriggerId; };
+export type workflow$triggers$WorkflowTriggerRun = { "runId": ids$WorkflowRunId; "dueAt": string; };
+export type workflow$triggers$WorkflowTriggerSaveInput = {
+  "triggerId": ids$WorkflowTriggerId;
+  "configurationVersion"?: number;
+  "workflow": string;
+  "version": number;
+  "input": Record<string, JsonValue>;
+  "title"?: string;
+  "schedule": scheduled_task$Schedule;
+  "enabled": boolean;
+};
+export type workflow$triggers$WorkflowTriggerSwitchInput = { "triggerId": ids$WorkflowTriggerId; "enabled": boolean; };
+export type workflow$triggers$WorkflowTriggersSnapshot = {
+  "revision": number;
+  "triggers": Array<workflow$triggers$WorkflowTrigger>;
+  "timeZone": string;
+};

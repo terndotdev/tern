@@ -101,13 +101,17 @@ method vcs.switchRef takes vcs::SwitchRefInput gives vcs::SwitchRefResult
 method workBoard.issues takes work_board::WorkBoardIssuesInput gives work_board::WorkBoardIssues, work_board::WorkBoardIssuesFailure
 method workflows.answer takes workflow::WorkflowAnswerInput gives workflow::WorkflowDecision
 method workflows.cancel takes workflow::WorkflowCancelInput
+method workflows.deleteTrigger takes workflow::triggers::WorkflowTriggerRef
 method workflows.history takes workflow::WorkflowHistoryInput gives workflow::WorkflowHistoryPage
 method workflows.plan takes workflow::WorkflowPlanInput gives workflow::WorkflowPlan
 method workflows.removeWorktree takes workflow::WorkflowWorktreeRef gives workflow::WorkflowWorktree
 method workflows.resume takes workflow::WorkflowRunRef gives workflow::WorkflowResumeResult
+method workflows.saveTrigger takes workflow::triggers::WorkflowTriggerSaveInput gives workflow::triggers::WorkflowTrigger
+method workflows.setTriggerEnabled takes workflow::triggers::WorkflowTriggerSwitchInput gives workflow::triggers::WorkflowTrigger
 method workflows.start takes workflow::WorkflowStartInput gives workflow::WorkflowStartResult
 method workflows.subscribe gives workflow::WorkflowRunsSnapshot
 method workflows.subscribeRun takes workflow::WorkflowRunRef gives workflow::WorkflowRunDetail
+method workflows.subscribeTriggers gives workflow::triggers::WorkflowTriggersSnapshot
 method workflows.withdraw takes workflow::WorkflowWithdrawInput gives workflow::WorkflowDecision
 
 # Other texts both sides know
@@ -956,6 +960,7 @@ type ids::ThreadId (read and written) = string
 type ids::TurnItemId (read and written) = string
 type ids::WorkflowQuestionId (read and written) = string
 type ids::WorkflowRunId (read and written) = string
+type ids::WorkflowTriggerId (read and written) = string
 type issue_list::IssueComment (read) = {
   id: string
   author?: pull_request_list::PullRequestActor | null
@@ -3911,4 +3916,65 @@ type workflow::WorkflowWorktreeState (read and written) = one of {
   "branch_kept"
   "removed"
   "unknown" and any other
+}
+type workflow::triggers::WorkflowSkipReason (read and written) = one of {
+  "missed"
+  "overlap"
+  "refused"
+  "unknown" and any other
+}
+type workflow::triggers::WorkflowSkippedOccurrence (read and written) = {
+  dueAt: string
+  reason: workflow::triggers::WorkflowSkipReason
+  detail: string
+  runId?: ids::WorkflowRunId | null (as read)
+  runId: ids::WorkflowRunId | null (as written)
+}
+type workflow::triggers::WorkflowTrigger (read and written) = {
+  triggerId: ids::WorkflowTriggerId
+  configurationVersion: u32
+  workflow: string
+  version: u32
+  title: string
+  input: map<string, json>
+  subject?: workflow::WorkflowRunSubject | null (as read)
+  subject: workflow::WorkflowRunSubject | null (as written)
+  schedule: scheduled_task::Schedule
+  enabled: bool
+  retired: bool
+  nextAt?: string | null (as read)
+  nextAt: string | null (as written)
+  lastRun?: workflow::triggers::WorkflowTriggerRun | null (as read)
+  lastRun: workflow::triggers::WorkflowTriggerRun | null (as written)
+  skipped: array<workflow::triggers::WorkflowSkippedOccurrence>
+  createdAt: string
+  updatedAt: string
+}
+type workflow::triggers::WorkflowTriggerRef (read and written) = {
+  triggerId: ids::WorkflowTriggerId
+}
+type workflow::triggers::WorkflowTriggerRun (read and written) = {
+  runId: ids::WorkflowRunId
+  dueAt: string
+}
+type workflow::triggers::WorkflowTriggerSaveInput (read and written) = {
+  triggerId: ids::WorkflowTriggerId
+  configurationVersion?: u32 | null (as read)
+  configurationVersion?: u32 (as written)
+  workflow: string
+  version: u32
+  input: map<string, json>
+  title?: string | null (as read)
+  title?: string (as written)
+  schedule: scheduled_task::Schedule
+  enabled: bool
+}
+type workflow::triggers::WorkflowTriggerSwitchInput (read and written) = {
+  triggerId: ids::WorkflowTriggerId
+  enabled: bool
+}
+type workflow::triggers::WorkflowTriggersSnapshot (read and written) = {
+  revision: u64
+  triggers: array<workflow::triggers::WorkflowTrigger>
+  timeZone: string
 }
