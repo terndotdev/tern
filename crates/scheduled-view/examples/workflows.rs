@@ -69,6 +69,8 @@ enum Server {
     Connected,
     Loading,
     Empty,
+    /// Has runs, and workflows are turned off.
+    Off,
     Failed,
     Offline,
     Unsupported,
@@ -76,10 +78,11 @@ enum Server {
 }
 
 impl Server {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Connected,
         Self::Loading,
         Self::Empty,
+        Self::Off,
         Self::Failed,
         Self::Offline,
         Self::Unsupported,
@@ -90,7 +93,7 @@ impl Server {
         let now = Timestamp::now();
         let mut workflows = match self {
             Self::None => return None,
-            Self::Connected | Self::Offline => testing::shaped_workflows(now),
+            Self::Connected | Self::Offline | Self::Off => testing::shaped_workflows(now),
             _ => Workflows::default(),
         };
         match self {
@@ -303,6 +306,17 @@ impl ExampleHost {
 impl Host for ExampleHost {
     fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows> {
         self.0.upgrade()?.read(cx).workflows.as_ref()
+    }
+
+    fn is_on(&self, cx: &App) -> bool {
+        let shown = self.0.upgrade().map(|example| example.read(cx).server);
+        shown != Some(Server::Off)
+    }
+
+    fn open_setting(&self, _: &mut Window, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.say("The app opens Labs in the settings.", cx)
+        });
     }
 
     fn servers(&self, cx: &App) -> Vec<ServerChoice> {

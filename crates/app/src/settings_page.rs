@@ -703,10 +703,19 @@ impl SettingsPage {
     }
 
     pub(crate) fn show_performance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_section(Section::Performance, window, cx);
+    }
+
+    /// Shows the section with the workflows' switch.
+    pub(crate) fn show_labs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_section(Section::Labs, window, cx);
+    }
+
+    fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_theme_editor(cx);
         self.reset_provider_detail(cx);
         self.cancel_recording(cx);
-        self.chosen = Section::Performance;
+        self.chosen = section;
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.scroll.set_offset(point(px(0.), px(0.)));

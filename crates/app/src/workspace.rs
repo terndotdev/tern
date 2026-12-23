@@ -1455,6 +1455,8 @@ impl Workspace {
     fn show_settings(&mut self, settings: ServerSettings, cx: &mut Context<Self>) {
         cx.set_global(ServerSettingsShown(Some(settings)));
         self.show_providers(cx);
+        // Whether the server runs workflows is among them.
+        self.draw_workflows(cx);
         crate::set_menus(cx);
     }
 

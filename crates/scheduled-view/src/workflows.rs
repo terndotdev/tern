@@ -74,6 +74,11 @@ pub struct ServerChoice {
 pub trait Host {
     /// The active server's workflows. `None` without a server.
     fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows>;
+    /// Whether the active server starts runs and goes on with them, which is
+    /// its setting ([`setting`]).
+    fn is_on(&self, cx: &App) -> bool;
+    /// Opens the settings where that is turned on.
+    fn open_setting(&self, window: &mut Window, cx: &mut App);
     /// The servers tern follows, in their order.
     fn servers(&self, cx: &App) -> Vec<ServerChoice>;
     /// Makes a server the active one.

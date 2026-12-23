@@ -25,6 +25,7 @@ mod question;
 /// The app's side of the page.
 struct Fake {
     workflows: Option<Workflows>,
+    on: bool,
     /// What the page asked of the app beside its runs.
     asked: Vec<String>,
     /// What went to the server, oldest first.
@@ -60,6 +61,14 @@ impl FakeHost {
 impl Host for FakeHost {
     fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows> {
         self.0.read(cx).workflows.as_ref()
+    }
+
+    fn is_on(&self, cx: &App) -> bool {
+        self.0.read(cx).on
+    }
+
+    fn open_setting(&self, _: &mut Window, cx: &mut App) {
+        self.update(cx, |fake| fake.asked.push("setting".into()));
     }
 
     fn servers(&self, _: &App) -> Vec<ServerChoice> {
@@ -132,6 +141,7 @@ impl<'a> Shown<'a> {
             cx.bind_keys([KeyBinding::new("escape", CloseWorkflows, Some(CONTEXT))]);
             cx.new(|_| Fake {
                 workflows,
+                on: true,
                 asked: Vec::new(),
                 sent: Vec::new(),
             })
@@ -395,4 +405,38 @@ fn the_page_says_why_there_are_no_runs_or_why_they_may_be_old(cx: &mut TestAppCo
     assert_eq!(said(&mut shown), (false, false, true));
     shown.change(|workflows| workflows.status(&gone));
     assert_eq!(said(&mut shown), (false, true, true));
+}
+
+#[gpui_kit::test]
+fn the_page_says_that_workflows_are_off_and_leads_to_the_switch(cx: &mut TestAppContext) {
+    let turn = |shown: &mut Shown, on| {
+        shown.fake.update(shown.cx, |fake, cx| {
+            fake.on = on;
+            cx.notify();
+        });
+        shown.draw();
+    };
+
+    let mut shown = Shown::new(1000., loaded(), cx);
+    assert!(!shown.shows("workflows-notice"));
+    // Runs from before stay, with why they do not go on.
+    turn(&mut shown, false);
+    assert!(shown.shows("workflows-notice") && !shown.listed().is_empty());
+    shown.click("workflows-setting");
+    assert_eq!(shown.asked(), ["setting"]);
+
+    // Without any, the page says it in their place, once.
+    shown.change(|workflows| {
+        let mut runs = testing::workflow_runs(Timestamp::now());
+        runs.runs.clear();
+        runs.questions.clear();
+        *workflows = Workflows::default();
+        workflows.status(&ConnectionStatus::Connected);
+        workflows.receive(WorkflowEvent::Runs(Box::new(runs)));
+    });
+    assert!(shown.shows("workflows-state") && !shown.shows("workflows-notice"));
+    shown.click("workflows-setting");
+    assert_eq!(shown.asked(), ["setting"]);
+    turn(&mut shown, true);
+    assert!(shown.shows("workflows-state") && !shown.shows("workflows-setting"));
 }
