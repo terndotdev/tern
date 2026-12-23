@@ -16,6 +16,8 @@ pub struct SubscribeInput {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
+    /// The memory the system's own monitor counts for the process, not its resident memory. The
+    /// name stays because a tern or a server of an earlier version reads it.
     pub resident_bytes: u64,
     /// Percentage of one core. Absent until the process has a CPU baseline.
     pub cpu_percent: Option<f32>,

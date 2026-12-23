@@ -79,6 +79,24 @@ fn exited_roots_and_children_drop_out() {
 }
 
 #[test]
+fn only_the_server_and_the_processes_under_it_are_read() {
+    let server = std::process::id();
+    let [child, grandchild, other] = [1, 2, 3].map(|offset| server + offset);
+    let mut table = Table::new(HashMap::from([
+        // Windows can reuse the ID of the server's own parent for a child.
+        (pid(server), process(grandchild, 100, None)),
+        (pid(child), process(server, 200, None)),
+        (pid(grandchild), process(child, 300, None)),
+        (pid(other), process(0, 400, None)),
+    ]));
+    table.read_memory(|id, resident| if id == child { resident } else { 1 });
+    assert_eq!(
+        [server, child, grandchild, other].map(|id| table.processes[&pid(id)].resident_bytes),
+        [1, 200, 1, 400]
+    );
+}
+
+#[test]
 fn sampling_stays_active_through_the_last_subscription() {
     let (sender, first) = watch::channel(Sample::default());
     let second = sender.subscribe();

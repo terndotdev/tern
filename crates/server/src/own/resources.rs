@@ -245,6 +245,7 @@ fn attribute(
 
 struct Process {
     parent: Option<Pid>,
+    /// What [`Usage`] calls it: resident memory until [`Table::read_memory`].
     resident_bytes: u64,
     cpu_percent: Option<f32>,
 }
@@ -265,6 +266,23 @@ impl Table {
         Self {
             processes,
             children,
+        }
+    }
+
+    /// Has the server and every process under it hold what `used` makes of its
+    /// ID and resident memory. The rest keep theirs: no reading sums them, and
+    /// asking the system about each takes a call or two.
+    fn read_memory(&mut self, used: impl Fn(u32, u64) -> u64) {
+        let mut pending = vec![Pid::from_u32(std::process::id())];
+        let mut read = HashSet::new();
+        while let Some(pid) = pending.pop() {
+            if !read.insert(pid) {
+                continue;
+            }
+            if let Some(process) = self.processes.get_mut(&pid) {
+                process.resident_bytes = used(pid.as_u32(), process.resident_bytes);
+            }
+            pending.extend(self.children.get(&pid).into_iter().flatten());
         }
     }
 
@@ -338,7 +356,7 @@ fn snapshot(system: &mut System) -> Table {
             .with_memory()
             .without_tasks(),
     );
-    Table::new(
+    let mut table = Table::new(
         system
             .processes()
             .iter()
@@ -362,7 +380,9 @@ fn snapshot(system: &mut System) -> Table {
                 ))
             })
             .collect(),
-    )
+    );
+    table.read_memory(tern_process_memory::used);
+    table
 }
 
 #[cfg(test)]

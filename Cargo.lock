@@ -8816,6 +8816,7 @@ dependencies = [
  "sysinfo 0.40.5",
  "tar",
  "tempfile",
+ "tern-process-memory",
  "tern-protocol",
  "tern-server-acp-adapter",
  "tern-server-acp-antigravity",
