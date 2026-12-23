@@ -1,11 +1,11 @@
 //! The thread panel's CPU and memory rows.
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_protocol::thread_resources::{Sample, Usage};
 use tern_thread_panel::resources::{cpu, memory};
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::Lucide;
 
 use crate::{card, text::t};
@@ -93,7 +93,5 @@ fn row(
     card::row(icon.into(), label.to_owned(), cx)
         .id(id)
         .child(card::end_text(value.into(), cx.theme().muted_foreground))
-        .when_some(tooltip, |row, tooltip| {
-            row.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-        })
+        .when_some(tooltip, |row, tooltip| row.live_tooltip(tooltip))
 }

@@ -1,8 +1,8 @@
 //! Severe resource pressure in the sidebar footer and thread list.
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::Lucide;
 
 pub fn warning(title: &'static str, cx: &App) -> Stateful<Div> {
@@ -44,5 +44,5 @@ pub(crate) fn thread_mark(tip: SharedString, cx: &App) -> Stateful<Div> {
                 .size(px(13.))
                 .text_color(cx.theme().warning),
         )
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .live_tooltip(tip)
 }

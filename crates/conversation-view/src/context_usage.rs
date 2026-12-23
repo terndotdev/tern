@@ -3,11 +3,11 @@
 //! prompt cache runs out.
 
 use gpui_kit::base::Progress;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_conversation::context::{self, ContextUsage, Part};
+use tern_ui::live_tooltip::LiveTooltip as _;
 
 use crate::text;
 
@@ -114,7 +114,7 @@ pub fn section(usage: &ContextUsage, cx: &App) -> (AnyElement, String) {
                         .text_color(theme.muted_foreground)
                         .child(format!("{used} / {window}")),
                 )
-                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx)),
+                .live_tooltip(label),
         )
         .when(!usage.parts.is_empty(), |card| {
             card.child(v_flex().gap_1().children(parts))
