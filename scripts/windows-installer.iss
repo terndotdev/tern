@@ -32,7 +32,7 @@ Source: "{#BundleDir}\bridge\*"; DestDir: "{app}\bridge"; Flags: ignoreversion r
 Source: "{#BundleDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{userprograms}\tern"; Filename: "{app}\tern.exe"; WorkingDir: "{app}"; AppUserModelID: "{#AppIdentifier}"
+Name: "{tmp}\tern"; Filename: "{app}\tern.exe"; WorkingDir: "{app}"; AppUserModelID: "{#AppIdentifier}"; Flags: uninsneveruninstall
 
 [Code]
 const
@@ -42,6 +42,11 @@ const
   GenericWrite = $40000000;
   ShareReadWriteDelete = 7;
   OpenExisting = 3;
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppIdentifier}_is1';
+
+var
+  LegacyShortcutLog: Cardinal;
+  ShortcutHash: String;
 
 function FileAttributes(Path: String): Cardinal;
   external 'GetFileAttributesW@kernel32.dll stdcall';
@@ -59,6 +64,47 @@ end;
 function IsReparsePoint(Attributes: Cardinal): Boolean;
 begin
   Result := (Attributes <> InvalidAttributes) and ((Attributes and ReparsePoint) <> 0);
+end;
+
+function ShortcutPath: String;
+begin
+  Result := ExpandConstant('{userprograms}\tern.lnk');
+end;
+
+function LinkHash(Path: String): String;
+var
+  Attributes: Cardinal;
+begin
+  Result := '';
+  Attributes := FileAttributes(Path);
+  if (Attributes = InvalidAttributes) or ((Attributes and (ReparsePoint or DirectoryAttribute)) <> 0) then
+    exit;
+  try
+    Result := GetSHA256OfFile(Path);
+  except
+    Log('Cannot read the shortcut: ' + GetExceptionMessage);
+  end;
+end;
+
+procedure PublishShortcut;
+var
+  Staged, Hash: String;
+begin
+  // Never write through an existing path. A user may have created it after preflight.
+  if FileAttributes(ShortcutPath) = InvalidAttributes then
+  begin
+    ShortcutHash := '';
+    Staged := ExpandConstant('{tmp}\tern.lnk');
+    Hash := LinkHash(Staged);
+    if (Hash <> '') and CopyFile(Staged, ShortcutPath, True) then
+      ShortcutHash := Hash
+    else if FileAttributes(ShortcutPath) = InvalidAttributes then
+      RaiseException('The Start menu shortcut could not be created. Run Setup again to retry.');
+  end;
+
+  if not RegWriteDWordValue(HKCU64, UninstallKey, 'LegacyShortcutLog', LegacyShortcutLog) or
+     not RegWriteStringValue(HKCU64, UninstallKey, 'ShortcutHash', ShortcutHash) then
+    RaiseException('The Start menu shortcut ownership could not be saved. Run Setup again to retry.');
 end;
 
 function ContainsLink(Dir: String): Boolean;
@@ -101,7 +147,6 @@ begin
   Attributes := FileAttributes(Dir);
   if IsReparsePoint(FileAttributes(ExtractFileDir(Dir))) or
      IsReparsePoint(FileAttributes(ExpandConstant('{localappdata}'))) or
-     IsReparsePoint(FileAttributes(ExpandConstant('{userprograms}\tern.lnk'))) or
      IsReparsePoint(Attributes) then
     exit;
   if (Attributes <> InvalidAttributes) and ContainsLink(Dir) then
@@ -136,21 +181,47 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   PreviousDir: String;
+  Installed: Boolean;
 begin
   Result := UnsafeLocation;
   if Result <> '' then
     exit;
 
-  if DirExists(ExpectedDir) then
+  Installed := RegQueryStringValue(HKCU64, UninstallKey, 'InstallLocation', PreviousDir) and
+    (CompareText(RemoveBackslashUnlessRoot(PreviousDir), ExpectedDir) = 0);
+  if DirExists(ExpectedDir) and not Installed then
   begin
-    if not RegQueryStringValue(HKCU64, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppIdentifier}_is1',
-      'InstallLocation', PreviousDir) or (CompareText(RemoveBackslashUnlessRoot(PreviousDir), ExpectedDir) <> 0) then
-    begin
-      Result := 'A folder already exists at ' + ExpectedDir + '. Move it aside before installing tern.';
-      exit;
-    end;
+    Result := 'A folder already exists at ' + ExpectedDir + '. Move it aside before installing tern.';
+    exit;
+  end;
+  if not Installed and (FileAttributes(ShortcutPath) <> InvalidAttributes) then
+  begin
+    Result := 'The Start menu shortcut already exists at ' + ShortcutPath + '. Rename it before installing tern.';
+    exit;
+  end;
+  LegacyShortcutLog := 0;
+  ShortcutHash := '';
+  if Installed then
+  begin
+    if not RegQueryDWordValue(HKCU64, UninstallKey, 'LegacyShortcutLog', LegacyShortcutLog) then
+      LegacyShortcutLog := 1;
+    RegQueryStringValue(HKCU64, UninstallKey, 'ShortcutHash', ShortcutHash);
   end;
   Result := BusyPrograms;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    PublishShortcut;
+end;
+
+function OwnsShortcut: Boolean;
+var
+  Hash: String;
+begin
+  Result := RegQueryStringValue(HKCU64, UninstallKey, 'ShortcutHash', Hash) and
+    (Hash <> '') and (Hash = LinkHash(ShortcutPath));
 end;
 
 function InitializeUninstall: Boolean;
@@ -160,7 +231,19 @@ begin
   Problem := UnsafeLocation;
   if Problem = '' then
     Problem := BusyPrograms;
+  // An older development installer logged unconditional deletion of this path.
+  if (Problem = '') and (FileAttributes(ShortcutPath) <> InvalidAttributes) and
+     (not RegQueryDWordValue(HKCU64, UninstallKey, 'LegacyShortcutLog', LegacyShortcutLog) or
+      (LegacyShortcutLog <> 0)) and not OwnsShortcut then
+    Problem := 'An older installation could remove the existing Start menu shortcut. Rename ' +
+      ShortcutPath + ' before uninstalling tern.';
   Result := Problem = '';
   if not Result then
     SuppressibleMsgBox(Problem, mbError, MB_OK, IDOK);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usUninstall) and OwnsShortcut and not DeleteFile(ShortcutPath) then
+    RaiseException('The Start menu shortcut could not be removed. Try uninstalling tern again.');
 end;

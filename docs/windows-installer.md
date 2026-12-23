@@ -34,9 +34,16 @@ its log to remove installed files. Settings, the project list and server data un
 `%LOCALAPPDATA%\tern` stay on disk. To discard that data, quit tern and remove
 that separate data folder yourself.
 
+If a ZIP build or another app already uses the Start menu name `tern`, rename
+that shortcut before the first install. Upgrades keep existing shortcuts.
+Uninstall removes the shortcut only when it still matches the one Setup created.
+Some earlier development installers logged unconditional shortcut removal. After
+upgrading one of those builds, rename any remaining unverified `tern` shortcut
+before removing the app.
+
 Use a disposable Windows 11 x86_64 VM or runner with a fresh profile for the
-unattended check. Give it an older installer and its original bundle plus the
-new installer and its original bundle. Install Node first. Keep any provider
+unattended check. Give it two versions of the installer with shortcut ownership
+tracking and their original bundles. Install Node first. Keep any provider
 accounts outside the VM.
 
 ```powershell
@@ -49,7 +56,8 @@ python scripts/smoke-windows-installer.py --disposable-profile `
 The check reads the current user's shortcut and uninstall registration, compares
 installed files to the bundles, starts the GUI and its local server on the same
 scratch profile across the upgrade, and checks that upgrade and removal preserve
-fake data separately in the disposable Windows profile.
+fake data separately in the disposable Windows profile. It also checks that
+Setup refuses a shortcut collision and preserves a replaced shortcut.
 The shortcut uses `dev.tern.tern` as its AppUserModelID, matching Windows notifications.
 It leaves the fake data and logs for inspection. Also try the interactive
 installer from a standard-user account on Windows 11, confirm the UAC and

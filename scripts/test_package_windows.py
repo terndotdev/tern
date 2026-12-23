@@ -65,8 +65,19 @@ class PackageWindows(unittest.TestCase):
         self.assertEqual(app_id[1], smoke["APP_ID"])
         self.assertEqual(app_id[1], "dev.tern.tern")
         icons = definition.split("[Icons]", 1)[1].split("[Code]", 1)[0]
-        shortcut = next(line for line in icons.splitlines() if line.startswith('Name: "{userprograms}\\tern";'))
+        shortcut = next(line for line in icons.splitlines() if line.startswith('Name: "{tmp}\\tern";'))
         self.assertIn('AppUserModelID: "{#AppIdentifier}"', shortcut)
+        self.assertIn('Flags: uninsneveruninstall', shortcut)
+        self.assertNotIn('{userprograms}', icons)
+
+    def test_installer_smoke_detects_shortcut_changes(self):
+        smoke = runpy.run_path(str(Path(__file__).with_name("smoke-windows-installer.py")))
+        check = smoke["check_shortcut_contents"]
+        shortcut = self.scratch / "tern.lnk"
+        shortcut.write_bytes(b"user shortcut")
+        check(shortcut, b"user shortcut")
+        with self.assertRaisesRegex(RuntimeError, "changed the user's Start menu shortcut"):
+            check(shortcut, b"different shortcut")
 
     def test_requires_the_adapter_and_all_licenses(self):
         for name in ("bridge/dist/bin.js", "licenses/LUCIDE.txt"):

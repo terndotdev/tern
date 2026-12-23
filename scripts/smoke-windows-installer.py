@@ -49,6 +49,18 @@ def install(exe, log, *options, succeeds=True):
         raise RuntimeError(f"{exe.name} exited {result.returncode}. See {log}")
 
 
+def uninstall(installed, log):
+    uninstaller, = installed.glob("unins[0-9][0-9][0-9].exe")
+    subprocess.run([str(uninstaller), *SILENT, f"/LOG={log}"], check=True, timeout=TIMEOUT)
+    smoke = runpy.run_path(str(HERE / "smoke-windows.py"))
+    smoke["wait_for"]("uninstaller still exists", 30, lambda: not uninstaller.exists())
+
+
+def check_shortcut_contents(shortcut, expected):
+    if shortcut.read_bytes() != expected:
+        raise RuntimeError("setup changed the user's Start menu shortcut")
+
+
 def check_payload(bundle, installed):
     for source in bundle.rglob("*"):
         relative = source.relative_to(bundle)
@@ -168,6 +180,14 @@ def run(args):
     args.logs.mkdir()
     with tempfile.TemporaryDirectory(prefix="tern-installer 김 ") as directory:
         scratch = Path(directory)
+        foreign = b"user-owned shortcut fixture"
+        shortcut.write_bytes(foreign)
+        install(args.installer, args.logs / "refuse-shortcut.log", succeeds=False)
+        check_shortcut_contents(shortcut, foreign)
+        if installed.exists():
+            raise RuntimeError("setup began installing despite the existing Start menu shortcut")
+        shortcut.unlink()
+
         wrong = scratch / "wrong destination"
         install(args.old_installer, args.logs / "refuse-dir.log", f"/DIR={wrong}", succeeds=False)
         if wrong.exists() or installed.exists():
@@ -205,13 +225,7 @@ def run(args):
             raise RuntimeError("installation or upgrade changed existing user data")
 
         unrelated.write_bytes(b"unmanaged program-directory file")
-        uninstaller, = installed.glob("unins[0-9][0-9][0-9].exe")
-        subprocess.run(
-            [str(uninstaller), *SILENT, f"/LOG={args.logs / 'uninstall.log'}"],
-            check=True, timeout=TIMEOUT,
-        )
-        smoke = runpy.run_path(str(HERE / "smoke-windows.py"))
-        smoke["wait_for"]("uninstaller still exists", 30, lambda: not uninstaller.exists())
+        uninstall(installed, args.logs / "uninstall.log")
         if shortcut.exists() or registration(winreg.HKEY_CURRENT_USER, winreg.KEY_WOW64_64KEY):
             raise RuntimeError("uninstall left a Start menu shortcut or Installed apps entry")
         if list(installed.iterdir()) != [unrelated]:
@@ -220,6 +234,18 @@ def run(args):
             raise RuntimeError("uninstall changed the unmanaged file")
         if any(path.read_bytes() != original for path, original in saved.items()):
             raise RuntimeError("uninstall changed existing user data")
+
+        unrelated.unlink()
+        installed.rmdir()
+        install(args.old_installer, args.logs / "replacement-install.log")
+        # Replace the owned shortcut and leave the replacement in place across both operations.
+        shortcut.write_bytes(foreign)
+        install(args.installer, args.logs / "replacement-upgrade.log")
+        check_shortcut_contents(shortcut, foreign)
+        uninstall(installed, args.logs / "replacement-uninstall.log")
+        check_shortcut_contents(shortcut, foreign)
+        if registration(winreg.HKEY_CURRENT_USER, winreg.KEY_WOW64_64KEY):
+            raise RuntimeError("leaving the user's shortcut prevented the installer from being removed")
 
 
 def main():
