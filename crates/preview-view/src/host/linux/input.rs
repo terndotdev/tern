@@ -10,7 +10,7 @@ use gtk::gdk::{Key, ModifierType};
 use gtk::prelude::*;
 use smithay::backend::input::{ButtonState, KeyState};
 use smithay::input::keyboard::xkb;
-use tern_preview::host::HostEvent;
+use tern_preview::host::{Does, HostEvent, Pointer};
 use tern_preview::wheel::{Swipe, WheelTo};
 use webkit6::prelude::WebViewExt as _;
 
@@ -195,6 +195,72 @@ fn mouse_up(surface: &Weak<Surface>, bounds: Bounds<Pixels>, event: &MouseUpEven
         None,
     );
     true
+}
+
+/// Goes on telling the page where the pointer is while a button pressed on it
+/// is down, wherever the pointer goes, as a browser does: GPUI tells an element
+/// of the pointer only while it is over it.
+pub(super) fn follow_drag(surface: Weak<Surface>, bounds: Bounds<Pixels>, window: &mut Window) {
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, _| {
+        if phase != DispatchPhase::Capture || bounds.contains(&event.position) {
+            return;
+        }
+        if let Some(surface) = surface
+            .upgrade()
+            .filter(|surface| surface.visible() && surface.pressed_button.get().is_some())
+        {
+            // The seat keeps the page its pointer until the button is let go.
+            pointer(
+                &surface,
+                bounds,
+                event.position,
+                event.modifiers,
+                false,
+                None,
+                None,
+            );
+        }
+    });
+}
+
+/// Does in the page what `pointer` says the left button did over it.
+pub(super) fn point(surface: &Surface, pointer: Pointer) {
+    if !surface.visible() {
+        return;
+    }
+    let left = button_code(MouseButton::Left);
+    let button = match pointer.does {
+        Does::Press => {
+            surface.focus(true);
+            surface.pressed_button.set(Some(MouseButton::Left));
+            Some((left, ButtonState::Pressed))
+        }
+        Does::Drag => None,
+        // The page heard of it already.
+        Does::Release if surface.pressed_button.get() != Some(MouseButton::Left) => return,
+        Does::Release => {
+            surface.pressed_button.set(None);
+            Some((left, ButtonState::Released))
+        }
+    };
+    let zoom = surface.view.zoom_level();
+    let keys = pointer.keys;
+    surface.display.send(Command::Pointer {
+        point: (
+            f64::from(pointer.at.0) * zoom,
+            f64::from(pointer.at.1) * zoom,
+        ),
+        inside: true,
+        modifiers: Modifiers {
+            control: keys.control,
+            alt: keys.alt,
+            shift: keys.shift,
+            platform: keys.command,
+            function: false,
+        },
+        button,
+        scroll: None,
+    });
 }
 
 fn pointer(

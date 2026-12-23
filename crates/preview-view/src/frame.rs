@@ -9,6 +9,7 @@
 //! away once the page keeps still.
 
 mod cover;
+mod press;
 pub mod viewer;
 
 use std::cell::RefCell;
@@ -31,6 +32,7 @@ use crate::host::{Host, PAGE_APPEARANCE, Storage};
 use crate::panel::{PAGE_CONTEXT, PageCopy, PageCut, PagePaste, PageRedo, PageSelectAll, PageUndo};
 use crate::text::t;
 use cover::Cover;
+use press::Press;
 
 /// The least a page is given, in CSS pixels, as upstream's.
 const SHORTEST: f32 = 80.;
@@ -176,6 +178,10 @@ pub struct PageFrame {
     /// Where the wheel over the page goes, while the page does not scroll in
     /// itself.
     wheel: SharedWheel,
+    /// Whether the page's scripts ran, so it hears what the reader does.
+    ready: bool,
+    /// The press of the left button the window took for the page.
+    press: Option<Press>,
     zoom: f32,
     /// Whether it offers the page over the whole window.
     expands: bool,
@@ -254,6 +260,8 @@ impl PageFrame {
             measured: None,
             scrolls: false,
             wheel: SharedWheel::default(),
+            ready: false,
+            press: None,
             zoom: 1.,
             expands: false,
             over_page: false,
@@ -483,6 +491,7 @@ impl PageFrame {
         self.showing.clear();
         // The page loaded anew measures itself anew, and does not scroll.
         (self.measured, self.scrolls) = (None, false);
+        self.ready = false;
         self.wheel.borrow_mut().answers(false);
         let mut view = self.view.borrow_mut();
         view.share_wheel(Some(self.wheel.clone()));
@@ -513,6 +522,7 @@ impl PageFrame {
     fn fail(&mut self, why: String, cx: &mut Context<Self>) {
         self.listening = None;
         self.showing.clear();
+        self.press = None;
         // One that paints has nothing to picture.
         if self.paints {
             self.picturing = None;
@@ -562,7 +572,10 @@ impl PageFrame {
                 }
             }
             News::Over(over) => self.over_page = over,
-            News::Ready => self.wheel.borrow_mut().answers(true),
+            News::Ready => {
+                self.ready = true;
+                self.wheel.borrow_mut().answers(true);
+            }
             News::Wheel(took) => {
                 let left = self.wheel.borrow_mut().answered(took);
                 if let Some(by) = left {
@@ -710,8 +723,19 @@ impl PageFrame {
                 }
             });
         }
+        // Likewise once the page shows where it was pressed.
+        if self.press.is_some() {
+            cx.defer_in(window, |this, window, cx| this.hand_press(window, cx));
+        }
         if self.page.is_some() && matches!(self.state, State::Shown) {
             self.follow_move(bounds, shows, window, cx);
+        }
+    }
+
+    /// Keeps a press on the page until the page shows.
+    fn press_early(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(placed) = self.placed {
+            self.press(event.position - placed.origin, event, window, cx);
         }
     }
 
@@ -762,7 +786,8 @@ impl Render for PageFrame {
                     .child(reload),
             );
         }
-        let this = cx.weak_entity();
+        let (this, pressed) = (cx.weak_entity(), self.is_pressed());
+        let frame_of = this.clone();
         let cover = self.cover.picture();
         let expand = self.expands && (self.over_page || self.over_button);
         frame
@@ -785,6 +810,9 @@ impl Render for PageFrame {
                         if let Some((place, image)) = cover {
                             paint(place + bounds.origin, image, window);
                         }
+                        if pressed {
+                            Self::follow_press(&frame_of, window);
+                        }
                     },
                 )
                 .absolute()
@@ -792,14 +820,17 @@ impl Render for PageFrame {
             )
             // A web view is white until its page comes: the page's picture
             // stands in for it, where there is one of its width.
-            // Until then the page hears nothing, so the wheel is what holds
-            // the page's.
+            // Until then the page hears nothing: the wheel is what holds the
+            // page's, and a press waits for the page.
             .when(matches!(self.state, State::Loading), |this| {
                 let behind = div().absolute().inset_0().bg(look.background);
                 let behind = if self.paints {
                     behind
                 } else {
-                    behind.occlude().on_scroll(cx.listener(Self::scroll_early))
+                    behind
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::press_early))
+                        .on_scroll(cx.listener(Self::scroll_early))
                 };
                 this.child(behind)
                     .children(self.stand_in.as_ref().map(Picture::element))

@@ -89,6 +89,9 @@ pub trait WebView {
     /// one. A web view that takes the wheel from the system reports what is
     /// not the page's as [`HostEvent::Wheel`].
     fn share_wheel(&mut self, wheel: Option<SharedWheel>);
+    /// Presses, drags or releases the left button in the page, for a press the
+    /// window took while the page did not show yet.
+    fn point(&mut self, pointer: Pointer);
     /// Runs the function with body `script` in the page and answers the text it
     /// returns, once any promise in it settles. A page that could not run it
     /// answers why.
@@ -111,6 +114,34 @@ pub trait WebView {
     /// Runs `edit` in the page, for a key such as Cmd-C that the page saw
     /// first and left, as a browser does next.
     fn edit(&mut self, edit: Edit);
+}
+
+/// The left button over a page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pointer {
+    pub does: Does,
+    /// Where on the page, in CSS pixels from the top left of what shows of it.
+    pub at: (f32, f32),
+    /// How many clicks in a row a press makes: 2 for a double click.
+    pub clicks: usize,
+    pub keys: Keys,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does {
+    Press,
+    Drag,
+    Release,
+}
+
+/// The keys held with the button.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Keys {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    /// Command on a Mac, and the Windows or Super key elsewhere.
+    pub command: bool,
 }
 
 /// Where a web view sends what a call came to. The tab gives up on one that

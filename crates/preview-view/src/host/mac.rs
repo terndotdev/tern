@@ -27,13 +27,17 @@ use gpui_kit::{App, NativeView, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventPhase, NSImage};
+use objc2_app_kit::{
+    NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags, NSEventPhase,
+    NSEventType, NSImage,
+};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
 use objc2_foundation::{
     NSBundle, NSDictionary, NSError, NSKeyValueObservingOptions, NSNumber,
-    NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
+    NSObjectNSKeyValueObserverRegistration, NSPoint, NSProcessInfo, NSRect, NSSize, NSString,
+    NSURL, NSURLRequest,
 };
 use objc2_web_kit::{
     WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
@@ -45,7 +49,8 @@ use tern_preview::automation::World;
 use tern_preview::failure::Failure;
 use tern_preview::find::{self, Find, Marks};
 use tern_preview::host::{
-    Answer, Detail, Edit, Frame, HostEvent, HostEvents, Navigation, PICTURE, Still, WebView,
+    Answer, Detail, Does, Edit, Frame, HostEvent, HostEvents, Keys, Navigation, PICTURE, Pointer,
+    Still, WebView,
 };
 use tern_preview::navigation::{Decision, PAGE_URL, decide, decide_staying};
 use tern_preview::wheel::{SharedWheel, Swipe, WheelTo};
@@ -324,6 +329,19 @@ define_class!(
         }
     }
 );
+
+fn modifier_flags(keys: Keys) -> NSEventModifierFlags {
+    let flags = [
+        (keys.shift, NSEventModifierFlags::Shift),
+        (keys.control, NSEventModifierFlags::Control),
+        (keys.alt, NSEventModifierFlags::Option),
+        (keys.command, NSEventModifierFlags::Command),
+    ];
+    flags
+        .into_iter()
+        .filter(|(held, _)| *held)
+        .fold(NSEventModifierFlags::empty(), |all, (_, flag)| all | flag)
+}
 
 /// Where `event` stands in its swipe, as AppKit tells.
 fn swipe(event: &NSEvent) -> Swipe {
@@ -645,6 +663,38 @@ impl WebView for MacWebView {
     fn share_wheel(&mut self, wheel: Option<SharedWheel>) {
         let events = self.delegate.ivars().events.clone();
         *self.view.ivars().wheel.borrow_mut() = wheel.map(|wheel| (wheel, events));
+    }
+
+    fn point(&mut self, pointer: Pointer) {
+        let Some(window) = self.view.window() else {
+            return;
+        };
+        // The web view measures itself in the page's points.
+        let at = NSPoint::new(pointer.at.0.into(), pointer.at.1.into());
+        let (kind, pressure) = match pointer.does {
+            Does::Press => (NSEventType::LeftMouseDown, 1.),
+            Does::Drag => (NSEventType::LeftMouseDragged, 1.),
+            Does::Release => (NSEventType::LeftMouseUp, 0.),
+        };
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            self.view.convertPoint_toView(at, None),
+            modifier_flags(pointer.keys),
+            NSProcessInfo::processInfo().systemUptime(),
+            window.windowNumber(),
+            None,
+            0,
+            pointer.clicks as isize,
+            pressure,
+        );
+        let Some(event) = event else {
+            return;
+        };
+        match pointer.does {
+            Does::Press => self.view.mouseDown(&event),
+            Does::Drag => self.view.mouseDragged(&event),
+            Does::Release => self.view.mouseUp(&event),
+        }
     }
 
     fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {

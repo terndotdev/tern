@@ -363,6 +363,7 @@ impl Page {
         let placed = bounds.clone();
         let image = self.image.clone();
         let surface = self.surface.clone();
+        let dragged = surface.clone();
         let page = canvas(
             move |rect, window, _| {
                 placed.set(rect);
@@ -382,6 +383,7 @@ impl Page {
                 if let Some(image) = image.borrow().clone() {
                     let _ = window.paint_image(clip, rect, Corners::default(), image, 0, false);
                 }
+                input::follow_drag(dragged.clone(), rect, window);
             },
         )
         .size_full();
