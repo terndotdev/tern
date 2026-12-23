@@ -19,12 +19,12 @@ const PAGE_COUNT: usize = 12;
 
 /// How much of the subagents that ended shows: none until the user opens
 /// them, then a page at a time.
-pub struct PreviousAgents {
+pub struct SubagentsFold {
     expanded: bool,
     visible: usize,
 }
 
-impl Default for PreviousAgents {
+impl Default for SubagentsFold {
     fn default() -> Self {
         Self {
             expanded: false,
@@ -33,7 +33,7 @@ impl Default for PreviousAgents {
     }
 }
 
-impl PreviousAgents {
+impl SubagentsFold {
     pub fn is_expanded(&self) -> bool {
         self.expanded
     }

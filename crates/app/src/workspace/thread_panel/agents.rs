@@ -4,7 +4,7 @@
 
 use tern_protocol::command::Command;
 use tern_protocol::server::ServerProvider;
-use tern_thread_panel::agents::{AgentGroups, PreviousAgents};
+use tern_thread_panel::agents::{AgentGroups, SubagentsFold};
 use tern_thread_panel_view::agents::{self, Agents, Summary};
 
 use super::*;
@@ -56,7 +56,7 @@ impl Workspace {
                 .map(|agent| (agent.driver, agent.name.into()))
                 .collect(),
             providers,
-            previous: &self.previous_agents,
+            fold: &self.subagents_fold,
         };
         agents::section(agents, folded, cx)
     }
@@ -76,8 +76,8 @@ impl agents::Host for Workspace {
         tern_providers_view::usage::provider_icon(driver, size, cx)
     }
 
-    fn previous_agents(&mut self) -> &mut PreviousAgents {
-        &mut self.previous_agents
+    fn subagents_fold(&mut self) -> &mut SubagentsFold {
+        &mut self.subagents_fold
     }
 
     fn show_subagent(&mut self, child: ThreadId, window: &mut Window, cx: &mut Context<Self>) {

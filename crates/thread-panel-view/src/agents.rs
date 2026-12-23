@@ -11,7 +11,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::server::ServerProvider;
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::thread::{Subagent, SubagentStatus};
-use tern_thread_panel::agents::{AgentGroups, AgentRow, PreviousAgents};
+use tern_thread_panel::agents::{AgentGroups, AgentRow, SubagentsFold};
 use tern_ui::hover_card::{HoverCard, hover_card_on_left};
 use tern_ui::look::{Lucide, thread_panel_row};
 
@@ -25,7 +25,7 @@ pub trait Host: Sized + 'static {
     fn provider_mark(driver: Option<&str>, size: f32, cx: &App) -> AnyElement;
 
     /// How much of the subagents that ended shows.
-    fn previous_agents(&mut self) -> &mut PreviousAgents;
+    fn subagents_fold(&mut self) -> &mut SubagentsFold;
 
     /// Opens the subagent `child` beside its thread.
     fn show_subagent(&mut self, child: ThreadId, window: &mut Window, cx: &mut Context<Self>);
@@ -43,7 +43,7 @@ pub struct Agents<'a> {
     /// The server's providers, which name the agents' drivers.
     pub providers: &'a [ServerProvider],
     /// How much of the subagents that ended shows.
-    pub previous: &'a PreviousAgents,
+    pub fold: &'a SubagentsFold,
 }
 
 /// The section, with the summary its heading carries: how many subagents
@@ -58,7 +58,7 @@ pub fn section<H: Host>(
         groups,
         handoffs,
         providers,
-        previous,
+        fold,
     } = agents;
     let total = groups.active.len() + groups.previous.len() + handoffs.len();
     if total == 0 {
@@ -80,7 +80,7 @@ pub fn section<H: Host>(
         .iter()
         .map(|agent| subagent_row(agent, providers, now, cx))
         .collect::<Vec<_>>();
-    let previous = previous_rows(&groups, previous, providers, now, cx);
+    let previous = previous_rows(&groups, fold, providers, now, cx);
     let body = v_flex()
         .children(active)
         .children(previous)
@@ -96,7 +96,7 @@ pub fn section<H: Host>(
 /// The subagents that ended, under a row that opens and folds them.
 fn previous_rows<H: Host>(
     groups: &AgentGroups<'_>,
-    previous: &PreviousAgents,
+    fold: &SubagentsFold,
     providers: &[ServerProvider],
     now: Timestamp,
     cx: &Context<H>,
@@ -107,13 +107,13 @@ fn previous_rows<H: Host>(
     }
     let t = t(cx);
     let failed = groups.failed_count();
-    let expanded = previous.is_expanded();
-    let shown = previous.visible_count(total);
-    let next = previous.next_count(total);
+    let expanded = fold.is_expanded();
+    let shown = fold.visible_count(total);
+    let next = fold.next_count(total);
     let theme = cx.theme();
     let (muted, danger, hover) = (theme.muted_foreground, theme.danger, theme.accent);
-    let label = row(Icon::new(Lucide::Bot), t.previous_agents, cx)
-        .id("thread-panel-previous-agents")
+    let label = row(Icon::new(Lucide::Bot), t.subagents, cx)
+        .id("thread-panel-subagents")
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
         .when(failed > 0, |row| {
@@ -132,7 +132,7 @@ fn previous_rows<H: Host>(
             .text_color(muted),
         )
         .on_click(cx.listener(|this, _, _, cx| {
-            this.previous_agents().toggle();
+            this.subagents_fold().toggle();
             cx.notify();
         }));
     let rows = groups
@@ -148,7 +148,7 @@ fn previous_rows<H: Host>(
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.previous_agents().show_more();
+                this.subagents_fold().show_more();
                 cx.notify();
             }))
     });

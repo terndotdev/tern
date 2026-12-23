@@ -15,7 +15,7 @@ use jiff::Timestamp;
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::thread::Subagent;
-use tern_thread_panel::agents::{AgentGroups, PreviousAgents};
+use tern_thread_panel::agents::{AgentGroups, SubagentsFold};
 use tern_thread_panel::card::CARD_WIDTH;
 use tern_thread_panel::testing;
 use tern_thread_panel_view::agents::{self, Agents};
@@ -25,7 +25,7 @@ use tern_ui::text;
 /// The window's content: the section on the left, a tab on the right.
 struct Example {
     subagents: Vec<Subagent>,
-    previous: PreviousAgents,
+    fold: SubagentsFold,
     /// The subagent whose tab shows, `None` for the tab that starts one.
     opened: Option<ThreadId>,
 }
@@ -38,8 +38,8 @@ impl agents::Host for Example {
             .into_any_element()
     }
 
-    fn previous_agents(&mut self) -> &mut PreviousAgents {
-        &mut self.previous
+    fn subagents_fold(&mut self) -> &mut SubagentsFold {
+        &mut self.fold
     }
 
     fn show_subagent(&mut self, child: ThreadId, _: &mut Window, cx: &mut Context<Self>) {
@@ -70,7 +70,7 @@ impl Render for Example {
             groups: AgentGroups::collect(&parent, &self.subagents, &[]),
             handoffs: vec![(None, "Codex".into())],
             providers: &[],
-            previous: &self.previous,
+            fold: &self.fold,
         };
         let section = agents::section(agents, false, cx).map(|(body, summary)| {
             v_flex()
@@ -146,7 +146,7 @@ fn main() {
                 }
                 cx.new(|_| Example {
                     subagents,
-                    previous: PreviousAgents::default(),
+                    fold: SubagentsFold::default(),
                     opened: None,
                 })
             })

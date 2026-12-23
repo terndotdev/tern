@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::{
-    AgentGroups, AgentRow, Elapsed, PreviousAgents, ServerProvider, Subagent, SubagentOrigin,
+    AgentGroups, AgentRow, Elapsed, ServerProvider, Subagent, SubagentOrigin, SubagentsFold,
 };
 use tern_protocol::{ids::ThreadId, shell::ThreadShell};
 
@@ -101,7 +101,7 @@ fn history_stands_alone_unless_the_section_is_folded_or_has_other_rows() {
 
 #[test]
 fn previous_starts_collapsed_and_remembers_its_page_until_thread_changes() {
-    let mut state = PreviousAgents::default();
+    let mut state = SubagentsFold::default();
     assert_eq!((state.visible_count(20), state.next_count(20)), (0, 0));
     state.expanded = true;
     assert_eq!((state.visible_count(20), state.next_count(20)), (6, 12));
@@ -112,7 +112,7 @@ fn previous_starts_collapsed_and_remembers_its_page_until_thread_changes() {
     state.expanded = true;
     state.show_more();
     assert_eq!((state.visible_count(20), state.next_count(20)), (20, 0));
-    assert_eq!(PreviousAgents::default().visible_count(20), 0);
+    assert_eq!(SubagentsFold::default().visible_count(20), 0);
 }
 
 #[test]

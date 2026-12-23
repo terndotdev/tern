@@ -322,7 +322,7 @@ pub struct Workspace {
     thread_panel_hover: thread_panel::PanelHover,
     thread_resources: thread_panel::Resources,
     host_pressure: performance::HostPressure,
-    previous_agents: tern_thread_panel::agents::PreviousAgents,
+    subagents_fold: tern_thread_panel::agents::SubagentsFold,
     /// Where the conversation and the pinned card beside it were last laid
     /// out, in window coordinates, to tell whether the card fits.
     thread_panel_area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -655,7 +655,7 @@ impl Workspace {
             thread_panel_hover: thread_panel::PanelHover::new(cx),
             thread_resources: Default::default(),
             host_pressure: Default::default(),
-            previous_agents: Default::default(),
+            subagents_fold: Default::default(),
             thread_panel_area: std::rc::Rc::default(),
             settings: None,
             focus_before_settings: None,
@@ -1266,7 +1266,7 @@ impl Workspace {
         self.selected = thread.clone();
         self.show_own_panel(cx);
         self.opened_subagent_title = None;
-        self.previous_agents = Default::default();
+        self.subagents_fold = Default::default();
         self.visits = VisitTracker::default();
         self._pending_visit = None;
         let folder = self.thread_folder();
