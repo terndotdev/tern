@@ -16,6 +16,8 @@
 //!   project's folder or in a worktree the run owns ([`workspace`]).
 //! - An ask step puts a question to a person, and the run waits for the answer, which a restart
 //!   keeps; [`questions`] lists, answers and withdraws them.
+//! - What else a template needs done, such as reading what a run changed, is one of tern's own
+//!   operations ([`builtin`]).
 //! - A template's saved inputs can start a run by themselves, every so often or at a time of day
 //!   ([`triggers`]).
 //! - Clients follow and act on runs over their connection: [`requests`] checks and carries out what
@@ -26,6 +28,7 @@
 //! `workflows/WorkflowStore.ts`. The operations are in [`store`].
 
 pub mod agent;
+pub mod builtin;
 pub mod engine;
 pub mod plan;
 pub mod pools;

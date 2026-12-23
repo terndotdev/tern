@@ -535,7 +535,8 @@ impl From<QuestionError> for WorkflowRequestError {
             QuestionError::AgentRefused
             | QuestionError::NotPermitted
             | QuestionError::InvalidChoice { .. }
-            | QuestionError::ReasonRequired { .. } => (WorkflowErrorReason::Invalid, None),
+            | QuestionError::ReasonRequired { .. }
+            | QuestionError::Outdated(_) => (WorkflowErrorReason::Invalid, None),
         };
         WorkflowRequestError {
             decision: decided.as_ref().and_then(decision).map(Box::new),

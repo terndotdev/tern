@@ -32,7 +32,8 @@ const WORKSPACE_GIT_HARDENED_CONFIG_ARGS: &[&str] = &[
     "-c",
     "core.untrackedCache=false",
 ];
-const INDEX_CONFIG: &[&str] = &[
+/// Config for commands on an index of tern's own.
+pub(crate) const INDEX_CONFIG: &[&str] = &[
     "-c",
     "core.fsmonitor=false",
     "-c",

@@ -11,8 +11,10 @@
 //!   sight of is found again by them: it is followed on when it was sent, and starts over when it
 //!   was not. A thread is never asked twice for one attempt.
 //! - An agent is told of an earlier step only what the plan gives it: its prompt can quote what
-//!   earlier agent steps answered ([`AgentStep::plan_quoting`]), each an input of the step, so the
-//!   step runs after them.
+//!   earlier agent steps answered ([`AgentStep::plan_quoting`]) or other words of the run's
+//!   ([`quoting`]), each an input of the step, so the step runs after them.
+//! - A step can go on in the thread of an earlier one ([`continuing`]), as the same agent with all
+//!   it did there.
 //! - The step's output is what the agent said last, with the thread, the run and the model it
 //!   came from. A provider's failure, a usage limit, a turn that takes too long or one a person
 //!   stops fails the step, which pauses the run and says why. The step stays with its provider,
@@ -56,7 +58,8 @@ const INTERACTION_MODE: &str = "interactionMode";
 const PROMPT: &str = "prompt";
 const TIMEOUT_MINUTES: &str = "timeoutMinutes";
 const BASE_REF: &str = "baseRef";
-/// What the name of an input that holds an earlier step's output starts with; its tag follows.
+const THREAD: &str = "threadId";
+/// What the name of an input the prompt quotes starts with; its tag follows.
 const QUOTED: &str = "quoted:";
 
 /// How much of an earlier step's answer a prompt quotes, in UTF-16 units. Two of them leave room
@@ -127,13 +130,26 @@ impl AgentStep {
     /// answer is quoted in.
     pub fn plan_quoting(self, id: &str, answers: &[(&str, &str)]) -> PlanStep {
         answers.iter().fold(self.plan(id), |step, (of, tag)| {
-            step.after(of).input(
-                &format!("{QUOTED}{tag}"),
-                InputKind::Object,
-                Source::output(of, ""),
-            )
+            quoting(step, tag, Source::output(of, ""))
         })
     }
+}
+
+/// The agent `step`, whose prompt also ends with what `from` holds, quoted in `tag`: an agent
+/// step's output for what the agent answered, or text. It quotes nothing when that is `null`.
+pub fn quoting(step: PlanStep, tag: &str, from: Source) -> PlanStep {
+    let step = match &from {
+        Source::Output { step: of, .. } => step.after(of),
+        _ => step,
+    };
+    step.input(&format!("{QUOTED}{tag}"), InputKind::Any, from)
+}
+
+/// The agent `step`, which goes on in the thread of the agent step `of`, or in a new one when that
+/// was deleted or archived since. Both name the same model, modes and worktree.
+pub fn continuing(step: PlanStep, of: &str) -> PlanStep {
+    let thread = Source::output(of, "/threadId");
+    step.after(of).input(THREAD, InputKind::Text, thread)
 }
 
 /// A step's inputs, read.
@@ -146,6 +162,8 @@ struct Asked {
     prompt: String,
     timeout: Duration,
     base_ref: Option<String>,
+    /// The earlier step's thread to go on in.
+    thread: Option<String>,
 }
 
 impl Asked {
@@ -158,6 +176,7 @@ impl Asked {
                 .map(str::to_owned)
                 .ok_or_else(|| format!("its input {name} is empty."))
         };
+        let given = |name: &str| input.get(name).map(|_| words(name)).transpose();
         let model_selection = model_selection(input.get(MODEL_SELECTION)).map_err(|what| {
             let what = what.map(|what| format!(": tern cannot read {what}"));
             format!(
@@ -188,10 +207,8 @@ impl Asked {
             interaction_mode: words(INTERACTION_MODE)?,
             prompt,
             timeout,
-            base_ref: match input.get(BASE_REF) {
-                Some(_) => Some(words(BASE_REF)?),
-                None => None,
-            },
+            base_ref: given(BASE_REF)?,
+            thread: given(THREAD)?,
         })
     }
 
@@ -202,11 +219,15 @@ impl Asked {
     }
 }
 
-/// What an agent step answered, from its `output`, as a prompt quotes it in `tag`. An agent that
-/// gets only part of an answer is told so.
-fn quoted(tag: &str, output: &Value) -> Result<String, String> {
-    let answer = output["answer"]
+/// What a prompt quotes in `tag`: `from` itself, or what an agent step answered when it is one's
+/// output. An agent that gets only part of it is told so.
+fn quoted(tag: &str, from: &Value) -> Result<String, String> {
+    if from.is_null() {
+        return Ok(String::new());
+    }
+    let answer = from
         .as_str()
+        .or_else(|| from["answer"].as_str())
         .ok_or_else(|| format!("its input {QUOTED}{tag} holds no answer."))?;
     let start = cut(answer, QUOTED_LIMIT);
     let mut quote = format!("\n\n<{tag}>\n{start}\n</{tag}>");
@@ -215,7 +236,7 @@ fn quoted(tag: &str, output: &Value) -> Result<String, String> {
             "\n\nOnly the start of {tag} is quoted, because it is too long."
         ));
     }
-    if let Some(notice) = output["notice"].as_str() {
+    if let Some(notice) = from["notice"].as_str() {
         quote.push_str(&format!(
             "\n\nThe provider ended {tag} early, so it may stop short: {}",
             sentence(notice)
@@ -291,6 +312,10 @@ impl Executor for AgentSteps {
         }
         let steps = self.clone();
         Box::pin(async move { steps.find_again(call).await })
+    }
+
+    fn unchanged(&self, run_id: String, approved: Value) -> Boxed<Result<(), String>> {
+        self.others.unchanged(run_id, approved)
     }
 
     fn stop(&self, thread: StepThread) -> Boxed<()> {
@@ -457,8 +482,9 @@ impl AgentSteps {
         }
     }
 
-    /// The thread an earlier attempt worked in, when a retry can go on there: `None` when there is
-    /// none, or it was deleted or archived since. `Err` when a person changed what it runs on, or
+    /// The thread an earlier attempt worked in, or else the earlier step the plan has it go on
+    /// from, when it can go on there: `None` when there is none, or it was deleted or archived
+    /// since. `Err` when a person changed what it runs on, or
     /// where it works when the step has a `worktree`.
     async fn reusable(
         &self,
@@ -466,10 +492,11 @@ impl AgentSteps {
         asked: &Asked,
         worktree: Option<&Worktree>,
     ) -> Result<Option<String>, String> {
-        let Some(thread) = &call.thread else {
+        let own = call.thread.as_ref().map(|thread| &thread.thread_id);
+        let Some(thread_id) = own.or(asked.thread.as_ref()).cloned() else {
             return Ok(None);
         };
-        let (db, thread_id) = (self.threads.db().clone(), thread.thread_id.clone());
+        let db = self.threads.db().clone();
         let found = tokio::task::spawn_blocking(move || {
             db.read(|transaction| {
                 tern_server_threads::threads::thread::read(transaction, &thread_id)
@@ -923,6 +950,24 @@ mod tests {
         assert_eq!(
             Asked::read(&unnamed).unwrap_err(),
             "its input modelSelection names no provider and model."
+        );
+    }
+
+    #[test]
+    fn a_prompt_quotes_text_and_leaves_out_what_the_run_does_not_have() {
+        let step = PlanStep::new("fix", StepKind::Agent, OPERATION);
+        let step = quoting(step, "review", Source::output("review", "/answer"));
+        let step = quoting(step, "request", Source::maybe("decide", "/reason"));
+        assert_eq!(step.after, ["review"]);
+        let [review, request] = &step.inputs[..] else {
+            panic!("{:?}", step.inputs);
+        };
+        let mut asked = input();
+        asked.insert(review.name.clone(), json!("Name the lock."));
+        asked.insert(request.name.clone(), Value::Null);
+        assert_eq!(
+            Asked::read(&asked).unwrap().prompt,
+            "Review it.\n\n<review>\nName the lock.\n</review>"
         );
     }
 

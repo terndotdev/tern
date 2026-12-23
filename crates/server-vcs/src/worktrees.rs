@@ -9,6 +9,8 @@
 //! - [`Worktrees::remove`], an abandoned worktree and its branch;
 //! - [`Worktrees::make_owned`], [`Worktrees::check_owned`] and [`Worktrees::remove_owned`], the
 //!   worktrees a workflow run keeps, removed only when nothing in them can be lost;
+//! - [`Worktrees::contents`] and [`Worktrees::difference`], what a worktree holds at one moment, so
+//!   a review and an approval can name it;
 //! - [`legacy::copy`], a worktree another base dir made, copied into this base's.
 //!
 //! Every command runs through the crate's bounded runner. Upstream's fast checkout cache (the
@@ -19,6 +21,7 @@
 
 mod add;
 mod check;
+mod contents;
 mod create;
 pub mod legacy;
 mod owned;
@@ -39,6 +42,7 @@ use tokio::sync::OwnedMutexGuard;
 
 use crate::checkpoints::process::VcsProcess;
 
+pub use contents::{Contents, Difference};
 pub use create::Created;
 pub use owned::{Kept, Made, Owned, Removal, Revision, Unclear};
 pub use run::Error;

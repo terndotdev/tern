@@ -327,7 +327,9 @@ impl Own {
         let scheduled_tasks =
             scheduled_tasks::ScheduledTasks::new(db.clone(), threads.clone(), state.clone());
         let (workflows, workflow_worktrees) = {
-            use scheduled_tasks::workflows::{agent, engine, store::WorkflowStore, workspace};
+            use scheduled_tasks::workflows::{
+                agent, builtin, engine, store::WorkflowStore, workspace,
+            };
             let store = WorkflowStore::new(db.clone());
             let worktrees = workspace::Workspaces::new(threads.clone(), store.clone());
             let state = state.clone();
@@ -338,7 +340,7 @@ impl Own {
                 Arc::new(move || {
                     environment::environment_id(&state).map_err(|error| error.to_string())
                 }),
-                Arc::new(engine::BuiltinSteps),
+                Arc::new(builtin::BuiltinSteps::new(worktrees.clone())),
             );
             let engine = engine::Engine::new(store, templates, Arc::new(steps));
             (engine, worktrees)

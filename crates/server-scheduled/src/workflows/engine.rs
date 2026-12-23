@@ -189,25 +189,18 @@ pub trait Executor: Send + Sync + 'static {
         })
     }
 
+    /// Whether `approved`, which a choice of the run's question approves, still is as it was when
+    /// the question was asked. `Err` says what changed, or why nobody can tell.
+    fn unchanged(&self, _run_id: String, _approved: Value) -> Boxed<Result<(), String>> {
+        Box::pin(async {
+            Err("tern cannot tell whether what this approves was changed since.".to_owned())
+        })
+    }
+
     /// Stops what a step was doing in its thread when its run ended, and nothing else there. Asked
     /// again for the same step after a restart, when it may have nothing left to stop.
     fn stop(&self, _thread: StepThread) -> Boxed<()> {
         Box::pin(async {})
-    }
-}
-
-/// The operations tern's templates use besides agent steps ([`super::agent`]). There are none
-/// yet: each comes with the template that needs it.
-pub struct BuiltinSteps;
-
-impl Executor for BuiltinSteps {
-    fn execute(&self, call: StepCall) -> Boxed<StepOutcome> {
-        Box::pin(async move {
-            StepOutcome::Failed(format!(
-                "this version of tern has no operation named {}. Update tern, or cancel the run.",
-                call.operation
-            ))
-        })
     }
 }
 
@@ -537,7 +530,8 @@ impl Engine {
     }
 
     /// Records `who`'s answer to the asking `id` of the run's step's question, and goes on with
-    /// the run. Returns the step's output, which says what was answered, by whom and when.
+    /// the run. Returns the step's output, which says what was answered, by whom and when. A choice
+    /// that approves something is refused once that has changed since the question was asked.
     pub async fn answer(
         self: &Arc<Self>,
         run_id: &str,
@@ -546,6 +540,17 @@ impl Engine {
         answer: Answer,
         who: Respondent,
     ) -> Result<Value, QuestionError> {
+        questions::person(&who)?;
+        let (run, name, asking) = (run_id.to_owned(), step.to_owned(), id.to_owned());
+        let choice = answer.choice.clone();
+        let approved = self
+            .store
+            .blocking_with(move |store| store.approved(&run, &name, &asking, &choice))
+            .await?;
+        if let Some(approved) = approved {
+            let unchanged = self.executor.unchanged(run_id.to_owned(), approved);
+            unchanged.await.map_err(QuestionError::Outdated)?;
+        }
         let (run, name, asking) = (run_id.to_owned(), step.to_owned(), id.to_owned());
         let output = self
             .store

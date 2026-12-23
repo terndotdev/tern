@@ -7,7 +7,8 @@
 //! A run starts at the plan's start. When a step completes, its transition picks the next step or
 //! how the run ends, by the step's own output where it branches. A step reads the run's inputs and
 //! the outputs of the steps it depends on, each checked against the type it declares before the
-//! step starts.
+//! step starts. Where several paths meet, a step can also read what a step on only some of them
+//! produced ([`Source::Maybe`]), and gets nothing when the run came another way.
 //!
 //! A [`Fork`] starts several branches at the same time, and names the step that joins them. Every
 //! path of a branch leads to the join, which starts once each branch has got there, so whatever it
@@ -23,7 +24,9 @@
 //!
 //! An ask step puts a question to a person and goes on by the choice they make. Its transition
 //! names a step or an end for every choice, and one more for a question that ends unanswered,
-//! withdrawn or expired, so not answering never takes a path a choice takes.
+//! withdrawn or expired, so not answering never takes a path a choice takes. A choice can say what
+//! picking it approves ([`Choice::approves`]), and is refused once that is no longer as it was
+//! when the question was asked.
 //!
 //! [`Plan::validate`] refuses a plan before any run starts from it: an unsupported format,
 //! duplicate ids, a reference to a step that does not exist, a cycle, a step no path reaches, a
@@ -150,6 +153,22 @@ impl PlanStep {
         self.next = next;
         self
     }
+
+    /// The steps it reads without being sure they ran.
+    fn maybe_after(&self) -> impl Iterator<Item = &str> {
+        let ask = self.ask.iter().flat_map(|ask| {
+            let approved = ask
+                .choices
+                .iter()
+                .filter_map(|choice| choice.approves.as_ref());
+            ask.text.iter().chain([&ask.title]).chain(approved)
+        });
+        let read = self.inputs.iter().map(|input| &input.from).chain(ask);
+        read.filter_map(|source| match source {
+            Source::Maybe { step, .. } => Some(step.as_str()),
+            _ => None,
+        })
+    }
 }
 
 /// Places that steps of every run on the server share by the pool's name.
@@ -216,6 +235,10 @@ pub struct Choice {
     pub description: Option<String>,
     /// Picking it needs a reason, which the answer must give.
     pub require_reason: bool,
+    /// What picking it approves, such as the contents of a worktree: read when the question is
+    /// asked, when it becomes a [value](Source::Value) of the question, and checked by the
+    /// [executor](super::engine::Executor::unchanged) before an answer counts.
+    pub approves: Option<Source>,
 }
 
 impl Choice {
@@ -224,6 +247,7 @@ impl Choice {
             value: value.to_owned(),
             description: None,
             require_reason: false,
+            approves: None,
         }
     }
 
@@ -234,6 +258,11 @@ impl Choice {
 
     pub fn require_reason(mut self) -> Self {
         self.require_reason = true;
+        self
+    }
+
+    pub fn approves(mut self, what: Source) -> Self {
+        self.approves = Some(what);
         self
     }
 }
@@ -292,6 +321,11 @@ pub enum Source {
         step: String,
         pointer: String,
     },
+    /// The same of a step that only some of the paths here lead by: `null` on the others.
+    Maybe {
+        step: String,
+        pointer: String,
+    },
 }
 
 impl Source {
@@ -306,10 +340,19 @@ impl Source {
         }
     }
 
+    pub fn maybe(step: &str, pointer: &str) -> Self {
+        Self::Maybe {
+            step: step.to_owned(),
+            pointer: pointer.to_owned(),
+        }
+    }
+
     fn pointer(&self) -> Option<&str> {
         match self {
             Self::Value(_) => None,
-            Self::Input(pointer) | Self::Output { pointer, .. } => Some(pointer),
+            Self::Input(pointer) | Self::Output { pointer, .. } | Self::Maybe { pointer, .. } => {
+                Some(pointer)
+            }
         }
     }
 
@@ -326,7 +369,8 @@ impl Source {
                 .pointer(pointer)
                 .cloned()
                 .ok_or_else(|| format!("the run's input has nothing at {pointer:?}")),
-            Self::Output { step, pointer } => outputs
+            Self::Maybe { step, .. } if !outputs.contains_key(step) => Ok(Value::Null),
+            Self::Output { step, pointer } | Self::Maybe { step, pointer } => outputs
                 .get(step)
                 .ok_or_else(|| format!("step {step} has not completed"))?
                 .pointer(pointer)
@@ -918,8 +962,13 @@ impl Plan {
         // A dependency comes before its step as surely as a transition does.
         let mut edges = next.clone();
         for (at, step) in self.steps.iter().enumerate() {
-            for after in &step.after {
-                edges[index[after.as_str()]].push(at);
+            for after in step
+                .after
+                .iter()
+                .map(String::as_str)
+                .chain(step.maybe_after())
+            {
+                edges[index[after]].push(at);
             }
         }
         if let Some(cycle) = find_cycle(&edges) {
@@ -1215,6 +1264,10 @@ fn check_ask(
                 choice: choice.value.clone(),
             });
         }
+        if let Some(approved) = &choice.approves {
+            let what = format!("step {id}'s choice {}", choice.value);
+            reads(&what, approved)?;
+        }
     }
     let Transition::Branch { on, cases, .. } = &step.next else {
         return Err(PlanError::ChoicesUnmapped(id.clone()));
@@ -1236,7 +1289,7 @@ fn check_source(
     source: &Source,
     known: &impl Fn(String, &str) -> Result<(), PlanError>,
 ) -> Result<(), PlanError> {
-    if let Source::Output { step, .. } = source {
+    if let Source::Output { step, .. } | Source::Maybe { step, .. } = source {
         known(what.to_owned(), step)?;
     }
     match source.pointer() {
@@ -1597,6 +1650,41 @@ mod tests {
         assert!(matches!(
             plan(steps).validate(),
             Err(PlanError::MayNotHaveRun { .. })
+        ));
+    }
+
+    #[test]
+    fn a_step_reads_what_only_one_way_to_it_produced_when_the_run_came_that_way() {
+        // `a` leads to `c` directly, or by way of `b`.
+        let asked = Source::maybe("b", "/reason");
+        let two_ways = plan(vec![
+            step("a").then(Transition::Branch {
+                on: "/short".into(),
+                cases: vec![(json!(true), Target::step("c"))],
+                otherwise: Target::step("b"),
+            }),
+            step("b").then(to("c")),
+            step("c").input("reason", InputKind::Any, asked.clone()),
+        ]);
+        assert_eq!(two_ways.validate(), Ok(()));
+        let mut outputs = HashMap::from([("a".to_owned(), json!({}))]);
+        let read = |outputs: &HashMap<String, Value>| asked.resolve(&Value::Null, outputs);
+        assert_eq!(read(&outputs), Ok(Value::Null));
+        outputs.insert("b".to_owned(), json!({ "reason": "Shorter." }));
+        assert_eq!(read(&outputs), Ok(json!("Shorter.")));
+
+        // One that only comes later would never be there.
+        let backwards = plan(vec![
+            step("a")
+                .input("reason", InputKind::Any, asked.clone())
+                .then(to("b")),
+            step("b"),
+        ]);
+        assert!(matches!(backwards.validate(), Err(PlanError::Cycle(_))));
+        let missing = plan(vec![step("a").input("reason", InputKind::Any, asked)]);
+        assert!(matches!(
+            missing.validate(),
+            Err(PlanError::UnknownStep { .. })
         ));
     }
 

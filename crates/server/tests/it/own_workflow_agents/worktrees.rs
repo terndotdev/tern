@@ -63,7 +63,7 @@ pub(super) fn plan(input: &Value) -> Result<Plan, String> {
 }
 
 /// What Git answers in `dir`.
-fn said(dir: &Path, args: &[&str]) -> TestResult<String> {
+pub(super) fn said(dir: &Path, args: &[&str]) -> TestResult<String> {
     let output = Command::new("git").arg("-C").arg(dir).args(args).output()?;
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr);
@@ -73,14 +73,14 @@ fn said(dir: &Path, args: &[&str]) -> TestResult<String> {
 }
 
 /// A server whose project is a repository, with a change of the user's own that is not committed.
-struct Repository {
-    server: Server,
-    root: PathBuf,
+pub(super) struct Repository {
+    pub(super) server: Server,
+    pub(super) root: PathBuf,
     _dir: tempfile::TempDir,
 }
 
 impl Repository {
-    async fn new() -> TestResult<Self> {
+    pub(super) async fn new() -> TestResult<Self> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("작업 공간");
         let project = root.join("project");
@@ -98,12 +98,12 @@ impl Repository {
         })
     }
 
-    fn project(&self) -> PathBuf {
+    pub(super) fn project(&self) -> PathBuf {
         self.root.join("project")
     }
 
     /// The user's checkout is as `new` left it, on `main`.
-    fn is_untouched(&self) -> TestResult {
+    pub(super) fn is_untouched(&self) -> TestResult {
         let project = self.project();
         assert_eq!(said(&project, &["branch", "--show-current"])?, "main");
         assert_eq!(
@@ -135,7 +135,7 @@ impl Repository {
     }
 
     /// The run's only worktree.
-    fn worktree(&self, run: &str) -> TestResult<Worktree> {
+    pub(super) fn worktree(&self, run: &str) -> TestResult<Worktree> {
         let [worktree] = self
             .worktrees(run)?
             .try_into()
@@ -144,7 +144,7 @@ impl Repository {
     }
 
     /// The next turn, with the folder its thread works in.
-    async fn turn(&mut self) -> TestResult<(Turn, PathBuf)> {
+    pub(super) async fn turn(&mut self) -> TestResult<(Turn, PathBuf)> {
         let turn = self.server.turn().await?;
         let thread = self.server.thread(&turn.thread)?.ok_or("no thread")?;
         let folder = thread["worktreePath"]

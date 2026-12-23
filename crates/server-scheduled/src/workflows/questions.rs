@@ -16,7 +16,9 @@
 //!
 //! The ask step's output says how its question ended: `outcome` is `answered`, `withdrawn` or
 //! `expired`; an answer has its `choice` and `reason`; an answer and a withdrawal say `by` whom,
-//! with the session and the client's name; and each says `at` what time.
+//! with the session and the client's name; and each says `at` what time. An answer that approves
+//! something says what under `approves`, as it was when the question was asked. The engine checks
+//! that it still is so before the answer counts.
 //!
 //! No template sets a deadline yet (#1174), so questions do not expire; one with a deadline ends
 //! unanswered once it passes.
@@ -123,6 +125,9 @@ pub enum QuestionError {
     ReasonRequired {
         choice: String,
     },
+    /// What the choice approves is not as it was when the question was asked, or tern cannot tell,
+    /// and why.
+    Outdated(String),
 }
 
 impl fmt::Display for QuestionError {
@@ -164,6 +169,9 @@ impl fmt::Display for QuestionError {
             ),
             Self::ReasonRequired { choice } => {
                 write!(f, "{choice:?} needs a reason. Send one with the answer.")
+            }
+            Self::Outdated(why) => {
+                write!(f, "Nothing was decided: {why} The question is still open.")
             }
         }
     }
@@ -210,17 +218,21 @@ pub(super) fn request(
         .as_ref()
         .map(|text| text_of("text", text))
         .transpose()?;
-    let choices: Vec<Value> = ask
+    let choices = ask
         .choices
         .iter()
         .map(|choice| {
-            json!({
+            let mut kept = json!({
                 "value": choice.value,
                 "description": choice.description,
                 "requireReason": choice.require_reason,
-            })
+            });
+            if let Some(approved) = &choice.approves {
+                kept["approves"] = approved.resolve(run_input, outputs)?;
+            }
+            Ok(kept)
         })
-        .collect();
+        .collect::<Result<Vec<Value>, String>>()?;
     let references: Vec<Value> = ask
         .references
         .iter()
@@ -279,6 +291,7 @@ fn read_question(row: &Row<'_>) -> rusqlite::Result<Question> {
                 value: text(&choice["value"]).ok_or_else(unreadable)?,
                 description: text(&choice["description"]),
                 require_reason: choice["requireReason"].as_bool().unwrap_or(false),
+                approves: choice.get("approves").cloned().map(Source::Value),
             })
         })
         .collect::<rusqlite::Result<_>>()?;
@@ -508,13 +521,33 @@ impl WorkflowStore {
                     choice: choice.value.clone(),
                 });
             }
-            Ok(json!({
+            let mut answered = json!({
                 "outcome": "answered",
                 "choice": choice.value,
                 "reason": reason,
                 "by": by(person),
                 "at": at,
-            }))
+            });
+            if let Some(Source::Value(approved)) = &choice.approves {
+                answered["approves"] = approved.clone();
+            }
+            Ok(answered)
+        })
+    }
+
+    /// What `choice` of the asking `id` of the run's step's question approves, if anything.
+    pub(super) fn approved(
+        &self,
+        run_id: &str,
+        step: &str,
+        id: &str,
+        choice: &str,
+    ) -> Result<Option<Value>, QuestionError> {
+        let question = self.snapshot(|transaction| asked(transaction, run_id, step, Some(id)))?;
+        let picked = question.choices.into_iter().find(|has| has.value == choice);
+        Ok(match picked.and_then(|choice| choice.approves) {
+            Some(Source::Value(approved)) => Some(approved),
+            _ => None,
         })
     }
 
