@@ -6,10 +6,9 @@ use crate::workflows::questions::{Person, QuestionError};
 
 /// Draft something, ask whether to ship it, and publish it only when a person says so.
 pub(super) fn approval(_: &Value) -> Result<Plan, String> {
-    Ok(Plan {
-        format: PLAN_FORMAT,
-        start: "draft".to_owned(),
-        steps: vec![
+    Ok(Plan::new(
+        Target::step("draft"),
+        vec![
             PlanStep::new("draft", StepKind::Agent, "draft")
                 .then(Transition::To(Target::step("decide"))),
             PlanStep::ask(
@@ -41,7 +40,7 @@ pub(super) fn approval(_: &Value) -> Result<Plan, String> {
                     End::new(Ending::Completed).result(Source::output("decide", "/choice")),
                 ))),
         ],
-    })
+    ))
 }
 
 fn approval_run(key: &str) -> NewRun {

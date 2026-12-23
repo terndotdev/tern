@@ -4,10 +4,15 @@
 //! the same plan again when the run is resumed, so a plan is never stored. A plan names its steps
 //! by ids that stay the same across a restart, since each step's record is kept under its id.
 //!
-//! A run starts at the plan's first step. When a step completes, its transition picks the next step
-//! or how the run ends, by the step's own output where it branches. A step reads the run's inputs
-//! and the outputs of the steps it depends on, each checked against the type it declares before
-//! the step starts. Steps run one after another; independent branches come later (#1178).
+//! A run starts at the plan's start. When a step completes, its transition picks the next step or
+//! how the run ends, by the step's own output where it branches. A step reads the run's inputs and
+//! the outputs of the steps it depends on, each checked against the type it declares before the
+//! step starts.
+//!
+//! A [`Fork`] starts several branches at the same time, and names the step that joins them. Every
+//! path of a branch leads to the join, which starts once each branch has got there, so whatever it
+//! reads from any of them is there, by the name it declares and never by which finished first. The
+//! branches are independent: none has a step of another, reads one, or ends the run by itself.
 //!
 //! An ask step puts a question to a person and goes on by the choice they make. Its transition
 //! names a step or an end for every choice, and one more for a question that ends unanswered,
@@ -15,8 +20,8 @@
 //!
 //! [`Plan::validate`] refuses a plan before any run starts from it: an unsupported format,
 //! duplicate ids, a reference to a step that does not exist, a cycle, a step no path reaches, a
-//! step that reads a step that may not have run before it, or a question whose choices its
-//! transition does not each lead from.
+//! step that reads a step that may not have run before it, branches that are not independent or do
+//! not join, or a question whose choices its transition does not each lead from.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -32,8 +37,8 @@ pub const PLAN_FORMAT: u32 = 1;
 pub struct Plan {
     /// [`PLAN_FORMAT`] for a plan this version of tern builds.
     pub format: u32,
-    /// The id of the step a run starts with.
-    pub start: String,
+    /// What a run starts with: a step, or branches.
+    pub start: Target,
     pub steps: Vec<PlanStep>,
 }
 
@@ -332,6 +337,7 @@ impl Transition {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Step(String),
+    Fork(Fork),
     End(End),
 }
 
@@ -339,6 +345,49 @@ impl Target {
     pub fn step(id: &str) -> Self {
         Self::Step(id.to_owned())
     }
+
+    pub fn fork(branches: &[&str], join: &str) -> Self {
+        Self::Fork(Fork {
+            branches: branches.iter().map(|&step| step.to_owned()).collect(),
+            join: join.to_owned(),
+        })
+    }
+
+    /// The steps it leads to at once.
+    fn steps(&self) -> &[String] {
+        match self {
+            Self::Step(step) => std::slice::from_ref(step),
+            Self::Fork(fork) => &fork.branches,
+            Self::End(_) => &[],
+        }
+    }
+}
+
+/// Branches that run at the same time, until each has led to the step that joins them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fork {
+    /// The first step of each branch.
+    pub branches: Vec<String>,
+    /// The step that starts once every branch has led to it.
+    pub join: String,
+}
+
+/// What a run does next.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Next<'a> {
+    /// The steps under way or to start, one for each branch that still has some, in the order the
+    /// plan names the branches. A branch waiting at its join has none.
+    Steps(Vec<&'a PlanStep>),
+    End(&'a End),
+}
+
+/// Where following a plan through its completed steps leads.
+enum Reached<'a> {
+    /// A step that has not completed.
+    Step,
+    /// The step that joins the branch followed.
+    Join,
+    End(&'a End),
 }
 
 /// How a run ends, and what it produces.
@@ -418,6 +467,18 @@ pub enum PlanError {
     /// `path` goes back to its own start.
     Cycle(Vec<String>),
     Unreachable(String),
+    /// `what` forks into no branches.
+    NoBranches(String),
+    /// Two branches lead to the step, or a branch does and so does a path outside it, so it could
+    /// run twice.
+    SharedStep(String),
+    /// The branch starting with `branch` has a path that does not lead to `join`.
+    Unjoined {
+        branch: String,
+        join: String,
+    },
+    /// The step ends the run while the branches beside it still run.
+    EndsInBranch(String),
     /// An ask step without its question, or a question on a step of another kind.
     QuestionKind(String),
     NoChoices(String),
@@ -473,6 +534,21 @@ impl fmt::Display for PlanError {
             }
             Self::Cycle(path) => write!(f, "the steps {} go round in a cycle", path.join(" → ")),
             Self::Unreachable(step) => write!(f, "no path from the start reaches step {step}"),
+            Self::NoBranches(what) => write!(f, "{what} starts no branches"),
+            Self::SharedStep(step) => write!(
+                f,
+                "step {step} belongs to more than one of the branches that run at the same time"
+            ),
+            Self::Unjoined { branch, join } => write!(
+                f,
+                "the branch starting with step {branch} does not always lead to step {join}, which \
+                 joins it"
+            ),
+            Self::EndsInBranch(step) => write!(
+                f,
+                "step {step} ends the run while other branches may still run; lead to the join \
+                 and end the run after it"
+            ),
             Self::QuestionKind(step) => write!(
                 f,
                 "step {step} must be an ask step to carry a question, and an ask step needs one"
@@ -501,8 +577,83 @@ impl fmt::Display for PlanError {
 impl std::error::Error for PlanError {}
 
 impl Plan {
+    pub fn new(start: Target, steps: Vec<PlanStep>) -> Self {
+        Self {
+            format: PLAN_FORMAT,
+            start,
+            steps,
+        }
+    }
+
     pub fn step(&self, id: &str) -> Option<&PlanStep> {
         self.steps.iter().find(|step| step.id == id)
+    }
+
+    /// What a run does next, past the steps that have completed with `outputs`. The plan has been
+    /// [checked](Self::validate).
+    pub fn next(&self, outputs: &HashMap<String, Value>) -> Next<'_> {
+        let mut steps = Vec::new();
+        let reached = match self.lead(&self.start, outputs, &mut steps) {
+            Ok(step) => self.follow(step, None, outputs, &mut steps),
+            Err(reached) => reached,
+        };
+        match reached {
+            Reached::End(end) => Next::End(end),
+            Reached::Step | Reached::Join => Next::Steps(steps),
+        }
+    }
+
+    /// Follows the completed steps from `step` on, up to `join` in a branch, adding the first step
+    /// of each path that has not completed to `steps`.
+    fn follow<'a>(
+        &'a self,
+        mut step: &'a str,
+        join: Option<&str>,
+        outputs: &HashMap<String, Value>,
+        steps: &mut Vec<&'a PlanStep>,
+    ) -> Reached<'a> {
+        loop {
+            if join == Some(step) {
+                return Reached::Join;
+            }
+            // A checked plan names only its own steps.
+            let Some(at) = self.step(step) else {
+                return Reached::Step;
+            };
+            let Some(output) = outputs.get(step) else {
+                steps.push(at);
+                return Reached::Step;
+            };
+            step = match self.lead(at.next.target(output), outputs, steps) {
+                Ok(next) => next,
+                Err(reached) => return reached,
+            };
+        }
+    }
+
+    /// The step `target` leads to: the join of a fork once each of its branches has got there.
+    fn lead<'a>(
+        &'a self,
+        target: &'a Target,
+        outputs: &HashMap<String, Value>,
+        steps: &mut Vec<&'a PlanStep>,
+    ) -> Result<&'a str, Reached<'a>> {
+        match target {
+            Target::Step(step) => Ok(step),
+            Target::End(end) => Err(Reached::End(end)),
+            Target::Fork(fork) => {
+                let mut joined = true;
+                for branch in &fork.branches {
+                    let reached = self.follow(branch, Some(&fork.join), outputs, steps);
+                    joined &= matches!(reached, Reached::Join);
+                }
+                if joined {
+                    Ok(&fork.join)
+                } else {
+                    Err(Reached::Step)
+                }
+            }
+        }
     }
 
     /// Checks everything a run of the plan relies on, before one starts.
@@ -532,7 +683,7 @@ impl Plan {
                 })
             }
         };
-        known("the start".to_owned(), &self.start)?;
+        check_target("the start", &self.start, &known)?;
         for step in &self.steps {
             self.check_step(step, &known)?;
         }
@@ -590,19 +741,13 @@ impl Plan {
             check_pointer(&format!("step {id}'s branch"), on)?;
         }
         for target in step.next.targets() {
-            match target {
-                Target::Step(next) => known(format!("step {id}'s transition"), next)?,
-                Target::End(end) => {
-                    if let Some(result) = &end.result {
-                        check_source(&format!("step {id}'s end"), result, known)?;
-                    }
-                }
-            }
+            check_target(&format!("step {id}'s transition"), target, known)?;
         }
         Ok(())
     }
 
-    /// Cycles, reachability, and that what each step reads has run on every path to it.
+    /// Cycles, reachability, that branches are independent and join, and that what each step reads
+    /// has run on every path to it.
     fn check_order(&self) -> Result<(), PlanError> {
         let index: HashMap<&str, usize> = self
             .steps
@@ -617,10 +762,8 @@ impl Plan {
                 step.next
                     .targets()
                     .into_iter()
-                    .filter_map(|target| match target {
-                        Target::Step(id) => Some(index[id.as_str()]),
-                        Target::End(_) => None,
-                    })
+                    .flat_map(Target::steps)
+                    .map(|id| index[id.as_str()])
                     .collect()
             })
             .collect();
@@ -642,51 +785,185 @@ impl Plan {
 
         // Which steps have surely completed when each one starts, in an order where every step
         // comes after the steps that lead to it.
-        let start = index[self.start.as_str()];
-        let order = reachable_order(start, &next);
+        let starts: Vec<usize> = self
+            .start
+            .steps()
+            .iter()
+            .map(|id| index[id.as_str()])
+            .collect();
+        let order = reachable_order(&starts, &next);
         if let Some(unreached) = (0..self.steps.len()).find(|at| !order.contains(at)) {
             return Err(PlanError::Unreachable(self.steps[unreached].id.clone()));
         }
-        let mut done: Vec<Option<HashSet<usize>>> = vec![None; self.steps.len()];
-        done[start] = Some(HashSet::new());
+        let mut paths = Paths {
+            steps: &self.steps,
+            index: &index,
+            forks: Vec::new(),
+            branch: vec![None; self.steps.len()],
+            done: vec![None; self.steps.len()],
+        };
+        paths.lead("", &self.start, None, &HashSet::new())?;
         for &at in &order {
-            let mut after_this = done[at].clone().unwrap_or_default();
-            after_this.insert(at);
+            paths.join(at)?;
             let step = &self.steps[at];
+            let mut done = paths.done[at].clone().unwrap_or_default();
             for after in &step.after {
-                if !done[at]
-                    .as_ref()
-                    .is_some_and(|done| done.contains(&index[after.as_str()]))
-                {
+                if !done.contains(&index[after.as_str()]) {
                     return Err(PlanError::MayNotHaveRun {
                         step: step.id.clone(),
                         after: after.clone(),
                     });
                 }
             }
+            done.insert(at);
+            let branch = paths.branch[at].flatten();
             for target in step.next.targets() {
-                match target {
-                    Target::Step(id) => {
-                        let slot = &mut done[index[id.as_str()]];
-                        *slot = Some(match slot.take() {
-                            None => after_this.clone(),
-                            Some(before) => &before & &after_this,
-                        });
-                    }
-                    Target::End(end) => {
-                        if let Some(Source::Output { step: read, .. }) = &end.result
-                            && !after_this.contains(&index[read.as_str()])
-                        {
-                            return Err(PlanError::MayNotHaveRun {
-                                step: format!("the end after step {}", step.id),
-                                after: read.clone(),
-                            });
-                        }
-                    }
-                }
+                paths.lead(&step.id, target, branch, &done)?;
             }
         }
         Ok(())
+    }
+}
+
+/// A branch of a fork, by their places in [`Paths::forks`] and [`Fork::branches`].
+type Branch = (usize, usize);
+
+/// The paths through a plan, followed from its start, each step after all that lead to it.
+struct Paths<'a> {
+    steps: &'a [PlanStep],
+    index: &'a HashMap<&'a str, usize>,
+    forks: Vec<Forked<'a>>,
+    /// The innermost branch each step reached so far is in: `Some(None)` outside every fork.
+    branch: Vec<Option<Option<Branch>>>,
+    /// What has surely completed when each step starts.
+    done: Vec<Option<HashSet<usize>>>,
+}
+
+struct Forked<'a> {
+    fork: &'a Fork,
+    /// The branch the fork itself is in.
+    within: Option<Branch>,
+    /// What has surely completed when each branch gets to the join.
+    joined: Vec<Option<HashSet<usize>>>,
+}
+
+impl<'a> Paths<'a> {
+    /// Goes on to `target` from `step`, in `branch`, once the steps in `done` have completed.
+    fn lead(
+        &mut self,
+        step: &str,
+        target: &'a Target,
+        branch: Option<Branch>,
+        done: &HashSet<usize>,
+    ) -> Result<(), PlanError> {
+        match target {
+            Target::Step(next) => self.arrive(self.index[next.as_str()], branch, done),
+            Target::Fork(fork) => {
+                // Two paths that fork the same way lead to the same branches, not to them twice.
+                let known = self
+                    .forks
+                    .iter()
+                    .position(|known| known.fork == fork && known.within == branch);
+                let at = known.unwrap_or(self.forks.len());
+                if known.is_none() {
+                    self.forks.push(Forked {
+                        fork,
+                        within: branch,
+                        joined: vec![None; fork.branches.len()],
+                    });
+                }
+                for (nth, first) in fork.branches.iter().enumerate() {
+                    self.arrive(self.index[first.as_str()], Some((at, nth)), done)?;
+                }
+                Ok(())
+            }
+            Target::End(_) if branch.is_some() => Err(PlanError::EndsInBranch(step.to_owned())),
+            Target::End(end) => match &end.result {
+                Some(Source::Output { step: read, .. })
+                    if !done.contains(&self.index[read.as_str()]) =>
+                {
+                    Err(PlanError::MayNotHaveRun {
+                        step: format!("the end after step {step}"),
+                        after: read.clone(),
+                    })
+                }
+                _ => Ok(()),
+            },
+        }
+    }
+
+    /// A path in `branch` gets to the step `at`, which either joins the branch or goes on with it.
+    fn arrive(
+        &mut self,
+        at: usize,
+        branch: Option<Branch>,
+        done: &HashSet<usize>,
+    ) -> Result<(), PlanError> {
+        let sure = match branch {
+            Some((fork, nth)) if self.index[self.forks[fork].fork.join.as_str()] == at => {
+                &mut self.forks[fork].joined[nth]
+            }
+            _ => {
+                if self.branch[at].is_some_and(|other| other != branch) {
+                    return Err(PlanError::SharedStep(self.steps[at].id.clone()));
+                }
+                self.branch[at] = Some(branch);
+                &mut self.done[at]
+            }
+        };
+        // Of several paths, only what each of them has run is sure.
+        *sure = Some(match sure.take() {
+            None => done.clone(),
+            Some(before) => &before & done,
+        });
+        Ok(())
+    }
+
+    /// Joins the forks that end at the step `at`, once every path to it has been followed. Each
+    /// of their branches has run by then, so what is sure in any of them is sure after the join.
+    fn join(&mut self, at: usize) -> Result<(), PlanError> {
+        // A fork inside a branch was met after the fork around it, and may join at the same step.
+        for nth in (0..self.forks.len()).rev() {
+            let forked = &self.forks[nth];
+            if self.index[forked.fork.join.as_str()] != at {
+                continue;
+            }
+            let mut done = HashSet::new();
+            for (branch, joined) in forked.fork.branches.iter().zip(&forked.joined) {
+                let Some(joined) = joined else {
+                    return Err(PlanError::Unjoined {
+                        branch: branch.clone(),
+                        join: forked.fork.join.clone(),
+                    });
+                };
+                done.extend(joined);
+            }
+            self.arrive(at, forked.within, &done)?;
+        }
+        Ok(())
+    }
+}
+
+/// The steps a transition or the plan's start leads to, and what an end reads.
+fn check_target(
+    what: &str,
+    target: &Target,
+    known: &impl Fn(String, &str) -> Result<(), PlanError>,
+) -> Result<(), PlanError> {
+    match target {
+        Target::Step(step) => known(what.to_owned(), step),
+        Target::Fork(fork) if fork.branches.is_empty() => {
+            Err(PlanError::NoBranches(what.to_owned()))
+        }
+        Target::Fork(fork) => fork
+            .branches
+            .iter()
+            .chain([&fork.join])
+            .try_for_each(|step| known(what.to_owned(), step)),
+        Target::End(end) => match &end.result {
+            Some(result) => check_source(what, result, known),
+            None => Ok(()),
+        },
     }
 }
 
@@ -805,12 +1082,18 @@ fn find_cycle(edges: &[Vec<usize>]) -> Option<Vec<usize>> {
     None
 }
 
-/// The nodes reachable from `start`, each after every reachable node with an edge to it. The
+/// The nodes reachable from `starts`, each after every reachable node with an edge to it. The
 /// graph has no cycle.
-fn reachable_order(start: usize, next: &[Vec<usize>]) -> Vec<usize> {
+fn reachable_order(starts: &[usize], next: &[Vec<usize>]) -> Vec<usize> {
     let mut reached = vec![false; next.len()];
-    let mut stack = vec![start];
-    reached[start] = true;
+    let mut stack = Vec::new();
+    for &start in starts {
+        if !reached[start] {
+            reached[start] = true;
+            stack.push(start);
+        }
+    }
+    let mut ready = stack.clone();
     while let Some(node) = stack.pop() {
         for &to in &next[node] {
             if !reached[to] {
@@ -827,7 +1110,7 @@ fn reachable_order(start: usize, next: &[Vec<usize>]) -> Vec<usize> {
             }
         }
     }
-    let mut ready = vec![start];
+    ready.retain(|&start| waiting[start] == 0);
     let mut order = Vec::new();
     while let Some(node) = ready.pop() {
         order.push(node);
@@ -847,11 +1130,7 @@ mod tests {
     use serde_json::json;
 
     fn plan(steps: Vec<PlanStep>) -> Plan {
-        Plan {
-            format: PLAN_FORMAT,
-            start: steps[0].id.clone(),
-            steps,
-        }
+        Plan::new(Target::step(&steps[0].id), steps)
     }
 
     fn step(id: &str) -> PlanStep {
@@ -1013,6 +1292,136 @@ mod tests {
             plan(steps).validate(),
             Err(PlanError::MayNotHaveRun { .. })
         ));
+    }
+
+    fn ended() -> Transition {
+        Transition::To(Target::End(End::new(Ending::Completed)))
+    }
+
+    /// `a` and `b` side by side, `a` checked by `a2` when it asks for that, then `join`, which
+    /// reads both.
+    fn branches() -> Plan {
+        Plan::new(
+            Target::fork(&["a", "b"], "join"),
+            vec![
+                step("a").then(Transition::Branch {
+                    on: "/check".into(),
+                    cases: vec![(json!(true), Target::step("a2"))],
+                    otherwise: Target::step("join"),
+                }),
+                step("a2").after("a").then(to("join")),
+                step("b").then(to("join")),
+                step("join")
+                    .after("a")
+                    .after("b")
+                    .input("a", InputKind::Any, Source::output("a", ""))
+                    .input("b", InputKind::Any, Source::output("b", "")),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_join_waits_for_whichever_path_each_branch_takes() {
+        let plan = branches();
+        assert_eq!(plan.validate(), Ok(()));
+        let ready = |outputs: &[(&str, Value)]| {
+            let outputs = outputs
+                .iter()
+                .map(|(step, output)| ((*step).to_owned(), output.clone()))
+                .collect();
+            match plan.next(&outputs) {
+                Next::Steps(steps) => steps.iter().map(|step| step.id.clone()).collect(),
+                Next::End(_) => vec!["the end".to_owned()],
+            }
+        };
+        let (plain, checked) = (json!({}), json!({ "check": true }));
+        assert_eq!(ready(&[]), ["a", "b"]);
+        assert_eq!(ready(&[("b", json!(1))]), ["a"]);
+        // The branch that got to the join waits there for the other, by the path it takes.
+        assert_eq!(ready(&[("a", plain.clone())]), ["b"]);
+        assert_eq!(ready(&[("a", checked.clone()), ("b", json!(1))]), ["a2"]);
+        assert_eq!(ready(&[("a", plain), ("b", json!(1))]), ["join"]);
+        let all = [("a", checked), ("a2", json!(2)), ("b", json!(1))];
+        assert_eq!(ready(&all), ["join"]);
+        let ended: Vec<_> = all.into_iter().chain([("join", json!(3))]).collect();
+        assert_eq!(ready(&ended), ["the end"]);
+
+        // A fork inside a branch may join where the branch does, and reads as one more branch.
+        let mut nested = branches();
+        nested.steps[2] = step("b").then(Transition::To(Target::fork(&["c", "d"], "join")));
+        nested.steps[3] = nested.steps[3].clone().after("d");
+        nested.steps.push(step("c").then(to("join")));
+        nested.steps.push(step("d").after("b").then(to("join")));
+        assert_eq!(nested.validate(), Ok(()));
+        let outputs = ["a", "b", "c"]
+            .map(|step| (step.to_owned(), json!({})))
+            .into();
+        assert_eq!(
+            nested.next(&outputs),
+            Next::Steps(vec![nested.step("d").unwrap()])
+        );
+    }
+
+    #[test]
+    fn branches_that_are_not_independent_or_do_not_join_are_refused() {
+        let with = |change: &dyn Fn(&mut Plan)| {
+            let mut plan = branches();
+            change(&mut plan);
+            plan.validate()
+        };
+        // An end inside a branch would end the run whatever the other does.
+        assert_eq!(
+            with(&|plan| plan.steps[2].next = ended()),
+            Err(PlanError::EndsInBranch("b".into()))
+        );
+        // Both branches would run the step.
+        assert_eq!(
+            with(&|plan| plan.steps[2].next = to("a2")),
+            Err(PlanError::SharedStep("a2".into()))
+        );
+        assert_eq!(
+            with(&|plan| plan.start = Target::fork(&["a", "a"], "join")),
+            Err(PlanError::Unreachable("b".into()))
+        );
+        // A branch cannot read what the one beside it may not have done yet.
+        assert_eq!(
+            with(&|plan| plan.steps[2].after.push("a".into())),
+            Err(PlanError::MayNotHaveRun {
+                step: "b".into(),
+                after: "a".into()
+            })
+        );
+        // Nor can the join read a step that only one of a branch's paths runs.
+        assert_eq!(
+            with(&|plan| plan.steps[3].after.push("a2".into())),
+            Err(PlanError::MayNotHaveRun {
+                step: "join".into(),
+                after: "a2".into()
+            })
+        );
+        assert_eq!(
+            with(&|plan| plan.start = Target::fork(&[], "join")),
+            Err(PlanError::NoBranches("the start".into()))
+        );
+        assert!(matches!(
+            with(&|plan| plan.start = Target::fork(&["a", "b"], "gone")),
+            Err(PlanError::UnknownStep { .. })
+        ));
+        // `b` forks past the step that joins its own branch.
+        assert_eq!(
+            with(&|plan| {
+                plan.steps[2].next = Transition::To(Target::fork(&["c"], "last"));
+                plan.steps[3].next = to("last");
+                plan.steps[3].after.clear();
+                plan.steps[3].inputs.clear();
+                plan.steps.push(step("c").then(to("join")));
+                plan.steps.push(step("last"));
+            }),
+            Err(PlanError::Unjoined {
+                branch: "b".into(),
+                join: "join".into()
+            })
+        );
     }
 
     /// Draft, then ask whether to ship it, with `next` as the question's transition.

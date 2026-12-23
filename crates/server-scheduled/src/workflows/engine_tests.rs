@@ -6,7 +6,7 @@ use tern_server_store::db::Database;
 
 use super::*;
 use crate::workflows::Clock;
-use crate::workflows::plan::{Ending, InputKind, PLAN_FORMAT, Source, Transition};
+use crate::workflows::plan::{Ending, InputKind, Source, Target, Transition};
 
 /// A clock that moves only when a test moves it.
 struct TestClock(Mutex<Timestamp>);
@@ -39,6 +39,7 @@ enum Script {
     Hang,
     /// Ends as told once the test opens the gate.
     Gate(Arc<Notify>, StepOutcome),
+    Panic,
 }
 
 /// Performs every step as scripted, and as completed with its id when nothing is scripted.
@@ -100,6 +101,7 @@ impl Executor for Fake {
                     gate.notified().await;
                     outcome
                 }
+                Some(Script::Panic) => panic!("scripted"),
             }
         })
     }
@@ -128,10 +130,9 @@ fn review(input: &Value) -> Result<Plan, String> {
     if !input["question"].is_string() {
         return Err("it needs a question.".to_owned());
     }
-    Ok(Plan {
-        format: PLAN_FORMAT,
-        start: "ask".to_owned(),
-        steps: vec![
+    Ok(Plan::new(
+        Target::step("ask"),
+        vec![
             PlanStep::new("ask", StepKind::Agent, "answer")
                 .input("question", InputKind::Text, Source::input("/question"))
                 .then(Transition::To(Target::step("check"))),
@@ -153,24 +154,22 @@ fn review(input: &Value) -> Result<Plan, String> {
                     End::new(Ending::Completed).result(Source::output("ask", "/input")),
                 ))),
         ],
-    })
+    ))
 }
 
 /// Version 2 of the review: one step, under another id.
 fn review_v2(_: &Value) -> Result<Plan, String> {
-    Ok(Plan {
-        format: PLAN_FORMAT,
-        start: "answer".to_owned(),
-        steps: vec![PlanStep::new("answer", StepKind::Step, "answer")],
-    })
+    Ok(Plan::new(
+        Target::step("answer"),
+        vec![PlanStep::new("answer", StepKind::Step, "answer")],
+    ))
 }
 
 fn broken(_: &Value) -> Result<Plan, String> {
-    Ok(Plan {
-        format: PLAN_FORMAT,
-        start: "a".to_owned(),
-        steps: vec![PlanStep::new("a", StepKind::Step, "a").after("missing")],
-    })
+    Ok(Plan::new(
+        Target::step("a"),
+        vec![PlanStep::new("a", StepKind::Step, "a").after("missing")],
+    ))
 }
 
 fn templates(versions: &[u32]) -> Templates {
@@ -196,6 +195,11 @@ fn templates(versions: &[u32]) -> Templates {
         workflow: "approval",
         version: 1,
         plan: question_tests::approval,
+    });
+    all.push(Template {
+        workflow: "opinions",
+        version: 1,
+        plan: parallel_tests::opinions,
     });
     Templates::new(all)
 }
@@ -794,5 +798,7 @@ fn a_paused_run_finishes_its_step_and_waits_for_its_resume() {
     });
 }
 
+#[path = "parallel_tests.rs"]
+mod parallel_tests;
 #[path = "questions_tests.rs"]
 mod question_tests;
