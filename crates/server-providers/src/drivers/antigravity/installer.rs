@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{BoxStream, StreamExt};
 use serde_json::{Value, json};
-use tern_server_paths::programs;
+use tern_server_paths::{move_folder, programs};
 use tern_server_provider::semver;
 use tokio::sync::watch;
 
@@ -76,6 +76,14 @@ fn running(state: &Value) -> bool {
 /// A failure with no words of its own; [`ManagedInstaller::install`] words it.
 fn unworded<E>(_: E) -> InstallError {
     InstallError::new("", "")
+}
+
+/// Whether a folder moved. It may wait for what is open in the folder, so not on this thread.
+async fn moved(from: &Path, to: &Path) -> bool {
+    let (from, to) = (from.to_owned(), to.to_owned());
+    tokio::task::spawn_blocking(move || move_folder(&from, &to))
+        .await
+        .is_ok_and(|moved| moved.is_ok())
 }
 
 fn registry_error(error: InstallError) -> RegistryInstallError {
@@ -416,7 +424,7 @@ impl ManagedInstaller {
             "executable": { "name": asset.executable_name, "bytes": bytes },
         });
         let record_path = pair.join(RELEASE_RECORD);
-        files::write_new(&record_path, &record.to_string(), 0o600).map_err(unworded)?;
+        files::write_new(&record_path, record.to_string().as_bytes(), 0o600).map_err(unworded)?;
         // The folder itself is locked after it moves: macOS needs it writable to rename it.
         files::chmod(&executable, 0o555).map_err(unworded)?;
         files::chmod(&record_path, 0o400).map_err(unworded)?;
@@ -445,7 +453,7 @@ impl ManagedInstaller {
         let failed = |detail: &str| InstallError::new("activate", detail);
         self.ensure_real_root("activate")?;
         if !destination.exists() && !is_symlink(&destination) {
-            if std::fs::rename(pair, &destination).is_ok() {
+            if moved(pair, &destination).await {
                 if let Err(error) = self.write_and_activate(asset, pointer.path()) {
                     let _ = remove_tree(&installation.managed, &destination);
                     return Err(error);
@@ -474,11 +482,13 @@ impl ManagedInstaller {
         }
         let displaced = staging.path().join("displaced");
         files::unlock_tree(&installation.managed, &destination);
-        std::fs::rename(&destination, &displaced).map_err(|_| {
-            failed("Could not replace the damaged Antigravity runtime. Check for open processes and try again.")
-        })?;
-        if std::fs::rename(pair, &destination).is_err() {
-            let restored = std::fs::rename(&displaced, &destination).is_ok();
+        if !moved(&destination, &displaced).await {
+            return Err(failed(
+                "Could not replace the damaged Antigravity runtime. Check for open processes and try again.",
+            ));
+        }
+        if !moved(pair, &destination).await {
+            let restored = moved(&displaced, &destination).await;
             return Err(failed(if restored {
                 "Could not replace the damaged Antigravity runtime. The previous files were restored. Try again."
             } else {
@@ -487,7 +497,7 @@ impl ManagedInstaller {
         }
         if self.write_and_activate(asset, pointer.path()).is_err() {
             let rolled_back = remove_tree(&installation.managed, &destination).is_ok()
-                && std::fs::rename(&displaced, &destination).is_ok();
+                && moved(&displaced, &destination).await;
             return Err(failed(if rolled_back {
                 "Could not activate the repaired Antigravity runtime. The previous files were restored. Try again."
             } else {
@@ -545,8 +555,8 @@ impl ManagedInstaller {
             true,
         )?;
         let contents = pointer.join("contents.tmp");
-        files::write_new(&contents, &json!({ "releaseId": id }).to_string(), 0o600)
-            .map_err(|_| failed())?;
+        let active = json!({ "releaseId": id }).to_string();
+        files::write_new(&contents, active.as_bytes(), 0o600).map_err(|_| failed())?;
         std::fs::rename(&contents, installation.active_path()).map_err(|_| failed())?;
         self.prune();
         let version = asset.version.clone();

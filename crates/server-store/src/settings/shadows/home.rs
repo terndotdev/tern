@@ -7,15 +7,16 @@
 //! Moving or restoring the server tree may invalidate bindings. Never rebuild
 //! a missing bound directory at the same path, even when it looks empty.
 
+use super::files::{Folder, invalid, require};
+use super::ledger::Ledger;
 use super::{Row, Settings, conflict, ledger, reserved, sha256_hex};
 use crate::file_lock::FileLock;
-use rustix::fs::{Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use tern_server_paths::access;
 use uuid::Uuid;
 
 mod registration;
@@ -39,9 +40,10 @@ pub struct CodexShadowHome {
     settings: PathBuf,
     id: String,
     path: PathBuf,
-    directory: File,
-    marker: FileLock,
-    login_base: Option<File>,
+    directory: Folder,
+    marker: File,
+    _lock: FileLock,
+    login_base: Option<Folder>,
 }
 
 impl CodexShadowHome {
@@ -88,7 +90,7 @@ impl CodexShadowHome {
         require(binding.ready && self.path == state.path(binding))?;
         let (dir, marker) = state.verify(binding, &binding.generation.to_string())?;
         same(&dir, &self.directory)?;
-        same(&marker, &self.marker)?;
+        same_file(&marker, &self.marker)?;
         Ok(state)
     }
 }
@@ -126,10 +128,11 @@ fn acquire(settings: &Path, id: &str, prepare: bool) -> io::Result<CodexShadowHo
     require(binding.ready)?;
     let (directory, marker) = state.verify(binding, &binding.generation.to_string())?;
     // Never wait for a running helper or a turn while holding the ledger.
-    let marker = if prepare {
-        FileLock::exclusive(marker)?
+    let to_lock = directory.to_lock(MARKER, &marker)?;
+    let lock = if prepare {
+        FileLock::exclusive(to_lock)?
     } else {
-        FileLock::shared(marker)?
+        FileLock::shared(to_lock)?
     };
     let handle = CodexShadowHome {
         settings: settings.to_owned(),
@@ -137,82 +140,39 @@ fn acquire(settings: &Path, id: &str, prepare: bool) -> io::Result<CodexShadowHo
         path: state.path(binding),
         directory,
         marker,
+        _lock: lock,
         login_base: None,
     };
     let (dir, file) = state.verify(binding, &binding.generation.to_string())?;
     same(&dir, &handle.directory)?;
-    same(&file, &handle.marker)?;
+    same_file(&file, &handle.marker)?;
     Ok(handle)
 }
 
-fn invalid() -> io::Error {
-    ErrorKind::InvalidData.into()
+fn same(a: &Folder, b: &Folder) -> io::Result<()> {
+    require(a.identity()? == b.identity()?)
 }
 
-fn require(ok: bool) -> io::Result<()> {
-    if ok { Ok(()) } else { Err(invalid()) }
+fn same_file(a: &File, b: &File) -> io::Result<()> {
+    require(access::identity(a)? == access::identity(b)?)
 }
 
-fn same(a: &File, b: &File) -> io::Result<()> {
-    let a = a.metadata()?;
-    let b = b.metadata()?;
-    require((a.dev(), a.ino()) == (b.dev(), b.ino()))
+fn login_base(path: &Path) -> io::Result<Folder> {
+    let base = Folder::from_root(path)?;
+    base.require_users_own()?;
+    Ok(base)
 }
 
-fn owned(file: &File, private: bool) -> io::Result<()> {
-    let m = file.metadata()?;
-    let forbidden = if private { 0o077 } else { 0o022 };
-    require(m.uid() == rustix::process::geteuid().as_raw() && m.mode() & forbidden == 0)
-}
-
-// Walk from / without following aliases, including intermediate links.
-fn login_base(path: &Path) -> io::Result<File> {
-    use std::path::Component;
-    let mut parts = path.components();
-    require(parts.next() == Some(Component::RootDir) && path.parent().is_some())?;
-    let mut current = File::open("/")?;
-    for part in parts {
-        let Component::Normal(name) = part else {
-            return Err(invalid());
-        };
-        current = open_directory(&current, name)?;
-    }
-    owned(&current, false)?;
-    Ok(current)
-}
-
-fn open_directory(parent: &File, name: &std::ffi::OsStr) -> io::Result<File> {
-    Ok(File::from(openat(
-        parent,
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?))
-}
-
-fn directory(parent: &File, name: &str) -> io::Result<File> {
-    let dir = open_directory(parent, name.as_ref())?;
-    owned(&dir, true)?;
-    Ok(dir)
-}
-
-fn marker(dir: &File) -> io::Result<File> {
-    let file = File::from(openat(
-        dir,
-        MARKER,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?);
-    owned(&file, true)?;
-    let m = file.metadata()?;
-    require(m.is_file() && m.nlink() == 1 && m.len() == 16)?;
+fn marker(dir: &Folder) -> io::Result<File> {
+    let file = dir.private_file(MARKER)?;
+    require(file.metadata()?.len() == 16)?;
     Ok(file)
 }
 
 struct State {
     settings: PathBuf,
-    root: File,
-    ledger: FileLock,
+    root: Folder,
+    ledger: Ledger,
     rows: Vec<Row>,
     index: usize,
 }
@@ -222,9 +182,9 @@ impl State {
         require(reserved(id))?;
         let parent = settings.parent().ok_or_else(invalid)?;
         require(fs::symlink_metadata(parent)?.is_dir())?;
-        let base = parent.canonicalize()?;
-        let root = File::open(&base)?;
-        owned(&root, false)?;
+        let base = tern_server_paths::canonicalize(parent)?;
+        let root = Folder::open(&base)?;
+        root.require_users_own()?;
         let settings = base.join(settings.file_name().ok_or_else(invalid)?);
         let ledger = ledger::lock(&settings, false)?;
         let rows = ledger::read(&ledger)?;
@@ -261,14 +221,20 @@ impl State {
     fn identity(
         &self,
         b: &Binding,
-        homes: &File,
-        dir: &File,
+        homes: &Folder,
+        dir: &Folder,
         mut file: &File,
     ) -> io::Result<String> {
         let mut bytes = self.path(b).as_os_str().as_encoded_bytes().to_vec();
         bytes.extend(self.rows[self.index].id.as_bytes());
-        for f in [&self.root, &self.ledger, homes, dir, file] {
-            bytes.extend(f.metadata()?.ino().to_le_bytes());
+        let folders = [&self.root, &*self.ledger, homes, dir].map(Folder::identity);
+        for identity in folders.into_iter().chain([access::identity(file)]) {
+            let number = identity?.number;
+            // Every inode number fits in eight bytes, as homes made before Windows have it.
+            match u64::try_from(number) {
+                Ok(number) => bytes.extend(number.to_le_bytes()),
+                Err(_) => bytes.extend(number.to_le_bytes()),
+            }
         }
         let mut nonce = [0; 16];
         file.read_exact(&mut nonce)?;
@@ -276,39 +242,32 @@ impl State {
         Ok(sha256_hex(&bytes))
     }
 
-    fn verify(&self, b: &Binding, name: &str) -> io::Result<(File, File)> {
-        let homes = directory(&self.root, HOMES)?;
-        let dir = directory(&homes, name)?;
+    fn verify(&self, b: &Binding, name: &str) -> io::Result<(Folder, File)> {
+        let homes = self.root.private_folder(HOMES)?;
+        let dir = homes.private_folder(name)?;
         let file = marker(&dir)?;
         require(self.identity(b, &homes, &dir, &file)? == b.identity)?;
         Ok((dir, file))
     }
 
     fn stage(&mut self) -> io::Result<()> {
-        match mkdirat(&self.root, HOMES, Mode::RWXU) {
-            Ok(()) => self.root.sync_all()?,
-            Err(rustix::io::Errno::EXIST) => (),
-            Err(e) => return Err(e.into()),
+        match self.root.make_folder(HOMES) {
+            Ok(()) => self.root.sync()?,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
         }
-        let homes = directory(&self.root, HOMES)?;
+        let homes = self.root.private_folder(HOMES)?;
         let mut b = Binding {
             generation: Uuid::new_v4(),
             identity: String::new(),
             ready: false,
         };
         let name = format!(".pending-{}", b.generation);
-        mkdirat(&homes, &name, Mode::RWXU)?;
-        let dir = directory(&homes, &name)?;
-        let mut file = File::from(openat(
-            &dir,
-            MARKER,
-            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )?);
-        file.write_all(Uuid::new_v4().as_bytes())?;
-        file.sync_all()?;
-        dir.sync_all()?;
-        homes.sync_all()?;
+        homes.make_folder(&name)?;
+        let dir = homes.private_folder(&name)?;
+        dir.create(MARKER, Uuid::new_v4().as_bytes())?;
+        dir.sync()?;
+        homes.sync()?;
         b.identity = self.identity(&b, &homes, &dir, &marker(&dir)?)?;
         self.issue_registration(&b)?;
         self.record(b)
@@ -317,20 +276,21 @@ impl State {
     fn finish(&mut self) -> io::Result<()> {
         require(self.registration()?.is_none())?;
         let mut b = self.binding()?.clone();
-        let homes = directory(&self.root, HOMES)?;
+        let homes = self.root.private_folder(HOMES)?;
         let pending = format!(".pending-{}", b.generation);
         let name = b.generation.to_string();
         // Only absence of the staging directory itself indicates the rename
         // might have completed. Never ignore a missing or invalid marker.
-        match directory(&homes, &pending) {
-            Ok(_) => {
-                self.verify(&b, &pending)?;
-                renameat_with(&homes, &pending, &homes, &name, RenameFlags::NOREPLACE)?;
+        // Windows renames no folder that something is open in, so nothing stays open here.
+        match homes.private_folder(&pending).map(drop) {
+            Ok(()) => {
+                self.verify(&b, &pending).map(drop)?;
+                homes.rename_folder(&pending, &name)?;
             }
             Err(e) if e.kind() == ErrorKind::NotFound => (),
             Err(e) => return Err(e),
         }
-        homes.sync_all()?;
+        homes.sync()?;
         self.verify(&b, &name)?;
         b.ready = true;
         self.record(b)

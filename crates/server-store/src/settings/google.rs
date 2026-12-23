@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use tern_server_paths::access::{Identity, identity_at};
 use tern_server_wire::encoding::sha256_hex;
 
 use super::{Settings, UpdateInput, read, shadows};
@@ -22,10 +23,7 @@ fn changed() -> Value {
 #[derive(PartialEq)]
 struct Profile {
     path: PathBuf,
-    #[cfg(unix)]
-    identity: (u64, u64),
-    #[cfg(not(unix))]
-    identity: std::time::SystemTime,
+    identity: Identity,
 }
 
 impl Profile {
@@ -34,15 +32,8 @@ impl Profile {
         if !metadata.is_dir() {
             return Err(changed());
         }
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Ok(Self {
-            path,
-            #[cfg(unix)]
-            identity: (metadata.dev(), metadata.ino()),
-            #[cfg(not(unix))]
-            identity: metadata.created().map_err(|_| changed())?,
-        })
+        let identity = identity_at(&path).map_err(|_| changed())?;
+        Ok(Self { path, identity })
     }
 
     fn has_store(&self) -> Result<bool, Value> {
@@ -245,8 +236,7 @@ mod tests {
         assert_eq!(store.current()["providerInstances"][ID], expected);
         let other = profile.with_file_name(sha256_hex(b"other"));
         fs::create_dir(&other).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&other, profile.join("linked-config")).unwrap();
+        tern_server_paths::links::make(&other, &profile.join("linked-config")).unwrap();
         let after = store
             .remove_managed_google(ID, expected, |present| async move {
                 assert!(present);

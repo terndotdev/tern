@@ -1,4 +1,5 @@
 use super::*;
+use tern_server_paths::links;
 use tern_server_store::settings::Settings as Store;
 
 fn no_sessions() -> StopSessions {
@@ -68,7 +69,7 @@ async fn reopening_the_server_keeps_added_profiles_managed_and_leaves_old_modes_
 #[tokio::test]
 async fn a_failed_sign_out_keeps_both_profiles_and_a_retry_only_signs_out_its_own() {
     let fixture = Fixture::new();
-    let config = json!({"setupMode": "managed", "binaryPath": fixture.agy()});
+    let config = json!({"setupMode": "managed", "binaryPath": fixture.agy});
     let work = fixture
         .named_instance("antigravity_work", config.clone())
         .await;
@@ -108,9 +109,7 @@ async fn a_successful_acp_logout_requires_all_google_stores_to_be_absent() {
         ("", "antigravity-oauth-token-unified-session", "synthetic"),
     ] {
         let fixture = Fixture::new();
-        let instance = fixture
-            .instance(json!({ "binaryPath": fixture.agy() }))
-            .await;
+        let instance = fixture.instance(json!({ "binaryPath": fixture.agy })).await;
         sign_in(&instance).await;
         let snapshot = instance.snapshot();
         let before = snapshot.get();
@@ -149,15 +148,13 @@ async fn a_successful_acp_logout_requires_all_google_stores_to_be_absent() {
 #[tokio::test]
 async fn a_linked_token_cannot_send_acp_logout() {
     let fixture = Fixture::new();
-    let instance = fixture
-        .instance(json!({ "binaryPath": fixture.agy() }))
-        .await;
+    let instance = fixture.instance(json!({ "binaryPath": fixture.agy })).await;
     sign_in(&instance).await;
     let profile = antigravity_instance(&instance).unwrap().profile_directory();
     let token = profile.join("antigravity-acp/antigravity-oauth-token");
     let target = fixture.dir.path().join("preserved");
     std::fs::rename(&token, &target).unwrap();
-    std::os::unix::fs::symlink(&target, &token).unwrap();
+    links::make(&target, &token).unwrap();
     let before = std::fs::read(&target).unwrap();
     assert!(
         instance
@@ -169,7 +166,7 @@ async fn a_linked_token_cannot_send_acp_logout() {
     );
     assert_eq!(fixture.count("acp:logout"), 0);
     assert_eq!(std::fs::read(&target).unwrap(), before);
-    assert!(token.is_symlink());
+    assert!(links::leads_to(&token, &target).unwrap());
     instance.close();
     instance.snapshot().close();
 }
@@ -177,14 +174,12 @@ async fn a_linked_token_cannot_send_acp_logout() {
 #[tokio::test]
 async fn a_linked_managed_profile_cannot_send_acp_logout() {
     let fixture = Fixture::new();
-    let instance = fixture
-        .instance(json!({ "binaryPath": fixture.agy() }))
-        .await;
+    let instance = fixture.instance(json!({ "binaryPath": fixture.agy })).await;
     sign_in(&instance).await;
     let profile = antigravity_instance(&instance).unwrap().profile_directory();
     let target = fixture.dir.path().join("linked-profile");
     std::fs::rename(&profile, &target).unwrap();
-    std::os::unix::fs::symlink(&target, &profile).unwrap();
+    links::make(&target, &profile).unwrap();
     let token = target.join("antigravity-acp/antigravity-oauth-token");
     let before = std::fs::read(&token).unwrap();
 
@@ -201,7 +196,7 @@ async fn a_linked_managed_profile_cannot_send_acp_logout() {
 #[tokio::test]
 async fn an_instance_retired_while_sessions_stop_cannot_sign_out_its_successor() {
     let fixture = Arc::new(Fixture::new());
-    let config = json!({"setupMode": "managed", "binaryPath": fixture.agy()});
+    let config = json!({"setupMode": "managed", "binaryPath": fixture.agy});
     let old = fixture.instance(config.clone()).await;
     sign_in(&old).await;
     let flow = old.auth().unwrap();
@@ -394,7 +389,7 @@ async fn managed_google_removal_retries_failed_logout_without_losing_settings_or
     let f = Fixture::new();
     let settings = &f.host.settings;
     let id = "antigravity_work";
-    let row = json!({"driver":"antigravity","enabled":true,"config":{"setupMode":"managed","binaryPath":f.agy()}});
+    let row = json!({"driver":"antigravity","enabled":true,"config":{"setupMode":"managed","binaryPath":f.agy}});
     for key in [id, "antigravity_other"] {
         settings.update(&json!({"providerInstanceMutation":{"operation":"create","instanceId":key,"instance":row}})).await.unwrap();
     }

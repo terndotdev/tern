@@ -2,15 +2,16 @@
 //! complete empty ledger before the first reservation. Once published, a
 //! missing ledger is damage, never permission to start a fresh one.
 
+use super::files::{self, Folder, invalid};
 use super::{Row, reserved, sha256_hex, valid_name};
 use crate::file_lock::FileLock;
 use crate::secrets;
-use rustix::fs::{Mode, OFlags, open, openat};
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, ErrorKind, Read};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use tern_server_paths::access;
 
 const NAME: &str = "instances";
 const FILE: &str = "instances.bin";
@@ -19,22 +20,31 @@ fn directory(path: &Path) -> PathBuf {
     path.with_file_name("codex-shadows")
 }
 
-fn invalid() -> io::Error {
-    ErrorKind::InvalidData.into()
+/// The records' folder, which no other program that locks it can change.
+pub(super) struct Ledger {
+    folder: Folder,
+    _lock: FileLock,
 }
 
-fn exists(dir: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(dir) {
-        Ok(info) if info.is_dir() && info.mode() & 0o077 == 0 => Ok(true),
-        Ok(_) => Err(invalid()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+impl Deref for Ledger {
+    type Target = Folder;
+
+    fn deref(&self) -> &Folder {
+        &self.folder
+    }
+}
+
+fn open(dir: &Path) -> io::Result<Option<Folder>> {
+    match Folder::open(dir) {
+        Ok(folder) => folder.require_private().map(|()| Some(folder)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
 }
 
-pub(super) fn lock(path: &Path, create: bool) -> io::Result<FileLock> {
+pub(super) fn lock(path: &Path, create: bool) -> io::Result<Ledger> {
     let dir = directory(path);
-    if !exists(&dir)? {
+    if open(&dir)?.is_none() {
         // The runtime must put homes under this separate root. Never adopt
         // orphaned homes after a partial restore of the server state.
         if !create
@@ -46,12 +56,12 @@ pub(super) fn lock(path: &Path, create: bool) -> io::Result<FileLock> {
         let parent = dir.parent().ok_or_else(invalid)?;
         fs::create_dir_all(parent)?;
         let stage = parent.join(format!(".codex-shadows-{}", uuid::Uuid::new_v4()));
-        fs::DirBuilder::new().mode(0o700).create(&stage)?;
+        access::make_private(&stage)?;
         let result = (|| {
             write(&stage, &[])?;
-            File::open(&stage)?.sync_all()?;
+            files::sync(&stage)?;
             fs::rename(&stage, &dir)?;
-            File::open(parent)?.sync_all()
+            files::sync(parent)
         })();
         if result.is_err() {
             let _ = fs::remove_file(stage.join(FILE));
@@ -59,47 +69,24 @@ pub(super) fn lock(path: &Path, create: bool) -> io::Result<FileLock> {
             result?;
         }
     }
-    Ok(FileLock::exclusive(open_directory(&dir)?)?)
+    let folder = open(&dir)?.ok_or(ErrorKind::NotFound)?;
+    let lock = folder.lock()?;
+    Ok(Ledger {
+        folder,
+        _lock: lock,
+    })
 }
 
 pub(super) fn load(path: &Path) -> io::Result<Vec<Row>> {
-    let dir = directory(path);
-    if !exists(&dir)? {
-        return Ok(Vec::new());
+    match open(&directory(path))? {
+        Some(folder) => read(&folder),
+        None => Ok(Vec::new()),
     }
-    read(&open_directory(&dir)?)
 }
 
-fn open_directory(dir: &Path) -> io::Result<File> {
-    let handle = File::from(open(
-        dir,
-        OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::empty(),
-    )?);
-    let info = handle.metadata()?;
-    if info.uid() != rustix::process::geteuid().as_raw() || info.mode() & 0o077 != 0 {
-        return Err(invalid());
-    }
-    Ok(handle)
-}
-
-pub(super) fn read(dir: &File) -> io::Result<Vec<Row>> {
-    let mut file = File::from(openat(
-        dir,
-        FILE,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )?);
-    let info = file.metadata()?;
-    if info.uid() != rustix::process::geteuid().as_raw()
-        || !info.is_file()
-        || info.nlink() != 1
-        || info.mode() & 0o077 != 0
-    {
-        return Err(invalid());
-    }
+pub(super) fn read(dir: &Folder) -> io::Result<Vec<Row>> {
     let mut data = String::new();
-    file.read_to_string(&mut data)?;
+    dir.private_file(FILE)?.read_to_string(&mut data)?;
     let (digest, body) = data.split_once('\n').ok_or_else(invalid)?;
     if sha256_hex(body.as_bytes()) != digest {
         return Err(invalid());
@@ -127,13 +114,9 @@ fn write(dir: &Path, rows: &[Row]) -> io::Result<()> {
     secrets::set(dir, NAME, data.as_bytes())
 }
 
-pub(super) fn save(path: &Path, rows: &[Row], handle: &File) -> io::Result<()> {
+pub(super) fn save(path: &Path, rows: &[Row], held: &Ledger) -> io::Result<()> {
     let dir = directory(path);
-    let held = handle.metadata()?;
-    let current = fs::symlink_metadata(&dir)?;
-    if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
-        return Err(invalid());
-    }
+    files::require(held.identity()? == access::identity_at(&dir)?)?;
     write(&dir, rows)?;
-    handle.sync_all()
+    held.sync()
 }

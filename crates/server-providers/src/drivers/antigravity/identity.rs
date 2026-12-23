@@ -1,13 +1,14 @@
 //! Display metadata and duplicate detection for the managed personal Google file store.
 
 use std::collections::{HashMap, hash_map::Entry};
-use std::fs::{self, Metadata};
+use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde_json::{Value, json};
+use tern_server_paths::access::{self, Identity};
 
 use super::sessions::Failure;
 use super::settings::GOOGLE_TOKEN_FILES;
@@ -15,38 +16,10 @@ use super::{Core, lock};
 
 const MAX_STORE_BYTES: u64 = 1024 * 1024;
 
-#[derive(Clone, PartialEq, Eq)]
-struct FileIdentity {
-    #[cfg(unix)]
-    device: u64,
-    #[cfg(unix)]
-    inode: u64,
-    #[cfg(not(unix))]
-    created: SystemTime,
-}
-
-impl FileIdentity {
-    fn read(metadata: &Metadata) -> io::Result<Self> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Ok(Self {
-                device: metadata.dev(),
-                inode: metadata.ino(),
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            Ok(Self {
-                created: metadata.created()?,
-            })
-        }
-    }
-}
-
+/// A file as it was when it was read.
 #[derive(Clone, PartialEq, Eq)]
 struct FileVersion {
-    identity: FileIdentity,
+    identity: Identity,
     size: u64,
     modified: SystemTime,
     #[cfg(unix)]
@@ -54,11 +27,12 @@ struct FileVersion {
 }
 
 impl FileVersion {
-    fn read(metadata: &Metadata) -> io::Result<Self> {
+    fn read(file: &File) -> io::Result<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
         Ok(Self {
-            identity: FileIdentity::read(metadata)?,
+            identity: access::identity(file)?,
             size: metadata.len(),
             modified: metadata.modified()?,
             #[cfg(unix)]
@@ -70,7 +44,7 @@ impl FileVersion {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Account {
     email: String,
-    profile: Vec<FileIdentity>,
+    profile: Vec<Identity>,
     store: FileVersion,
 }
 
@@ -80,8 +54,9 @@ impl Account {
     }
 }
 
-/// Check every managed path component and all Google store names before trusting the file.
-fn scan(core: &Core) -> io::Result<(Vec<FileIdentity>, Option<Metadata>)> {
+/// Check every managed path component and all Google store names before trusting the file. It is
+/// opened without following a link, or waiting for one swapped for a FIFO.
+fn scan(core: &Core) -> io::Result<(Vec<Identity>, Option<File>)> {
     let root = &core.host.state_dir;
     let directory = core.settings.profile.join("antigravity-acp");
     let relative = directory.strip_prefix(root).map_err(io::Error::other)?;
@@ -90,7 +65,7 @@ fn scan(core: &Core) -> io::Result<(Vec<FileIdentity>, Option<Metadata>)> {
     for part in relative {
         current.push(part);
         match fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.is_dir() => profile.push(FileIdentity::read(&metadata)?),
+            Ok(metadata) if metadata.is_dir() => profile.push(access::identity_at(&current)?),
             Ok(_) => return Err(io::Error::other("Invalid managed profile directory")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((vec![], None)),
             Err(error) => return Err(error),
@@ -98,8 +73,9 @@ fn scan(core: &Core) -> io::Result<(Vec<FileIdentity>, Option<Metadata>)> {
     }
     let mut store = None;
     for (index, name) in GOOGLE_TOKEN_FILES.iter().enumerate() {
-        match fs::symlink_metadata(directory.join(name)) {
-            Ok(metadata) if metadata.is_file() && index == 0 => store = Some(metadata),
+        let path = directory.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() && index == 0 => store = Some(access::open(&path)?),
             Ok(_) => return Err(io::Error::other("Unexpected Google credential store")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -109,7 +85,7 @@ fn scan(core: &Core) -> io::Result<(Vec<FileIdentity>, Option<Metadata>)> {
 }
 
 /// A fresh login must begin with a real, empty profile and leave that same profile in place.
-pub(super) struct EmptyProfile(Vec<FileIdentity>);
+pub(super) struct EmptyProfile(Vec<Identity>);
 
 impl EmptyProfile {
     pub(super) fn read(core: &Core) -> Option<Self> {
@@ -124,39 +100,23 @@ impl EmptyProfile {
 
 fn read(core: &Core) -> io::Result<Option<Account>> {
     let (profile, store) = scan(core)?;
-    let Some(metadata) = store else {
+    let Some(file) = store else {
         return Ok(None);
     };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.nlink() != 1 {
-            return Ok(None);
-        }
-    }
-    let store = FileVersion::read(&metadata)?;
-    if store.size > MAX_STORE_BYTES {
+    if !file.metadata()?.is_file() || access::names(&file)? != 1 {
         return Ok(None);
     }
-    let file = open_store(
-        &core
-            .settings
-            .profile
-            .join("antigravity-acp")
-            .join(GOOGLE_TOKEN_FILES[0]),
-    )?;
-    let opened = file.metadata()?;
-    if !opened.is_file() || store != FileVersion::read(&opened)? {
+    let store = FileVersion::read(&file)?;
+    if store.size > MAX_STORE_BYTES {
         return Ok(None);
     }
     let mut raw = String::new();
     file.take(MAX_STORE_BYTES + 1).read_to_string(&mut raw)?;
     let (after, store_after) = scan(core)?;
-    let Some(metadata) = store_after else {
+    let Some(file) = store_after else {
         return Ok(None);
     };
-    if profile != after || store != FileVersion::read(&metadata)? || raw.len() as u64 != store.size
-    {
+    if profile != after || store != FileVersion::read(&file)? || raw.len() as u64 != store.size {
         return Ok(None);
     }
     let Some(email) = super::probe::parse_stored_token(&raw).and_then(|auth| auth.email) else {
@@ -186,25 +146,6 @@ pub(super) fn account(core: &Core) -> Option<Account> {
         return None;
     }
     read(core).ok().flatten()
-}
-
-#[cfg(unix)]
-fn open_store(path: &Path) -> io::Result<fs::File> {
-    use rustix::fs::{Mode, OFlags, open};
-    // A file swapped for a FIFO or symlink between observation and open must not block or
-    // expose another file.
-    open(
-        path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map(fs::File::from)
-    .map_err(Into::into)
-}
-
-#[cfg(not(unix))]
-fn open_store(path: &Path) -> io::Result<fs::File> {
-    fs::File::open(path)
 }
 
 pub(super) struct SessionIdentity {

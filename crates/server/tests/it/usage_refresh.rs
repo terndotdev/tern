@@ -1,9 +1,6 @@
 //! A completed Antigravity turn rereads its quota and publishes it on the config stream.
 
-#![cfg(unix)]
-
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -45,13 +42,13 @@ async fn completed_antigravity_turn_refreshes_its_quota() -> TestResult {
     let home = root.join("home");
     let base = root.join("server");
     let cwd = root.join("project");
-    let agy = root.join("agy");
     let token = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
     fs::create_dir_all(token.parent().unwrap()).unwrap();
     fs::create_dir_all(base.join("userdata")).unwrap();
     fs::create_dir_all(&cwd).unwrap();
-    fs::write(&agy, include_str!("../fixtures/fake-agy-usage.py")).unwrap();
-    fs::set_permissions(&agy, fs::Permissions::from_mode(0o700)).unwrap();
+    let script = include_str!("../fixtures/fake-agy-usage.py");
+    let agy = tern_server_stand_ins::write(&root, "agy", script).unwrap();
+    let no_adapter = tern_server_stand_ins::write(&root, "node", "#!/bin/sh\nexit 1\n").unwrap();
     fs::write(
         agy.with_extension("json"),
         json!({"groups": [{"name": "Gemini Models", "buckets": [
@@ -78,10 +75,8 @@ async fn completed_antigravity_turn_refreshes_its_quota() -> TestResult {
     )
     .unwrap();
     let (own, address) = common::start_own_with(&base, scratch_tools(&home)).await?;
-    let mut bridge = bridge::Command::new("/usr/bin/false")
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("TERN_KEYCHAIN", "off");
+    let mut bridge = bridge::Command::new(no_adapter).env("TERN_KEYCHAIN", "off");
+    bridge.env.extend(common::clean_environment(&home, &[])?);
     bridge.clear_env = true;
     own.attach_bridge(bridge);
     let mut socket = open(&address).await?;

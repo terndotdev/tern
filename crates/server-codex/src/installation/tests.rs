@@ -172,6 +172,18 @@ async fn active_lease_and_custom_executable_prevent_removal() {
     assert!(!layout.directory.exists());
 }
 
+fn programs(release: &Path) -> [PathBuf; 3] {
+    PROGRAMS.map(|(folder, name)| release.join(folder).join(target().executable(name)))
+}
+
+fn hash(path: &Path) -> (u64, String) {
+    let bytes = fs::read(path).unwrap();
+    (
+        bytes.len() as u64,
+        tern_server_wire::encoding::sha256_hex(&bytes),
+    )
+}
+
 #[tokio::test]
 async fn shadow_checks_file_bytes_and_holds_the_release_across_processes() {
     let temp = tempfile::tempdir().unwrap();
@@ -182,14 +194,8 @@ async fn shadow_checks_file_bytes_and_holds_the_release_across_processes() {
         .await
         .unwrap();
     let dir = install.directory.join(release.version());
-    let files = ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"];
-    let hashes = files.map(|name| {
-        let bytes = fs::read(dir.join(name)).unwrap();
-        (
-            bytes.len() as u64,
-            tern_server_wire::encoding::sha256_hex(&bytes),
-        )
-    });
+    let programs = programs(&dir);
+    let hashes = programs.each_ref().map(|path| hash(path));
     let expected = hashes
         .each_ref()
         .map(|(size, digest)| (*size, digest.as_str()));
@@ -219,8 +225,7 @@ async fn shadow_checks_file_bytes_and_holds_the_release_across_processes() {
     ));
     drop(lease);
     assert!(shadow::maintenance(&install.directory).is_ok());
-    for name in files {
-        let path = dir.join(name);
+    for path in programs {
         let bytes = fs::read(&path).unwrap();
         let held = verify().unwrap();
         fs::write(&path, vec![0; bytes.len()]).unwrap();
@@ -246,16 +251,10 @@ pub(crate) async fn shadow_fixture(base: &Path, script: &str) -> ShadowRuntime {
     let install = Installation::new(base, target());
     let (release, archive) = package(base, "0.166.0", "0.166.0");
     let exe = install.install_archive(&release, archive).await.unwrap();
-    fs::write(exe.path, script).unwrap();
+    fs::write(exe.path, tern_server_stand_ins::contents(script).unwrap()).unwrap();
     let dir = install.directory.join(release.version());
-    let files = ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"];
-    let hashes = files.map(|name| {
-        let bytes = fs::read(dir.join(name)).unwrap();
-        (
-            bytes.len() as u64,
-            tern_server_wire::encoding::sha256_hex(&bytes),
-        )
-    });
+    let programs = programs(&dir);
+    let hashes = programs.each_ref().map(|path| hash(path));
     let expected = hashes
         .each_ref()
         .map(|(size, digest)| (*size, digest.as_str()));

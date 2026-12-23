@@ -98,22 +98,19 @@ fn what_agy_answers_without_buckets_reads_as_a_reason() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_read_runs_on_a_copy_of_the_sign_in_and_refuses_another_account() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let agy = dir.path().join("agy");
     // Answers only for the copied sign-in, under the temporary home it was given.
-    std::fs::write(
-        &agy,
+    let agy = tern_server_stand_ins::write(
+        dir.path(),
+        "agy",
         "#!/bin/sh\n[ \"$1 $2\" = 'usage --json' ] || exit 2\n\
          [ -f \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" ] || exit 3\n\
          [ \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" = true ] || exit 4\n\
          printf '{\"groups\":[{\"name\":\"Claude Models\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.5}]}]}'\n",
     )
     .unwrap();
-    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
     let token = dir.path().join("token");
     std::fs::write(
         &token,

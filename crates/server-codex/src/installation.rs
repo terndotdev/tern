@@ -62,9 +62,6 @@ pub enum Error {
         "A provider instance uses a custom path inside managed Codex. Clear that path before removing it."
     )]
     ProtectedPath,
-    /// The shadow runtime checks owners and modes Windows does not have (#1219).
-    #[error("Codex accounts that tern keeps apart are not available on Windows yet.")]
-    ShadowsNotOnWindows,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +90,13 @@ struct Manifest {
     target: String,
     entrypoint: String,
 }
+
+/// The programs of a release, each in its folder.
+const PROGRAMS: [(&str, &str); 3] = [
+    ("bin", "codex"),
+    ("bin", "codex-code-mode-host"),
+    ("codex-path", "rg"),
+];
 
 pub struct Installation {
     directory: PathBuf,
@@ -235,11 +239,7 @@ fn inspect(directory: &Path, version: &str, target: Target) -> Result<Executable
             return Err(Error::Incomplete);
         }
     }
-    for (parent, name) in [
-        ("bin", "codex"),
-        ("bin", "codex-code-mode-host"),
-        ("codex-path", "rg"),
-    ] {
+    for (parent, name) in PROGRAMS {
         let file = directory.join(parent).join(target.executable(name));
         let info = file.symlink_metadata().map_err(|_| Error::Incomplete)?;
         if !info.is_file() || info.len() == 0 {

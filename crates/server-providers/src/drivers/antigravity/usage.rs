@@ -13,8 +13,10 @@ use std::time::Duration;
 
 use regex::Regex;
 use serde_json::{Value, json};
+use tern_server_paths::access::make_private_all;
 use tokio::io::AsyncReadExt;
 
+use super::installer::files::write_new;
 use super::probe::parse_stored_token;
 use crate::usage_limits::{Unavailable, make_unavailable, make_usage_limits};
 
@@ -403,18 +405,8 @@ fn temporary_home(directory: Option<&Path>, token: &[u8]) -> Option<tempfile::Te
     }
     .ok()?;
     let cli = home.path().join(".gemini").join("antigravity-cli");
-    std::fs::create_dir_all(&cli).ok()?;
-    let file = cli.join("antigravity-oauth-token");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).ok()?;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true).mode(0o600);
-        std::io::Write::write_all(&mut options.open(&file).ok()?, token).ok()?;
-    }
-    #[cfg(not(unix))]
-    std::fs::write(&file, token).ok()?;
+    make_private_all(&cli).ok()?;
+    write_new(&cli.join("antigravity-oauth-token"), token, 0o600).ok()?;
     Some(home)
 }
 

@@ -1,22 +1,20 @@
-use std::os::unix::fs::PermissionsExt;
-
 use serde_json::json;
 
 use super::*;
 
 const ID: &str = "ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32";
 
-fn script(path: &Path) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+/// A program `name` in `folder` that does nothing.
+fn script(folder: &Path, name: &str) -> PathBuf {
+    std::fs::create_dir_all(folder).unwrap();
+    tern_server_stand_ins::write(folder, name, "#!/bin/sh\n").unwrap()
 }
 
 /// A release `version` installed and active, with its record.
 fn install(installation: &Installation, version: &str, name: &str) -> PathBuf {
     let directory = installation.versions().join(ID);
-    let executable = directory.join(name);
-    script(&executable);
+    let executable = script(&directory, name.trim_end_matches(".exe"));
+    let name = executable.file_name().unwrap().to_str().unwrap();
     let bytes = std::fs::metadata(&executable).unwrap().len();
     let record = json!({ "releaseId": ID, "version": version, "executable": { "name": name, "bytes": bytes } });
     std::fs::write(directory.join(RELEASE_RECORD), record.to_string()).unwrap();
@@ -50,33 +48,30 @@ async fn an_instance_runs_its_own_executable_then_the_managed_release_then_agy_o
             .detail
             .starts_with("Antigravity ACP runtime is not installed.")
     );
-    let on_path = dir.path().join("bin/agy");
-    script(&on_path);
+    let on_path = script(&dir.path().join("bin"), "agy");
     let found = installation.resolve("", &env).await.unwrap();
     assert_eq!((found.source, found.version), (Source::Path, None));
     let managed = install(&installation, "1.5.12", installation.executable_name);
     let found = installation.resolve("", &env).await.unwrap();
     assert_eq!(found.path, managed);
     assert_eq!(found.version.as_deref(), Some("1.5.12"));
-    let custom = dir.path().join("tools/antigravity");
-    script(&custom);
+    let custom = script(&dir.path().join("tools"), "antigravity");
     let found = installation
         .resolve(&custom.display().to_string(), &env)
         .await
         .unwrap();
     assert_eq!((found.source, found.path), (Source::Override, custom));
     // Only agy's own names count as the CLI.
-    let other = dir.path().join("tools/other");
-    script(&other);
+    let other = script(&dir.path().join("tools"), "other");
     let refused = installation
         .resolve(&other.display().to_string(), &env)
         .await
         .unwrap_err();
     assert!(refused.detail.contains("it is not the agy CLI"));
     // A link into the managed release is the release, by its record.
-    let link = dir.path().join("links/agy");
+    let link = dir.path().join("links").join(on_path.file_name().unwrap());
     std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(&managed, &link).unwrap();
+    tern_server_paths::links::make(&managed, &link).unwrap();
     let found = installation
         .resolve(&link.display().to_string(), &env)
         .await

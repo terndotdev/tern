@@ -594,19 +594,30 @@ pub fn clean_bridge(
     home: &Path,
     scratch: &Path,
 ) -> TestResult<tern_server::bridge::Command> {
-    let mut path = vec![node.parent().ok_or("missing Node directory")?.to_owned()];
+    let mut command = source_bridge(node)?
+        .env("TMPDIR", scratch)
+        .env("npm_config_offline", "true");
+    let programs = node.parent().ok_or("missing Node directory")?;
+    command.env.extend(clean_environment(home, &[programs])?);
+    command.clear_env = true;
+    Ok(command)
+}
+
+/// The variables of a user whose home is `home`, for an otherwise empty environment: only
+/// `programs` and the system's own programs are on their `PATH`.
+pub fn clean_environment(home: &Path, programs: &[&Path]) -> TestResult<Vec<(OsString, OsString)>> {
+    let mut path: Vec<PathBuf> = programs.iter().map(PathBuf::from).collect();
     match system_root() {
         Some((_, root)) => path.push(Path::new(&root).join("System32")),
         None => path.extend(["/usr/bin".into(), "/bin".into()]),
     }
-    let mut command = source_bridge(node)?
-        .env("HOME", home)
-        .env("PATH", std::env::join_paths(path)?)
-        .env("TMPDIR", scratch)
-        .env("npm_config_offline", "true");
-    command.env.extend(system_root());
-    command.clear_env = true;
-    Ok(command)
+    let mut environment = vec![
+        ("HOME".into(), home.into()),
+        ("USERPROFILE".into(), home.into()),
+        ("PATH".into(), std::env::join_paths(path)?),
+    ];
+    environment.extend(system_root());
+    Ok(environment)
 }
 
 /// The variable Windows' programs, Node among them, do not start without, for an otherwise empty

@@ -1,9 +1,6 @@
 //! Google setup defaults follow the server's startup role, including for saved instances.
 
-#![cfg(unix)]
-
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -32,6 +29,12 @@ fn google(config: Value) -> Value {
 
 struct Fixture {
     root: PathBuf,
+    /// The `agy` on `PATH`.
+    agy: PathBuf,
+    /// Where the turn's agent wrote the profile it ran with.
+    launched_profile: PathBuf,
+    /// The Node the server is told of, which starts nothing.
+    node: PathBuf,
     home: PathBuf,
     state: PathBuf,
     settings: String,
@@ -44,28 +47,28 @@ impl Fixture {
         let home = root.join("home");
         let state = root.join("server/userdata");
         let managed_profile = state.join("providers/antigravity").join(SAVED_PROFILE);
-        for name in ["bin", "config", "cache", "data", "runtime", "state"] {
+        for name in [
+            "bin", "agent", "config", "cache", "data", "runtime", "state",
+        ] {
             fs::create_dir(root.join(name))?;
         }
-        let agy = root.join("bin/agy");
-        fs::write(
-            agy.with_extension("py"),
-            include_str!("../fixtures/fake-agy-usage.py"),
-        )?;
+        let script = include_str!("../fixtures/fake-agy-usage.py");
+        let agent = tern_server_stand_ins::write(&root.join("agent"), "agy", script)?;
         // Keep Python startup out of the five-second version probe on busy macOS runners.
-        fs::write(
-            &agy,
+        let script = format!(
             r#"#!/bin/sh
 if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
     printf '%s\n' '1.5.30 (fake)'
     exit 0
 fi
-exec python3 "$0.py" "$@"
+exec '{}' "$@"
 "#,
-        )?;
-        fs::set_permissions(&agy, fs::Permissions::from_mode(0o700))?;
+            agent.display()
+        );
+        let agy = tern_server_stand_ins::write(&root.join("bin"), "agy", &script)?;
+        let node = tern_server_stand_ins::write(&root, "node", "#!/bin/sh\nexit 1\n")?;
         fs::write(
-            agy.with_extension("json"),
+            agent.with_extension("json"),
             r#"{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini_5h","window":"5 hours","remaining_fraction":0.875}]}]}"#,
         )?;
         let token = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
@@ -90,6 +93,9 @@ exec python3 "$0.py" "$@"
         fs::write(state.join("settings.json"), &settings)?;
         Ok(Self {
             root,
+            agy,
+            launched_profile: agent.with_extension("profile"),
+            node,
             home,
             state,
             settings,
@@ -98,32 +104,36 @@ exec python3 "$0.py" "$@"
     }
 
     async fn start(&self, local: bool) -> common::TestResult<(Child, Socket)> {
-        let path = format!("{}:/usr/bin:/bin", self.root.join("bin").display());
+        let environment = common::clean_environment(&self.home, &[&self.root.join("bin")])?;
         // Every profile, not only `.zshenv`: on macOS `/etc/zprofile`'s `path_helper` runs after
         // it and puts Homebrew's folder first, where the developer's own agy would answer.
-        common::pinned_home(&self.home, &path)?;
+        for (_, path) in environment.iter().filter(|(name, _)| name == "PATH") {
+            common::pinned_home(&self.home, &path.to_string_lossy())?;
+        }
         let mut command = Command::new(env!("CARGO_BIN_EXE_tern-server"));
         command
             .args(["--listen", "127.0.0.1:0", "--exit-with-stdin", "--own"])
             .arg(self.state.parent().ok_or("missing fake server directory")?)
             .current_dir(&self.root)
             .env_clear()
-            .env("PATH", &path)
-            .env("HOME", &self.home)
-            .env("SHELL", common::login_shell())
+            .envs(environment)
             .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("XDG_DATA_HOME", self.root.join("data"))
             .env("XDG_STATE_HOME", self.root.join("state"))
             .env("XDG_RUNTIME_DIR", self.root.join("runtime"))
+            .env("LOCALAPPDATA", self.root.join("data"))
             .env("TMPDIR", &self.root)
+            .env("TEMP", &self.root)
             .env("TERN_KEYCHAIN", "off")
-            .env("TERN_NODE", "/usr/bin/false")
+            .env("TERN_NODE", &self.node)
             .env("RUST_LOG", "off")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        command.env("SHELL", common::login_shell());
         if local {
             command.args(["--app-session", "--no-dev-session"]);
         }
@@ -282,12 +292,11 @@ async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_n
         let mut edited = config.items[0]["config"]["settings"]["providerInstances"][SAVED].clone();
         assert_eq!(edited["driver"], "antigravity");
         assert!(edited["config"].get("setupMode").is_none());
-        let agy = fixture.root.join("bin/agy");
-        edited["config"]["binaryPath"] = json!(agy);
+        edited["config"]["binaryPath"] = json!(fixture.agy);
         let updated = save_provider(&mut socket, "upsert", SAVED, edited).await?;
         assert_eq!(
             updated["providerInstances"][SAVED]["config"]["binaryPath"],
-            json!(agy)
+            json!(fixture.agy)
         );
 
         let updated = save_provider(&mut socket, "create", NEW, google(json!({}))).await?;
@@ -357,7 +366,7 @@ async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_n
         )
         .await
         .expect("the fake turn settles");
-        let launched_profile = fs::read_to_string(fixture.root.join("bin/agy.profile")).unwrap();
+        let launched_profile = fs::read_to_string(&fixture.launched_profile).unwrap();
         let expected = if local {
             fixture.home.join(".gemini")
         } else {

@@ -1,17 +1,20 @@
 //! An Antigravity instance's settings, and how the existing mode finds and starts agy.
 
 use std::collections::HashMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tern_server_acp_core::rpc::AcpError;
+use tern_server_paths::testing::local;
 
 use crate::local::{SetupMode, antigravity_instance, local_agy_environment};
 
+/// The variable that names the user's home.
+const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
 fn host(home: &str) -> HashMap<String, String> {
     HashMap::from([
-        ("HOME".to_owned(), home.to_owned()),
+        (HOME.to_owned(), home.to_owned()),
         ("PATH".to_owned(), "/nowhere".to_owned()),
     ])
 }
@@ -20,60 +23,65 @@ fn entry(config: Value, environment: Value) -> Value {
     json!({ "driver": "antigravity", "config": config, "environment": environment })
 }
 
-fn script(path: &Path) {
-    std::fs::write(path, "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+/// A program `name` in `folder` that does nothing.
+fn script(folder: &Path, name: &str) -> PathBuf {
+    tern_server_stand_ins::write(folder, name, "#!/bin/sh\n").unwrap()
 }
 
 #[test]
 fn only_an_explicit_existing_setup_runs_the_users_agy() {
     let existing = antigravity_instance(
         &entry(json!({ "setupMode": "existing" }), json!([])),
-        &host("/home/me"),
+        &host(&local("/home/me")),
     )
     .unwrap();
     assert_eq!(existing.mode, SetupMode::Existing);
     for config in [json!({}), json!({ "setupMode": "managed" })] {
-        let instance = antigravity_instance(&entry(config, json!([])), &host("/home/me")).unwrap();
+        let instance =
+            antigravity_instance(&entry(config, json!([])), &host(&local("/home/me"))).unwrap();
         assert_eq!(instance.mode, SetupMode::Managed);
     }
     let mut other = entry(json!({ "setupMode": "existing" }), json!([]));
     other["driver"] = json!("acpRegistry");
-    assert!(antigravity_instance(&other, &host("/home/me")).is_none());
+    assert!(antigravity_instance(&other, &host(&local("/home/me"))).is_none());
 }
 
 #[test]
 fn the_profile_is_gemini_home_or_the_users_dot_gemini() {
     let config = json!({ "setupMode": "existing", "binaryPath": " ~/bin/agy " });
-    let plain = antigravity_instance(&entry(config.clone(), json!([])), &host("/home/me")).unwrap();
-    assert_eq!(plain.gemini_home, PathBuf::from("/home/me/.gemini"));
-    assert_eq!(plain.binary_path, "/home/me/bin/agy");
+    let plain =
+        antigravity_instance(&entry(config.clone(), json!([])), &host(&local("/home/me"))).unwrap();
+    assert_eq!(plain.gemini_home, PathBuf::from(local("/home/me/.gemini")));
+    assert_eq!(plain.binary_path, local("/home/me/bin/agy"));
     // The instance's HOME moves the profile, not the `~` of the binary path.
     let moved = antigravity_instance(
         &entry(
             config.clone(),
-            json!([{ "name": "HOME", "value": "/home/other" }]),
+            json!([{ "name": HOME, "value": local("/home/other") }]),
         ),
-        &host("/home/me"),
+        &host(&local("/home/me")),
     )
     .unwrap();
-    assert_eq!(moved.gemini_home, PathBuf::from("/home/other/.gemini"));
-    assert_eq!(moved.binary_path, "/home/me/bin/agy");
+    assert_eq!(
+        moved.gemini_home,
+        PathBuf::from(local("/home/other/.gemini"))
+    );
+    assert_eq!(moved.binary_path, local("/home/me/bin/agy"));
     let set = antigravity_instance(
         &entry(
             config.clone(),
             json!([{ "name": "GEMINI_HOME", "value": "  /profiles/g  " }]),
         ),
-        &host("/home/me"),
+        &host(&local("/home/me")),
     )
     .unwrap();
     assert_eq!(set.gemini_home, PathBuf::from("/profiles/g"));
     let blank = antigravity_instance(
         &entry(config, json!([{ "name": "GEMINI_HOME", "value": "  " }])),
-        &host("/home/me"),
+        &host(&local("/home/me")),
     )
     .unwrap();
-    assert_eq!(blank.gemini_home, PathBuf::from("/home/me/.gemini"));
+    assert_eq!(blank.gemini_home, PathBuf::from(local("/home/me/.gemini")));
 }
 
 #[test]
@@ -100,10 +108,11 @@ fn agy_is_found_on_the_instances_path_or_at_its_binary_path() {
     let (empty, bin) = (dir.path().join("empty"), dir.path().join("bin"));
     std::fs::create_dir_all(&empty).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
-    script(&bin.join("agy"));
+    let agy = script(&bin, "agy");
     std::fs::write(empty.join("agy"), "not executable").unwrap();
     let home = dir.path().display().to_string();
-    let path = format!("{}:{}", empty.display(), bin.display());
+    let path = std::env::join_paths([&empty, &bin]).unwrap();
+    let path = path.into_string().unwrap();
     let on_path = antigravity_instance(
         &entry(
             json!({ "setupMode": "existing" }),
@@ -112,7 +121,7 @@ fn agy_is_found_on_the_instances_path_or_at_its_binary_path() {
         &host(&home),
     )
     .unwrap();
-    assert_eq!(on_path.resolve_executable(), Ok(bin.join("agy")));
+    assert_eq!(on_path.resolve_executable(), Ok(agy));
 
     let missing = antigravity_instance(
         &entry(json!({ "setupMode": "existing" }), json!([])),
@@ -126,7 +135,7 @@ fn agy_is_found_on_the_instances_path_or_at_its_binary_path() {
         ))
     );
 
-    script(&dir.path().join("custom-agy"));
+    let program = script(dir.path(), "custom-agy");
     let custom = antigravity_instance(
         &entry(
             json!({ "setupMode": "existing", "binaryPath": "~/custom-agy" }),
@@ -135,10 +144,7 @@ fn agy_is_found_on_the_instances_path_or_at_its_binary_path() {
         &host(&home),
     )
     .unwrap();
-    assert_eq!(
-        custom.resolve_executable(),
-        Ok(dir.path().join("custom-agy"))
-    );
+    assert_eq!(custom.resolve_executable(), Ok(program));
     let gone = antigravity_instance(
         &entry(
             json!({ "setupMode": "existing", "binaryPath": "~/gone" }),

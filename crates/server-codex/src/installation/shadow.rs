@@ -1,19 +1,22 @@
 //! A separate terminal may run login while the server is installing or
 //! removing Codex. Lock the stable parent across processes, never the release
 //! directory that removal renames. Acquisition is always nonblocking.
-use super::{Active, Error, Installation, Release, Target, blocking, read_record, verify_existing};
+use super::local::runnable;
+use super::{
+    Active, Error, Installation, PROGRAMS, Release, Target, blocking, read_record, verify_existing,
+};
 use ring::digest::{Context, SHA256};
-use std::fs::{self, File};
+use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use tern_server_paths::access::{self, Identity};
 use tern_server_store::file_lock::{self, FileLock};
 
-const FILES: [&str; 3] = ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"];
-type Manifest = [(u64, &'static str); 3];
+type Manifest = [(u64, &'static str); PROGRAMS.len()];
 
 // For each Release::pinned target, check the compressed size and SHA-256
-// before streaming the three regular files above from codex-package-<target>
-// in that order. Each pair is the uncompressed length and SHA-256.
+// before streaming the PROGRAMS from codex-package-<target> in that order.
+// Each pair is the uncompressed length and SHA-256.
 fn pinned(release: &Release) -> Result<Manifest, Error> {
     if release.version() != "0.166.0" {
         return Err(Error::Integrity);
@@ -75,7 +78,21 @@ fn pinned(release: &Release) -> Result<Manifest, Error> {
                 "e62198eb19b136b88c330af83647b5a962cb99b6b1f066758568f12de1974849",
             ),
         ],
-        _ => return Err(Error::Integrity),
+        Target::WindowsX64 => [
+            (
+                371735856,
+                "9d563ee4e0441ff9d59d612013e0460ddf8e5709735c2d9f6b98b7ef8ca4eb42",
+            ),
+            (
+                79101744,
+                "977c1f01c9efac0bfe1b9032717c95f92e1c965c8441a8dacbfe824c5c79a527",
+            ),
+            (
+                4218880,
+                "14231169855ec5205cf5a1b6f1db358ff4aed4247c86b69ce8aae647c77f6680",
+            ),
+        ],
+        Target::WindowsArm64 => return Err(Error::Integrity),
     })
 }
 
@@ -84,44 +101,50 @@ pub(super) fn maintenance(directory: &Path) -> Result<FileLock, Error> {
     FileLock::exclusive(tools).map_err(|_| Error::InUse)
 }
 
+/// Which file one is, when it last changed and how long it is.
 #[derive(PartialEq)]
-struct Stamp(u64, u64, i64, i64, u64);
-
-/// A file's identity and its last change: device, inode and change time.
-#[cfg(unix)]
-fn stamp(m: &fs::Metadata) -> Stamp {
-    use std::os::unix::fs::MetadataExt;
-    Stamp(m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), m.len())
+struct Stamp {
+    identity: Identity,
+    changed: (i64, i64),
+    len: u64,
 }
 
-/// Windows has no inode in std: attributes, creation and last write stand in.
-/// Nothing reaches it while [`trusted`] refuses every file on Windows.
+fn stamp(file: &File) -> Result<Stamp, Error> {
+    let metadata = file.metadata()?;
+    Ok(Stamp {
+        identity: access::identity(file)?,
+        changed: changed(&metadata),
+        len: metadata.len(),
+    })
+}
+
+#[cfg(unix)]
+fn changed(metadata: &Metadata) -> (i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.ctime(), metadata.ctime_nsec())
+}
+
+/// When it was last written. What Windows notes beside a program it checked
+/// counts as a change of it too, but not as this.
 #[cfg(windows)]
-fn stamp(m: &fs::Metadata) -> Stamp {
+fn changed(metadata: &Metadata) -> (i64, i64) {
     use std::os::windows::fs::MetadataExt;
-    Stamp(
-        u64::from(m.file_attributes()),
-        m.creation_time(),
-        m.last_write_time() as i64,
-        0,
-        m.len(),
-    )
+    (metadata.last_write_time().cast_signed(), 0)
 }
 
 /// A verified installation held against activation and removal until the
 /// shadow child exits. Never resolve the executable through PATH.
 pub struct ShadowRuntime {
-    lock: FileLock,
+    _lock: FileLock,
+    tools: File,
     directory: PathBuf,
-    stamps: Vec<Stamp>,
+    /// Each of the PROGRAMS as it was when its bytes were checked.
+    programs: Vec<(PathBuf, Stamp)>,
 }
 
 impl ShadowRuntime {
     /// Resolve the server-owned pinned release without probing a user CLI.
     pub async fn acquire(base: &Path) -> Result<Self, Error> {
-        if cfg!(windows) {
-            return Err(Error::ShadowsNotOnWindows);
-        }
         let target = Target::current().ok_or(Error::Manifest)?;
         let release = Release::pinned(target);
         let manifest = pinned(&release)?;
@@ -132,24 +155,26 @@ impl ShadowRuntime {
     pub(super) fn verify(
         root: &Path,
         release: &Release,
-        manifest: &[(u64, &str); 3],
+        manifest: &[(u64, &str); PROGRAMS.len()],
     ) -> Result<Self, Error> {
-        let tools = root.parent().ok_or(Error::Record)?;
-        for path in [tools, root] {
+        let folder = root.parent().ok_or(Error::Record)?;
+        for path in [folder, root] {
             trusted(path, true)?;
         }
-        let lock = FileLock::shared(File::open(tools)?).map_err(|_| Error::InUse)?;
+        let tools = access::open(folder)?;
+        let lock = FileLock::shared(file_lock::of_folder(folder)?).map_err(|_| Error::InUse)?;
         let active: Active = read_record(&root.join("active.json"))?;
         if active.version != release.version() {
             return Err(Error::Integrity);
         }
         verify_existing(root, release)?;
         let directory = root.join(release.version());
-        let mut stamps = Vec::new();
-        for (name, (len, expected)) in FILES.iter().zip(manifest) {
-            let path = directory.join(name);
+        let mut programs = Vec::new();
+        for ((parent, name), (len, expected)) in PROGRAMS.iter().zip(manifest) {
+            let name = release.target().executable(name);
+            let path = directory.join(parent).join(name);
             let before = trusted(&path, false)?;
-            if before.4 != *len {
+            if before.len != *len {
                 return Err(Error::Integrity);
             }
             let mut file = File::open(&path)?;
@@ -169,15 +194,16 @@ impl ShadowRuntime {
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
-            if hex != *expected || stamp(&file.metadata()?) != before {
+            if hex != *expected || stamp(&file)? != before {
                 return Err(Error::Integrity);
             }
-            stamps.push(before);
+            programs.push((path, before));
         }
         let runtime = Self {
-            lock,
+            _lock: lock,
+            tools,
             directory,
-            stamps,
+            programs,
         };
         runtime.command()?;
         Ok(runtime)
@@ -188,7 +214,7 @@ impl ShadowRuntime {
     pub fn command(&self) -> Result<PathBuf, Error> {
         let root = self.directory.parent().ok_or(Error::Record)?;
         let tools = root.parent().ok_or(Error::Record)?;
-        if trusted(tools, true)? != stamp(&self.lock.metadata()?) {
+        if trusted(tools, true)? != stamp(&self.tools)? {
             return Err(Error::Integrity);
         }
         for path in [
@@ -199,37 +225,28 @@ impl ShadowRuntime {
         ] {
             trusted(&path, true)?;
         }
-        for (name, expected) in FILES.iter().zip(&self.stamps) {
-            if trusted(&self.directory.join(name), false)? != *expected {
+        for (path, expected) in &self.programs {
+            if trusted(path, false)? != *expected {
                 return Err(Error::Integrity);
             }
         }
-        Ok(self.directory.join(FILES[0]))
+        let (codex, _) = self.programs.first().ok_or(Error::Incomplete)?;
+        Ok(codex.clone())
     }
-}
-
-/// Windows has no file owner or mode to check in std, so no file there is
-/// trusted to run a shadow yet (#1219).
-#[cfg(windows)]
-fn trusted(_path: &Path, _dir: bool) -> Result<Stamp, Error> {
-    Err(Error::ShadowsNotOnWindows)
 }
 
 /// Owned by this user, writable by no one else, and a folder or a file that
 /// runs with a single link, as `dir` says.
-#[cfg(unix)]
 fn trusted(path: &Path, dir: bool) -> Result<Stamp, Error> {
-    use std::os::unix::fs::MetadataExt;
-    let m = path.symlink_metadata()?;
-    if m.uid() != rustix::process::geteuid().as_raw()
-        || m.mode() & 0o022 != 0
-        || !(if dir {
-            m.is_dir()
-        } else {
-            m.is_file() && m.nlink() == 1 && m.mode() & 0o111 != 0
-        })
-    {
+    let file = access::open(path)?;
+    let metadata = file.metadata()?;
+    let expected = if dir {
+        metadata.is_dir()
+    } else {
+        runnable(&metadata) && access::names(&file)? == 1
+    };
+    if !expected || !access::is_users_own(&file)? {
         return Err(Error::Integrity);
     }
-    Ok(stamp(&m))
+    stamp(&file)
 }

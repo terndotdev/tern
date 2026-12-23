@@ -3,10 +3,7 @@
 //! Claude Code (`bridge/test/fixtures/fake-claude.mjs`), so nothing reaches Anthropic. It runs
 //! as `claude_pipe.rs` does, with Node and the adapter's packages.
 
-#![cfg(unix)]
-
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -49,13 +46,11 @@ async fn each_accounts_limits_are_read_in_its_own_folder() -> TestResult {
     signed_in(&personal, "personal@example.invalid", 30.).unwrap();
     signed_in(&root.join("elsewhere"), "stranger@example.invalid", 40.).unwrap();
 
-    let claude = root.join("claude");
     let script = format!(
         "#!/bin/sh\nexec '{}' '{FAKE_CLAUDE}' \"$@\"\n",
         node.display()
     );
-    fs::write(&claude, script).unwrap();
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = tern_server_stand_ins::write(&root, "claude", &script).unwrap();
     fs::create_dir_all(base.join("userdata")).unwrap();
     // Claude runs in `work`, as after a switch to it.
     let settings = json!({ "providerInstances": {
@@ -68,11 +63,8 @@ async fn each_accounts_limits_are_read_in_its_own_folder() -> TestResult {
     fs::write(base.join("userdata/settings.json"), settings.to_string()).unwrap();
 
     let (own, address) = common::start_own_with(&base, scratch_tools(&home)).await?;
-    let mut bridge = source_bridge(&node)
-        .unwrap()
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("TERN_KEYCHAIN", "off");
+    let mut bridge = source_bridge(&node).unwrap().env("TERN_KEYCHAIN", "off");
+    bridge.env.extend(common::clean_environment(&home, &[])?);
     bridge.clear_env = true;
     own.attach_bridge(bridge);
 

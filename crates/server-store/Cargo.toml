@@ -29,7 +29,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs"] }
 
 # Random bytes for new secrets, where Unix reads /dev/urandom.
 [target.'cfg(windows)'.dependencies]
@@ -37,6 +37,7 @@ ring = "0.17"
 
 [dev-dependencies]
 tempfile = "3"
+tern-server-paths = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

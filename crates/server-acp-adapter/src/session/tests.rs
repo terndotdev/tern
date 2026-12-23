@@ -146,7 +146,6 @@ impl Opening {
     }
 
     /// Why the session did not open.
-    #[cfg(unix)]
     pub(super) async fn failure(self) -> tern_server_acp_core::errors::Failure {
         self.task.await.unwrap().expect_err("the open fails")
     }

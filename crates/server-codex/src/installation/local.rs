@@ -171,7 +171,7 @@ fn is_launcher(real: &Path, target: Target) -> bool {
         && header == *b"#!"
 }
 
-fn runnable(metadata: &Metadata) -> bool {
+pub(super) fn runnable(metadata: &Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

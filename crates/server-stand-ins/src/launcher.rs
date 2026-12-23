@@ -43,6 +43,8 @@ fn run() -> Result<u8, Box<dyn Error>> {
         // A shell takes the name of the script after the script.
         command.arg(RUN_SCRIPT).arg(program);
         command.env(SCRIPT, with_arguments(script, arguments));
+        // What the script starts gets its arguments as they are, not with paths rewritten.
+        command.env("MSYS_NO_PATHCONV", "1");
     }
     let status = command.status()?;
     Ok(status

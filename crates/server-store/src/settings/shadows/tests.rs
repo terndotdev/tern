@@ -1,10 +1,9 @@
+use crate::file_lock;
 use crate::settings::Settings;
 use serde_json::json;
-#[cfg(unix)]
 use std::fs;
-#[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, symlink};
 use tempfile::tempdir;
+use tern_server_paths::{access, links};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -21,18 +20,14 @@ async fn ordinary_mutations_cannot_claim_a_shadow() {
     assert!(!settings.path().exists());
 }
 
-#[cfg(unix)]
 fn key() -> String {
     Uuid::new_v4().to_string()
 }
 
-#[cfg(unix)]
 fn remove(id: &str) -> serde_json::Value {
     json!({"providerInstanceMutation":{"operation":"remove","instanceId":id}})
 }
 
-// Shadows rest on Unix owners and modes; Windows refuses them (below).
-#[cfg(unix)]
 #[tokio::test]
 async fn concurrent_creates_and_retries_publish_one_row_across_restarts() {
     let root = tempdir().unwrap();
@@ -97,8 +92,6 @@ async fn concurrent_creates_and_retries_publish_one_row_across_restarts() {
     );
 }
 
-// Shadows rest on Unix owners and modes; Windows refuses them (below).
-#[cfg(unix)]
 #[tokio::test]
 async fn normal_settings_never_persist_or_reassign_virtual_rows() {
     let root = tempdir().unwrap();
@@ -143,8 +136,6 @@ async fn normal_settings_never_persist_or_reassign_virtual_rows() {
     assert_eq!(settings.current(), saved);
 }
 
-// Shadows rest on Unix owners and modes; Windows refuses them (below).
-#[cfg(unix)]
 #[tokio::test]
 async fn deletion_retires_both_identifiers_and_never_touches_a_home() {
     let root = tempdir().unwrap();
@@ -183,8 +174,6 @@ async fn deletion_retires_both_identifiers_and_never_touches_a_home() {
     assert!(!path.exists());
 }
 
-// Shadows rest on Unix owners and modes; Windows refuses them (below).
-#[cfg(unix)]
 #[tokio::test]
 async fn damaged_or_missing_records_never_restore_a_direct_instance() {
     for damage in ["missing", "damaged", "link", "orphan"] {
@@ -195,14 +184,15 @@ async fn damaged_or_missing_records_never_restore_a_direct_instance() {
         let id = settings.create_codex_shadow("Work", &intent).await.unwrap();
         let dir = root.path().join("codex-shadows");
         let ledger = dir.join("instances.bin");
-        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
-        assert_eq!(fs::metadata(&ledger).unwrap().mode() & 0o777, 0o600);
+        for private in [&dir, &ledger] {
+            assert!(access::is_private(&access::open(private).unwrap()).unwrap());
+        }
         match damage {
             "missing" => fs::remove_file(&ledger).unwrap(),
             "damaged" => fs::write(&ledger, "broken").unwrap(),
             "link" => {
                 fs::rename(&ledger, root.path().join("original")).unwrap();
-                symlink(root.path().join("original"), &ledger).unwrap();
+                links::make(&root.path().join("original"), &ledger).unwrap();
             }
             _ => {
                 fs::create_dir_all(root.path().join("codex-shadow-homes").join(&id)).unwrap();
@@ -231,8 +221,6 @@ async fn damaged_or_missing_records_never_restore_a_direct_instance() {
     }
 }
 
-// Shadows rest on Unix owners and modes; Windows refuses them (below).
-#[cfg(unix)]
 #[tokio::test]
 async fn invalid_requests_and_interrupted_initialization_do_not_publish() {
     let root = tempdir().unwrap();
@@ -251,7 +239,7 @@ async fn invalid_requests_and_interrupted_initialization_do_not_publish() {
     let id = settings.create_codex_shadow("Work", &key()).await.unwrap();
     assert!(changes.try_recv().is_ok());
     let dir = root.path().join("codex-shadows");
-    let lock = fs::File::open(&dir).unwrap();
+    let lock = file_lock::of_folder(&dir).unwrap();
     lock.try_lock().unwrap();
     assert!(settings.update(&remove(&id)).await.is_err());
     assert!(changes.try_recv().is_err());
@@ -261,8 +249,6 @@ async fn invalid_requests_and_interrupted_initialization_do_not_publish() {
     );
 }
 
-// Shadows rest on Unix owners and modes; Windows refuses them (below).
-#[cfg(unix)]
 #[tokio::test]
 async fn total_loss_never_recovers_an_old_id_from_the_retry_key() {
     let root = tempdir().unwrap();
@@ -281,8 +267,6 @@ async fn total_loss_never_recovers_an_old_id_from_the_retry_key() {
     assert!(reopened.update(&remove(&id)).await.is_err());
 }
 
-// Shadows rest on Unix owners and modes; Windows refuses them (below).
-#[cfg(unix)]
 #[tokio::test]
 async fn failed_commit_does_not_publish_or_retire_an_instance() {
     let root = tempdir().unwrap();
@@ -293,16 +277,24 @@ async fn failed_commit_does_not_publish_or_retire_an_instance() {
     let mut changes = settings.subscribe();
     let dir = root.path().join("codex-shadows");
     let moved = root.path().join("moved");
+    let mut replaced = false;
     let result = settings.change_shadows(&Default::default(), false, |rows| {
         rows[0].name = None;
-        fs::rename(&dir, &moved).unwrap();
+        // Windows moves no folder that holds an open file, as the lock is.
+        replaced = fs::rename(&dir, &moved).is_ok();
+        if !replaced {
+            return Err(super::conflict());
+        }
         fs::create_dir(&dir).unwrap();
         Ok(((), true))
     });
+    assert_eq!(replaced, cfg!(unix));
     assert_eq!(result.unwrap_err(), super::conflict());
     assert!(changes.try_recv().is_err());
-    fs::remove_dir(&dir).unwrap();
-    fs::rename(&moved, &dir).unwrap();
+    if replaced {
+        fs::remove_dir(&dir).unwrap();
+        fs::rename(&moved, &dir).unwrap();
+    }
     let reopened = Settings::open(path);
     assert_eq!(reopened.current(), settings.current());
     assert_eq!(
@@ -311,8 +303,6 @@ async fn failed_commit_does_not_publish_or_retire_an_instance() {
     );
 }
 
-// Shadows rest on Unix owners and modes; Windows refuses them (below).
-#[cfg(unix)]
 #[tokio::test]
 async fn unknown_ledger_fields_fail_closed_without_overwriting_settings_or_reservations() {
     let root = tempdir().unwrap();
@@ -349,20 +339,4 @@ async fn unknown_ledger_fields_fail_closed_without_overwriting_settings_or_reser
     assert_eq!(disk["unknownPreference"], 42);
     assert_eq!(disk["providerInstances"], direct);
     assert_eq!(fs::read_to_string(ledger).unwrap(), data);
-}
-
-#[cfg(windows)]
-#[tokio::test]
-async fn windows_refuses_a_shadow_and_lists_none() {
-    let root = tempdir().unwrap();
-    let settings = Settings::open(root.path().join("settings.json"));
-    let key = Uuid::new_v4().to_string();
-    assert!(settings.create_codex_shadow("Work", &key).await.is_err());
-    assert!(
-        settings
-            .open_codex_shadow_home("codex_shadow_00000000-0000-4000-8000-000000000001")
-            .is_err()
-    );
-    assert!(!root.path().join("codex-shadows").exists());
-    assert!(!settings.path().exists());
 }
