@@ -98,6 +98,7 @@ WINDOWS_NODE_TESTS = (
     "codex_app_server::questions::answer_while_the_codex_turn_is_running",
     "codex_app_server::sessions",
     "codex_app_server::tool_turn",
+    "own_claude_accounts::each_accounts_limits_are_read_in_its_own_folder",
     "terminals::terminals",
 )
 WINDOWS_SKIPS = os.path.join(ROOT, "scripts", "windows-test-skips.txt")
