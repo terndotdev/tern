@@ -6,7 +6,9 @@
 //! opens a thread, or with Command or Control picks it with others. The menus
 //! offer what the app's do. Copying, showing a folder and grouping a project
 //! work, and the rest only says in the footer what the app would do. The
-//! shortcuts, the message search and the app's own footer are not here.
+//! footer's buttons do too, and the archive, the pull requests and the issues
+//! trade them for the way back. Settling a thread gives it something to undo.
+//! The shortcuts and the message search are not here.
 
 use std::collections::BTreeSet;
 
@@ -23,7 +25,9 @@ use tern_sidebar::SidebarSettings;
 use tern_sidebar::hover_card::Checkout;
 use tern_sidebar::menus::{bulk, offers};
 use tern_sidebar::rows::{Key, Listed};
+use tern_sidebar::undo::Action;
 use tern_sidebar_view::card::card_lines;
+use tern_sidebar_view::footer::{self, Footer, Page, Shown};
 use tern_sidebar_view::hover_card::branch_label;
 use tern_sidebar_view::list::{self, Frame, Host as _, HoverFacts, SidebarList};
 use tern_sidebar_view::menus::{
@@ -52,8 +56,12 @@ struct Example {
     open: Option<ThreadId>,
     picked: Vec<ThreadId>,
     muted: Vec<ThreadId>,
-    /// What the last click would do in the app.
-    said: SharedString,
+    shown: Shown,
+    /// What the footer can undo.
+    undo: Option<(Action, usize)>,
+    /// What the last click would do in the app, until it is dismissed.
+    said: Option<SharedString>,
+    error: Option<String>,
     _search_changed: Subscription,
 }
 
@@ -94,12 +102,15 @@ impl Example {
             open: Some(ThreadId("approval".into())),
             picked: Vec::new(),
             muted: Vec::new(),
-            said: "Click something.".into(),
+            shown: Shown::Thread,
+            undo: None,
+            said: Some("Click something.".into()),
+            error: Some("Could not reach studio.".into()),
         }
     }
 
     fn say(&mut self, said: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.said = said.into();
+        self.said = Some(said.into());
         cx.notify();
     }
 
@@ -192,8 +203,10 @@ impl menus::Host for Example {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if action == ThreadAction::ToggleMute {
-            toggle(&mut self.muted, &thread.id);
+        match action {
+            ThreadAction::ToggleMute => toggle(&mut self.muted, &thread.id),
+            ThreadAction::Settle => self.undo = Some((Action::Settled, 1)),
+            _ => {}
         }
         self.say(format!("{action:?} “{}”", thread.title), cx);
     }
@@ -353,21 +366,72 @@ impl list::Host for Example {
     }
 }
 
+impl footer::Host for Example {
+    fn open_page(&mut self, page: Page, _: &mut Window, cx: &mut Context<Self>) {
+        self.shown = match page {
+            Page::Archive => Shown::Archive,
+            Page::PullRequests => Shown::PullRequests,
+            Page::Issues => Shown::Issues,
+            Page::Settings | Page::Usage => self.shown,
+        };
+        self.say(format!("Open {page:?}"), cx);
+    }
+
+    fn go_back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.shown = Shown::Thread;
+        self.say("Back to the thread", cx);
+    }
+
+    fn add_server(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.say("Add a server", cx);
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        self.undo = None;
+        self.say("Undone", cx);
+    }
+
+    fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        self.said = None;
+        cx.notify();
+    }
+
+    fn dismiss_error(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        cx.notify();
+    }
+}
+
 impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
+        let shown = Footer {
+            shown: self.shown,
+            connected: true,
+            servers: footer::Servers {
+                // The list says how each of the two servers is.
+                connection: None,
+                any: true,
+                active: self
+                    .name_of(&self.active)
+                    .map(|name| (self.active, name.into())),
+            },
+            undo: self.undo,
+            undo_shortcut: None,
+            notice: self
+                .said
+                .clone()
+                .map(|said| div().child(said).into_any_element()),
+            error: self.error.clone(),
+            update: None,
+        };
         let frame = Frame {
             width: window.viewport_size().width,
             focus: self.focus.clone(),
             key_context: "Sidebar",
             connected: true,
             banner: None,
-            footer: div()
-                .p_3()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(self.said.clone())
-                .into_any_element(),
+            footer: footer::footer(shown, cx).into_any_element(),
         };
         list::sidebar(self, frame, cx)
     }

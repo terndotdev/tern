@@ -62,9 +62,6 @@ pub struct Strings {
     pub connected: &'static str,
     pub loading_threads: &'static str,
     pub disconnected_retrying: fn(&str) -> String,
-    pub add_server: &'static str,
-    pub remove_server: &'static str,
-    pub dismiss: &'static str,
     pub no_model_to_start_with: &'static str,
     pub no_machine_to_reference: &'static str,
 
@@ -218,9 +215,6 @@ pub static EN: Strings = Strings {
     connected: "Connected",
     loading_threads: "Loading threads…",
     disconnected_retrying: |reason| format!("Disconnected, retrying. {reason}"),
-    add_server: "Add server",
-    remove_server: "Remove server…",
-    dismiss: "Dismiss",
     no_model_to_start_with: "no thread on this server names a model to start with yet",
     no_machine_to_reference: "This server did not say which machine it is, so the thread cannot be referenced from another project.",
 
@@ -382,9 +376,6 @@ pub static KO: Strings = Strings {
     connected: "연결됨",
     loading_threads: "스레드 불러오는 중…",
     disconnected_retrying: |reason| format!("연결이 끊겨 다시 연결하는 중이에요. {reason}"),
-    add_server: "서버 추가",
-    remove_server: "서버 제거…",
-    dismiss: "닫기",
     no_model_to_start_with: "이 서버에 모델이 정해진 스레드가 아직 없어서 새 스레드를 시작할 수 없어요",
     no_machine_to_reference: "이 서버가 어떤 컴퓨터인지 알 수 없어서 다른 프로젝트에서 이 스레드를 참조할 수 없어요.",
 

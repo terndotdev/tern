@@ -1,7 +1,6 @@
 //! The main window: the thread list beside the selected thread.
 
 use gpui_kit::base::actions::{Cancel, Confirm};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -2207,10 +2206,6 @@ enum Target {
 /// conversation's sides as the composer is.
 fn in_column(content: AnyElement, cx: &App) -> Div {
     crate::thread_view::in_lane(content, crate::thread_view::column_width(cx))
-}
-
-fn dot(color: Hsla) -> impl IntoElement {
-    div().flex_none().size_2().rounded_full().bg(color)
 }
 
 /// The shell of the active server among `servers`, apart from the rest of

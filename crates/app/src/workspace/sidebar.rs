@@ -1,6 +1,6 @@
 //! The sidebar's wiring: what `tern_sidebar_view::list` draws is read from
-//! the workspace's servers here, and what its rows ask is done here. The
-//! footer, with the app's pages, is drawn here.
+//! the workspace's servers here, and what its rows ask is done here, as with
+//! its footer (`tern_sidebar_view::footer`).
 
 use tern_providers_view::effort;
 use tern_sidebar::hover_card::{self as hover_facts, Checkout};
@@ -8,45 +8,11 @@ use tern_sidebar::rows::{self, Listed};
 use tern_sidebar::{View, width};
 use tern_sidebar_view::card::card_lines;
 use tern_sidebar_view::edge;
+use tern_sidebar_view::footer::{self, Footer, Page, Shown};
 use tern_sidebar_view::hover_card::{AgentModel, branch_label};
 use tern_sidebar_view::list::{self, Frame, HoverFacts, SidebarList};
 
 use super::*;
-
-#[cfg(test)]
-mod tests;
-
-/// What shows in place of the conversation, as the sidebar's footer sees it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Shown {
-    Thread,
-    Archive,
-    PullRequests,
-    Issues,
-    Settings,
-}
-
-/// What the sidebar's bottom row holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FooterRow {
-    /// Settings, Pull requests, Issues, Usage and the archive as icon
-    /// buttons.
-    Icons,
-    /// One wide Back button to the view the page replaced, as upstream's
-    /// footer on a utility page (`SidebarUtilityMenu`).
-    Back,
-}
-
-/// The footer's row for what shows: the Back button on the archive and the
-/// Pull Requests and Issues pages, the icons otherwise, and none while
-/// Settings shows, which draws its own sidebar with its own way back.
-pub(super) fn footer_row(shown: Shown) -> Option<FooterRow> {
-    match shown {
-        Shown::Thread => Some(FooterRow::Icons),
-        Shown::Archive | Shown::PullRequests | Shown::Issues => Some(FooterRow::Back),
-        Shown::Settings => None,
-    }
-}
 
 impl Workspace {
     /// The width the sidebar has now, as dragged or as set.
@@ -199,7 +165,7 @@ impl Workspace {
             key_context: super::find::SIDEBAR_CONTEXT,
             connected: self.backend().is_some(),
             banner: self.sidebar_notices(cx),
-            footer: self.render_sidebar_footer(cx).into_any_element(),
+            footer: footer::footer(self.sidebar_footer(cx), cx).into_any_element(),
         };
         list::sidebar(self, frame, cx)
     }
@@ -234,9 +200,52 @@ impl Workspace {
         }
     }
 
-    /// Goes back from the archive or a listing page to the view it replaced,
-    /// as Esc does.
-    fn leave_page_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// What the footer shows: news and errors, the servers, and the app's
+    /// pages.
+    fn sidebar_footer(&self, cx: &App) -> Footer<ServerKey> {
+        let lone = self.servers.len() < 2;
+        let color = self.servers.active().map(|server| status_color(server, cx));
+        let undo = self.undos.notice();
+        Footer {
+            shown: self.shown(),
+            connected: self.backend().is_some(),
+            servers: footer::Servers {
+                connection: lone.then(|| (self.status_text(cx), color)),
+                any: !self.servers.is_empty(),
+                active: self
+                    .server_names()
+                    .into_iter()
+                    .find(|(key, _)| self.servers.is_active(key))
+                    .map(|(key, name)| (key, name.into())),
+            },
+            undo_shortcut: undo.and_then(|_| crate::keymap::symbols_for("thread.undo", cx)),
+            undo,
+            notice: self.notice.as_ref().map(|notice| {
+                tern_providers_view::email::text_with(notice, self.notice_email.as_deref())
+            }),
+            error: self.error.as_ref().map(|error| error.says(cx)),
+            update: tern_updater_view::sidebar_button(
+                crate::updater::phase(cx),
+                cx,
+                crate::updater::act,
+            )
+            .map(IntoElement::into_any_element),
+        }
+    }
+}
+
+impl footer::Host for Workspace {
+    fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        match page {
+            Page::Settings => self.open_settings(window, cx),
+            Page::PullRequests => self.toggle_listing(listings::ListingKind::Pulls, window, cx),
+            Page::Issues => self.toggle_listing(listings::ListingKind::Issues, window, cx),
+            Page::Usage => self.toggle_usage(window, cx),
+            Page::Archive => self.toggle_archive(window, cx),
+        }
+    }
+
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.archive.is_some() {
             self.close_archive(window, cx);
         } else {
@@ -244,237 +253,22 @@ impl Workspace {
         }
     }
 
-    /// The footer: news and errors, the servers, and a row of the app's
-    /// pages, or the Back button while one of them shows.
-    fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> Div {
-        let row = match footer_row(self.shown()) {
-            Some(FooterRow::Back) => self.render_footer_back(cx).into_any_element(),
-            Some(FooterRow::Icons) => self.render_footer_icons(cx).into_any_element(),
-            None => div().into_any_element(),
-        };
-        let t = t(cx);
-        let st = sidebar_text(cx);
-        let theme = cx.theme();
-        // The notes start where the list's headings' words do (10px margin
-        // and 8px padding), so they read as one column.
-        let notes = v_flex()
-            .w_full()
-            .min_w_0()
-            .gap_1()
-            .pl(px(18.))
-            .pr_2()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            // The connection, followed by a dot in its color, and the
-            // server buttons on one line. With more servers, each server's
-            // row says how it is, so the line keeps only the buttons.
-            .child({
-                let workspace = cx.weak_entity();
-                let active = self
-                    .server_names()
-                    .into_iter()
-                    .find(|(key, _)| self.servers.is_active(key));
-                let lone = self.servers.len() < 2;
-                h_flex()
-                    .w_full()
-                    .min_h(px(24.))
-                    .gap_1p5()
-                    .when(lone, |this| {
-                        this.child(div().min_w_0().truncate().child(self.status_text(cx)))
-                            .children(
-                                self.servers
-                                    .active()
-                                    .map(|server| dot(status_color(server, cx)).into_any_element()),
-                            )
-                    })
-                    .child(div().flex_1())
-                    .when(!self.servers.is_empty(), |this| {
-                        this.child(
-                            look::icon_button("add-server", IconName::Plus, t.add_server).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    tern_connections_view::connect::add_server(this, window, cx)
-                                }),
-                            ),
-                        )
-                        .children(active.map(|(key, name)| {
-                            look::icon_button(
-                                "remove-server",
-                                Icon::empty().path("icons/server-off.svg"),
-                                t.remove_server,
-                            )
-                            .on_click(move |_, window, cx| {
-                                remove_server_dialog(
-                                    key.clone(),
-                                    name.clone().into(),
-                                    workspace.clone(),
-                                    window,
-                                    cx,
-                                )
-                            })
-                        }))
-                    })
-            })
-            .when_some(self.undos.notice(), |this, (action, count)| {
-                this.child(
-                    h_flex()
-                        .w_full()
-                        .gap_1()
-                        .justify_between()
-                        .child(div().min_w_0().child((st.undo_notice)(action, count)))
-                        .child(
-                            Button::new("undo-thread-action")
-                                .ghost()
-                                .xsmall()
-                                .label((st.undo_with_shortcut)(
-                                    crate::keymap::symbols_for("thread.undo", cx).as_deref(),
-                                ))
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.undo_thread_action(cx)),
-                                ),
-                        ),
-                )
-            })
-            .when_some(self.notice.clone(), |this, notice| {
-                this.child(tern_providers_view::email::text_with(
-                    &notice,
-                    self.notice_email.as_deref(),
-                ))
-                .child(
-                    Button::new("dismiss-notice")
-                        .ghost()
-                        .xsmall()
-                        .label(t.dismiss)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.notice = None;
-                            cx.notify();
-                        })),
-                )
-            })
-            .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_color(theme.danger).child(error.says(cx)))
-                    .child(
-                        Button::new("dismiss-error")
-                            .ghost()
-                            .xsmall()
-                            .label(t.dismiss)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.error = None;
-                                cx.notify();
-                            })),
-                    )
-            });
-        v_flex()
-            .w_full()
-            .flex_none()
-            .gap_1()
-            .pt_1()
-            .pb_1()
-            .border_t_1()
-            .border_color(theme.sidebar_border)
-            .child(notes)
-            .child(row)
+    fn add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        tern_connections_view::connect::add_server(self, window, cx);
     }
 
-    /// Upstream's footer: 32px buttons, 4px apart, Settings then the
-    /// workspace's pull requests and issues, then the archive. The thread's
-    /// own pull request opens from the menus, the palette and the tool panel.
-    fn render_footer_icons(&self, cx: &mut Context<Self>) -> Div {
-        let t = t(cx);
-        let st = sidebar_text(cx);
-        let listings = tern_listings_view::text::t(cx);
-        let connected = self.backend().is_some();
-        let icon = |id: &'static str, icon: Icon, tooltip: &'static str| {
-            look::icon_button(id, icon, tooltip).size(px(32.))
-        };
-        h_flex()
-            .px_2()
-            .gap_1()
-            .child(
-                icon(
-                    "sidebar-settings",
-                    IconName::Settings.into(),
-                    t.settings_title,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
-            )
-            .child(
-                icon(
-                    "sidebar-pull-requests",
-                    Icon::empty().path("icons/git-pull-request.svg"),
-                    listings.pull_requests,
-                )
-                .disabled(!connected)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_listing(listings::ListingKind::Pulls, window, cx)
-                })),
-            )
-            .child(
-                icon(
-                    "sidebar-issues",
-                    Icon::empty().path("icons/circle-dot.svg"),
-                    listings.issues,
-                )
-                .disabled(!connected)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_listing(listings::ListingKind::Issues, window, cx)
-                })),
-            )
-            .child(
-                icon(
-                    "sidebar-usage",
-                    Icon::empty().path("icons/chart-no-axes-column.svg"),
-                    tern_usage_view::text::t(cx).usage,
-                )
-                .disabled(!connected)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_usage(window, cx))),
-            )
-            .child(
-                icon(
-                    "sidebar-archive",
-                    IconName::Inbox.into(),
-                    st.archived_threads,
-                )
-                .disabled(!connected)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_archive(window, cx))),
-            )
-            // Upstream's update pill, at the row's end once there is a
-            // release to get. It is 32px and the server buttons above are
-            // 24px, so it reaches 4px into the padding to line its icon up
-            // with theirs.
-            .children(
-                tern_updater_view::sidebar_button(
-                    crate::updater::phase(cx),
-                    cx,
-                    crate::updater::act,
-                )
-                .map(|button| div().ml_auto().mr(px(-4.)).child(button)),
-            )
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        self.undo_thread_action(cx);
     }
 
-    /// Upstream's Back button on a utility page (`SidebarMenuButton`): the
-    /// row's full width, 32px high, an arrow and the word in medium muted
-    /// text, filled only under the pointer. Going back needs no server, so it
-    /// stays enabled while the server is away.
-    fn render_footer_back(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (muted, foreground) = (theme.muted_foreground, theme.sidebar_foreground);
-        div().px_2().child(
-            h_flex()
-                .id("sidebar-back")
-                .w_full()
-                .h(px(32.))
-                .px_2()
-                .gap_2()
-                .rounded(theme.radius)
-                .text_sm()
-                .font_medium()
-                .text_color(muted.opacity(0.8))
-                .cursor_pointer()
-                .hover(|this| this.bg(look::hover_fill(cx)).text_color(foreground))
-                .on_click(cx.listener(|this, _, window, cx| this.leave_page_back(window, cx)))
-                .child(Icon::new(IconName::ArrowLeft).size_4())
-                .child(div().min_w_0().truncate().child(sidebar_text(cx).back)),
-        )
+    fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn dismiss_error(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        cx.notify();
     }
 }
 
