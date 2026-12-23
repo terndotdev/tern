@@ -148,63 +148,52 @@ impl Decisions {
             }))
             .children(self.render_evidence(workflows, question, cx))
             .child(self.render_choices(question, picked, can_answer, cx))
-            .child(self.render_reason(workflows, question, can_answer, cx))
+            .children(picked.and_then(|picked| self.render_reason(workflows, question, picked, cx)))
             .children(closes)
             .children(self.render_progress(workflows, question, sent, cx))
     }
 
-    /// The reason for the answer, once the user starts one or a choice needs
-    /// it.
+    /// The field for the reason that `picked` needs. `None` when it needs
+    /// none, also while a reason is kept for another choice.
     fn render_reason(
         &self,
         workflows: &Workflows,
         question: &WorkflowQuestion,
-        can_answer: bool,
+        picked: &str,
         cx: &Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<Div> {
         let text = t(cx);
         let id = &question.question_id;
+        let draft = workflows
+            .draft(id)
+            .filter(|draft| draft.picked() == Some(picked))?;
+        let reason = self.reasons.get(id)?;
         // What was sent stays as it was. Without a connection the user can go
         // on writing.
         let sent = workflows.is_deciding(id);
-        let (Some(draft), Some(reason)) = (workflows.draft(id), self.reasons.get(id)) else {
-            let (app, view, asked) = (self.app.clone(), cx.weak_entity(), id.clone());
-            let id = format!("workflow-add-reason-{id}");
-            let button = Button::new(SharedString::from(id.clone()))
-                .ghost()
-                .xsmall()
-                .icon(Lucide::Plus)
-                .label(text.add_reason)
-                .disabled(sent)
-                .on_click(move |_, window, cx| {
-                    app.write_reason(&asked, String::new(), cx);
-                    // The view outlives its buttons.
-                    let _ = view.update(cx, |view, cx| view.write(&asked, window, cx));
-                });
-            return h_flex()
-                .child(self.stops.button(id, button, cx))
-                .into_any_element();
-        };
-        let note = match (draft.unexplained(), draft.picked()) {
-            _ if draft.is_too_long() => Some(text.reason_too_long.to_owned()),
-            (Some(choice), _) => Some((text.needs_reason)(choice)),
-            (None, Some(choice)) if can_answer => Some((text.enter_sends)(choice)),
-            _ => None,
+        let note = if draft.is_too_long() {
+            Some(text.reason_too_long.to_owned())
+        } else if draft.unexplained().is_some() {
+            Some((text.needs_reason)(picked))
+        } else {
+            let can_send = !sent && workflows.can_decide();
+            can_send.then(|| (text.enter_sends)(picked))
         };
         let field = Input::new(&reason.input)
             .small()
             .aria_label((text.reason_for)(&question.title))
             .disabled(sent);
         let focus = reason.input.focus_handle(cx);
-        v_flex()
-            .w_full()
-            .gap_1()
-            .child(
-                self.stops
-                    .stop(format!("workflow-reason-{id}"), focus, field),
-            )
-            .children(note.map(|note| aside(&note, cx)))
-            .into_any_element()
+        let field = self
+            .stops
+            .stop(format!("workflow-reason-{id}"), focus, field);
+        Some(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(field)
+                .children(note.map(|note| aside(&note, cx))),
+        )
     }
 
     /// What the server makes of the answer, or why none can be sent.

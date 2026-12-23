@@ -138,16 +138,21 @@ fn a_choice_that_needs_a_reason_asks_for_it_first(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_reason_goes_with_any_choice(cx: &mut TestAppContext) {
+fn a_choice_that_needs_no_reason_goes_at_once_without_one(cx: &mut TestAppContext) {
     let mut shown = on_run("run-1", cx);
-    shown.click("workflow-add-reason-question-1");
-    shown.write("It is simpler");
-    // Enter picks no choice for the user.
-    shown.press("enter");
-    assert!(shown.answers().is_empty());
+    shown.click(NONE);
+    shown.write("Neither measures it");
     shown.click(FIRST);
-    let reason = Some("It is simpler".into());
-    assert_eq!(shown.answers(), [("first".into(), reason)]);
+    assert_eq!(shown.answers(), [("first".into(), None)]);
+    assert!(!shown.shows(REASON), "it is not what was sent");
+
+    // It is back with the choice it was written for.
+    shown.answered(Err(Failure::Offline));
+    assert!(shown.shows(REASON));
+    assert_eq!(shown.reason().as_deref(), Some("Neither measures it"));
+    // The keys stayed with the card when its field went.
+    shown.press("2");
+    assert_eq!(shown.answers()[1..], [("second".into(), None)]);
 }
 
 #[gpui_kit::test]
@@ -309,8 +314,8 @@ fn the_run_scrolls_to_what_has_the_focus_and_by_the_arrows(cx: &mut TestAppConte
             None => {}
         }
     }
-    // The run's button, three threads, three choices and the reason.
-    assert_eq!(stops, 8);
+    // The run's button, three threads and three choices.
+    assert_eq!(stops, 7);
 
     shown.press("shift-tab");
     let list = shown.open_run();
@@ -344,7 +349,5 @@ fn the_digits_pick_a_choice_while_the_card_has_the_focus(cx: &mut TestAppContext
     shown.press("1");
     assert!(shown.answers().is_empty());
     shown.press("shift-tab 2");
-    let sent = shown.answers();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0, "second");
+    assert_eq!(shown.answers(), [("second".into(), None)]);
 }

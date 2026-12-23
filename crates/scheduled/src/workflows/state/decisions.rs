@@ -25,11 +25,12 @@ use crate::workflows::{Command, has_ended};
 /// How much of a reason the server keeps, in UTF-16 units as it counts them.
 pub const REASON_KEPT: usize = 2_000;
 
-/// What a person has written for a question so far.
+/// What a person has written for a question so far: the reason that one of
+/// its choices needs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Draft {
     reason: String,
-    /// The choice that was picked before it had the reason it needs.
+    /// The choice the reason is for.
     picked: Option<String>,
 }
 
@@ -202,9 +203,10 @@ impl Workflows {
         }
     }
 
-    /// The command that answers `question` with `choice` and the reason
-    /// written for it. `None` when that choice needs a reason and has none,
-    /// which its draft then says, and when the question is not open.
+    /// The command that answers `question` with `choice`, and with the reason
+    /// written for it when it needs one. `None` when the question is not open,
+    /// and when the choice needs a reason and none was written for it: its
+    /// draft is then of that choice, also when it was of another before.
     pub fn answer(&mut self, question: &WorkflowQuestionId, choice: &str) -> Option<Command> {
         let asked = self
             .questions()
@@ -214,8 +216,12 @@ impl Workflows {
             .iter()
             .find(|offered| offered.value == choice)?
             .require_reason;
-        let given = self.draft(question).map_or("", Draft::given);
-        if needs_reason && given.is_empty() {
+        let reason = self
+            .draft(question)
+            .filter(|draft| needs_reason && draft.picked() == Some(choice))
+            .map(Draft::given)
+            .filter(|given| !given.is_empty());
+        if needs_reason && reason.is_none() {
             let draft = self.drafts.entry(question.clone()).or_default();
             draft.picked = Some(choice.to_owned());
             return None;
@@ -225,7 +231,7 @@ impl Workflows {
             name: asked.name.clone(),
             question_id: question.clone(),
             choice: choice.to_owned(),
-            reason: (!given.is_empty()).then(|| given.to_owned()),
+            reason: reason.map(str::to_owned),
         }))
     }
 

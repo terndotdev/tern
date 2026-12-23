@@ -17,7 +17,7 @@ use crate::workflows::Host;
 /// The choices that a digit picks, 1 to 9.
 const DIGITS: usize = 9;
 
-/// Sends `choice`, or asks for the reason that it still needs.
+/// Sends `choice`, or goes to the reason that it needs first.
 fn choose(
     app: &Rc<dyn Host>,
     view: &WeakEntity<Decisions>,
@@ -27,10 +27,11 @@ fn choose(
     cx: &mut App,
 ) {
     app.answer(question, choice, cx);
-    let draft = app
-        .workflows(cx)
-        .and_then(|workflows| workflows.draft(question));
-    if draft.is_some_and(|draft| draft.unexplained().is_some()) {
+    let waits = app.workflows(cx).is_some_and(|workflows| {
+        let draft = workflows.draft(question);
+        !workflows.is_deciding(question) && draft.and_then(|draft| draft.picked()) == Some(choice)
+    });
+    if waits {
         // The view outlives what is in it.
         let _ = view.update(cx, |view, cx| view.write(question, window, cx));
     }
