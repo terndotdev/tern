@@ -41,14 +41,14 @@ mod tests {
 
     #[test]
     fn a_stand_in_reads_its_arguments_and_input_and_answers() {
-        let shell = "#!/bin/sh\nread -r line\nprintf '%s|' \"$@\" \"$line\" \"$(basename \"$0\")\"\necho oops >&2\nexit 7\n";
-        let python = "#!/usr/bin/env python3\nimport sys, os\nname = os.path.basename(__file__)\nprint(*sys.argv[1:], input(), name, sep='|', end='|')\nprint('oops', file=sys.stderr)\nsys.exit(7)\n";
+        let shell = "#!/bin/sh\nread -r line\nprintf '%s|' \"$@\" \"$line\" \"$(basename \"$0\")\" '\\\\' \"$(env | grep -c TERN_STAND_IN)\"\necho oops >&2\nexit 7\n";
+        let python = "#!/usr/bin/env python3\nimport sys, os\nname = os.path.basename(__file__)\nprint(*sys.argv[1:], input(), name, '\\\\\\\\', 0, sep='|', end='|')\nprint('oops', file=sys.stderr)\nsys.exit(7)\n";
         let folder = std::env::temp_dir().join(format!("tern-stand-in-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         for (name, script) in [("shell", shell), ("snake", python)] {
             let program = write(&folder, name, script).unwrap();
             let mut child = Command::new(&program)
-                .args(["two words", "a\"quote\"", ""])
+                .args(["two words", "a\"quote\"", "", "it's", r"C:\a b\\", "*"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -57,7 +57,7 @@ mod tests {
             child.stdin.take().unwrap().write_all(b"asked\n").unwrap();
             let output = child.wait_with_output().unwrap();
             let file = program.file_name().unwrap().to_string_lossy();
-            let expected = format!("two words|a\"quote\"||asked|{file}|");
+            let expected = format!(r#"two words|a"quote"||it's|C:\a b\\|*|asked|{file}|\\|0|"#);
             assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
             assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "oops");
             assert_eq!(output.status.code(), Some(7));
