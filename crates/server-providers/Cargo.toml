@@ -34,6 +34,7 @@ tern-server-acp-core.workspace = true
 tern-server-bridge.workspace = true
 tern-server-claude.workspace = true
 tern-server-codex.workspace = true
+tern-server-paths.workspace = true
 tern-server-provider.workspace = true
 tern-server-store.workspace = true
 tern-server-text-generation.workspace = true
@@ -51,6 +52,7 @@ rustix = { version = "1", features = ["fs"] }
 tempfile = "3"
 tern-server-acp-core = { workspace = true, features = ["testing"] }
 tern-server-claude = { workspace = true, features = ["testing"] }
+tern-server-paths = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 
 [lints]

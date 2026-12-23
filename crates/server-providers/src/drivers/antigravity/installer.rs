@@ -593,7 +593,7 @@ impl ManagedInstaller {
         if managed.exists() || is_symlink(managed) {
             let _locked = lock::lock(managed, "remove").await?;
             if !is_symlink(managed)
-                && let Ok(real) = std::fs::canonicalize(managed)
+                && let Ok(real) = tern_server_paths::canonicalize(managed)
             {
                 let environment = self.environment();
                 for path in &protected {
@@ -601,7 +601,7 @@ impl ManagedInstaller {
                     let inside_release = installation
                         .resolve_unlocked(text.trim(), &environment)
                         .is_ok_and(|selected| selected.release_directory.is_some());
-                    let candidate = std::fs::canonicalize(path)
+                    let candidate = tern_server_paths::canonicalize(path)
                         .unwrap_or_else(|_| std::path::absolute(path).unwrap_or(path.clone()));
                     if inside_release || (candidate.starts_with(&real) && candidate != real) {
                         return Err(InstallError::new(

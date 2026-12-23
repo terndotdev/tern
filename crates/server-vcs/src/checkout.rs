@@ -45,7 +45,7 @@ pub fn assert_idle(db: &Database, operation: &str, cwd: &str) -> Result<()> {
                 } else if let Some(root) = &root {
                     // A project rooted inside the checkout shares it, unless it is its own
                     // repository nested there.
-                    workspace_root.starts_with(&format!("{root}/"))
+                    node::is_within_root(workspace_root, root)
                         && refs::detect(workspace_root)
                             .flatten()
                             .is_some_and(|layout| node::normalize(&layout.root) == *root)

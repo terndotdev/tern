@@ -170,7 +170,7 @@ impl ClaudeInstance {
             own_home.then_some(settings.claude_home.as_str()),
             &settings.home,
         );
-        let home = std::fs::canonicalize(&settings.claude_home).map_or_else(
+        let home = tern_server_paths::canonicalize(&settings.claude_home).map_or_else(
             |_| settings.claude_home.clone(),
             |path| path.display().to_string(),
         );

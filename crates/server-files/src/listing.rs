@@ -276,23 +276,18 @@ struct Listed {
     nested_git_roots: Vec<String>,
 }
 
-fn is_same_or_inside(parent: &str, child: &str) -> bool {
-    let relative = node::relative(parent, child);
-    relative != ".." && !relative.starts_with("../")
-}
-
 fn read_children(root: &str, absolute: &str, relative_path: &str) -> Result<Listed, Defect> {
     let real_root = real_path(root).map_err(|error| Defect::fs(&error, "realpath", Some(root)))?;
     // `filesystem:read` covers the whole OS account, so links may lead out
     // of the root, but not onto a share or into `.git`.
     let is_listable = |resolved: &str| {
-        if is_same_or_inside(&real_root, resolved) {
+        if node::is_within_root(resolved, &real_root) {
             !node::relative(&real_root, resolved)
                 .split('/')
                 .any(|segment| segment == ".git")
         } else {
             !node::is_network_path(resolved)
-                && !resolved.split('/').any(|segment| segment == ".git")
+                && !node::segments(resolved).any(|segment| segment == ".git")
         }
     };
     let directory =
@@ -342,7 +337,7 @@ fn read_children(root: &str, absolute: &str, relative_path: &str) -> Result<List
                         let cycles = visited.as_ref().is_some_and(|folders| {
                             folders
                                 .iter()
-                                .any(|folder| is_same_or_inside(&resolved, folder))
+                                .any(|folder| node::is_within_root(folder, &resolved))
                         });
                         (!cycles).then_some("directory")
                     }

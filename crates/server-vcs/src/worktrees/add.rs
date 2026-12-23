@@ -579,6 +579,7 @@ impl Worktrees {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tern_server_paths::testing::local;
 
     #[test]
     fn a_worktree_folder_is_stable_per_repository_and_branch() {
@@ -599,15 +600,12 @@ mod tests {
 
     #[test]
     fn the_worktrees_folder_must_be_absolute_and_not_a_root() {
-        assert_eq!(
-            worktrees_directory("", "/base/worktrees", "/home/me"),
-            Some("/base/worktrees".to_owned())
-        );
-        assert_eq!(
-            worktrees_directory("~/trees/", "/base", "/home/me"),
-            Some("/home/me/trees".to_owned())
-        );
-        assert_eq!(worktrees_directory("trees", "/base", "/home/me"), None);
-        assert_eq!(worktrees_directory("/", "/base", "/home/me"), None);
+        let (default, home) = (local("/base/worktrees"), local("/home/me"));
+        let directory = |setting: &str| worktrees_directory(setting, &default, &home);
+        assert_eq!(directory(""), Some(default.clone()));
+        assert_eq!(directory("~/trees/"), Some(local("/home/me/trees")));
+        assert_eq!(directory(&local("/trees/../kept")), Some(local("/kept")));
+        assert_eq!(directory("trees"), None);
+        assert_eq!(directory(&local("/")), None);
     }
 }

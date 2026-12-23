@@ -45,7 +45,7 @@ fn worktree_of(own: &Own, thread_id: &str) -> rusqlite::Result<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copied_no_project_launches_into_this_base() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let root = std::fs::canonicalize(dir.path())?;
+    let root = tern_server_files::canonicalize(dir.path())?;
     let (other, base) = (root.join("other"), root.join("own"));
     let old = other.join("scratch");
     std::fs::create_dir_all(&old)?;

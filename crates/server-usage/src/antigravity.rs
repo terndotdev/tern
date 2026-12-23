@@ -668,8 +668,8 @@ fn read_file(
     cache: &mut Cache,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<Option<Database>, ReadError> {
-    let canonical =
-        std::fs::canonicalize(path).map_err(|_| ReadError::Decode("The file went away"))?;
+    let canonical = tern_server_paths::canonicalize(path)
+        .map_err(|_| ReadError::Decode("The file went away"))?;
     if !visited.insert(canonical.clone()) {
         return Ok(None);
     }

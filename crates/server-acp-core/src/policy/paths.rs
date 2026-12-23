@@ -1,15 +1,14 @@
-//! Paths as Node's posix `path` module resolves them (`resolve`, `dirname`, `basename`), and
-//! whether a path stays inside a root once links are followed.
+//! Whether a path a tool call names stays inside a root once links are followed, with the paths
+//! read as Node's `path` module and the OS read them.
 
 use std::io::ErrorKind;
 
+use tern_server_paths::{
+    basename, dirname, is_absolute, is_network_path, is_plain_name, is_separator,
+    is_windows_drive_path, resolve_here, segments,
+};
+
 use crate::model::js::js_trim;
-
-const SEP: &str = "/";
-
-pub(super) fn is_absolute(path: &str) -> bool {
-    path.starts_with('/')
-}
 
 /// The path joined and resolved exactly as written; only the operating system may read it
 /// differently.
@@ -17,181 +16,31 @@ pub(super) fn resolve_acp_permission_path(path: &str, cwd: Option<&str>) -> Opti
     if js_trim(path).is_empty() {
         return None;
     }
+    let cwd = cwd.filter(|cwd| !js_trim(cwd).is_empty());
+    if cfg!(windows) && path.starts_with(is_separator) && !is_network_path(path) {
+        // It names no drive, so it is on the one the agent works on, not this process's.
+        let drive = cwd.filter(|cwd| is_windows_drive_path(cwd))?.get(..2)?;
+        return Some(format!("{drive}{path}"));
+    }
     if is_absolute(path) {
         return Some(path.to_owned());
     }
-    let cwd = cwd.filter(|cwd| !js_trim(cwd).is_empty())?;
-    let sep = if cwd.ends_with(SEP) { "" } else { SEP };
+    let cwd = cwd?;
+    let sep = if cwd.ends_with(is_separator) {
+        ""
+    } else {
+        std::path::MAIN_SEPARATOR_STR
+    };
     Some(format!("{cwd}{sep}{path}"))
 }
 
-/// Node's posix `normalizeString`.
-pub(super) fn normalize_string(path: &str, allow_above_root: bool) -> String {
-    let bytes = path.as_bytes();
-    let mut res = String::new();
-    let mut last_segment_length = 0usize;
-    let mut last_slash: isize = -1;
-    let mut dots: isize = 0;
-    let mut code = 0u8;
-    let mut i = 0usize;
-    while i <= bytes.len() {
-        if i < bytes.len() {
-            code = bytes[i];
-        } else if code == b'/' {
-            break;
-        } else {
-            code = b'/';
-        }
-        if code == b'/' {
-            if last_slash == i as isize - 1 || dots == 1 {
-                // Nothing to do.
-            } else if dots == 2 {
-                let ends_in_dot_dot =
-                    res.len() >= 2 && last_segment_length == 2 && res.ends_with("..");
-                if !ends_in_dot_dot {
-                    if res.len() > 2 {
-                        match res.rfind('/') {
-                            None => {
-                                res.clear();
-                                last_segment_length = 0;
-                            }
-                            Some(index) => {
-                                res.truncate(index);
-                                let last = res.rfind('/').map_or(-1, |at| at as isize);
-                                last_segment_length = (res.len() as isize - 1 - last) as usize;
-                            }
-                        }
-                        last_slash = i as isize;
-                        dots = 0;
-                        i += 1;
-                        continue;
-                    } else if !res.is_empty() {
-                        res.clear();
-                        last_segment_length = 0;
-                        last_slash = i as isize;
-                        dots = 0;
-                        i += 1;
-                        continue;
-                    }
-                }
-                if allow_above_root {
-                    res.push_str(if res.is_empty() { ".." } else { "/.." });
-                    last_segment_length = 2;
-                }
-            } else {
-                let segment = &path[(last_slash + 1) as usize..i];
-                if res.is_empty() {
-                    res.push_str(segment);
-                } else {
-                    res.push('/');
-                    res.push_str(segment);
-                }
-                last_segment_length = (i as isize - last_slash - 1) as usize;
-            }
-            last_slash = i as isize;
-            dots = 0;
-        } else if code == b'.' && dots != -1 {
-            dots += 1;
-        } else {
-            dots = -1;
-        }
-        i += 1;
-    }
-    res
-}
-
-/// Node's posix `path.resolve`.
-pub(super) fn node_resolve(segments: &[&str]) -> String {
-    let mut resolved = String::new();
-    let mut absolute = false;
-    let mut cwd = None;
-    for index in (-1..segments.len() as isize).rev() {
-        if absolute {
-            break;
-        }
-        let path: &str = if index >= 0 {
-            segments[index as usize]
-        } else {
-            cwd.insert(
-                std::env::current_dir()
-                    .map(|dir| dir.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            )
-        };
-        if path.is_empty() {
-            continue;
-        }
-        resolved = format!("{path}/{resolved}");
-        absolute = path.starts_with('/');
-    }
-    let normalized = normalize_string(&resolved, !absolute);
-    if absolute {
-        format!("/{normalized}")
-    } else if normalized.is_empty() {
-        ".".to_owned()
-    } else {
-        normalized
-    }
-}
-
-/// Node's posix `path.dirname`.
-pub(super) fn node_dirname(path: &str) -> &str {
-    let bytes = path.as_bytes();
-    if bytes.is_empty() {
-        return ".";
-    }
-    let has_root = bytes[0] == b'/';
-    let mut end = None;
-    let mut matched_slash = true;
-    for i in (1..bytes.len()).rev() {
-        if bytes[i] == b'/' {
-            if !matched_slash {
-                end = Some(i);
-                break;
-            }
-        } else {
-            matched_slash = false;
-        }
-    }
-    match end {
-        None if has_root => "/",
-        None => ".",
-        Some(1) if has_root => "//",
-        Some(end) => &path[..end],
-    }
-}
-
-/// Node's posix `path.basename` without an extension.
-pub(super) fn node_basename(path: &str) -> &str {
-    let bytes = path.as_bytes();
-    let mut start = 0;
-    let mut end = None;
-    let mut matched_slash = true;
-    for i in (0..bytes.len()).rev() {
-        if bytes[i] == b'/' {
-            if !matched_slash {
-                start = i + 1;
-                break;
-            }
-        } else if end.is_none() {
-            matched_slash = false;
-            end = Some(i + 1);
-        }
-    }
-    end.map_or("", |end| &path[start..end])
-}
-
-/// Whether `path` is `root` or inside it; both are resolved absolute paths. Node's
-/// `path.relative(root, path)` names a path inside the root exactly when it neither is `..` nor
-/// starts with `../`.
+/// Whether `path` is `root` or inside it; both are canonical absolute paths. The names are
+/// compared exactly on Windows too: a canonical path has each name as the disk keeps it, and a
+/// folder there can be told to tell cases apart.
 pub(super) fn acp_path_is_within_root(path: &str, root: &str) -> bool {
-    let root = node_resolve(&[root]);
-    let path = node_resolve(&[path]);
-    path == root
-        || root == "/"
-        || path
-            .strip_prefix(&root)
-            .is_some_and(|rest| rest.starts_with('/'))
+    path.strip_prefix(root).is_some_and(|rest| {
+        rest.is_empty() || root.ends_with(is_separator) || rest.starts_with(is_separator)
+    })
 }
 
 /// The path with its existing ancestors canonicalized, for symlink-aware checks of new paths; `None`
@@ -201,16 +50,17 @@ pub(super) fn acp_path_is_within_root(path: &str, root: &str) -> bool {
 /// Unlike upstream, a missing part that holds `..` is resolved again from the start: once an agent
 /// creates the missing folders, `..` climbs back to a folder that exists, and the links below it
 /// would otherwise go unread. The path resolved lexically holds no `..`, so this happens once.
+/// `None` as well for a missing name that Windows would create under another one.
 pub(super) fn acp_canonical_path_for_containment(path: &str) -> Option<String> {
     let mut candidate = path.to_owned();
     let mut missing_suffix: Vec<String> = Vec::new();
     loop {
-        match std::fs::canonicalize(&candidate) {
+        match tern_server_paths::canonicalize(&candidate) {
             Ok(real) => {
                 let real = real.to_string_lossy().into_owned();
                 let mut segments: Vec<&str> = vec![&real];
                 segments.extend(missing_suffix.iter().map(String::as_str));
-                let resolved = node_resolve(&segments);
+                let resolved = resolve_here(&segments);
                 if missing_suffix.iter().any(|segment| segment == "..") {
                     return acp_canonical_path_for_containment(&resolved);
                 }
@@ -224,11 +74,15 @@ pub(super) fn acp_canonical_path_for_containment(path: &str) -> Option<String> {
             Err(error) if error.kind() != ErrorKind::NotFound => return None,
             Err(_) => {}
         }
-        let parent = node_dirname(&candidate).to_owned();
+        let parent = dirname(&candidate);
         if parent == candidate {
             return None;
         }
-        missing_suffix.insert(0, node_basename(&candidate).to_owned());
+        // Reading each parent on its own would drop the space that ends its name.
+        if !segments(&candidate).all(|name| matches!(name, "." | "..") || is_plain_name(name)) {
+            return None;
+        }
+        missing_suffix.insert(0, basename(&candidate));
         candidate = parent;
     }
 }
@@ -246,7 +100,7 @@ mod tests {
         let outside = root.join("outside");
         std::fs::create_dir_all(&workspace).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        let outside = std::fs::canonicalize(&outside).unwrap();
+        let outside = tern_server_paths::canonicalize(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, workspace.join("link")).unwrap();
         let path = |rest: &str| format!("{}/{rest}", workspace.display());
         // `mkdir -p new` and then a write would land in `outside`.

@@ -41,7 +41,7 @@ async fn wait_for_quota(socket: &mut Socket, config: &mut Streamed, percent: f64
 #[tokio::test(flavor = "multi_thread")]
 async fn completed_antigravity_turn_refreshes_its_quota() -> TestResult {
     let scratch = tempfile::tempdir().unwrap();
-    let root = scratch.path().canonicalize().unwrap();
+    let root = tern_server_files::canonicalize(scratch.path()).unwrap();
     let home = root.join("home");
     let base = root.join("server");
     let cwd = root.join("project");

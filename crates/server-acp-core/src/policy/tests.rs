@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 
-use super::paths::{node_basename, node_dirname, node_resolve};
 use super::*;
 
 use AcpPermissionDisposition::{Allow, Ask, Deny};
@@ -54,7 +53,7 @@ fn symlink(target: &str, link: &str) {
 }
 
 fn process_path(path: &str) -> String {
-    node_resolve(&[path])
+    tern_server_paths::resolve_here(&[path])
 }
 
 fn join(root: &str, path: &str) -> String {
@@ -213,6 +212,9 @@ fn asks_about_a_path_that_may_mean_another_file_to_the_agent() {
     };
     assert_eq!(edit(json!("src/a.ts")), Allow);
     assert_eq!(edit(json!("./src/../src/a.ts")), Allow);
+    // A backslash is part of a name on macOS and Linux, and a separator on Windows.
+    let backslashes = if cfg!(windows) { Allow } else { Ask };
+    assert_eq!(edit(json!("src\\..\\a.ts")), backslashes);
     for path in [
         json!(""),
         json!(" "),
@@ -233,7 +235,7 @@ fn asks_about_a_path_that_may_mean_another_file_to_the_agent() {
         json!("C:\\work\\a.ts"),
         json!("C:a.ts"),
         json!("\\\\host\\share\\a.ts"),
-        json!("src\\..\\a.ts"),
+        json!("src\\..\\..\\a.ts"),
     ] {
         assert_eq!(edit(path.clone()), Ask, "{path}");
     }
@@ -597,15 +599,32 @@ fn grants_terminals_only_from_execute_approvals() {
 }
 
 #[test]
-fn resolves_paths_as_node_does() {
-    assert_eq!(node_resolve(&["/a/b/../c/./d/"]), "/a/c/d");
-    assert_eq!(node_resolve(&["/a", "..", "..", "b"]), "/b");
-    assert_eq!(node_dirname("/a/b/"), "/a");
-    assert_eq!(node_dirname("/a"), "/");
-    assert_eq!(node_dirname("//a"), "//");
-    assert_eq!(node_basename("/a/b/"), "b");
-    assert!(acp_path_is_within_root("/a/b", "/a"));
-    assert!(acp_path_is_within_root("/a/..b", "/a"));
-    assert!(!acp_path_is_within_root("/ab", "/a"));
-    assert!(acp_path_is_within_root("/x", "/"));
+fn a_folder_holds_itself_and_what_is_below_it() {
+    let within =
+        |path: &str, root: &str| acp_path_is_within_root(&process_path(path), &process_path(root));
+    assert!(within("/a", "/a"));
+    assert!(within("/a/b", "/a"));
+    assert!(within("/a/..b", "/a"));
+    assert!(!within("/ab", "/a"));
+    assert!(within("/x", "/"));
+}
+
+/// Windows drops a dot or a space that ends a name and reads some names as devices, and a path
+/// without a drive is on the one the agent works on.
+#[cfg(windows)]
+#[test]
+fn asks_about_a_name_windows_reads_differently() {
+    let auto = policy(
+        "auto-accept-edits",
+        &process_path("acp-permission-workspace"),
+    );
+    let edit = |path: &str| acp_permission_disposition(&auto, &request("edit", at(&[path])));
+    for path in ["src/a.ts.", "src/a.ts ", "src /a.ts", "nul", "src/com1.ts"] {
+        assert_eq!(edit(path), Ask, "{path}");
+    }
+    let inside = process_path("acp-permission-workspace/a.ts");
+    assert_eq!(edit(&inside), Allow);
+    assert_eq!(edit(&inside.replace('\\', "/")), Allow);
+    assert_eq!(edit(&inside[2..]), Allow);
+    assert_eq!(edit(r"\a.ts"), Ask);
 }

@@ -31,7 +31,10 @@ fn repository(root: &Path, name: &str) -> String {
     std::fs::write(dir.join("README.md"), "tern\n").unwrap();
     git(&dir, &["add", "."]);
     git(&dir, &["commit", "-qm", "first"]);
-    dir.canonicalize().unwrap().display().to_string()
+    tern_server_files::canonicalize(dir)
+        .unwrap()
+        .display()
+        .to_string()
 }
 
 fn project(root: &str) -> Project<'_> {
@@ -157,7 +160,7 @@ async fn a_temporary_branch_gets_a_worktree_that_records_its_base() {
 #[tokio::test]
 async fn the_setting_moves_new_worktrees_out_of_the_default_folder() {
     let scratch = tempfile::tempdir().unwrap();
-    let scratch = scratch.path().canonicalize().unwrap();
+    let scratch = tern_server_files::canonicalize(scratch.path()).unwrap();
     let root = repository(&scratch, "main");
     let home = scratch.join("home");
     let worktrees = Worktrees::new(
@@ -191,7 +194,7 @@ async fn the_setting_moves_new_worktrees_out_of_the_default_folder() {
 #[tokio::test]
 async fn a_worktree_in_the_former_folder_is_removed_with_its_branch() {
     let scratch = tempfile::tempdir().unwrap();
-    let scratch = scratch.path().canonicalize().unwrap();
+    let scratch = tern_server_files::canonicalize(scratch.path()).unwrap();
     let root = repository(&scratch, "main");
     let former = scratch.join("base/worktrees/main/feature-0a1b2c3d");
     let former_path = former.display().to_string();
@@ -231,7 +234,10 @@ async fn a_base_from_origin_is_fetched_and_a_gone_one_falls_back() {
         scratch.path(),
         &["clone", "-q", &upstream, &root.display().to_string()],
     );
-    let root = root.canonicalize().unwrap().display().to_string();
+    let root = tern_server_files::canonicalize(root)
+        .unwrap()
+        .display()
+        .to_string();
     // The remote moves on after the clone.
     std::fs::write(Path::new(&upstream).join("NEW.md"), "new\n").unwrap();
     git(Path::new(&upstream), &["add", "."]);
@@ -310,7 +316,7 @@ async fn concurrent_tasks_keep_independent_branches_and_remove_only_their_own_ch
     let scratch = tempfile::tempdir().unwrap();
     let first_repo = repository(scratch.path(), "project/groups/first");
     let second_repo = repository(scratch.path(), "external");
-    let project_root = scratch.path().join("project").canonicalize().unwrap();
+    let project_root = tern_server_files::canonicalize(scratch.path().join("project")).unwrap();
     let second = Path::new(&second_repo);
     std::fs::write(project_root.join("notes"), "source notes").unwrap();
     // The non-project directory is reachable only through explicit project configuration.

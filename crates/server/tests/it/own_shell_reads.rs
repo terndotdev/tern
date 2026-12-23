@@ -100,18 +100,22 @@ fn searches() -> Vec<Value> {
     searches
 }
 
-/// Waits until a snapshot names the identity of `project`, whose lookup a read or its creation
-/// asked for, and a moment more for the other lookups asked for with it.
-async fn warm(socket: &mut Socket, project: &str) -> TestResult {
+/// Waits until a snapshot names the identity of every project with a remote, whose lookups a read
+/// or their creation asked for, and a moment more for the other lookups asked for with them.
+async fn warm(socket: &mut Socket) -> TestResult {
     let started = Instant::now();
     loop {
         let exit = call(socket, 1, ARCHIVED, &json!({})).await?;
-        let known = exit["value"]["projects"]
+        let projects = exit["value"]["projects"]
             .as_array()
-            .into_iter()
-            .flatten()
-            .any(|shell| shell["id"] == project && !shell["repositoryIdentity"].is_null());
-        if known {
+            .ok_or_else(|| format!("no projects: {exit}"))?;
+        let unknown = projects.iter().any(|shell| {
+            let has_remote = PROJECTS
+                .iter()
+                .any(|(id, _, remote)| shell["id"] == *id && remote.is_some());
+            has_remote && shell["repositoryIdentity"].is_null()
+        });
+        if !unknown {
             break;
         }
         assert!(
@@ -209,7 +213,7 @@ async fn reads(
     items: &[(String, String, bool)],
 ) -> TestResult<Vec<Observation>> {
     let mut socket = open(address).await?;
-    warm(&mut socket, "p-main").await?;
+    warm(&mut socket).await?;
     let mut observations = Vec::new();
     let mut id = 10;
     let mut next = || {
@@ -219,7 +223,7 @@ async fn reads(
     let mut seeded_high = 0;
     for round in ["seeded", "after commands"] {
         if round == "after commands" {
-            warm(&mut socket, "p-new").await?;
+            warm(&mut socket).await?;
         }
         let exit = call(&mut socket, next(), ARCHIVED, &json!({})).await?;
         observations.push((format!("{round}: archived"), exit));
@@ -374,7 +378,7 @@ fn normalized(
     observations
         .into_iter()
         .map(|(name, value)| {
-            let text = value.to_string().replace(&*home.to_string_lossy(), "/HOME");
+            let text = paths::hide(&value.to_string(), &home.to_string_lossy(), "/HOME");
             Ok((name, serde_json::from_str(&normalize(&text, root))?))
         })
         .collect()
@@ -393,7 +397,7 @@ fn digests(observations: &[Observation]) -> Vec<Observation> {
 async fn own_mode_matches_the_recorded_upstream() -> TestResult {
     let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?;
     let dir = tempfile::tempdir()?;
-    let dir = std::fs::canonicalize(dir.path())?;
+    let dir = tern_server_files::canonicalize(dir.path())?;
     let root = dir.join("workspace");
     let home = dir.join("home");
     std::fs::create_dir_all(&home)?;

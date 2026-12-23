@@ -10,6 +10,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 pub mod fake_provider;
+pub mod paths;
 pub mod replay;
 
 use futures_util::{SinkExt, StreamExt};
@@ -52,11 +53,24 @@ pub fn recorded_git(dir: &Path, args: &[&str]) -> std::io::Result<()> {
     run_git(command, dir, args)
 }
 
+/// Makes the folder at `link` lead to `target`: a symlink, or on Windows, where a symlink needs
+/// Developer Mode, a junction.
+#[cfg(unix)]
+pub fn link_folder(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+pub fn link_folder(target: &Path, link: &Path) -> std::io::Result<()> {
+    let mut command = Command::new("cmd");
+    command
+        .args(["/d", "/c", "mklink", "/J"])
+        .args([link, target]);
+    run_bounded(command, &format!("mklink /J {}", link.display()))
+}
+
 fn run_git(mut command: Command, dir: &Path, args: &[&str]) -> std::io::Result<()> {
-    use std::io::{Read, Seek};
-    // A pipe can fill before the parent finishes waiting.
-    let mut errors = tempfile::tempfile()?;
-    let mut child = command
+    command
         .arg("-C")
         .arg(dir)
         .args([
@@ -66,7 +80,16 @@ fn run_git(mut command: Command, dir: &Path, args: &[&str]) -> std::io::Result<(
             "user.email=tern@example.invalid",
         ])
         .args(["-c", "init.defaultBranch=main"])
-        .args(args)
+        .args(args);
+    run_bounded(command, &format!("git {args:?} in {}", dir.display()))
+}
+
+/// Runs a fixture's `command`, which errors name `what`, and stops it when it stalls.
+fn run_bounded(mut command: Command, what: &str) -> std::io::Result<()> {
+    use std::io::{Read, Seek};
+    // A pipe can fill before the parent finishes waiting.
+    let mut errors = tempfile::tempfile()?;
+    let mut child = command
         .stdout(Stdio::null())
         .stderr(errors.try_clone()?)
         .spawn()?;
@@ -79,8 +102,7 @@ fn run_git(mut command: Command, dir: &Path, args: &[&str]) -> std::io::Result<(
                 let mut message = Vec::new();
                 errors.read_to_end(&mut message)?;
                 return Err(std::io::Error::other(format!(
-                    "git {args:?} in {} exited with {status}: {}",
-                    dir.display(),
+                    "{what} exited with {status}: {}",
                     String::from_utf8_lossy(&message)
                 )));
             }
@@ -90,7 +112,7 @@ fn run_git(mut command: Command, dir: &Path, args: &[&str]) -> std::io::Result<(
             }
             Ok(None) => std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
-                format!("git {args:?} in {} took over 60 seconds", dir.display()),
+                format!("{what} took over 60 seconds"),
             ),
             Err(error) => error,
         };
@@ -335,7 +357,7 @@ pub fn recorded_endpoint(address: &str) -> TestResult<(u16, &str)> {
 
 /// Text with the workspace root, times and random ids taken out.
 pub fn normalize(text: &str, root: &Path) -> String {
-    let text = text.replace(&*root.to_string_lossy(), ROOT);
+    let text = paths::hide(text, &root.to_string_lossy(), ROOT);
     let text = TIME.replace_all(&text, "<time>");
     let text = MILLIS.replace_all(&text, "<millis>");
     UUID.replace_all(&text, "<uuid>").into_owned()
@@ -563,7 +585,7 @@ pub fn source_bridge(node: &Path) -> TestResult<tern_server::bridge::Command> {
 /// An empty scratch folder for one test, removed when the guard drops, and its canonical path.
 pub fn scratch() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().canonicalize()?;
+    let path = tern_server_files::canonicalize(dir.path())?;
     Ok((dir, path))
 }
 
@@ -719,7 +741,7 @@ pub fn load_rows(db: &Path, root: &Path, tables: &BTreeMap<String, Vec<Value>>) 
                             ),
                         },
                         Value::String(text) => {
-                            SqlValue::Text(text.replace(ROOT, &root.to_string_lossy()))
+                            SqlValue::Text(paths::show(text, &root.to_string_lossy(), ROOT))
                         }
                         _ => return Err(format!("unsupported SQLite value in {table}").into()),
                     })

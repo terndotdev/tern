@@ -22,6 +22,7 @@ regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 tern-server-bridge.workspace = true
+tern-server-paths.workspace = true
 tern-server-provider.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread"] }

@@ -581,7 +581,7 @@ fn unlinked_directory_prefix(profile_root: &Path, segments: &[&str]) -> bool {
         if info.file_type().is_symlink() || !info.is_dir() {
             return false;
         }
-        if fs::canonicalize(&current).ok().as_ref() != Some(&current) {
+        if tern_server_paths::canonicalize(&current).ok().as_ref() != Some(&current) {
             return false;
         }
     }

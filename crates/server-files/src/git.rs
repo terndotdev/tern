@@ -13,6 +13,10 @@ const SERVER_GIT_CONFIG: &[(&str, &str)] = &[
     ("safe.bareRepository", "explicit"),
     ("maintenance.auto", "false"),
     ("gc.auto", "0"),
+    // Git for Windows stops at paths of 260 characters without it, which a
+    // worktree's nested packages reach. No other Git reads it.
+    #[cfg(windows)]
+    ("core.longpaths", "true"),
 ];
 
 const REPOSITORY_SELECTORS: &[&str] = &[

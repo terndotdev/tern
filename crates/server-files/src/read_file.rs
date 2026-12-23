@@ -183,7 +183,7 @@ fn resolve_target(input: &Input<'_>, home: &str) -> Option<Result<Target, ReadEr
     };
     // A link out of the workspace reads like an absolute path would.
     let relative_to_root = node::relative(&real_root, &real_target);
-    let outside_root = relative_to_root.starts_with("../") || relative_to_root == "..";
+    let outside_root = node::is_outside(&relative_to_root);
     if outside_root && node::is_network_path(&real_target) {
         return Some(Err(ReadError::PathEscape {
             resolved_root: real_root,
@@ -205,7 +205,7 @@ pub fn within_root(root: &str, relative_path: &str) -> Option<(String, String)> 
     }
     let absolute = node::resolve(&[root, relative_path])?;
     let relative = node::relative(root, &absolute);
-    if relative.is_empty() || relative == "." || relative.starts_with("../") || relative == ".." {
+    if relative.is_empty() || relative == "." || node::is_outside(&relative) {
         return None;
     }
     Some((absolute, relative))
@@ -426,6 +426,7 @@ fn failure(input: &Input<'_>, error: ReadError) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tern_server_paths::testing::local;
 
     #[test]
     fn text_decodes_as_a_fatal_streaming_decoder_does() {
@@ -439,16 +440,17 @@ mod tests {
 
     #[test]
     fn paths_must_stay_under_the_root() {
+        let root = local("/r");
         assert_eq!(
-            within_root("/r", "a/../b"),
-            Some(("/r/b".to_owned(), "b".to_owned()))
+            within_root(&root, "a/../b"),
+            Some((local("/r/b"), "b".to_owned()))
         );
-        assert_eq!(within_root("/r", "."), None);
-        assert_eq!(within_root("/r", "../r2/x"), None);
-        assert_eq!(within_root("/r", "/r/a"), None);
+        assert_eq!(within_root(&root, "."), None);
+        assert_eq!(within_root(&root, "../r2/x"), None);
+        assert_eq!(within_root(&root, &local("/r/a")), None);
         assert_eq!(
-            within_root("/r", "..a"),
-            Some(("/r/..a".to_owned(), "..a".to_owned()))
+            within_root(&root, "..a"),
+            Some((local("/r/..a"), "..a".to_owned()))
         );
     }
 }

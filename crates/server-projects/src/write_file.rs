@@ -282,18 +282,13 @@ fn resolve_target(input: &Input, cwd: &str) -> Result<(String, String), WriteErr
             cause: Defect::fs(&error, "lstat", Some(&path)),
         })
     };
-    if !inside_real_root(&real_root, &real_target) || in_git(&real_target)? || in_git(&named)? {
+    if !node::is_within_root(&real_target, &real_root) || in_git(&real_target)? || in_git(&named)? {
         return Err(WriteError::PathEscape {
             resolved_root: real_root,
             resolved_path: real_target,
         });
     }
     Ok((relative, real_target))
-}
-
-fn inside_real_root(real_root: &str, real: &str) -> bool {
-    let relative = node::relative(real_root, real);
-    !(relative.starts_with("../") || relative == ".." || node::is_absolute(&relative))
 }
 
 /// `isGitMetadataName`: `.git`, with the trailing dots and spaces and the
@@ -309,7 +304,7 @@ fn is_git_metadata_name(segment: &str) -> bool {
 /// Git folder). A failure other than absence leaves the folder unknown,
 /// and the write is refused.
 fn in_git_folder(path: &str) -> Result<bool, (String, std::io::Error)> {
-    if path.split('/').any(is_git_metadata_name) {
+    if node::segments(path).any(is_git_metadata_name) {
         return Ok(true);
     }
     let entry = |folder: &str, name: &str| {

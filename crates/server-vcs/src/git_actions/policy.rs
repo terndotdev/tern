@@ -96,8 +96,14 @@ pub(super) async fn writing_policy(actions: &GitActions, cwd: &str, writer: &Wri
 
 async fn repository_instructions(cwd: &str, name: &str) -> Option<String> {
     use tokio::io::AsyncReadExt;
-    let root = tokio::fs::canonicalize(Path::new(cwd)).await.ok()?;
-    let path = tokio::fs::canonicalize(root.join(name)).await.ok()?;
+    let root = tokio::fs::canonicalize(Path::new(cwd))
+        .await
+        .map(tern_server_files::plain)
+        .ok()?;
+    let path = tokio::fs::canonicalize(root.join(name))
+        .await
+        .map(tern_server_files::plain)
+        .ok()?;
     if path == root || !path.starts_with(&root) {
         return None;
     }

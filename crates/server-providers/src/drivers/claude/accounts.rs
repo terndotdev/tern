@@ -160,7 +160,7 @@ impl AccountHomes<'_> {
         if !path.is_absolute() {
             return false;
         }
-        let Ok(folder) = std::fs::canonicalize(path) else {
+        let Ok(folder) = tern_server_paths::canonicalize(path) else {
             return false;
         };
         folder.is_dir()
@@ -168,7 +168,7 @@ impl AccountHomes<'_> {
                 || self
                     .own_homes()
                     .iter()
-                    .filter_map(|home| std::fs::canonicalize(home).ok())
+                    .filter_map(|home| tern_server_paths::canonicalize(home).ok())
                     .any(|home| home == folder))
     }
 
@@ -181,7 +181,7 @@ impl AccountHomes<'_> {
         let profiles = self
             .base_dir
             .parent()
-            .and_then(|tern| std::fs::canonicalize(tern.join(PROFILES)).ok());
+            .and_then(|tern| tern_server_paths::canonicalize(tern.join(PROFILES)).ok());
         profiles.is_some() && folder.parent() == profiles.as_deref()
     }
 

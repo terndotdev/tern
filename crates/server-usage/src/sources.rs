@@ -75,7 +75,7 @@ pub fn resolve(instances: &[Instance], host: &Host<'_>) -> Resolved {
         match instance.entry["usageAccess"].as_str() {
             Some("allowed") => {
                 // A folder named twice, by two instances or through a link, is read once.
-                let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+                let dir = tern_server_paths::canonicalize(&dir).unwrap_or(dir);
                 let folder = Folder { format, dir };
                 if !resolved.folders.contains(&folder) {
                     resolved.folders.push(folder);
@@ -112,7 +112,7 @@ fn antigravity_folders(
     if allowed.is_empty() {
         return Vec::new();
     }
-    let canonical = |path: PathBuf| std::fs::canonicalize(&path).unwrap_or(path);
+    let canonical = |path: PathBuf| tern_server_paths::canonicalize(&path).unwrap_or(path);
     let mut roots = Vec::new();
     for instance in allowed {
         let environment =
@@ -246,21 +246,5 @@ fn folder(entry: &Value, host: &Host<'_>) -> Option<(Format, PathBuf)> {
 
 /// `path.resolve`: `path` against `cwd`, without `.` and `..`.
 fn resolve_path(path: &str, cwd: &Path) -> PathBuf {
-    let path = Path::new(path);
-    let joined = if path.is_absolute() {
-        path.to_owned()
-    } else {
-        cwd.join(path)
-    };
-    let mut resolved = PathBuf::new();
-    for part in joined.components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                resolved.pop();
-            }
-            other => resolved.push(other.as_os_str()),
-        }
-    }
-    resolved
+    tern_server_paths::lexical(&cwd.join(path))
 }

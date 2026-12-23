@@ -28,6 +28,9 @@ const SERVER_GIT_CONFIG: &[(&str, &str)] = &[
     ("safe.bareRepository", "explicit"),
     ("maintenance.auto", "false"),
     ("gc.auto", "0"),
+    // Git for Windows stops at paths of 260 characters without it. No other Git reads it.
+    #[cfg(windows)]
+    ("core.longpaths", "true"),
 ];
 
 const REPOSITORY_SELECTORS: &[&str] = &[
@@ -718,7 +721,10 @@ mod tests {
         env.insert("GIT_CONFIG_KEY_0".to_owned(), "lfs.storage".to_owned());
         env.insert("GIT_CONFIG_VALUE_0".to_owned(), "/tmp/lfs".to_owned());
         append_server_git_config(&mut env);
-        assert_eq!(env.get("GIT_CONFIG_COUNT").map(String::as_str), Some("4"));
+        assert_eq!(
+            env.get("GIT_CONFIG_COUNT").map(String::as_str),
+            Some(if cfg!(windows) { "5" } else { "4" })
+        );
         assert_eq!(
             env.get("GIT_CONFIG_KEY_1").map(String::as_str),
             Some("safe.bareRepository")

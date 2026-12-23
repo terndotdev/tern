@@ -1,7 +1,7 @@
 //! An instance's `config` as upstream decodes it (`CodexSettings` in `contracts/src/settings.ts`),
 //! and the Codex homes it names (`Drivers/CodexHomeLayout.ts`, `CodexManagedHome.ts`).
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tern_server_provider::instance_environment::expand_home_path;
@@ -95,23 +95,7 @@ pub struct HomeLayout {
 
 /// `path.resolve`: `path` against `cwd`, without `.` and `..`.
 pub fn resolve_path(path: &str, cwd: &Path) -> PathBuf {
-    let path = Path::new(path);
-    let joined = if path.is_absolute() {
-        path.to_owned()
-    } else {
-        cwd.join(path)
-    };
-    let mut resolved = PathBuf::new();
-    for part in joined.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            other => resolved.push(other.as_os_str()),
-        }
-    }
-    resolved
+    tern_server_paths::lexical(&cwd.join(path))
 }
 
 impl HomeLayout {
@@ -208,6 +192,7 @@ impl HomeLayout {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tern_server_paths::testing::local;
 
     use super::*;
 
@@ -230,31 +215,37 @@ mod tests {
 
     #[test]
     fn a_shadow_home_overlays_the_shared_one_and_keeps_its_bundled_plugins() {
-        let home = Path::new("/home/me");
-        let cwd = Path::new("/srv");
+        let (home, cwd) = (local("/home/me"), local("/srv"));
+        let (home, cwd) = (Path::new(&home), Path::new(&cwd));
         let direct = HomeLayout::resolve("", "", home, cwd);
         assert_eq!(direct.effective, None);
-        assert_eq!(direct.continuation_key, "codex:home:/home/me/.codex");
+        assert_eq!(
+            direct.continuation_key,
+            format!("codex:home:{}", local("/home/me/.codex"))
+        );
         assert_eq!(direct.launch_args("--x"), "--x");
 
         let overlay = HomeLayout::resolve("~/shared", "work/./shadow/../s", home, cwd);
         assert_eq!(overlay.mode, Mode::AuthOverlay);
-        assert_eq!(overlay.effective.as_deref(), Some(Path::new("/srv/work/s")));
+        assert_eq!(overlay.effective, Some(local("/srv/work/s").into()));
+        #[cfg(unix)]
         assert_eq!(
             overlay.launch_args("--x"),
             r#"-c "marketplaces.openai-bundled.source=\"/srv/work/s/.tmp/bundled-marketplaces/openai-bundled\"" --x"#
         );
         let tokens = tern_server_provider::cli_args::tokenize(&overlay.launch_args(""));
+        let bundled = local("/srv/work/s/.tmp/bundled-marketplaces/openai-bundled");
         assert_eq!(
             tokens[1],
-            r#"marketplaces.openai-bundled.source="/srv/work/s/.tmp/bundled-marketplaces/openai-bundled""#
+            format!("marketplaces.openai-bundled.source={}", json!(bundled))
         );
 
         let settings = Settings::decode(&json!({})).unwrap();
-        let state = Path::new("/base/userdata");
+        let state = local("/base/userdata");
+        let state = Path::new(&state);
         assert_eq!(
             HomeLayout::managed(state, "work", &settings, home, cwd).effective,
-            Some(PathBuf::from("/base/userdata/providers/codex/work/shadow"))
+            Some(local("/base/userdata/providers/codex/work/shadow").into())
         );
         assert_eq!(
             HomeLayout::managed(state, "codex", &settings, home, cwd).mode,

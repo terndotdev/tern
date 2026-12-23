@@ -154,7 +154,7 @@ fn legacy_worktree(dir: &Path, legacy: &Path, name: &str, branch: &str) -> TestR
 async fn live_threads_move_to_copies_of_their_legacy_worktrees() -> TestResult {
     let scratch = tempfile::tempdir().unwrap();
     // macOS's temp folder is a link; Git answers real paths.
-    let dir = scratch.path().canonicalize().unwrap();
+    let dir = tern_server_paths::canonicalize(scratch.path()).unwrap();
     let legacy = dir.join("home/.t3/worktrees");
     let feature = legacy_worktree(&dir, &legacy, "feature-1234", "feature")?;
     std::fs::write(feature.join("work.txt"), "work\n").unwrap();
@@ -248,7 +248,7 @@ async fn live_threads_move_to_copies_of_their_legacy_worktrees() -> TestResult {
 async fn a_worktrees_setting_inside_the_legacy_folder_gives_way_to_this_servers_own() -> TestResult
 {
     let scratch = tempfile::tempdir().unwrap();
-    let dir = scratch.path().canonicalize().unwrap();
+    let dir = tern_server_paths::canonicalize(scratch.path()).unwrap();
     let legacy = dir.join("home/.t3/worktrees");
     let feature = legacy_worktree(&dir, &legacy, "feature-1234", "feature")?;
     let threads = threads(&dir)?;
@@ -268,7 +268,7 @@ async fn a_worktrees_setting_inside_the_legacy_folder_gives_way_to_this_servers_
 #[tokio::test]
 async fn a_worktrees_setting_elsewhere_takes_the_copies() -> TestResult {
     let scratch = tempfile::tempdir().unwrap();
-    let dir = scratch.path().canonicalize().unwrap();
+    let dir = tern_server_paths::canonicalize(scratch.path()).unwrap();
     let legacy = dir.join("home/.t3/worktrees");
     let feature = legacy_worktree(&dir, &legacy, "feature-1234", "feature")?;
     let threads = threads(&dir)?;

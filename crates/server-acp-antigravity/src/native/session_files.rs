@@ -88,7 +88,8 @@ fn database_workspace_paths(profile: &Path, session_id: &str) -> Option<Vec<Path
 
 /// A path as the runtime may have stored it (`/var` as `/private/var`).
 fn path_key(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| std::path::absolute(path).unwrap_or(path.into()))
+    tern_server_paths::canonicalize(path)
+        .unwrap_or_else(|_| std::path::absolute(path).unwrap_or(path.into()))
 }
 
 /// Removes the files of `session_id` under `profile` when the conversation ran in `cwd`. Call it
@@ -156,7 +157,7 @@ mod tests {
         fs::write(&meta, r#"{"cwd":"/elsewhere"}"#).unwrap();
         remove_session_files(&profile, Some(id), &cwd);
         assert!(db.exists(), "another folder's conversation stays");
-        fs::write(&meta, format!(r#"{{"cwd":"{}"}}"#, cwd.display())).unwrap();
+        fs::write(&meta, serde_json::json!({ "cwd": cwd }).to_string()).unwrap();
         remove_session_files(&profile, Some("not-a-uuid"), &cwd);
         assert!(db.exists());
         remove_session_files(&profile, Some(id), &cwd);

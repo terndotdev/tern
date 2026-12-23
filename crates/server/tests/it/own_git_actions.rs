@@ -12,7 +12,7 @@ const PREPARE: &str = "git.preparePullRequestThread";
 #[tokio::test(flavor = "multi_thread")]
 async fn git_actions_reject_folders_outside_git_without_a_bridge() -> TestResult {
     let dir = tempfile::tempdir().unwrap();
-    let dir = std::fs::canonicalize(dir.path()).unwrap();
+    let dir = tern_server_files::canonicalize(dir.path()).unwrap();
     let (_own, address) = start_own(&dir.join("own")).await?;
     let mut socket = open(&address).await?;
     let cwd = dir.to_string_lossy().into_owned();

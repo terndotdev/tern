@@ -91,7 +91,7 @@ impl Drop for Hold {
 
 /// The folder `home` names, however it is written.
 fn key(home: &str) -> PathBuf {
-    std::fs::canonicalize(home).unwrap_or_else(|_| PathBuf::from(home))
+    tern_server_files::canonicalize(home).unwrap_or_else(|_| PathBuf::from(home))
 }
 
 impl Homes {

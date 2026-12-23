@@ -34,7 +34,7 @@ fn pick(account: &str) -> Value {
 
 async fn setup() -> TestResult<(tempfile::TempDir, Arc<Own>)> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
+    let root = tern_server_files::canonicalize(dir.path())?;
     let home = root.join("home");
     let base = root.join("own");
     std::fs::create_dir_all(&home)?;
@@ -97,7 +97,7 @@ async fn shadow_switches_drop_native_context_and_keep_history_across_restart() -
         }
     })
     .await?;
-    let own = reopen(&dir.path().canonicalize()?)?;
+    let own = reopen(&tern_server_files::canonicalize(dir.path())?)?;
     send(&own, 3).await;
     send(&own, 4).await;
     let db = own.db.path();

@@ -95,7 +95,8 @@ impl Workspaces {
         real: &str,
         mut list_worktrees: impl FnMut(&str) -> Vec<String>,
     ) -> bool {
-        let within = |root: Option<String>| root.is_some_and(|root| is_within(real, &root));
+        let within =
+            |root: Option<String>| root.is_some_and(|root| node::is_within_root(real, &root));
         if self
             .managed
             .iter()
@@ -131,7 +132,7 @@ impl Workspaces {
             if self
                 .managed
                 .iter()
-                .any(|directory| is_within(&lexical, directory))
+                .any(|directory| node::is_within_root(&lexical, directory))
             {
                 return true;
             }
@@ -240,15 +241,10 @@ fn resolve_root(value: &str) -> Option<String> {
     (node::dirname(&root) != root).then_some(root)
 }
 
-/// `isWithinRoot`: `candidate` is `root` or inside it.
-fn is_within(candidate: &str, root: &str) -> bool {
-    let relative = node::relative(root, candidate);
-    relative.is_empty()
-        || (relative != ".." && !relative.starts_with("../") && !node::is_absolute(&relative))
-}
-
 #[cfg(test)]
 mod tests {
+    use tern_server_paths::testing::local;
+
     use super::*;
 
     fn folder(dir: &tempfile::TempDir, name: &str) -> String {
@@ -316,51 +312,34 @@ mod tests {
     fn managed_folders_come_from_the_settings_when_usable() {
         let settings = serde_json::json!({
             "worktreesDirectory": "~/trees",
-            "previousWorktreesDirectories": ["/old", "relative", "/"],
+            "previousWorktreesDirectories": [local("/old"), "relative", local("/")],
         });
+        let [new, former, home] =
+            ["/home/me/.tern/worktrees", "/base/worktrees", "/home/me"].map(local);
         assert_eq!(
-            managed_directories(
-                &settings,
-                "/home/me/.tern/worktrees",
-                "/base/worktrees",
-                "/home/me"
-            ),
+            managed_directories(&settings, &new, &former, &home),
             [
                 "/home/me/.tern/worktrees",
                 "/base/worktrees",
                 "/home/me/trees",
                 "/old"
             ]
+            .map(local)
         );
         // The former folder keeps the worktrees threads made there managed, once.
         assert_eq!(
-            managed_directories(
-                &Value::Null,
-                "/home/me/.tern/worktrees",
-                "/base/worktrees",
-                "/home/me"
-            ),
-            ["/home/me/.tern/worktrees", "/base/worktrees"]
+            managed_directories(&Value::Null, &new, &former, &home),
+            [new.clone(), former.clone()]
         );
         assert_eq!(
-            managed_directories(
-                &Value::Null,
-                "/base/worktrees",
-                "/base/worktrees",
-                "/home/me"
-            ),
-            ["/base/worktrees"]
+            managed_directories(&Value::Null, &former, &former, &home),
+            std::slice::from_ref(&former)
         );
         // A setting that names the former folder does not list it twice.
-        let former = serde_json::json!({ "worktreesDirectory": "/base/worktrees" });
+        let named = serde_json::json!({ "worktreesDirectory": former.clone() });
         assert_eq!(
-            managed_directories(
-                &former,
-                "/home/me/.tern/worktrees",
-                "/base/worktrees",
-                "/home/me"
-            ),
-            ["/home/me/.tern/worktrees", "/base/worktrees"]
+            managed_directories(&named, &new, &former, &home),
+            [new, former]
         );
     }
 

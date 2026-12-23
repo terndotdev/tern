@@ -117,7 +117,7 @@ mod windows {
                 )
             })
             .collect();
-        let path = std::fs::canonicalize(path)
+        let path = tern_server_paths::canonicalize(path)
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_else(|_| path.to_owned());
         super::volume_of(&path, &volumes)

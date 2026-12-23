@@ -31,6 +31,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::Value;
+pub use tern_server_paths::{canonicalize, links, plain};
 
 /// What Rust does with a read.
 #[derive(Debug, PartialEq)]
@@ -189,7 +190,7 @@ pub fn read_dir(path: &str) -> std::io::Result<Vec<std::fs::DirEntry>> {
 
 /// `fs.realpath` as a string.
 pub fn real_path(path: &str) -> std::io::Result<String> {
-    std::fs::canonicalize(path).map(|path| path.to_string_lossy().into_owned())
+    canonicalize(path).map(|path| path.to_string_lossy().into_owned())
 }
 
 /// Opens the regular file at `real`, a path with its links followed, and not
@@ -198,7 +199,7 @@ pub fn open_resolved(real: &Path) -> std::io::Result<(std::fs::File, std::fs::Me
     let file = platform::open_no_follow(real)?;
     let metadata = file.metadata()?;
     // A folder on the way may have become a link as well.
-    if !metadata.is_file() || std::fs::canonicalize(real)? != real {
+    if !metadata.is_file() || canonicalize(real)? != real {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("{} is no longer a file", real.display()),
@@ -238,19 +239,22 @@ pub async fn answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tern_server_paths::testing::local;
 
     #[test]
     fn new_worktrees_go_under_the_home_and_the_base_folder_keeps_its_former_ones() {
-        let base = Path::new("/base");
-        let state = Path::new("/base/userdata");
-        let with_home = ServerPaths::own(base, state, Some(Path::new("/home/me")));
-        assert_eq!(with_home.worktrees_dir(), "/home/me/.tern/worktrees");
-        assert_eq!(with_home.former_worktrees_dir(), "/base/worktrees");
+        let base = local("/base");
+        let state = local("/base/userdata");
+        let (base, state) = (Path::new(&base), Path::new(&state));
+        let home = local("/home/me");
+        let with_home = ServerPaths::own(base, state, Some(Path::new(&home)));
+        assert_eq!(with_home.worktrees_dir(), local("/home/me/.tern/worktrees"));
+        assert_eq!(with_home.former_worktrees_dir(), local("/base/worktrees"));
         // Without a home, new worktrees stay where they went before.
         for home in [None, Some(Path::new(""))] {
             let without = ServerPaths::own(base, state, home);
-            assert_eq!(without.worktrees_dir(), "/base/worktrees");
-            assert_eq!(without.former_worktrees_dir(), "/base/worktrees");
+            assert_eq!(without.worktrees_dir(), local("/base/worktrees"));
+            assert_eq!(without.former_worktrees_dir(), local("/base/worktrees"));
         }
     }
 }

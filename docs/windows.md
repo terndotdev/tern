@@ -24,6 +24,7 @@ Both programs carry the C runtime, which the script links in, so the PC needs no
 
 - tern's window, with a console window beside it. Closing the console ends tern.
 - The sidebar, with no projects in it, within a few seconds, and no notice that the server did not start. In Settings, "Local server" shows the version of Node tern found and where.
+- A folder of this PC can be added as a project. Its files, its branches and what Git changed show when [Git for Windows](https://git-scm.com/downloads/win) is installed.
 - Task Manager shows `tern.exe` and `tern-server.exe`, and both are gone after tern's window is closed.
 - `%LOCALAPPDATA%\tern` holds `settings.json`, `server.json`, `tern-server.log` and `server`. No `Library` folder appears in the user's folder.
 - After a restart, the window opens where it was, and the settings are kept.
@@ -34,7 +35,7 @@ If the server does not start, the notice in the window says why, and `%LOCALAPPD
 
 | What | Until |
 | --- | --- |
-| Adding a project on this PC, agents, commands and terminals | #1219 |
+| Agents, commands and terminals, task folders that link a project's files, and files from this PC in a thread | #1219 |
 | The browser preview, notifications, saved tokens in Credential Manager (they are kept in `%LOCALAPPDATA%\tern` instead), shortcuts with Ctrl | #1220 |
 | An installer and a Start menu entry | #1221 |
 

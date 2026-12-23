@@ -381,7 +381,7 @@ async fn select_thinking(runtime: &AcpRuntime, selection: &Value) -> Result<(), 
 /// `hasOnlyRuntimeDirectories`: `cwd` holds nothing but the empty skill folders ACP makes before
 /// the first prompt, none of them a link.
 fn only_runtime_directories(cwd: &std::path::Path) -> bool {
-    let Ok(root) = std::fs::canonicalize(cwd) else {
+    let Ok(root) = tern_server_paths::canonicalize(cwd) else {
         return false;
     };
     let allowed = [
@@ -400,7 +400,7 @@ fn only_runtime_directories(cwd: &std::path::Path) -> bool {
                 return false;
             };
             let path = entry.path();
-            let real = std::fs::canonicalize(&path).ok();
+            let real = tern_server_paths::canonicalize(&path).ok();
             let is_directory = std::fs::metadata(&path).is_ok_and(|info| info.is_dir());
             if !allowed.contains(&path) || real.as_ref() != Some(&path) || !is_directory {
                 return false;

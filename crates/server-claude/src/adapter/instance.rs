@@ -279,14 +279,15 @@ mod tests {
             "environment": [{ "name": "EXTRA", "value": "x" }],
         });
         let instance = resolve("claude-work", &entry, &host(home)).unwrap();
-        assert_eq!(instance.settings.binary_path, format!("{home}/bin/claude"));
-        assert_eq!(instance.claude_home, format!("{home}/work-claude"));
+        assert_eq!(
+            instance.settings.binary_path,
+            node::join(&[home, "bin/claude"])
+        );
+        let work = node::join(&[home, "work-claude"]);
+        assert_eq!(instance.claude_home, work);
         assert!(instance.custom_home);
         let env = &instance.environment;
-        assert_eq!(
-            env["CLAUDE_CONFIG_DIR"],
-            json!(format!("{home}/work-claude"))
-        );
+        assert_eq!(env["CLAUDE_CONFIG_DIR"], json!(work));
         assert_eq!(env["CLAUDE_CODE_ENTRYPOINT"], "tern");
         assert_eq!(env["EXTRA"], "x");
         assert!(env.get("CLAUDECODE").is_none());

@@ -86,8 +86,7 @@ fn build(root: &Path) -> TestResult {
     write(&plain.join("nested/sub/keep.txt"), "x\n")?;
     recorded_git(&plain, &["add", "nested/sub/keep.txt"])?;
     recorded_git(&plain, &["commit", "-q", "-m", "nested"])?;
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&plain, root.join("link"))?;
+    link_folder(&plain, &root.join("link"))?;
 
     // Ahead by two and, after a fetch, behind by one.
     let tracked = clone(root, "origin.git", "tracked")?;
@@ -356,7 +355,7 @@ fn differences(upstream: &[Value], own: &[Value]) -> Vec<String> {
 async fn own_mode_matches_the_recorded_upstream() -> TestResult {
     let recorded: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?;
     let dir = tempfile::tempdir()?;
-    let dir = std::fs::canonicalize(dir.path())?;
+    let dir = tern_server_files::canonicalize(dir.path())?;
     let root = dir.join("workspace");
     build(&root)?;
     let (_own, address) = start_own(&dir.join("own")).await?;
@@ -411,7 +410,7 @@ fn seed_thread(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_checkout_a_thread_works_in_keeps_its_branch() -> TestResult {
     let dir = tempfile::tempdir().unwrap();
-    let dir = std::fs::canonicalize(dir.path()).unwrap();
+    let dir = tern_server_files::canonicalize(dir.path()).unwrap();
     let root = dir.join("workspace");
     build(&root)?;
     let repo = root.join("switching");

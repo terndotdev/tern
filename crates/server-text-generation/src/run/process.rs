@@ -100,9 +100,11 @@ mod tests {
     #[tokio::test]
     async fn a_command_reads_its_input_in_its_folder_with_only_the_given_environment() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("here"), "here\n").unwrap();
+        // Cargo sets the second variable for this test, and a shell sets it in no environment.
         let args = [
             "-c".to_owned(),
-            "cat; pwd; echo \"$ONLY:$HOME\" >&2; exit 3".to_owned(),
+            "cat - here; echo \"$ONLY:$CARGO_MANIFEST_DIR\" >&2; exit 3".to_owned(),
         ];
         let finished = run(
             Spec {
@@ -116,8 +118,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let folder = dir.path().canonicalize().unwrap();
-        assert_eq!(finished.stdout, format!("hello\n{}\n", folder.display()));
+        assert_eq!(finished.stdout, "hello\nhere\n");
         assert_eq!(finished.stderr, "this:\n");
         assert_eq!(finished.code, 3);
     }

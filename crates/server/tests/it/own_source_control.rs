@@ -111,7 +111,7 @@ fn build(root: &Path) -> TestResult {
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_bridge_no_pull_request_is_read() -> TestResult {
     let dir = tempfile::tempdir().unwrap();
-    let dir = std::fs::canonicalize(dir.path()).unwrap();
+    let dir = tern_server_files::canonicalize(dir.path()).unwrap();
     let root = dir.join("workspace");
     build(&root).unwrap();
     let (_own, address) = start_own(&dir.join("own")).await?;

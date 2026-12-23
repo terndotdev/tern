@@ -14,9 +14,9 @@ use crate::model::js::js_trim;
 mod paths;
 
 use paths::{
-    acp_canonical_path_for_containment, acp_path_is_within_root, is_absolute,
-    resolve_acp_permission_path,
+    acp_canonical_path_for_containment, acp_path_is_within_root, resolve_acp_permission_path,
 };
+use tern_server_paths::{is_absolute, is_on_unknown_share, is_separator};
 
 /// The thread's runtime policy as ACP permission checks read it (`AcpRuntimePolicy`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -124,7 +124,7 @@ fn acp_checkable_path(value: Option<&Value>) -> Option<&str> {
     if value.starts_with('~') || URL_SCHEME_OR_DRIVE.is_match(value) {
         return None;
     }
-    if value.contains('\\') {
+    if !is_separator('\\') && value.contains('\\') {
         return None;
     }
     Some(value)
@@ -347,10 +347,7 @@ fn acp_mutation_stays_in_workspace(
         }
         _ => None,
     };
-    let mut roots: Vec<String> = Vec::new();
-    if let Some(cwd) = cwd.as_deref() {
-        roots.extend(acp_canonical_path_for_containment(cwd));
-    }
+    let mut written_roots: Vec<String> = Vec::from_iter(cwd.clone());
     let sandbox_roots = sandbox_policy
         .and_then(|sandbox| sandbox.get("writableRoots"))
         .and_then(Value::as_array)
@@ -361,17 +358,21 @@ fn acp_mutation_stays_in_workspace(
         .workspace
         .iter()
         .flat_map(|workspace| workspace.extra_roots.iter().map(String::as_str));
-    for writable_root in sandbox_roots.chain(extra_roots) {
-        let Some(resolved) = resolve_acp_permission_path(writable_root, cwd.as_deref()) else {
-            continue;
-        };
-        roots.extend(acp_canonical_path_for_containment(&resolved));
-    }
+    written_roots.extend(
+        sandbox_roots
+            .chain(extra_roots)
+            .filter_map(|root| resolve_acp_permission_path(root, cwd.as_deref())),
+    );
+    let roots: Vec<String> = written_roots
+        .iter()
+        .filter_map(|root| acp_canonical_path_for_containment(root))
+        .collect();
     if roots.is_empty() {
         return false;
     }
     changed_paths.iter().all(|changed_path| {
         resolve_acp_permission_path(changed_path, cwd.as_deref())
+            .filter(|resolved| !is_on_unknown_share(resolved, &written_roots))
             .and_then(|resolved| acp_canonical_path_for_containment(&resolved))
             .is_some_and(|canonical| {
                 roots

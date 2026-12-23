@@ -10,6 +10,7 @@ use tern_protocol::usage::{
     SOURCE_MISSING, SOURCE_OK, SOURCE_PARTIAL, UsageBucket, UsageModelFilter, UsageModelPrices,
     UsageModelSelector, UsageResolution, UsageSummary, UsageSummaryInput, UsageTokenTotals,
 };
+use tern_server_paths::testing::local;
 
 use crate::Usage;
 use crate::price_catalog::Snapshot;
@@ -820,10 +821,10 @@ async fn refuses_a_window_that_is_not_one() {
 
 #[test]
 fn reads_only_allowed_instances_and_asks_about_unanswered_ones() {
-    let home = PathBuf::from("/home/someone");
+    let home = PathBuf::from(local("/home/someone"));
     let environment = HashMap::from([
-        ("HOME".to_owned(), "/home/someone".to_owned()),
-        ("CLAUDE_CONFIG_DIR".to_owned(), "/srv/claude".to_owned()),
+        ("HOME".to_owned(), local("/home/someone")),
+        ("CLAUDE_CONFIG_DIR".to_owned(), local("/srv/claude")),
     ]);
     let instance = |id: &str, entry: Value, enabled: bool| Instance {
         id: id.into(),
@@ -882,15 +883,15 @@ fn reads_only_allowed_instances_and_asks_about_unanswered_ones() {
     assert_eq!(resolved.access_requests.len(), 1);
     let request = &resolved.access_requests[0];
     assert_eq!(request.instance_id, "claude-new");
-    assert_eq!(request.paths, ["/srv/claude/projects"]);
+    assert_eq!(request.paths, [local("/srv/claude/projects")]);
 }
 
 #[test]
 fn names_codex_home_as_codex_does() {
-    let home = PathBuf::from("/home/someone");
+    let home = PathBuf::from(local("/home/someone"));
     let environment = HashMap::from([
-        ("HOME".to_owned(), "/home/someone".to_owned()),
-        ("CODEX_HOME".to_owned(), "/srv/codex".to_owned()),
+        ("HOME".to_owned(), local("/home/someone")),
+        ("CODEX_HOME".to_owned(), local("/srv/codex")),
     ]);
     let instance = |id: &str, entry: Value| Instance {
         id: id.into(),
@@ -931,7 +932,10 @@ fn names_codex_home_as_codex_does() {
         ]
     );
     // A blank home outside managed setup is `CODEX_HOME`.
-    assert_eq!(resolved.access_requests[0].paths, ["/srv/codex/sessions"]);
+    assert_eq!(
+        resolved.access_requests[0].paths,
+        [local("/srv/codex/sessions")]
+    );
     assert_eq!(resolved.access_requests[0].provider, "codex");
 }
 

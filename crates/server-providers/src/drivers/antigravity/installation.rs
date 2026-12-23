@@ -309,7 +309,7 @@ impl Installation {
 
     /// Whether `path` is a release's executable in `versions/`.
     fn in_versions(&self, path: &Path) -> bool {
-        let Ok(versions) = std::fs::canonicalize(self.versions()) else {
+        let Ok(versions) = tern_server_paths::canonicalize(self.versions()) else {
             return false;
         };
         path.parent().is_some_and(|directory| {
@@ -329,7 +329,7 @@ impl Installation {
         if !executable_file(candidate, None) {
             return Ok(None);
         }
-        let real = std::fs::canonicalize(candidate).map_err(|_| unreadable())?;
+        let real = tern_server_paths::canonicalize(candidate).map_err(|_| unreadable())?;
         if self.in_versions(&real) {
             let id = real
                 .parent()
@@ -359,7 +359,7 @@ impl Installation {
             if !executable_file(candidate, None) {
                 continue;
             }
-            let real = std::fs::canonicalize(candidate).ok()?;
+            let real = tern_server_paths::canonicalize(candidate).ok()?;
             if self.in_versions(&real) {
                 return None;
             }

@@ -2797,9 +2797,9 @@ impl GitCheckpointDriver {
             .await?;
         let common = result.stdout.strip_suffix('\n').unwrap_or(&result.stdout);
         if node::is_absolute(common) {
-            return Ok(common.to_owned());
+            return Ok(node::normalize(common));
         }
-        let physical = std::fs::canonicalize(cwd)
+        let physical = tern_server_files::canonicalize(cwd)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| cwd.to_owned());
         Ok(node::resolve(&[&physical, common]).unwrap_or_else(|| node::join(&[&physical, common])))

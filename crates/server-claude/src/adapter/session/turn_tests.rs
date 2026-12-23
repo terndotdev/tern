@@ -239,7 +239,11 @@ async fn a_new_home_applies_from_the_next_turn() {
     prompt(&harness, 0).await;
     // Switching Claude accounts moves the instance to another folder while
     // the turn runs, which finishes on the query it started on.
-    let folder = harness.home.path().join("claude-profiles/account-1");
+    let folder = harness
+        .home
+        .path()
+        .join("claude-profiles")
+        .join("account-1");
     let (before, after) = (
         harness.home.path().join(".claude").display().to_string(),
         folder.display().to_string(),

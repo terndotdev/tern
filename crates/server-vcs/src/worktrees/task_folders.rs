@@ -132,12 +132,12 @@ impl Worktrees {
             tracked_folders: tracked_folders.to_vec(),
         };
         let (project_root, sources, has_layout) = tokio::task::spawn_blocking(move || {
-            let root = std::fs::canonicalize(&discovery.workspace_root);
+            let root = tern_server_files::canonicalize(&discovery.workspace_root);
             let folders = project_folders(&discovery);
             let sources = folders
                 .into_iter()
                 .map(|folder| {
-                    let real = std::fs::canonicalize(&folder.path).ok();
+                    let real = tern_server_files::canonicalize(&folder.path).ok();
                     let submodule = real.as_deref().is_some_and(is_submodule);
                     (folder, real, submodule)
                 })

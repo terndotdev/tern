@@ -54,7 +54,7 @@ impl Fixture {
 
     fn with_settings(settings: &Value) -> Self {
         let scratch = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(scratch.path()).unwrap();
+        let root = tern_server_paths::canonicalize(scratch.path()).unwrap();
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let codex = bin.join("codex");

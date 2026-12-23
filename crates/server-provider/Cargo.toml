@@ -22,6 +22,7 @@ sha2 = "0.11"
 tern-protocol.workspace = true
 tern-server-bridge.workspace = true
 tern-server-ids.workspace = true
+tern-server-paths.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
@@ -29,6 +30,7 @@ url.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+tern-server-paths = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

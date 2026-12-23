@@ -50,7 +50,7 @@ pub fn resolve_relative(attachments_dir: &str, relative: &str) -> Option<String>
     let relative = normalize_relative(relative)?;
     let root = node::resolve(&[attachments_dir])?;
     let file = node::resolve(&[&node::join(&[&root, &relative])])?;
-    file.starts_with(&format!("{root}/")).then_some(file)
+    (file != root && node::is_within_root(&file, &root)).then_some(file)
 }
 
 /// `toSafeThreadAttachmentSegment`.
@@ -323,6 +323,7 @@ pub fn sweep(attachments_dir: &str, now_ms: f64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tern_server_paths::testing::local;
 
     #[test]
     fn a_thread_segment_keeps_ids_inside_the_attachments_folder() {
@@ -362,15 +363,22 @@ mod tests {
 
     #[test]
     fn a_relative_path_never_leaves_the_folder() {
+        let attachments = local("/a/attachments");
         assert_eq!(
-            resolve_relative("/a/attachments", "x.png").as_deref(),
-            Some("/a/attachments/x.png")
+            resolve_relative(&attachments, "x.png"),
+            Some(local("/a/attachments/x.png"))
         );
-        assert_eq!(resolve_relative("/a/attachments", "../x.png"), None);
+        assert_eq!(resolve_relative(&attachments, "../x.png"), None);
         assert_eq!(
-            resolve_relative("/a/attachments", "/x.png").as_deref(),
-            Some("/a/attachments/x.png")
+            resolve_relative(&attachments, "/x.png"),
+            Some(local("/a/attachments/x.png"))
         );
-        assert_eq!(resolve_relative("/a/attachments", "."), None);
+        assert_eq!(resolve_relative(&attachments, "."), None);
+        // Nor where the folder is a whole drive, whose root ends with a separator.
+        assert_eq!(
+            resolve_relative(&local("/"), "x.png"),
+            Some(local("/x.png"))
+        );
+        assert_eq!(resolve_relative(&local("/"), "."), None);
     }
 }

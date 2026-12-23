@@ -242,7 +242,7 @@ pub(crate) struct FileIdentity {
 
 /// `externalExecutableIdentity`.
 pub(crate) fn file_identity(path: &Path) -> Option<FileIdentity> {
-    let target = std::fs::canonicalize(path).ok()?;
+    let target = tern_server_paths::canonicalize(path).ok()?;
     let info = std::fs::metadata(&target).ok()?;
     #[cfg(unix)]
     let (device, inode) = {
