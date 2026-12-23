@@ -1,0 +1,128 @@
+import { afterEach, expect, test, vi } from "vitest";
+import { ConnectionError, checkVersion } from "./auth";
+import { ORCHESTRATION_PROTOCOL_VERSION } from "./protocol/generated";
+import { ReconnectingRpc, RpcConnection } from "./rpc";
+import { fullShell, shellMethod } from "./shell";
+
+class TestSocket {
+	readyState = 1;
+	onopen?: () => void;
+	onclose?: () => void;
+	send = vi.fn();
+	close = vi.fn(() => this.onclose?.());
+}
+
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+});
+
+test("matches unary results and errors by ID across a batched frame", async () => {
+	const socket = new TestSocket();
+	const rpc = new RpcConnection(socket as unknown as WebSocket);
+	const first = rpc.call("server.getSettings", undefined);
+	const second = rpc.call("server.getConfig", undefined);
+	rpc.receive(
+		JSON.stringify([
+			{
+				_tag: "Exit",
+				requestId: "2",
+				exit: { _tag: "Success", value: { config: true } },
+			},
+			{
+				_tag: "Exit",
+				requestId: 1,
+				exit: { _tag: "Failure", cause: [{ _tag: "Fail" }] },
+			},
+		]),
+	);
+	await expect(second).resolves.toEqual({ config: true });
+	await expect(first).rejects.toMatchObject({ kind: "failed" });
+});
+
+test("reconnects with a fresh ticket and a typed shell subscription", async () => {
+	vi.useFakeTimers();
+	const sockets: TestSocket[] = [];
+	const url = vi.fn(async () => new URL("ws://localhost/ws"));
+	const state = vi.fn();
+	const client = new ReconnectingRpc(
+		url,
+		state,
+		(rpc) => {
+			rpc.subscribe(shellMethod, fullShell, vi.fn(), vi.fn());
+		},
+		() => {
+			const socket = new TestSocket();
+			sockets.push(socket);
+			return socket as unknown as WebSocket;
+		},
+	);
+	try {
+		await vi.advanceTimersByTimeAsync(0);
+		sockets[0].onopen?.();
+		sockets[0].onclose?.();
+		await vi.advanceTimersByTimeAsync(499);
+		expect(sockets).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(1);
+		sockets[1].onopen?.();
+		expect(url).toHaveBeenCalledTimes(2);
+		for (const socket of sockets) {
+			expect(JSON.parse(socket.send.mock.calls[0][0])).toMatchObject({
+				tag: shellMethod,
+				payload: { requestCompletionMarker: true },
+				headers: [],
+			});
+		}
+	} finally {
+		client.stop();
+	}
+});
+
+test("stopping during ticket refresh prevents a delayed connection", async () => {
+	let complete: ((url: URL) => void) | undefined;
+	const open = vi.fn();
+	const client = new ReconnectingRpc(
+		() =>
+			new Promise((resolve) => {
+				complete = resolve;
+			}),
+		vi.fn(),
+		vi.fn(),
+		open,
+	);
+	client.stop();
+	complete?.(new URL("ws://localhost/ws"));
+	await Promise.resolve();
+	expect(open).not.toHaveBeenCalled();
+});
+
+test("checks the server version and treats mismatch as a terminal result", async () => {
+	vi.useFakeTimers();
+	vi.stubGlobal("fetch", async () =>
+		Response.json({
+			environmentId: "fake",
+			orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION + 1,
+		}),
+	);
+	await expect(checkVersion(new AbortController().signal)).rejects.toEqual(
+		new ConnectionError("versionMismatch"),
+	);
+	const state = vi.fn();
+	const open = vi.fn();
+	const client = new ReconnectingRpc(
+		async (signal) => {
+			await checkVersion(signal);
+			return new URL("ws://localhost/ws");
+		},
+		state,
+		vi.fn(),
+		open,
+	);
+	try {
+		await vi.advanceTimersByTimeAsync(30000);
+		expect(state.mock.calls).toEqual([["connecting"], ["versionMismatch"]]);
+		expect(open).not.toHaveBeenCalled();
+	} finally {
+		client.stop();
+	}
+});
