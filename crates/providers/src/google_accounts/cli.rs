@@ -4,12 +4,12 @@
 //! `agy` uses `zalando/go-keyring`, which calls `/usr/bin/security` under
 //! service `gemini` and account `antigravity`. Reading it with
 //! `/usr/bin/security` shares the same trusted tool and avoids Keychain
-//! prompts. Parsing and watch state live in `tern_providers::google_accounts`.
+//! prompts.
 
 use std::fs;
 use std::path::PathBuf;
 
-use tern_providers::google_accounts::{self as logic, Identity};
+use super::{Identity, KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE, identity, token_file_path};
 
 #[cfg(target_os = "macos")]
 const SECURITY: &str = "/usr/bin/security";
@@ -31,9 +31,9 @@ impl Cli {
         let home = tern_core::dirs::home()?;
         let gemini_home = std::env::var_os("GEMINI_HOME");
         Some(Self {
-            token_file: logic::token_file_path(&home, gemini_home.as_deref()),
-            service: logic::KEYCHAIN_SERVICE.to_owned(),
-            account: logic::KEYCHAIN_ACCOUNT.to_owned(),
+            token_file: token_file_path(&home, gemini_home.as_deref()),
+            service: KEYCHAIN_SERVICE.to_owned(),
+            account: KEYCHAIN_ACCOUNT.to_owned(),
             keychain: scratch_keychain(),
         })
     }
@@ -42,12 +42,12 @@ impl Cli {
     /// from `agy`'s fallback token file.
     pub fn identity(&self) -> Option<Identity> {
         if let Some(raw) = self.keychain_raw()
-            && let Some(identity) = logic::identity(&raw)
+            && let Some(identity) = identity(&raw)
         {
             return Some(identity);
         }
         let raw = fs::read_to_string(&self.token_file).ok()?;
-        logic::identity(&raw)
+        identity(&raw)
     }
 
     #[cfg(target_os = "macos")]
@@ -117,9 +117,9 @@ mod tests {
     fn reads_identity_from_fallback_token_file() {
         let dir = std::env::temp_dir().join(format!("tern-google-cli-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let token_file = logic::token_file_path(&dir, None);
+        let token_file = token_file_path(&dir, None);
         fs::create_dir_all(token_file.parent().unwrap()).unwrap();
-        let encoded = logic::encode_keyring_value(
+        let encoded = crate::google_accounts::encode_keyring_value(
             r#"{"token":{"refresh_token":"1//test"},"id_token_email":"dev@example.com","tier_display_name":"Google AI Pro"}"#,
         );
         fs::write(&token_file, encoded).unwrap();

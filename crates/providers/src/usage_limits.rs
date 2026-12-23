@@ -486,6 +486,16 @@ pub fn checked(
     })
 }
 
+/// Whether any provider's limits were read under a minute ago, while
+/// [`checked`] counts the seconds since.
+pub fn checked_lately(providers: &[ServerProvider], now: Timestamp) -> bool {
+    providers
+        .iter()
+        .filter_map(|provider| provider.usage_limits.as_ref())
+        .filter_map(|limits| limits.checked_at.parse::<Timestamp>().ok())
+        .any(|at| now.as_second() - at.as_second() < MINUTE)
+}
+
 /// [`resets`] for now, in the system's time zone.
 pub fn resets_now(resets_at: &str, locale: Locale) -> Option<String> {
     resets(resets_at, Timestamp::now(), &TimeZone::system(), locale)

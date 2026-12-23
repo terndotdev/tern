@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tern_protocol::server::ServerProvider;
 use tern_providers::usage_access::{self, Ask, Source, Subject};
-use tern_providers::usage_limits;
+use tern_providers::{provider_settings, usage_limits};
 use tern_providers_view::limits::{self as view, Section};
 use tern_usage::limits::ResetStatus;
 
@@ -158,13 +158,7 @@ impl Workspace {
         else {
             return false;
         };
-        let now = Timestamp::now().as_second();
-        config
-            .providers
-            .iter()
-            .filter_map(|provider| provider.usage_limits.as_ref())
-            .filter_map(|limits| limits.checked_at.parse::<Timestamp>().ok())
-            .any(|at| now - at.as_second() < 60)
+        usage_limits::checked_lately(&config.providers, Timestamp::now())
     }
 
     /// Reads the limits again as their details come up, unless that was done
@@ -284,60 +278,27 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Whether any connected server on this Mac runs Google through the local
-    /// `agy` CLI, so the Keychain sign-in watch needs to poll.
-    pub(super) fn has_local_google_cli(&self) -> bool {
-        use tern_providers::provider_settings::{GoogleMode, google_mode};
-        self.servers.iter().any(|(key, server)| {
-            if !local_server::is_loopback(key.origin())
-                || server.status != ConnectionStatus::Connected
-            {
-                return false;
-            }
-            let Some(config) = server.config.as_ref() else {
-                return false;
-            };
-            config.providers.iter().any(|provider| {
-                provider.driver.as_deref() == Some(ANTIGRAVITY)
-                    && provider.enabled
-                    && google_mode(
-                        config
-                            .settings
-                            .provider_instances
-                            .get(&provider.instance_id),
-                        Some(provider),
-                    ) == GoogleMode::Existing
+    /// The connected servers on this Mac with the Google instances each runs
+    /// through the local `agy` CLI, whose sign-in is this Mac's.
+    fn local_google(&self) -> impl Iterator<Item = (&Server, &ServerProvider)> {
+        self.servers
+            .iter()
+            .filter(|(key, server)| {
+                local_server::is_loopback(key.origin())
+                    && server.status == ConnectionStatus::Connected
             })
-        })
+            .filter_map(|(_, server)| Some((server, server.config.as_ref()?)))
+            .flat_map(|(server, config)| {
+                provider_settings::local_google(config).map(move |provider| (server, provider))
+            })
     }
 
     /// The `agy` CLI on this Mac signed in or out, or to another Google
     /// account: recheck each enabled local-CLI Google instance on this Mac so
     /// its status and models update at once.
     fn google_sign_in_changed(&mut self, cx: &mut Context<Self>) {
-        use tern_providers::provider_settings::{GoogleMode, google_mode};
-        for (key, server) in self.servers.iter() {
-            if !local_server::is_loopback(key.origin())
-                || server.status != ConnectionStatus::Connected
-            {
-                continue;
-            }
-            let Some(config) = server.config.as_ref() else {
-                continue;
-            };
-            for provider in config.providers.iter().filter(|provider| {
-                provider.driver.as_deref() == Some(ANTIGRAVITY)
-                    && provider.enabled
-                    && google_mode(
-                        config
-                            .settings
-                            .provider_instances
-                            .get(&provider.instance_id),
-                        Some(provider),
-                    ) == GoogleMode::Existing
-            }) {
-                server.backend.recheck_sign_in(provider.instance_id.clone());
-            }
+        for (server, provider) in self.local_google() {
+            server.backend.recheck_sign_in(provider.instance_id.clone());
         }
         cx.notify();
     }
@@ -414,25 +375,8 @@ impl Workspace {
     }
 }
 
-/// For `TERN_DEBUG_USAGE_RESET_IN`: when the made-up Codex session resets,
-/// that many seconds after tern started.
-#[cfg(debug_assertions)]
-fn debug_reset() -> Option<String> {
-    static AT: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
-        let seconds: i64 = std::env::var("TERN_DEBUG_USAGE_RESET_IN")
-            .ok()?
-            .parse()
-            .ok()?;
-        let at = Timestamp::now().checked_add(jiff::SignedDuration::from_secs(seconds));
-        at.ok().map(|at| at.to_string())
-    });
-    AT.clone()
-}
-
 /// The driver of Claude Code providers.
 const CLAUDE: &str = "claudeAgent";
-/// The driver of Google (Antigravity) providers.
-const ANTIGRAVITY: &str = "antigravity";
 
 /// Looks every couple of seconds, off the UI thread, at the account the
 /// folder Claude runs with is signed in to, and at the default home's, and
@@ -505,16 +449,16 @@ pub(super) fn watch_claude_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
 /// while a connected local server has Google on in local CLI mode, and tells
 /// the workspace when the signed-in Google account changes.
 pub(super) fn watch_google_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
-    use tern_providers::google_accounts::{self, SignInWatch};
+    use tern_providers::google_accounts::{self, Cli, SignInWatch};
     cx.spawn(async move |this, cx| {
-        let Some(cli) = crate::google_accounts::Cli::here() else {
+        let Some(cli) = Cli::here() else {
             return;
         };
         let mut watch = SignInWatch::default();
         loop {
             cx.background_executor().timer(google_accounts::POLL).await;
             let active = this
-                .read_with(cx, |this, _| this.has_local_google_cli())
+                .read_with(cx, |this, _| this.local_google().next().is_some())
                 .unwrap_or(false);
             if !active {
                 continue;
@@ -538,138 +482,6 @@ pub(super) fn watch_google_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
             }
         }
     })
-}
-
-/// For a debug build run with `TERN_DEBUG_USAGE_LIMITS` set: providers with
-/// made-up limits, so the bar can be seen without reading a real account.
-/// Each takes the place of the server's provider of its driver, if there is
-/// one, so no provider shows twice. Their instance ids name nothing on the
-/// server, so a refresh or a reset of them changes nothing there. Set to
-/// `several`, Claude and Codex each have a second account, with emails and
-/// plans, for the Usage page's pools, and Antigravity waits for the user to
-/// allow usage access instead of showing its model groups. With
-/// `TERN_DEBUG_USAGE_RESET_IN` set to a number of seconds, Codex's session
-/// resets that long after tern started, to see the bar refresh at a reset.
-#[cfg(debug_assertions)]
-pub(super) fn add_debug_limits(providers: &mut Vec<ServerProvider>) {
-    let Some(mode) = std::env::var_os("TERN_DEBUG_USAGE_LIMITS") else {
-        return;
-    };
-    let several = mode == "several";
-    let now = Timestamp::now();
-    let at = |minutes: i64| {
-        now.checked_add(jiff::SignedDuration::from_mins(minutes))
-            .unwrap_or(now)
-            .to_string()
-    };
-    let checked = at(-3);
-    let base = |id: &str, name: &str, driver: &str| {
-        serde_json::json!({
-            "instanceId": id, "driver": driver, "displayName": name,
-            "enabled": true, "installed": true, "status": "ready",
-            "auth": { "status": "authenticated" }, "models": [],
-        })
-    };
-    let mut claude = base("debug-claude", "Claude", "claudeAgent");
-    claude["usageLimits"] = serde_json::json!({
-        "checkedAt": checked,
-        "windows": [
-            { "id": "seven_day_fable", "kind": "weekly", "label": "Weekly · Fable",
-              "usedPercent": 12, "resetsAt": at(3 * 24 * 60 + 200), "windowDurationMins": 10080 },
-            { "id": "seven_day", "kind": "weekly", "label": "Weekly", "usedPercent": 41,
-              "resetsAt": at(3 * 24 * 60 + 200), "windowDurationMins": 10080 },
-            { "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 28.4,
-              "resetsAt": at(130), "windowDurationMins": 300 },
-        ],
-    });
-    let mut codex = base("debug-codex", "Codex", "codex");
-    codex["usageLimits"] = serde_json::json!({
-        "checkedAt": checked,
-        "windows": [
-            { "id": "primary", "kind": "session", "label": "Session", "usedPercent": 95,
-              "resetsAt": debug_reset().unwrap_or_else(|| at(42)), "windowDurationMins": 300 },
-            { "id": "secondary", "kind": "weekly", "label": "Weekly", "usedPercent": 63,
-              "resetsAt": at(9 * 24 * 60), "windowDurationMins": 10080 },
-        ],
-        "resetCredits": { "availableCount": 1, "nextExpiresAt": at(4 * 24 * 60 + 90) },
-        "externalUsage": { "label": "Usage dashboard", "url": "https://example.com/usage" },
-    });
-    let mut antigravity = base("debug-antigravity", "Antigravity", "antigravity");
-    antigravity["usageLimits"] = serde_json::json!({
-        "checkedAt": checked,
-        "windows": [
-            { "id": "gemini_pro_5h", "kind": "session", "label": "Session · Gemini Pro",
-              "usedPercent": 48, "resetsAt": at(165), "windowDurationMins": 300 },
-            { "id": "gemini_pro_weekly", "kind": "weekly", "label": "Weekly · Gemini Pro",
-              "usedPercent": 82, "resetsAt": at(4 * 24 * 60 + 180), "windowDurationMins": 10080 },
-            { "id": "gemini_flash_5h", "kind": "session", "label": "Session · Gemini Flash",
-              "usedPercent": 15, "resetsAt": at(250), "windowDurationMins": 300 },
-        ],
-    });
-    let mut grok = base("debug-grok", "Grok", "grok");
-    grok["auth"] = serde_json::json!({ "status": "unauthenticated" });
-    let mut more = Vec::new();
-    if several {
-        claude["auth"] = serde_json::json!({ "status": "authenticated",
-            "label": "Claude Max Subscription", "email": "opal@example.com" });
-        codex["auth"] = serde_json::json!({ "status": "authenticated",
-            "label": "ChatGPT Pro 200 Subscription", "email": "river@example.com" });
-        codex["usageLimits"]["externalUsage"] = serde_json::json!({
-            "label": "ChatGPT", "url": "https://chatgpt.com/#settings/Usage" });
-        let mut side = base("debug-claude-side", "Claude (side)", "claudeAgent");
-        side["auth"] = serde_json::json!({ "status": "authenticated",
-            "label": "Claude Pro Subscription", "email": "side@example.org" });
-        side["usageLimits"] = serde_json::json!({
-            "checkedAt": checked,
-            "windows": [
-                { "id": "seven_day", "kind": "weekly", "label": "Weekly", "usedPercent": 100,
-                  "resetsAt": at(26 * 60), "windowDurationMins": 10080 },
-                { "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 10,
-                  "resetsAt": at(40), "windowDurationMins": 300 },
-            ],
-        });
-        let mut team = base("debug-codex-team", "Codex (team)", "codex");
-        team["auth"] = serde_json::json!({ "status": "authenticated",
-            "label": "ChatGPT Plus Subscription", "email": "team@example.org" });
-        team["usageLimits"] = serde_json::json!({
-            "checkedAt": checked,
-            "windows": [
-                { "id": "primary", "kind": "session", "label": "Session", "usedPercent": 22,
-                  "resetsAt": at(180), "windowDurationMins": 300 },
-                { "id": "secondary", "kind": "weekly", "label": "Weekly", "usedPercent": 35,
-                  "resetsAt": at(2 * 24 * 60), "windowDurationMins": 10080 },
-            ],
-            "resetCredits": { "availableCount": 2, "nextExpiresAt": at(6 * 24 * 60),
-                "options": [
-                    { "creditId": "session", "label": "Session", "availableCount": 1,
-                      "description": "Empties the session window." },
-                    { "creditId": "weekly", "label": "Weekly", "availableCount": 1,
-                      "description": "Empties the weekly window.", "expiresAt": at(6 * 24 * 60) },
-                ] },
-            "externalUsage": { "label": "ChatGPT", "url": "https://chatgpt.com/#settings/Usage" },
-        });
-        antigravity["usageLimits"] = serde_json::json!({
-            "checkedAt": checked, "windows": [], "needsUsageAccess": true,
-        });
-        more = vec![side, team];
-    }
-    providers.retain(|provider| !provider.instance_id.starts_with("debug-"));
-    for made_up in [claude, codex, antigravity, grok]
-        .into_iter()
-        .filter_map(|provider| serde_json::from_value::<ServerProvider>(provider).ok())
-    {
-        match providers
-            .iter()
-            .position(|provider| provider.driver == made_up.driver)
-        {
-            Some(index) => providers[index] = made_up,
-            None => providers.push(made_up),
-        }
-    }
-    providers.extend(
-        more.into_iter()
-            .filter_map(|provider| serde_json::from_value::<ServerProvider>(provider).ok()),
-    );
 }
 
 /// A prompt belongs to one instance on one live connection.

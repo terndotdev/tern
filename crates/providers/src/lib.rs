@@ -22,6 +22,8 @@ pub mod claude_usage;
 pub mod claude_warning;
 pub mod custom_hooks;
 pub mod custom_skills;
+#[cfg(debug_assertions)]
+pub mod debug_limits;
 pub mod google_accounts;
 pub mod model_options;
 pub mod model_picker;
