@@ -45,6 +45,7 @@ tern-server-claude.workspace = true
 tern-server-codex.workspace = true
 tern-server-command-output.workspace = true
 tern-server-files.workspace = true
+tern-server-paths.workspace = true
 tern-server-mcp.workspace = true
 tern-server-agent-tools.workspace = true
 tern-server-projection.workspace = true
@@ -70,6 +71,10 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 # Clears the signal mask a parent hands over, so SIGTERM and SIGINT reach it.
 nix = { version = "0.32", default-features = false, features = ["signal", "user"] }
+
+[target.'cfg(windows)'.dependencies]
+# Which program opens folders.
+windows-registry = "0.6"
 
 [dev-dependencies]
 flate2 = "1"

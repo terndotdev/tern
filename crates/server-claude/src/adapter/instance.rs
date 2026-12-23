@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 use tern_server_files::{json as lenient, node};
+use tern_server_paths::programs;
 use tern_server_provider::instance_environment::merge_instance_environment;
 
 use crate::query::options::InstanceSettings;
@@ -42,7 +43,7 @@ const ENTRYPOINT: &str = "tern";
 pub struct Settings {
     pub enabled: bool,
     /// `binaryPath` with a leading `~` expanded, or the `claude` [`binary::lookup`] found when
-    /// the user set none.
+    /// the user set none, as the Claude Agent SDK starts it ([`binary::executable`]).
     pub binary_path: String,
     pub home_path: String,
     pub launch_args: String,
@@ -90,14 +91,14 @@ pub fn resolve(
     }
     let text = |key: &str| config[key].as_str().unwrap_or_default().to_owned();
     let trimmed = |key: &str| text(key).trim().to_owned();
-    let home = host.get("HOME").cloned().unwrap_or_default();
+    let home = programs::home(host).unwrap_or_default().to_owned();
     let binary = trimmed("binaryPath");
-    let settings = Settings {
+    let mut settings = Settings {
         enabled: config["enabled"].as_bool().unwrap_or(true),
         binary_path: if binary::is_default(&binary) {
             binary::lookup(
                 host.get("PATH").map(String::as_str),
-                native_home(host),
+                &home,
                 binary::runnable,
             )
         } else {
@@ -112,6 +113,7 @@ pub fn resolve(
             .unwrap_or_else(|| json!([])),
     };
     let base = process_environment(&settings, &entry["environment"], host);
+    settings.binary_path = binary::executable(settings.binary_path, &base);
     let environment = claude_environment(&settings, base, &home);
     let config_dir = environment.get("CLAUDE_CONFIG_DIR").map(String::as_str);
     let claude_home = home_path(&settings.home_path, config_dir, &home);
@@ -131,14 +133,6 @@ pub fn resolve(
         claude_home,
         custom_home,
     })
-}
-
-/// The home folder Anthropic's installer puts `claude` under: `HOME`, else on Windows
-/// `USERPROFILE`.
-pub fn native_home(host: &HashMap<String, String>) -> &str {
-    host.get("HOME")
-        .or_else(|| host.get("USERPROFILE").filter(|_| cfg!(windows)))
-        .map_or("", String::as_str)
 }
 
 /// `mergeClaudeProcessEnvironment`: the host's environment without what ties a `claude` to a
@@ -162,8 +156,8 @@ fn process_environment(
     if !settings.enabled {
         return environment;
     }
-    let home = environment.get("HOME").cloned().unwrap_or_default();
-    let config_dir = config_dir(settings, &environment, &home);
+    let home = programs::home(&environment).unwrap_or_default();
+    let config_dir = config_dir(settings, &environment, home);
     if let Some(entrypoint) =
         settings_env_text(&config_dir, "CLAUDE_CODE_ENTRYPOINT").filter(|value| !value.is_empty())
     {
@@ -204,23 +198,32 @@ fn config_dir(settings: &Settings, environment: &HashMap<String, String>, home: 
     }
 }
 
-/// Where Claude Code's managed settings live on this platform (`claudeManagedDirectory`).
-fn managed_directory() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "/Library/Application Support/ClaudeCode"
+/// Claude Code's managed settings on this platform, the lowest precedence first
+/// (`claudeManagedSettingsPaths`).
+fn managed_settings() -> Vec<String> {
+    let folders = if cfg!(target_os = "macos") {
+        vec!["/Library/Application Support/ClaudeCode".to_owned()]
+    } else if cfg!(windows) {
+        ["ProgramData", "ProgramFiles"]
+            .into_iter()
+            .filter_map(|name| std::env::var(name).ok().filter(|folder| !folder.is_empty()))
+            .map(|folder| node::join(&[&folder, "ClaudeCode"]))
+            .collect()
     } else {
-        "/etc/claude-code"
-    }
+        vec!["/etc/claude-code".to_owned()]
+    };
+    folders
+        .iter()
+        .map(|folder| node::join(&[folder, "managed-settings.json"]))
+        .collect()
 }
 
 /// `readClaudeSettingsEnv(config, undefined, environment)[name]`: the user's settings in
 /// `config_dir`, then the managed ones, a later file's value winning. A file whose `env` has a
 /// value of the wrong type is skipped whole, as upstream's decoder refuses it.
 pub fn settings_env_text(config_dir: &str, name: &str) -> Option<String> {
-    let files = [
-        node::join(&[config_dir, "settings.json"]),
-        node::join(&[managed_directory(), "managed-settings.json"]),
-    ];
+    let files =
+        std::iter::once(node::join(&[config_dir, "settings.json"])).chain(managed_settings());
     let mut found = None;
     for file in files {
         let Some(env) = std::fs::read_to_string(&file)

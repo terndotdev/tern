@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::Value;
-use tern_server_acp_antigravity::local::resolve_command_path;
+use tern_server_paths::programs;
 
 use crate::manifest::Manifest;
 
@@ -497,7 +497,7 @@ pub(crate) fn is_release_id(id: &str) -> bool {
 fn candidates(command: &str, environment: &HashMap<String, String>) -> Vec<PathBuf> {
     let absolute = |path: PathBuf| std::path::absolute(&path).unwrap_or(path);
     if command.contains('/') || command.contains('\\') {
-        return resolve_command_path(command, environment)
+        return programs::find(command, environment)
             .map(absolute)
             .into_iter()
             .collect();
@@ -509,7 +509,7 @@ fn candidates(command: &str, environment: &HashMap<String, String>) -> Vec<PathB
         .filter_map(|entry| {
             let mut single = environment.clone();
             single.insert("PATH".into(), entry.to_owned());
-            resolve_command_path(command, &single).map(absolute)
+            programs::find(command, &single).map(absolute)
         })
         .collect()
 }

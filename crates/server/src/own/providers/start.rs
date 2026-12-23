@@ -5,7 +5,6 @@ use std::sync::{Arc, Weak};
 
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
-use tern_server_acp_antigravity::local::resolve_command_path;
 use tern_server_acp_antigravity::profile::BrowserHelper;
 use tern_server_claude::homes::Homes;
 use tern_server_claude::pipe::{
@@ -14,6 +13,7 @@ use tern_server_claude::pipe::{
 };
 use tern_server_codex::provider::chatgpt::MODELS_URL;
 use tern_server_codex::provider::oauth::Endpoints;
+use tern_server_paths::programs;
 use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_provider::{custom_hooks, custom_skills};
 use tern_server_providers::auth::{AuthService, Sessions, SessionsError};
@@ -127,7 +127,7 @@ impl Providers {
             claude_sdk::registry(&std::env::vars().collect()),
             claude.clone(),
         );
-        let resolve: Resolve = Arc::new(resolve_command_path);
+        let resolve: Resolve = Arc::new(programs::find);
         let installation = Installation::new(
             registry.clone(),
             vec![

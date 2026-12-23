@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{BoxStream, StreamExt};
 use serde_json::{Value, json};
+use tern_server_paths::programs;
 use tern_server_provider::semver;
 use tokio::sync::watch;
 
@@ -877,10 +878,8 @@ async fn validate_with_acp(
         gcp_project: String::new(),
         gcp_location: String::new(),
     };
-    let home = environment
-        .get("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| profile_directory.path().to_path_buf());
+    let home = programs::home(environment)
+        .map_or_else(|| profile_directory.path().to_path_buf(), PathBuf::from);
     let profile = prepare_profile(ProfileInput {
         profile_directory: profile_directory.path(),
         base_env: environment,

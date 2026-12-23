@@ -135,24 +135,46 @@ pub fn remove_folder(name: &str) -> Result<(), AccountError> {
     }
 }
 
+/// `binary auth logout`, with `binary` found through the user's login shell,
+/// as the server's terminal finds it.
+#[cfg(unix)]
+fn logout_by_name(binary: &str) -> Command {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+    let mut command = Command::new(shell);
+    command.args(["-l", "-c", r#"exec "$0" auth logout"#, binary]);
+    command
+}
+
+/// `binary auth logout`, with `binary` found on `PATH`, npm's `claude.cmd`
+/// too, or where Anthropic's installer puts it.
+#[cfg(windows)]
+fn logout_by_name(binary: &str) -> Command {
+    use tern_core::cli;
+
+    let path = std::env::var("PATH").ok();
+    let installed = dirs::home().map(|home| home.join(".local").join("bin").join("claude.exe"));
+    let found = cli::candidates(binary, None, path.as_deref(), None, installed)
+        .into_iter()
+        .find(|candidate| cli::is_executable(candidate));
+    let mut command = Command::new(found.unwrap_or_else(|| binary.into()));
+    command.args(["auth", "logout"]);
+    command
+}
+
 /// How long `claude auth logout` may take before tern stops it.
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Signs folder `folder` out with Claude Code's own `claude auth logout`,
 /// with `binary`, the path the user set or `claude` on their `PATH`, so
-/// Claude Code removes the sign-in it keeps. A bare name is found through
-/// the user's login shell, as the server's terminal finds it. It counts as
-/// done once the folder's `.claude.json` names no account.
+/// Claude Code removes the sign-in it keeps. It counts as done once the
+/// folder's `.claude.json` names no account.
 pub fn logout(folder: &Path, binary: &str) -> Result<(), AccountError> {
-    let mut command = if binary.contains('/') {
+    let mut command = if binary.contains(std::path::is_separator) {
         let mut command = Command::new(folders::expand(binary, &home()?));
         command.args(["auth", "logout"]);
         command
     } else {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
-        let mut command = Command::new(shell);
-        command.args(["-l", "-c", r#"exec "$0" auth logout"#, binary]);
-        command
+        logout_by_name(binary)
     };
     command
         .env("CLAUDE_CONFIG_DIR", folder)

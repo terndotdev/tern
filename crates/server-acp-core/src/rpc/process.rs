@@ -8,6 +8,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tern_server_paths::programs;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, watch};
@@ -59,7 +60,11 @@ impl AgentProcess {
         spawn: &Spawn,
         mut on_stderr: Option<StderrHandler>,
     ) -> Result<(Self, ChildStdin, ChildStdout), AcpError> {
-        let mut command = Command::new(&spawn.command);
+        let program = match &spawn.env {
+            Some(env) => programs::executable(&spawn.command, env),
+            None => programs::executable(&spawn.command, &programs::process_environment()),
+        };
+        let mut command = Command::new(program);
         command
             .args(&spawn.args)
             .stdin(Stdio::piped())

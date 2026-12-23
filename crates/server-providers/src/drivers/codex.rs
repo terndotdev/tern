@@ -35,6 +35,7 @@ use tern_server_codex::provider::oauth::{ChatGptAuth, Endpoints};
 use tern_server_codex::provider::settings::{HomeLayout, Settings};
 use tern_server_codex::provider::status::Identity;
 use tern_server_codex::{ExistingSpawn, ManagedSpawn, managed_token};
+use tern_server_paths::programs;
 use tern_server_provider::custom_skills;
 use tern_server_provider::instance_environment::merge_instance_environment;
 
@@ -97,10 +98,7 @@ impl Shared {
                 supported,
             ));
             let environment = (host.environment)();
-            let home_dir = environment
-                .get("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_default();
+            let home_dir = PathBuf::from(programs::home(&environment).unwrap_or_default());
             let shared = self.me.clone();
             let access: Access = Arc::new(move |instance, grant| {
                 let shared = shared.clone();
@@ -516,10 +514,7 @@ impl Driver for CodexDriver {
             };
             if settings.managed {
                 let environment = merge_instance_environment(&input.environment, &host_environment);
-                let home_dir = environment
-                    .get("HOME")
-                    .map(PathBuf::from)
-                    .unwrap_or_default();
+                let home_dir = PathBuf::from(programs::home(&environment).unwrap_or_default());
                 let layout = HomeLayout::managed(
                     &host.state_dir,
                     &input.instance_id,

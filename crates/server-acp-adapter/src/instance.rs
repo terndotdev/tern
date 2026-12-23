@@ -110,6 +110,7 @@ fn custom_model_slugs(value: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tern_server_paths::testing::local;
 
     use super::*;
 
@@ -120,25 +121,31 @@ mod tests {
         })
     }
 
+    /// A program that is there on every OS: this test's own.
+    fn program() -> String {
+        let program = std::env::current_exe().unwrap();
+        program.to_str().unwrap().to_owned()
+    }
+
     fn host() -> HashMap<String, String> {
         HashMap::from([
-            ("HOME".to_owned(), "/home/me".to_owned()),
+            ("HOME".to_owned(), local("/home/me")),
             ("PATH".to_owned(), "/bin".to_owned()),
         ])
     }
 
     #[test]
     fn a_local_absolute_command_runs_in_rust() {
-        let instance = generic_local_instance(&entry("/bin/sh", json!(["agent.ts"])), &host())
+        let instance = generic_local_instance(&entry(&program(), json!(["agent.ts"])), &host())
             .expect("generic");
-        assert_eq!(instance.command, PathBuf::from("/bin/sh"));
+        assert_eq!(instance.command, PathBuf::from(program()));
         assert_eq!(instance.args, ["agent.ts"]);
         assert_eq!(instance.env["PATH"], "/bin");
     }
 
     #[test]
     fn registry_agents_and_relative_commands_do_not_run() {
-        let mut registry = entry("/bin/sh", json!([]));
+        let mut registry = entry(&program(), json!([]));
         registry["config"]["source"] = json!("registry");
         assert!(generic_local_instance(&registry, &host()).is_none());
         assert_eq!(refusal(&registry), Some(REGISTRY_AGENT));
@@ -147,14 +154,14 @@ mod tests {
         assert_eq!(refusal(&relative), Some(UNSUPPORTED_COMMAND));
         assert!(refusal_advice(&relative).contains("Settings, Providers"));
         // A command upstream gives a flavor of its own runs on the generic one.
-        let command_code = entry("/bin/sh", json!(["/x/node_modules/command-code/bin.js"]));
+        let command_code = entry(&program(), json!(["/x/node_modules/command-code/bin.js"]));
         assert!(generic_local_instance(&command_code, &host()).is_some());
         assert_eq!(refusal(&command_code), None);
     }
 
     #[test]
     fn the_instances_variables_go_over_the_hosts() {
-        let mut configured = entry("/bin/sh", json!([]));
+        let mut configured = entry(&program(), json!([]));
         configured["environment"] = json!([
             { "name": "CODEX_HOME", "value": "~/codex" },
             { "name": "PATH", "value": "/opt/bin" },
@@ -163,7 +170,7 @@ mod tests {
         configured["config"]["customModels"] = json!([" a ", { "slug": "b" }, "a", ""]);
         configured["config"]["authMethodId"] = json!("token");
         let instance = generic_local_instance(&configured, &host()).unwrap();
-        assert_eq!(instance.env["CODEX_HOME"], "/home/me/codex");
+        assert_eq!(instance.env["CODEX_HOME"], local("/home/me/codex"));
         assert_eq!(instance.env["PATH"], "/opt/bin");
         assert!(!instance.env.contains_key("SECRET"));
         assert_eq!(instance.custom_models, ["a", "b"]);

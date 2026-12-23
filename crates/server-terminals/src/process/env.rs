@@ -160,7 +160,9 @@ pub fn create_spawn_env(
 }
 
 pub fn current_base_env() -> BTreeMap<String, String> {
-    std::env::vars().collect()
+    tern_server_paths::programs::process_environment()
+        .into_iter()
+        .collect()
 }
 
 pub fn home_directory(base_env: &BTreeMap<String, String>) -> PathBuf {

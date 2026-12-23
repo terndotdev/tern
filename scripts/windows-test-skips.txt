@@ -6,23 +6,6 @@
 # Add a line only for a test whose feature Windows lacks yet, never to hide
 # a failure in something Windows already does.
 
-# Commands are looked for in POSIX places (/usr/bin, /opt/homebrew, ~/.nvm)
-# and test paths are POSIX, so the lists and the absolute path checks differ
-# on Windows. (#1219)
-binary_id(tern-providers) & test(=provider_settings::tests::a_path_is_checked_before_the_server_runs_it)
-binary_id(tern-server) & test(=own::editors::tests::a_payload_is_trimmed_and_its_home_expanded)
-binary_id(tern-server) & test(=own::editors::tests::an_editor_is_available_when_its_command_is_on_path)
-binary_id(tern-server) & test(=own::editors::tests::cursor_keeps_its_base_arguments)
-binary_id(tern-server) & test(=own::editors::tests::finder_shows_a_file_and_waits_to_hear_it_could)
-binary_id(tern-server) & test(=own::editors::tests::on_macos_an_app_bundle_stands_in_for_a_missing_command)
-binary_id(tern-server) & test(=own::editors::tests::on_macos_zed_s_bundle_wins_over_a_zed_on_path)
-binary_id(tern-server) & test(=own::editors::tests::the_file_manager_needs_a_linux_desktop_session)
-binary_id(tern-server) & test(=own::editors::tests::zed_opens_a_path_that_could_be_a_position_as_it_is)
-binary_id(tern-server-acp-adapter) & test(/^instance::tests::/)
-binary_id(tern-server-providers) & test(=drivers::acp_registry::tests::only_a_local_agent_at_a_plain_absolute_command_runs)
-binary_id(tern-server-acp-antigravity) & test(=profile::tests::a_helper_path_python_would_split_is_refused)
-binary_id(tern-server-acp-antigravity) & test(=profile::tests::agy_runs_without_inherited_credentials_and_with_the_profiles_helper)
-
 # The tests run stand-in programs as POSIX scripts or /bin/sleep and stop them
 # with signals, which Windows cannot run, and managed Codex, which tern
 # installs itself, is not offered there yet. (#1219)

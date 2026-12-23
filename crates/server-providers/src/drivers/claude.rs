@@ -38,6 +38,7 @@ use tern_server_claude::homes::Homes;
 use tern_server_claude::model::ModelCatalog;
 use tern_server_claude::pipe::ClaudeSdk;
 use tern_server_claude::usage::limits::ScopedLimitNames;
+use tern_server_paths::programs;
 
 use crate::driver::{CreateInput, Driver, Host, Instance, Metadata, UsageAccess};
 use crate::snapshot::{Check, ManagedSnapshot, UsageProbe};
@@ -283,7 +284,8 @@ impl Instance for ClaudeInstance {
         let host = (self.shared.host.environment)();
         claude_instance::binary::installed_since(
             &self.shared.settings.settings.binary_path,
-            claude_instance::native_home(&host),
+            programs::home(&host).unwrap_or_default(),
+            &host,
         )
     }
 

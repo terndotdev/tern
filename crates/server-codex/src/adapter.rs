@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tern_server_bridge::codec::RpcError;
+use tern_server_paths::programs;
 use tern_server_provider::adapter::{Answer, Opened, SessionRuntime};
 use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_provider::{AdapterError, EventSink, ProviderAdapter};
@@ -610,7 +611,7 @@ fn spawn_command(
     cwd: &str,
     managed: bool,
 ) -> Result<Command, AdapterError> {
-    let mut command = Command::new(binary);
+    let mut command = Command::new(programs::executable(binary, environment));
     command
         .args(args)
         .current_dir(cwd)

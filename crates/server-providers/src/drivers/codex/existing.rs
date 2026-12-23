@@ -11,6 +11,7 @@ use tern_server_codex::provider::helper::{Helper, Identity as HelperIdentity};
 use tern_server_codex::provider::launch::{self, Existing as Resolved};
 use tern_server_codex::provider::probe::{self, Discovery, Launch};
 use tern_server_codex::provider::status::{self, CheckInput, Identity};
+use tern_server_paths::programs;
 use tern_server_provider::custom_skills;
 
 use super::{catalog, reset};
@@ -97,12 +98,8 @@ impl Existing {
             &self.host.server_version,
         )
         .await;
-        let home_dir = self
-            .resolved
-            .environment
-            .get("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
+        let home_dir =
+            PathBuf::from(programs::home(&self.resolved.environment).unwrap_or_default());
         let codex_home = self.resolved.home_path.as_deref().map(|home| {
             tern_server_provider::instance_environment::expand_home_path(home, &home_dir)
         });

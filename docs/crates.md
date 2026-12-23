@@ -137,7 +137,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-server-projection-model` | Server, feature, pure | The read model's decisions without I/O: a shell row turned into the thread or project shell, the rows a read of thread shells needs, what the shell stream reads, resumes and stops for with its items for the events it follows, what project enrichment keeps of its lookups, thread search's folding, tokens, grading, snippets and ranking, a message's composer context, the usage-limit recovery a thread arms and the candidate a query's row names, a pull request link's key, one turn item as `getTurnItem` sends it, a project's repository identity as git's and ssh's output name it, the events a V1 message becomes when its transcript is imported, which turn items a thread shows of its own and of its fork source, a thread's timeline index with its history's pages and cursors, a bounded snapshot's window and the history route's page, the records and timeline page the agent tools read, what the wire leaves out of a thread's records and keeps of a tool's output, a thread's stored events as its stream sends them, and what a thread's subscription reads, replays and fails with. |
 | `tern-server-store` | Server, core | What the server keeps on disk: own mode's database, the snapshot the reads take, its baseline and migration ledger, the maintenance in the background with the purge of swept and deleted threads, the secret store and the settings file. |
 | `tern-server-wire` | Server, core | The Effect RPC envelope on `/ws`, Effect Schema, Base64Url, an RPC's answer, and JavaScript's time, URI and terminal-text rules, as upstream writes them, and the body of an HTTP answer. |
-| `tern-server-paths` | Server, core | Paths as Node's `path` reads them on the OS the server runs on (`path.posix` and `path.win32`, both tested on every OS), a real path without Windows' `\\?\` (`canonicalize`), and making, telling and removing links on disk, which on Windows are junctions and hard links where a symlink needs Developer Mode (`links`). |
+| `tern-server-paths` | Server, core | Paths as Node's `path` reads them on the OS the server runs on (`path.posix` and `path.win32`, both tested on every OS), a real path without Windows' `\\?\` (`canonicalize`), and making, telling and removing links on disk, which on Windows are junctions and hard links where a symlink needs Developer Mode (`links`), and finding a program on `PATH` as each OS names one, with the environment and the home folder it starts with (`programs`). |
 | `tern-server-files` | Server, core | The stateless reads of the disk: host resources, browsing, project file reads and search, and a folder's Git refs; and the folder copy the server's repairs of a copied database use. |
 | `tern-server-bridge` | Server, core | The JSON-RPC codec, peer and Node process handling that the Claude SDK pipe, Codex's app-server client and the ACP client use. It keeps the provider bridge's name. |
 | `tern-server-provider` | Server, core | The adapter seam: the provider adapter and session runtime traits, their events and errors, the id allocator (from `tern-server-ids`), the runtime request flow, how tool calls read (`tool_activity`, `tern_mcp_tools`, `tool_output`, `text_diff` and the rest), provider failures (`failure`), the notice of finished background work (`notification`), upstream's tagged adapter errors and the entities' schemas every Rust adapter reports with (`adapter_error`, `schema`), an instance's environment (`instance_environment`), and the instance-to-adapter registry, whose adapter for a driver tern does not run refuses every operation. |
@@ -212,8 +212,10 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-server-thread-runs-model` | `tern-server-thread-commands-model`, `tern-server-projection-model` |
 | | `tern-server-thread-commands-model` | `tern-server-thread-plan-model`, `tern-server-projection-model` |
 | | `tern-server-thread-plan-model` | `tern-server-projection-model` |
-| | `tern-server-text-generation` | `tern-server-store`, `tern-server-assets` |
-| | `tern-server-vcs` | `tern-server-files`, `tern-server-store`, `tern-server-projection`, `tern-server-projection-model`, `tern-server-ids`, `tern-server-text-generation`, `tern-server-paths` (dev) |
+| | `tern-server-text-generation` | `tern-server-store`, `tern-server-assets`, `tern-server-paths` |
+| | `tern-server-terminals` | `tern-server-paths`, `tern-server-store` |
+| | `tern-server-devices` | `tern-server-paths`, `tern-server-store` |
+| | `tern-server-vcs` | `tern-server-files`, `tern-server-store`, `tern-server-projection`, `tern-server-projection-model`, `tern-server-ids`, `tern-server-paths`, `tern-server-text-generation` |
 | | `tern-server-mcp` | `tern-server-store` |
 | | `tern-server-agent-tools` | `tern-server-mcp`, `tern-server-threads`, `tern-server-projection`, `tern-server-vcs`, `tern-server-files`, `tern-server-assets`, `tern-server-devices`, `tern-server-scheduled`, `tern-server-paths` (dev) |
 | | `tern-server-assets` | `tern-server-files`, `tern-server-store`, `tern-server-paths` (dev) |
@@ -221,9 +223,9 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-server-command-output` | `tern-server-store` |
 | | `tern-server-projection` | `tern-server-files`, `tern-server-store`, `tern-server-projection-model` |
 | | `tern-server-projection-model` | |
-| | `tern-server-acp-adapter` | `tern-server-acp-core`, `tern-server-bridge`, `tern-server-provider`, `tern-server-acp-antigravity` (dev) |
+| | `tern-server-acp-adapter` | `tern-server-acp-core`, `tern-server-bridge`, `tern-server-provider`, `tern-server-acp-antigravity` (dev), `tern-server-paths` (dev) |
 | | `tern-server-acp-antigravity` | `tern-server-acp-core`, `tern-server-paths`, `tern-server-provider` |
-| | `tern-server-claude` | `tern-server-bridge`, `tern-server-files`, `tern-server-provider`, `tern-server-wire`, `tern-server-paths` (dev) |
+| | `tern-server-claude` | `tern-server-bridge`, `tern-server-files`, `tern-server-paths`, `tern-server-provider`, `tern-server-wire` |
 | | `tern-server-codex` | `tern-server-bridge`, `tern-server-paths`, `tern-server-provider`, `tern-server-store`, `tern-server-wire` |
 | | `tern-server-providers` | `tern-server-acp-adapter`, `tern-server-acp-antigravity`, `tern-server-acp-core`, `tern-server-bridge`, `tern-server-claude`, `tern-server-codex`, `tern-server-paths`, `tern-server-provider`, `tern-server-store`, `tern-server-text-generation`, `tern-server-wire` |
 | | `tern-server-usage` | `tern-server-paths`, `tern-server-provider` |

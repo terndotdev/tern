@@ -2,12 +2,14 @@
 //! its input written while its output is read, and killed when it outlives its time or when
 //! the caller stops waiting (a cancelled request drops the future).
 
+use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
+use tern_server_paths::programs;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
@@ -42,15 +44,16 @@ pub(crate) enum Failure {
 
 /// Runs `spec` to its end, or kills it after `timeout`.
 pub(crate) async fn run(spec: Spec<'_>, timeout: Duration) -> Result<Finished, Failure> {
-    let mut command = Command::new(spec.program);
+    let env: HashMap<String, String> = spec
+        .env
+        .iter()
+        .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+        .collect();
+    let mut command = Command::new(programs::executable(spec.program, &env));
     command
         .args(spec.args)
         .env_clear()
-        .envs(
-            spec.env
-                .iter()
-                .filter_map(|(key, value)| Some((key, value.as_str()?))),
-        )
+        .envs(env)
         .current_dir(spec.cwd)
         .stdin(if spec.stdin.is_some() {
             Stdio::piped()
