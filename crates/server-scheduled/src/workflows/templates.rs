@@ -4,6 +4,7 @@
 //! goes on, so the plan of a version that shipped never changes: a change to its steps, to what
 //! they read or to where they lead is a new version, beside the one its runs still follow.
 
+pub mod compare_implementations;
 pub mod implement_review;
 pub mod second_opinion;
 
@@ -13,7 +14,11 @@ use super::engine::Template;
 
 /// Every version of every template, in the order clients list them.
 pub fn builtin() -> Vec<Template> {
-    vec![second_opinion::template(), implement_review::template()]
+    vec![
+        second_opinion::template(),
+        implement_review::template(),
+        compare_implementations::template(),
+    ]
 }
 
 /// Which of `words`, given in lower case, an agent's answer ends with after `label`. `None` when

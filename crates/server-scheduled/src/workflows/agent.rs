@@ -64,7 +64,7 @@ const QUOTED: &str = "quoted:";
 
 /// How much of an earlier step's answer a prompt quotes, in UTF-16 units. Two of them leave room
 /// for the rest of the prompt in the 120,000 units upstream lets a message have.
-const QUOTED_LIMIT: usize = 45_000;
+pub(super) const QUOTED_LIMIT: usize = 45_000;
 
 /// How long the engine waits for a turn it stops. The turn is seen to its end after that too.
 const STOP_WAIT: Duration = Duration::from_secs(10);

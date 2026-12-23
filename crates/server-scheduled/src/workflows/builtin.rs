@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::engine::{Boxed, Executor, Recovery, StepCall, StepOutcome};
 use super::plan::{InputKind, PlanStep, Source};
-use super::templates::implement_review;
+use super::templates::{compare_implementations, implement_review};
 use super::workspace::Workspaces;
 use super::{StepKind, sentence};
 
@@ -15,6 +15,8 @@ use super::{StepKind, sentence};
 const CHANGES: &str = "worktree-changes";
 /// Says how a round of [`implement_review`] went.
 const SUMMARIZE: &str = "summarize-review";
+/// Reads what each of the [`compare_implementations`] changed, beside what its agent reported.
+const RESULTS: &str = "read-implementations";
 
 const WORKTREE: &str = "worktree";
 
@@ -30,6 +32,11 @@ pub fn changes(id: &str, name: &str) -> PlanStep {
 /// The step `id` that says how a round of [`implement_review`] went, from its inputs.
 pub fn summarize(id: &str) -> PlanStep {
     PlanStep::new(id, StepKind::Step, SUMMARIZE)
+}
+
+/// The step `id` that reads what both [`compare_implementations`] changed, from its inputs.
+pub fn implementations(id: &str) -> PlanStep {
+    PlanStep::new(id, StepKind::Step, RESULTS)
 }
 
 pub struct BuiltinSteps {
@@ -52,6 +59,7 @@ impl Executor for BuiltinSteps {
                     workspaces.changes(&call.run_id, name).await
                 }
                 SUMMARIZE => Ok(implement_review::summary(&call.input)),
+                RESULTS => compare_implementations::results(&workspaces, &call).await,
                 other => Err(format!(
                     "this version of tern has no operation named {other}. Update tern, or cancel \
                      the run."
