@@ -294,6 +294,39 @@ fn outcomes_that_lead_to_the_same_step_share_an_edge() {
 }
 
 #[test]
+fn an_edge_says_whether_the_run_went_that_way() {
+    let taken = |run: &WorkflowRunDetail| {
+        let flow = Flow::new(run, &METRICS);
+        let name = |step: usize| flow.nodes[step].step.name.to_owned();
+        let edges = flow.edges.iter().filter(|edge| edge.taken);
+        edges
+            .map(|edge| (name(edge.from), name(edge.to)))
+            .collect::<Vec<_>>()
+    };
+    let way = |from: &str, to: &str| (from.to_owned(), to.to_owned());
+    let mut run = branching_run(now());
+    assert_eq!(
+        taken(&run),
+        [way("implementation", "review"), way("review", "approval")]
+    );
+
+    // The review asked for changes, so the approval came by way of them.
+    step(&mut run, "fixes", WorkflowStepStatus::Completed);
+    run.steps[3].started_at = run.steps[1].ended_at.clone().unwrap();
+    run.steps[2].started_at = now().to_string();
+    assert_eq!(
+        taken(&run),
+        [
+            way("implementation", "review"),
+            way("review", "fixes"),
+            way("fixes", "approval"),
+        ]
+    );
+    run.steps.clear();
+    assert_eq!(taken(&run), []);
+}
+
+#[test]
 fn nothing_moves_while_a_run_goes_on() {
     for mut run in runs() {
         let shown = run.clone();
@@ -348,6 +381,41 @@ fn a_step_is_found_by_its_name_wherever_the_run_is() {
 }
 
 #[test]
+fn the_arrows_follow_the_ways_to_the_nearest_step() {
+    let run = joined_run(now());
+    let flow = Flow::new(&run, &METRICS);
+    let named = |name: &str| {
+        let steps = flow.nodes.iter();
+        steps
+            .map(|node| node.step.name)
+            .position(|step| step == name)
+    };
+    let right = |name: &str| flow.right_of(named(name)?);
+    let left = |name: &str| flow.left_of(named(name)?);
+    assert_eq!(right("second-setup"), named("second-implementation"));
+    assert_eq!(right("second-checks"), named("comparison"));
+    assert_eq!(right("comparison"), None);
+    // Both branches are as near, and the first in the plan counts.
+    assert_eq!(left("comparison"), named("first-checks"));
+    assert_eq!(left("second-setup"), None);
+
+    // A way that passes a step over leads further than the one that does not.
+    let run = branching_run(now());
+    let flow = Flow::new(&run, &METRICS);
+    assert_eq!(flow.right_of(1), Some(2));
+    assert_eq!(flow.left_of(3), Some(2));
+    // A branch that ends still has steps beside it.
+    let run = planned(&[
+        ("a", &[&["b"], &["c"]]),
+        ("b", &[&["d"]]),
+        ("c", &[]),
+        ("d", &[]),
+    ]);
+    let flow = Flow::new(&run, &METRICS);
+    assert_eq!(flow.right_of(2), Some(3));
+}
+
+#[test]
 fn without_a_plan_the_steps_stand_after_each_other() {
     let mut run = joined_run(now());
     run.plan = None;
@@ -363,6 +431,7 @@ fn without_a_plan_the_steps_stand_after_each_other() {
         ]
     );
     assert_eq!(flow.edges, []);
+    assert_eq!((flow.right_of(1), flow.left_of(1)), (Some(2), Some(0)));
     assert_eq!((flow.width, flow.height), (1160., 60.));
     check(&flow, &METRICS);
 

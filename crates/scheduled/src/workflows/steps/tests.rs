@@ -1,5 +1,7 @@
 use jiff::Timestamp;
+use serde_json::json;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
+use tern_protocol::ids::WorkflowRunId;
 
 use super::*;
 use crate::testing::{
@@ -127,6 +129,96 @@ fn another_attempt_counts_in_place_of_the_one_that_failed() {
         state_of(&detail, "second-implementation"),
         StepState::Failed
     );
+}
+
+#[test]
+fn a_step_that_no_one_works_on_says_what_holds_it() {
+    let mut detail = joined_run(Timestamp::UNIX_EPOCH);
+    assert_eq!(state_of(&detail, "first-checks"), StepState::Queued);
+    // A paused run gives no step a place.
+    detail.run.status = WorkflowRunStatus::Paused;
+    assert_eq!(state_of(&detail, "first-checks"), StepState::Paused);
+    assert_eq!(
+        state_of(&detail, "second-implementation"),
+        StepState::Working
+    );
+    for kind in [
+        WorkflowStepKind::Wait,
+        WorkflowStepKind::Sleep,
+        WorkflowStepKind::Queue,
+    ] {
+        detail.steps[4].kind = kind;
+        assert_eq!(
+            state_of(&detail, "second-implementation"),
+            StepState::Waiting
+        );
+    }
+}
+
+#[test]
+fn a_step_takes_time_until_it_ends_or_its_run_does() {
+    let now: Timestamp = "2026-12-23T09:00:00Z".parse().unwrap();
+    let mut detail = joined_run(now);
+    let minutes = |detail: &WorkflowRunDetail, name: &str| {
+        let steps = steps(detail);
+        let step = steps.iter().find(|step| step.name == name).unwrap();
+        let (since, until) = step.span(&detail.run, now)?;
+        Some(until.duration_since(since).as_mins())
+    };
+    assert_eq!(minutes(&detail, "first-implementation"), Some(29));
+    assert_eq!(minutes(&detail, "second-implementation"), Some(5));
+    assert_eq!(minutes(&detail, "comparison"), None);
+
+    // The server lost sight of it, and does not know when it ended.
+    detail.steps[4].status = WorkflowStepStatus::Interrupted;
+    assert_eq!(minutes(&detail, "second-implementation"), None);
+
+    detail.steps[4].status = WorkflowStepStatus::Running;
+    detail.run.ended_at = Some((now - jiff::SignedDuration::from_mins(2)).to_string());
+    assert_eq!(minutes(&detail, "second-implementation"), Some(3));
+}
+
+#[test]
+fn a_run_is_looked_at_where_it_needs_the_user_most() {
+    let current = |detail: &WorkflowRunDetail| {
+        let steps = steps(detail);
+        current(&steps).map(|step| step.name.to_owned())
+    };
+    let mut detail = joined_run(Timestamp::UNIX_EPOCH);
+    assert_eq!(current(&detail).as_deref(), Some("second-implementation"));
+    detail.steps[3].status = WorkflowStepStatus::Failed;
+    assert_eq!(current(&detail).as_deref(), Some("first-checks"));
+    detail.steps[4].kind = WorkflowStepKind::Ask;
+    assert_eq!(current(&detail).as_deref(), Some("second-implementation"));
+    detail.steps.clear();
+    assert_eq!(current(&detail), None);
+}
+
+#[test]
+fn a_result_reads_as_text_and_a_question_has_its_decision() {
+    let mut detail = detail();
+    let result = |detail: &WorkflowRunDetail| steps(detail)[0].result();
+    assert_eq!(result(&detail).as_deref(), Some("Add an index first."));
+    let step = &mut detail.steps[0];
+    step.result = Some(json!({"passed": true, "summary": "All good."}));
+    assert_eq!(
+        result(&detail).as_deref(),
+        Some("passed: true\nsummary: All good.")
+    );
+    // An agent's own words say more than its data.
+    detail.steps[0].said = Some("Nothing to change.\n".into());
+    assert_eq!(result(&detail).as_deref(), Some("Nothing to change."));
+    detail.steps[0].result = None;
+    assert_eq!(result(&detail).as_deref(), Some("Nothing to change."));
+    detail.steps[0].said = None;
+    for nothing in [None, Some(json!(null)), Some(json!(" "))] {
+        detail.steps[0].result = nothing;
+        assert_eq!(result(&detail), None);
+    }
+
+    let decided =
+        workflow_run_detail(&WorkflowRunId("run-4".into()), Timestamp::UNIX_EPOCH).unwrap();
+    assert_eq!(steps(&decided)[3].result(), None);
 }
 
 #[test]
