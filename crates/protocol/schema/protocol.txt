@@ -103,6 +103,7 @@ method workflows.answer takes workflow::WorkflowAnswerInput gives workflow::Work
 method workflows.cancel takes workflow::WorkflowCancelInput
 method workflows.history takes workflow::WorkflowHistoryInput gives workflow::WorkflowHistoryPage
 method workflows.plan takes workflow::WorkflowPlanInput gives workflow::WorkflowPlan
+method workflows.removeWorktree takes workflow::WorkflowWorktreeRef gives workflow::WorkflowWorktree
 method workflows.resume takes workflow::WorkflowRunRef gives workflow::WorkflowResumeResult
 method workflows.start takes workflow::WorkflowStartInput gives workflow::WorkflowStartResult
 method workflows.subscribe gives workflow::WorkflowRunsSnapshot
@@ -3671,6 +3672,7 @@ type workflow::WorkflowErrorReason (read and written) = one of {
   "ended"
   "stale"
   "decided"
+  "kept"
   "failed"
   "unknown" and any other
 }
@@ -3783,6 +3785,8 @@ type workflow::WorkflowRunDetail (read and written) = {
   plan?: workflow::WorkflowPlan | null (as read)
   plan: workflow::WorkflowPlan | null (as written)
   steps: array<workflow::WorkflowStep>
+  worktrees?: array<workflow::WorkflowWorktree> (as read)
+  worktrees: array<workflow::WorkflowWorktree> (as written)
   result?: json | null (as read)
   result: json | null (as written)
 }
@@ -3885,4 +3889,26 @@ type workflow::WorkflowWithdrawInput (read and written) = {
   questionId: ids::WorkflowQuestionId
   reason?: string | null (as read)
   reason?: string (as written)
+}
+type workflow::WorkflowWorktree (read and written) = {
+  key: string
+  state: workflow::WorkflowWorktreeState
+  projectId: ids::ProjectId
+  path: string
+  branch: string
+  baseRef: string
+  baseCommit: string
+  steps: array<string>
+}
+type workflow::WorkflowWorktreeRef (read and written) = {
+  runId: ids::WorkflowRunId
+  key: string
+}
+type workflow::WorkflowWorktreeState (read and written) = one of {
+  "making"
+  "kept"
+  "unfinished"
+  "branch_kept"
+  "removed"
+  "unknown" and any other
 }

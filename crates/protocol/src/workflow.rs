@@ -3,8 +3,8 @@
 //!
 //! Methods and fields named as in `upstream/packages/contracts/src/workflow.ts`
 //! mean the same there. tern adds the methods that start and plan a run,
-//! withdraw a question, page through the runs that have ended and follow one
-//! run.
+//! withdraw a question, page through the runs that have ended, follow one run
+//! and remove a worktree it made.
 //!
 //! - A client names a template and its inputs, and never sends a plan, a path
 //!   or a command: the server builds every plan from its own templates.
@@ -20,15 +20,15 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
+use crate::ids::{ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId};
 use crate::shell::ModelSelection;
 
 /// Streams [`WorkflowRunsSnapshot`]s, a whole one each time it changes.
 pub const SUBSCRIBE_WORKFLOWS: &str = "workflows.subscribe";
 
 /// Takes a [`WorkflowRunRef`] and streams [`WorkflowRunDetail`]s, a whole one
-/// each time the run changes. The stream ends once the run has, after its last
-/// detail.
+/// each time the run changes. The stream ends after its last detail: once the
+/// run has ended and every worktree it made is removed.
 pub const SUBSCRIBE_WORKFLOW_RUN: &str = "workflows.subscribeRun";
 
 /// Takes a [`WorkflowHistoryInput`] and returns a [`WorkflowHistoryPage`].
@@ -56,6 +56,11 @@ pub const ANSWER_WORKFLOW_QUESTION: &str = "workflows.answer";
 /// Takes a [`WorkflowWithdrawInput`] and returns the [`WorkflowDecision`] it
 /// made: the question ends unanswered, and the run goes on its way for that.
 pub const WITHDRAW_WORKFLOW_QUESTION: &str = "workflows.withdraw";
+
+/// Takes a [`WorkflowWorktreeRef`] and returns the [`WorkflowWorktree`] as it
+/// is left. The server refuses, and says why, until the run has ended, no one
+/// works in the worktree, and all of it is committed and on a remote.
+pub const REMOVE_WORKFLOW_WORKTREE: &str = "workflows.removeWorktree";
 
 /// How many runs a [`WorkflowHistoryPage`] holds.
 pub const WORKFLOW_HISTORY_PAGE: usize = 50;
@@ -95,7 +100,8 @@ pub enum WorkflowRunStatus {
 }
 
 impl WorkflowRunStatus {
-    /// Whether the run has ended, after which nothing of it changes.
+    /// Whether the run has ended, after which only the worktrees it made can
+    /// change.
     pub fn has_ended(self) -> bool {
         matches!(
             self,
@@ -225,6 +231,11 @@ pub struct WorkflowRunDetail {
     /// In the order they were last started. A step of the plan that is not here
     /// has not started, and never will once the run has ended.
     pub steps: Vec<WorkflowStep>,
+    /// The worktrees it made for its agent steps, the first made first. They
+    /// outlive the run, until a person removes them
+    /// ([`REMOVE_WORKFLOW_WORKTREE`]).
+    #[serde(default)]
+    pub worktrees: Vec<WorkflowWorktree>,
     /// What an ended run produced, cut to what a page can show.
     #[serde(default)]
     pub result: Option<Value>,
@@ -353,6 +364,45 @@ pub struct WorkflowThread {
     /// The linked environment it is in. `None` for the run's own server.
     #[serde(default)]
     pub environment_id: Option<String>,
+}
+
+/// A Git worktree a run made for its agent steps, apart from the project's own
+/// folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowWorktree {
+    /// Names it in its run.
+    pub key: String,
+    pub state: WorkflowWorktreeState,
+    pub project_id: ProjectId,
+    /// The folder on the server.
+    pub path: String,
+    pub branch: String,
+    /// The branch, tag or commit it started from, as the run named it.
+    pub base_ref: String,
+    /// The commit that was then.
+    pub base_commit: String,
+    /// The steps that worked in it, by name.
+    pub steps: Vec<String>,
+}
+
+/// What there is of a worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowWorktreeState {
+    /// The server is making it, or was cut short while it did.
+    Making,
+    /// It is whole.
+    Kept,
+    /// Only part of it was made, and the run made another instead.
+    Unfinished,
+    /// It was removed. Its branch is still there, since Git does not see it
+    /// merged.
+    BranchKept,
+    /// It was removed with its branch.
+    Removed,
+    #[serde(other)]
+    Unknown,
 }
 
 /// An open question.
@@ -500,6 +550,13 @@ pub struct WorkflowWithdrawInput {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowWorktreeRef {
+    pub run_id: WorkflowRunId,
+    pub key: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowErrorReason {
@@ -508,7 +565,8 @@ pub enum WorkflowErrorReason {
     /// The request cannot be done as it was made, such as an input that is
     /// missing, too long or not the template's.
     Invalid,
-    /// The template, the project, the provider or the run is not on the server.
+    /// The template, the project, the provider, the run or its worktree is not
+    /// on the server.
     NotFound,
     /// The run has ended, so it cannot change.
     Ended,
@@ -517,6 +575,9 @@ pub enum WorkflowErrorReason {
     /// The question was decided already; [`WorkflowRequestError::decision`]
     /// says how.
     Decided,
+    /// The worktree stays: a step may still need it, someone works in it,
+    /// something in it would be lost, or it is no longer surely the run's.
+    Kept,
     /// The server could not do it. Trying again may help.
     Failed,
     #[serde(other)]
