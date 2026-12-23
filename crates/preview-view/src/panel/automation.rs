@@ -295,6 +295,11 @@ impl PreviewPanel {
 
     fn has_page(&self) -> Result<(), String> {
         let session = self.session.borrow();
+        if session.readiness() == Readiness::WebView2Missing {
+            return Err(crate::text::text(Locale::English)
+                .webview2_missing
+                .to_owned());
+        }
         if session.readiness() == Readiness::Unavailable {
             return Err(crate::text::text(Locale::English)
                 .unavailable_hint

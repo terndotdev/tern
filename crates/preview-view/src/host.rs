@@ -3,13 +3,15 @@
 //!
 //! macOS hosts WKWebView as a GPUI `NativeView`. Linux renders WebKitGTK into
 //! an offscreen window and the panel paints its pixels. Both let GPUI draw
-//! its own UI above the page.
+//! its own UI above the page. Windows hosts WebView2 as a child window.
 
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
 mod unavailable;
+#[cfg(windows)]
+mod windows;
 
 use gpui_kit::{App, NativeView, Window};
 use tern_preview::host::{HostEvents, WebView};
@@ -22,7 +24,7 @@ pub use unavailable::Unavailable;
 
 /// This platform has a web view tern can show, so the panel offers the
 /// browser.
-pub const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+pub const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos", windows));
 
 /// The window draws tern's menus, popovers and dialogs over the page, so
 /// the page shows under them. Elsewhere the page sits over the window and
@@ -35,7 +37,7 @@ pub const SIZED_HIDDEN: bool = cfg!(target_os = "macos");
 
 /// Each page can be light or dark by itself. WebKitGTK reads the one GTK
 /// setting the whole app has.
-pub const PAGE_APPEARANCE: bool = cfg!(target_os = "macos");
+pub const PAGE_APPEARANCE: bool = cfg!(any(target_os = "macos", windows));
 
 /// A tab's web view, and the handle that shows it in the window when the
 /// window holds it.
@@ -75,8 +77,33 @@ pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, storage: Stor
             raster: Some(raster),
         };
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        use tern_preview::host::HostEvent;
+        use windows::{OpenError, WindowsWebView};
+
+        // A WebView2 child HWND covers GPUI. Only the browser panel
+        // manages its visibility, so the inline and offscreen renderers
+        // keep their fallback rather than covering the main window.
+        let web_view: Box<dyn WebView> = if storage == Storage::None {
+            Box::new(Unavailable::new(events))
+        } else {
+            match WindowsWebView::open(window, cx, events.clone()) {
+                Ok(view) => Box::new(view),
+                Err(OpenError::MissingRuntime) => {
+                    Box::new(Unavailable::with_event(events, HostEvent::WebView2Missing))
+                }
+                Err(OpenError::Unavailable) => Box::new(Unavailable::new(events)),
+            }
+        };
+        Host {
+            web_view,
+            page: None,
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (window, cx, storage);
+    #[cfg(not(windows))]
     Host {
         web_view: Box::new(Unavailable::new(events)),
         page: None,

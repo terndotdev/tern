@@ -5,7 +5,8 @@
 //!
 //! A platform plugs in one [`WebView`] and nothing else. On macOS it is
 //! `WKWebView` (`tern-preview-view`'s `host/mac.rs`). Linux uses WebKitGTK
-//! (`host/linux.rs`). Other platforms get a stand-in that reports
+//! (`host/linux.rs`) and Windows uses WebView2 (`host/windows.rs`).
+//! Other platforms get a stand-in that reports
 //! [`HostEvent::Unavailable`].
 //!
 //! A web view may take a while to come up, as `WebView2`'s controller
@@ -180,6 +181,8 @@ pub enum HostEvent {
     Ready,
     /// The platform has no web view tern can show.
     Unavailable,
+    /// Windows has no installed WebView2 Runtime.
+    WebView2Missing,
     /// What it shows changed: its address, title, load or history.
     Navigation(Navigation),
     /// The page waits for an answer ([`WebView::answer_dialog`]).

@@ -16,7 +16,11 @@ pub struct Unavailable;
 
 impl Unavailable {
     pub fn new(events: HostEvents) -> Self {
-        let _ = events.send(HostEvent::Unavailable);
+        Self::with_event(events, HostEvent::Unavailable)
+    }
+
+    pub(super) fn with_event(events: HostEvents, event: HostEvent) -> Self {
+        let _ = events.send(event);
         Self
     }
 }

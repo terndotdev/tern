@@ -23,6 +23,8 @@ pub enum Readiness {
     Ready,
     /// The platform has no web view tern can show.
     Unavailable,
+    /// The browser engine must be installed before the tab can load.
+    WebView2Missing,
 }
 
 /// A call the tab made before its web view was ready.
@@ -119,8 +121,12 @@ impl Session {
                 }
                 self.sync_visible();
             }
-            HostEvent::Unavailable => {
-                self.readiness = Readiness::Unavailable;
+            HostEvent::Unavailable | HostEvent::WebView2Missing => {
+                self.readiness = if event == HostEvent::WebView2Missing {
+                    Readiness::WebView2Missing
+                } else {
+                    Readiness::Unavailable
+                };
                 self.pending.clear();
             }
             HostEvent::Navigation(navigation) => {
@@ -466,7 +472,7 @@ impl Session {
                 }
                 self.pending.push(call);
             }
-            Readiness::Unavailable => {}
+            Readiness::Unavailable | Readiness::WebView2Missing => {}
         }
     }
 

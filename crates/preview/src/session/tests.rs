@@ -165,13 +165,18 @@ fn find_searches_again_once_the_page_moves_on() {
 
 #[test]
 fn an_unavailable_platform_takes_no_calls() {
-    let (mut session, calls) = session();
-    session.load(web("https://example.com/"));
-    session.apply(HostEvent::Unavailable, &marks());
-    session.apply(HostEvent::Ready, &marks());
-    session.reload();
-    assert!(taken(&calls).is_empty());
-    assert_eq!(session.readiness(), Readiness::Unavailable);
+    for (event, readiness) in [
+        (HostEvent::Unavailable, Readiness::Unavailable),
+        (HostEvent::WebView2Missing, Readiness::WebView2Missing),
+    ] {
+        let (mut session, calls) = session();
+        session.load(web("https://example.com/"));
+        session.apply(event, &marks());
+        session.apply(HostEvent::Ready, &marks());
+        session.reload();
+        assert!(taken(&calls).is_empty());
+        assert_eq!(session.readiness(), readiness);
+    }
 }
 
 #[test]

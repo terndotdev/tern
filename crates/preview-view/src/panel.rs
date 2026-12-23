@@ -25,6 +25,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -52,6 +53,9 @@ pub const CONTEXT: &str = "PreviewPanel";
 
 /// The key context of the page while it has the keys.
 pub const PAGE_CONTEXT: &str = "PreviewPage";
+
+const WEBVIEW2_DOWNLOAD: &str =
+    "https://developer.microsoft.com/microsoft-edge/webview2/#download-section";
 
 gpui_kit::actions!(
     preview,
@@ -598,6 +602,20 @@ impl PreviewPanel {
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = t(cx);
         let session = self.session.borrow();
+        if session.readiness() == Readiness::WebView2Missing {
+            return look::empty_state(
+                Lucide::Globe,
+                t.unavailable,
+                Some(t.webview2_missing.into()),
+                cx,
+            )
+            .child(
+                Button::new("webview2-download")
+                    .label(t.webview2_install)
+                    .on_click(|_, _, cx| cx.open_url(WEBVIEW2_DOWNLOAD)),
+            )
+            .into_any_element();
+        }
         if session.readiness() == Readiness::Unavailable {
             return look::empty_state(
                 Lucide::Globe,
