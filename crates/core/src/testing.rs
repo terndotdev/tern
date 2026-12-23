@@ -18,6 +18,7 @@ pub fn thread(id: &str, project: &str, title: &str, created: &str) -> ThreadShel
             side_chat: None,
             workflow_step: None,
         },
+        workflow_run: None,
         status: ShellThreadStatus::Idle,
         created_at: created.into(),
         updated_at: created.into(),

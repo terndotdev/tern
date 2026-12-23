@@ -1575,6 +1575,7 @@ export type shell$ThreadShell = {
   "runtimeMode": string;
   "interactionMode": string;
   "lineage": shell$ThreadLineage;
+  "workflowRun"?: shell$WorkflowOrigin | null;
   "status": shell$ShellThreadStatus;
   "activityRunStatus"?: shell$ShellThreadStatus | null;
   "pendingRuntimeRequest"?: shell$PendingRuntimeRequestSummary | null;
@@ -1614,6 +1615,12 @@ export type shell$ThreadShell = {
 };
 export type shell$TitleRegeneration = { "requestId": ids$CommandId; };
 export type shell$TitleRegenerationStatus = "renamed" | "unchanged" | "failed" | "unknown" | string;
+export type shell$WorkflowOrigin = {
+  "environmentId": string;
+  "runId": ids$WorkflowRunId;
+  "workflow": string;
+  "step": string;
+};
 
 export type skills$CustomSkill = { "description": string; "instructions": string; };
 
