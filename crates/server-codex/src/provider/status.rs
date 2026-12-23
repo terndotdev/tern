@@ -181,8 +181,7 @@ fn account_status(
     if snapshot.account["requiresOpenaiAuth"] == true {
         let message = match codex_home {
             Some(home) => format!(
-                "Codex CLI is not authenticated. Run `codex login` with CODEX_HOME set to {} and try again.",
-                Value::String(home.to_owned())
+                "Codex CLI is not authenticated. Run `codex login` with CODEX_HOME set to \"{home}\" and try again."
             ),
             None => "Codex CLI is not authenticated. Run `codex login` and try again.".to_owned(),
         };

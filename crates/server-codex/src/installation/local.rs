@@ -34,7 +34,7 @@ struct Candidate {
 impl LocalCodex {
     pub fn new(base_dir: &Path, environment: &HashMap<String, String>) -> Self {
         Self {
-            directory: base_dir.join("tools/codex"),
+            directory: base_dir.join("tools").join("codex"),
             path: environment
                 .get("PATH")
                 .map(OsString::from)

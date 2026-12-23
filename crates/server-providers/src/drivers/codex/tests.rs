@@ -94,6 +94,12 @@ impl Fixture {
         }
     }
 
+    /// The home of the managed instance `work`.
+    fn shadow_home(&self) -> PathBuf {
+        let names = ["providers", "codex", "work", "shadow"];
+        self.host.state_dir.join(PathBuf::from_iter(names))
+    }
+
     /// What the fake answers `method` with.
     fn answer(&self, method: &str, result: Value) {
         let file = self.bin.join(format!("{}.json", method.replace('/', "_")));
@@ -375,12 +381,7 @@ async fn a_managed_check_says_what_is_missing_before_it_probes() {
     assert_eq!(row["message"], "Sign in with ChatGPT to use Codex.");
     assert_eq!(
         row["runtimePaths"]["shadowHomePath"],
-        fixture
-            .host
-            .state_dir
-            .join("providers/codex/work/shadow")
-            .display()
-            .to_string()
+        fixture.shadow_home().display().to_string()
     );
 
     fixture.save("work", record("openid"));
@@ -449,10 +450,8 @@ async fn a_managed_check_lists_the_accounts_chatgpt_catalog() {
     // The probe ran on the token-sharing provider, in the instance's own shadow home.
     let args = fixture.log("args.log");
     assert!(args.contains("model_provider=\"openai_token_sharing\""));
-    assert!(fixture.log("env.log").contains(&format!(
-                "CODEX_HOME={}",
-                fixture.host.state_dir.join("providers/codex/work/shadow").display()
-            )));
+    let home = format!("CODEX_HOME={}", fixture.shadow_home().display());
+    assert!(fixture.log("env.log").contains(&home));
 
     let codex = codex_instance(&instance).unwrap();
     let spawn = codex.prepare_managed("codex-1").await.unwrap();
