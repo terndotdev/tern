@@ -763,10 +763,10 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
     let checkout = path.join("nested/first");
     assert!(checkout.join(".git").is_file());
     assert!(!path.join("nested/z-excluded").exists());
-    assert_eq!(
-        std::fs::read_link(path.join("notes"))?,
-        project.join("notes")
-    );
+    assert!(tern_server_files::links::leads_to(
+        &path.join("notes"),
+        &project.join("notes")
+    )?);
     assert_eq!(
         std::fs::read_to_string(path.join("setup-resource"))?,
         "ready"

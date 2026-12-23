@@ -15,6 +15,17 @@ tier = "core"
 # Paths of the OS a test runs on, for the tests of the crates that read them.
 testing = []
 
+# Junctions, and whether two names are one file.
+[target.'cfg(windows)'.dependencies]
+same-file = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_SystemServices",
+] }
+
 [dev-dependencies]
 tempfile = "3"
 

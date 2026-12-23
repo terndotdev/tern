@@ -58,6 +58,12 @@ fn share(path: &str) -> Option<(String, usize)> {
     Some((format!(r"\\{server}\{share}"), end))
 }
 
+/// Whether `path` is on a network share, however it is written.
+#[cfg(windows)]
+pub fn on_share(path: &str) -> bool {
+    share(&plain(path)).is_some_and(|(device, _)| !device.starts_with(r"\\?\"))
+}
+
 /// Whether two names or devices are one to Windows, in any case.
 fn same(left: &str, right: &str) -> bool {
     left == right || left.to_lowercase() == right.to_lowercase()

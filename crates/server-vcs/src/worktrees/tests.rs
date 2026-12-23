@@ -354,10 +354,7 @@ async fn concurrent_tasks_keep_independent_branches_and_remove_only_their_own_ch
     assert_eq!(left.record.repositories.len(), 2);
     assert!(!left.record.project_is_worktree);
     let notes = Path::new(&left.record.project_path).join("notes");
-    assert_eq!(
-        std::fs::read_link(notes).unwrap(),
-        project_root.join("notes")
-    );
+    assert!(tern_server_files::links::leads_to(&notes, &project_root.join("notes")).unwrap());
     for repo in &left.record.repositories {
         assert_eq!(
             git(

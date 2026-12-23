@@ -40,13 +40,17 @@ fn copy_link(source: &Path, target: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn copy_link(source: &Path, target: &Path) -> io::Result<()> {
-    let link = std::fs::read_link(source)?;
-    // Windows tells a folder's link from a file's; a link to nothing is made as a file's.
-    let resolved = source.parent().unwrap_or(source).join(&link);
-    if resolved.is_dir() {
-        std::os::windows::fs::symlink_dir(link, target)
-    } else {
-        std::os::windows::fs::symlink_file(link, target)
+    use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
+
+    let folder = std::fs::symlink_metadata(source)?
+        .file_type()
+        .is_symlink_dir();
+    let link = tern_server_paths::plain(std::fs::read_link(source)?);
+    match (folder, link.is_absolute()) {
+        // pnpm fills a project with these, and they need no right to be made.
+        (true, true) => tern_server_paths::links::make_folder(&link, target),
+        (true, false) => symlink_dir(link, target),
+        (false, _) => symlink_file(link, target),
     }
 }
 
@@ -95,14 +99,34 @@ fn replace(
     result
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     #[test]
+    fn a_copy_keeps_a_link_to_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = tern_server_paths::canonicalize(dir.path()).unwrap();
+        let (from, store) = (root.join("from"), root.join("store"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::create_dir(&store).unwrap();
+        tern_server_paths::links::make(&store, &from.join("package")).unwrap();
+        std::fs::write(store.join("index.js"), "1").unwrap();
+
+        copy(&from, &root.join("to"), &[]).unwrap();
+        let copied = root.join("to/package");
+        assert!(tern_server_paths::links::leads_to(&copied, &store).unwrap());
+        // One that leads nowhere is copied as well.
+        std::fs::remove_dir_all(&store).unwrap();
+        copy(&from, &root.join("again"), &[]).unwrap();
+        assert!(root.join("again/package").symlink_metadata().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_copy_keeps_links_and_modes_and_leaves_skipped_entries_behind() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("from");
         std::fs::create_dir_all(from.join("src")).unwrap();
