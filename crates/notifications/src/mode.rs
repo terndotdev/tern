@@ -70,7 +70,8 @@ impl NotificationMode {
 pub enum Sound {
     /// A run finished.
     Completion,
-    /// The thread needs the user, or stopped on a failure or a limit.
+    /// The thread or the workflow run needs the user, or stopped on a failure
+    /// or a limit.
     Input,
 }
 
@@ -78,9 +79,12 @@ impl Sound {
     pub fn of(kind: AlertKind) -> Self {
         match kind {
             AlertKind::Completed => Self::Completion,
-            AlertKind::Approval | AlertKind::Input | AlertKind::Limited | AlertKind::Failed => {
-                Self::Input
-            }
+            AlertKind::Approval
+            | AlertKind::Input
+            | AlertKind::Limited
+            | AlertKind::Failed
+            | AlertKind::WorkflowQuestion
+            | AlertKind::WorkflowPaused => Self::Input,
         }
     }
 }

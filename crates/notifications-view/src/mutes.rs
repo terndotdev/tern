@@ -27,6 +27,6 @@ pub fn toggle(key: String, cx: &mut App) {
     cx.default_global::<Muted>().0.toggle(key.clone());
     if is_muted(&key, cx) {
         crate::notify::forget(|counted| counted == key, cx);
-        crate::toast::forget(DismissToasts::Thread(key), cx);
+        crate::toast::forget(DismissToasts::Alert(key), cx);
     }
 }

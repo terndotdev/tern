@@ -8,8 +8,10 @@
 //! - A command is on its way until the server answers. One that failed stays
 //!   until the user sends it again or puts it away, and no command is ever
 //!   sent again by itself.
+//! - What a person writes for a question, and how the open run's questions
+//!   end, are kept in [`decisions`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use tern_backend::{ConnectionStatus, WorkflowEvent};
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
@@ -22,6 +24,10 @@ use tern_protocol::workflow::{
 use super::older::{Older, OlderPage, PageId};
 use super::server::Answer;
 use super::{Command, Done, Failure, Filter, Group, Listed, has_ended};
+
+use decisions::{Asked, Draft};
+
+pub mod decisions;
 
 /// Where tern stands with a server's workflows.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -49,6 +55,8 @@ pub struct OpenRun {
     /// Whether `detail` came on the connection that is up.
     fresh: bool,
     failure: Option<Failure>,
+    /// What it asked since it was opened, the first asked first.
+    asked: Vec<Asked>,
 }
 
 impl OpenRun {
@@ -59,6 +67,7 @@ impl OpenRun {
             detail: None,
             fresh: false,
             failure: None,
+            asked: Vec::new(),
         }
     }
 
@@ -130,6 +139,8 @@ pub struct Workflows {
     /// The questions the server said are decided, while `runs` still has
     /// them.
     settled: HashSet<WorkflowQuestionId>,
+    /// What the user writes for the questions that are open.
+    drafts: HashMap<WorkflowQuestionId, Draft>,
     commands: Vec<Sent>,
     /// The number of the last command.
     last_command: u64,
@@ -183,6 +194,7 @@ impl Workflows {
         self.runs = None;
         self.older.forget();
         self.settled.clear();
+        self.drafts.clear();
         self.commands.clear();
         if let Some(open) = &mut self.open {
             *open = OpenRun {
@@ -229,6 +241,7 @@ impl Workflows {
         self.older.follow(self.runs.as_ref(), &runs);
         self.runs = Some(runs);
         self.standing = Standing::Loaded;
+        self.follow_questions();
     }
 
     /// The open run, if it is `run`. The last one's can still be on the way.
@@ -271,6 +284,10 @@ impl Workflows {
     /// The run on screen, if one is.
     pub fn open_run(&self) -> Option<&OpenRun> {
         self.open.as_ref()
+    }
+
+    fn open_id(&self) -> Option<&WorkflowRunId> {
+        self.open.as_ref().map(OpenRun::id)
     }
 
     /// The detail of the open run, if it was read after the runs were.
@@ -409,12 +426,18 @@ impl Workflows {
             Ok(done) => {
                 let sent = self.commands.remove(index);
                 self.settle(&sent.command, done == Done::Cancelled);
+                if let Done::Decided(decision) = &done {
+                    self.record(&sent.command, decision, true);
+                }
                 Some(done)
             }
             Err(failure) => {
                 if failure.settles() {
                     let command = self.commands[index].command.clone();
                     self.settle(&command, false);
+                    if let Some(decision) = failure.decision() {
+                        self.record(&command, decision, false);
+                    }
                 }
                 self.commands[index].failure = Some(failure);
                 None
@@ -454,6 +477,9 @@ impl Workflows {
 
     /// Puts `run` on screen, or no run.
     pub(crate) fn open(&mut self, run: Option<WorkflowRunId>) {
+        if self.open_id() != run.as_ref() {
+            self.put_told_away();
+        }
         let held = self.open.take();
         self.open = run.map(|run| {
             // Asked for again, it keeps what it has until the server sends it.
@@ -464,6 +490,7 @@ impl Workflows {
             open.failure = None;
             open
         });
+        self.follow_questions();
     }
 
     /// Picks a step of the open run, by name, or none. The one the user came

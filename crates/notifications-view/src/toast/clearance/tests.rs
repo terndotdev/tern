@@ -5,7 +5,7 @@ use gpui_kit::{
     div, point, px, size,
 };
 use tern_notifications::mode::NotificationMode;
-use tern_notifications::{Alert, AlertKind};
+use tern_notifications::{About, Alert, AlertKind};
 use tern_protocol::ids::ThreadId;
 
 use super::{Place, keep_clear, place};
@@ -103,7 +103,7 @@ impl Render for Content {
 
 fn push(toasts: &Entity<ThreadToasts>, thread: &str, cx: &mut VisualTestContext) {
     let alert = Alert {
-        thread: ThreadId(thread.into()),
+        about: About::Thread(ThreadId(thread.into())),
         kind: AlertKind::Approval,
         body: thread.into(),
     };

@@ -96,10 +96,10 @@ define_class!(
             response: &UNNotificationResponse,
             completion_handler: &block2::DynBlock<dyn Fn()>,
         ) {
-            // Each notification is named after its thread.
+            // Each notification is named after what it is about.
             let identifier = response.notification().request().identifier().to_string();
             if let Some(clicks) = CLICKS.get() {
-                let _ = clicks.send(Click { thread: identifier });
+                let _ = clicks.send(Click { key: identifier });
             }
             completion_handler.call(());
         }
@@ -147,7 +147,7 @@ pub fn start() -> Option<mpsc::UnboundedReceiver<Click>> {
     Some(receiver)
 }
 
-/// Shows a notification named `identifier`, which names its thread, in
+/// Shows a notification named `identifier`, which names what it is about, in
 /// place of any earlier one with that name. The first one asks the user
 /// whether tern may show notifications, and shows once they allow it.
 pub fn show(identifier: &str, title: &str, body: &str) -> Delivery {

@@ -1,7 +1,7 @@
-//! Tells the user when a thread finishes or needs them: with a sound and a
-//! desktop notification, as the mode and where the user is say
-//! ([`tern_notifications::present`]), and with the count on the Dock icon of
-//! the threads whose notification they have not seen
+//! Tells the user when a thread finishes or needs them, or a workflow run
+//! does: with a sound and a desktop notification, as the mode and where the
+//! user is say ([`tern_notifications::present`]), and with the count on the
+//! Dock icon of those whose notification they have not seen
 //! ([`tern_notifications::badge`]).
 //!
 //! [`tern_notifications`] decides when and how. This module shows what it
@@ -12,8 +12,7 @@ use gpui_kit::{App, Global, Window};
 use tern_notifications::badge::Badge;
 use tern_notifications::mode::Sound;
 use tern_notifications::present::{Focus, presentation};
-use tern_notifications::{Alert, AlertKind};
-use tern_protocol::ids::ThreadId;
+use tern_notifications::{About, Alert, AlertKind};
 
 use crate::text::{self, Text};
 use crate::{mutes, prefs};
@@ -69,7 +68,7 @@ pub(crate) fn record_delivery(delivery: DesktopDelivery, cx: &mut App) {
 /// Whether tern can play its own notification sounds.
 pub const SOUND_AVAILABLE: bool = cfg!(target_os = "macos");
 
-/// The threads counted on the Dock icon.
+/// What is counted on the Dock icon.
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 struct Unseen(Badge);
@@ -77,9 +76,10 @@ struct Unseen(Badge);
 #[cfg(target_os = "macos")]
 impl Global for Unseen {}
 
-/// The thread named by a system notification the user clicked.
+/// A system notification the user clicked.
 pub struct Click {
-    pub thread: String,
+    /// Names what it is about, as [`show`] did.
+    pub key: String,
     #[cfg(target_os = "linux")]
     pub(crate) linux: crate::linux::Activation,
 }
@@ -108,33 +108,44 @@ pub(crate) fn title(kind: AlertKind, t: &Text) -> &'static str {
         AlertKind::Input => t.input_needed,
         AlertKind::Limited => t.usage_limit_reached,
         AlertKind::Failed => t.thread_failed,
+        AlertKind::WorkflowQuestion => t.workflow_question,
+        AlertKind::WorkflowPaused => t.workflow_paused,
+    }
+}
+
+/// What the button that opens it says.
+pub(crate) fn open_label(about: &About, t: &Text) -> &'static str {
+    match about {
+        About::Thread(_) => t.open_thread,
+        About::Run(..) => t.open_workflow,
     }
 }
 
 /// Tells of `alerts` as the notification mode says, leaving out the threads
 /// the user muted and the one they are looking at: a sound wherever else the
 /// user is, as upstream's, and a notification while no window of tern is in
-/// front, whose thread the Dock icon then counts. `key` names a thread by
-/// its server too, since thread ids repeat across servers, and `focus` says
-/// where the user is as it bears on the thread.
+/// front, which the Dock icon then counts. `key` names what an alert is about
+/// by its server too, since ids repeat across servers, and `focus` says where
+/// the user is as it bears on that.
 pub fn show(
     alerts: &[Alert],
-    key: impl Fn(&ThreadId) -> String,
-    focus: impl Fn(&ThreadId) -> Focus,
+    key: impl Fn(&About) -> String,
+    focus: impl Fn(&About) -> Focus,
     cx: &mut App,
 ) {
     let mode = prefs::get(cx).mode;
     let t = text::t(cx);
     for alert in alerts {
-        let key = key(&alert.thread);
-        let shown = presentation(mode, mutes::is_muted(&key, cx), focus(&alert.thread));
+        let key = key(&alert.about);
+        let shown = presentation(mode, mutes::is_muted(&key, cx), focus(&alert.about));
         if shown.sound {
             play(Sound::of(alert.kind));
         }
         if !shown.banner {
             continue;
         }
-        deliver(key, title(alert.kind, t), &alert.body, t, cx);
+        let open = open_label(&alert.about, t);
+        deliver(key, title(alert.kind, t), &alert.body, open, cx);
     }
 }
 
@@ -162,7 +173,7 @@ fn play(sound: Sound) {
 fn play(_sound: Sound) {}
 
 #[cfg(target_os = "macos")]
-fn deliver(key: String, title: &str, body: &str, _t: &Text, cx: &mut App) {
+fn deliver(key: String, title: &str, body: &str, _open: &str, cx: &mut App) {
     match crate::user_notifications::show(&key, title, body) {
         Delivery::Shown => count(&key, cx),
         Delivery::Asking(answer) => {
@@ -185,12 +196,12 @@ fn deliver(key: String, title: &str, body: &str, _t: &Text, cx: &mut App) {
 }
 
 #[cfg(target_os = "linux")]
-fn deliver(key: String, title: &'static str, body: &str, t: &Text, cx: &mut App) {
-    crate::linux::show(key, title, body, t.open_thread, cx);
+fn deliver(key: String, title: &'static str, body: &str, open: &'static str, cx: &mut App) {
+    crate::linux::show(key, title, body, open, cx);
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn deliver(_key: String, _title: &str, _body: &str, _t: &Text, _cx: &mut App) {}
+fn deliver(_key: String, _title: &str, _body: &str, _open: &str, _cx: &mut App) {}
 
 /// Asks whether tern may show notifications, as picking a mode that shows
 /// them does. The answer is `false` when the user declined, then or since.
@@ -244,8 +255,8 @@ fn count(key: &str, cx: &mut App) {
     update_badge(cx, |badge| badge.notified(key));
 }
 
-/// Forgets alerts for the threads `gone` names, as when the user mutes one
-/// or removes its server.
+/// Forgets the alerts whose keys `gone` names, as when the user mutes a
+/// thread, removes a server or decided a workflow's question.
 pub fn forget(gone: impl Fn(&str) -> bool, cx: &mut App) {
     #[cfg(target_os = "macos")]
     update_badge(cx, |badge| badge.forget(gone));
@@ -276,9 +287,8 @@ fn update_badge(cx: &mut App, change: impl FnOnce(&mut Badge) -> bool) {
     }
 }
 
-/// Starts hearing of clicks on notifications, and returns the identifiers of
-/// those clicked, the keys [`show`] named them by. `None` where
-/// notifications cannot show.
+/// Starts hearing of clicks on notifications, and returns those clicked, by
+/// the keys [`show`] named them. `None` where notifications cannot show.
 pub fn start(cx: &mut App) -> Option<tokio::sync::mpsc::UnboundedReceiver<Click>> {
     #[cfg(target_os = "macos")]
     {

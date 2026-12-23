@@ -114,10 +114,7 @@ impl Workspace {
                 self.sidebar_epoch += 1;
                 // Any server's thread can notify, as its row changes.
                 let alerts = server.notifier.observe(&server.shell, Timestamp::now());
-                let key = |thread: &ThreadId| ServerThread::new(from.clone(), thread.clone()).key();
-                let focus = self.focus_on(active, cx);
-                tern_notifications_view::notify::show(&alerts, key, &focus, cx);
-                toast::show(&alerts, key, focus, self.usage.is_some(), cx);
+                self.tell(from, &alerts, cx);
                 self.claude_runs_changed(from, cx);
                 if let Some(present) = present {
                     self.drop_players_of_gone_threads(from, &present);
