@@ -2,7 +2,7 @@
 //! those at work above those that ended, with the agents that ran the thread
 //! before.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -183,15 +183,10 @@ fn subagent_row<H: Host>(
     let child = agent.child.clone();
     let id = ElementId::Name(format!("thread-panel-agent-{}", child.0).into());
     let stop = agent.stop_command().map(|command| {
-        Button::new("stop-subagent")
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(Lucide::Square).size_3().text_color(danger))
-            .tooltip(t.stop_subagent)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.stop_subagent(command.clone(), cx);
-            }))
+        stop_button("stop-subagent", cx).on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.stop_subagent(command.clone(), cx);
+        }))
     });
     let line = agent_row::<H>(agent.driver(providers), title.clone(), cx)
         .id(id.clone())
@@ -227,6 +222,26 @@ fn subagent_row<H: Host>(
         cx,
     )
     .into_any_element()
+}
+
+/// The button that stops a subagent, in its row and in its tab: the
+/// composer's `look::stop_button` at a row's size. Its square is a little
+/// larger for its circle than the composer's, or it would look like a dot.
+pub(crate) fn stop_button(id: &'static str, cx: &App) -> Button {
+    let label = t(cx).stop_subagent;
+    let mark = div()
+        .flex_none()
+        .size(px(6.))
+        .rounded(px(1.))
+        .bg(cx.theme().red);
+    Button::new(id)
+        .danger()
+        .accessibility_label(label)
+        .tooltip(label)
+        .size_5()
+        .p_0()
+        .rounded(ButtonRounded::Size(px(10.)))
+        .child(mark)
 }
 
 /// A row that a provider's logo leads, at the 16px of the panel's icons, so

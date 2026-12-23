@@ -42,11 +42,7 @@ pub fn tab<H: Host>(
             .child(status)
     });
     let stop = summary.stop.map(|command| {
-        Button::new("stop-subagent-tab")
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(Lucide::Square).size_3().text_color(theme.danger))
-            .tooltip(t.stop_subagent)
+        agents::stop_button("stop-subagent-tab", cx)
             .on_click(cx.listener(move |this, _, _, cx| this.stop_subagent(command.clone(), cx)))
     });
     let main_view = {
