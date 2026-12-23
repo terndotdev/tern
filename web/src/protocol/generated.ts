@@ -1463,6 +1463,7 @@ export type server$ServerSettings = {
   "autoResumeLimitedThreads"?: boolean;
   "snoozeLimitedThreads"?: boolean;
   "enableAgentMacAppAccess"?: boolean;
+  "workflowsEnabled"?: boolean;
   "providerInstances"?: Record<string, JsonValue>;
   "favorites"?: Array<server$ModelFavorite> | null;
   "modelOptionsByModel"?: JsonValue | null;
@@ -1480,6 +1481,7 @@ export type server$SettingsPatch = {
   "autoResumeLimitedThreads"?: boolean;
   "snoozeLimitedThreads"?: boolean;
   "enableAgentMacAppAccess"?: boolean;
+  "workflowsEnabled"?: boolean;
   "setModelFavorites"?: Array<server$FavoriteChange>;
   "setModelOptions"?: Array<shell$ModelSelection>;
   "mcpServers"?: Record<string, mcp$McpServerConfig | null>;

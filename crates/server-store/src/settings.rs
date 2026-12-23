@@ -49,6 +49,7 @@ const APPLIED: &[&str] = &[
     "deviceOnboardingCompleted",
     "autoResumeLimitedThreads",
     "snoozeLimitedThreads",
+    "workflowsEnabled",
     "sourceControlHosts",
     "sourceControlWritingStyle",
     "sourceControlWriterModelSelection",
@@ -69,6 +70,7 @@ const FLAGS: &[&str] = &[
     "deviceOnboardingCompleted",
     "autoResumeLimitedThreads",
     "snoozeLimitedThreads",
+    "workflowsEnabled",
 ];
 
 /// The maps that hold a project's overrides: the entry itself, and the
