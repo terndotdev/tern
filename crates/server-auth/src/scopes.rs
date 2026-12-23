@@ -21,6 +21,7 @@ const SETTINGS_WRITE: &str = "settings:write";
 const PROVIDERS_MANAGE: &str = "providers:manage";
 const ACCESS_WRITE: &str = "access:write";
 const FILESYSTEM_READ: &str = "filesystem:read";
+const SOURCE_CONTROL_WRITE: &str = "source-control:write";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,7 +56,8 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
 /// read as a device's state is and driven as a device is opened. Checking a Claude account
 /// starts Claude Code in its folder, which may renew its sign-in. An app that shows agents'
 /// pages needs what upstream asks of one that operates a preview. What a workflow run is and would
-/// be reads as upstream's runs do, and starting one is acting on it.
+/// be reads as upstream's runs do, and starting one is acting on it. Removing a worktree it made
+/// needs what upstream asks of one that removes any.
 fn own(tag: &str) -> Option<&'static str> {
     match tag {
         "workBoard.issues"
@@ -71,6 +73,7 @@ fn own(tag: &str) -> Option<&'static str> {
         | "macApp.control"
         | "workflows.start"
         | "workflows.withdraw" => Some(ORCHESTRATION_OPERATE),
+        "workflows.removeWorktree" => Some(SOURCE_CONTROL_WRITE),
         "previewAutomation.subscribeRequests"
         | "previewAutomation.report"
         | "previewAutomation.respond" => Some(PREVIEW_OPERATE),
@@ -382,6 +385,12 @@ mod tests {
             let tag = format!("workflows.{tag}");
             let refused = Some(ORCHESTRATION_OPERATE.into());
             assert_eq!(missing(&tag, None, &read), refused, "{tag}");
+        }
+        // It deletes a branch and a folder, as `vcs.removeWorktree` does.
+        let operates = held(&[ORCHESTRATION_READ, ORCHESTRATION_OPERATE]);
+        for tag in ["workflows.removeWorktree", "vcs.removeWorktree"] {
+            let refused = Some(SOURCE_CONTROL_WRITE.into());
+            assert_eq!(missing(tag, None, &operates), refused, "{tag}");
         }
     }
 
