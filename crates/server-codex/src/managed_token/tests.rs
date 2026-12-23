@@ -65,26 +65,37 @@ async fn rejects_trailing_data_and_errors_without_disclosing_tokens() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn launch_arguments_keep_the_helper_paths_inside_toml_strings() {
     use std::path::Path;
 
+    let (server, endpoint, in_toml) = if cfg!(windows) {
+        (
+            r"C:\some folder\tern-server.exe",
+            r"\\.\pipe\tern-token-1",
+            [
+                r#"command="C:\\some folder\\tern-server.exe""#,
+                r#"args=["__managed-chatgpt-token","\\\\.\\pipe\\tern-token-1","codex","local","#,
+            ],
+        )
+    } else {
+        (
+            r#"/some folder/tern"server"#,
+            "/another folder/s",
+            [
+                r#"command="/some folder/tern\"server""#,
+                r#"args=["__managed-chatgpt-token","/another folder/s","codex","local","#,
+            ],
+        )
+    };
     let request = Request::new("codex".into(), "local".into(), "1".repeat(64)).unwrap();
-    let argv = app_server_args(
-        Path::new("/some folder/tern\"server"),
-        Path::new("/another folder/s"),
-        &request,
-    )
-    .unwrap();
+    let argv = app_server_args(Path::new(server), Path::new(endpoint), &request).unwrap();
     assert_eq!(argv[0], "app-server");
     assert_eq!(argv[4], r#"model_provider="openai_token_sharing""#);
     let settings = &argv[6];
-    assert!(settings.contains(r#"command="/some folder/tern\"server""#));
-    assert!(
-        settings
-            .contains(r#"args=["__managed-chatgpt-token","/another folder/s","codex","local","#)
-    );
+    for part in in_toml {
+        assert!(settings.contains(part), "{part} in {settings}");
+    }
     assert!(settings.contains("timeout_ms=80000"));
-    assert!(app_server_args(Path::new("relative"), Path::new("/socket/s"), &request).is_err());
+    assert!(app_server_args(Path::new("relative"), Path::new(endpoint), &request).is_err());
 }
