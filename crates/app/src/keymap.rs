@@ -77,18 +77,17 @@ macro_rules! shortcut {
     };
 }
 
-/// The app's primary modifier is Ctrl on Linux and Command elsewhere.
+pub(crate) use tern_ui::shortcut::PRIMARY_IS_CONTROL;
+
+/// The default key on Command and Ctrl desktops, with an optional
+/// alternative for Ctrl desktops to leave keys such as Ctrl+W to the shell.
 macro_rules! primary_key {
     ($key:literal) => {
-        if cfg!(target_os = "linux") {
-            concat!("ctrl-", $key)
-        } else {
-            concat!("cmd-", $key)
-        }
+        $crate::keymap::primary_key!($key, concat!("ctrl-", $key))
     };
-    ($key:literal, $linux:literal) => {
-        if cfg!(target_os = "linux") {
-            $linux
+    ($key:literal, $control_key:expr) => {
+        if $crate::keymap::PRIMARY_IS_CONTROL {
+            $control_key
         } else {
             concat!("cmd-", $key)
         }
@@ -97,18 +96,9 @@ macro_rules! primary_key {
 
 pub(crate) use primary_key;
 
-/// Saving goes by the key each desktop saves with: Command-S on macOS and
-/// Ctrl-S on Linux and Windows. [`primary_key!`] still gives Command on
-/// Windows, so this one names its own.
-const SAVE_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-s"
-} else {
-    "ctrl-s"
-};
-
 /// The primary modifier held during a mouse gesture.
 pub fn primary_modifier(modifiers: Modifiers) -> bool {
-    if cfg!(target_os = "linux") {
+    if PRIMARY_IS_CONTROL {
         modifiers.control
     } else {
         modifiers.platform
@@ -174,7 +164,7 @@ pub static SHORTCUTS: [Shortcut; 81] = [
     shortcut!(
         General,
         "file.save",
-        Some(SAVE_KEY),
+        Some(primary_key!("s")),
         Some(file_panel::CONTEXT),
         file_panel::SaveFile,
         |locale l| tern_conversation_view::text::text(l).menu_save_changes
@@ -818,7 +808,7 @@ pub fn apply(cx: &mut App) {
             && !keys.shift
             && keys.key.len() == 1
             && keys.key.as_bytes()[0].is_ascii_alphabetic();
-        let keep_terminal_key = cfg!(target_os = "linux")
+        let keep_terminal_key = PRIMARY_IS_CONTROL
             && !binding.changed
             && (shell_key
                 || matches!(
@@ -871,12 +861,35 @@ pub fn set(overrides: Overrides, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use crate::FindInThread;
-    use gpui_kit::{Keystroke, TestAppContext};
+    use gpui_kit::{Keystroke, Modifiers, TestAppContext};
     use tern_l10n::Locale;
     use tern_shortcuts_view::keybindings::{self, Overrides};
 
     // Not a glob: gpui's own `test` would stand in for the standard one.
-    use super::{SHORTCUTS, apply, commands};
+    use super::{SHORTCUTS, apply, commands, primary_modifier};
+
+    #[test]
+    fn defaults_and_gestures_use_the_desktops_primary_modifier() {
+        let control = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        let command = Modifiers {
+            platform: true,
+            ..Modifiers::default()
+        };
+        #[cfg(any(target_os = "linux", windows))]
+        let (find, close_terminal, primary, secondary) =
+            ("ctrl-f", "ctrl-shift-w", control, command);
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let (find, close_terminal, primary, secondary) = ("cmd-f", "cmd-w", command, control);
+
+        assert_eq!(primary_key!("f"), find);
+        assert_eq!(primary_key!("w", "ctrl-shift-w"), close_terminal);
+        assert!(primary_modifier(primary));
+        assert!(!primary_modifier(secondary));
+        assert!(!primary_modifier(Modifiers::default()));
+    }
 
     #[gpui_kit::test]
     fn find_is_bound_when_no_control_has_focus(cx: &mut TestAppContext) {
@@ -919,9 +932,9 @@ mod tests {
             let in_panel = first(&[workspace, CONTEXT]).unwrap();
             assert!(in_panel.as_any().is::<ClosePanelTab>());
             // A terminal in the panel keeps the key: it closes the
-            // terminal, or goes to its shell on Linux.
+            // terminal, or goes to its shell on Ctrl desktops.
             let in_terminal = first(&[workspace, CONTEXT, tern_terminal_view::CONTEXT]);
-            if cfg!(target_os = "linux") {
+            if super::PRIMARY_IS_CONTROL {
                 assert!(in_terminal.is_none());
             } else {
                 assert!(in_terminal.unwrap().as_any().is::<CloseTerminal>());
@@ -979,9 +992,9 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
-    fn new_linux_defaults_yield_to_saved_shortcuts() {
+    fn control_defaults_yield_to_saved_shortcuts() {
         let commands = commands();
         let defaults = keybindings::resolve(commands, &Overrides::default());
         let shortcut = |bindings: &[keybindings::Binding], id: &str| {

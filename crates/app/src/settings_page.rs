@@ -1533,7 +1533,9 @@ mod tests {
 
         // The default chord, and a saved Command+Backtick, as each platform
         // writes them.
-        let (modifier, default, other) = if cfg!(target_os = "linux") {
+        let (modifier, default, other) = if cfg!(windows) {
+            ("Ctrl", "Ctrl+Enter", "Win+`")
+        } else if cfg!(target_os = "linux") {
             ("Ctrl", "Ctrl+Enter", "Super+`")
         } else {
             ("⌘", "⌘⏎", "⌘`")

@@ -1,20 +1,26 @@
-//! Shortcut helpers shared by the views: Linux labels for Settings and the
-//! pickers, and the platform's primary modifier.
+//! Shortcut labels and primary modifiers shared by the views.
 
 use gpui_kit::Modifiers;
 
-/// The platform modifier is Super on Linux, including saved `cmd-` bindings.
-pub fn linux_label(modifiers: Modifiers, key: &str) -> String {
+/// Ctrl on Linux and Windows, Command on macOS.
+pub const PRIMARY_IS_CONTROL: bool = cfg!(any(target_os = "linux", windows));
+
+/// The name of the platform modifier in a shortcut with named keys.
+const PLATFORM_KEY_NAME: &str = if cfg!(windows) { "Win" } else { "Super" };
+
+/// Names joined with plus signs, as Linux and Windows display shortcuts.
+pub fn named_label(modifiers: Modifiers, key: &str) -> String {
     let mut text = String::new();
     for (held, name) in [
-        (modifiers.control, "Ctrl+"),
-        (modifiers.alt, "Alt+"),
-        (modifiers.shift, "Shift+"),
-        (modifiers.platform, "Super+"),
-        (modifiers.function, "Fn+"),
+        (modifiers.control, "Ctrl"),
+        (modifiers.alt, "Alt"),
+        (modifiers.shift, "Shift"),
+        (modifiers.platform, PLATFORM_KEY_NAME),
+        (modifiers.function, "Fn"),
     ] {
         if held {
             text.push_str(name);
+            text.push('+');
         }
     }
     match key {
@@ -33,10 +39,10 @@ pub fn linux_label(modifiers: Modifiers, key: &str) -> String {
 }
 
 /// Whether the platform's primary modifier is held without the other one:
-/// Ctrl without Super on Linux, and Command without Ctrl elsewhere. Alt and
-/// Shift are left to the caller.
+/// Ctrl without Super or Win on Linux or Windows, and Command without Ctrl
+/// on macOS. Alt and Shift are left to the caller.
 pub fn primary_only(modifiers: Modifiers) -> bool {
-    if cfg!(target_os = "linux") {
+    if PRIMARY_IS_CONTROL {
         modifiers.control && !modifiers.platform
     } else {
         modifiers.platform && !modifiers.control
@@ -62,7 +68,7 @@ mod tests {
             platform: true,
             ..Modifiers::none()
         };
-        let (primary, other) = if cfg!(target_os = "linux") {
+        let (primary, other) = if cfg!(any(target_os = "linux", windows)) {
             (ctrl, cmd)
         } else {
             (cmd, ctrl)

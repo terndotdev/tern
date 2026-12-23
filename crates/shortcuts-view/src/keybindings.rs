@@ -100,6 +100,7 @@ impl Keys {
             for modifier in modifiers.split('-') {
                 let held = match modifier.to_lowercase().as_str() {
                     "cmd" | "command" | "super" => &mut keys.cmd,
+                    "win" if cfg!(windows) => &mut keys.cmd,
                     "ctrl" | "control" => &mut keys.ctrl,
                     "alt" | "option" => &mut keys.alt,
                     "shift" => &mut keys.shift,
@@ -153,25 +154,21 @@ impl Keys {
         text
     }
 
-    /// Linux names the modifiers and joins them with plus signs.
-    #[cfg(target_os = "linux")]
+    /// The shortcut as its desktop shows it, such as `Ctrl+Shift+F` or
+    /// `⇧⌘F`. Escape reads `Esc` because its symbol resembles the reset button.
     pub fn symbols(&self) -> String {
-        tern_ui::shortcut::linux_label(
-            gpui_kit::Modifiers {
-                control: self.ctrl,
-                alt: self.alt,
-                shift: self.shift,
-                platform: self.cmd,
-                function: self.function,
-            },
-            &self.key,
-        )
-    }
-
-    /// The modifiers in macOS order ⌃⌥⇧⌘, then the key, as `⇧⌘F`. Escape
-    /// reads `Esc`, since its symbol looks like the list's reset buttons.
-    #[cfg(not(target_os = "linux"))]
-    pub fn symbols(&self) -> String {
+        if tern_ui::shortcut::PRIMARY_IS_CONTROL {
+            return tern_ui::shortcut::named_label(
+                gpui_kit::Modifiers {
+                    control: self.ctrl,
+                    alt: self.alt,
+                    shift: self.shift,
+                    platform: self.cmd,
+                    function: self.function,
+                },
+                &self.key,
+            );
+        }
         let mut text = String::new();
         if self.function {
             text.push_str("fn");
@@ -544,7 +541,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     #[test]
     fn shortcuts_show_as_macos_shows_them() {
         assert_eq!(keys("cmd-shift-f").symbols(), "⇧⌘F");
@@ -559,13 +556,19 @@ mod tests {
         assert_eq!(keys("f12").symbols(), "F12");
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
-    fn shortcuts_use_linux_names_without_changing_the_saved_keys() {
+    fn shortcuts_use_platform_names_without_changing_the_saved_keys() {
         assert_eq!(keys("ctrl-shift-f").symbols(), "Ctrl+Shift+F");
         assert_eq!(keys("ctrl-enter").symbols(), "Ctrl+Enter");
         assert_eq!(keys("ctrl-pagedown").symbols(), "Ctrl+Page Down");
-        assert_eq!(keys("cmd-p").symbols(), "Super+P");
+        let (label, query) = if cfg!(windows) {
+            ("Win+P", "win-p")
+        } else {
+            ("Super+P", "super-p")
+        };
+        assert_eq!(keys("cmd-p").symbols(), label);
+        assert_eq!(keys(query).unparse(), "cmd-p");
         assert_eq!(keys("super-p").unparse(), "cmd-p");
         assert_eq!(Keys::from_query("Ctrl+Shift+F"), Some(keys("ctrl-shift-f")));
     }
@@ -833,18 +836,15 @@ mod tests {
         assert!(matches("commandPalette", "Command Palette", palette));
         assert!(matches("명령", "명령 팔레트", palette));
         assert!(matches("cmd-k", "Command Palette", palette));
-        let display = if cfg!(target_os = "linux") {
-            "Super+K"
+        let (display, modifier) = if cfg!(windows) {
+            ("Win+K", "Win")
+        } else if cfg!(target_os = "linux") {
+            ("Super+K", "Super")
         } else {
-            "⌘K"
+            ("⌘K", "⌘")
         };
         assert!(matches(display, "Command Palette", palette));
         assert!(matches("cmd+k", "Command Palette", palette));
-        let modifier = if cfg!(target_os = "linux") {
-            "Super"
-        } else {
-            "⌘"
-        };
         assert!(matches(modifier, "Command Palette", palette));
         assert!(!matches("cmd+j", "Command Palette", palette));
         assert!(!matches("sidebar", "Command Palette", palette));

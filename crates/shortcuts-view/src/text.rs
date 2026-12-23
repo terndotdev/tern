@@ -41,7 +41,9 @@ static EN: Text = Text {
     none: "None",
     press_keys: "Press keys…",
     recording_help: "Press the new shortcut. Esc cancels.",
-    needs_modifier: if cfg!(target_os = "linux") {
+    needs_modifier: if cfg!(windows) {
+        "Hold Ctrl, Alt, or Win with the key."
+    } else if cfg!(target_os = "linux") {
         "Hold Ctrl, Alt, or Super with the key."
     } else {
         "Hold ⌘, ⌃ or ⌥ with the key."
@@ -62,7 +64,9 @@ static KO: Text = Text {
     none: "없음",
     press_keys: "키를 누르세요…",
     recording_help: "새 단축키를 누르세요. Esc를 누르면 취소돼요.",
-    needs_modifier: if cfg!(target_os = "linux") {
+    needs_modifier: if cfg!(windows) {
+        "Ctrl, Alt, Win 중 하나와 함께 누르세요."
+    } else if cfg!(target_os = "linux") {
         "Ctrl, Alt, Super 중 하나와 함께 누르세요."
     } else {
         "⌘, ⌃, ⌥ 중 하나와 함께 누르세요."
