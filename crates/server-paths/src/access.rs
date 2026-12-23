@@ -22,7 +22,7 @@ use std::path::Path;
 pub use platform::{PipeAccess, is_users_pipe};
 pub use platform::{
     identity, identity_at, is_owned, is_private, is_users_own, keep_private, make_private, names,
-    open,
+    open, touch,
 };
 
 /// Which file one is, on this computer and while it is not deleted: the
@@ -79,6 +79,16 @@ mod tests {
     }
 
     #[test]
+    fn a_touched_folder_changed_just_now() {
+        let folder = tempfile::tempdir().unwrap();
+        let changed = || folder.path().metadata().unwrap().modified().unwrap();
+        let before = changed();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        touch(folder.path()).unwrap();
+        assert!(changed() > before);
+    }
+
+    #[test]
     fn a_link_is_not_opened_in_place_of_what_it_leads_to() {
         let scratch = tempfile::tempdir().unwrap();
         let folder = scratch.path().join("folder");
@@ -89,55 +99,39 @@ mod tests {
         assert_ne!(identity_at(&link).unwrap(), identity_at(&folder).unwrap());
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_mode_that_lets_others_in_is_seen_and_taken_back() {
-        use std::os::unix::fs::PermissionsExt;
-
+    fn letting_others_in_is_seen_and_taken_back() {
         let scratch = tempfile::tempdir().unwrap();
-        let folder = scratch.path();
-        let mode = |mode| {
-            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
-            let opened = open(folder).unwrap();
+        let folder = scratch.path().join("folder");
+        make_private(&folder).unwrap();
+        let seen = |change: Option<bool>| {
+            if let Some(change) = change {
+                crate::testing::let_others_in(&folder, change).unwrap();
+            }
+            let opened = open(&folder).unwrap();
             (is_private(&opened).unwrap(), is_users_own(&opened).unwrap())
         };
-        assert_eq!(mode(0o755), (false, true));
-        assert_eq!(mode(0o777), (false, false));
-        keep_private(folder).unwrap();
-        assert!(is_private(&open(folder).unwrap()).unwrap());
+        assert_eq!(seen(None), (true, true));
+        assert_eq!(seen(Some(false)), (false, true));
+        assert_eq!(seen(Some(true)), (false, false));
+        keep_private(&folder).unwrap();
+        assert_eq!(seen(None), (true, true));
     }
 
+    /// On Unix a mode says it for each file by itself.
     #[cfg(windows)]
     #[test]
-    fn an_access_list_that_lets_others_in_is_seen_and_taken_back() {
+    fn a_file_lets_in_whom_its_folder_does() {
         let scratch = tempfile::tempdir().unwrap();
         let folder = scratch.path().join("folder");
         make_private(&folder).unwrap();
         let file = folder.join("file");
         std::fs::write(&file, "secret").unwrap();
-        let grant = |rights: &str| {
-            let status = std::process::Command::new("icacls")
-                .arg(&folder)
-                .arg("/grant")
-                // Everyone, by the number every language of Windows knows.
-                .arg(format!("*S-1-1-0:(OI)(CI){rights}"))
-                .stdout(std::process::Stdio::null())
-                .status()
-                .unwrap();
-            assert!(status.success());
-        };
-        let seen = || {
-            [&folder, &file].map(|path| {
-                let opened = open(path).unwrap();
-                (is_private(&opened).unwrap(), is_users_own(&opened).unwrap())
-            })
-        };
-        assert_eq!(seen(), [(true, true); 2]);
-        grant("R");
-        assert_eq!(seen(), [(false, true); 2]);
-        grant("M");
-        assert_eq!(seen(), [(false, false); 2]);
+        let private = || is_private(&open(&file).unwrap()).unwrap();
+        assert!(private());
+        crate::testing::let_others_in(&folder, false).unwrap();
+        assert!(!private());
         keep_private(&folder).unwrap();
-        assert_eq!(seen(), [(true, true); 2]);
+        assert!(private());
     }
 }
