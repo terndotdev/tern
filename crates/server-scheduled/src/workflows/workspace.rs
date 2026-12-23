@@ -28,6 +28,7 @@ use tern_server_threads::threads::workspace::{Project, read_project};
 use tern_server_vcs::worktrees::{Error as GitError, Kept, Made, Removal, Unclear};
 
 pub use self::record::Worktree;
+pub(super) use self::record::worktrees;
 use super::engine::StepCall;
 use super::store::{StoreError, WorkflowStore};
 use super::{RunStatus, WorktreeState, sentence};

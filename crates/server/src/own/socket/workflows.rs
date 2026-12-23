@@ -5,7 +5,7 @@
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
-use tern_protocol::workflow::{SUBSCRIBE_WORKFLOW_RUN, WorkflowRunRef};
+use tern_protocol::workflow::{SUBSCRIBE_WORKFLOW_RUN, WorkflowRunRef, WorkflowWorktreeState};
 use tokio::sync::mpsc;
 
 use super::{RequestKey, Socket, envelope};
@@ -21,7 +21,8 @@ pub(super) async fn call(
 ) {
     let own = &socket.own;
     let who = person(socket).await;
-    let answer = requests::call(&own.workflows, &own.threads, method, payload, who).await;
+    let (engine, worktrees) = (&own.workflows, &own.workflow_worktrees);
+    let answer = requests::call(engine, &own.threads, worktrees, method, payload, who).await;
     socket.finish_answer(id, answer).await;
 }
 
@@ -49,7 +50,7 @@ pub(super) async fn runs(socket: &Socket, id: &RequestKey, acks: mpsc::Unbounded
     stream(socket, id, acks, || workflows.overview(), |_| false).await;
 }
 
-/// `workflows.subscribeRun`: one run, until it has ended.
+/// `workflows.subscribeRun`: one run, until it has ended and nothing is left of its worktrees.
 pub(super) async fn run(
     socket: &Socket,
     id: &RequestKey,
@@ -66,7 +67,11 @@ pub(super) async fn run(
         id,
         acks,
         || workflows.detail(input.run_id.as_str()),
-        |detail| detail.run.status.has_ended(),
+        |detail| {
+            let mut worktrees = detail.worktrees.iter();
+            detail.run.status.has_ended()
+                && worktrees.all(|worktree| worktree.state == WorkflowWorktreeState::Removed)
+        },
     )
     .await;
 }

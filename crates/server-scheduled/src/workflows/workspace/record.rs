@@ -119,7 +119,10 @@ fn read_worktree(row: &Row<'_>) -> rusqlite::Result<Worktree> {
 }
 
 /// The run's worktrees in the order they were begun.
-fn worktrees(transaction: &Transaction<'_>, run_id: &str) -> Result<Vec<Worktree>, StoreError> {
+pub(in crate::workflows) fn worktrees(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+) -> Result<Vec<Worktree>, StoreError> {
     Ok(transaction
         .prepare_cached(
             "SELECT key, address_json, state, steps_json FROM workflow_run_references \

@@ -21,11 +21,12 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
-    ANSWER_WORKFLOW_QUESTION, CANCEL_WORKFLOW_RUN, PLAN_WORKFLOW, RESUME_WORKFLOW_RUN,
-    START_WORKFLOW, WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY, WorkflowAnswerInput,
-    WorkflowCancelInput, WorkflowDecision, WorkflowErrorReason, WorkflowHistoryInput, WorkflowPlan,
-    WorkflowPlanInput, WorkflowRequestError, WorkflowResumeResult, WorkflowRunRef,
-    WorkflowStartInput, WorkflowStartResult, WorkflowWithdrawInput,
+    ANSWER_WORKFLOW_QUESTION, CANCEL_WORKFLOW_RUN, PLAN_WORKFLOW, REMOVE_WORKFLOW_WORKTREE,
+    RESUME_WORKFLOW_RUN, START_WORKFLOW, WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY,
+    WorkflowAnswerInput, WorkflowCancelInput, WorkflowDecision, WorkflowErrorReason,
+    WorkflowHistoryInput, WorkflowPlan, WorkflowPlanInput, WorkflowRequestError,
+    WorkflowResumeResult, WorkflowRunRef, WorkflowStartInput, WorkflowStartResult,
+    WorkflowWithdrawInput, WorkflowWorktree, WorkflowWorktreeRef,
 };
 use tern_server_threads::threads::{Answer, Threads};
 use tern_server_threads::turns::intake::model_selection;
@@ -34,7 +35,8 @@ use tern_server_wire::schema::js_trim;
 use super::engine::{Engine, EngineError, Parameter, ParameterKind, Template};
 use super::questions::{self, Person, QuestionError, Respondent};
 use super::store::{StoreError, cut};
-use super::views::{decision, view_plan};
+use super::views::{decision, view_plan, worktree};
+use super::workspace::{RemoveError, Workspaces};
 use super::{NewRun, Subject};
 
 /// How long the key a start is named by, and an id an input names, may be, in UTF-16 units.
@@ -51,11 +53,13 @@ type Asked<T> = Result<T, WorkflowRequestError>;
 pub async fn call(
     engine: &Arc<Engine>,
     threads: &Arc<Threads>,
+    workspaces: &Arc<Workspaces>,
     method: &str,
     payload: Option<&RawValue>,
     who: Person,
 ) -> Answer {
-    let answer = answered(engine.clone(), threads.clone(), method, payload, who).await;
+    let (engine, threads, workspaces) = (engine.clone(), threads.clone(), workspaces.clone());
+    let answer = answered(engine, threads, workspaces, method, payload, who).await;
     answer.unwrap_or_else(|| Answer::Defect(mismatch(method)))
 }
 
@@ -63,6 +67,7 @@ pub async fn call(
 async fn answered(
     engine: Arc<Engine>,
     threads: Arc<Threads>,
+    workspaces: Arc<Workspaces>,
     method: &str,
     payload: Option<&RawValue>,
     who: Person,
@@ -95,6 +100,10 @@ async fn answered(
         WITHDRAW_WORKFLOW_QUESTION => {
             let input = read(payload)?;
             exit(carried(async move { withdraw(&engine, input, who).await }).await)
+        }
+        REMOVE_WORKFLOW_WORKTREE => {
+            let input = read(payload)?;
+            exit(remove(&workspaces, input).await)
         }
         _ => Answer::Defect(format!("Unknown request tag: {method}")),
     })
@@ -244,6 +253,15 @@ async fn withdraw(
         )
         .await?;
     made(&output)
+}
+
+/// Carried through by [`Workspaces::remove`] itself.
+async fn remove(
+    workspaces: &Arc<Workspaces>,
+    input: WorkflowWorktreeRef,
+) -> Asked<WorkflowWorktree> {
+    let left = workspaces.remove(input.run_id.as_str(), &input.key).await?;
+    Ok(worktree(left))
 }
 
 /// The decision a step's `output` records.
@@ -467,5 +485,32 @@ impl From<QuestionError> for WorkflowRequestError {
             decision: decided.as_ref().and_then(decision).map(Box::new),
             ..refused(reason, message)
         }
+    }
+}
+
+impl From<RemoveError> for WorkflowRequestError {
+    fn from(error: RemoveError) -> Self {
+        let message = error.to_string();
+        let reason = match error {
+            RemoveError::Store(error) => return error.into(),
+            RemoveError::NotMade { .. } => WorkflowErrorReason::NotFound,
+            RemoveError::Held(_) => WorkflowErrorReason::Failed,
+            RemoveError::Needed { .. }
+            | RemoveError::NoProject(_)
+            | RemoveError::Busy { .. }
+            | RemoveError::ProjectInside { .. }
+            | RemoveError::Kept { .. } => WorkflowErrorReason::Kept,
+            RemoveError::Git { path, .. } => {
+                tracing::warn!(
+                    error = message,
+                    "a workflow's worktree could not be removed"
+                );
+                return failed(format!(
+                    "Git could not check or remove the worktree {path}, so tern left it. Try \
+                     again, and look at it with Git if it keeps happening."
+                ));
+            }
+        };
+        refused(reason, message)
     }
 }
