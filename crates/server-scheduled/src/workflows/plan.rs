@@ -77,6 +77,9 @@ pub struct PlanStep {
     pub worktree: Option<String>,
     /// The question an ask step puts to a person; `None` for every other kind.
     pub ask: Option<Ask>,
+    /// Whether the step sends something where others see it, such as a push, a pull request or a
+    /// comment. A person confirms each start of a run that does, so no schedule starts one.
+    pub publishes: bool,
     pub next: Transition,
 }
 
@@ -93,6 +96,7 @@ impl PlanStep {
             pools: Vec::new(),
             worktree: None,
             ask: None,
+            publishes: false,
             next: Transition::To(Target::End(End::new(Ending::Completed))),
         }
     }
@@ -133,6 +137,12 @@ impl PlanStep {
     /// Works in the run's worktree `name`, made when the first step that names it starts.
     pub fn worktree(mut self, name: &str) -> Self {
         self.worktree = Some(name.to_owned());
+        self
+    }
+
+    /// Sends something where others see it.
+    pub fn publishes(mut self) -> Self {
+        self.publishes = true;
         self
     }
 
@@ -715,6 +725,11 @@ impl Plan {
 
     pub fn step(&self, id: &str) -> Option<&PlanStep> {
         self.steps.iter().find(|step| step.id == id)
+    }
+
+    /// Whether any path of the plan sends something where others see it.
+    pub fn publishes(&self) -> bool {
+        self.steps.iter().any(|step| step.publishes)
     }
 
     /// What a run does next, past the steps that have completed with `outputs`. The plan has been
