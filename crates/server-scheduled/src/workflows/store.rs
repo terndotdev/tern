@@ -15,9 +15,10 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
 
+use super::pools;
 use super::{
-    Activity, Checkpoint, Clock, NewRun, Outcome, Run, RunStatus, RunSummary, Step, StepKind,
-    StepStatus, StepThread, Subject, SystemClock,
+    Checkpoint, Clock, NewRun, Outcome, Run, RunStatus, RunSummary, Step, StepKind, StepStatus,
+    StepThread, Subject, SystemClock,
 };
 use crate::schedule::iso;
 use tern_server_store::db::Database;
@@ -255,6 +256,8 @@ fn read_step(row: &Row<'_>) -> rusqlite::Result<Step> {
         status: row.get(2)?,
         attempts: count(row, 3)?,
         detail: row.get(4)?,
+        // Where it stands in line is read from the pools.
+        queue: None,
         thread: match thread_id {
             Some(thread_id) => Some(StepThread {
                 thread_id,
@@ -336,15 +339,72 @@ fn display_result(output: &Value) -> String {
     }
 }
 
-/// Starts the step's next attempt in `transaction` and returns its number; see
-/// [`WorkflowStore::step_started`].
-pub(super) fn start_step(
+/// Says what the run is doing, from its steps under way, unless it is paused: a question waits
+/// for a person whatever else goes on beside it, then the server's own work counts as running, a
+/// run with neither waits for its agent, and one whose every step is in line waits for a place.
+/// Said once, so a run keeps when it last changed.
+pub(super) fn say_doing(
     transaction: &Transaction<'_>,
     run_id: &str,
-    step: &str,
-    kind: StepKind,
     at: &str,
-) -> Result<u32, StoreError> {
+) -> Result<(), StoreError> {
+    let doing: Option<(StepKind, String, Option<String>)> = transaction
+        .prepare_cached(
+            "SELECT kind, name, \
+                 (SELECT pool FROM workflow_pool_places p \
+                  WHERE p.run_id = s.run_id AND p.name = s.name || '/' || p.pool \
+                    AND p.state = 'queued' ORDER BY p.seq LIMIT 1) AS queue \
+             FROM workflow_steps s WHERE run_id = ?1 AND status IN ('queued', 'running') \
+             ORDER BY queue IS NOT NULL, \
+                 CASE kind WHEN 'ask' THEN 0 WHEN 'step' THEN 1 ELSE 2 END, started_at, rowid \
+             LIMIT 1",
+        )?
+        .query_row([run_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .optional()?;
+    let (status, detail) = match doing {
+        Some((_, _, Some(pool))) => (RunStatus::Waiting, Some(format!("queue {pool}"))),
+        Some((StepKind::Ask, step, None)) => (RunStatus::Waiting, Some(format!("question {step}"))),
+        Some((StepKind::Agent, step, None)) => (RunStatus::Waiting, Some(format!("agent {step}"))),
+        _ => (RunStatus::Running, None),
+    };
+    transaction
+        .prepare_cached(
+            "UPDATE workflow_runs SET status = ?2, detail = ?3, updated_at = ?4 \
+             WHERE run_id = ?1 AND status != 'paused' AND NOT (status = ?2 AND detail IS ?3)",
+        )?
+        .execute(params![
+            run_id,
+            status.as_str(),
+            detail.as_deref().map(|detail| cut(detail, DETAIL_KEPT)),
+            at
+        ])?;
+    Ok(())
+}
+
+/// Goes on with a paused run, and with `since`, only from the pause that began then and rests.
+fn resume(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    since: Option<&str>,
+    at: &str,
+) -> Result<bool, StoreError> {
+    live(transaction, run_id)?;
+    let resumed = transaction
+        .prepare_cached(
+            "UPDATE workflow_runs SET status = 'running', detail = NULL, held = 0, \
+             updated_at = ?3 WHERE run_id = ?1 AND status = 'paused' \
+               AND (?2 IS NULL OR (held = 0 AND updated_at = ?2))",
+        )?
+        .execute(params![run_id, since, at])?
+        == 1;
+    if resumed {
+        say_doing(transaction, run_id, at)?;
+    }
+    Ok(resumed)
+}
+
+/// Checks that the step can have another attempt: it has not completed, nor has its run ended.
+fn startable(transaction: &Transaction<'_>, run_id: &str, step: &str) -> Result<(), StoreError> {
     live(transaction, run_id)?;
     let status: Option<StepStatus> = transaction
         .prepare_cached("SELECT status FROM workflow_steps WHERE run_id = ?1 AND name = ?2")?
@@ -356,8 +416,44 @@ pub(super) fn start_step(
             step: step.to_owned(),
         });
     }
+    Ok(())
+}
+
+/// Records that the step waits for a place before its next attempt, since `at` unless it waits
+/// already.
+pub(super) fn queue_step(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    step: &str,
+    kind: StepKind,
+    at: &str,
+) -> Result<(), StoreError> {
+    startable(transaction, run_id, step)?;
+    transaction
+        .prepare_cached(
+            "INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at) \
+             VALUES (?1, ?2, ?3, 'queued', 0, ?4) \
+             ON CONFLICT (run_id, name) DO UPDATE \
+             SET status = 'queued', detail = NULL, ended_at = NULL, \
+                 started_at = excluded.started_at \
+             WHERE status != 'queued'",
+        )?
+        .execute(params![run_id, step, kind.as_str(), at])?;
+    Ok(())
+}
+
+/// Starts the step's next attempt in `transaction` and returns its number; see
+/// [`WorkflowStore::step_started`].
+pub(super) fn start_step(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    step: &str,
+    kind: StepKind,
+    at: &str,
+) -> Result<u32, StoreError> {
+    startable(transaction, run_id, step)?;
     // The thread stays, so a retry goes on in the thread the step already had.
-    Ok(transaction
+    let attempt = transaction
         .prepare_cached(
             "INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at) \
              VALUES (?1, ?2, ?3, 'running', 1, ?4) \
@@ -368,7 +464,9 @@ pub(super) fn start_step(
         )?
         .query_row(params![run_id, step, kind.as_str(), at], |row| {
             count(row, 0)
-        })?)
+        })?;
+    say_doing(transaction, run_id, at)?;
+    Ok(attempt)
 }
 
 /// Completes the step's running attempt in `transaction`, which has checked it is the running
@@ -408,7 +506,7 @@ pub(super) fn complete_step(
              WHERE run_id = ?1 AND status != 'paused'",
         )?
         .execute(params![run_id, at])?;
-    Ok(())
+    say_doing(transaction, run_id, at)
 }
 
 /// The workflow records of one database.
@@ -555,14 +653,19 @@ impl WorkflowStore {
     /// The run's steps in the order they were last started.
     pub fn steps(&self, run_id: &str) -> Result<Vec<Step>, StoreError> {
         self.db.snapshot(|transaction| {
-            Ok(transaction
+            let mut steps: Vec<Step> = transaction
                 .prepare_cached(
                     "SELECT name, kind, status, attempts, detail, thread_id, environment_id, \
                      turn_id, result_json, said, started_at, ended_at \
                      FROM workflow_steps WHERE run_id = ?1 ORDER BY started_at, rowid",
                 )?
                 .query_map([run_id], read_step)?
-                .collect::<rusqlite::Result<_>>()?)
+                .collect::<rusqlite::Result<_>>()?;
+            let mut queues = pools::positions(transaction, run_id)?;
+            for step in &mut steps {
+                step.queue = queues.remove(&step.name);
+            }
+            Ok(steps)
         })
     }
 
@@ -695,44 +798,26 @@ impl WorkflowStore {
                     cut(detail, DETAIL_KEPT),
                     at
                 ])?;
-            Ok(())
-        })
-    }
-
-    /// Says what the run is doing. `false` while it is paused, which only
-    /// [`run_resumed`](Self::run_resumed) ends.
-    pub fn run_status(
-        &self,
-        run_id: &str,
-        activity: Activity,
-        detail: Option<&str>,
-    ) -> Result<bool, StoreError> {
-        let at = self.stamp();
-        self.db.write(|transaction| {
-            if live(transaction, run_id)? == RunStatus::Paused {
-                return Ok(false);
-            }
-            transaction
-                .prepare_cached(
-                    "UPDATE workflow_runs SET status = ?2, detail = ?3, updated_at = ?4 \
-                     WHERE run_id = ?1",
-                )?
-                .execute(params![
-                    run_id,
-                    activity.as_str(),
-                    detail.map(|detail| cut(detail, DETAIL_KEPT)),
-                    at
-                ])?;
-            Ok(true)
+            say_doing(transaction, run_id, &at)
         })
     }
 
     /// Pauses the run and says why. A `held` run waits for a person to resume it; any other is
-    /// resumed by itself after a rest. `false` when it already was paused.
+    /// resumed by itself after a rest. `false` when it already was paused, for a reason it keeps;
+    /// but one that only rests waits for a person after all once a step beside the one that failed
+    /// needs that.
     pub fn run_paused(&self, run_id: &str, detail: &str, held: bool) -> Result<bool, StoreError> {
         let at = self.stamp();
         self.db.write(|transaction| {
             if live(transaction, run_id)? == RunStatus::Paused {
+                if held {
+                    transaction
+                        .prepare_cached(
+                            "UPDATE workflow_runs SET detail = ?2, held = 1, updated_at = ?3 \
+                             WHERE run_id = ?1 AND held = 0",
+                        )?
+                        .execute(params![run_id, cut(detail, DETAIL_KEPT), at])?;
+                }
                 return Ok(false);
             }
             transaction
@@ -745,26 +830,24 @@ impl WorkflowStore {
         })
     }
 
-    /// A paused run is running again. `false` when it was not paused.
+    /// A paused run goes on again. `false` when it was not paused.
     pub fn run_resumed(&self, run_id: &str) -> Result<bool, StoreError> {
         let at = self.stamp();
-        self.db.write(|transaction| {
-            if live(transaction, run_id)? != RunStatus::Paused {
-                return Ok(false);
-            }
-            transaction
-                .prepare_cached(
-                    "UPDATE workflow_runs SET status = 'running', detail = NULL, held = 0, \
-                     updated_at = ?2 WHERE run_id = ?1",
-                )?
-                .execute(params![run_id, at])?;
-            Ok(true)
-        })
+        self.db
+            .write(|transaction| resume(transaction, run_id, None, &at))
     }
 
-    /// Ends the run, after which nothing of it changes. Its steps still running fail with the
-    /// outcome as their detail, its waits close and its places in pools go to the next in line.
-    /// Returns the threads of the steps it stopped, whose turns the caller still has to stop.
+    /// A paused run that `rested` long enough goes on again. `false` when it is no longer in that
+    /// pause: it was resumed, or waits for a person since.
+    pub fn run_rested(&self, rested: &RunSummary) -> Result<bool, StoreError> {
+        let at = self.stamp();
+        self.db
+            .write(|transaction| resume(transaction, &rested.id, Some(&rested.updated_at), &at))
+    }
+
+    /// Ends the run, after which nothing of it changes. Its steps still running or in line fail
+    /// with the outcome as their detail, its waits close and its places in pools go to the next in
+    /// line. Returns the threads of the steps it stopped, whose turns the caller still has to stop.
     pub fn run_ended(
         &self,
         run_id: &str,
@@ -790,7 +873,7 @@ impl WorkflowStore {
             let stopped = transaction
                 .prepare_cached(
                     "UPDATE workflow_steps SET status = 'failed', detail = ?2, ended_at = ?3 \
-                     WHERE run_id = ?1 AND status = 'running' \
+                     WHERE run_id = ?1 AND status IN ('queued', 'running') \
                      RETURNING thread_id, environment_id, turn_id",
                 )?
                 .query_map(params![run_id, outcome.as_str(), at], |row| {
@@ -1034,7 +1117,7 @@ mod tests {
         let run = store.run(&id).unwrap().unwrap();
         assert_eq!(
             (run.summary.status, run.summary.ended_at),
-            (RunStatus::Running, None)
+            (RunStatus::Waiting, None)
         );
         assert_eq!(store.steps(&id).unwrap()[0].status, StepStatus::Running);
     }
@@ -1068,9 +1151,6 @@ mod tests {
                 turn_id: Some("turn-1".to_owned()),
             };
             store.step_thread(&id, "second", second, &thread).unwrap();
-            store
-                .run_status(&id, Activity::Waiting, Some("agent second"))
-                .unwrap();
             let ended = store
                 .start(&second_opinion("other", "ended"))
                 .unwrap()
@@ -1195,7 +1275,6 @@ mod tests {
         assert!(ended_error(
             store.step_failed(&id, "answer", attempt, "late")
         ));
-        assert!(ended_error(store.run_status(&id, Activity::Running, None)));
         assert!(ended_error(store.run_paused(&id, "late", false)));
         assert!(ended_error(store.run_resumed(&id)));
         assert!(ended_error(store.run_ended(
@@ -1237,17 +1316,25 @@ mod tests {
                 .run_paused(&id, "The provider failed.", false)
                 .unwrap()
         );
-        assert!(!store.run_paused(&id, "Again.", true).unwrap());
+        assert!(!store.run_paused(&id, "Again.", false).unwrap());
         // A step beside the one that failed is no progress past it.
         store
             .step_completed(&id, "answer", attempt, &json!("yes"), None)
             .unwrap();
-        assert!(!store.run_status(&id, Activity::Running, None).unwrap());
         let paused = store.run(&id).unwrap().unwrap().summary;
         assert_eq!(
             (paused.status, paused.pauses, paused.detail.as_deref()),
             (RunStatus::Paused, 1, Some("The provider failed."))
         );
+
+        // A step that needs a person takes over from the rest, whose end then resumes nothing.
+        assert!(!store.run_paused(&id, "Check its work.", true).unwrap());
+        let held = store.run(&id).unwrap().unwrap().summary;
+        assert_eq!(
+            (held.held, held.pauses, held.detail.as_deref()),
+            (true, 1, Some("Check its work."))
+        );
+        assert!(!store.run_rested(&paused).unwrap());
 
         assert!(store.run_resumed(&id).unwrap());
         assert!(!store.run_resumed(&id).unwrap());
