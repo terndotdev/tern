@@ -11,7 +11,7 @@
 //! `docs/accounts.md`.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, is_separator};
 
 use jiff::Timestamp;
 use tern_core::dirs;
@@ -73,7 +73,9 @@ pub fn share_of(name: &str) -> Option<Share> {
 pub fn expand(path: &str, home: &Path) -> PathBuf {
     match path.strip_prefix('~') {
         Some("") => home.to_owned(),
-        Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        Some(rest) if rest.starts_with(is_separator) => {
+            home.join(rest.trim_start_matches(is_separator))
+        }
         _ => PathBuf::from(path),
     }
 }

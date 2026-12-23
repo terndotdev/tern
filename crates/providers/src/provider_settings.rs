@@ -9,7 +9,7 @@
 //! only: Codex, Claude Code and Google, which runs as upstream's Antigravity
 //! driver over ACP.
 
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, is_separator};
 
 use serde_json::{Map, Value, json};
 use tern_protocol::provider_setup::{AuthInteraction, AuthMethod, AuthState, InstallState};
@@ -18,6 +18,8 @@ use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers_interface::provider_status::{
     CLAUDE_CLI_MISSING, CLAUDE_SDK_MISSING, lacks_claude_cli, lacks_claude_sdk,
 };
+
+use crate::claude_folders;
 
 /// A card of the section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1168,7 +1170,7 @@ pub enum PathCheck {
 }
 
 /// Checks `typed`, with `~` for `home`, through `probe`, which looks at the
-/// file system. tern checks paths on this Mac only.
+/// file system. tern checks paths on this computer only.
 pub fn check_path(
     typed: &str,
     home: Option<&Path>,
@@ -1178,16 +1180,12 @@ pub fn check_path(
     if typed.is_empty() {
         return PathCheck::Automatic;
     }
-    let path = match (typed.strip_prefix("~/"), home) {
-        (Some(rest), Some(home)) => home.join(rest),
-        _ if typed == "~" => match home {
-            Some(home) => home.to_path_buf(),
-            None => PathBuf::from(typed),
-        },
-        _ => PathBuf::from(typed),
+    let path = match home {
+        Some(home) => claude_folders::expand(typed, home),
+        None => PathBuf::from(typed),
     };
     if !path.is_absolute() {
-        return if typed.contains('/') || typed.starts_with('~') {
+        return if typed.contains(is_separator) || typed.starts_with('~') {
             PathCheck::NotAbsolute
         } else {
             PathCheck::Command(typed.to_owned())
@@ -2385,46 +2383,59 @@ mod tests {
 
     // Paths.
 
+    /// `path` as this OS writes an absolute one.
+    fn local(path: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{}", path.replace('/', r"\"))
+        } else {
+            path.to_owned()
+        }
+    }
+
     fn fs(path: &Path) -> PathKind {
-        match path.to_str().unwrap() {
-            "/usr/local/bin/codex" | "/Users/me/bin/claude" => PathKind::File { executable: true },
-            "/usr/local/bin/notes.txt" => PathKind::File { executable: false },
-            "/usr/local/bin" => PathKind::Folder,
-            _ => PathKind::Missing,
+        let is = |known: &str| path == Path::new(&local(known));
+        if is("/usr/local/bin/codex") || is("/Users/me/bin/claude") {
+            PathKind::File { executable: true }
+        } else if is("/usr/local/bin/notes.txt") {
+            PathKind::File { executable: false }
+        } else if is("/usr/local/bin") {
+            PathKind::Folder
+        } else {
+            PathKind::Missing
         }
     }
 
     #[test]
     fn a_path_is_checked_before_the_server_runs_it() {
-        let home = Path::new("/Users/me");
-        assert_eq!(check_path("  ", Some(home), fs), PathCheck::Automatic);
+        let home = PathBuf::from(local("/Users/me"));
+        let check = |typed: &str| check_path(typed, Some(&home), fs);
+        let path = |path: &str| PathBuf::from(local(path));
+        assert_eq!(check("  "), PathCheck::Automatic);
         assert_eq!(
-            check_path("/usr/local/bin/codex", Some(home), fs),
-            PathCheck::Runs("/usr/local/bin/codex".into())
+            check(&local("/usr/local/bin/codex")),
+            PathCheck::Runs(path("/usr/local/bin/codex"))
         );
         assert_eq!(
-            check_path("~/bin/claude", Some(home), fs),
-            PathCheck::Runs("/Users/me/bin/claude".into())
+            check("~/bin/claude"),
+            PathCheck::Runs(path("/Users/me/bin/claude"))
+        );
+        if cfg!(windows) {
+            assert_eq!(check(r"~\bin\claude"), check("~/bin/claude"));
+            assert_eq!(check(r"bin\codex"), PathCheck::NotAbsolute);
+        }
+        assert_eq!(check("codex"), PathCheck::Command("codex".into()));
+        assert_eq!(check("bin/codex"), PathCheck::NotAbsolute);
+        assert_eq!(
+            check(&local("/usr/local/bin")),
+            PathCheck::Folder(path("/usr/local/bin"))
         );
         assert_eq!(
-            check_path("codex", Some(home), fs),
-            PathCheck::Command("codex".into())
+            check(&local("/usr/local/bin/notes.txt")),
+            PathCheck::NotExecutable(path("/usr/local/bin/notes.txt"))
         );
         assert_eq!(
-            check_path("bin/codex", Some(home), fs),
-            PathCheck::NotAbsolute
-        );
-        assert_eq!(
-            check_path("/usr/local/bin", Some(home), fs),
-            PathCheck::Folder("/usr/local/bin".into())
-        );
-        assert_eq!(
-            check_path("/usr/local/bin/notes.txt", Some(home), fs),
-            PathCheck::NotExecutable("/usr/local/bin/notes.txt".into())
-        );
-        assert_eq!(
-            check_path("/nowhere/codex", Some(home), fs),
-            PathCheck::Missing("/nowhere/codex".into())
+            check(&local("/nowhere/codex")),
+            PathCheck::Missing(path("/nowhere/codex"))
         );
         // Without a home, `~` stays as typed and is not absolute.
         assert_eq!(check_path("~/bin/claude", None, fs), PathCheck::NotAbsolute);
