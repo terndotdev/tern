@@ -24,11 +24,14 @@ impl Workspace {
         )
     }
 
+    /// Whether the section shows how long a subagent at work has taken, which
+    /// changes by the second.
     pub(in crate::workspace) fn thread_panel_agent_clock(&self, cx: &App) -> bool {
         self.thread_panel_shows()
             && self.draft.is_none()
             && prefs::get(cx).thread_sections.is_visible(Section::Agents)
             && !prefs::get(cx).thread_sections.is_folded(Section::Agents)
+            && self.subagents_fold.is_open(true)
             && self
                 .thread_view
                 .read(cx)

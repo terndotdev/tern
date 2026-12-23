@@ -1,9 +1,9 @@
 //! The thread panel's agents section and a subagent's tab, without a server:
 //! `cargo run -p tern-thread-panel-view --example subagents`.
 //!
-//! The section lists `tern_thread_panel::testing`'s subagents, two at work
-//! and nine that ended, folded under a row of their own, and an agent that
-//! ran the thread before. A click on a subagent opens its tab on the right,
+//! The section lists `tern_thread_panel::testing`'s subagents in their group,
+//! open while two are at work, with nine that ended below them, and an agent
+//! that ran the thread before. A click on a subagent opens its tab on the right,
 //! which closes back to the tab that starts a new one. Stopping a subagent
 //! and opening one in the main view print what they would do. Every
 //! provider has the neutral mark, as the logos are the providers' own. Pass

@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    AgentGroups, AgentRow, Elapsed, ServerProvider, Subagent, SubagentOrigin, SubagentsFold,
+    AgentGroups, AgentRow, Elapsed, HeadingCount, ServerProvider, Subagent, SubagentOrigin,
+    SubagentsFold,
 };
 use tern_protocol::{ids::ThreadId, shell::ThreadShell};
 
@@ -41,6 +42,27 @@ fn shell(id: &str, status: &str, relationship: &str, extra: Value) -> ThreadShel
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
     serde_json::from_value(value).unwrap()
+}
+
+/// `active` subagents at work, then `ended` that ended, each started a minute
+/// after the one before it.
+fn subagents(active: usize, ended: usize) -> Vec<Subagent> {
+    (0..active + ended)
+        .map(|index| {
+            let status = if index < active {
+                "running"
+            } else {
+                "completed"
+            };
+            let mut agent = projected(&format!("agent-{index}"), &format!("{index}"), status);
+            agent.started_at = Some(format!("2026-12-11T00:{index:02}:00Z"));
+            agent
+        })
+        .collect()
+}
+
+fn collect(records: &[Subagent]) -> AgentGroups<'_> {
+    AgentGroups::collect(&ThreadId("parent".into()), records, &[])
 }
 
 #[test]
@@ -84,35 +106,107 @@ fn groups_projected_and_shell_children_without_duplicates() {
 }
 
 #[test]
-fn history_stands_alone_unless_the_section_is_folded_or_has_other_rows() {
-    let parent = ThreadId("parent".into());
-    let previous = projected("finished", "finished", "completed");
-    let history = AgentGroups::collect(&parent, std::slice::from_ref(&previous), &[]);
-    assert_eq!(history.previous.len(), 1);
-    assert!(!history.show_heading(false, false));
-    assert!(history.show_heading(false, true));
-    assert!(history.show_heading(true, false));
-
-    let projected = [previous, projected("active", "active", "running")];
-    let mixed = AgentGroups::collect(&parent, &projected, &[]);
-    assert!(mixed.show_heading(false, false));
-    assert!(mixed.show_heading(false, true));
+fn those_at_work_come_first_then_those_that_ended_the_newest_first() {
+    let records = subagents(2, 3);
+    let groups = collect(&records);
+    let order: Vec<_> = groups.rows().map(|row| row.child.0.as_str()).collect();
+    assert_eq!(order, ["1", "0", "4", "3", "2"]);
 }
 
 #[test]
-fn previous_starts_collapsed_and_remembers_its_page_until_thread_changes() {
-    let mut state = SubagentsFold::default();
-    assert_eq!((state.visible_count(20), state.next_count(20)), (0, 0));
-    state.expanded = true;
-    assert_eq!((state.visible_count(20), state.next_count(20)), (6, 12));
-    state.show_more();
-    assert_eq!((state.visible_count(20), state.next_count(20)), (18, 2));
-    state.expanded = false;
-    assert_eq!((state.visible_count(20), state.next_count(20)), (0, 0));
-    state.expanded = true;
-    state.show_more();
-    assert_eq!((state.visible_count(20), state.next_count(20)), (20, 0));
-    assert_eq!(SubagentsFold::default().visible_count(20), 0);
+fn counts_those_that_run_apart_from_those_that_wait() {
+    let records = ["running", "waiting", "pending", "failed", "completed"]
+        .map(|status| projected(status, status, status));
+    let groups = collect(&records);
+    assert_eq!(groups.active.len(), 3);
+    assert_eq!(groups.running_count(), 1);
+    assert_eq!(groups.failed_count(), 1);
+    assert_eq!(groups.total(), 5);
+}
+
+#[test]
+fn only_handoffs_or_a_fold_give_the_section_a_heading() {
+    let ended = subagents(0, 3);
+    let ended = collect(&ended);
+    assert_eq!(ended.heading(0, false), None);
+    assert_eq!(ended.heading(0, true), Some(HeadingCount::Listed(3)));
+    assert_eq!(ended.heading(2, false), Some(HeadingCount::Listed(5)));
+
+    // Open, the subagents' group says how many run. Folded, the heading does.
+    let mixed = subagents(2, 3);
+    let mixed = collect(&mixed);
+    assert_eq!(mixed.heading(0, false), None);
+    assert_eq!(mixed.heading(1, false), Some(HeadingCount::Listed(6)));
+    assert_eq!(mixed.heading(1, true), Some(HeadingCount::Running(2)));
+
+    let handoffs = AgentGroups::default();
+    assert_eq!(handoffs.heading(1, false), Some(HeadingCount::Listed(1)));
+}
+
+#[test]
+fn the_group_is_open_only_while_a_subagent_is_at_work() {
+    let fold = SubagentsFold::default();
+    let (working, ended) = (subagents(1, 2), subagents(0, 3));
+    assert_eq!(fold.visible_count(&collect(&working)), 3);
+    assert_eq!(fold.visible_count(&collect(&ended)), 0);
+    assert_eq!(fold.next_count(&collect(&ended)), 0);
+}
+
+#[test]
+fn a_choice_outlasts_the_work_until_it_is_taken_back() {
+    // Folded while subagents work, it stays folded for the next ones.
+    let mut fold = SubagentsFold::default();
+    fold.toggle(true);
+    assert!(!fold.is_open(true));
+    assert!(!fold.is_open(false));
+    fold.toggle(true);
+    assert!(fold.is_open(true));
+    assert!(!fold.is_open(false));
+
+    // Opened after they ended, it stays open. Folded again, it opens for the
+    // next one to start.
+    fold.toggle(false);
+    assert!(fold.is_open(false));
+    assert!(fold.is_open(true));
+    fold.toggle(false);
+    assert!(!fold.is_open(false));
+    assert!(fold.is_open(true));
+}
+
+#[test]
+fn an_open_group_shows_all_at_work_and_pages_through_the_rest() {
+    let mut fold = SubagentsFold::default();
+    let counts =
+        |fold: &SubagentsFold, groups| (fold.visible_count(groups), fold.next_count(groups));
+    let records = subagents(2, 20);
+    let groups = collect(&records);
+    assert_eq!(counts(&fold, &groups), (6, 12));
+    fold.show_more(6);
+    assert_eq!(counts(&fold, &groups), (18, 4));
+    // Folded, it keeps its page for when it opens again.
+    fold.toggle(true);
+    assert_eq!(counts(&fold, &groups), (0, 0));
+    fold.toggle(true);
+    assert_eq!(counts(&fold, &groups), (18, 4));
+    fold.show_more(18);
+    assert_eq!(counts(&fold, &groups), (22, 0));
+
+    // More at work than a page holds all show, and the next page follows them.
+    let mut fold = SubagentsFold::default();
+    let records = subagents(8, 20);
+    let groups = collect(&records);
+    assert_eq!(counts(&fold, &groups), (8, 12));
+    fold.show_more(8);
+    assert_eq!(counts(&fold, &groups), (20, 8));
+}
+
+#[test]
+fn showing_more_keeps_the_group_open_once_the_work_ends() {
+    let mut fold = SubagentsFold::default();
+    fold.show_more(6);
+    assert!(fold.is_open(false));
+    fold.toggle(false);
+    assert!(!fold.is_open(false));
 }
 
 #[test]

@@ -1,5 +1,6 @@
-//! The thread panel's agents section: the thread's subagents, those at work
-//! and those that ended, with the agents that ran the thread before.
+//! The thread panel's agents section: the thread's subagents in one group,
+//! those at work above those that ended, with the agents that ran the thread
+//! before.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
@@ -11,7 +12,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::server::ServerProvider;
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::thread::{Subagent, SubagentStatus};
-use tern_thread_panel::agents::{AgentGroups, AgentRow, SubagentsFold};
+use tern_thread_panel::agents::{AgentGroups, AgentRow, HeadingCount, SubagentsFold};
 use tern_ui::hover_card::{HoverCard, hover_card_on_left};
 use tern_ui::look::{Lucide, thread_panel_row};
 
@@ -24,7 +25,7 @@ pub trait Host: Sized + 'static {
     /// pixels wide.
     fn provider_mark(driver: Option<&str>, size: f32, cx: &App) -> AnyElement;
 
-    /// How much of the subagents that ended shows.
+    /// How much of the subagents' group shows.
     fn subagents_fold(&mut self) -> &mut SubagentsFold;
 
     /// Opens the subagent `child` beside its thread.
@@ -42,13 +43,13 @@ pub struct Agents<'a> {
     pub handoffs: Vec<(Option<&'a str>, SharedString)>,
     /// The server's providers, which name the agents' drivers.
     pub providers: &'a [ServerProvider],
-    /// How much of the subagents that ended shows.
+    /// How much of the subagents' group shows.
     pub fold: &'a SubagentsFold,
 }
 
-/// The section, with the summary its heading carries: how many subagents
-/// run, else how many agents it lists. The summary is `None` when the
-/// section shows without a heading. `None` with nothing to list.
+/// The section, with the summary its heading carries: how many agents it
+/// lists, or how many subagents run while it is folded. The summary is `None`
+/// when the section shows without a heading. `None` with nothing to list.
 pub fn section<H: Host>(
     agents: Agents<'_>,
     folded: bool,
@@ -60,30 +61,17 @@ pub fn section<H: Host>(
         providers,
         fold,
     } = agents;
-    let total = groups.active.len() + groups.previous.len() + handoffs.len();
-    if total == 0 {
+    if groups.total() + handoffs.len() == 0 {
         return None;
     }
-    let running = groups
-        .active
-        .iter()
-        .filter(|row| row.status() == SubagentStatus::Running)
-        .count();
-    let heading = groups.show_heading(!handoffs.is_empty(), folded);
-    let summary = heading.then(|| match running {
-        0 => total.to_string(),
-        _ => (t(cx).agents_running)(running),
-    });
-    let now = Timestamp::now();
-    let active = groups
-        .active
-        .iter()
-        .map(|agent| subagent_row(agent, providers, now, cx))
-        .collect::<Vec<_>>();
-    let previous = previous_rows(&groups, fold, providers, now, cx);
+    let summary = groups
+        .heading(handoffs.len(), folded)
+        .map(|count| match count {
+            HeadingCount::Running(running) => (t(cx).agents_running)(running),
+            HeadingCount::Listed(listed) => listed.to_string(),
+        });
     let body = v_flex()
-        .children(active)
-        .children(previous)
+        .children(subagents_group(&groups, fold, providers, cx))
         .children(
             handoffs
                 .into_iter()
@@ -93,37 +81,43 @@ pub fn section<H: Host>(
     Some((body, summary))
 }
 
-/// The subagents that ended, under a row that opens and folds them.
-fn previous_rows<H: Host>(
+/// The subagents under a row that counts them and opens and folds them.
+fn subagents_group<H: Host>(
     groups: &AgentGroups<'_>,
     fold: &SubagentsFold,
     providers: &[ServerProvider],
-    now: Timestamp,
     cx: &Context<H>,
 ) -> Option<AnyElement> {
-    let total = groups.previous.len();
+    let total = groups.total();
     if total == 0 {
         return None;
     }
     let t = t(cx);
-    let failed = groups.failed_count();
-    let expanded = fold.is_expanded();
-    let shown = fold.visible_count(total);
-    let next = fold.next_count(total);
+    let (failed, running) = (groups.failed_count(), groups.running_count());
+    let working = groups.is_working();
+    let open = fold.is_open(working);
+    let shown = fold.visible_count(groups);
+    let next = fold.next_count(groups);
     let theme = cx.theme();
-    let (muted, danger, hover) = (theme.muted_foreground, theme.danger, theme.accent);
+    let (muted, hover) = (theme.muted_foreground, theme.accent);
+    // Closer together than the row's parts, so all three fit beside its name.
+    let counts = h_flex()
+        .flex_none()
+        .gap_2()
+        .when(failed > 0, |counts| {
+            counts.child(end_text((t.agents_failed)(failed).into(), theme.danger))
+        })
+        .when(running > 0, |counts| {
+            counts.child(end_text((t.agents_running)(running).into(), theme.info))
+        })
+        .child(end_text(total.to_string().into(), muted));
     let label = row(Icon::new(Lucide::Bot), t.subagents, cx)
         .id("thread-panel-subagents")
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
-        .when(failed > 0, |row| {
-            row.child(end_text((t.agents_failed)(failed).into(), danger))
-        })
-        .when(!expanded, |row| {
-            row.child(end_text(total.to_string().into(), muted))
-        })
+        .child(counts)
         .child(
-            Icon::new(if expanded {
+            Icon::new(if open {
                 IconName::ChevronDown
             } else {
                 IconName::ChevronRight
@@ -131,13 +125,13 @@ fn previous_rows<H: Host>(
             .size_3()
             .text_color(muted),
         )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.subagents_fold().toggle();
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.subagents_fold().toggle(working);
             cx.notify();
         }));
+    let now = Timestamp::now();
     let rows = groups
-        .previous
-        .iter()
+        .rows()
         .take(shown)
         .map(|agent| subagent_row(agent, providers, now, cx))
         .collect::<Vec<_>>();
@@ -147,8 +141,8 @@ fn previous_rows<H: Host>(
             .id("thread-panel-show-more-agents")
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.subagents_fold().show_more();
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.subagents_fold().show_more(shown);
                 cx.notify();
             }))
     });
@@ -171,12 +165,20 @@ fn subagent_row<H: Host>(
     let status = (t.subagent_status)(agent.status());
     let elapsed = agent.elapsed(now).map(t.elapsed);
     let theme = cx.theme();
-    let (muted, danger, hover) = (theme.muted_foreground, theme.danger, theme.accent);
+    let (danger, hover) = (theme.danger, theme.accent);
     let failed = agent.status() == SubagentStatus::Failed;
     let trailing = if failed {
         status.into()
     } else {
         elapsed.clone().unwrap_or_else(|| status.into())
+    };
+    // One at work stands out from those that ended, as on the sidebar.
+    let trailing_color = if failed {
+        danger
+    } else if agent.status().is_active() {
+        theme.info
+    } else {
+        theme.muted_foreground
     };
     let child = agent.child.clone();
     let id = ElementId::Name(format!("thread-panel-agent-{}", child.0).into());
@@ -195,10 +197,7 @@ fn subagent_row<H: Host>(
         .id(id.clone())
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
-        .child(end_text(
-            trailing.into(),
-            if failed { danger } else { muted },
-        ))
+        .child(end_text(trailing.into(), trailing_color))
         .children(stop)
         .on_click(cx.listener(move |this, _, window, cx| {
             this.show_subagent(child.clone(), window, cx);
@@ -275,11 +274,7 @@ pub fn summary(
     let groups = parent.map_or_else(AgentGroups::default, |parent| {
         AgentGroups::collect(parent, records, shells)
     });
-    let listed = groups
-        .active
-        .iter()
-        .chain(&groups.previous)
-        .find(|row| row.child == child);
+    let listed = groups.rows().find(|row| row.child == child);
     let unlisted = AgentRow {
         child,
         shell: shells.iter().find(|row| &row.id == child),
