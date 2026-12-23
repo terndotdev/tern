@@ -5,6 +5,7 @@ tern-backend
 tern-core
 tern-l10n
 tern-protocol
+tern-server-paths
 tern-server-store
 tern-server-wire
 tern-ui

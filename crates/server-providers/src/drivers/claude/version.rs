@@ -2,6 +2,7 @@
 //! whether the CLI runs, and its version.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -67,6 +68,11 @@ pub async fn run(
     cwd: &str,
     timeout: Duration,
 ) -> Outcome {
+    // An instance names a `claude` it found by its whole path there. One that names none would
+    // pass here once `claude` is installed, and then not start in the SDK.
+    if cfg!(windows) && !Path::new(binary).is_absolute() {
+        return Outcome::Missing;
+    }
     let mut command = tokio::process::Command::new(binary);
     command
         .arg("--version")

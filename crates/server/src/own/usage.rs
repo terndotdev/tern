@@ -7,6 +7,7 @@ use serde_json::Value;
 use tern_protocol::usage::{
     READ_INVALID_WINDOW, READ_SCAN_FAILED, UsageReadError, UsageSummaryInput,
 };
+use tern_server_paths::programs;
 use tern_server_providers::instances::config;
 use tern_server_store::settings::Settings;
 use tern_server_usage::sources::{self, Instance};
@@ -41,8 +42,7 @@ pub async fn summary(own: &Own, input: &Value) -> Outcome {
         })
         .collect();
     let environment = (registry.host().environment)();
-    let home = environment
-        .get("HOME")
+    let home = programs::home(&environment)
         .map(PathBuf::from)
         .or_else(std::env::home_dir)
         .unwrap_or_default();

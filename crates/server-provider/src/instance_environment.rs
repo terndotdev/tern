@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
+use tern_server_paths::programs;
 
 /// The environment agents start from, read each time one starts: the login shell's part of it
 /// changes when the user installs a CLI while the server runs.
@@ -20,7 +21,7 @@ pub fn merge_instance_environment(
     host: &HashMap<String, String>,
 ) -> HashMap<String, String> {
     let mut merged = host.clone();
-    let home = host.get("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = PathBuf::from(programs::home(host).unwrap_or_default());
     for variable in environment.as_array().into_iter().flatten() {
         let (Some(name), Some(value)) = (variable["name"].as_str(), variable["value"].as_str())
         else {
@@ -31,7 +32,7 @@ pub fn merge_instance_environment(
         } else {
             value.to_owned()
         };
-        merged.insert(name.to_owned(), value);
+        programs::set(&mut merged, name, value);
     }
     merged
 }

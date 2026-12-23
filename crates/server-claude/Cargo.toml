@@ -25,6 +25,7 @@ sha2 = "0.11"
 serde_json.workspace = true
 tern-server-bridge.workspace = true
 tern-server-files.workspace = true
+tern-server-paths.workspace = true
 tern-server-provider.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "sync"] }

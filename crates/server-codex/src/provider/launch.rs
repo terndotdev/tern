@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use regex::Regex;
 use serde_json::Value;
+use tern_server_paths::programs;
 use tern_server_provider::cli_args::tokenize;
 use tern_server_provider::instance_environment::{expand_home_path, merge_instance_environment};
 
@@ -198,10 +199,7 @@ pub fn process_environment(
     )]);
     process.extend(environment.clone());
     if let Some(home) = home_path.filter(|home| !home.is_empty()) {
-        let home_dir = environment
-            .get("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
+        let home_dir = PathBuf::from(programs::home(environment).unwrap_or_default());
         process.insert("CODEX_HOME".into(), expand_home_path(home, &home_dir));
     }
     process
@@ -214,7 +212,7 @@ pub fn command(
     environment: &HashMap<String, String>,
     cwd: &Path,
 ) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(binary);
+    let mut command = tokio::process::Command::new(programs::executable(binary, environment));
     command
         .args(args)
         .current_dir(cwd)
@@ -304,10 +302,7 @@ impl Existing {
     ) -> Result<Self, String> {
         let settings = Settings::decode(&entry["config"])?;
         let environment = merge_instance_environment(&entry["environment"], host_environment);
-        let home_dir = environment
-            .get("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
+        let home_dir = PathBuf::from(programs::home(&environment).unwrap_or_default());
         let home_path = match environment
             .get("CODEX_HOME")
             .filter(|home| settings.home_path.is_empty() && !home.trim().is_empty())

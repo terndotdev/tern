@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tern_server_acp_antigravity::local::user_home;
 use tern_server_acp_antigravity::profile::AuthConfig;
+use tern_server_paths::programs;
 use tern_server_provider::instance_environment::{expand_home_path, merge_instance_environment};
 
 const AUTH_METHODS: [&str; 4] = [
@@ -100,21 +102,6 @@ pub(crate) fn instance_directories(state_dir: &Path, instance_id: &str) -> (Path
     )
 }
 
-/// `resolveAntigravityUserHome`.
-fn user_home(environment: &HashMap<String, String>, home: &Path) -> PathBuf {
-    let set = |key: &str| environment.get(key).filter(|value| !value.is_empty());
-    if cfg!(windows) {
-        if let Some(profile) = set("USERPROFILE") {
-            return profile.into();
-        }
-        if let (Some(drive), Some(path)) = (set("HOMEDRIVE"), set("HOMEPATH")) {
-            return format!("{drive}{path}").into();
-        }
-        return home.to_path_buf();
-    }
-    set("HOME").map_or_else(|| home.to_path_buf(), PathBuf::from)
-}
-
 pub(super) const GOOGLE_TOKEN_FILES: [&str; 3] = [
     "antigravity-oauth-token",
     "antigravity-oauth-token-unified",
@@ -166,7 +153,7 @@ impl Settings {
     ) -> Self {
         let text = |key: &str| config[key].as_str().unwrap_or_default().trim().to_owned();
         let environment = merge_instance_environment(environment, host);
-        let home = PathBuf::from(host.get("HOME").cloned().unwrap_or_default());
+        let home = PathBuf::from(programs::home(host).unwrap_or_default());
         let user_home = user_home(&environment, &home);
         let gemini_home = match environment.get("GEMINI_HOME").map(|home| home.trim()) {
             Some(home) if !home.is_empty() => PathBuf::from(home),

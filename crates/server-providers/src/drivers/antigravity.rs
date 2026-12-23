@@ -57,6 +57,7 @@ use status::{Probe, Status};
 use tern_server_acp_antigravity::host::AntigravityHost;
 use tern_server_acp_antigravity::native::runtime_temp::retire_runtime_temp_dirs;
 use tern_server_acp_antigravity::profile::BrowserHelper;
+use tern_server_paths::programs;
 
 pub use keychain::login_keychain;
 pub use probe::KeychainReader;
@@ -570,19 +571,16 @@ impl Core {
         } else {
             "agy"
         };
-        tern_server_acp_antigravity::local::resolve_command_path(
-            command,
-            &self.settings.environment,
-        )
-        .map(|path| std::path::absolute(&path).unwrap_or(path))
-        .ok_or_else(|| {
-            if custom {
-                "The custom agy executable is missing or not executable."
-            } else {
-                "The agy CLI is not installed or was not found on PATH."
-            }
-            .to_owned()
-        })
+        programs::find(command, &self.settings.environment)
+            .map(|path| std::path::absolute(&path).unwrap_or(path))
+            .ok_or_else(|| {
+                if custom {
+                    "The custom agy executable is missing or not executable."
+                } else {
+                    "The agy CLI is not installed or was not found on PATH."
+                }
+                .to_owned()
+            })
     }
 
     /// Reads the user's sign-in again. A sign-in the last read found counts as gone only when it

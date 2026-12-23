@@ -9,8 +9,9 @@
 //! kept here and merged where an agent's environment is made.
 //!
 //! Windows has no login shell to ask: every program, one started from the Start menu too, gets
-//! the user's whole environment, so own mode keeps its own as it is there, as upstream's
-//! `fixPath` does nothing on Windows.
+//! the user's whole environment. What an installer adds later is in the registry, so own mode
+//! reads `PATH` there, at start and again as it reads the shell elsewhere
+//! (`programs::installed_environment`).
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -18,6 +19,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
+
+use tern_server_paths::programs;
 
 /// What the login shell is asked for (`LOGIN_SHELL_ENV_NAMES`, without upstream's feature flags).
 /// `__MISE_DIFF` is mise's record of the PATH entries it added, which must travel with the PATH.
@@ -47,7 +50,7 @@ pub fn hydrate() {
     if current().is_some() {
         return;
     }
-    let mut environment: HashMap<String, String> = std::env::vars().collect();
+    let mut environment = programs::installed_environment();
     if cfg!(unix) {
         hydrate_home(&mut environment);
         hydrate_path(&mut environment, read_login_shell, read_launchctl_path);
@@ -56,20 +59,21 @@ pub fn hydrate() {
 }
 
 /// Reads the login shell again, since an installer such as Homebrew adds its folder to the
-/// shell's profile while tern runs. A shell that does not answer now leaves what was read
-/// before. Does nothing before [`hydrate`], as in tests that never start own mode.
+/// shell's profile while tern runs, or on Windows to the registry. A shell that does not answer
+/// now leaves what was read before. Does nothing before [`hydrate`], as in tests that never start
+/// own mode.
 pub async fn reread() {
     let Some(before) = current() else {
         return;
     };
-    if cfg!(windows) {
-        return;
-    }
     let read = tokio::task::spawn_blocking(move || {
-        let mut environment: HashMap<String, String> = std::env::vars().collect();
-        hydrate_home(&mut environment);
-        // launchd's PATH only stands in for a shell that never answered.
-        hydrate_path(&mut environment, read_login_shell, || None)
+        let mut environment = programs::installed_environment();
+        let answered = cfg!(windows) || {
+            hydrate_home(&mut environment);
+            // launchd's PATH only stands in for a shell that never answered.
+            hydrate_path(&mut environment, read_login_shell, || None)
+        };
+        answered
             .then_some(environment)
             .filter(|environment| *environment != before)
     });
@@ -98,7 +102,7 @@ fn keep(environment: HashMap<String, String>) {
 /// tern-server's environment with what the login shell set, once [`hydrate`] ran; its own
 /// environment before then, as in tests that never start own mode.
 pub fn process_environment() -> HashMap<String, String> {
-    current().unwrap_or_else(|| std::env::vars().collect())
+    current().unwrap_or_else(programs::process_environment)
 }
 
 /// What [`hydrate`] read, to lay over tern-server's own environment; nothing before then.

@@ -4,7 +4,10 @@
 //! Windows), which the login shell of an app started from the Dock or a desktop menu often
 //! leaves off `PATH`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+use tern_server_paths::programs;
 
 /// What `binaryPath` runs when the user set none, or set the bare name.
 pub const DEFAULT: &str = "claude";
@@ -48,10 +51,62 @@ pub fn lookup(path: Option<&str>, home: &str, runnable: impl Fn(&Path) -> bool) 
         .map_or_else(|| DEFAULT.to_owned(), |native| native.display().to_string())
 }
 
+/// `binary` as the Claude Agent SDK can start it with `environment`
+/// (`resolveClaudeSdkExecutablePath`). On Windows the SDK looks nothing up on `PATH` and runs no
+/// script, so there it is the whole path of the program `binary` names, behind the launcher npm
+/// or WinGet put on `PATH`. A `binary` that names none stays, and its check says it is missing.
+pub fn executable(binary: String, environment: &HashMap<String, String>) -> String {
+    if !cfg!(windows) {
+        return binary;
+    }
+    let Some(found) = programs::find(&binary, environment) else {
+        return binary;
+    };
+    let is_script = found.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+    });
+    let program = if is_script {
+        behind_launcher(&found, Path::is_file).unwrap_or_else(|| {
+            tracing::warn!(
+                launcher = %found.display(),
+                "no Claude Code program is beside its launcher, which the Claude Agent SDK cannot run"
+            );
+            found
+        })
+    } else {
+        found
+    };
+    program.display().to_string()
+}
+
+/// The program the launcher script `launcher` starts: in npm's package beside it, or in WinGet's
+/// `Packages` beside its `Links`.
+fn behind_launcher(launcher: &Path, is_file: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let folder = launcher.parent()?;
+    let npm = ["node_modules", "@anthropic-ai", "claude-code", "bin"];
+    let winget = [
+        "Packages",
+        "Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe",
+    ];
+    [
+        Some(folder.join(PathBuf::from_iter(npm))),
+        folder
+            .parent()
+            .map(|root| root.join(PathBuf::from_iter(winget))),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|folder| folder.join("claude.exe"))
+    .find(|program| is_file(program))
+}
+
 /// Whether an instance that runs `binary` would run another `claude` if it looked again: it
-/// was left to the lookup, found none, and the installer's is under `home` now.
-pub fn installed_since(binary: &str, home: &str) -> bool {
-    binary == DEFAULT && native_install(home).is_some_and(|native| runnable(&native))
+/// was left to the lookup, found none, and the installer's is under `home` now, or on Windows
+/// [`executable`] finds one in `environment` now.
+pub fn installed_since(binary: &str, home: &str, environment: &HashMap<String, String>) -> bool {
+    let installed =
+        binary == DEFAULT && native_install(home).is_some_and(|native| runnable(&native));
+    installed || executable(binary.to_owned(), environment) != binary
 }
 
 /// Whether `path` is a file this user can run.
@@ -124,10 +179,52 @@ mod tests {
     }
 
     #[test]
+    fn a_launcher_script_gives_way_to_the_program_it_starts() {
+        let root = Path::new(if cfg!(windows) { r"C:\me" } else { "/me" });
+        let npm = root.join("npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe");
+        let launcher = root.join("npm").join("claude.cmd");
+        assert_eq!(
+            behind_launcher(&launcher, |path| path == npm),
+            Some(npm.clone())
+        );
+        let winget = root.join(
+            "WinGet/Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe",
+        );
+        let link = root.join("WinGet").join("Links").join("claude.cmd");
+        assert_eq!(
+            behind_launcher(&link, |path| path == winget),
+            Some(winget.clone())
+        );
+        assert_eq!(behind_launcher(&launcher, |path| path == winget), None);
+    }
+
+    /// The Claude Agent SDK starts only a program by its whole path on Windows.
+    #[cfg(windows)]
+    #[test]
+    fn the_sdk_gets_the_whole_path_of_the_program_on_path() {
+        let scratch = tempfile::tempdir().unwrap();
+        let program = scratch
+            .path()
+            .join(r"node_modules\@anthropic-ai\claude-code\bin\claude.exe");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        let launcher = scratch.path().join("claude.cmd");
+        std::fs::write(&launcher, "").unwrap();
+        let environment =
+            HashMap::from([("PATH".to_owned(), scratch.path().display().to_string())]);
+        assert!(installed_since(DEFAULT, "", &environment));
+        let found = || executable(DEFAULT.to_owned(), &environment);
+        assert_eq!(found(), launcher.display().to_string());
+        std::fs::write(&program, "").unwrap();
+        assert_eq!(found(), program.display().to_string());
+        assert_eq!(executable(DEFAULT.to_owned(), &HashMap::new()), DEFAULT);
+    }
+
+    #[test]
     fn only_a_default_binary_finds_a_later_install() {
         let scratch = tempfile::tempdir().unwrap();
         let home = scratch.path().to_str().unwrap();
-        assert!(!installed_since(DEFAULT, home));
+        let installed_since = |binary: &str| installed_since(binary, home, &HashMap::new());
+        assert!(!installed_since(DEFAULT));
 
         let native = native_install(home).unwrap();
         std::fs::create_dir_all(native.parent().unwrap()).unwrap();
@@ -135,12 +232,12 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            assert!(!installed_since(DEFAULT, home), "not runnable yet");
+            assert!(!installed_since(DEFAULT), "not runnable yet");
             std::fs::set_permissions(&native, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        assert!(installed_since(DEFAULT, home));
+        assert!(installed_since(DEFAULT));
         // A path the user set, or the installer's already found, never moves.
-        assert!(!installed_since("/opt/tools/claude", home));
-        assert!(!installed_since(&native.display().to_string(), home));
+        assert!(!installed_since("/opt/tools/claude"));
+        assert!(!installed_since(&native.display().to_string()));
     }
 }
