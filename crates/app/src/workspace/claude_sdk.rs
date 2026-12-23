@@ -1,32 +1,25 @@
-//! Messages to Claude Code that wait for the Claude Agent SDK. tern does
-//! not ship the SDK, so a server may have none: a message to one of its
-//! Claude instances then waits, showing as sent, while the user is asked to
-//! install it. Once the server says it is installed the message goes; when
-//! the user declines, or the install fails, it goes back to its composer
-//! with the reason.
+//! Messages to Claude Code that wait for the Claude Agent SDK, showing as
+//! sent, while the user is asked to install it. Which wait, go or go back is
+//! [`tern_providers::claude_sdk`]'s; this holds what a conversation sends,
+//! asks, and sends it or gives it back with the reason.
 
 use tern_protocol::command::LaunchThread;
 
 use super::threads;
 use super::*;
 use tern_backend::SetupCall;
-use tern_protocol::provider_setup::{InstallPhase, SetupInput};
+use tern_protocol::provider_setup::SetupInput;
+use tern_providers::claude_sdk::Settled;
 use tern_providers::provider_settings::{self, TurnSdk};
-use tern_providers_view::provider_settings::claude_sdk_install_alert;
+use tern_providers_view::provider_settings::{claude_sdk_install_alert, server_text};
 use tern_providers_view::text::t as providers_text;
 
-/// A message waiting for the SDK of `instance` on `server`.
+/// A message waiting for the SDK.
 pub(super) struct Wait {
-    server: ServerKey,
-    instance: String,
     /// The conversation that sent it, which takes it back if it cannot go.
     view: WeakEntity<ThreadView>,
     message: MessageId,
     send: Held,
-    /// Whether the server said an install was under way since it waited,
-    /// so an idle state after it means the install went away unfinished,
-    /// as when the server restarts.
-    saw_install: bool,
 }
 
 /// What sending the message does once the SDK is there.
@@ -125,14 +118,13 @@ impl Workspace {
         {
             self.note_starting_subagent(parent, command);
         }
-        self.claude_sdk_waits.push(Wait {
-            server: server.clone(),
-            instance: instance.clone(),
+        let wait = Wait {
             view: view.downgrade(),
             message,
             send,
-            saw_install: sdk == TurnSdk::Installing,
-        });
+        };
+        self.claude_sdk_waits
+            .hold(server.clone(), instance.clone(), sdk, wait);
         // One question at a time covers every message waiting: the SDK is
         // the server's, whichever Claude instance asks.
         if sdk == TurnSdk::Missing && self.claude_sdk_asking.upgrade().is_none() {
@@ -254,70 +246,30 @@ impl Workspace {
         instance: &str,
         cx: &mut Context<Self>,
     ) {
-        if !self
-            .claude_sdk_waits
-            .iter()
-            .any(|wait| &wait.server == server && wait.instance == instance)
-        {
-            return;
-        }
         let Some(install) = self
             .servers
             .get(server)
             .and_then(|state| state.provider_setup.get(instance))
-            .and_then(|setup| setup.install.clone())
+            .and_then(|setup| setup.install.as_ref())
         else {
             return;
         };
-        if install.installed_version.is_some() {
-            for wait in self.take_claude_sdk_waits(server, instance) {
-                self.send_after_claude_sdk(wait, cx);
-            }
-        } else if install.phase.is_active() {
-            for wait in &mut self.claude_sdk_waits {
-                if &wait.server == server && wait.instance == instance {
-                    wait.saw_install = true;
+        match self.claude_sdk_waits.settle(server, instance, install) {
+            Settled::Waiting => {}
+            Settled::Go(waits) => {
+                for wait in waits {
+                    self.send_after_claude_sdk(server, wait, cx);
                 }
             }
-        } else if install.phase == InstallPhase::Idle {
-            // Idle before an install starts is the question still open.
-            let (gone, kept) = std::mem::take(&mut self.claude_sdk_waits)
-                .into_iter()
-                .partition(|wait| {
-                    &wait.server == server && wait.instance == instance && wait.saw_install
-                });
-            self.claude_sdk_waits = kept;
-            let reason = providers_text(cx).providers.claude_sdk_send_waits;
-            for wait in gone {
-                give_back(&wait, reason.into(), cx);
+            Settled::Back(waits, said) => {
+                let reason = match said {
+                    Some(said) => server_text(&said, cx),
+                    None => providers_text(cx).providers.claude_sdk_send_waits.into(),
+                };
+                for wait in waits {
+                    give_back(&wait, reason.clone(), cx);
+                }
             }
-        } else if matches!(
-            install.phase,
-            InstallPhase::Failed | InstallPhase::Cancelled
-        ) {
-            let pt = &providers_text(cx).providers;
-            let reason = install
-                .message
-                .filter(|message| !message.trim().is_empty())
-                .map_or_else(
-                    || pt.claude_sdk_send_waits.to_owned(),
-                    |message| tern_providers_view::provider_settings::server_text(&message, cx),
-                );
-            self.give_back_claude_sdk_waits(server, instance, reason, cx);
-        }
-    }
-
-    /// Gives the messages waiting for `instance` of `server` back to their
-    /// composers, with `reason`.
-    fn give_back_claude_sdk_waits(
-        &mut self,
-        server: &ServerKey,
-        instance: &str,
-        reason: String,
-        cx: &mut Context<Self>,
-    ) {
-        for wait in self.take_claude_sdk_waits(server, instance) {
-            give_back(&wait, reason.clone(), cx);
         }
     }
 
@@ -329,41 +281,22 @@ impl Workspace {
         reason: String,
         cx: &mut Context<Self>,
     ) {
-        let (gone, kept) = std::mem::take(&mut self.claude_sdk_waits)
-            .into_iter()
-            .partition(|wait| &wait.server == server);
-        self.claude_sdk_waits = kept;
-        for wait in gone {
+        for wait in self.claude_sdk_waits.take_server(server) {
             give_back(&wait, reason.clone(), cx);
         }
     }
 
-    fn take_claude_sdk_waits(&mut self, server: &ServerKey, instance: &str) -> Vec<Wait> {
-        let (taken, kept) = std::mem::take(&mut self.claude_sdk_waits)
-            .into_iter()
-            .partition(|wait| &wait.server == server && wait.instance == instance);
-        self.claude_sdk_waits = kept;
-        taken
-    }
-
     /// Sends a message that waited for the SDK, as it would have gone.
-    fn send_after_claude_sdk(&mut self, wait: Wait, cx: &mut Context<Self>) {
+    fn send_after_claude_sdk(&mut self, server: &ServerKey, wait: Wait, cx: &mut Context<Self>) {
+        let Some(server) = self.servers.get(server) else {
+            give_back(&wait, t(cx).not_connected.into(), cx);
+            return;
+        };
         match wait.send {
-            Held::Send(command, images, before) => match self.servers.get(&wait.server) {
-                Some(server) => server.backend.dispatch_after(before, *command, images),
-                None => {
-                    give_back_message(&wait.view, &wait.message, t(cx).not_connected.into(), cx)
-                }
-            },
-            Held::Launch(launch, images) => match self.servers.get(&wait.server) {
-                Some(server) => {
-                    let backend = server.backend.clone();
-                    threads::send_launch(&backend, *launch, images)
-                }
-                None => {
-                    give_back_message(&wait.view, &wait.message, t(cx).not_connected.into(), cx)
-                }
-            },
+            Held::Send(command, images, before) => {
+                server.backend.dispatch_after(before, *command, images)
+            }
+            Held::Launch(launch, images) => threads::send_launch(&server.backend, *launch, images),
         }
     }
 }
@@ -373,15 +306,9 @@ fn instance_of(model: &ModelSelection) -> Option<String> {
     model.0.get("instanceId")?.as_str().map(str::to_owned)
 }
 
+/// Gives a message back to the conversation that sent it.
 fn give_back(wait: &Wait, reason: String, cx: &mut App) {
-    give_back_message(&wait.view, &wait.message, reason, cx);
-}
-
-fn give_back_message(
-    view: &WeakEntity<ThreadView>,
-    message: &MessageId,
-    reason: String,
-    cx: &mut App,
-) {
-    let _ = view.update(cx, |view, cx| view.send_failed(message, reason, cx));
+    let _ = wait
+        .view
+        .update(cx, |view, cx| view.send_failed(&wait.message, reason, cx));
 }

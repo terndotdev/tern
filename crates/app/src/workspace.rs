@@ -415,7 +415,7 @@ pub struct Workspace {
     /// Claude Code being installed from its card.
     claude_install: Option<claude_install::Installing>,
     /// Messages to Claude Code waiting for its server's Claude Agent SDK.
-    claude_sdk_waits: Vec<claude_sdk::Wait>,
+    claude_sdk_waits: tern_providers::claude_sdk::Waits<ServerKey, claude_sdk::Wait>,
     /// The dialog asking to install the SDK, while it is open.
     claude_sdk_asking: std::rc::Weak<()>,
     /// The connect form, shown while no server is connected.
@@ -730,7 +730,7 @@ impl Workspace {
                 }
             }),
             _thread_view_events: thread_view_events,
-            claude_sdk_waits: Vec::new(),
+            claude_sdk_waits: Default::default(),
             claude_sdk_asking: std::rc::Weak::new(),
             side_view,
             _side_view_events: side_view_events,
