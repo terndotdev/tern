@@ -21,6 +21,7 @@ use std::time::Duration;
 pub use release::{Release, Target};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tempfile::{NamedTempFile, TempDir};
+use tern_server_paths::move_folder;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -107,7 +108,7 @@ struct Staged {
 impl Installation {
     pub fn new(base_dir: &Path, target: Target) -> Self {
         Self {
-            directory: base_dir.join("tools/codex"),
+            directory: base_dir.join("tools").join("codex"),
             target,
             gate: Arc::default(),
         }
@@ -319,7 +320,9 @@ fn activate(
             .open(runtime.join(".install-complete.json"))?;
         serde_json::to_writer(&mut file, &record).map_err(io::Error::other)?;
         file.sync_all()?;
-        match fs::rename(&runtime, &destination) {
+        // Windows moves no folder with an open file in it.
+        drop(file);
+        match move_folder(&runtime, &destination) {
             Ok(()) => {}
             Err(_) if destination.is_dir() => {
                 verify_existing(directory, release)?;

@@ -13,6 +13,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub mod access;
 pub mod links;
@@ -234,6 +235,31 @@ pub fn plain(path: PathBuf) -> PathBuf {
     path
 }
 
+/// How long [`move_folder`] waits for what is open in a folder.
+const MOVE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Gives a folder a new name, where there is nothing yet.
+///
+/// Windows moves no folder while a file in it is open, and a virus scanner
+/// opens each one for a moment after it was written or run. So there this
+/// tries for a few seconds, on the caller's thread.
+pub fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
+    let give_up = Instant::now() + MOVE_TIMEOUT;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error)
+                if cfg!(windows)
+                    && error.kind() == io::ErrorKind::PermissionDenied
+                    && to.symlink_metadata().is_err()
+                    && Instant::now() < give_up =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            moved => return moved,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +306,27 @@ mod tests {
         std::fs::create_dir(real.join("docs")).unwrap();
         std::fs::write(real.join("docs/a.md"), "a").unwrap();
         assert!(canonicalize(real.join("docs/a.md")).is_ok());
+    }
+
+    #[test]
+    fn a_folder_moves_once_nothing_is_open_in_it_and_never_over_another() {
+        let scratch = tempfile::tempdir().unwrap();
+        let [from, to] = ["from", "to"].map(|name| scratch.path().join(name));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::write(from.join("file"), "a").unwrap();
+        let open = std::fs::File::open(from.join("file")).unwrap();
+        let scanner = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(open);
+        });
+        move_folder(&from, &to).unwrap();
+        scanner.join().unwrap();
+        assert!(to.join("file").is_file() && !from.exists());
+
+        std::fs::create_dir(&from).unwrap();
+        let began = Instant::now();
+        assert!(move_folder(&from, &to).is_err());
+        assert!(began.elapsed() < MOVE_TIMEOUT);
+        assert!(to.join("file").is_file() && from.exists());
     }
 }

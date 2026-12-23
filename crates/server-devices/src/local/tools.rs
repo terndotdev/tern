@@ -176,9 +176,11 @@ impl Tools {
             format!("{}\n", spec.version),
         )
         .map_err(|_| install_error("Could not record the completed device tool install."))?;
-        if fs::rename(staging.path(), &installed).is_err()
-            && !spec.complete(&installed, spec.version)
-        {
+        let (staged, destination) = (staging.path().to_owned(), installed.clone());
+        let moved = tokio::task::spawn_blocking(move || {
+            tern_server_paths::move_folder(&staged, &destination)
+        });
+        if !matches!(moved.await, Ok(Ok(()))) && !spec.complete(&installed, spec.version) {
             return Err(install_error("Could not publish the device tool install."));
         }
         Ok(spec.entry_at(&installed))

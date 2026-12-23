@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use tern_server_claude::adapter::instance::DRIVER;
 use tern_server_claude::pipe::ClaudeSdk;
 use tern_server_claude::sdk::{self, Pin};
+use tern_server_paths::move_folder;
 use tokio::sync::watch;
 
 use crate::install::{InstallError, Installer};
@@ -293,15 +294,15 @@ impl SdkInstaller {
             )
         };
         if std::fs::symlink_metadata(&destination).is_err() {
-            return std::fs::rename(package, &destination).map_err(|_| failed());
+            return move_folder(package, &destination).map_err(|_| failed());
         }
         if self.installed() {
             return Ok(());
         }
         let displaced = staging.join("displaced");
-        std::fs::rename(&destination, &displaced).map_err(|_| failed())?;
-        if std::fs::rename(package, &destination).is_err() {
-            let _ = std::fs::rename(&displaced, &destination);
+        move_folder(&destination, &displaced).map_err(|_| failed())?;
+        if move_folder(package, &destination).is_err() {
+            let _ = move_folder(&displaced, &destination);
             return Err(failed());
         }
         Ok(())
