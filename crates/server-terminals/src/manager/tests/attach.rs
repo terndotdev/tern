@@ -226,38 +226,44 @@ async fn attach_guard_releases_viewer_and_restores_grid_on_drop() {
 async fn attach_cancellation_mid_startup_completes_for_reconnect() {
     let dir = tempfile::tempdir().unwrap();
     let manager = manager_in(dir.path());
-    let key = SessionKey::new("t-cancel-start", "term-cancel-start");
-
-    let attach_fut = manager.attach_stream(
-        AttachInput {
-            restart_if_not_running: true,
-            supports_snapshot_sequence_state: true,
-            ..attach_input("t-cancel-start", "term-cancel-start", dir.path())
-        },
-        "viewer-1",
-    );
-
-    let manager_poll = manager.clone();
-    let key_poll = key.clone();
-    let wait_starting = tokio::time::timeout(WAIT, async move {
-        loop {
-            let is_starting = {
-                let sessions = manager_poll.sessions.lock_unpoisoned();
-                sessions
-                    .get(&key_poll)
-                    .is_some_and(|s| s.status == SessionStatus::Starting)
-            };
-            if is_starting {
-                break;
+    // A shell may have started before this sees it starting. It takes another terminal then.
+    let mut terminals = (0..50).map(|number| format!("term-{number}"));
+    let terminal = loop {
+        let terminal = terminals
+            .next()
+            .expect("an attach is cancelled before its shell has started");
+        let attach = manager.attach_stream(
+            AttachInput {
+                restart_if_not_running: true,
+                supports_snapshot_sequence_state: true,
+                ..attach_input("t-cancel-start", &terminal, dir.path())
+            },
+            "viewer-1",
+        );
+        let key = SessionKey::new("t-cancel-start", &terminal);
+        let starting = async {
+            loop {
+                let status = {
+                    let sessions = manager.sessions.lock_unpoisoned();
+                    sessions.get(&key).map(|session| session.status)
+                };
+                if status == Some(SessionStatus::Starting) {
+                    break;
+                }
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
+        };
+        let cancelled = tokio::select! {
+            attached = tokio::time::timeout(WAIT, attach) => {
+                attached.unwrap().unwrap();
+                false
+            }
+            () = starting => true,
+        };
+        if cancelled {
+            break terminal;
         }
-    });
-
-    tokio::select! {
-        _ = attach_fut => panic!("attach finished before we simulated client cancellation"),
-        res = wait_starting => res.unwrap(),
-    }
+    };
 
     // Reconnect with `resume: true`: background startup must have completed with a live PTY.
     let mut resumed = tokio::time::timeout(
@@ -267,7 +273,7 @@ async fn attach_cancellation_mid_startup_completes_for_reconnect() {
                 restart_if_not_running: true,
                 resume: true,
                 supports_snapshot_sequence_state: true,
-                ..attach_input("t-cancel-start", "term-cancel-start", dir.path())
+                ..attach_input("t-cancel-start", &terminal, dir.path())
             },
             "viewer-2",
         ),
@@ -280,11 +286,7 @@ async fn attach_cancellation_mid_startup_completes_for_reconnect() {
 
     manager
         .write(
-            write_input(
-                "t-cancel-start",
-                "term-cancel-start",
-                "echo recovered-after-cancel\r",
-            ),
+            write_input("t-cancel-start", &terminal, "echo recovered-after-cancel\r"),
             None,
         )
         .await
