@@ -1,0 +1,275 @@
+//! The sidebar's footer: how the connection is, with the buttons that add
+//! and remove a server, what the last action on threads can undo, the app's
+//! news and errors, and a row of the app's pages, or the Back button while
+//! one of them shows. The app says what it shows in a [`Footer`] and does
+//! what it asks through [`Host`].
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use tern_sidebar::undo::Action;
+use tern_ui::look;
+
+use crate::list;
+use crate::text::t;
+
+#[cfg(test)]
+mod tests;
+
+/// What shows in place of the conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    Thread,
+    Archive,
+    PullRequests,
+    Issues,
+    Settings,
+}
+
+/// A page the footer opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Settings,
+    PullRequests,
+    Issues,
+    Usage,
+    Archive,
+}
+
+/// What the footer's bottom row holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BottomRow {
+    /// Settings, Pull requests, Issues, Usage and the archive as icon
+    /// buttons.
+    Icons,
+    /// One wide Back button to the view the page replaced, as upstream's
+    /// footer on a utility page (`SidebarUtilityMenu`).
+    Back,
+}
+
+/// The bottom row for what shows: the Back button on the archive and the
+/// Pull Requests and Issues pages, the icons otherwise, and none while
+/// Settings shows, which draws its own sidebar with its own way back.
+fn bottom_row(shown: Shown) -> Option<BottomRow> {
+    match shown {
+        Shown::Thread => Some(BottomRow::Icons),
+        Shown::Archive | Shown::PullRequests | Shown::Issues => Some(BottomRow::Back),
+        Shown::Settings => None,
+    }
+}
+
+/// What the footer shows. `S` names a server.
+pub struct Footer<S> {
+    pub shown: Shown,
+    /// Whether there is a server to read the pages from.
+    pub connected: bool,
+    pub servers: Servers<S>,
+    /// The last action on threads that can be undone, and how many it
+    /// changed.
+    pub undo: Option<(Action, usize)>,
+    /// The shortcut that undoes it.
+    pub undo_shortcut: Option<String>,
+    pub notice: Option<AnyElement>,
+    pub error: Option<String>,
+    /// The button of an update to tern, while there is one to get.
+    pub update: Option<AnyElement>,
+}
+
+/// The servers, as the footer's first line has them.
+pub struct Servers<S> {
+    /// How the connection is, and its dot's color. `None` with more servers
+    /// than one, since each server's row in the list says how it is.
+    pub connection: Option<(SharedString, Option<Hsla>)>,
+    /// Whether tern follows any server.
+    pub any: bool,
+    /// The server on screen and its name, which the button removes.
+    pub active: Option<(S, SharedString)>,
+}
+
+/// The workspace, as the footer reaches it.
+pub trait Host: list::Host {
+    fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>);
+    /// Goes back from a page to the view it replaced, as Esc does.
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// Opens the form that adds a server.
+    fn add_server(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// Undoes the last action on threads.
+    fn undo(&mut self, cx: &mut Context<Self>);
+    fn dismiss_notice(&mut self, cx: &mut Context<Self>);
+    fn dismiss_error(&mut self, cx: &mut Context<Self>);
+}
+
+/// The footer: news and errors, the servers, and a row of the app's pages,
+/// or the Back button while one of them shows.
+pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
+    let row = match bottom_row(footer.shown) {
+        Some(BottomRow::Back) => back(cx).into_any_element(),
+        Some(BottomRow::Icons) => icons(footer.connected, footer.update, cx).into_any_element(),
+        None => div().into_any_element(),
+    };
+    let servers = servers_line(footer.servers, cx);
+    let t = t(cx);
+    let theme = cx.theme();
+    let dismiss = |id: &'static str| Button::new(id).ghost().xsmall().label(t.dismiss);
+    // The notes start where the list's headings' words do (10px margin
+    // and 8px padding), so they read as one column.
+    let notes = v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_1()
+        .pl(px(18.))
+        .pr_2()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(servers)
+        .when_some(footer.undo, |this, (action, count)| {
+            this.child(
+                h_flex()
+                    .w_full()
+                    .gap_1()
+                    .justify_between()
+                    .child(div().min_w_0().child((t.undo_notice)(action, count)))
+                    .child(
+                        Button::new("undo-thread-action")
+                            .ghost()
+                            .xsmall()
+                            .label((t.undo_with_shortcut)(footer.undo_shortcut.as_deref()))
+                            .on_click(cx.listener(|host, _, _, cx| host.undo(cx))),
+                    ),
+            )
+        })
+        .when_some(footer.notice, |this, notice| {
+            this.child(notice).child(
+                dismiss("dismiss-notice")
+                    .on_click(cx.listener(|host, _, _, cx| host.dismiss_notice(cx))),
+            )
+        })
+        .when_some(footer.error, |this, error| {
+            this.child(div().text_color(theme.danger).child(error))
+                .child(
+                    dismiss("dismiss-error")
+                        .on_click(cx.listener(|host, _, _, cx| host.dismiss_error(cx))),
+                )
+        });
+    v_flex()
+        .w_full()
+        .flex_none()
+        .gap_1()
+        .pt_1()
+        .pb_1()
+        .border_t_1()
+        .border_color(theme.sidebar_border)
+        .child(notes)
+        .child(row)
+}
+
+/// The connection, followed by a dot in its color, and the server buttons on
+/// one line. With more servers, each server's row says how it is, so the
+/// line keeps only the buttons.
+fn servers_line<H: Host>(servers: Servers<H::Server>, cx: &mut Context<H>) -> Div {
+    let t = t(cx);
+    h_flex()
+        .w_full()
+        .min_h(px(24.))
+        .gap_1p5()
+        .when_some(servers.connection, |this, (status, color)| {
+            this.child(div().min_w_0().truncate().child(status))
+                .children(color.map(|color| div().flex_none().size_2().rounded_full().bg(color)))
+        })
+        .child(div().flex_1())
+        .when(servers.any, |this| {
+            this.child(
+                look::icon_button("add-server", IconName::Plus, t.add_server)
+                    .on_click(cx.listener(|host, _, window, cx| host.add_server(window, cx))),
+            )
+            .children(servers.active.map(|(server, name)| {
+                look::icon_button(
+                    "remove-server",
+                    Icon::empty().path("icons/server-off.svg"),
+                    t.remove_server,
+                )
+                .on_click(cx.listener(move |host, _, window, cx| {
+                    host.ask_remove_server(&server, name.clone(), window, cx)
+                }))
+            }))
+        })
+}
+
+/// Upstream's footer: 32px buttons, 4px apart, Settings then the workspace's
+/// pull requests and issues, then the archive. The thread's own pull request
+/// opens from the menus, the palette and the tool panel.
+fn icons<H: Host>(connected: bool, update: Option<AnyElement>, cx: &mut Context<H>) -> Div {
+    let t = t(cx);
+    let button = |id: &'static str, icon: Icon, tooltip: &'static str, page: Page| {
+        look::icon_button(id, icon, tooltip)
+            .size(px(32.))
+            // Only the settings open without a server.
+            .disabled(!connected && page != Page::Settings)
+            .on_click(cx.listener(move |host, _, window, cx| host.open_page(page, window, cx)))
+    };
+    h_flex()
+        .px_2()
+        .gap_1()
+        .child(button(
+            "sidebar-settings",
+            IconName::Settings.into(),
+            t.settings,
+            Page::Settings,
+        ))
+        .child(button(
+            "sidebar-pull-requests",
+            Icon::empty().path("icons/git-pull-request.svg"),
+            t.pull_requests,
+            Page::PullRequests,
+        ))
+        .child(button(
+            "sidebar-issues",
+            Icon::empty().path("icons/circle-dot.svg"),
+            t.issues,
+            Page::Issues,
+        ))
+        .child(button(
+            "sidebar-usage",
+            Icon::empty().path("icons/chart-no-axes-column.svg"),
+            t.usage,
+            Page::Usage,
+        ))
+        .child(button(
+            "sidebar-archive",
+            IconName::Inbox.into(),
+            t.archived_threads,
+            Page::Archive,
+        ))
+        // Upstream's update pill, at the row's end once there is a
+        // release to get. It is 32px and the server buttons above are
+        // 24px, so it reaches 4px into the padding to line its icon up
+        // with theirs.
+        .children(update.map(|button| div().ml_auto().mr(px(-4.)).child(button)))
+}
+
+/// Upstream's Back button on a utility page (`SidebarMenuButton`): the row's
+/// full width, 32px high, an arrow and the word in medium muted text, filled
+/// only under the pointer. Going back needs no server, so it stays enabled
+/// while the server is away.
+fn back<H: Host>(cx: &mut Context<H>) -> Div {
+    let theme = cx.theme();
+    let (muted, foreground) = (theme.muted_foreground, theme.sidebar_foreground);
+    div().px_2().child(
+        h_flex()
+            .id("sidebar-back")
+            .w_full()
+            .h(px(32.))
+            .px_2()
+            .gap_2()
+            .rounded(theme.radius)
+            .text_sm()
+            .font_medium()
+            .text_color(muted.opacity(0.8))
+            .cursor_pointer()
+            .hover(|this| this.bg(look::hover_fill(cx)).text_color(foreground))
+            .on_click(cx.listener(|host, _, window, cx| host.go_back(window, cx)))
+            .child(Icon::new(IconName::ArrowLeft).size_4())
+            .child(div().min_w_0().truncate().child(t(cx).back)),
+    )
+}

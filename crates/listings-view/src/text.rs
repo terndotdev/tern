@@ -92,6 +92,9 @@ pub struct Text {
     pub loading_more: &'static str,
     pub showing_last: fn(&str) -> String,
     pub open_on_github: &'static str,
+    /// A link's menu.
+    pub link_open_in_tern: &'static str,
+    pub link_open_in_browser: &'static str,
     pub close_detail: &'static str,
     pub loading_detail: &'static str,
     pub no_description: &'static str,
@@ -279,6 +282,8 @@ static EN: Text = Text {
         format!("{error} Showing the last results. Use Refresh in the toolbar to try again.")
     },
     open_on_github: "Open on GitHub",
+    link_open_in_tern: "Open in tern",
+    link_open_in_browser: "Open in Browser",
     close_detail: "Close",
     loading_detail: "Loading",
     no_description: "No description provided.",
@@ -408,6 +413,8 @@ static KO: Text = Text {
         )
     },
     open_on_github: "GitHub에서 열기",
+    link_open_in_tern: "tern에서 열기",
+    link_open_in_browser: "브라우저에서 열기",
     close_detail: "닫기",
     loading_detail: "불러오는 중",
     no_description: "설명이 없어요.",

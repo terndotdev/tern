@@ -2,8 +2,8 @@
 //! sidebar's footer.
 
 use tern_crash_reports::{Page, Screen};
+use tern_sidebar_view::footer::Shown;
 
-use super::sidebar::Shown;
 use super::*;
 
 impl Workspace {

@@ -5,6 +5,7 @@
 use tern_listings::opening;
 use tern_listings_view::host::{Host, LinkClick, ListProject, open_link_in_system};
 use tern_listings_view::issues_page::IssuesPage;
+use tern_listings_view::link_menu::{self, OpenIn};
 use tern_listings_view::pulls_page::PullRequestsPage;
 use tern_preview::links::OpenLinksWith;
 
@@ -178,54 +179,6 @@ impl Workspace {
         }
     }
 
-    fn show_listing_link_menu(
-        &mut self,
-        href: String,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let in_tern = OpenLinksWith::Tern
-            .tab_for(&href, tern_preview_view::host::SUPPORTED)
-            .is_some();
-        let workspace = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, move |mut menu, _, cx| {
-            let text = conversation_text(cx);
-            for (choice, label) in [
-                (OpenLinksWith::Tern, text.link_open_in_tern),
-                (OpenLinksWith::Browser, text.link_open_in_browser),
-            ] {
-                if choice == OpenLinksWith::Tern && !in_tern {
-                    continue;
-                }
-                let (workspace, href) = (workspace.clone(), href.clone());
-                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                    let _ = workspace.update(cx, |this, cx| {
-                        this.open_listing_link(&href, choice, false, window, cx);
-                    });
-                }));
-            }
-            menu
-        });
-        menu.focus_handle(cx).focus(window, cx);
-        let dismissed = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
-            this.listing_link_menu = None;
-            cx.notify();
-        });
-        self.listing_link_menu = Some((menu, position, dismissed));
-        cx.notify();
-    }
-
-    pub(super) fn render_listing_link_menu(&self) -> Option<impl IntoElement + use<>> {
-        let (menu, position, _) = self.listing_link_menu.as_ref()?;
-        Some(deferred(
-            anchored()
-                .position(*position)
-                .snap_to_window_with_margin(px(8.))
-                .child(menu.clone()),
-        ))
-    }
-
     pub(super) fn render_listing(listing: &Listing) -> AnyElement {
         match listing {
             Listing::Pulls(page) => page.clone().into_any_element(),
@@ -265,6 +218,26 @@ impl Workspace {
                 title: project.title.clone(),
             })
             .collect()
+    }
+}
+
+impl link_menu::Host for Workspace {
+    fn link_menu(&mut self) -> &mut Option<LinkMenu> {
+        &mut self.listing_link_menu
+    }
+
+    fn open_link_in(
+        &mut self,
+        href: &str,
+        place: OpenIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let choice = match place {
+            OpenIn::Tern => OpenLinksWith::Tern,
+            OpenIn::Browser => OpenLinksWith::Browser,
+        };
+        self.open_listing_link(href, choice, false, window, cx);
     }
 }
 
@@ -321,7 +294,10 @@ pub fn install_listings(cx: &mut App) {
                     workspace.open_listing_link(href, choice, other_way, window, cx);
                 }
                 LinkClick::Menu(position) => {
-                    workspace.show_listing_link_menu(href.to_owned(), position, window, cx);
+                    let in_tern = OpenLinksWith::Tern
+                        .tab_for(href, tern_preview_view::host::SUPPORTED)
+                        .is_some();
+                    link_menu::show(workspace, href.to_owned(), in_tern, position, window, cx);
                 }
             });
         },

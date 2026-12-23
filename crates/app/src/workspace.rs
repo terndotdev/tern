@@ -1,10 +1,7 @@
 //! The main window: the thread list beside the selected thread.
 
 use gpui_kit::base::actions::{Cancel, Confirm};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -26,6 +23,7 @@ use tern_core::shell::Shelves;
 use tern_core::{Endpoint, Shell, command, is_settled};
 use tern_git::changes::Scope;
 use tern_l10n::Locale;
+use tern_listings_view::link_menu::LinkMenu;
 use tern_notifications::Notifier;
 use tern_notifications::present::{DismissToasts, Focus};
 use tern_notifications_view::toast;
@@ -243,7 +241,7 @@ pub struct Workspace {
     /// conversation.
     listing: Option<listings::Listing>,
     listing_panel_open: bool,
-    listing_link_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    listing_link_menu: Option<LinkMenu>,
     /// Where focus was before the page opened, to go back to.
     focus_before_listing: Option<FocusHandle>,
     /// The Usage page while it shows over the window.
@@ -1991,7 +1989,7 @@ impl Render for Workspace {
                 ),
             })
             .children(self.render_file_notice(cx))
-            .children(self.render_listing_link_menu())
+            .children(self.listing_link_menu.as_ref().map(LinkMenu::render))
             // Over everything else, as upstream's `AppRouteModal`.
             .children(
                 self.usage
@@ -2207,10 +2205,6 @@ enum Target {
 /// conversation's sides as the composer is.
 fn in_column(content: AnyElement, cx: &App) -> Div {
     crate::thread_view::in_lane(content, crate::thread_view::column_width(cx))
-}
-
-fn dot(color: Hsla) -> impl IntoElement {
-    div().flex_none().size_2().rounded_full().bg(color)
 }
 
 /// The shell of the active server among `servers`, apart from the rest of
