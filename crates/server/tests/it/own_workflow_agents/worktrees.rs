@@ -130,7 +130,7 @@ impl Repository {
         Ok(hook)
     }
 
-    fn worktrees(&self, run: &str) -> TestResult<Vec<Worktree>> {
+    pub(super) fn worktrees(&self, run: &str) -> TestResult<Vec<Worktree>> {
         Ok(self.server.engine.store().worktrees(run)?)
     }
 
@@ -153,7 +153,7 @@ impl Repository {
         Ok((turn, folder))
     }
 
-    async fn refused(&self, run: &str, key: &str) -> TestResult<String> {
+    pub(super) async fn refused(&self, run: &str, key: &str) -> TestResult<String> {
         match self.server.worktrees.remove(run, key).await {
             Ok(worktree) => Err(format!("{worktree:?} was removed").into()),
             Err(error) => Ok(error.to_string()),

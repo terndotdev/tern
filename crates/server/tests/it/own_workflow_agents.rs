@@ -1,8 +1,9 @@
 //! A workflow's agent steps in threads of their own, on an in-process provider: the threads they
 //! link to, the failures that pause a run, stopping one step's turn, and what a restart leaves.
-//! `worktrees` has the steps that work in worktrees of their run's own, and `second_opinion` and
-//! `implement_review` tern's templates of those names.
+//! `worktrees` has the steps that work in worktrees of their run's own, and `second_opinion`,
+//! `implement_review` and `compare_implementations` tern's templates of those names.
 
+mod compare_implementations;
 mod implement_review;
 mod second_opinion;
 mod worktrees;
@@ -270,6 +271,23 @@ impl Server {
             let runs = server.runs(thread)?;
             let found: Vec<&str> = runs.iter().map(|(_, status)| status.as_str()).collect();
             Ok((found == statuses).then_some(()))
+        })
+        .await
+    }
+
+    /// Waits until the thread's provider has the prompt of its running turn, as recorded: a turn
+    /// cut before that is asked for again after a restart, and one cut later is continued.
+    async fn begun(&self, thread: &str) -> TestResult {
+        self.until(&format!("{thread} having a turn under way"), |server| {
+            let begun: bool = read_only(server.own.db.path())?.query_row(
+                "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs AS run \
+                 JOIN orchestration_v2_projection_provider_turns AS turn \
+                   ON turn.run_attempt_id = json_extract(run.payload_json, '$.activeAttemptId') \
+                 WHERE run.thread_id = ?1 AND run.status = 'running')",
+                [thread],
+                |row| row.get(0),
+            )?;
+            Ok(begun.then_some(()))
         })
         .await
     }
@@ -776,7 +794,7 @@ async fn a_restart_goes_on_with_the_turn_it_cut() -> TestResult {
         .run(json!({ "review": model("codex", "gpt-5.4") }))
         .await?;
     let cut = server.turn().await?;
-    server.runs_are(&cut.thread, &["running"]).await?;
+    server.begun(&cut.thread).await?;
     let base = server.killed(dir.path())?;
 
     let mut server = Server::restarted(dir.path(), &base).await?;
@@ -803,7 +821,7 @@ async fn a_cut_turn_that_nothing_continues_waits_for_a_person() -> TestResult {
         .run(json!({ "review": model("codex", "gpt-5.4") }))
         .await?;
     let cut = server.turn().await?;
-    server.runs_are(&cut.thread, &["running"]).await?;
+    server.begun(&cut.thread).await?;
     let base = server.killed(dir.path())?;
 
     let mut server = Server::restarted(dir.path(), &base).await?;
@@ -829,7 +847,7 @@ async fn a_restart_stops_the_turn_of_a_run_cancelled_as_it_was_killed() -> TestR
         .run(json!({ "review": model("codex", "gpt-5.4") }))
         .await?;
     let cut = server.turn().await?;
-    server.runs_are(&cut.thread, &["running"]).await?;
+    server.begun(&cut.thread).await?;
     let base = server.killed(dir.path())?;
     {
         // The cancel was recorded, and nothing had been stopped yet.

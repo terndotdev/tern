@@ -34,12 +34,32 @@ pub fn size(changes: &Value) -> String {
 }
 
 impl Workspaces {
-    /// What the run changed in its worktree `name` since the commit it started from. `Err` when it
-    /// changed nothing or tern cannot tell all of it.
+    /// What the run changed in its worktree `name` since the commit it started from, for a review.
+    /// `Err` when it changed nothing or tern cannot tell all of it.
     pub(in crate::workflows) async fn changes(
         &self,
         run_id: &str,
         name: &str,
+    ) -> Result<Value, String> {
+        let changes = self.changed(run_id, name, PATCH_LIMIT).await?;
+        if changes["files"] == 0 {
+            return Err(format!(
+                "the worktree {} has no changes. Read in the thread of the step before it why, and \
+                 ask the agent there to go on if it should.",
+                self.current(run_id, name).await?.path
+            ));
+        }
+        Ok(changes)
+    }
+
+    /// What the run changed in its worktree `name` since the commit it started from, which can be
+    /// nothing, with at most `patch_limit` UTF-16 units of the patch. `Err` when tern cannot tell
+    /// all of it.
+    pub(in crate::workflows) async fn changed(
+        &self,
+        run_id: &str,
+        name: &str,
+        patch_limit: usize,
     ) -> Result<Value, String> {
         let path = self.current(run_id, name).await?.path;
         let quiet = read_until(self.threads.db(), move |transaction| {
@@ -59,13 +79,6 @@ impl Workspaces {
             .difference(&made.path, base, tree, PATCH_BYTES)
             .await
             .map_err(unread)?;
-        if difference.files == 0 {
-            return Err(format!(
-                "the worktree {} has no changes. Read in the thread of the step before it why, and \
-                 ask the agent there to go on if it should.",
-                made.path
-            ));
-        }
         let mut changes = json!({
             REVISION: { "worktree": name, "commit": contents.commit, "tree": tree },
             "branch": made.branch,
@@ -75,9 +88,9 @@ impl Workspaces {
             "added": difference.added,
             "deleted": difference.deleted,
         });
-        let start = cut(&difference.patch, PATCH_LIMIT);
+        let start = cut(&difference.patch, patch_limit);
         let more = if start.len() < difference.patch.len() {
-            "\n\nThe patch goes on. Read the rest with the command above, or in the files."
+            "\n\nThe patch goes on. Read the rest with the command above."
         } else {
             ""
         };
