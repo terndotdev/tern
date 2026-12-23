@@ -1,0 +1,56 @@
+# Windows installer development
+
+The unsigned setup program targets Windows 11 x86_64. It packages the folder
+from [the Windows ZIP build](windows.md), including the two executables, the
+Claude adapter and licenses. Node remains a prerequisite. The installer does
+not download Node or start tern.
+
+Inno Setup provides a non-elevated install mode, a Start menu shortcut, an
+Installed apps entry, an uninstall log and silent operation. Using these
+features keeps Windows registration and removal in the installer tool and adds
+no Rust dependency. The stable application identifier lets the same installer
+upgrade an existing installation in place.
+
+## Build the setup program
+
+On Windows, use Python 3.11 or later, Inno Setup 7.1 and an unpacked
+`scripts/bundle-windows.sh` output. For example, from PowerShell:
+
+```powershell
+python scripts/package-windows.py .\tern-windows-x86_64 .\installer --iscc 'C:\Program Files\Inno Setup 7\ISCC.exe'
+```
+
+The output directory is new and contains `tern-windows-x86_64.exe`. The packager
+checks that the app uses the GUI subsystem and the server uses the console
+subsystem. A release build of the app opens without a console. Debug builds
+keep their console for diagnostics.
+
+## Try install, upgrade and uninstall
+
+Run the installer as the current user and open tern from Start. It installs
+under `%LOCALAPPDATA%\Programs\tern`. Quit tern before running a newer installer
+or removing it from **Settings → Apps → Installed apps**. The uninstaller uses
+its log to remove installed files. Settings, the project list and server data under
+`%LOCALAPPDATA%\tern` stay on disk. To discard that data, quit tern and remove
+that separate data folder yourself.
+
+Use a disposable Windows 11 x86_64 VM or runner with a fresh profile for the
+unattended check. Give it an older installer and its original bundle plus the
+new installer and its original bundle. Install Node first. Keep any provider
+accounts outside the VM.
+
+```powershell
+python scripts/smoke-windows-installer.py --disposable-profile `
+  --old-installer .\old-setup\tern-windows-x86_64.exe --old-bundle .\old-bundle `
+  --installer .\installer\tern-windows-x86_64.exe --bundle .\tern-windows-x86_64 `
+  --logs .\installer-smoke-logs
+```
+
+The check reads the current user's shortcut and uninstall registration, compares
+installed files to the bundles, starts the GUI and its local server on the same
+scratch profile across the upgrade, and checks that upgrade and removal preserve
+fake data separately in the disposable Windows profile.
+The shortcut uses `dev.tern.tern` as its AppUserModelID, matching Windows notifications.
+It leaves the fake data and logs for inspection. Also try the interactive
+installer from a standard-user account on Windows 11, confirm the UAC and
+SmartScreen behavior and verify that launching tern leaves no console window.
