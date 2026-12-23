@@ -67,7 +67,7 @@ export type ProtocolMethods = {
   "orchestration.subscribeCommandOutput": { input: thread$SubscribeCommandOutputInput; result: thread$CommandOutputFrame; };
   "orchestration.subscribePromptSuggestion": { input: thread$SubscribePromptSuggestionInput; result: thread$PromptSuggestion; };
   "orchestration.subscribeShell": { input: void; result: shell$ShellStreamItem; };
-  "orchestration.subscribeThread": { input: void; result: thread$ThreadStreamItem; };
+  "orchestration.subscribeThread": { input: thread$SubscribeThreadInput; result: thread$ThreadStreamItem; };
   "preview.stopLocalServer": { input: preview$StopLocalServerInput; result: preview$StopLocalServerError; };
   "previewAutomation.report": { input: preview_automation$ReportInput; result: void; };
   "previewAutomation.respond": { input: preview_automation$RespondInput; result: void; };

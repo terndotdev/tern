@@ -126,3 +126,34 @@ test("checks the server version and treats mismatch as a terminal result", async
 		client.stop();
 	}
 });
+
+test.each(["providers:manage", "orchestration:operate"])(
+	"preserves a named authorization refusal for %s",
+	async (permission) => {
+		const socket = new TestSocket();
+		const rpc = new RpcConnection(socket as unknown as WebSocket);
+		const request = rpc.call("server.getSettings", undefined);
+		rpc.receive(
+			JSON.stringify({
+				_tag: "Exit",
+				requestId: 1,
+				exit: {
+					_tag: "Failure",
+					cause: [
+						{
+							_tag: "Fail",
+							error: {
+								_tag: "EnvironmentAuthorizationError",
+								requiredPermission: permission,
+							},
+						},
+					],
+				},
+			}),
+		);
+		await expect(request).rejects.toMatchObject({
+			kind: "forbidden",
+			requiredPermission: permission,
+		});
+	},
+);

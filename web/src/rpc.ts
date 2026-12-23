@@ -17,7 +17,14 @@ type Pending = {
 
 export class RpcError extends Error {
 	constructor(
-		readonly kind: "closed" | "timeout" | "failed" | "interrupted" | "protocol",
+		readonly kind:
+			| "closed"
+			| "timeout"
+			| "failed"
+			| "interrupted"
+			| "protocol"
+			| "forbidden",
+		readonly requiredPermission?: string,
 	) {
 		super(kind);
 	}
@@ -51,14 +58,25 @@ export class RpcConnection {
 		item: (result: Result<M>) => void,
 		finish: Pending["finish"],
 	) {
-		const id = this.request(method, input, {
-			item: (value) => item(value as Result<M>),
-			finish,
-		});
-		return () => this.interrupt(id);
+		try {
+			const id = this.request(method, input, {
+				item: (value) => item(value as Result<M>),
+				finish,
+			});
+			return () => this.interrupt(id);
+		} catch {
+			let active = true;
+			queueMicrotask(() => {
+				if (active) finish(new RpcError("closed"));
+			});
+			return () => {
+				active = false;
+			};
+		}
 	}
 
 	private request(method: Method, input: unknown, pending: Pending) {
+		if (this.socket.readyState !== 1) throw new RpcError("closed");
 		const id = ++this.nextId;
 		this.socket.send(
 			JSON.stringify({
@@ -104,12 +122,28 @@ export class RpcConnection {
 					const exit = message.exit;
 					if (exit?._tag === "Success") this.finish(id, null, exit.value);
 					else if (exit?._tag === "Failure" && Array.isArray(exit.cause)) {
-						const interrupted = exit.cause.some(
-							(cause: { _tag?: string }) => cause?._tag === "Interrupt",
-						);
+						const causes: Array<{
+							_tag?: string;
+							error?: { _tag?: string; requiredPermission?: unknown };
+						} | null> = exit.cause;
+						const tagged = causes.find((cause) => cause?._tag === "Fail");
+						const kind =
+							tagged?.error?._tag === "EnvironmentAuthorizationError"
+								? "forbidden"
+								: tagged
+									? "failed"
+									: causes.some((cause) => cause?._tag === "Interrupt")
+										? "interrupted"
+										: "protocol";
+						const permission = tagged?.error?.requiredPermission;
 						this.finish(
 							id,
-							new RpcError(interrupted ? "interrupted" : "failed"),
+							new RpcError(
+								kind,
+								kind === "forbidden" && typeof permission === "string"
+									? permission
+									: undefined,
+							),
 						);
 					} else throw new RpcError("protocol");
 					break;
