@@ -9609,6 +9609,7 @@ dependencies = [
  "serde_json",
  "sysinfo 0.40.5",
  "tern-core",
+ "tern-process-memory",
  "tern-protocol",
  "tern-providers-interface",
 ]

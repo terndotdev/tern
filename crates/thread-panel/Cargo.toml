@@ -20,6 +20,7 @@ testing = ["dep:serde_json"]
 jiff.workspace = true
 serde_json = { workspace = true, optional = true }
 tern-core.workspace = true
+tern-process-memory.workspace = true
 tern-protocol.workspace = true
 tern-providers-interface.workspace = true
 # How much tern itself uses, in the Performance settings section.

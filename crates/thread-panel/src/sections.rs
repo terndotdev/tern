@@ -6,7 +6,7 @@
 pub enum Section {
     /// The machine the thread runs on and its folder.
     Workspace,
-    /// CPU and resident memory of the thread's processes.
+    /// CPU and memory of the thread's processes.
     Resources,
     /// The branch, its pull request, the changes and the Git actions.
     Git,

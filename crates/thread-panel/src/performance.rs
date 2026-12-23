@@ -35,7 +35,7 @@ impl OwnProcess {
         let process = system.process(pid)?;
         let cpu = process.cpu_usage();
         Some(Usage {
-            resident_bytes: process.memory(),
+            resident_bytes: tern_process_memory::used(pid.as_u32(), process.memory()),
             cpu_percent: (baseline && cpu.is_finite()).then_some(cpu),
         })
     }
