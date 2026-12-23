@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -243,26 +244,33 @@ impl Render for Shown {
                             .children(pager),
                     )
                     .child(
+                        // Over the scrolled area, so the scrollbar stays put.
                         div()
-                            .id("crash-report-text")
+                            .relative()
                             .w_full()
                             .h(px(260.))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .p_3()
                             .rounded(theme.radius_lg)
                             .border_1()
                             .border_color(theme.border)
-                            .text_xs()
                             .child(
-                                // A report's own id, so a selection does not
-                                // go on into the next one.
-                                TextView::markdown(
-                                    SharedString::from(report.id.clone()),
-                                    report.details(),
-                                )
-                                .selectable(true),
-                            ),
+                                div()
+                                    .id("crash-report-text")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .p_3()
+                                    .text_xs()
+                                    .child(
+                                        // A report's own id, so a selection does
+                                        // not go on into the next one.
+                                        TextView::markdown(
+                                            SharedString::from(report.id.clone()),
+                                            report.details(),
+                                        )
+                                        .selectable(true),
+                                    ),
+                            )
+                            .vertical_scrollbar(&self.scroll),
                     ),
             )
             .child(
