@@ -62,12 +62,36 @@ const TURNED_OFF: &str = "Workflows were turned off, so the run paused after the
 
 pub type Boxed<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-/// One version of one of tern's workflows: what builds a run's plan from its inputs.
+/// One version of one of tern's workflows: what a person gives it, and what builds a run's plan
+/// from that.
 pub struct Template {
     pub workflow: &'static str,
     pub version: u32,
+    /// Every input a client may start it with, each checked before a run starts
+    /// ([`super::requests`]).
+    pub parameters: &'static [Parameter],
     /// `Err` says what is wrong with the inputs, for the person who gave them.
     pub plan: fn(&Value) -> Result<Plan, String>,
+}
+
+/// One of the inputs a person gives a template.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Parameter {
+    pub name: &'static str,
+    pub kind: ParameterKind,
+    pub required: bool,
+}
+
+/// What an input of a template is. None is a path, a command or a plan: what a run does follows
+/// from its template alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParameterKind {
+    /// The id of a project of this server.
+    Project,
+    /// A provider instance of this server, its model and the options chosen for it.
+    Model,
+    /// Words, of at most `limit` UTF-16 units, as upstream counts them.
+    Text { limit: usize },
 }
 
 /// The templates a server carries out, each workflow at every version it still has runs of.
@@ -82,6 +106,10 @@ impl Templates {
     /// workflow (#1185).
     pub fn builtin() -> Self {
         Self(Vec::new())
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Template> {
+        self.0.iter()
     }
 
     fn find(&self, workflow: &str, version: u32) -> Option<&Template> {
@@ -367,6 +395,21 @@ impl Engine {
         &self.store
     }
 
+    pub fn templates(&self) -> &Templates {
+        &self.templates
+    }
+
+    /// The template of the workflow at that version, or which versions there are.
+    pub fn template(&self, workflow: &str, version: u32) -> Result<&Template, EngineError> {
+        self.templates
+            .find(workflow, version)
+            .ok_or_else(|| EngineError::NotRegistered {
+                workflow: workflow.to_owned(),
+                version,
+                available: self.templates.versions(workflow),
+            })
+    }
+
     pub fn enabled(&self) -> bool {
         self.enabled.load(Ordering::SeqCst)
     }
@@ -445,10 +488,6 @@ impl Engine {
 
     /// Ends a run as cancelled, for good, and stops the step it is running.
     pub async fn cancel(self: &Arc<Self>, run_id: &str) -> Result<(), EngineError> {
-        Ok(self.cancelled(run_id).await?)
-    }
-
-    async fn cancelled(self: &Arc<Self>, run_id: &str) -> Result<(), StoreError> {
         let id = run_id.to_owned();
         let stopped = self
             .store
@@ -461,13 +500,19 @@ impl Engine {
                 )
             })
             .await?;
+        self.stopped(run_id, stopped).await;
+        Ok(())
+    }
+
+    /// Stops what a cancelled run was doing in its steps' `threads`, and gives its places to the
+    /// next in line.
+    async fn stopped(self: &Arc<Self>, run_id: &str, threads: Vec<StepThread>) {
         if let Some(drive) = self.lock_drives().get(run_id) {
             drive.wake.notify_one();
         }
-        self.stop_all(stopped).await;
+        self.stop_all(threads).await;
         // Its places are free once its turns have stopped.
         self.hand_out(Vec::new()).await;
-        Ok(())
     }
 
     /// Stops what steps were doing in their `threads`, side by side.
@@ -533,30 +578,17 @@ impl Engine {
         run_id: &str,
         step: &str,
         id: &str,
-        who: &Respondent,
+        who: Respondent,
     ) -> Result<(), QuestionError> {
-        questions::person(who)?;
-        let (run, name) = (run_id.to_owned(), step.to_owned());
-        let open = self
+        let (run, name, asking) = (run_id.to_owned(), step.to_owned(), id.to_owned());
+        let stopped = self
             .store
-            .blocking(move |store| store.question(&run, &name))
+            .blocking_with(move |store| {
+                store.question_cancelled(&run, &name, &asking, CANCELLED_BY_YOU, &who)
+            })
             .await?;
-        match open {
-            Some(question) if question.id == id => {}
-            Some(_) => {
-                return Err(QuestionError::Stale {
-                    run_id: run_id.to_owned(),
-                    step: step.to_owned(),
-                });
-            }
-            None => {
-                return Err(QuestionError::NotAsked {
-                    run_id: run_id.to_owned(),
-                    step: step.to_owned(),
-                });
-            }
-        }
-        Ok(self.cancelled(run_id).await?)
+        self.stopped(run_id, stopped).await;
+        Ok(())
     }
 
     /// Goes on with a run whose question was decided, while workflows are on; once they are
@@ -737,15 +769,8 @@ impl Engine {
     }
 
     /// The run's plan, built by the template version it started with and checked.
-    fn plan(&self, workflow: &str, version: u32, input: &Value) -> Result<Plan, EngineError> {
-        let template =
-            self.templates
-                .find(workflow, version)
-                .ok_or_else(|| EngineError::NotRegistered {
-                    workflow: workflow.to_owned(),
-                    version,
-                    available: self.templates.versions(workflow),
-                })?;
+    pub fn plan(&self, workflow: &str, version: u32, input: &Value) -> Result<Plan, EngineError> {
+        let template = self.template(workflow, version)?;
         let plan = (template.plan)(input).map_err(|why| EngineError::Input {
             workflow: workflow.to_owned(),
             why,

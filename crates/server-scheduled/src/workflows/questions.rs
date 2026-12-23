@@ -29,8 +29,10 @@ use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
 
 use super::plan::{Ask, Choice, Source};
-use super::store::{Json, StoreError, WorkflowStore, complete_step, count, cut, live, start_step};
-use super::{RunStatus, Step, StepKind, StepStatus, StepThread};
+use super::store::{
+    Json, StoreError, WorkflowStore, complete_step, count, cut, end_run, live, start_step,
+};
+use super::{Outcome, RunStatus, Step, StepKind, StepStatus, StepThread};
 
 /// How long an answer's reason, or a withdrawal's, may be, in UTF-16 units as upstream counts.
 const REASON_KEPT: usize = 2_000;
@@ -333,6 +335,20 @@ fn open_question(
         .optional()?)
 }
 
+/// Every open question of a run that has not ended; see [`WorkflowStore::questions`].
+pub(super) fn open_questions(transaction: &Transaction<'_>) -> Result<Vec<Question>, StoreError> {
+    Ok(transaction
+        .prepare_cached(&format!(
+            "SELECT {QUESTION_COLUMNS} FROM workflow_waits w \
+             JOIN workflow_runs r ON r.run_id = w.run_id \
+             WHERE w.request_json IS NOT NULL AND w.signalled_at IS NULL \
+               AND r.ended_at IS NULL \
+             ORDER BY w.opened_at, w.rowid"
+        ))?
+        .query_map([], read_question)?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// How a question ended, as its step's output holds it, for whoever asks about it after.
 fn decided(
     transaction: &Transaction<'_>,
@@ -352,6 +368,47 @@ fn decided(
             ))
         })
         .optional()?)
+}
+
+/// The open question of the run's step, the asking `id` when one is named, or why there is none to
+/// act on.
+fn asked(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    step: &str,
+    id: Option<&str>,
+) -> Result<Question, QuestionError> {
+    // The answer to a run's last question ends the run, and whoever comes second is told what was
+    // decided all the same.
+    let ended = match live(transaction, run_id) {
+        Ok(_) => None,
+        Err(ended @ StoreError::Ended { .. }) => Some(ended),
+        Err(error) => return Err(error.into()),
+    };
+    let open = match ended {
+        None => open_question(transaction, run_id, step)?,
+        Some(_) => None,
+    };
+    let (run, name) = (run_id.to_owned(), step.to_owned());
+    match open {
+        Some(question) if id.is_none_or(|id| id == question.id) => Ok(question),
+        Some(_) => Err(QuestionError::Stale {
+            run_id: run,
+            step: name,
+        }),
+        None => Err(match (decided(transaction, run_id, step)?, ended) {
+            (Some((StepStatus::Completed, decided)), _) => QuestionError::Decided {
+                run_id: run,
+                step: name,
+                decided,
+            },
+            (_, Some(ended)) => ended.into(),
+            (_, None) => QuestionError::NotAsked {
+                run_id: run,
+                step: name,
+            },
+        }),
+    }
 }
 
 fn by(person: &Person) -> Value {
@@ -376,7 +433,7 @@ impl WorkflowStore {
         request: &Value,
     ) -> Result<bool, StoreError> {
         let at = self.stamp();
-        self.db().write(|transaction| {
+        self.write(|transaction| {
             if live(transaction, run_id)? == RunStatus::Paused {
                 return Ok(false);
             }
@@ -410,24 +467,12 @@ impl WorkflowStore {
 
     /// Every open question of a run that has not ended, oldest first.
     pub fn questions(&self) -> Result<Vec<Question>, StoreError> {
-        self.db().snapshot(|transaction| {
-            Ok(transaction
-                .prepare_cached(&format!(
-                    "SELECT {QUESTION_COLUMNS} FROM workflow_waits w \
-                     JOIN workflow_runs r ON r.run_id = w.run_id \
-                     WHERE w.request_json IS NOT NULL AND w.signalled_at IS NULL \
-                       AND r.ended_at IS NULL \
-                     ORDER BY w.opened_at, w.rowid"
-                ))?
-                .query_map([], read_question)?
-                .collect::<rusqlite::Result<_>>()?)
-        })
+        self.snapshot(open_questions)
     }
 
     /// The run's step's question while it is open.
     pub fn question(&self, run_id: &str, step: &str) -> Result<Option<Question>, StoreError> {
-        self.db()
-            .snapshot(|transaction| open_question(transaction, run_id, step))
+        self.snapshot(|transaction| open_question(transaction, run_id, step))
     }
 
     /// Records `who`'s answer to the asking `id` of the run's step's question, completing the step
@@ -495,6 +540,32 @@ impl WorkflowStore {
         })
     }
 
+    /// Ends the run that asked the asking `id` of its step's question as cancelled, saying
+    /// `detail`, unless the question was decided or asked again since. Returns the threads of the
+    /// steps it stopped, as [`run_ended`](Self::run_ended) does.
+    pub fn question_cancelled(
+        &self,
+        run_id: &str,
+        step: &str,
+        id: &str,
+        detail: &str,
+        who: &Respondent,
+    ) -> Result<Vec<StepThread>, QuestionError> {
+        person(who)?;
+        let at = self.stamp();
+        self.write(|transaction| {
+            asked(transaction, run_id, step, Some(id))?;
+            Ok(end_run(
+                transaction,
+                run_id,
+                Outcome::Cancelled,
+                Some(detail),
+                &Value::Null,
+                &at,
+            )?)
+        })
+    }
+
     /// Expires every open question whose deadline has passed, and returns their runs.
     pub fn questions_expired(&self) -> Result<Vec<String>, StoreError> {
         let now = self.now();
@@ -506,7 +577,7 @@ impl WorkflowStore {
                 .and_then(|deadline| deadline.parse::<Timestamp>().ok())
                 .is_some_and(|deadline| deadline <= now)
         };
-        let open: Vec<(String, String, Option<String>)> = self.db().snapshot(|transaction| {
+        let open: Vec<(String, String, Option<String>)> = self.snapshot(|transaction| {
             transaction
                 .prepare_cached(
                     "SELECT run_id, name, deadline FROM workflow_waits \
@@ -559,27 +630,8 @@ impl WorkflowStore {
         outcome: impl FnOnce(&Question) -> Result<Value, QuestionError>,
     ) -> Result<Value, QuestionError> {
         let at = self.stamp();
-        self.db().write(|transaction| {
-            live(transaction, run_id)?;
-            let Some(question) = open_question(transaction, run_id, step)? else {
-                return Err(match decided(transaction, run_id, step)? {
-                    Some((StepStatus::Completed, decided)) => QuestionError::Decided {
-                        run_id: run_id.to_owned(),
-                        step: step.to_owned(),
-                        decided,
-                    },
-                    _ => QuestionError::NotAsked {
-                        run_id: run_id.to_owned(),
-                        step: step.to_owned(),
-                    },
-                });
-            };
-            if id.is_some_and(|id| id != question.id) {
-                return Err(QuestionError::Stale {
-                    run_id: run_id.to_owned(),
-                    step: step.to_owned(),
-                });
-            }
+        self.write(|transaction| {
+            let question = asked(transaction, run_id, step, id)?;
             let output = outcome(&question)?;
             let running: Option<(StepStatus, u32)> = transaction
                 .prepare_cached(

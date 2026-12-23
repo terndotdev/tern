@@ -6,6 +6,10 @@
 //! database's one writer, so two at once happen one after the other, and each checks what it
 //! changes as it finds it: a step is completed only by its latest attempt, and a run that has
 //! ended refuses every change.
+//!
+//! The records have a revision, which goes up with every write that changes one of them and is
+//! kept beside them, so it never goes back when the server starts again. What is read together
+//! with it is known to be older or newer than what was read before.
 
 use std::fmt;
 use std::sync::Arc;
@@ -14,6 +18,7 @@ use jiff::Timestamp;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use super::pools;
 use super::{
@@ -31,11 +36,15 @@ pub const ENGINE: &str = "tern";
 const CHECKPOINT_FORMAT: u64 = 1;
 
 /// How much of a step's result is kept for display, in UTF-16 units as upstream counts them.
-const STEP_RESULT_KEPT: usize = 8_000;
+pub(super) const STEP_RESULT_KEPT: usize = 8_000;
 pub(super) const DETAIL_KEPT: usize = 2_000;
-const TITLE_KEPT: usize = 200;
+pub(super) const TITLE_KEPT: usize = 200;
 
-const SUMMARY_COLUMNS: &str = "run_id, workflow, version, engine_tag, idempotency_key, title, \
+/// Where the records' revision is kept in upstream's `workflow_store`, whose other keys are
+/// workflows' own.
+const REVISION_KEY: &str = "tern/revision";
+
+pub(super) const SUMMARY_COLUMNS: &str = "run_id, workflow, version, engine_tag, idempotency_key, title, \
      subject_json, status, detail, result_json, pauses, held, started_at, updated_at, ended_at";
 
 /// Why an operation changed nothing.
@@ -218,7 +227,7 @@ impl FromSql for Subject {
     }
 }
 
-fn read_summary(row: &Row<'_>) -> rusqlite::Result<RunSummary> {
+pub(super) fn read_summary(row: &Row<'_>) -> rusqlite::Result<RunSummary> {
     Ok(RunSummary {
         id: row.get(0)?,
         workflow: row.get(1)?,
@@ -318,7 +327,7 @@ pub(super) fn running_attempt(
 }
 
 /// `text` as a page keeps it: whole when it fits, otherwise its start and an ellipsis.
-fn kept(text: &str) -> String {
+pub(super) fn kept(text: &str) -> String {
     let start = cut(text, STEP_RESULT_KEPT);
     if start.len() == text.len() {
         text.to_owned()
@@ -509,10 +518,124 @@ pub(super) fn complete_step(
     say_doing(transaction, run_id, at)
 }
 
+/// Ends the run in `transaction` and returns the threads of the steps it stopped; see
+/// [`WorkflowStore::run_ended`].
+pub(super) fn end_run(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    outcome: Outcome,
+    detail: Option<&str>,
+    result: &Value,
+    at: &str,
+) -> Result<Vec<StepThread>, StoreError> {
+    live(transaction, run_id)?;
+    transaction
+        .prepare_cached(
+            "UPDATE workflow_runs SET status = ?2, detail = ?3, result_json = ?4, \
+             pauses = 0, held = 0, updated_at = ?5, ended_at = ?5 WHERE run_id = ?1",
+        )?
+        .execute(params![
+            run_id,
+            outcome.as_str(),
+            detail.map(|detail| cut(detail, DETAIL_KEPT)),
+            result.to_string(),
+            at
+        ])?;
+    let stopped = transaction
+        .prepare_cached(
+            "UPDATE workflow_steps SET status = 'failed', detail = ?2, ended_at = ?3 \
+             WHERE run_id = ?1 AND status IN ('queued', 'running') \
+             RETURNING thread_id, environment_id, turn_id",
+        )?
+        .query_map(params![run_id, outcome.as_str(), at], |row| {
+            Ok((row.get::<_, Option<String>>(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for table in ["workflow_waits", "workflow_pool_places"] {
+        transaction.execute(&format!("DELETE FROM {table} WHERE run_id = ?1"), [run_id])?;
+    }
+    Ok(stopped
+        .into_iter()
+        .filter_map(|(thread_id, environment_id, turn_id)| {
+            Some(StepThread {
+                thread_id: thread_id?,
+                environment_id,
+                turn_id,
+            })
+        })
+        .collect())
+}
+
+/// The records' revision in `transaction`: 0 before anything was recorded.
+pub(super) fn revision(transaction: &Transaction<'_>) -> rusqlite::Result<u64> {
+    let revision: Option<i64> = transaction
+        .prepare_cached("SELECT CAST(value_json AS INTEGER) FROM workflow_store WHERE key = ?1")?
+        .query_row([REVISION_KEY], |row| row.get(0))
+        .optional()?;
+    Ok(revision.map_or(0, i64::unsigned_abs))
+}
+
+/// The run's steps in the order they were last started; see [`WorkflowStore::steps`].
+pub(super) fn steps(transaction: &Transaction<'_>, run_id: &str) -> Result<Vec<Step>, StoreError> {
+    let mut steps: Vec<Step> = transaction
+        .prepare_cached(
+            "SELECT name, kind, status, attempts, detail, thread_id, environment_id, \
+             turn_id, result_json, said, started_at, ended_at \
+             FROM workflow_steps WHERE run_id = ?1 ORDER BY started_at, rowid",
+        )?
+        .query_map([run_id], read_step)?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut queues = pools::positions(transaction, run_id)?;
+    for step in &mut steps {
+        step.queue = queues.remove(&step.name);
+    }
+    Ok(steps)
+}
+
+/// The checkpoints of the run's completed steps; see [`WorkflowStore::checkpoints`].
+pub(super) fn checkpoints(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+) -> Result<Vec<(String, Checkpoint)>, StoreError> {
+    let rows: Vec<(String, Json)> = transaction
+        .prepare_cached(
+            "SELECT name, tern_checkpoint_json FROM workflow_steps \
+             WHERE run_id = ?1 AND status = 'completed' \
+               AND tern_checkpoint_json IS NOT NULL \
+             ORDER BY started_at, rowid",
+        )?
+        .query_map([run_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    rows.into_iter()
+        .map(|(step, Json(mut kept))| {
+            if kept["format"].as_u64() != Some(CHECKPOINT_FORMAT) {
+                return Err(StoreError::Unreadable(format!(
+                    "step {step} of workflow run {run_id} has a checkpoint in format {}",
+                    kept["format"]
+                )));
+            }
+            let output = kept["output"].take();
+            Ok((step, Checkpoint { output }))
+        })
+        .collect()
+}
+
+/// The run with what it was started with; see [`WorkflowStore::run`].
+pub(super) fn run(transaction: &Transaction<'_>, run_id: &str) -> Result<Option<Run>, StoreError> {
+    Ok(transaction
+        .prepare_cached(&format!(
+            "SELECT {SUMMARY_COLUMNS}, input_json FROM workflow_runs WHERE run_id = ?1"
+        ))?
+        .query_row([run_id], read_run)
+        .optional()?)
+}
+
 /// The workflow records of one database.
 pub struct WorkflowStore {
     db: Arc<Database>,
     clock: Arc<dyn Clock>,
+    /// The revision this process last wrote.
+    changes: watch::Sender<u64>,
 }
 
 impl WorkflowStore {
@@ -522,7 +645,16 @@ impl WorkflowStore {
 
     /// The records, stamped with the times `clock` gives.
     pub fn with_clock(db: Arc<Database>, clock: Arc<dyn Clock>) -> Arc<Self> {
-        Arc::new(Self { db, clock })
+        Arc::new(Self {
+            db,
+            clock,
+            changes: watch::Sender::new(0),
+        })
+    }
+
+    /// Wakes when a write of this process changed a record. The value is the revision it wrote.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 
     /// The time the clock gives now.
@@ -534,8 +666,42 @@ impl WorkflowStore {
         iso(self.clock.now())
     }
 
-    pub(super) fn db(&self) -> &Database {
-        &self.db
+    /// Runs `read` in one read transaction beside the writes ([`Database::snapshot`]).
+    pub(super) fn snapshot<T, E: From<rusqlite::Error>>(
+        &self,
+        read: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.db.snapshot(read)
+    }
+
+    /// Runs `write` in one transaction ([`Database::write`]), in which the revision goes up when
+    /// it changed a record. Every write of the records goes through here.
+    pub(super) fn write<T, E: From<rusqlite::Error>>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let at = self.stamp();
+        let (value, written) = self.db.write(|transaction| {
+            let before = transaction.total_changes();
+            let value = write(transaction)?;
+            if transaction.total_changes() == before {
+                return Ok::<_, E>((value, None));
+            }
+            transaction
+                .prepare_cached(
+                    "INSERT INTO workflow_store (key, value_json, updated_at) \
+                     VALUES (?1, '1', ?2) ON CONFLICT (key) DO UPDATE \
+                     SET value_json = CAST(value_json AS INTEGER) + 1, \
+                         updated_at = excluded.updated_at",
+                )?
+                .execute([REVISION_KEY, &at])?;
+            Ok((value, Some(revision(transaction)?)))
+        })?;
+        if let Some(written) = written {
+            // Two writes can get here in the other order than they committed in.
+            self.changes.send_modify(|last| *last = written.max(*last));
+        }
+        Ok(value)
     }
 
     /// Runs `work` on a blocking thread, off the async runtime's workers, since every operation
@@ -572,7 +738,7 @@ impl WorkflowStore {
             run.title.clone()
         };
         let subject = run.subject.as_ref();
-        self.db.write(|transaction| {
+        self.write(|transaction| {
             let started = transaction
                 .prepare_cached(
                     "INSERT INTO workflow_runs (run_id, workflow, version, engine_tag, \
@@ -607,14 +773,7 @@ impl WorkflowStore {
     }
 
     pub fn run(&self, run_id: &str) -> Result<Option<Run>, StoreError> {
-        self.db.snapshot(|transaction| {
-            Ok(transaction
-                .prepare_cached(&format!(
-                    "SELECT {SUMMARY_COLUMNS}, input_json FROM workflow_runs WHERE run_id = ?1"
-                ))?
-                .query_row([run_id], read_run)
-                .optional()?)
-        })
+        self.snapshot(|transaction| run(transaction, run_id))
     }
 
     /// Runs newest first, of one status or of every one, up to `limit`.
@@ -624,7 +783,7 @@ impl WorkflowStore {
         limit: usize,
     ) -> Result<Vec<RunSummary>, StoreError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        self.db.snapshot(|transaction| {
+        self.snapshot(|transaction| {
             Ok(transaction
                 .prepare_cached(&format!(
                     "SELECT {SUMMARY_COLUMNS} FROM workflow_runs \
@@ -639,7 +798,7 @@ impl WorkflowStore {
     /// Every run that has not ended, oldest first, with what it was started with: what a
     /// server that starts again resumes.
     pub fn unfinished(&self) -> Result<Vec<Run>, StoreError> {
-        self.db.snapshot(|transaction| {
+        self.snapshot(|transaction| {
             Ok(transaction
                 .prepare_cached(&format!(
                     "SELECT {SUMMARY_COLUMNS}, input_json FROM workflow_runs \
@@ -652,48 +811,12 @@ impl WorkflowStore {
 
     /// The run's steps in the order they were last started.
     pub fn steps(&self, run_id: &str) -> Result<Vec<Step>, StoreError> {
-        self.db.snapshot(|transaction| {
-            let mut steps: Vec<Step> = transaction
-                .prepare_cached(
-                    "SELECT name, kind, status, attempts, detail, thread_id, environment_id, \
-                     turn_id, result_json, said, started_at, ended_at \
-                     FROM workflow_steps WHERE run_id = ?1 ORDER BY started_at, rowid",
-                )?
-                .query_map([run_id], read_step)?
-                .collect::<rusqlite::Result<_>>()?;
-            let mut queues = pools::positions(transaction, run_id)?;
-            for step in &mut steps {
-                step.queue = queues.remove(&step.name);
-            }
-            Ok(steps)
-        })
+        self.snapshot(|transaction| steps(transaction, run_id))
     }
 
     /// The checkpoints of the run's completed steps, by step, in the order they were started.
     pub fn checkpoints(&self, run_id: &str) -> Result<Vec<(String, Checkpoint)>, StoreError> {
-        let rows: Vec<(String, Json)> = self.db.snapshot(|transaction| {
-            transaction
-                .prepare_cached(
-                    "SELECT name, tern_checkpoint_json FROM workflow_steps \
-                     WHERE run_id = ?1 AND status = 'completed' \
-                       AND tern_checkpoint_json IS NOT NULL \
-                     ORDER BY started_at, rowid",
-                )?
-                .query_map([run_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()
-        })?;
-        rows.into_iter()
-            .map(|(step, Json(mut kept))| {
-                if kept["format"].as_u64() != Some(CHECKPOINT_FORMAT) {
-                    return Err(StoreError::Unreadable(format!(
-                        "step {step} of workflow run {run_id} has a checkpoint in format {}",
-                        kept["format"]
-                    )));
-                }
-                let output = kept["output"].take();
-                Ok((step, Checkpoint { output }))
-            })
-            .collect()
+        self.snapshot(|transaction| checkpoints(transaction, run_id))
     }
 
     /// Starts the step's next attempt and returns its number. A step that failed, or that was
@@ -705,8 +828,7 @@ impl WorkflowStore {
         kind: StepKind,
     ) -> Result<u32, StoreError> {
         let at = self.stamp();
-        self.db
-            .write(|transaction| start_step(transaction, run_id, step, kind, &at))
+        self.write(|transaction| start_step(transaction, run_id, step, kind, &at))
     }
 
     /// Records the thread and turn an agent step's attempt works in.
@@ -739,7 +861,7 @@ impl WorkflowStore {
         attempt: u32,
         thread: Option<&StepThread>,
     ) -> Result<(), StoreError> {
-        self.db.write(|transaction| {
+        self.write(|transaction| {
             running_attempt(transaction, run_id, step, attempt)?;
             transaction
                 .prepare_cached(
@@ -799,7 +921,7 @@ impl WorkflowStore {
         said: Option<&str>,
     ) -> Result<(), StoreError> {
         let at = self.stamp();
-        self.db.write(|transaction| {
+        self.write(|transaction| {
             running_attempt(transaction, run_id, step, attempt)?;
             complete_step(transaction, run_id, step, output, said, &at)
         })
@@ -837,7 +959,7 @@ impl WorkflowStore {
         detail: &str,
     ) -> Result<(), StoreError> {
         let at = self.stamp();
-        self.db.write(|transaction| {
+        self.write(|transaction| {
             running_attempt(transaction, run_id, step, attempt)?;
             transaction
                 .prepare_cached(
@@ -861,7 +983,7 @@ impl WorkflowStore {
     /// needs that.
     pub fn run_paused(&self, run_id: &str, detail: &str, held: bool) -> Result<bool, StoreError> {
         let at = self.stamp();
-        self.db.write(|transaction| {
+        self.write(|transaction| {
             if live(transaction, run_id)? == RunStatus::Paused {
                 if held {
                     transaction
@@ -886,16 +1008,14 @@ impl WorkflowStore {
     /// A paused run goes on again. `false` when it was not paused.
     pub fn run_resumed(&self, run_id: &str) -> Result<bool, StoreError> {
         let at = self.stamp();
-        self.db
-            .write(|transaction| resume(transaction, run_id, None, &at))
+        self.write(|transaction| resume(transaction, run_id, None, &at))
     }
 
     /// A paused run that `rested` long enough goes on again. `false` when it is no longer in that
     /// pause: it was resumed, or waits for a person since.
     pub fn run_rested(&self, rested: &RunSummary) -> Result<bool, StoreError> {
         let at = self.stamp();
-        self.db
-            .write(|transaction| resume(transaction, &rested.id, Some(&rested.updated_at), &at))
+        self.write(|transaction| resume(transaction, &rested.id, Some(&rested.updated_at), &at))
     }
 
     /// Ends the run, after which nothing of it changes. Its steps still running or in line fail
@@ -909,49 +1029,12 @@ impl WorkflowStore {
         result: &Value,
     ) -> Result<Vec<StepThread>, StoreError> {
         let at = self.stamp();
-        self.db.write(|transaction| {
-            live(transaction, run_id)?;
-            transaction
-                .prepare_cached(
-                    "UPDATE workflow_runs SET status = ?2, detail = ?3, result_json = ?4, \
-                     pauses = 0, held = 0, updated_at = ?5, ended_at = ?5 WHERE run_id = ?1",
-                )?
-                .execute(params![
-                    run_id,
-                    outcome.as_str(),
-                    detail.map(|detail| cut(detail, DETAIL_KEPT)),
-                    result.to_string(),
-                    at
-                ])?;
-            let stopped = transaction
-                .prepare_cached(
-                    "UPDATE workflow_steps SET status = 'failed', detail = ?2, ended_at = ?3 \
-                     WHERE run_id = ?1 AND status IN ('queued', 'running') \
-                     RETURNING thread_id, environment_id, turn_id",
-                )?
-                .query_map(params![run_id, outcome.as_str(), at], |row| {
-                    Ok((row.get::<_, Option<String>>(0)?, row.get(1)?, row.get(2)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for table in ["workflow_waits", "workflow_pool_places"] {
-                transaction.execute(&format!("DELETE FROM {table} WHERE run_id = ?1"), [run_id])?;
-            }
-            Ok(stopped
-                .into_iter()
-                .filter_map(|(thread_id, environment_id, turn_id)| {
-                    Some(StepThread {
-                        thread_id: thread_id?,
-                        environment_id,
-                        turn_id,
-                    })
-                })
-                .collect())
-        })
+        self.write(|transaction| end_run(transaction, run_id, outcome, detail, result, &at))
     }
 
     /// Deletes a run that has ended, with everything kept for it.
     pub fn delete_run(&self, run_id: &str) -> Result<(), StoreError> {
-        self.db.write(|transaction| {
+        self.write(|transaction| {
             match live(transaction, run_id) {
                 Err(StoreError::Ended { .. }) => {}
                 Ok(_) => return Err(StoreError::Unfinished(run_id.to_owned())),
