@@ -6,7 +6,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use jiff::Timestamp;
 use tern_core::timestamps::{self, Elapsed};
-use tern_protocol::workflow::{WorkflowQuestion, WorkflowRunDetail, WorkflowRunStatus};
+use tern_protocol::workflow::{WorkflowRunDetail, WorkflowRunStatus};
 use tern_scheduled::workflows::Listed;
 use tern_scheduled::workflows::state::{OpenRun, Standing, Workflows};
 use tern_scheduled::workflows::steps::{self, Step};
@@ -14,7 +14,8 @@ use tern_ui::look::{self, SkeletonShape::*};
 use tern_ui::redraw;
 
 use super::list::try_again;
-use super::rows::Place;
+use super::question::cancel_button;
+use super::rows::{Move, Place};
 use super::steps::Shown;
 use super::text::t;
 use super::{WorkflowsPage, activity, marks};
@@ -25,6 +26,15 @@ pub(super) const WIDTH: f32 = 720.;
 
 /// Around the run's parts from side to side, and from top to bottom, in rems.
 pub(super) const VIEW_PADDING: [f32; 2] = [3., 2.5];
+
+/// The narrowest the run's title goes with a button beside it.
+const TITLE_WIDTH: f32 = 140.;
+
+/// How far from the edge of the run the page scrolls what has focus.
+const REVEAL_MARGIN: Pixels = px(16.);
+
+/// How far an arrow key scrolls the run.
+const KEY_SCROLL: Pixels = px(48.);
 
 /// `child` as wide as the run's lines go.
 fn column(child: impl IntoElement) -> AnyElement {
@@ -50,9 +60,11 @@ impl WorkflowsPage {
         // scrolled to.
         let mut parts: Vec<AnyElement> = Vec::new();
         if let Some(listed) = workflows.listed(open.id()) {
-            parts.push(column(render_heading(&listed, cx)));
+            let cancel = cancel_button(self.app.clone(), cx);
+            let cancel = cancel.map(|cancel| self.stops.button("workflow-cancel", cancel, cx));
+            parts.push(column(render_heading(&listed, cancel, cx)));
             parts.extend(render_notes(&listed, cx).into_iter().map(column));
-            parts.extend(render_questions(&listed.questions, cx).map(column));
+            parts.push(column(self.decisions.clone()));
         }
         if let Some(failure) = open.failure() {
             let (text, theme) = (t(cx), cx.theme());
@@ -198,6 +210,42 @@ impl WorkflowsPage {
         }
     }
 
+    /// Scrolls the open run to the button or the field that focus came to.
+    pub(super) fn follow_focus(&mut self, window: &Window) {
+        let Some((focus, at)) = self.stops.focused(window) else {
+            self.followed = None;
+            return;
+        };
+        // A new one has its place once it was drawn.
+        if at.is_empty() || self.followed.as_ref() == Some(&focus) {
+            return;
+        }
+        self.followed = Some(focus);
+        let view = self.view.get();
+        let above = view.top() + REVEAL_MARGIN - at.top();
+        let below = at.bottom() + REVEAL_MARGIN - view.bottom();
+        let scroll = &self.steps.scroll;
+        let offset = scroll.offset();
+        if above > px(0.) {
+            scroll.set_offset(point(offset.x, (offset.y + above).min(px(0.))));
+        } else if below > px(0.) {
+            scroll.set_offset(point(offset.x, offset.y - below));
+        }
+    }
+
+    /// Scrolls the open run by a key.
+    pub(super) fn scroll_run(&mut self, to: Move) {
+        let scroll = &self.steps.scroll;
+        let (offset, last) = (scroll.offset(), -scroll.max_offset().y);
+        let y = match to {
+            Move::Up => offset.y + KEY_SCROLL,
+            Move::Down => offset.y - KEY_SCROLL,
+            Move::First => px(0.),
+            Move::Last => last,
+        };
+        scroll.set_offset(point(offset.x, y.max(last).min(px(0.))));
+    }
+
     /// The step to show, picked before the server sent the run it is in. It
     /// waits for that, and for the page to know how large the flow can be.
     pub(super) fn take_revealed(&mut self, open: Option<&OpenRun>) -> Option<String> {
@@ -223,7 +271,7 @@ impl WorkflowsPage {
     }
 }
 
-fn render_heading(listed: &Listed, cx: &App) -> AnyElement {
+fn render_heading(listed: &Listed, cancel: Option<Div>, cx: &App) -> AnyElement {
     let text = t(cx);
     let run = listed.run;
     let state = listed.state();
@@ -237,11 +285,22 @@ fn render_heading(listed: &Listed, cx: &App) -> AnyElement {
             v_flex()
                 .gap_1()
                 .child(
-                    div()
-                        .text_lg()
-                        .font_semibold()
-                        .debug_selector(|| "workflow-run-title".into())
-                        .child(run.title.clone()),
+                    // The button goes below the title without room for both.
+                    h_flex()
+                        .flex_wrap()
+                        .items_start()
+                        .gap_x_3()
+                        .gap_y_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(TITLE_WIDTH))
+                                .text_lg()
+                                .font_semibold()
+                                .debug_selector(|| "workflow-run-title".into())
+                                .child(run.title.clone()),
+                        )
+                        .children(cancel.map(|cancel| cancel.flex_none())),
                 )
                 .child(
                     h_flex()
@@ -271,64 +330,26 @@ fn render_heading(listed: &Listed, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// Why the run is paused or how it ended, and what comes next.
+/// How the run ended, or why it cannot go on. Why it is paused stands with the
+/// button that has it go on.
 fn render_notes(listed: &Listed, cx: &App) -> Vec<AnyElement> {
-    let text = t(cx);
     let theme = cx.theme();
     let run = listed.run;
-    let paused = run.status == WorkflowRunStatus::Paused;
-    let detail = run.detail.as_ref().map(|detail| {
-        let color = match paused {
-            true => theme.warning,
-            false => theme.muted_foreground,
-        };
-        let resumes = run
-            .resumes_at
-            .as_deref()
-            .filter(|_| paused)
-            .and_then(|at| at.parse().ok())
-            .map(|at| timestamps::ahead_now(at, tern_ui::text::locale(cx)));
-        note(color, detail.clone()).children(resumes.map(|when| (text.resumes)(&when)))
-    });
+    if run.status == WorkflowRunStatus::Paused {
+        return Vec::new();
+    }
+    let detail = run
+        .detail
+        .as_ref()
+        .map(|detail| note(theme.muted_foreground, detail.clone()));
     let retired = run
         .retired
-        .then(|| note(theme.warning, text.retired.to_owned()));
+        .then(|| note(theme.warning, t(cx).retired.to_owned()));
     detail
         .into_iter()
         .chain(retired)
         .map(|note| div().pb_3().child(note).into_any_element())
         .collect()
-}
-
-fn render_questions(questions: &[&WorkflowQuestion], cx: &App) -> Option<AnyElement> {
-    if questions.is_empty() {
-        return None;
-    }
-    let theme = cx.theme();
-    Some(
-        section(t(cx).questions, cx)
-            .gap_2()
-            .pb_4()
-            .children(questions.iter().map(|question| {
-                v_flex()
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .gap_1()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.warning.opacity(0.3))
-                    .bg(theme.warning.opacity(0.08))
-                    .child(div().text_sm().font_medium().child(question.title.clone()))
-                    .children(question.text.as_ref().map(|text| {
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(text.clone())
-                    }))
-            }))
-            .into_any_element(),
-    )
 }
 
 /// What is known, each under its name.

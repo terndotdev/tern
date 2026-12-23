@@ -8,7 +8,7 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use tern_composer::new_thread;
 use tern_composer::relocate;
-use tern_connections::servers::{self, ServerKey, ServerProject, ServerThread, Servers};
+use tern_connections::servers::{self, ServerKey, ServerProject, ServerRun, ServerThread, Servers};
 use tern_connections::{folders, local_server, project, saved};
 use tern_connections_view::connect::{ConnectForm, add_server, render_connect};
 use tern_connections_view::local::add_local_on_launch;
@@ -189,6 +189,8 @@ struct Server {
     scheduled: ScheduledState,
     /// The server's workflow runs, and the one that is open.
     workflows: tern_scheduled::workflows::state::Workflows,
+    /// Decides when the server's workflow runs notify.
+    workflow_notifier: tern_notifications::workflows::WorkflowNotifier,
     /// Its provider instances' sign-in and install, by instance id.
     provider_setup: std::collections::HashMap<String, tern_providers_view::host::SetupState>,
     /// The instances whose setup the backend follows.
@@ -565,10 +567,10 @@ impl Workspace {
         let mut previous_route = None;
         let thread_view_follows = cx.observe_self(move |this, cx| {
             this.thread_view.update(cx, |_, cx| cx.notify());
-            let route = this.toast_thread();
+            let route = this.toast_route();
             if route != previous_route {
-                if let Some(thread) = &route {
-                    toast::forget(DismissToasts::Alert(thread.key()), cx);
+                if let Some(shown) = &route {
+                    toast::forget(shown.clone(), cx);
                 }
                 previous_route = route;
             }
@@ -586,8 +588,8 @@ impl Workspace {
                 // changed in System Settings whether tern may notify.
                 tern_notifications_view::notify::seen(cx);
                 tern_notifications_view::notify::refresh_permission(cx);
-                if let Some(thread) = this.toast_thread() {
-                    toast::forget(DismissToasts::Alert(thread.key()), cx);
+                if let Some(shown) = this.toast_route() {
+                    toast::forget(shown, cx);
                 }
                 // Work outside tern, such as a commit in a terminal, shows on return.
                 this.refresh_git();
@@ -1083,6 +1085,7 @@ impl Workspace {
                 status: ConnectionStatus::Connecting,
                 shell: Shell::default(),
                 notifier: Notifier::default(),
+                workflow_notifier: Default::default(),
                 limited_runs: Default::default(),
                 config: None,
                 usage_prompt: None,
@@ -1313,9 +1316,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens the thread a clicked notification names, on its server, if it
-    /// is still listed. Old macOS notifications named only the thread.
+    /// Opens the thread or the workflow run a clicked notification names, on
+    /// its server, if it is still listed. Old macOS notifications named only
+    /// the thread.
     pub fn open_notified(&mut self, identifier: &str, cx: &mut Context<Self>) -> bool {
+        if let Some(run) = ServerRun::from_key(identifier) {
+            return self.open_notified_run(run, cx);
+        }
         let thread = ServerThread::from_key(identifier);
         #[cfg(target_os = "macos")]
         let thread = thread.or_else(|| {
@@ -1337,12 +1344,8 @@ impl Workspace {
         listed
     }
 
-    pub fn open_toast_thread(
-        &mut self,
-        identifier: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Opens what a toast of the key `identifier` is about.
+    pub fn open_toast(&mut self, identifier: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_notified(identifier, cx) {
             self.close_usage(window, cx);
             self.focus_before_settings = None;
@@ -1588,16 +1591,19 @@ impl Workspace {
         self.select_on(ServerThread::new(server, link.thread), cx);
     }
 
-    /// The route the user has opened, regardless of which window has focus.
-    fn toast_thread(&self) -> Option<ServerThread> {
-        if self.settings.is_some()
-            || self.page_shows()
-            || self.draft.is_some()
-            || self.usage.is_some()
-        {
+    /// The toasts about what the user has opened, a thread or a workflow run,
+    /// regardless of which window has focus.
+    fn toast_route(&self) -> Option<DismissToasts> {
+        if self.settings.is_some() || self.usage.is_some() {
             return None;
         }
-        self.thread_key()
+        if let Some(run) = self.shown_workflow_run() {
+            return Some(DismissToasts::Run(run.key()));
+        }
+        if self.page_shows() || self.draft.is_some() {
+            return None;
+        }
+        Some(DismissToasts::Alert(self.thread_key()?.key()))
     }
 
     fn selected_thread(&self) -> Option<&ThreadShell> {

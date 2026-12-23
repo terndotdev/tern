@@ -1,0 +1,108 @@
+//! What takes the focus in the open run beside its steps: the buttons, the
+//! choices, the fields and the cards around them. The page scrolls to the one
+//! that focus came to.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui_kit::component::button::Button;
+use gpui_kit::*;
+use tern_ui::redraw;
+
+/// The buttons and fields of the last frame, by their ids.
+pub(super) struct Stops {
+    page: EntityId,
+    held: RefCell<HashMap<SharedString, Stop>>,
+}
+
+struct Stop {
+    focus: FocusHandle,
+    /// Where it was last drawn. Empty before that, and always for a card.
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Whether the frame that is being drawn has it.
+    drawn: bool,
+}
+
+impl Stops {
+    /// The stops of `page`, which draws again once a new one has its place.
+    pub(super) fn new(page: EntityId) -> Rc<Self> {
+        Rc::new(Self {
+            page,
+            held: RefCell::default(),
+        })
+    }
+
+    /// Lets go of what the last frame no longer had.
+    pub(super) fn start_frame(&self) {
+        let mut held = self.held.borrow_mut();
+        held.retain(|_, stop| std::mem::take(&mut stop.drawn));
+    }
+
+    /// The focus of the one with this `id`, the same from frame to frame.
+    pub(super) fn focus(&self, id: &SharedString, cx: &App) -> FocusHandle {
+        let held = self.held.borrow().get(id).map(|stop| stop.focus.clone());
+        held.unwrap_or_else(|| cx.focus_handle())
+    }
+
+    /// `button`, which has the `id`.
+    pub(super) fn button(&self, id: impl Into<SharedString>, button: Button, cx: &App) -> Div {
+        let id = id.into();
+        let focus = self.focus(&id, cx);
+        let button = button.track_focus(&focus);
+        self.stop(id, focus, button)
+    }
+
+    /// The focus of a card that takes keys. The page does not scroll to it, so
+    /// it is given no place.
+    pub(super) fn card(&self, id: impl Into<SharedString>, cx: &App) -> FocusHandle {
+        let id = id.into();
+        let focus = self.focus(&id, cx);
+        self.hold(id, focus.clone());
+        focus
+    }
+
+    /// `child`, which tracks the `focus` and has the `id`.
+    pub(super) fn stop(
+        &self,
+        id: impl Into<SharedString>,
+        focus: FocusHandle,
+        child: impl IntoElement,
+    ) -> Div {
+        let id = id.into();
+        let (bounds, page) = (self.hold(id.clone(), focus), self.page);
+        // Not `redraw::measure`, which would draw each step of a scroll twice.
+        let place = canvas(
+            move |area, _, cx| {
+                if bounds.replace(area).is_empty() {
+                    redraw::after_frame(page, cx);
+                }
+            },
+            |_, _, _, _| {},
+        );
+        div()
+            .relative()
+            .debug_selector(|| id.to_string())
+            .child(child)
+            .child(place.absolute().top_0().left_0().size_full())
+    }
+
+    fn hold(&self, id: SharedString, focus: FocusHandle) -> Rc<Cell<Bounds<Pixels>>> {
+        let mut held = self.held.borrow_mut();
+        let bounds = held.remove(&id).map(|stop| stop.bounds).unwrap_or_default();
+        let stop = Stop {
+            focus,
+            bounds: bounds.clone(),
+            drawn: true,
+        };
+        held.insert(id, stop);
+        bounds
+    }
+
+    /// The one that has focus, and where the last frame drew it.
+    pub(super) fn focused(&self, window: &Window) -> Option<(FocusHandle, Bounds<Pixels>)> {
+        let held = self.held.borrow();
+        let stop = held.values().find(|stop| stop.focus.is_focused(window))?;
+        Some((stop.focus.clone(), stop.bounds.get()))
+    }
+}

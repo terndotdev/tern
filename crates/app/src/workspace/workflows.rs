@@ -1,15 +1,15 @@
 //! The Workflows page, which `tern-scheduled-view` draws in place of the
 //! conversation, over the active server's workflow runs. It opens from the
-//! sidebar's footer, the Go menu, the command palette, and from the thread
-//! panel of a run's step.
+//! sidebar's footer, the Go menu, the command palette, from the thread panel
+//! of a run's step, and from an alert about a run.
 
 use std::rc::Rc;
 
-use tern_protocol::ids::WorkflowRunId;
+use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::WorkflowThread;
-use tern_scheduled::workflows::server;
-use tern_scheduled::workflows::state::Workflows;
+use tern_scheduled::workflows::state::{CommandId, Workflows};
+use tern_scheduled::workflows::{Command, server};
 use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage};
 
 use super::*;
@@ -61,6 +61,23 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens a run of the active server on the page.
+    pub(super) fn open_workflow_run(
+        &mut self,
+        run: WorkflowRunId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_workflows(window, cx);
+        self.follow_workflow_run(Some(run));
+        self.show_workflows_anew(cx);
+        // It may have been open, without the keys.
+        if let Some(page) = &self.workflows {
+            page.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
     /// Opens the run of the active server that `step` is of, with that step
     /// picked.
     pub(super) fn open_workflow_step(
@@ -108,6 +125,43 @@ impl Workspace {
         })
         .detach();
         self.draw_workflows(cx);
+    }
+
+    /// Sends the command `decide` makes of the active server's workflows, if
+    /// any, and takes in the answer.
+    fn send_workflow_command(
+        &mut self,
+        decide: impl FnOnce(&mut Workflows) -> Option<Command>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.servers.active_key().cloned() else {
+            return;
+        };
+        let Some(server) = self.servers.get_mut(&key) else {
+            return;
+        };
+        let answer = decide(&mut server.workflows)
+            .and_then(|command| server::send(&mut server.workflows, &server.backend, command));
+        // What was decided shows also when nothing was sent, as a reason that
+        // is missing.
+        self.draw_workflows(cx);
+        let Some(answer) = answer else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            // The window can have closed meanwhile.
+            let _ = this.update(cx, |this, cx| {
+                if let Some(server) = this.servers.get_mut(&key) {
+                    server.workflows.finish(answer);
+                    this.tell_of_workflows(&key, cx);
+                    this.draw_workflows(cx);
+                    // The thread panel says how the thread's run stands.
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Draws the page again, whose content the workspace holds.
@@ -194,6 +248,8 @@ impl Host for WorkspaceHost {
         self.change(cx, |server| {
             server::open(&mut server.workflows, &server.backend, run)
         });
+        // The alerts about it have been seen.
+        self.update(cx, |_, cx| cx.notify());
     }
 
     fn pick_step(&self, step: Option<String>, cx: &mut App) {
@@ -222,5 +278,31 @@ impl Host for WorkspaceHost {
 
     fn close(&self, window: &mut Window, cx: &mut App) {
         self.update(cx, |workspace, cx| workspace.close_workflows(window, cx));
+    }
+
+    fn write_reason(&self, question: &WorkflowQuestionId, reason: String, cx: &mut App) {
+        self.change(cx, |server| server.workflows.write_reason(question, reason));
+    }
+
+    fn answer(&self, question: &WorkflowQuestionId, choice: &str, cx: &mut App) {
+        self.update(cx, |workspace, cx| {
+            workspace.send_workflow_command(|workflows| workflows.answer(question, choice), cx)
+        });
+    }
+
+    fn resume(&self, cx: &mut App) {
+        self.update(cx, |workspace, cx| {
+            workspace.send_workflow_command(|workflows| workflows.resume(), cx)
+        });
+    }
+
+    fn cancel(&self, cx: &mut App) {
+        self.update(cx, |workspace, cx| {
+            workspace.send_workflow_command(|workflows| workflows.cancel(), cx)
+        });
+    }
+
+    fn dismiss(&self, command: CommandId, cx: &mut App) {
+        self.change(cx, |server| server.workflows.dismiss(command));
     }
 }

@@ -2,6 +2,9 @@
 //! runs, as upstream's `WorkflowRunsView`, and the steps of the one that is
 //! open. The workspace shows it and puts its functions in a [`Host`].
 //!
+//! What the open run asks of the user is in [`question`]: its questions, why it
+//! is paused, and the button that ends it.
+//!
 //! The list and the open run stand side by side. Where there is no room for
 //! both, the open run takes the list's place until the user goes back.
 
@@ -13,14 +16,16 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_protocol::ids::WorkflowRunId;
+use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::workflows::Filter;
-use tern_scheduled::workflows::state::{Standing, Workflows};
+use tern_scheduled::workflows::state::{CommandId, Standing, Workflows};
 use tern_ui::look::{self, Lucide};
 use tern_ui::redraw;
 
+use question::Decisions;
 use rows::{Move, Rows};
+use stops::Stops;
 use text::t;
 
 mod activity;
@@ -28,9 +33,11 @@ mod flow;
 pub mod launcher;
 mod list;
 pub(crate) mod marks;
+mod question;
 mod rows;
 mod run;
 mod steps;
+mod stops;
 #[cfg(test)]
 mod tests;
 pub mod text;
@@ -83,6 +90,17 @@ pub trait Host {
     fn open_thread(&self, thread: WorkflowThread, window: &mut Window, cx: &mut App);
     /// Goes back to the view the page replaced.
     fn close(&self, window: &mut Window, cx: &mut App);
+    /// Keeps what the user writes for a question
+    /// (`Workflows::write_reason`).
+    fn write_reason(&self, question: &WorkflowQuestionId, reason: String, cx: &mut App);
+    /// Sends an answer, unless it still needs a reason (`Workflows::answer`).
+    fn answer(&self, question: &WorkflowQuestionId, choice: &str, cx: &mut App);
+    /// Has the open run go on (`Workflows::resume`).
+    fn resume(&self, cx: &mut App);
+    /// Ends the open run (`Workflows::cancel`).
+    fn cancel(&self, cx: &mut App);
+    /// Puts a command that failed away.
+    fn dismiss(&self, command: CommandId, cx: &mut App);
 }
 
 /// The workflows page, which shows in place of the conversation.
@@ -100,6 +118,12 @@ pub struct WorkflowsPage {
     shown: Option<WorkflowRunId>,
     runs: Rows<WorkflowRunId>,
     steps: Rows<String>,
+    /// What the open run asks of the user.
+    decisions: Entity<Decisions>,
+    /// The open run's buttons and fields.
+    stops: Rc<Stops>,
+    /// The one of them that the run was scrolled to.
+    followed: Option<FocusHandle>,
     /// Draws the page again when a time on it changes.
     clock: Option<Task<()>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -113,10 +137,13 @@ impl WorkflowsPage {
         // A row or a button that goes while it has focus would leave the
         // keys nowhere to go.
         let focus_lost = cx.on_focus_lost(window, |page, window, cx| {
-            if window.focus_lost_restore_target(cx).as_ref() == Some(&page.focus) {
-                page.focus.focus(window, cx);
+            let target = window.focus_lost_restore_target(cx);
+            if let Some(target) = target.filter(|target| page.focus.contains(target, window)) {
+                target.focus(window, cx);
             }
         });
+        let stops = Stops::new(cx.entity_id());
+        let decisions = cx.new(|_| Decisions::new(app.clone(), stops.clone()));
         Self {
             app,
             focus: cx.focus_handle(),
@@ -125,6 +152,9 @@ impl WorkflowsPage {
             shown: None,
             runs: Rows::default(),
             steps: Rows::default(),
+            decisions,
+            stops,
+            followed: None,
             clock: None,
             bounds: Rc::default(),
             view: Rc::default(),
@@ -154,7 +184,8 @@ impl WorkflowsPage {
 
     /// Up, down, Home and End move among the rows that have focus, those of
     /// the list otherwise. Left and right go through the list's filters, or
-    /// along the lines of the flow.
+    /// along the lines of the flow. With focus on what the open run asks, they
+    /// scroll the run instead.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         if keystroke.modifiers.modified() {
@@ -164,6 +195,14 @@ impl WorkflowsPage {
         let Some(workflows) = app.workflows(cx) else {
             return;
         };
+        if self.stops.focused(window).is_some() {
+            if let Some(to) = Move::of(&keystroke.key) {
+                self.scroll_run(to);
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
         let open = workflows.open_run();
         let on_list = !self.steps.has_focus(window) && (open.is_none() || !self.is_narrow());
         let run = open.map(|open| open.id().clone());
@@ -323,6 +362,8 @@ impl Focusable for WorkflowsPage {
 impl Render for WorkflowsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.app.clone();
+        self.stops.start_frame();
+        self.follow_focus(window);
         let mut revealed = None;
         let content = match app.workflows(cx) {
             Some(workflows) => {

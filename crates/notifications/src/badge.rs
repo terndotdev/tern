@@ -31,12 +31,14 @@ impl Badge {
     }
 
     /// Stops counting what `gone` names, as when the user mutes a thread,
-    /// removes a server or decided a workflow's question. Whether the count
-    /// changed.
-    pub fn forget(&mut self, gone: impl Fn(&str) -> bool) -> bool {
-        let before = self.0.len();
-        self.0.retain(|key| !gone(key));
-        before != self.0.len()
+    /// removes a server or decided a workflow's question, and says what that
+    /// was.
+    pub fn forget(&mut self, gone: impl Fn(&str) -> bool) -> Vec<String> {
+        let (gone, kept) = std::mem::take(&mut self.0)
+            .into_iter()
+            .partition::<BTreeSet<_>, _>(|key| gone(key));
+        self.0 = kept;
+        gone.into_iter().collect()
     }
 
     pub fn count(&self) -> usize {
@@ -77,9 +79,9 @@ mod tests {
         badge.notified("ws://a#1");
         badge.notified("ws://a#2");
         badge.notified("ws://b#1");
-        assert!(badge.forget(|key| key == "ws://a#2"));
-        assert!(badge.forget(|key| key.starts_with("ws://b#")));
-        assert!(!badge.forget(|key| key.starts_with("ws://b#")));
+        assert_eq!(badge.forget(|key| key == "ws://a#2"), ["ws://a#2"]);
+        assert_eq!(badge.forget(|key| key.starts_with("ws://b#")), ["ws://b#1"]);
+        assert!(badge.forget(|key| key.starts_with("ws://b#")).is_empty());
         assert_eq!(badge.count(), 1);
     }
 }

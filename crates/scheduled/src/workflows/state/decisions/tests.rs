@@ -75,20 +75,35 @@ fn a_choice_that_needs_a_reason_is_not_sent_without_one() {
     };
     assert_eq!(answer.reason.as_deref(), Some("Neither is measured."));
 
-    // One that needs none goes with the reason that was written, or none.
-    let Some(Command::Answer(answer)) = workflows.answer(&asked, "first") else {
-        panic!("it needs no reason");
-    };
-    assert_eq!(answer.reason.as_deref(), Some("Neither is measured."));
-    workflows.write_reason(&asked, String::new());
+    // Neither is a choice nobody offered, or a question nobody asked.
+    assert_eq!(workflows.answer(&asked, "third"), None);
+    assert_eq!(workflows.answer(&question("question-9"), "first"), None);
+}
+
+#[test]
+fn a_reason_goes_only_with_the_choice_it_was_written_for() {
+    let mut runs = runs(11);
+    runs.questions[0].choices[1].require_reason = true;
+    let mut workflows = loaded();
+    receive(&mut workflows, runs);
+    let asked = question(ASKED);
+    assert_eq!(workflows.answer(&asked, "none"), None);
+    workflows.write_reason(&asked, "Neither is measured.".into());
+
     let Some(Command::Answer(answer)) = workflows.answer(&asked, "first") else {
         panic!("it needs no reason");
     };
     assert_eq!((answer.choice.as_str(), answer.reason), ("first", None));
 
-    // Neither is a choice nobody offered, or a question nobody asked.
-    assert_eq!(workflows.answer(&asked, "third"), None);
-    assert_eq!(workflows.answer(&question("question-9"), "first"), None);
+    // Another that needs one is not sent with it unseen.
+    assert_eq!(workflows.answer(&asked, "second"), None);
+    let draft = workflows.draft(&asked).unwrap();
+    assert_eq!(draft.picked(), Some("second"));
+    assert_eq!(draft.reason(), "Neither is measured.");
+    let Some(Command::Answer(answer)) = workflows.answer(&asked, "second") else {
+        panic!("it has its reason");
+    };
+    assert_eq!(answer.reason.as_deref(), Some("Neither is measured."));
 }
 
 #[test]
@@ -194,12 +209,13 @@ fn a_half_written_answer_stays_while_its_question_is_open() {
 fn an_answer_is_sent_once_and_its_decision_stays_on_screen() {
     let mut workflows = loaded();
     let asked = question(ASKED);
-    workflows.write_reason(&asked, "It is simpler.".into());
-    let sent = send(&mut workflows, "first");
+    assert_eq!(workflows.answer(&asked, "none"), None);
+    workflows.write_reason(&asked, "Neither is measured.".into());
+    let sent = send(&mut workflows, "none");
     let Stage::Sent(Command::Answer(answer)) = stage(&workflows) else {
         panic!("the server has not answered");
     };
-    assert_eq!(answer.reason.as_deref(), Some("It is simpler."));
+    assert_eq!(answer.reason.as_deref(), Some("Neither is measured."));
     let again = workflows.answer(&asked, "second").unwrap();
     assert!(workflows.begin(again).is_none());
 

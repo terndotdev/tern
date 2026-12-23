@@ -1,17 +1,19 @@
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
-use serde_json::json;
-use tern_backend::{Backend, ConnectionStatus, Event, WorkflowEvent};
+use tern_backend::{Backend, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
-use tern_protocol::ids::{ThreadId, WorkflowRunId};
+use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::WorkflowOrigin;
 use tern_scheduled::testing::workflow_runs;
+use tern_scheduled::workflows::Failure;
 use tern_scheduled_view::thread_panel::{Host as _, WorkflowsHost as _};
+use tern_scheduled_view::workflows::Host as _;
 use tern_sidebar_view::footer::{Host as _, Page, Shown};
 
+use super::WorkspaceHost;
 use crate::workspace::Workspace;
-use crate::workspace::test_support::{self, SERVER, fake_server, open_window};
+use crate::workspace::test_support::{self, SERVER, fake_server, open_window, receive_workflows};
 
 const OTHER: &str = "wss://other.invalid";
 
@@ -35,20 +37,9 @@ fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestC
     let (workspace, cx) = open_window(cx);
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            let config = json!({
-                "providers": [],
-                "environment": {
-                    "environmentId": "home", "capabilities": {"workflows": true},
-                },
-            });
             let server = this.servers.active_mut().unwrap();
             server.shell.threads[0].workflow_run = Some(step());
-            let runs = WorkflowEvent::Runs(Box::new(workflow_runs(Timestamp::now())));
-            let key = ServerKey(SERVER.into());
-            let config = serde_json::from_value(config).unwrap();
-            this.receive(&key, Event::Status(ConnectionStatus::Connected), cx);
-            this.receive(&key, Event::Config(config), cx);
-            this.receive(&key, Event::Workflows(runs), cx);
+            receive_workflows(this, &ServerKey(SERVER.into()), cx);
             let (backend, _) = Backend::record_requests();
             let other = fake_server(backend, Shell::default(), cx);
             this.servers.insert(ServerKey(OTHER.into()), other);
@@ -182,5 +173,47 @@ fn servers_in_scratch(cx: &mut TestAppContext) {
             this.drop_server(&home, cx);
             assert_eq!(this.shown(), Shown::Thread, "the connect form shows");
         });
+    });
+}
+
+#[test]
+fn an_answer_goes_to_the_server_the_question_is_on() {
+    run("answer_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn answer_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    let question = WorkflowQuestionId("question-1".into());
+    let home = ServerKey(SERVER.into());
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.show_workflow_step(step(), window, cx);
+        });
+        let host = WorkspaceHost(workspace.downgrade());
+        host.write_reason(&question, "It is simpler".into(), cx);
+        host.answer(&question, "first", cx);
+        workspace.update(cx, |this, cx| {
+            assert!(
+                this.servers
+                    .get(&home)
+                    .unwrap()
+                    .workflows
+                    .is_deciding(&question)
+            );
+            // It is taken in for its own server, whichever shows by then.
+            this.switch_to(&ServerKey(OTHER.into()), cx);
+        });
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |this, _| {
+        let workflows = &this.servers.get(&home).unwrap().workflows;
+        assert!(!workflows.is_deciding(&question));
+        // The fake server has no connection.
+        let failed = workflows.failed_answer(&question).unwrap();
+        assert_eq!(failed.failure(), Some(&Failure::Offline));
+        let kept = workflows.draft(&question).unwrap();
+        assert_eq!(kept.reason(), "It is simpler");
     });
 }

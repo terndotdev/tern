@@ -17,8 +17,8 @@ use super::{Command, Done, Failure};
 /// How the server answered a command, for [`Workflows::finish`].
 #[derive(Debug)]
 pub struct Answer {
-    pub(super) command: CommandId,
-    pub(super) result: Result<Done, Failure>,
+    pub(crate) command: CommandId,
+    pub(crate) result: Result<Done, Failure>,
 }
 
 /// Puts `run` on screen, in place of the one that was, and follows its steps
