@@ -26,6 +26,7 @@ pub(crate) fn project(
         .map_or_else(|| none.to_owned(), |project| project.title.clone());
     let (projects, current) = (projects.to_vec(), current.cloned());
     Button::new(id)
+        .debug_selector(|| id.into())
         .outline()
         .small()
         .label(label)
@@ -55,6 +56,7 @@ pub(crate) fn model(
     let label = current.map_or_else(|| none.to_owned(), |current| model_name(models, current));
     let (models, current) = (models.to_vec(), current.cloned());
     Button::new(id)
+        .debug_selector(|| id.into())
         .outline()
         .small()
         .label(label)
