@@ -463,6 +463,8 @@ impl Workspace {
             | Event::Entries { .. } => {
                 return;
             }
+            // No view shows them yet (#1182).
+            Event::Workflows(_) => return,
             Event::SendFailed(message, reason) => {
                 self.subagent_refused(&message);
                 // The thread view takes back a message it showed; any other,

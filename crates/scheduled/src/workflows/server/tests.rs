@@ -1,0 +1,298 @@
+//! The backend and the state together, against a server the tests play on a
+//! real socket.
+
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt as _, StreamExt as _};
+use jiff::Timestamp;
+use serde_json::{Value, json};
+use tern_backend::{Event, Route};
+use tern_core::Endpoint;
+use tern_core::activity::Presence;
+use tern_protocol::ids::WorkflowQuestionId;
+use tern_protocol::server::SUBSCRIBE_SERVER_CONFIG;
+use tern_protocol::workflow::{
+    SUBSCRIBE_WORKFLOW_RUN, SUBSCRIBE_WORKFLOWS, WorkflowAnswerInput, WorkflowCancelInput,
+    WorkflowErrorReason, WorkflowRunRef,
+};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::*;
+use crate::testing::{workflow_run, workflow_runs};
+use crate::workflows::Filter;
+use crate::workflows::state::Standing;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+/// The app's side: a backend, and the state kept from what it sends.
+struct Client {
+    backend: Backend,
+    events: mpsc::UnboundedReceiver<Event>,
+    route: watch::Sender<Route>,
+    _presence: watch::Sender<Presence>,
+    workflows: Workflows,
+}
+
+impl Client {
+    fn start(server: &TcpListener) -> Self {
+        let (route, routed) = watch::channel(route_to(server));
+        let (presence, present) = watch::channel(Presence::new(true, true, Instant::now()));
+        let endpoint = Endpoint {
+            origin: "ws://127.0.0.1:1".into(),
+            bearer_token: "fake".into(),
+        };
+        let (backend, events) = Backend::start(endpoint, || routed, present).unwrap();
+        Self {
+            backend,
+            events,
+            route,
+            _presence: presence,
+            workflows: Workflows::default(),
+        }
+    }
+
+    /// Takes in what comes, as the app does, until `done`.
+    async fn until(&mut self, done: impl Fn(&Workflows) -> bool) {
+        while !done(&self.workflows) {
+            let event = tokio::time::timeout(WAIT, self.events.recv()).await;
+            match event.unwrap().unwrap() {
+                Event::Status(status) => self.workflows.status(&status),
+                Event::Config(config) => self.workflows.config(&config),
+                Event::Workflows(event) => self.workflows.receive(event),
+                _ => {}
+            }
+        }
+    }
+
+    fn send(&mut self, command: Command) -> impl Future<Output = Answer> + use<> {
+        send(&mut self.workflows, &self.backend, command).unwrap()
+    }
+}
+
+fn route_to(server: &TcpListener) -> Route {
+    Route::Own {
+        origin: format!("ws://{}", server.local_addr().unwrap()),
+        token: "fake".into(),
+    }
+}
+
+async fn listen() -> TcpListener {
+    TcpListener::bind("127.0.0.1:0").await.unwrap()
+}
+
+/// One connection, on the server's side.
+struct Server {
+    socket: WebSocketStream<TcpStream>,
+    /// Every method the client asked for so far.
+    asked: Vec<String>,
+}
+
+impl Server {
+    /// The next connection to `listener`, told whether it has workflows.
+    async fn accept(listener: &TcpListener, workflows: bool) -> Self {
+        let (stream, _) = tokio::time::timeout(WAIT, listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let mut server = Self {
+            socket,
+            asked: Vec::new(),
+        };
+        let config = server.ask(SUBSCRIBE_SERVER_CONFIG).await;
+        let environment =
+            json!({"environmentId": "home", "capabilities": {"workflows": workflows}});
+        let config_item = json!({
+            "type": "snapshot", "version": 1,
+            "config": {"providers": [], "environment": environment},
+        });
+        server.chunk(&config, config_item).await;
+        server
+    }
+
+    /// Waits until the client asks for `method`, and gives its id.
+    async fn ask(&mut self, method: &str) -> Value {
+        loop {
+            let frame = tokio::time::timeout(WAIT, self.socket.next()).await;
+            let text = frame.unwrap().unwrap().unwrap().into_text().unwrap();
+            let message: Value = serde_json::from_str(&text).unwrap();
+            if message["_tag"] == "Request" {
+                let asked = message["tag"].as_str().unwrap().to_owned();
+                self.asked.push(asked.clone());
+                if asked == method {
+                    return message["id"].clone();
+                }
+            }
+        }
+    }
+
+    async fn send(&mut self, message: Value) {
+        let message = Message::text(message.to_string());
+        self.socket.send(message).await.unwrap();
+    }
+
+    async fn chunk(&mut self, id: &Value, value: Value) {
+        self.send(json!({"_tag": "Chunk", "requestId": id, "values": [value]}))
+            .await;
+    }
+
+    async fn succeed(&mut self, id: &Value, value: Value) {
+        let exit = json!({"_tag": "Success", "value": value});
+        self.send(json!({"_tag": "Exit", "requestId": id, "exit": exit}))
+            .await;
+    }
+
+    async fn fail(&mut self, id: &Value, error: Value) {
+        let exit = json!({"_tag": "Failure", "cause": [{"_tag": "Fail", "error": error}]});
+        self.send(json!({"_tag": "Exit", "requestId": id, "exit": exit}))
+            .await;
+    }
+
+    /// Answers the runs and `run-1` as they come.
+    async fn follow(&mut self) {
+        let now = Timestamp::UNIX_EPOCH;
+        let runs = self.ask(SUBSCRIBE_WORKFLOWS).await;
+        self.chunk(&runs, json!(workflow_runs(now))).await;
+        let run = self.ask(SUBSCRIBE_WORKFLOW_RUN).await;
+        self.chunk(&run, json!(workflow_run(now))).await;
+    }
+}
+
+fn run(id: &str) -> WorkflowRunId {
+    WorkflowRunId(id.into())
+}
+
+fn is_current(workflows: &Workflows) -> bool {
+    *workflows.standing() == Standing::Loaded
+        && workflows
+            .open_run()
+            .is_some_and(|open| open.detail().is_some() && !open.is_stale())
+}
+
+#[tokio::test]
+async fn a_decision_goes_on_its_own_connection_and_never_by_itself_on_the_next() {
+    let first = listen().await;
+    let mut client = Client::start(&first);
+    open(&mut client.workflows, &client.backend, Some(run("run-1")));
+    let mut server = Server::accept(&first, true).await;
+    server.follow().await;
+    client.until(is_current).await;
+
+    let decision = Command::Answer(WorkflowAnswerInput {
+        run_id: run("run-1"),
+        name: "decision".into(),
+        question_id: WorkflowQuestionId("question-1".into()),
+        choice: "first".into(),
+        reason: None,
+    });
+    let answer = tokio::spawn(client.send(decision.clone()));
+    server.ask(ANSWER_WORKFLOW_QUESTION).await;
+    // The server goes with the decision in hand, and nothing listens there.
+    drop((server, first));
+    client
+        .until(|workflows| *workflows.standing() == Standing::Disconnected)
+        .await;
+    assert_eq!(client.workflows.finish(answer.await.unwrap()), None);
+    let offline = client.send(Command::Cancel(WorkflowCancelInput {
+        run_id: run("run-2"),
+        question: None,
+    }));
+    assert_eq!(client.workflows.finish(offline.await), None);
+    assert!(client.workflows.is_stale());
+    assert_eq!(client.workflows.list(Filter::All).len(), 5);
+
+    let second = listen().await;
+    client.route.send_replace(route_to(&second));
+    let mut server = Server::accept(&second, true).await;
+    server.follow().await;
+    client.until(is_current).await;
+    // What goes on the new connection is only what the user asks for on it.
+    let resume = Command::Resume(WorkflowRunRef {
+        run_id: run("run-3"),
+    });
+    let answer = tokio::spawn(client.send(resume));
+    let resume = server.ask(RESUME_WORKFLOW_RUN).await;
+    server.succeed(&resume, json!({"resumed": true})).await;
+    assert_eq!(
+        client.workflows.finish(answer.await.unwrap()),
+        Some(Done::Resumed(true))
+    );
+    let asked: Vec<&str> = server
+        .asked
+        .iter()
+        .map(String::as_str)
+        .filter(|method| method.starts_with("workflows."))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            SUBSCRIBE_WORKFLOWS,
+            SUBSCRIBE_WORKFLOW_RUN,
+            RESUME_WORKFLOW_RUN
+        ]
+    );
+    let failed: Vec<Option<&Failure>> = client
+        .workflows
+        .commands()
+        .iter()
+        .map(|sent| sent.failure())
+        .collect();
+    assert_eq!(
+        failed,
+        [Some(&Failure::Unanswered), Some(&Failure::Offline)]
+    );
+}
+
+#[tokio::test]
+async fn a_server_without_workflows_is_not_asked_for_them() {
+    let listener = listen().await;
+    let mut client = Client::start(&listener);
+    open(&mut client.workflows, &client.backend, Some(run("run-1")));
+    let mut server = Server::accept(&listener, false).await;
+    client
+        .until(|workflows| *workflows.standing() == Standing::Unsupported)
+        .await;
+    // The open run is asked for again, and still not of this server.
+    open(&mut client.workflows, &client.backend, Some(run("run-1")));
+    let _answer = client.backend.call::<_, Value>("probe", json!({}));
+    server.ask("probe").await;
+    assert!(
+        server
+            .asked
+            .iter()
+            .all(|method| !method.starts_with("workflows.")),
+        "{:?}",
+        server.asked
+    );
+}
+
+#[tokio::test]
+async fn runs_the_server_could_not_send_are_asked_for_again_on_request() {
+    let listener = listen().await;
+    let mut client = Client::start(&listener);
+    let mut server = Server::accept(&listener, true).await;
+    let runs = server.ask(SUBSCRIBE_WORKFLOWS).await;
+    let refusal = json!({
+        "_tag": "WorkflowRequestError", "message": "Try again.", "reason": "failed",
+    });
+    server.fail(&runs, refusal).await;
+    client
+        .until(|workflows| matches!(workflows.standing(), Standing::Failed(_)))
+        .await;
+    assert!(matches!(
+        client.workflows.standing(),
+        Standing::Failed(Failure::Refused(refusal))
+            if refusal.reason == WorkflowErrorReason::Failed && refusal.message == "Try again."
+    ));
+
+    reload(&mut client.workflows, &client.backend);
+    let runs = server.ask(SUBSCRIBE_WORKFLOWS).await;
+    let now = Timestamp::UNIX_EPOCH;
+    server.chunk(&runs, json!(workflow_runs(now))).await;
+    client
+        .until(|workflows| *workflows.standing() == Standing::Loaded)
+        .await;
+}
