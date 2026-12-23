@@ -1,0 +1,230 @@
+//! Whether the open run goes on or ends: the pause and its way out, the
+//! commands that failed, and the button that ends the run.
+
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::*;
+use gpui_kit::*;
+use tern_core::timestamps;
+use tern_protocol::workflow::{WorkflowRunStatus, WorkflowStep};
+use tern_scheduled::workflows::state::{OpenRun, Sent, Standing, Workflows};
+use tern_scheduled::workflows::{Command, Failure};
+use tern_ui::look::{self, Lucide};
+
+use super::Decisions;
+use super::card::{aside, tinted};
+use super::text::t;
+use crate::workflows::Host;
+use crate::workflows::text::t as page;
+
+impl Decisions {
+    /// Why the run stopped, what going on does, and the button for it.
+    pub(super) fn render_pause(
+        &self,
+        workflows: &Workflows,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = workflows.open_run()?;
+        let run = workflows.run(open.id())?;
+        if run.status != WorkflowRunStatus::Paused {
+            return None;
+        }
+        let text = t(cx);
+        let theme = cx.theme();
+        let heading = match run.current_steps.is_empty() {
+            true => text.paused.to_owned(),
+            false => (text.paused_at)(&run.current_steps.join(", ")),
+        };
+        let goes_on = run.resumes_at.as_ref().and_then(|at| at.parse().ok());
+        let waits = match goes_on {
+            _ if run.retired => page(cx).retired.to_owned(),
+            Some(at) => (page(cx).resumes)(&timestamps::ahead_now(at, tern_ui::text::locale(cx))),
+            None => text.waits_for_you.to_owned(),
+        };
+        let resume = workflows.resume().map(|_| {
+            let steps = open.steps_to_rerun().as_deref().and_then(names);
+            let effect = match steps {
+                Some(steps) => (text.reruns)(&steps),
+                None => text.reruns_failed.to_owned(),
+            };
+            let sent = is_sent(workflows, open, |command| {
+                matches!(command, Command::Resume(_))
+            });
+            let busy = is_sent(workflows, open, |_| true);
+            let app = self.app.clone();
+            let button = Button::new("workflow-resume")
+                .primary()
+                .small()
+                .label(text.resume)
+                .accessibility_label(format!("{}. {effect}", text.resume))
+                .loading(sent)
+                .disabled(busy || !workflows.can_decide())
+                .on_click(move |_, _, cx| app.resume(cx));
+            v_flex()
+                .gap_2()
+                .child(aside(&effect, cx))
+                .child(h_flex().child(self.stops.button("workflow-resume", button, cx)))
+        });
+        let offline = (*workflows.standing() != Standing::Loaded && resume.is_some())
+            .then(|| aside(text.offline_course, cx));
+        let card = tinted(theme.warning)
+            .id("workflow-paused")
+            .debug_selector(|| "workflow-paused".into())
+            .role(Role::Group)
+            .aria_label(heading.clone())
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .text_sm()
+                    .font_medium()
+                    .child(
+                        Icon::new(Lucide::CircleAlert)
+                            .size_3p5()
+                            .flex_none()
+                            .text_color(theme.warning),
+                    )
+                    .child(div().flex_1().min_w_0().child(heading)),
+            )
+            .children(
+                run.detail
+                    .as_ref()
+                    .map(|detail| div().text_sm().child(detail.clone())),
+            )
+            .child(aside(&waits, cx))
+            .children(resume)
+            .children(offline);
+        Some(card.into_any_element())
+    }
+
+    /// The commands that came to nothing, but for the answers that the
+    /// questions tell of.
+    pub(super) fn render_failures(
+        &self,
+        workflows: &Workflows,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let failures = workflows.failures().into_iter();
+        failures
+            .enumerate()
+            .filter_map(|(index, sent)| self.render_failure(index, sent, cx))
+            .collect()
+    }
+
+    fn render_failure(&self, index: usize, sent: &Sent, cx: &Context<Self>) -> Option<AnyElement> {
+        let text = t(cx);
+        let theme = cx.theme();
+        let failure = sent.failure()?;
+        let cause = text.cause(failure);
+        let heading = match failure {
+            Failure::Unanswered => (text.unsure)(sent.command()),
+            _ => (text.failed)(sent.command()),
+        };
+        // What was written is not lost with the question it was for.
+        let answer = match sent.command() {
+            Command::Answer(answer) => Some(match &answer.reason {
+                Some(reason) => format!("{}. {reason}", answer.choice),
+                None => answer.choice.clone(),
+            }),
+            _ => None,
+        };
+        let (app, command) = (self.app.clone(), sent.id());
+        let id = ("workflow-dismiss", index);
+        let dismiss = look::row_icon_button(id, IconName::Close, text.dismiss)
+            .accessibility_label(text.dismiss)
+            .on_click(move |_, _, cx| app.dismiss(command, cx));
+        let dismiss = self
+            .stops
+            .button(format!("workflow-dismiss-{index}"), dismiss, cx);
+        let card = tinted(theme.danger)
+            .id(("workflow-failure", index))
+            .role(Role::Alert)
+            .aria_label(format!("{heading}. {cause}"))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .text_sm()
+                    .child(
+                        Icon::new(Lucide::CircleAlert)
+                            .size_3p5()
+                            .flex_none()
+                            .text_color(theme.danger),
+                    )
+                    .child(div().flex_1().min_w_0().font_medium().child(heading))
+                    .child(dismiss),
+            )
+            .child(aside(&cause, cx))
+            .children(answer.map(|answer| aside(&(text.your_answer)(&answer), cx)));
+        Some(card.into_any_element())
+    }
+}
+
+/// The names of `steps` for a sentence. `None` when there are none.
+fn names(steps: &[&WorkflowStep]) -> Option<String> {
+    let names: Vec<_> = steps.iter().map(|step| step.name.as_str()).collect();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// Whether one of the commands on the open run that `which` picks is on its
+/// way.
+fn is_sent(workflows: &Workflows, open: &OpenRun, which: impl Fn(&Command) -> bool) -> bool {
+    workflows
+        .commands_on(open.id())
+        .any(|sent| sent.failure().is_none() && which(sent.command()))
+}
+
+/// The button that ends the open run, once the user confirmed which work
+/// stops with it. `None` unless a run that can end is open.
+pub(crate) fn cancel_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
+    let workflows = app.workflows(cx)?;
+    let open = workflows.open_run()?;
+    // A run that has ended has no command that ends it.
+    workflows.cancel()?;
+    let sent = is_sent(workflows, open, |command| {
+        matches!(command, Command::Cancel(_))
+    });
+    let ready = workflows.can_decide() && !sent;
+    let button = Button::new("workflow-cancel")
+        .outline()
+        .small()
+        .label(t(cx).cancel_run)
+        .loading(sent)
+        .disabled(!ready)
+        .on_click(move |_, window, cx| confirm_cancel(app.clone(), window, cx));
+    Some(button)
+}
+
+/// Asks before the run ends, and names the agents that stop as they start and
+/// finish meanwhile.
+fn confirm_cancel(app: Rc<dyn Host>, window: &mut Window, cx: &mut App) {
+    let run = open_id(&*app, cx);
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let text = t(cx);
+        let open = app.workflows(cx).and_then(Workflows::open_run);
+        let stops = match open.and_then(OpenRun::working_agents) {
+            Some(steps) => names(&steps)
+                .map_or_else(|| text.stops_none.to_owned(), |steps| (text.stops)(&steps)),
+            None => text.stops_unknown.to_owned(),
+        };
+        let (app, run) = (app.clone(), run.clone());
+        tern_ui::surfaces::alert(alert, cx)
+            .title(text.cancel_title)
+            .description(format!("{stops} {}", text.cancel_is_final))
+            .ok_text(text.cancel_ok)
+            .cancel_text(text.keep_going)
+            .ok_variant(ButtonVariant::Danger)
+            .show_cancel(true)
+            .on_ok(move |_, _, cx| {
+                // Another run can have come on screen, from a notification.
+                if open_id(&*app, cx) == run {
+                    app.cancel(cx);
+                }
+                true
+            })
+    });
+}
+
+fn open_id(app: &dyn Host, cx: &App) -> Option<tern_protocol::ids::WorkflowRunId> {
+    let open = app.workflows(cx)?.open_run()?;
+    Some(open.id().clone())
+}

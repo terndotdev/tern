@@ -527,7 +527,7 @@ impl Workflows {
 
     /// Takes `command` as on its way, in place of an earlier try that
     /// failed. `None` while one that acts on the same is on its way.
-    pub(super) fn begin(&mut self, command: Command) -> Option<CommandId> {
+    pub(crate) fn begin(&mut self, command: Command) -> Option<CommandId> {
         let same = |sent: &Sent| sent.command.target() == command.target();
         if self
             .commands

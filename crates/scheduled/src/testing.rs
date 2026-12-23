@@ -18,7 +18,9 @@ use tern_protocol::workflow::{
 };
 
 use crate::workflows::older::OlderPage;
-use crate::workflows::state::Workflows;
+use crate::workflows::server::Answer;
+use crate::workflows::state::{CommandId, Workflows};
+use crate::workflows::{Command, Done, Failure};
 
 mod shapes;
 
@@ -248,16 +250,21 @@ pub fn workflows(now: Timestamp) -> Workflows {
 pub fn shaped_workflows(now: Timestamp) -> Workflows {
     let mut workflows = workflows(now);
     let mut runs = workflow_runs(now);
-    let branching = branching_run(now).run;
+    let branching = branching_run(now);
+    let planned = branching.plan.into_iter().flat_map(|plan| plan.steps);
+    let asked = planned.filter_map(|step| step.question);
     runs.questions.push(WorkflowQuestion {
-        run_id: branching.run_id,
+        run_id: branching.run.run_id,
         name: "approval".into(),
         question_id: WorkflowQuestionId("question-2".into()),
         title: "Merge it?".into(),
         text: Some("The review found nothing to change.".into()),
-        choices: Vec::new(),
-        references: Vec::new(),
-        asked_at: branching.updated_at,
+        choices: asked.flat_map(|question| question.choices).collect(),
+        references: vec![WorkflowReference {
+            step: "review".into(),
+            thread: Some(thread("review")),
+        }],
+        asked_at: branching.run.updated_at,
         deadline: None,
     });
     runs.runs.splice(0..0, shapes(now).map(|shape| shape.run));
@@ -281,6 +288,53 @@ pub fn open_workflow_run(workflows: &mut Workflows, run: Option<WorkflowRunId>, 
             WorkflowEvent::RunFailed(run, RpcError::Failed(json!(refusal)))
         }
     });
+}
+
+/// Puts `command` on its way to the server, which
+/// [`answer_workflow_command`] answers for. `None` while one that acts on
+/// the same is on its way.
+pub fn send_workflow_command(workflows: &mut Workflows, command: Command) -> Option<CommandId> {
+    workflows.begin(command)
+}
+
+/// Answers a command of [`send_workflow_command`] as the server would.
+pub fn answer_workflow_command(
+    workflows: &mut Workflows,
+    command: CommandId,
+    result: Result<Done, Failure>,
+) -> Option<Done> {
+    workflows.finish(Answer { command, result })
+}
+
+/// Ends the open `run-1` with `decision`, as its server tells of it: in the
+/// runs, then in the run's steps.
+pub fn decide_workflow_question(
+    workflows: &mut Workflows,
+    decision: WorkflowDecision,
+    now: Timestamp,
+) {
+    let mut detail = workflow_run(now);
+    let held = workflows.open_run().and_then(|open| open.detail());
+    detail.revision = held.map_or(detail.revision, |held| held.revision) + 1;
+    detail.run.status = WorkflowRunStatus::Completed;
+    detail.run.waits_on = None;
+    detail.run.current_steps.clear();
+    detail.run.ended_at = Some(decision.at.clone());
+    if let Some(step) = detail.steps.last_mut() {
+        step.status = WorkflowStepStatus::Completed;
+        step.ended_at = Some(decision.at.clone());
+        step.decision = Some(decision);
+    }
+    let mut runs = workflow_runs(now);
+    runs.revision = detail.revision;
+    runs.questions.clear();
+    for run in &mut runs.runs {
+        if run.run_id == detail.run.run_id {
+            *run = detail.run.clone();
+        }
+    }
+    workflows.receive(WorkflowEvent::Runs(Box::new(runs)));
+    workflows.receive(WorkflowEvent::Run(Box::new(detail)));
 }
 
 /// Asks for the older runs and answers with [`older_workflow_runs`].

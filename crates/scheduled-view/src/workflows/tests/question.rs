@@ -1,0 +1,325 @@
+//! What the open run asks of the user, under the pointer and the keyboard.
+
+// Named, not globbed: a glob brings in the kit's `test` macro in place of the
+// built-in one its expansion uses.
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{TestAppContext, px, size};
+use jiff::Timestamp;
+use tern_backend::{ConnectionStatus, WorkflowEvent};
+use tern_protocol::ids::WorkflowRunId;
+use tern_protocol::workflow::{
+    WorkflowDecision, WorkflowDecisionOutcome, WorkflowErrorReason, WorkflowRequestError,
+};
+use tern_scheduled::testing;
+use tern_scheduled::workflows::state::Workflows;
+use tern_scheduled::workflows::state::decisions::Stage;
+use tern_scheduled::workflows::{Command, Done, Failure};
+
+use super::Shown;
+
+const CARD: &str = "workflow-question-question-1";
+const FIRST: &str = "workflow-choice-question-1-first";
+const SECOND: &str = "workflow-choice-question-1-second";
+/// The choice that needs a reason.
+const NONE: &str = "workflow-choice-question-1-none";
+const REASON: &str = "workflow-reason-question-1";
+
+/// The page with `run` open, too narrow for the list beside it.
+fn on_run<'a>(run: &str, cx: &'a mut TestAppContext) -> Shown<'a> {
+    let now = Timestamp::now();
+    let mut workflows = testing::workflows(now);
+    testing::open_workflow_run(&mut workflows, Some(WorkflowRunId(run.into())), now);
+    on(workflows, cx)
+}
+
+fn on(workflows: Workflows, cx: &mut TestAppContext) -> Shown<'_> {
+    let mut shown = Shown::new(700., Some(workflows), cx);
+    shown.cx.simulate_resize(size(px(700.), px(900.)));
+    shown.draw();
+    shown
+}
+
+impl Shown<'_> {
+    fn write(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.draw();
+    }
+
+    fn sent(&mut self) -> Vec<Command> {
+        self.fake.read_with(self.cx, |fake, _| {
+            let sent = fake.sent.iter();
+            sent.map(|(_, command)| command.clone()).collect()
+        })
+    }
+
+    /// The choices that were sent, each with its reason.
+    fn answers(&mut self) -> Vec<(String, Option<String>)> {
+        let sent = self.sent().into_iter();
+        sent.map(|command| match command {
+            Command::Answer(answer) => (answer.choice, answer.reason),
+            other => panic!("not an answer: {other:?}"),
+        })
+        .collect()
+    }
+
+    /// How the server answers the last command.
+    fn answered(&mut self, result: Result<Done, Failure>) {
+        let command = self.fake.read_with(self.cx, |fake, _| {
+            let (command, _) = fake.sent.last().expect("nothing was sent");
+            *command
+        });
+        self.change(|workflows| {
+            testing::answer_workflow_command(workflows, command, result);
+        });
+    }
+
+    fn reason(&mut self) -> Option<String> {
+        self.page
+            .read_with(self.cx, |page, cx| page.decisions.read(cx).written(cx))
+    }
+}
+
+fn elsewhere(choice: &str) -> WorkflowDecision {
+    WorkflowDecision {
+        outcome: WorkflowDecisionOutcome::Answered,
+        choice: Some(choice.into()),
+        reason: None,
+        by: Some("Another Mac".into()),
+        at: Timestamp::now().to_string(),
+    }
+}
+
+fn first_was(decision: WorkflowDecision) -> Failure {
+    Failure::Refused(WorkflowRequestError {
+        reason: WorkflowErrorReason::Decided,
+        message: "The question was already answered.".into(),
+        decision: Some(Box::new(decision)),
+    })
+}
+
+#[gpui_kit::test]
+fn the_keyboard_reads_the_results_and_answers(cx: &mut TestAppContext) {
+    let mut shown = on_run("run-1", cx);
+    // The way back and the run's button, then what the three steps said, then
+    // the choices.
+    shown.press("tab tab tab enter tab tab enter");
+    assert_eq!(shown.asked(), ["thread-first-answer", "thread-comparison"]);
+    shown.press("tab tab enter");
+    assert_eq!(shown.answers(), [("second".into(), None)]);
+}
+
+#[gpui_kit::test]
+fn an_answer_goes_once_and_the_card_says_what_was_decided(cx: &mut TestAppContext) {
+    let mut shown = on_run("run-1", cx);
+    shown.click(FIRST);
+    shown.click(FIRST);
+    shown.click(SECOND);
+    assert_eq!(shown.answers(), [("first".into(), None)]);
+    assert!(shown.shows(FIRST), "it waits for the server");
+
+    shown.answered(Ok(Done::Decided(elsewhere("first"))));
+    assert!(shown.shows(CARD) && !shown.shows(FIRST));
+}
+
+#[gpui_kit::test]
+fn a_choice_that_needs_a_reason_asks_for_it_first(cx: &mut TestAppContext) {
+    let mut shown = on_run("run-1", cx);
+    assert!(!shown.shows(REASON));
+    shown.click(NONE);
+    assert!(shown.answers().is_empty() && shown.shows(REASON));
+
+    // Enter sends nothing until there is a reason. The field has the focus.
+    shown.press("enter");
+    assert!(shown.answers().is_empty());
+    shown.write("Neither measures it");
+    shown.press("enter");
+    let reason = Some("Neither measures it".into());
+    assert_eq!(shown.answers(), [("none".into(), reason)]);
+}
+
+#[gpui_kit::test]
+fn a_reason_goes_with_any_choice(cx: &mut TestAppContext) {
+    let mut shown = on_run("run-1", cx);
+    shown.click("workflow-add-reason-question-1");
+    shown.write("It is simpler");
+    // Enter picks no choice for the user.
+    shown.press("enter");
+    assert!(shown.answers().is_empty());
+    shown.click(FIRST);
+    let reason = Some("It is simpler".into());
+    assert_eq!(shown.answers(), [("first".into(), reason)]);
+}
+
+#[gpui_kit::test]
+fn what_was_written_stays_while_the_steps_load_and_the_server_is_away(cx: &mut TestAppContext) {
+    let now = Timestamp::now();
+    let mut shown = on(testing::workflows(now), cx);
+    assert!(!shown.shows(CARD), "no run is open");
+    let run = WorkflowRunId("run-1".into());
+    let refused = tern_core::RpcError::Failed(serde_json::json!({"message": "Busy."}));
+    shown.change(|workflows| {
+        testing::open_workflow_run(workflows, Some(run.clone()), now);
+        workflows.receive(WorkflowEvent::RunFailed(run.clone(), refused));
+    });
+    shown.click(NONE);
+    shown.write("Neither meas");
+    shown.change(|workflows| {
+        workflows.status(&ConnectionStatus::Disconnected("The network went.".into()));
+    });
+    shown.write("ures");
+    shown.click(FIRST);
+    assert!(
+        shown.answers().is_empty(),
+        "nothing is sent while it is away"
+    );
+
+    shown.change(|workflows| {
+        workflows.status(&ConnectionStatus::Connected);
+        workflows.receive(WorkflowEvent::Runs(Box::new(testing::workflow_runs(now))));
+        testing::open_workflow_run(workflows, Some(run), now);
+    });
+    assert_eq!(shown.reason().as_deref(), Some("Neither measures"));
+    shown.write(" it");
+    shown.press("enter");
+    let reason = Some("Neither measures it".into());
+    assert_eq!(shown.answers(), [("none".into(), reason)]);
+}
+
+#[gpui_kit::test]
+fn an_answer_that_failed_can_be_sent_again(cx: &mut TestAppContext) {
+    let mut shown = on_run("run-1", cx);
+    shown.click(NONE);
+    shown.write("Neither");
+    shown.press("enter");
+    shown.answered(Err(Failure::Offline));
+    assert_eq!(shown.reason().as_deref(), Some("Neither"));
+    shown.click(NONE);
+    assert_eq!(shown.answers().len(), 2);
+}
+
+#[gpui_kit::test]
+fn an_answer_that_was_not_the_first_shows_the_one_that_was(cx: &mut TestAppContext) {
+    let mut shown = on_run("run-1", cx);
+    shown.click(FIRST);
+    shown.answered(Err(first_was(elsewhere("second"))));
+    assert!(shown.shows(CARD) && !shown.shows(FIRST));
+    let decided = shown.fake.read_with(shown.cx, |fake, _| {
+        let (_, stage) = fake.workflows.as_ref()?.asked()[0];
+        match stage {
+            Stage::Decided { decision, own } => Some((decision.choice.clone(), own)),
+            other => panic!("not decided: {other:?}"),
+        }
+    });
+    assert_eq!(decided, Some((Some("second".into()), false)));
+}
+
+#[gpui_kit::test]
+fn a_result_opens_in_full(cx: &mut TestAppContext) {
+    let now = Timestamp::now();
+    let mut workflows = testing::workflows(now);
+    testing::open_workflow_run(&mut workflows, Some(WorkflowRunId("run-1".into())), now);
+    let mut detail = testing::workflow_run(now);
+    detail.revision += 1;
+    detail.steps[0].said = Some("One line of many.\n\n".repeat(20));
+    workflows.receive(WorkflowEvent::Run(Box::new(detail)));
+    let mut shown = on(workflows, cx);
+    let height = |shown: &mut Shown| shown.cx.debug_bounds(CARD).unwrap().size.height;
+    let short = height(&mut shown);
+    // Past the way back, the run's button and the first step's thread.
+    shown.press("tab tab tab tab enter");
+    assert!(height(&mut shown) > short + px(200.));
+    shown.press("enter");
+    assert_eq!(height(&mut shown), short);
+}
+
+#[gpui_kit::test]
+fn a_question_answered_elsewhere_takes_no_answer_here(cx: &mut TestAppContext) {
+    let mut shown = on_run("run-1", cx);
+    shown.click(NONE);
+    shown.write("Neither");
+    shown.change(|workflows| {
+        testing::decide_workflow_question(workflows, elsewhere("second"), Timestamp::now())
+    });
+    assert!(shown.shows(CARD) && !shown.shows(NONE) && !shown.shows(REASON));
+    assert!(shown.answers().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_paused_run_goes_on_once(cx: &mut TestAppContext) {
+    let mut shown = on_run("run-3", cx);
+    shown.click("workflow-resume");
+    shown.click("workflow-resume");
+    let sent = shown.sent();
+    assert!(matches!(&sent[..], [Command::Resume(_)]), "{sent:?}");
+}
+
+#[gpui_kit::test]
+fn a_run_ends_once_the_user_confirms_it(cx: &mut TestAppContext) {
+    let mut shown = on_run("run-2", cx);
+    // With the keyboard alone, past the way back.
+    shown.press("tab tab enter");
+    let asks = |shown: &mut Shown| shown.cx.update(|window, cx| window.has_active_dialog(cx));
+    assert!(asks(&mut shown));
+    shown.press("escape");
+    assert!(!asks(&mut shown));
+    assert!(shown.sent().is_empty());
+
+    shown.click("workflow-cancel");
+    shown.press("enter");
+    let sent = shown.sent();
+    assert!(matches!(&sent[..], [Command::Cancel(_)]), "{sent:?}");
+}
+
+#[gpui_kit::test]
+fn a_run_is_not_ended_in_place_of_the_one_the_user_was_asked_about(cx: &mut TestAppContext) {
+    let mut shown = on_run("run-2", cx);
+    shown.click("workflow-cancel");
+    shown.change(|workflows| {
+        let run = Some(WorkflowRunId("run-1".into()));
+        testing::open_workflow_run(workflows, run, Timestamp::now());
+    });
+    shown.press("enter");
+    assert!(shown.sent().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_run_scrolls_to_what_has_the_focus_and_by_the_arrows(cx: &mut TestAppContext) {
+    let mut shown = on_run("run-1", cx);
+    // Beside the list, and too low for the whole question.
+    shown.cx.simulate_resize(size(px(1000.), px(320.)));
+    shown.draw();
+    let view = |shown: &mut Shown| shown.page.read_with(shown.cx, |page, _| page.view.get());
+    let at = |shown: &mut Shown, what| shown.cx.debug_bounds(what).unwrap();
+    assert!(at(&mut shown, NONE).top() > view(&mut shown).bottom());
+
+    // Tab goes past the list, then through all that the question has.
+    let mut stops = 0;
+    for _ in 0..40 {
+        shown.press("tab");
+        let page = shown.page.clone();
+        let focused = shown
+            .cx
+            .update(|window, cx| page.read(cx).stops.focused(window));
+        match focused {
+            Some((_, stop)) => {
+                assert_eq!(stop.intersect(&view(&mut shown)), stop, "stop {stops}");
+                stops += 1;
+            }
+            None if stops > 0 => break,
+            None => {}
+        }
+    }
+    // The run's button, three threads, three choices and the reason.
+    assert_eq!(stops, 8);
+
+    shown.press("shift-tab");
+    let list = shown.open_run();
+    let before = at(&mut shown, CARD).top();
+    shown.press("up");
+    assert!(at(&mut shown, CARD).top() > before);
+    shown.press("end");
+    assert!(at(&mut shown, CARD).top() < before);
+    shown.press("home");
+    assert!(view(&mut shown).contains(&at(&mut shown, "workflow-run-title").center()));
+    assert_eq!(shown.open_run(), list);
+}

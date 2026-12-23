@@ -4,27 +4,42 @@ use std::rc::Rc;
 
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
+use gpui_kit::component::Root;
 use gpui_kit::{
     App, AppContext as _, Entity, KeyBinding, KeyUpEvent, Keystroke, Modifiers, TestAppContext,
     VisualTestContext, Window, px, size,
 };
 use jiff::Timestamp;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
-use tern_protocol::ids::WorkflowRunId;
+use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowThread};
 use tern_scheduled::testing;
-use tern_scheduled::workflows::Filter;
-use tern_scheduled::workflows::state::Workflows;
+use tern_scheduled::workflows::state::{CommandId, Workflows};
+use tern_scheduled::workflows::{Command, Filter};
 
 use super::{CONTEXT, CloseWorkflows, Host, ServerChoice, WorkflowsPage};
 
 mod flow;
+mod question;
 
 /// The app's side of the page.
 struct Fake {
     workflows: Option<Workflows>,
     /// What the page asked of the app beside its runs.
     asked: Vec<String>,
+    /// What went to the server, oldest first.
+    sent: Vec<(CommandId, Command)>,
+}
+
+impl Fake {
+    fn send(&mut self, command: impl FnOnce(&mut Workflows) -> Option<Command>) {
+        let workflows = self.workflows.as_mut().unwrap();
+        let Some(command) = command(workflows) else {
+            return;
+        };
+        let sent = testing::send_workflow_command(workflows, command.clone());
+        self.sent.extend(sent.map(|id| (id, command)));
+    }
 }
 
 struct FakeHost(Entity<Fake>);
@@ -78,6 +93,28 @@ impl Host for FakeHost {
     fn close(&self, _: &mut Window, cx: &mut App) {
         self.update(cx, |fake| fake.asked.push("close".into()));
     }
+
+    fn write_reason(&self, question: &WorkflowQuestionId, reason: String, cx: &mut App) {
+        self.change(cx, |workflows| workflows.write_reason(question, reason));
+    }
+
+    fn answer(&self, question: &WorkflowQuestionId, choice: &str, cx: &mut App) {
+        self.update(cx, |fake| {
+            fake.send(|workflows| workflows.answer(question, choice))
+        });
+    }
+
+    fn resume(&self, cx: &mut App) {
+        self.update(cx, |fake| fake.send(|workflows| workflows.resume()));
+    }
+
+    fn cancel(&self, cx: &mut App) {
+        self.update(cx, |fake| fake.send(|workflows| workflows.cancel()));
+    }
+
+    fn dismiss(&self, command: CommandId, cx: &mut App) {
+        self.change(cx, |workflows| workflows.dismiss(command));
+    }
 }
 
 /// The page in a window `width` wide, focused as the app opens it.
@@ -96,14 +133,19 @@ impl<'a> Shown<'a> {
             cx.new(|_| Fake {
                 workflows,
                 asked: Vec::new(),
+                sent: Vec::new(),
             })
         });
         let host = Rc::new(FakeHost(fake.clone()));
-        let (page, cx) = cx.add_window_view(|window, cx| {
-            let page = WorkflowsPage::new(host, window, cx);
-            page.focus.focus(window, cx);
-            page
+        let mut page = None;
+        // The dialogs are drawn by the window's root.
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let shown = cx.new(|cx| WorkflowsPage::new(host, window, cx));
+            shown.read(cx).focus.clone().focus(window, cx);
+            page = Some(shown.clone());
+            Root::new(shown, window, cx)
         });
+        let page = page.unwrap();
         page.update(cx, |_, cx| {
             cx.observe(&fake, |_, _, cx| cx.notify()).detach();
         });

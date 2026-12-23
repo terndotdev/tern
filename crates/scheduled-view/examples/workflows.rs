@@ -4,26 +4,34 @@
 //!
 //! The server has a run of each shape and in each state. The buttons along the
 //! top put it in each state the page has words for, and change the theme and
-//! the language. The thread panel's section
-//! opens the run at the step its thread works for. What would leave the page,
-//! such as opening a step's thread, says so along the top instead.
+//! the language. Those below them say how the server answers what the user
+//! decides, which takes it a moment. The thread panel's section opens the run
+//! at the step its thread works for. What would leave the page, such as
+//! opening a step's thread, says so along the top instead.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, ThemeMode, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, Theme, ThemeMode, h_flex, v_flex,
+};
 use gpui_kit::*;
 use jiff::Timestamp;
 use serde_json::json;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
 use tern_core::RpcError;
-use tern_protocol::ids::{ThreadId, WorkflowRunId};
+use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::scheduled_task::ScheduledTaskList;
 use tern_protocol::shell::WorkflowOrigin;
-use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowThread};
+use tern_protocol::workflow::{
+    WorkflowDecision, WorkflowDecisionOutcome, WorkflowErrorReason, WorkflowRequestError,
+    WorkflowRunsSnapshot, WorkflowThread,
+};
 use tern_providers_interface::ModelChoice;
 use tern_scheduled::testing;
-use tern_scheduled::workflows::state::Workflows;
+use tern_scheduled::workflows::state::{CommandId, Workflows};
+use tern_scheduled::workflows::{Command, Done, Failure};
 use tern_scheduled_view::host::{self, TaskChoices};
 use tern_scheduled_view::thread_panel;
 use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage};
@@ -31,6 +39,9 @@ use tern_ui::text::{self, ChosenLocale};
 
 /// The thread the panel's sections are about.
 const THREAD: &str = "thread-comparison";
+
+/// How long the server takes to answer.
+const ANSWERS_AFTER: Duration = Duration::from_millis(1_500);
 
 /// The models the fake runs' agents work on.
 fn task_choices(_: &App) -> TaskChoices {
@@ -109,9 +120,69 @@ impl Server {
     }
 }
 
+/// How the server answers what the user decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reply {
+    Takes,
+    AnotherWasFirst,
+    Fails,
+    NeverArrives,
+}
+
+impl Reply {
+    const ALL: [Self; 4] = [
+        Self::Takes,
+        Self::AnotherWasFirst,
+        Self::Fails,
+        Self::NeverArrives,
+    ];
+
+    fn to(self, command: &Command) -> Result<Done, Failure> {
+        let decided = |choice: &str, reason, by| WorkflowDecision {
+            outcome: WorkflowDecisionOutcome::Answered,
+            choice: Some(choice.into()),
+            reason,
+            by,
+            at: Timestamp::now().to_string(),
+        };
+        let refused = |reason, message: &str, decision| {
+            Failure::Refused(WorkflowRequestError {
+                reason,
+                message: message.into(),
+                decision,
+            })
+        };
+        match self {
+            Self::Takes => Ok(match command {
+                Command::Answer(answer) => {
+                    Done::Decided(decided(&answer.choice, answer.reason.clone(), None))
+                }
+                Command::Resume(_) => Done::Resumed(true),
+                _ => Done::Cancelled,
+            }),
+            Self::AnotherWasFirst => Err(refused(
+                WorkflowErrorReason::Decided,
+                "The question was already answered.",
+                Some(Box::new(decided(
+                    "second",
+                    Some("It is the simpler one.".into()),
+                    Some("MacBook Air".into()),
+                ))),
+            )),
+            Self::Fails => Err(refused(
+                WorkflowErrorReason::Failed,
+                "The server's disk is full.",
+                None,
+            )),
+            Self::NeverArrives => Err(Failure::Unanswered),
+        }
+    }
+}
+
 /// The window's content, in place of the app.
 struct Example {
     server: Server,
+    reply: Reply,
     workflows: Option<Workflows>,
     tasks: ScheduledTaskList,
     page: Entity<WorkflowsPage>,
@@ -129,6 +200,7 @@ impl Example {
         page.focus_handle(cx).focus(window, cx);
         Self {
             server: Server::Connected,
+            reply: Reply::Takes,
             workflows: Server::Connected.workflows(),
             tasks,
             page,
@@ -148,6 +220,41 @@ impl Example {
             testing::open_workflow_run(workflows, run, Timestamp::now());
         }
         self.drawn(cx);
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut Workflows), cx: &mut Context<Self>) {
+        if let Some(workflows) = &mut self.workflows {
+            change(workflows);
+        }
+        self.drawn(cx);
+    }
+
+    /// Sends the command that the user's decision makes, if it makes one.
+    fn send(
+        &mut self,
+        decide: impl FnOnce(&mut Workflows) -> Option<Command>,
+        cx: &mut Context<Self>,
+    ) {
+        let sent = self.workflows.as_mut().and_then(|workflows| {
+            let command = decide(workflows)?;
+            let id = testing::send_workflow_command(workflows, command.clone())?;
+            Some((id, self.reply.to(&command)))
+        });
+        self.drawn(cx);
+        let Some((id, result)) = sent else { return };
+        cx.spawn(async move |example, cx| {
+            cx.background_executor().timer(ANSWERS_AFTER).await;
+            // The window can have closed meanwhile.
+            let _ = example.update(cx, |example, cx| {
+                example.change(
+                    |workflows| {
+                        testing::answer_workflow_command(workflows, id, result);
+                    },
+                    cx,
+                );
+            });
+        })
+        .detach();
     }
 
     fn drawn(&self, cx: &mut Context<Self>) {
@@ -225,10 +332,7 @@ impl Host for ExampleHost {
 
     fn pick_step(&self, step: Option<String>, cx: &mut App) {
         self.update(cx, |example, cx| {
-            if let Some(workflows) = &mut example.workflows {
-                workflows.pick_step(step);
-            }
-            example.drawn(cx);
+            example.change(|workflows| workflows.pick_step(step), cx);
         });
     }
 
@@ -238,10 +342,10 @@ impl Host for ExampleHost {
 
     fn load_older(&self, cx: &mut App) {
         self.update(cx, |example, cx| {
-            if let Some(workflows) = &mut example.workflows {
+            let older = |workflows: &mut Workflows| {
                 testing::load_older_workflow_runs(workflows, Timestamp::now());
-            }
-            example.drawn(cx);
+            };
+            example.change(older, cx);
         });
     }
 
@@ -254,6 +358,36 @@ impl Host for ExampleHost {
     fn close(&self, _: &mut Window, cx: &mut App) {
         self.update(cx, |example, cx| {
             example.say("The app goes back to the conversation.", cx)
+        });
+    }
+
+    fn write_reason(&self, question: &WorkflowQuestionId, reason: String, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.change(|workflows| workflows.write_reason(question, reason), cx);
+        });
+    }
+
+    fn answer(&self, question: &WorkflowQuestionId, choice: &str, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.send(|workflows| workflows.answer(question, choice), cx);
+        });
+    }
+
+    fn resume(&self, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.send(|workflows| workflows.resume(), cx);
+        });
+    }
+
+    fn cancel(&self, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.send(|workflows| workflows.cancel(), cx);
+        });
+    }
+
+    fn dismiss(&self, command: CommandId, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.change(|workflows| workflows.dismiss(command), cx);
         });
     }
 }
@@ -307,12 +441,19 @@ impl Render for Example {
                 .label(format!("{server:?}"))
                 .on_click(cx.listener(move |example, _, _, cx| example.connect(server, cx)))
         });
-        let controls = h_flex()
-            .flex_none()
-            .p_2()
+        let replies = Reply::ALL.map(|reply| {
+            Button::new(SharedString::from(format!("{reply:?}")))
+                .outline()
+                .xsmall()
+                .selected(reply == self.reply)
+                .label(format!("{reply:?}"))
+                .on_click(cx.listener(move |example, _, _, cx| {
+                    example.reply = reply;
+                    cx.notify();
+                }))
+        });
+        let states = h_flex()
             .gap_1()
-            .border_b_1()
-            .border_color(border)
             .children(servers)
             .child(
                 Button::new("theme")
@@ -342,6 +483,14 @@ impl Render for Example {
                     }),
             )
             .child(div().text_xs().text_color(muted).child(self.said.clone()));
+        let controls = v_flex()
+            .flex_none()
+            .p_2()
+            .gap_1()
+            .border_b_1()
+            .border_color(border)
+            .child(states)
+            .child(h_flex().gap_1().children(replies));
         v_flex()
             .size_full()
             .bg(theme.background)
