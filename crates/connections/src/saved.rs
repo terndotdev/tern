@@ -18,6 +18,8 @@ use crate::servers::{ServerKey, Servers};
 use serde_json::{Value, json};
 use tern_core::{Endpoint, dirs};
 
+#[cfg(windows)]
+mod credential_manager;
 #[cfg(target_os = "linux")]
 mod secret_service;
 
@@ -190,7 +192,8 @@ mod token_file {
 
 const TOKEN_FILE: &str = "tokens.json";
 
-/// The old Linux file is a migration source when using Secret Service.
+/// The old token file is a migration source for Secret Service and
+/// Credential Manager.
 /// `TERN_KEYCHAIN=off` deliberately uses the file alone.
 struct SavedTokens {
     store: Box<dyn TokenStore>,
@@ -204,6 +207,13 @@ impl SavedTokens {
 }
 
 fn store() -> SavedTokens {
+    #[cfg(windows)]
+    if std::env::var("TERN_KEYCHAIN").as_deref() != Ok("off") {
+        return SavedTokens {
+            store: Box::new(credential_manager::CredentialManager),
+            legacy: Some(token_file::TokenFile(TOKEN_FILE)),
+        };
+    }
     #[cfg(target_os = "linux")]
     if std::env::var("TERN_KEYCHAIN").as_deref() != Ok("off") {
         return SavedTokens {
@@ -217,7 +227,7 @@ fn store() -> SavedTokens {
     }
 }
 
-/// Reads one saved token, migrating an inline token or an older Linux token
+/// Reads one saved token, migrating an inline token or an older plaintext
 /// file entry. Once written, the platform store wins so a retry after a
 /// failed cleanup cannot overwrite a newer secure token.
 fn read_token(
@@ -830,7 +840,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_service_migration_keeps_each_origin_and_uses_the_secure_copy_on_retry() {
+    fn token_migration_keeps_each_origin_and_uses_the_secure_copy_on_retry() {
         let store = MemoryStore::default();
         let legacy = MemoryStore::holding(&[(A, "fake-old-a"), (B, "fake-old-b")]);
         assert_eq!(
@@ -855,7 +865,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_service_migration_keeps_plaintext_sources_when_the_store_is_locked() {
+    fn token_migration_keeps_plaintext_sources_when_the_store_is_locked() {
         let store = MemoryStore::holding(&[(B, "fake-secure-b")]).locked();
         let legacy = MemoryStore::holding(&[(A, "fake-old-a")]);
         let (file, old) = parse(&format!(r#"{{"origin":"{B}","token":"fake-inline-b"}}"#)).unwrap();
@@ -869,7 +879,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_service_migration_keeps_the_old_copy_until_the_write_reads_back() {
+    fn token_migration_keeps_the_old_copy_until_the_write_reads_back() {
         let store = MemoryStore {
             loses_write: true,
             ..MemoryStore::default()
