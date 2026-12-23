@@ -13,6 +13,7 @@ pub mod label_text;
 pub mod menus;
 pub mod outgoing;
 pub mod panel;
+pub mod paths;
 pub mod shell;
 #[cfg(any(debug_assertions, feature = "testing"))]
 pub mod testing;
