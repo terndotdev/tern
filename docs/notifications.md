@@ -1,6 +1,6 @@
 # Notifications
 
-How tern tells the user that a thread finished or needs them: an in-app alert, a desktop banner on macOS or Linux, a sound on macOS and a thread count on the macOS Dock or a supported Linux launcher. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (delivery and its text).
+How tern tells the user that a thread finished or needs them, or that a workflow run waits for them: an in-app alert, a desktop banner on macOS or Linux, a sound on macOS and a count on the macOS Dock or a supported Linux launcher. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (delivery and its text).
 
 ## When a thread tells the user
 
@@ -9,6 +9,19 @@ Ported from `createThreadNotificationGate` in `upstream/apps/web/src/components/
 - A thread tells the user when its run completes, fails or stops on a usage limit, and when it starts waiting for an approval or a question. Each request tells once, even as runs queue behind it.
 - What tern sees when it connects is not news. Subagents and side chats tell their parent's view, not the user. A snoozed thread keeps its completions quiet but still says when it needs the user.
 - A thread the user muted from its menu says nothing.
+
+## When a workflow run tells the user
+
+A run tells the user when only they can move it on (`tern_notifications::workflows`): when it asks a question, and when it pauses until they resume it, as after a step's agent failed. Upstream counts such runs on its page and notifies of none.
+
+- Each asking of a question tells once, whatever comes in between: a reconnect, an older read of the runs, an answer that failed. A question that is asked again is a new one. The run says nothing while it works, nor when it ends.
+- A pause that the server ends by itself, as on a usage limit that resets, tells nothing until it needs the user after all.
+- What the runs need when tern first sees them on a server is not news, as with threads. What came up while the connection was lost is.
+- The alert goes away once the run no longer needs the user for it: they answered, here or on another device, or the run went on or ended. Its toast, its banner, its place in Notification Center and its count go together.
+- A click opens the run on the Workflows page of its server, whichever server showed before.
+- The alert names the run's project, or its workflow when it is about none. It holds neither the run's title nor the question nor what an agent said: a title can be the prompt the run was started with, and others can read a banner.
+- It sounds, shows and counts as a thread's question does, by the same settings and by the same rules below, with the run in place of the thread. Its toast's button is **Open workflow**.
+- The agents of a run work in threads of its own that no list shows, so those tell nothing by themselves.
 
 ## Sound and banner
 
@@ -33,6 +46,8 @@ With the switch on, a toast appears in the front tern window when the user is on
 
 The toasts stack downward from the top right, under the top bar. While find is open over a conversation (Cmd-F) and its bar is in their way, they stack below the bar, so it can still be typed in and closed, and they move back up when it closes (`toast::keep_clear`).
 
+The alert of a workflow run is a toast of the same kind, which stays until it is dismissed or the run no longer needs the user.
+
 **Open thread** opens the named thread on its server. Opening the thread by another route, muting it, removing its server or turning off in-app notifications also clears the affected toasts. Upstream can stack several alerts for one thread. tern replaces the earlier alert for the same thread on the same server. A toast does not count on the Dock badge.
 
 ## Linux banners
@@ -53,10 +68,11 @@ The toasts stack downward from the top right, under the top bar. While find is o
 
 ## Dock and launcher badges
 
-The app icon shows how many threads have a notification the user has not seen. This is what upstream counts: `ThreadNotificationCoordinator.tsx` keeps each desktop notification it shows in `pending`, keyed by its thread's tag, and hands `pending.size` to `setNotificationBadge`, which the desktop app puts on the Dock with `app.setBadgeCount` (`apps/desktop/src/ipc/methods/notificationBadge.ts`). So (`tern_notifications::badge`):
+The app icon shows how many threads have a notification the user has not seen, and with them how many workflow questions and pauses do. The threads are what upstream counts: `ThreadNotificationCoordinator.tsx` keeps each desktop notification it shows in `pending`, keyed by its thread's tag, and hands `pending.size` to `setNotificationBadge`, which the desktop app puts on the Dock with `app.setBadgeCount` (`apps/desktop/src/ipc/methods/notificationBadge.ts`). So (`tern_notifications::badge`):
 
 - A thread counts when tern shows a notification for it, whatever it announced: a completion, a failure, a usage limit, an approval or a question. It counts once however many notifications it sent.
+- A workflow question that notified leaves the count when it is answered, whoever answers it, and a paused run when it goes on. Two questions of one run count as two.
 - A thread that only played a sound does not count, nor does one whose desktop notification failed. On Linux, a successful banner reply counts even after the banner expires.
 - The count clears when tern's window comes to the front, as upstream clears it on window focus, and when the notification mode changes, as upstream's `applyMode` clears its pending notifications. Coming back also takes tern's notifications out of Notification Center.
-- A thread leaves the count when the user mutes it or removes its server, as upstream drops the notifications of hidden threads and removed environments.
+- A thread leaves the count when the user mutes it or removes its server, as upstream drops the notifications of hidden threads and removed environments. Its notification leaves Notification Center with it.
 - Since banners show only while no window of tern is in front, the badge only grows while the user is away.
