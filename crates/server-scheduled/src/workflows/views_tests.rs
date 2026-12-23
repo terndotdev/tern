@@ -3,10 +3,11 @@
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
     WORKFLOW_HISTORY_PAGE, WorkflowDecisionOutcome, WorkflowRunDetail, WorkflowRunStatus,
-    WorkflowRunsSnapshot, WorkflowStepStatus, WorkflowWait,
+    WorkflowRunsSnapshot, WorkflowSkipReason, WorkflowStepStatus, WorkflowWait,
 };
 
 use super::question_tests::{asking, person, pick};
+use super::triggers_tests::{HOUR, every, save, sweep};
 use super::*;
 use crate::workflows::store::STEP_RESULT_KEPT;
 
@@ -206,5 +207,55 @@ fn a_run_in_detail_shows_its_plan_and_steps_without_who_decided_from_where() {
 
         let gone = engine.detail("gone").await.unwrap_err();
         assert!(matches!(gone, StoreError::NoRun(_)));
+    });
+}
+
+#[test]
+fn a_schedule_shows_its_last_run_and_the_latest_skipped_occurrence_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, clock) = (Fake::new(), TestClock::new());
+    let before = life(dir.path(), &[1], &fake, &clock, async |engine| {
+        let empty = engine.schedules().await.unwrap();
+        save(&engine, "waits", "approval", every(HOUR)).await;
+        save(&engine, "later", "review", every(HOUR * 12)).await;
+        fake.script("draft", Script::Done(json!({ "text": "The notes." })));
+        for _ in 0..3 {
+            clock.advance(HOUR);
+            sweep(&engine).await;
+        }
+
+        let now = engine.schedules().await.unwrap();
+        assert!(now.revision > empty.revision);
+        assert_eq!(now.time_zone, "UTC");
+        let [waits, later] = now.triggers.as_slice() else {
+            panic!("they are listed as they were made: {:?}", now.triggers)
+        };
+        assert_eq!((waits.version, waits.configuration_version), (1, 1));
+        assert_eq!(waits.next_at.as_deref(), Some("2026-12-20T13:00:00.000Z"));
+        let last = waits.last_run.as_ref().unwrap();
+        assert_eq!(last.due_at, "2026-12-20T10:00:00.000Z");
+        let skipped: Vec<_> = waits
+            .skipped
+            .iter()
+            .map(|skipped| (skipped.due_at.as_str(), skipped.reason))
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                ("2026-12-20T12:00:00.000Z", WorkflowSkipReason::Overlap),
+                ("2026-12-20T11:00:00.000Z", WorkflowSkipReason::Overlap),
+            ]
+        );
+        assert_eq!(waits.skipped[0].run_id.as_ref(), Some(&last.run_id));
+        assert_eq!((later.workflow.as_str(), later.retired), ("review", false));
+        assert!(later.last_run.is_none() && later.skipped.is_empty());
+        now
+    });
+    // A server without its version still lists it, and says that it is gone.
+    life(dir.path(), &[2], &fake, &clock, async |engine| {
+        let now = engine.schedules().await.unwrap();
+        assert_eq!(now.revision, before.revision);
+        let retired: Vec<bool> = now.triggers.iter().map(|trigger| trigger.retired).collect();
+        assert_eq!(retired, [false, true]);
     });
 }

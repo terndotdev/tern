@@ -56,8 +56,8 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
 /// read as a device's state is and driven as a device is opened. Checking a Claude account
 /// starts Claude Code in its folder, which may renew its sign-in. An app that shows agents'
 /// pages needs what upstream asks of one that operates a preview. What a workflow run is and would
-/// be reads as upstream's runs do, and starting one is acting on it. Removing a worktree it made
-/// needs what upstream asks of one that removes any.
+/// be reads as upstream's runs do, and starting one is acting on it, as is saving a schedule that
+/// starts them. Removing a worktree it made needs what upstream asks of one that removes any.
 fn own(tag: &str) -> Option<&'static str> {
     match tag {
         "workBoard.issues"
@@ -65,6 +65,7 @@ fn own(tag: &str) -> Option<&'static str> {
         | "tern.threadResources.subscribe"
         | "tern.performance.subscribe"
         | "workflows.subscribeRun"
+        | "workflows.subscribeTriggers"
         | "workflows.history"
         | "workflows.plan" => Some(ORCHESTRATION_READ),
         "macApp.subscribeAgentRequests"
@@ -72,7 +73,10 @@ fn own(tag: &str) -> Option<&'static str> {
         | "macApp.respond"
         | "macApp.control"
         | "workflows.start"
-        | "workflows.withdraw" => Some(ORCHESTRATION_OPERATE),
+        | "workflows.withdraw"
+        | "workflows.saveTrigger"
+        | "workflows.setTriggerEnabled"
+        | "workflows.deleteTrigger" => Some(ORCHESTRATION_OPERATE),
         "workflows.removeWorktree" => Some(SOURCE_CONTROL_WRITE),
         "previewAutomation.subscribeRequests"
         | "previewAutomation.report"
@@ -376,12 +380,27 @@ mod tests {
     #[test]
     fn workflows_are_read_and_acted_on_with_orchestration_scopes() {
         let read = held(&[ORCHESTRATION_READ]);
-        for tag in ["subscribe", "subscribeRun", "history", "plan"] {
+        for tag in [
+            "subscribe",
+            "subscribeRun",
+            "subscribeTriggers",
+            "history",
+            "plan",
+        ] {
             let tag = format!("workflows.{tag}");
             assert_eq!(missing(&tag, None, &[]), Some(ORCHESTRATION_READ.into()));
             assert_eq!(missing(&tag, None, &read), None);
         }
-        for tag in ["start", "resume", "cancel", "answer", "withdraw"] {
+        for tag in [
+            "start",
+            "resume",
+            "cancel",
+            "answer",
+            "withdraw",
+            "saveTrigger",
+            "setTriggerEnabled",
+            "deleteTrigger",
+        ] {
             let tag = format!("workflows.{tag}");
             let refused = Some(ORCHESTRATION_OPERATE.into());
             assert_eq!(missing(&tag, None, &read), refused, "{tag}");

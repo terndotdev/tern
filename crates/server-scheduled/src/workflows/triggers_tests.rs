@@ -3,11 +3,11 @@
 use super::question_tests::{person, pick};
 use super::*;
 use crate::workflows::Subject;
-use crate::workflows::templates::second_opinion;
+use crate::workflows::templates::{implement_review, second_opinion};
 use crate::workflows::triggers::{Configuration, SkipReason, Trigger, TriggerError};
 
 const MINUTE: Duration = Duration::from_secs(60);
-const HOUR: Duration = Duration::from_secs(60 * 60);
+pub(super) const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Sends what it wrote to others as its last step.
@@ -37,7 +37,7 @@ fn daily(time: &str) -> Value {
     json!({ "type": "fixed_time", "timeOfDay": time })
 }
 
-fn every(interval: Duration) -> Value {
+pub(super) fn every(interval: Duration) -> Value {
     json!({ "type": "interval", "everyMs": u64::try_from(interval.as_millis()).unwrap() })
 }
 
@@ -64,12 +64,12 @@ impl TestClock {
 }
 
 /// Sweeps as the runner does, and waits until no run goes on.
-async fn sweep(engine: &Arc<Engine>) {
+pub(super) async fn sweep(engine: &Arc<Engine>) {
     engine.sweep().await.unwrap();
     engine.idle().await;
 }
 
-async fn save(engine: &Engine, id: &str, workflow: &str, schedule: Value) -> Trigger {
+pub(super) async fn save(engine: &Engine, id: &str, workflow: &str, schedule: Value) -> Trigger {
     engine
         .save_trigger(id, None, configuration(workflow, schedule))
         .await
@@ -549,7 +549,7 @@ fn only_what_can_run_by_itself_is_scheduled() {
 }
 
 #[tokio::test]
-async fn the_workflow_tern_comes_with_can_be_scheduled() {
+async fn the_workflows_tern_comes_with_can_be_scheduled() {
     let dir = tempfile::tempdir().unwrap();
     let store = WorkflowStore::with_clock(
         Arc::new(Database::open(dir.path()).unwrap()),
@@ -565,8 +565,18 @@ async fn the_workflow_tern_comes_with_can_be_scheduled() {
         second_opinion::SECOND_MODEL: model,
         second_opinion::COMPARISON_MODEL: model,
     });
-    let saved = engine.save_trigger("t", None, opinion).await.unwrap();
-    assert!(saved.next_at.is_some());
+    let mut review = configuration(implement_review::WORKFLOW, daily("09:00"));
+    review.input = json!({
+        implement_review::PROJECT: "p",
+        implement_review::BRIEF: "Update what is out of date.",
+        implement_review::IMPLEMENTATION_MODEL: model,
+        implement_review::REVIEW_MODEL: model,
+    });
+    for configuration in [opinion, review] {
+        let id = configuration.workflow.clone();
+        let saved = engine.save_trigger(&id, None, configuration).await.unwrap();
+        assert!(saved.next_at.is_some(), "{id}");
+    }
 }
 
 #[test]
