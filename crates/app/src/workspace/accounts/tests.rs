@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -124,7 +123,28 @@ fn account(id: &str) -> String {
 
 /// A fake `claude` that signs its folder out on `auth logout`, as Claude
 /// Code does, or refuses to when `works` is false.
+#[cfg(windows)]
 fn fake_claude(scratch: &Path, works: bool) -> String {
+    let path = scratch.join(if works {
+        "claude-ok.cmd"
+    } else {
+        "claude-broken.cmd"
+    });
+    let script = if works {
+        "@if not \"%1 %2\"==\"auth logout\" exit /b 2\r\n@echo {}> \"%CLAUDE_CONFIG_DIR%\\.claude.json\"\r\n"
+    } else {
+        "@echo fake: could not sign out 1>&2\r\n@exit /b 1\r\n"
+    };
+    fs::write(&path, script).unwrap();
+    path.display().to_string()
+}
+
+/// A fake `claude` that signs its folder out on `auth logout`, as Claude
+/// Code does, or refuses to when `works` is false.
+#[cfg(unix)]
+fn fake_claude(scratch: &Path, works: bool) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let path = scratch.join(if works { "claude-ok" } else { "claude-broken" });
     let script = if works {
         "#!/bin/sh\n[ \"$1 $2\" = 'auth logout' ] || exit 2\nprintf '{}' > \"$CLAUDE_CONFIG_DIR/.claude.json\"\n"
@@ -159,19 +179,20 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
     let default_home = scratch.join("claude");
     assert_eq!(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap(), default_home);
     fs::create_dir(default_home.join("skills")).unwrap();
-    fs::write(default_home.join("CLAUDE.md"), "be kind").unwrap();
+    fs::write(default_home.join("CLAUDE.md"), "be").unwrap();
     fs::write(default_home.join(".claude.json"), account("before")).unwrap();
 
     // A folder shares the user's content and the sessions, and keeps its
     // own sign-in.
     let (after_folder, after_path) = folder_for("after", &default_home);
-    for shared in ["skills", "CLAUDE.md", "projects", "file-history"] {
+    for shared in ["skills", "projects", "file-history"] {
         assert_eq!(
-            fs::read_link(after_path.join(shared)).unwrap(),
-            default_home.join(shared),
+            after_path.join(shared).canonicalize().unwrap(),
+            default_home.join(shared).canonicalize().unwrap(),
             "{shared}"
         );
     }
+    fs::write(after_path.join("CLAUDE.md"), "be kind").unwrap();
     assert!(default_home.join("projects").is_dir(), "made to be shared");
     assert!(
         after_path.join("agents").symlink_metadata().is_err(),
@@ -659,7 +680,7 @@ fn first_sign_in_in_scratch(cx: &mut TestAppContext) {
     let scratch = PathBuf::from(std::env::var_os("TERN_TEST_CLAUDE_FILES").unwrap());
     assert_eq!(std::env::var_os("HOME").unwrap(), scratch.join("home"));
     assert_eq!(std::env::var("TERN_KEYCHAIN").unwrap(), "off");
-    // A fresh Mac: nothing in the default home, and no account kept.
+    // A fresh computer: nothing in the default home, and no account kept.
     let default_home = scratch.join("claude");
     cx.update(|cx| {
         gpui_kit::init(cx);
