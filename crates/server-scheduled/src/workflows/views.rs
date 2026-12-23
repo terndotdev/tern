@@ -5,20 +5,22 @@
 //! - A view holds what a person needs to follow a run. What only the server uses stays out: a
 //!   run's inputs and the key it was started under, the turns of its agent steps, its checkpoints,
 //!   the names of its pools, and the session that decided a question, whose client a view names
-//!   instead.
+//!   instead. A run's worktrees are shown with their folders, as a thread's is, for a person to
+//!   find what is in them.
 
 use std::collections::HashMap;
 
 use rusqlite::{Transaction, params};
 use serde_json::Value;
-use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
+use tern_protocol::ids::{ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
     WORKFLOW_HISTORY_PAGE, WorkflowChoice, WorkflowDecision, WorkflowDecisionOutcome,
     WorkflowHistoryCursor, WorkflowHistoryPage, WorkflowPath, WorkflowPlan, WorkflowPlanQuestion,
     WorkflowPlanStep, WorkflowQuestion, WorkflowReference, WorkflowRun, WorkflowRunDetail,
     WorkflowRunStatus, WorkflowRunSubject, WorkflowRunsSnapshot, WorkflowStep, WorkflowStepKind,
-    WorkflowStepStatus, WorkflowTemplate, WorkflowThread, WorkflowWait,
+    WorkflowStepStatus, WorkflowTemplate, WorkflowThread, WorkflowWait, WorkflowWorktree,
+    WorkflowWorktreeState,
 };
 use tern_server_threads::turns::intake::model_selection;
 
@@ -26,7 +28,8 @@ use super::engine::{Engine, Templates};
 use super::plan::{Ask, Choice, Plan, PlanStep, Target, Transition};
 use super::questions::{self, Question};
 use super::store::{self, SUMMARY_COLUMNS, StoreError, kept, read_summary, revision};
-use super::{RunStatus, RunSummary, Step, StepKind, StepStatus, StepThread, agent};
+use super::workspace::{Worktree, worktrees};
+use super::{RunStatus, RunSummary, Step, StepKind, StepStatus, StepThread, WorktreeState, agent};
 
 impl Engine {
     /// Every run that has not ended, the first page of those that have, and the open questions.
@@ -91,10 +94,10 @@ impl Engine {
         })
     }
 
-    /// The run with its plan and the steps it has come to.
+    /// The run with its plan, the steps it has come to and the worktrees it made.
     pub async fn detail(&self, run_id: &str) -> Result<WorkflowRunDetail, StoreError> {
         let id = run_id.to_owned();
-        let (revision, found, steps, checkpoints) = self
+        let (revision, found, steps, checkpoints, made) = self
             .store()
             .blocking(move |store| {
                 store.snapshot(|transaction| {
@@ -105,6 +108,7 @@ impl Engine {
                         found,
                         store::steps(transaction, &id)?,
                         store::checkpoints(transaction, &id)?,
+                        worktrees(transaction, &id)?,
                     ))
                 })
             })
@@ -133,7 +137,7 @@ impl Engine {
                 .into_iter()
                 .map(|record| step(record, &outputs))
                 .collect(),
-            worktrees: Vec::new(),
+            worktrees: made.into_iter().map(worktree).collect(),
             result: result.map(shown),
         })
     }
@@ -307,6 +311,25 @@ fn step(record: Step, outputs: &HashMap<String, Value>) -> WorkflowStep {
         decision: decided,
         started_at: record.started_at,
         ended_at: record.ended_at,
+    }
+}
+
+pub(super) fn worktree(made: Worktree) -> WorkflowWorktree {
+    WorkflowWorktree {
+        key: made.key,
+        state: match made.state {
+            WorktreeState::Making => WorkflowWorktreeState::Making,
+            WorktreeState::Kept => WorkflowWorktreeState::Kept,
+            WorktreeState::Unfinished => WorkflowWorktreeState::Unfinished,
+            WorktreeState::BranchKept => WorkflowWorktreeState::BranchKept,
+            WorktreeState::Removed => WorkflowWorktreeState::Removed,
+        },
+        project_id: ProjectId(made.project_id),
+        path: made.path,
+        branch: made.branch,
+        base_ref: made.base_ref,
+        base_commit: made.base_commit,
+        steps: made.steps,
     }
 }
 

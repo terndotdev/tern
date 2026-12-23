@@ -906,7 +906,8 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         | workflow::RESUME_WORKFLOW_RUN
         | workflow::CANCEL_WORKFLOW_RUN
         | workflow::ANSWER_WORKFLOW_QUESTION
-        | workflow::WITHDRAW_WORKFLOW_QUESTION => {
+        | workflow::WITHDRAW_WORKFLOW_QUESTION
+        | workflow::REMOVE_WORKFLOW_WORKTREE => {
             let method = tag.to_owned();
             start_unary(socket, id, |socket, id| async move {
                 workflows::call(&socket, &id, &method, payload.as_deref()).await;

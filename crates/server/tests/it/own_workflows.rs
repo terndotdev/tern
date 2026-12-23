@@ -1,5 +1,8 @@
 //! Workflows over the connection: what a client may ask for and what it is refused, how it follows
-//! a run through its decision, and what it holds after it was away.
+//! a run through its decision, and what it holds after it was away. `worktrees` has the worktrees a
+//! run made.
+
+mod worktrees;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -30,6 +33,7 @@ use crate::common::{
 const PATIENCE: Duration = Duration::from_secs(30);
 const READ: &str = "orchestration:read";
 const OPERATE: &str = "orchestration:operate";
+const WRITE: &str = "source-control:write";
 
 /// An agent drafts what a person asked for, and a person decides what becomes of it.
 fn draft(_: &Value) -> Result<Plan, String> {
@@ -352,6 +356,7 @@ async fn a_session_reads_and_acts_only_as_far_as_its_scopes_go() -> TestResult {
     let server = Server::start(root.path(), templates(), true).await?;
     let (mut reader, _) = server.client("Reader", &[READ]).await?;
     let (mut other, _) = server.client("Other", &["terminal:operate"]).await?;
+    let (mut operator, _) = server.client("Operator", &[READ, OPERATE]).await?;
     let acts = ["start", "resume", "cancel", "answer", "withdraw"];
     let reads = ["subscribe", "subscribeRun", "history", "plan"];
     let input = start("approval", "k", json!({}));
@@ -376,6 +381,11 @@ async fn a_session_reads_and_acts_only_as_far_as_its_scopes_go() -> TestResult {
         let name = format!("workflows.{method}");
         refused(method, &call(&mut other, id, &name, &input).await?, READ);
     }
+    // Running workflows is not yet deleting the branches and folders they made.
+    let method = "removeWorktree";
+    let worktree = json!({ "runId": "r", "key": "build/1" });
+    let exit = call(&mut operator, 1, "workflows.removeWorktree", &worktree).await?;
+    refused(method, &exit, WRITE);
     let mut runs = Streamed::default();
     start_stream(&mut reader, 100, "workflows.subscribe", &json!({})).await?;
     let snapshot: WorkflowRunsSnapshot = follow(&mut reader, 100, &mut runs, |_| true).await?;
@@ -387,7 +397,7 @@ async fn a_session_reads_and_acts_only_as_far_as_its_scopes_go() -> TestResult {
 async fn a_start_the_server_cannot_stand_behind_makes_no_run() -> TestResult {
     let root = tempfile::tempdir()?;
     let server = Server::start(root.path(), templates(), true).await?;
-    let (mut client, _) = server.client("Desk", &[READ, OPERATE]).await?;
+    let (mut client, _) = server.client("Desk", &[READ, OPERATE, WRITE]).await?;
 
     // What is not the method's shape is no request at all.
     let run = json!({ "runId": 7 });
@@ -411,6 +421,7 @@ async fn a_start_the_server_cannot_stand_behind_makes_no_run() -> TestResult {
         ("withdraw", run.clone()),
         ("cancel", run.clone()),
         ("resume", run.clone()),
+        ("removeWorktree", json!({ "runId": "r", "key": 1 })),
         ("subscribeRun", run),
     ]) {
         let method = format!("workflows.{method}");
