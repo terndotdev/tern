@@ -344,8 +344,8 @@ fn render_section<H: Host>(
 }
 
 /// A row of the card, upstream's panel row: 32px, its 16px icon in muted
-/// text, then its label in 13px medium text at 80%. Whatever follows sits
-/// at its end.
+/// text unless it has a color of its own, then its label in 13px medium text
+/// at 80%. Whatever follows sits at its end.
 pub fn row(icon: Icon, label: impl IntoElement, cx: &App) -> Div {
     look::thread_panel_icon_row(icon, label, cx)
 }

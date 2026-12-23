@@ -267,16 +267,18 @@ pub fn thread_panel_row(lead: AnyElement, label: impl IntoElement, cx: &App) -> 
 /// The height of [`thread_panel_row`], upstream's `h-8`.
 pub const THREAD_PANEL_ROW_HEIGHT: f32 = 32.;
 
-/// A [`thread_panel_row`] with `icon` in its icon column: 16px, in muted
-/// text. The features draw their sections of the thread panel with it.
+/// A [`thread_panel_row`] with `icon` in its icon column: 16px, in its own
+/// color, such as a pull request's state's, or in muted text when it has
+/// none. The features draw their sections of the thread panel with it.
 pub fn thread_panel_icon_row(icon: Icon, label: impl IntoElement, cx: &App) -> Div {
-    let muted = cx.theme().muted_foreground;
-    let icon = icon
-        .size_4()
+    // The column carries the muted color: an icon without a color takes the
+    // text's around it, while a color set on the icon would replace its own.
+    let lead = div()
         .flex_none()
-        .text_color(muted)
+        .text_color(cx.theme().muted_foreground)
+        .child(icon.size_4())
         .into_any_element();
-    thread_panel_row(icon, label, cx)
+    thread_panel_row(lead, label, cx)
 }
 
 /// Muted text at a [`thread_panel_row`]'s end.
@@ -1002,14 +1004,22 @@ pub fn path_setting(setting: PathSetting, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
     use std::time::Duration;
 
+    use gpui_kit::component::{ActiveTheme as _, Icon};
     use gpui_kit::{
-        Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div,
-        point, px,
+        AppContext as _, Context, DevicePixels, HeadlessAppContext, HeadlessAtlas, Hsla,
+        IntoElement, NoopTextSystem, ParentElement as _, PlatformAtlas, PlatformHeadlessRenderer,
+        Render, Result, Scene, Size, Styled as _, TestAppContext, Window, div, point, px, size,
     };
+    use image::RgbaImage;
 
-    use super::{DownloadArc, Mark, help_marks, help_marks_after, stop_button};
+    use super::{
+        DownloadArc, Lucide, Mark, help_marks, help_marks_after, stop_button, thread_panel_icon_row,
+    };
 
     #[gpui_kit::test]
     fn an_open_tooltip_follows_the_download(cx: &mut TestAppContext) {
@@ -1079,6 +1089,69 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_click(button_center, Default::default());
         assert_eq!(composer.read_with(cx, |composer, _| composer.stops), 1);
+    }
+
+    /// Stands in for the GPU, and keeps the color of each icon a frame paints.
+    struct IconColors(Rc<RefCell<Vec<Hsla>>>);
+
+    impl PlatformHeadlessRenderer for IconColors {
+        fn render_scene_to_image(
+            &mut self,
+            scene: &Scene,
+            size: Size<DevicePixels>,
+        ) -> Result<RgbaImage> {
+            self.render_scene(scene, size)?;
+            Ok(RgbaImage::default())
+        }
+
+        fn render_scene(&mut self, scene: &Scene, _: Size<DevicePixels>) -> Result<()> {
+            *self.0.borrow_mut() = scene
+                .monochrome_sprites
+                .iter()
+                .map(|sprite| sprite.color)
+                .collect();
+            Ok(())
+        }
+
+        fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+            Arc::new(HeadlessAtlas::default())
+        }
+    }
+
+    #[test]
+    fn a_thread_panel_icon_is_muted_unless_it_has_a_color() {
+        struct Rows;
+
+        impl Render for Rows {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let warning = Icon::new(Lucide::CircleAlert).text_color(cx.theme().warning);
+                // Labels without text, so that only the icons paint sprites.
+                div()
+                    .child(thread_panel_icon_row(Lucide::GitBranch.into(), div(), cx))
+                    .child(thread_panel_icon_row(warning, div(), cx))
+            }
+        }
+
+        let painted = Rc::new(RefCell::default());
+        let colors = painted.clone();
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(NoopTextSystem::new()),
+            Arc::new(crate::assets::AppAssets),
+            move || Ok(Some(Box::new(IconColors(colors.clone())))),
+        );
+        let (muted, warning) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install(cx);
+            (cx.theme().muted_foreground, cx.theme().warning)
+        });
+        let window = cx
+            .open_window(size(px(300.), px(100.)), |_, cx| cx.new(|_| Rows))
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.capture_screenshot(window.into()).unwrap();
+
+        assert_eq!(*painted.borrow(), [muted, warning]);
     }
 
     /// The marked parts of `text` as (part, mark), with what is left.
