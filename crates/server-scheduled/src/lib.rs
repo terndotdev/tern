@@ -15,6 +15,7 @@
 //! Workflows, runs of several steps built from tern's templates, are in [`workflows`].
 
 pub mod agent;
+mod outcome;
 pub mod schedule;
 pub mod workflows;
 
@@ -28,6 +29,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Map, Value, json};
 
 use agent::{Access, SaveGuard};
+use outcome::{Ended, Followed};
 use schedule::{iso, next_run_after_run, next_run_at};
 use tern_server_store::db::Database;
 use tern_server_threads::threads::{Answer, Threads};
@@ -1779,33 +1781,22 @@ impl ScheduledTasks {
             let Some(tasks) = this.upgrade() else { return };
             let db = tasks.db.clone();
             drop(tasks);
-            let mut changes = db.changes();
-            changes.borrow_and_update();
-            let read = || {
-                let (db, thread, message) = (db.clone(), thread_id.clone(), message_id.clone());
-                async move {
-                    tokio::task::spawn_blocking(move || {
-                        db.read(|transaction| run_outcome(transaction, &thread, &message))
+            let waited = tokio::time::timeout(
+                RUN_OUTCOME_WAIT,
+                outcome::read_until(&db, move |transaction| {
+                    Ok(match run_outcome(transaction, &thread_id, &message_id)? {
+                        Outcome::Pending => None,
+                        ended => Some(ended),
                     })
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                }
-            };
-            let waited = tokio::time::timeout(RUN_OUTCOME_WAIT, async {
-                loop {
-                    match read().await {
-                        Some(Outcome::Missing) | None => return None,
-                        Some(Outcome::Pending) => {}
-                        Some(ended) => return Some(ended),
-                    }
-                    if changes.changed().await.is_err() {
-                        return None;
-                    }
-                }
-            })
+                }),
+            )
             .await;
-            let Ok(Some(outcome)) = waited else { return };
+            let Ok(Ok(Some(outcome))) = waited else {
+                return;
+            };
+            if outcome == Outcome::Missing {
+                return;
+            }
             let Some(tasks) = this.upgrade() else { return };
             let recorded = tasks.db.write(|transaction| match &outcome {
                 Outcome::Completed => transaction.execute(
@@ -1843,103 +1834,38 @@ enum Outcome {
     Unsuccessful(String),
 }
 
-/// `waitForThread` for the run a message started, following a run a restart cut to the run that
-/// continues it, then `recordRunOutcome`'s reading of how it ended.
+/// `recordRunOutcome`'s reading of how the run a message started ended (`outcome::followed`).
 fn run_outcome(
     transaction: &Transaction<'_>,
     thread_id: &str,
     message_id: &str,
 ) -> rusqlite::Result<Outcome> {
-    let deleted: Option<bool> = transaction
-        .prepare_cached(
-            "SELECT deleted_at IS NOT NULL FROM orchestration_v2_projection_threads \
-             WHERE thread_id = ?1",
-        )?
-        .query_row([thread_id], |row| row.get(0))
-        .optional()?;
-    if deleted.is_none_or(|deleted| deleted) {
-        return Ok(Outcome::Missing);
-    }
-    let runs = tern_server_threads::threads::control::runs(transaction, thread_id)?;
-    let text = |run: &Map<String, Value>, key: &str| {
-        run.get(key).and_then(Value::as_str).map(str::to_owned)
-    };
-    let Some(dispatched) = runs
-        .iter()
-        .find(|run| text(run, "userMessageId").as_deref() == Some(message_id))
-    else {
-        return Ok(Outcome::Missing);
-    };
-    // `latestRestartContinuation`.
-    let mut run = dispatched;
-    while let Some(next) = runs
-        .iter()
-        .filter(|candidate| text(candidate, "restartContinuationOfRunId") == text(run, "id"))
-        .max_by_key(|candidate| candidate.get("ordinal").and_then(Value::as_i64))
-    {
-        run = next;
-    }
-    let status = text(run, "status").unwrap_or_default();
-    if !matches!(
-        status.as_str(),
-        "completed" | "failed" | "cancelled" | "interrupted" | "rolled_back"
-    ) {
-        return Ok(Outcome::Pending);
-    }
-    let run_id = text(run, "id").unwrap_or_default();
-    let continuing: bool = transaction
-        .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox \
-             WHERE effect_id = ?1 AND status IN ('pending', 'running'))",
-        )?
-        .query_row([format!("effect:restart-continuation:{run_id}")], |row| {
-            row.get(0)
-        })?;
-    if continuing {
-        return Ok(Outcome::Pending);
-    }
-    if status == "completed" {
-        return Ok(Outcome::Completed);
-    }
-    // A queued message promoted to a steer cancels its run and joins the active one.
-    let message_run: Option<String> = transaction
-        .prepare_cached(
-            "SELECT json_extract(payload_json, '$.runId') FROM orchestration_v2_projection_messages \
-             WHERE thread_id = ?1 AND message_id = ?2",
-        )?
-        .query_row([thread_id, message_id], |row| row.get(0))
-        .optional()?
-        .flatten();
-    if status == "cancelled" && message_run.as_deref() != Some(run_id.as_str()) {
-        return Ok(Outcome::Missing);
-    }
-    let failure: Option<String> = if status == "failed" {
-        transaction
-            .prepare_cached(
-                "SELECT json_extract(payload_json, '$.failure.message') \
-                 FROM orchestration_v2_projection_turn_items \
-                 WHERE run_id = ?1 AND node_id = ?2 AND type = 'error' AND status = 'failed' \
-                 ORDER BY updated_at DESC, ordinal DESC, turn_item_id DESC LIMIT 1",
-            )?
-            .query_row(
-                params![run_id, text(run, "rootNodeId").unwrap_or_default()],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten()
-    } else {
-        None
-    };
-    let error = failure.unwrap_or_else(|| {
-        match status.as_str() {
-            "failed" => "The run failed.",
-            "interrupted" => "The run was stopped.",
-            "cancelled" => "The run was cancelled.",
-            _ => "The run was rolled back.",
+    let how = match outcome::followed(transaction, thread_id, message_id)? {
+        Followed::Missing(_) => return Ok(Outcome::Missing),
+        Followed::Pending { .. } => return Ok(Outcome::Pending),
+        // Of a continuation that was cancelled, a task records nothing.
+        Followed::Ended {
+            run,
+            how: Ended::Cancelled,
+        } if outcome::text(&run, "userMessageId") != Some(message_id) => {
+            return Ok(Outcome::Missing);
         }
-        .to_owned()
+        Followed::Ended { how, .. } => how,
+    };
+    let failure = match &how {
+        Ended::Failed(failure) => failure
+            .as_ref()
+            .and_then(|failure| failure["message"].as_str()),
+        _ => None,
+    };
+    let error = failure.unwrap_or(match &how {
+        Ended::Completed => return Ok(Outcome::Completed),
+        Ended::Failed(_) => "The run failed.",
+        Ended::Interrupted => "The run was stopped.",
+        Ended::Cancelled => "The run was cancelled.",
+        Ended::RolledBack => "The run was rolled back.",
     });
-    Ok(Outcome::Unsuccessful(error))
+    Ok(Outcome::Unsuccessful(error.to_owned()))
 }
 
 /// `queuedOccurrence`: whether the task's earlier prompt still waits in the thread's queue,
