@@ -9,7 +9,11 @@ use super::run::{Call, Error, Result};
 use super::{Base, Project, Worktrees, is_temporary_branch};
 
 impl Error {
-    fn launch(tag: &'static str, project: &Project<'_>, extra: &[(&'static str, &str)]) -> Self {
+    pub(super) fn launch(
+        tag: &'static str,
+        project: &Project<'_>,
+        extra: &[(&'static str, &str)],
+    ) -> Self {
         let mut fields = vec![
             ("projectId", json!(project.id)),
             ("projectTitle", json!(project.title)),
