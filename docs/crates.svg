@@ -153,6 +153,7 @@
 <path d="M1109.0,214 L1109.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-terminal-view → tern-terminal</title></path>
 <path d="M2909.0,180 C2909.0,150 2909.0,150 2909.0,180" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"><title>tern-themes-view → tern-themes-view</title></path>
 <path d="M3059.0,360 C3059.0,332.0 359.0,332.0 359.0,304" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-thread-panel → tern-providers-interface</title></path>
+<path d="M3059.0,214 C3059.0,354.0 684.0,354.0 684.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-thread-panel-view → tern-backend</title></path>
 <path d="M3059.0,214 L3059.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-thread-panel-view → tern-thread-panel</title></path>
 <path d="M3209.0,214 L3209.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-updater-view → tern-updater</title></path>
 <path d="M3359.0,214 C3359.0,354.0 684.0,354.0 684.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-usage-view → tern-backend</title></path>
