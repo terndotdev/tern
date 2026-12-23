@@ -274,6 +274,13 @@ mod tests {
     fn git_runs_while_another_one_changes_the_config() {
         let scratch = tempfile::tempdir().unwrap();
         let cwd = scratch.path().to_str().unwrap();
+        // Away from the config of the developer, who runs this test too.
+        let env = [
+            ("HOME", cwd),
+            ("USERPROFILE", cwd),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+        ];
         let git = |args: &[&str]| {
             run(Run {
                 args,
@@ -282,7 +289,7 @@ mod tests {
                 timeout: Duration::from_secs(30),
                 max_output_bytes: 10_000,
                 allow_non_zero_exit: true,
-                env: &[],
+                env: &env,
             })
             .unwrap()
         };
