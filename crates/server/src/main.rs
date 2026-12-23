@@ -240,10 +240,19 @@ fn watch_parent(stop: fn() -> !) {
     });
 }
 
-/// Windows has no parent id in std, so standard input closing is what stops
-/// it there; a Job Object that ends with the app replaces this (#1219).
+/// Stops once the app that started it has ended. The agents and commands the
+/// server runs end with it (`tern-server-process`).
 #[cfg(windows)]
-fn watch_parent(_stop: fn() -> !) {}
+fn watch_parent(stop: fn() -> !) {
+    std::thread::spawn(move || {
+        if let Err(error) = tern_server_process::wait_for_parent() {
+            tracing::warn!(%error, "could not watch the app that started it");
+            return;
+        }
+        tracing::info!("the app that started it exited; stopping");
+        stop();
+    });
+}
 
 /// The runtime file own mode wrote, which it removes when it stops.
 static RUNTIME_FILE: OnceLock<PathBuf> = OnceLock::new();

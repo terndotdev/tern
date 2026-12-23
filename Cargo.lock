@@ -8833,6 +8833,7 @@ dependencies = [
  "tern-server-files",
  "tern-server-mcp",
  "tern-server-paths",
+ "tern-server-process",
  "tern-server-projection",
  "tern-server-projects",
  "tern-server-provider",

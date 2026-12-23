@@ -6,7 +6,9 @@ use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+#[cfg(unix)]
 use nix::sys::signal::{SigSet, Signal, kill, killpg};
+#[cfg(unix)]
 use nix::unistd::Pid;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, ChildStdout, Command};
@@ -52,8 +54,10 @@ async fn ends(child: &mut Child, failure: &str) -> TestResult<ExitStatus> {
 }
 
 /// The shell and its server have their own process group. Clean up both if a check fails.
+#[cfg(unix)]
 struct AppGroup(Option<Pid>);
 
+#[cfg(unix)]
 impl Drop for AppGroup {
     fn drop(&mut self) {
         if let Some(pid) = self.0 {
@@ -95,6 +99,35 @@ async fn it_stops_when_the_app_dies_and_takes_standard_error_with_it() -> TestRe
     Ok(())
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn it_stops_when_the_app_is_ended_while_its_standard_input_stays_open() -> TestResult {
+    let scratch = tempfile::tempdir()?;
+    // The command prompt stands in for the app: it starts the server on a pipe
+    // this test holds open.
+    let mut app = Command::new("cmd.exe")
+        .args(["/D", "/C", env!("CARGO_BIN_EXE_tern-server")])
+        .args(["--listen", "127.0.0.1:0", "--no-dev-session", "--own"])
+        .arg(scratch.path())
+        .arg("--exit-with-stdin")
+        .env_remove("TERN_NODE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let _held = app.stdin.take().ok_or("missing fixture app stdin")?;
+    let mut stdout = listening(app.stdout.take().ok_or("missing fixture app stdout")?).await?;
+    app.start_kill()?;
+    ends(&mut app, "the fixture app did not end").await?;
+    // The server holds the last copy of the pipe; it closes when it exits.
+    tokio::time::timeout(PATIENCE, stdout.read_to_end(&mut Vec::new()))
+        .await
+        .map_err(|_| "tern-server outlived the app")??;
+    Ok(())
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn it_stops_when_the_app_exits_while_its_standard_input_stays_open() -> TestResult {
     let scratch = tempfile::tempdir()?;
@@ -132,6 +165,7 @@ while [ ! -e "$2" ]; do sleep 0.05; done"#,
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn sigterm_stops_it_even_when_started_with_signals_blocked() -> TestResult {
     let scratch = tempfile::tempdir()?;

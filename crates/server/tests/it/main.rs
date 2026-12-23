@@ -12,8 +12,6 @@ mod codex_shadow_switch;
 mod common;
 mod common_socket;
 mod delegation_recovery;
-// Signals, process groups and a shell stand in for the app.
-#[cfg(unix)]
 mod exit;
 mod local_google;
 mod managed_codex_token;

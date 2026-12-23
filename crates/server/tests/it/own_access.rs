@@ -170,6 +170,8 @@ async fn own_mode_keeps_a_runtime_file_while_it_listens() -> TestResult {
     let mut child = Command::new(SERVER)
         .args(["--listen", "127.0.0.1:0", "--no-dev-session", "--own"])
         .arg(dir.path())
+        .arg("--exit-with-stdin")
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
@@ -192,17 +194,22 @@ async fn own_mode_keeps_a_runtime_file_while_it_listens() -> TestResult {
     assert_eq!(runtime["pid"], pid);
     assert_eq!(runtime["origin"], format!("http://127.0.0.1:{port}"));
 
-    let mut terminate = Command::new("kill");
-    terminate
-        .args(["-TERM", &pid.to_string()])
-        .kill_on_drop(true);
-    let status = tokio::time::timeout(Duration::from_secs(10), terminate.status())
-        .await
-        .map_err(|_| "sending SIGTERM to the test server timed out")??;
-    assert!(status.success(), "sending SIGTERM failed: {status}");
+    // Windows has no SIGTERM: there the app closes its standard input.
+    if cfg!(windows) {
+        drop(child.stdin.take());
+    } else {
+        let mut terminate = Command::new("kill");
+        terminate
+            .args(["-TERM", &pid.to_string()])
+            .kill_on_drop(true);
+        let status = tokio::time::timeout(Duration::from_secs(10), terminate.status())
+            .await
+            .map_err(|_| "sending SIGTERM to the test server timed out")??;
+        assert!(status.success(), "sending SIGTERM failed: {status}");
+    }
     tokio::time::timeout(Duration::from_secs(10), child.wait())
         .await
-        .map_err(|_| "test server did not exit after SIGTERM")??;
+        .map_err(|_| "test server did not exit once it was told to stop")??;
     assert!(!file.exists(), "the runtime file outlived the server");
     Ok(())
 }

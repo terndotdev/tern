@@ -73,6 +73,8 @@ uuid.workspace = true
 nix = { version = "0.32", default-features = false, features = ["signal", "user"] }
 
 [target.'cfg(windows)'.dependencies]
+# Whether the app that started the server still runs.
+tern-server-process.workspace = true
 # Which program opens folders.
 windows-registry = "0.6"
 
