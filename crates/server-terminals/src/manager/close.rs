@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::process::{escalate_kill, inspect_terminal_subprocess};
+use crate::process::inspect_terminal_subprocess;
 use crate::pty::PtyHandle;
 use crate::util::LockExt;
 
@@ -157,8 +157,7 @@ impl TerminalManager {
                 .collect()
         };
         for (key, pty) in taken {
-            let exited = pty.exited_receiver();
-            escalate_kill(pty.pid, exited, &key.thread_id, &key.terminal_id).await;
+            pty.end(&key.thread_id, &key.terminal_id).await;
         }
         // Flush every session (including exited ones still within the 250ms debounce window)
         // before draining state.

@@ -9,6 +9,8 @@ use regex::Regex;
 
 use crate::util::output_within;
 
+mod windows;
+
 #[expect(
     clippy::expect_used,
     reason = "the fixed flag separator is a whitespace repetition followed by a literal hyphen"
@@ -104,11 +106,25 @@ pub fn resolve_shell_candidates(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let mut candidates = if cfg!(windows) {
+        windows::candidates(configured, base_env)
+    } else {
+        posix_candidates(configured, base_env)
+    };
+    let mut seen = HashSet::new();
+    candidates.retain(|candidate| seen.insert(candidate.format()));
+    candidates
+}
+
+fn posix_candidates(
+    configured: Option<String>,
+    base_env: &BTreeMap<String, String>,
+) -> Vec<ShellCandidate> {
     let default_shell = base_env
         .get("SHELL")
         .cloned()
         .unwrap_or_else(|| "bash".to_owned());
-    let raw = [
+    [
         shell_candidate_from_command(configured),
         shell_candidate_from_command(normalize_shell_command(Some(&default_shell))),
         shell_candidate_from_command(normalize_shell_command(
@@ -120,20 +136,28 @@ pub fn resolve_shell_candidates(
         shell_candidate_from_command(Some("zsh".to_owned())),
         shell_candidate_from_command(Some("bash".to_owned())),
         shell_candidate_from_command(Some("sh".to_owned())),
-    ];
-    let mut seen = HashSet::new();
-    let mut ordered = Vec::new();
-    for candidate in raw.into_iter().flatten() {
-        if seen.insert(candidate.format()) {
-            ordered.push(candidate);
-        }
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The program of `candidate`, whose name is looked up on `path_env`.
+pub async fn find_shell(
+    candidate: &ShellCandidate,
+    cwd: &Path,
+    path_env: Option<&str>,
+) -> Option<PathBuf> {
+    if cfg!(windows) {
+        windows::probe(&candidate.shell, cwd, path_env).await
+    } else {
+        probe_shell_executable(candidate, cwd, path_env).await
     }
-    ordered
 }
 
 /// Probes candidate paths on disk using `/bin/sh` with a short timeout so a stalled mount does
 /// not hang the server's runtime.
-pub async fn probe_shell_executable(
+async fn probe_shell_executable(
     candidate: &ShellCandidate,
     cwd: &Path,
     path_env: Option<&str>,

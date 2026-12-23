@@ -14,10 +14,21 @@ use super::*;
 mod attach;
 mod history;
 mod paste;
+#[cfg(windows)]
+mod windows;
+
+/// How long a shell may take to answer. Starting one is slow on a busy machine.
+const WAIT: Duration = Duration::from_secs(60);
 
 /// Terminals whose shells start in a scratch home in `dir`, away from the developer's startup
-/// files and history.
+/// files and history. The tests type POSIX commands, which Git Bash runs on Windows.
 fn manager_in(dir: &Path) -> Arc<TerminalManager> {
+    let shell = cfg!(windows).then(git_bash);
+    manager_with_shell(dir, shell)
+}
+
+/// [`manager_in`], with `shell` set as the user's.
+fn manager_with_shell(dir: &Path, shell: Option<String>) -> Arc<TerminalManager> {
     let home = dir.join("home");
     std::fs::create_dir_all(&home).unwrap();
     TerminalManager::with_environment(
@@ -27,9 +38,23 @@ fn manager_in(dir: &Path) -> Arc<TerminalManager> {
         [
             ("HOME".to_owned(), Some(home.to_string_lossy().into_owned())),
             ("XDG_CONFIG_HOME".to_owned(), None),
+            ("TERN_TERMINAL_SHELL".to_owned(), shell),
         ],
     )
     .unwrap()
+}
+
+/// The Bash that comes with Git for Windows, which is in a folder of its own.
+fn git_bash() -> String {
+    use tern_server_paths::programs;
+
+    let git = programs::find("git", &programs::process_environment()).unwrap();
+    git.ancestors()
+        .map(|folder| folder.join("bin").join("bash.exe"))
+        .find(|bash| bash.is_file())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Gives each test's zsh its own history file. Shells share `$HOME/.zsh_history` otherwise,

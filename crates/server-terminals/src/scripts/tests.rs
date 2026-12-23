@@ -84,7 +84,13 @@ async fn runs_sync_setup_script_and_observes_exit_code() {
             scripts: vec![ProjectScript {
                 id: "setup".into(),
                 name: "Setup".into(),
-                command: "printf ok-script > done.txt".into(),
+                // A script runs in PowerShell on Windows.
+                command: if cfg!(windows) {
+                    "Set-Content -Path done.txt -Value ok-script -NoNewline"
+                } else {
+                    "printf ok-script > done.txt"
+                }
+                .into(),
                 icon: "configure".into(),
                 run_on_worktree_create: true,
                 run_on_settle: None,

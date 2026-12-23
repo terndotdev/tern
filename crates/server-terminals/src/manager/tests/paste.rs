@@ -163,7 +163,7 @@ async fn concurrent_split_paste_starts_serialize_without_overwriting() {
     end("a-end", "viewer-1").await.unwrap();
 
     // Either waiting start may take the slot, and the other one waits until it ends.
-    let (winner, started) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (winner, started) = tokio::time::timeout(WAIT, async {
         tokio::select! {
             started = &mut start2 => ("viewer-2", started),
             started = &mut start3 => ("viewer-3", started),
@@ -187,7 +187,7 @@ async fn concurrent_split_paste_starts_serialize_without_overwriting() {
     );
 
     end("winner-end", winner).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), waiting)
+    tokio::time::timeout(WAIT, waiting)
         .await
         .expect("the other Start must take the slot once the winner ends")
         .unwrap();
@@ -239,6 +239,8 @@ async fn cancelled_paste_start_still_owns_and_closes_its_paste() {
     manager.shutdown().await;
 }
 
+// ConPTY takes any input a program does not read, so no write waits on Windows.
+#[cfg(unix)]
 #[tokio::test]
 async fn stop_process_signals_pty_before_awaiting_paste_lock() {
     let dir = tempfile::tempdir().unwrap();
@@ -253,7 +255,7 @@ async fn stop_process_signals_pty_before_awaiting_paste_lock() {
         .await
         .unwrap();
 
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WAIT, async {
         while let Some(ev) = sub.receiver.recv().await {
             if matches!(ev, TerminalEvent::Started { .. }) {
                 break;
@@ -274,7 +276,7 @@ async fn stop_process_signals_pty_before_awaiting_paste_lock() {
         )
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WAIT, async {
         let mut output = String::new();
         while let Some(event) = sub.receiver.recv().await {
             if let TerminalEvent::Output { data, .. } = event {
@@ -320,7 +322,7 @@ async fn stop_process_signals_pty_before_awaiting_paste_lock() {
         .get(&instance_id)
         .unwrap()
         .clone();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WAIT, async {
         while paste.try_lock().is_ok() {
             assert!(
                 !blocked_write.is_finished(),
