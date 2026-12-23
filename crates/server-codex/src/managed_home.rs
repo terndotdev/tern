@@ -88,7 +88,8 @@ impl ManagedHomes {
         } else if instance != "codex" {
             Some(
                 self.state_dir
-                    .join("providers/codex")
+                    .join("providers")
+                    .join("codex")
                     .join(instance)
                     .join("shadow"),
             )
