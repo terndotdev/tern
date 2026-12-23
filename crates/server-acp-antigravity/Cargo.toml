@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 tern-server-acp-core.workspace = true
 tern-server-paths.workspace = true
+tern-server-process.workspace = true
 tern-server-provider.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["io-util", "process"] }

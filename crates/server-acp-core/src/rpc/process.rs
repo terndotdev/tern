@@ -1,6 +1,7 @@
 //! The agent's process: started with piped stdio, its stderr kept as a short tail for the error
 //! its exit becomes, and stopped with SIGTERM, then SIGKILL after a second, as Effect's child
-//! process finalizer stops it.
+//! process finalizer stops it. Windows has no SIGTERM, so there it ends at once, with everything
+//! it started.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -9,9 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tern_server_paths::programs;
+use tern_server_process::Child;
 use tokio::io::AsyncReadExt;
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::{mpsc, watch};
+use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::sync::{Notify, mpsc, watch};
 
 use super::error::AcpError;
 use crate::stderr::append_acp_stderr_tail;
@@ -39,6 +41,8 @@ pub struct AgentProcess {
     stderr_tail: Arc<Mutex<String>>,
     stderr_drained: watch::Receiver<bool>,
     exit: watch::Receiver<Option<ExitStatus>>,
+    /// Ends the process.
+    end: Arc<Notify>,
     stderr_failures: Mutex<Option<mpsc::UnboundedReceiver<AcpError>>>,
 }
 
@@ -69,18 +73,18 @@ impl AgentProcess {
             .args(&spawn.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stderr(Stdio::piped());
         if let Some(cwd) = &spawn.cwd {
             command.current_dir(cwd);
         }
         if let Some(env) = &spawn.env {
             command.env_clear().envs(env);
         }
-        let mut child = command.spawn().map_err(|error| AcpError::Spawn {
-            command: Some(spawn.command.clone()),
-            cause: error.to_string(),
-        })?;
+        let mut child =
+            tern_server_process::spawn(&mut command).map_err(|error| AcpError::Spawn {
+                command: Some(spawn.command.clone()),
+                cause: error.to_string(),
+            })?;
         let pid = child.id();
         let (Some(stdin), Some(stdout), Some(mut stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -120,13 +124,15 @@ impl AgentProcess {
             drained_tx.send_replace(true);
         });
         let (exit_tx, exit) = watch::channel(None);
-        tokio::spawn(watch_exit(child, exit_tx));
+        let end = Arc::new(Notify::new());
+        tokio::spawn(watch_exit(child, end.clone(), exit_tx));
         Ok((
             Self {
                 pid,
                 stderr_tail,
                 stderr_drained,
                 exit,
+                end,
                 stderr_failures: Mutex::new(Some(stderr_failures)),
             },
             stdin,
@@ -180,9 +186,11 @@ impl AgentProcess {
             return;
         }
         let Some(pid) = self.pid else { return };
-        platform::ask_to_end(pid).await;
+        if !platform::ask_to_end(pid) {
+            self.end.notify_one();
+        }
         if self.exit_status(FORCE_KILL_AFTER).await.is_none() {
-            platform::end(pid).await;
+            self.end.notify_one();
         }
     }
 }
@@ -191,19 +199,13 @@ impl AgentProcess {
 mod platform {
     use nix::sys::signal::Signal;
 
-    /// SIGTERM.
-    pub(super) async fn ask_to_end(pid: u32) {
-        signal(pid, Signal::SIGTERM);
-    }
-
-    /// SIGKILL.
-    pub(super) async fn end(pid: u32) {
-        signal(pid, Signal::SIGKILL);
-    }
-
-    fn signal(pid: u32, signal: Signal) {
-        let Ok(pid) = i32::try_from(pid) else { return };
-        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), signal);
+    /// SIGTERM. Answers whether the process can be asked.
+    pub(super) fn ask_to_end(pid: u32) -> bool {
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), Signal::SIGTERM);
+        true
     }
 
     /// A signal's name as Node reports it (`SIGTERM`).
@@ -214,38 +216,11 @@ mod platform {
     }
 }
 
-// Windows has no signals a console program can catch, so both steps end the
-// process and what it started with `taskkill /T /F`. Job Objects replace this
-// with #1219.
 #[cfg(windows)]
 mod platform {
-    pub(super) async fn ask_to_end(pid: u32) {
-        end(pid).await;
-    }
-
-    /// How long `taskkill` may take before tern stops waiting for it.
-    const TASKKILL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-    /// Runs `taskkill`, waiting at most `TASKKILL_WAIT`: one that stalls is
-    /// ended and reaped when its future is dropped, so closing an agent never
-    /// hangs on it.
-    pub(super) async fn end(pid: u32) {
-        let run = tokio::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .status();
-        match tokio::time::timeout(TASKKILL_WAIT, run).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(pid, %error, "could not run taskkill to stop an agent process");
-            }
-            Err(_) => {
-                tracing::warn!(pid, "taskkill did not stop an agent process in time");
-            }
-        }
+    /// Windows has no signal a program without a window can catch.
+    pub(super) fn ask_to_end(_pid: u32) -> bool {
+        false
     }
 
     /// Windows reports no signals, so a number is all there is to show.
@@ -254,8 +229,18 @@ mod platform {
     }
 }
 
-async fn watch_exit(mut child: Child, exit: watch::Sender<Option<ExitStatus>>) {
-    let status = child.wait().await.ok();
+/// Waits for the process to exit, ending it each time `end` asks for it.
+async fn watch_exit(mut child: Child, end: Arc<Notify>, exit: watch::Sender<Option<ExitStatus>>) {
+    let status = loop {
+        tokio::select! {
+            status = child.wait() => break status.ok(),
+            () = end.notified() => {
+                if let Err(error) = child.start_kill() {
+                    tracing::warn!(pid = child.id(), %error, "could not end an agent process");
+                }
+            }
+        }
+    };
     #[cfg(unix)]
     let signal = {
         use std::os::unix::process::ExitStatusExt;
@@ -263,6 +248,8 @@ async fn watch_exit(mut child: Child, exit: watch::Sender<Option<ExitStatus>>) {
     };
     #[cfg(not(unix))]
     let signal = None;
+    // On Windows this ends what the agent left running, before anyone hears it exited.
+    drop(child);
     exit.send_replace(Some(ExitStatus {
         code: status.and_then(|status| status.code()),
         signal,

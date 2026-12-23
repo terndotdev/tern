@@ -126,17 +126,16 @@ pub(crate) async fn read_local_version(
     environment: &HashMap<String, String>,
 ) -> Option<String> {
     let run = async {
-        let mut child = tokio::process::Command::new(executable)
+        let mut command = tokio::process::Command::new(executable);
+        command
             .arg("--version")
             .env_clear()
             .envs(environment)
             .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .ok()?;
+            .stderr(Stdio::null());
+        let mut child = tern_server_process::spawn(&mut command).ok()?;
         let mut stdout = Vec::new();
         if let Some(pipe) = child.stdout.take() {
             let _ = pipe

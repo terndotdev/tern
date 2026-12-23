@@ -539,10 +539,16 @@ async fn a_prompt_whose_turn_stopped_before_it_went_out_is_not_sent() {
 #[tokio::test]
 async fn the_registry_stopping_the_process_it_lent_ends_the_agent() {
     let (stop, stopped) = tokio::sync::watch::channel(false);
+    // An agent that never answers.
+    let (command, args): (&str, &[&str]) = if cfg!(windows) {
+        ("powershell", &["-NoProfile", "-Command", "Start-Sleep 30"])
+    } else {
+        ("/bin/sleep", &["30"])
+    };
     let mut options = options();
     options.spawn = crate::rpc::Spawn {
-        command: "/bin/sleep".to_owned(),
-        args: vec!["30".to_owned()],
+        command: command.to_owned(),
+        args: args.iter().map(|&arg| arg.to_owned()).collect(),
         cwd: None,
         env: None,
     };

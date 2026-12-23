@@ -353,16 +353,15 @@ pub(crate) async fn probe_usage(
         _home = Some(home);
     }
     let run = async {
-        let mut child = tokio::process::Command::new(executable)
+        let mut command = tokio::process::Command::new(executable);
+        command
             .args(["usage", "--json"])
             .env_clear()
             .envs(&env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .ok()?;
+            .stderr(Stdio::piped());
+        let mut child = tern_server_process::spawn(&mut command).ok()?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let (out, err) = (child.stdout.take(), child.stderr.take());
         let (status, _, _) = tokio::join!(

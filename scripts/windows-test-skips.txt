@@ -9,7 +9,6 @@
 # The tests run stand-in programs as POSIX scripts or /bin/sleep and stop them
 # with signals, which Windows cannot run, and managed Codex, which tern
 # installs itself, is not offered there yet. (#1219)
-binary_id(tern-server-acp-core) & test(=runtime::tests::the_registry_stopping_the_process_it_lent_ends_the_agent)
 binary_id(tern-server::it) & test(=own_access::own_mode_keeps_a_runtime_file_while_it_listens)
 binary_id(tern-server-vcs) & test(=git_actions::tests::generation_failure_preserves_the_index)
 binary_id(tern-server-vcs) & test(=git_actions::tests::poisoned_action_table_preserves_the_index)

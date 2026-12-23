@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tern_server_bridge::codec::{Id, Message, RpcError, WireFormat};
+use tern_server_process::Tree;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
@@ -127,6 +128,7 @@ impl QueuedRequest {
 pub struct Client {
     state: Arc<State>,
     pid: Option<u32>,
+    tree: Tree,
     outgoing: mpsc::Sender<String>,
     shutdown: Mutex<Option<oneshot::Sender<()>>>,
 }
@@ -142,14 +144,12 @@ impl Client {
         mut command: Command,
         guard: Option<Box<dyn Send>>,
     ) -> Result<(Self, Incoming), Error> {
-        let mut child = command
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(Error::Spawn)?;
-        let pid = child.id();
+            .stderr(Stdio::piped());
+        let mut child = tern_server_process::spawn(&mut command).map_err(Error::Spawn)?;
+        let (pid, tree) = (child.id(), child.tree());
         let (Some(stdout), Some(stdin), Some(mut stderr)) =
             (child.stdout.take(), child.stdin.take(), child.stderr.take())
         else {
@@ -187,6 +187,7 @@ impl Client {
             Self {
                 state,
                 pid,
+                tree,
                 outgoing,
                 shutdown: Mutex::new(Some(shutdown)),
             },
@@ -197,6 +198,11 @@ impl Client {
     /// The app-server's process id, while it was known at spawn.
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// The app-server and what it started.
+    pub fn tree(&self) -> &Tree {
+        &self.tree
     }
 
     pub async fn call<R: Request>(&self, request: R) -> Result<R::Result, Error> {

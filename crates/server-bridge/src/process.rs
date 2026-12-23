@@ -13,8 +13,8 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tern_server_process::Child;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
@@ -299,15 +299,19 @@ impl Bridge {
             .envs(command.env.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stderr(Stdio::piped());
         if let Some(dir) = &command.current_dir {
             process.current_dir(dir);
         }
         let started = Instant::now();
-        let mut child = process.spawn().map_err(|error| {
+        let mut child = tern_server_process::spawn(&mut process).map_err(|error| {
             StartError::Spawn(format!("{}: {error}", command.program.display()))
         })?;
+        // It finishes what must not be cut short (a sign-in's renewal) after the server is gone,
+        // and stops by itself once its input ends.
+        if let Err(error) = child.tree().release() {
+            tracing::warn!(%error, "the program may be cut short when the server ends");
+        }
         let pid = child.id();
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -379,6 +383,10 @@ impl Bridge {
             }
             monitor_peer.close();
             reading.abort();
+            // On Windows this ends what the program left running, before anyone hears it exited.
+            if let Err(error) = child.tree().end() {
+                tracing::warn!(generation, %error, "could not end what the program left running");
+            }
             exited_tx.send_replace(Some(status));
             if let Some(bridge) = me.upgrade() {
                 bridge.forget(generation).await;
