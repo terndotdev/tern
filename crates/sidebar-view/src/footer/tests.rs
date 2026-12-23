@@ -5,7 +5,10 @@ use gpui_kit::{
 };
 use tern_sidebar::width;
 
-use super::{BottomRow, PAGES, Shown, bottom_row, icon_row};
+use super::{BottomRow, Page, Shown, bottom_row, icon_row, pages};
+
+/// How many pages have a button while the server runs workflows.
+const PAGES: usize = 6;
 
 #[test]
 fn the_footer_trades_its_icons_for_back_on_the_pages() {
@@ -16,6 +19,21 @@ fn the_footer_trades_its_icons_for_back_on_the_pages() {
     assert_eq!(bottom_row(Shown::Workflows), Some(BottomRow::Back));
     // Settings draws its own sidebar, with its own way back.
     assert_eq!(bottom_row(Shown::Settings), None);
+}
+
+#[test]
+fn the_workflows_have_a_button_only_while_the_server_runs_them() {
+    let on = [
+        Page::Settings,
+        Page::PullRequests,
+        Page::Issues,
+        Page::Usage,
+        Page::Workflows,
+        Page::Archive,
+    ];
+    assert!(pages(true).eq(on));
+    let others = on.into_iter().filter(|page| *page != Page::Workflows);
+    assert!(pages(false).eq(others));
 }
 
 /// The footer's buttons in a sidebar of a width, with an update's or without.

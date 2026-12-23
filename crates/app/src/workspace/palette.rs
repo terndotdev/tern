@@ -63,14 +63,18 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
             t.menu_go,
             Box::new(OpenUsage),
         ),
-        PaletteCommand {
+    ];
+    if workflows::are_on(cx) {
+        commands.push(PaletteCommand {
             keyword: workflows_text(cx).palette_keywords,
             ..command(
                 workflows_text(cx).palette_open,
                 t.menu_go,
                 Box::new(OpenWorkflows),
             )
-        },
+        });
+    }
+    commands.extend([
         command(
             sidebar_text(cx).undo_thread_action,
             t.menu_edit,
@@ -136,7 +140,7 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
             t.menu_view,
             Box::new(ToggleThreadPanel),
         ),
-    ];
+    ]);
     if workspace.floatable(cx).is_some() {
         commands.push(command(
             tern_devices_view::text::t(cx).float_screen,

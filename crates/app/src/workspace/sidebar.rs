@@ -212,6 +212,7 @@ impl Workspace {
         Footer {
             shown: self.shown(),
             connected: self.backend().is_some(),
+            workflows: workflows::are_on(cx),
             servers: footer::Servers {
                 connection: lone.then(|| (self.status_text(cx), color)),
                 any: !self.servers.is_empty(),

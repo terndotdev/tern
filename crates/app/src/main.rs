@@ -205,6 +205,10 @@ pub(crate) fn set_menus(cx: &mut App) {
             checked: open_with == choice,
             disabled: false,
         };
+    let workflows = workspace::workflows_are_on(cx).then(|| {
+        let title = tern_scheduled_view::workflows::text::t(cx).title;
+        MenuItem::action(title, OpenWorkflows)
+    });
     // Without a browser tab in the panel, links open only in the browser.
     let link =
         |label: &'static str, action: Box<dyn Action>, choice: OpenLinksWith| MenuItem::Action {
@@ -313,23 +317,23 @@ pub(crate) fn set_menus(cx: &mut App) {
                 disabled: false,
             },
         ]),
-        Menu::new(t.menu_go).items([
-            MenuItem::action(sidebar_text(cx).previous_thread, PreviousThread),
-            MenuItem::action(sidebar_text(cx).next_thread, NextThread),
-            MenuItem::separator(),
-            MenuItem::action(search_text(cx).menu_go_to_file, ToggleFilePicker),
-            MenuItem::separator(),
-            MenuItem::action(
-                tern_listings_view::text::t(cx).pull_requests,
-                OpenPullRequests,
-            ),
-            MenuItem::action(tern_listings_view::text::t(cx).issues, OpenIssues),
-            MenuItem::action(tern_usage_view::text::t(cx).usage, OpenUsage),
-            MenuItem::action(
-                tern_scheduled_view::workflows::text::t(cx).title,
-                OpenWorkflows,
-            ),
-        ]),
+        Menu::new(t.menu_go).items(
+            [
+                MenuItem::action(sidebar_text(cx).previous_thread, PreviousThread),
+                MenuItem::action(sidebar_text(cx).next_thread, NextThread),
+                MenuItem::separator(),
+                MenuItem::action(search_text(cx).menu_go_to_file, ToggleFilePicker),
+                MenuItem::separator(),
+                MenuItem::action(
+                    tern_listings_view::text::t(cx).pull_requests,
+                    OpenPullRequests,
+                ),
+                MenuItem::action(tern_listings_view::text::t(cx).issues, OpenIssues),
+                MenuItem::action(tern_usage_view::text::t(cx).usage, OpenUsage),
+            ]
+            .into_iter()
+            .chain(workflows),
+        ),
         Menu::new(t.menu_thread).items([
             MenuItem::action(sidebar_text(cx).pin_or_unpin, TogglePin),
             MenuItem::action(sidebar_text(cx).settle_or_unsettle, ToggleSettle),

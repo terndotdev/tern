@@ -159,6 +159,7 @@ pub use providers::install_providers;
 pub use scheduled::{install_scheduled, open_thread, thread_title};
 pub use tern_connections_view::front::finish_fronts;
 pub use usage::install_usage;
+pub(crate) use workflows::are_on as workflows_are_on;
 
 /// A server tern follows, and what it sent.
 struct Server {

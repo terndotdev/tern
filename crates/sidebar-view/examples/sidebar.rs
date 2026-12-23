@@ -409,6 +409,7 @@ impl Render for Example {
         let shown = Footer {
             shown: self.shown,
             connected: true,
+            workflows: true,
             servers: footer::Servers {
                 // The list says how each of the two servers is.
                 connection: None,
