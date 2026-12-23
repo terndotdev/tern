@@ -4,6 +4,7 @@
 //! their text.
 
 pub mod host;
+mod pickers;
 pub mod scheduled_tasks;
 pub mod text;
 pub mod thread_panel;
