@@ -279,16 +279,43 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["PATH"]
         );
-        let output = std::process::Command::new(super::super::executable("tool", &env))
-            .arg("a b")
-            .env_clear()
-            .envs(&env)
-            .output()
+        let mut command = std::process::Command::new(super::super::executable("tool", &env));
+        command.arg("a b").env_clear().envs(&env);
+        assert_eq!(printed(command).trim(), r#"ran "a b""#);
+    }
+
+    /// What `command` prints. One that stalls is stopped, and fails the test.
+    #[cfg(windows)]
+    fn printed(mut command: std::process::Command) -> String {
+        use std::io::{Read as _, Seek as _};
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        // A file takes any amount, where a pipe no one reads would fill.
+        let mut output = tempfile::tempfile().unwrap();
+        let mut child = command
+            .stdin(Stdio::null())
+            .stdout(output.try_clone().unwrap())
+            .stderr(Stdio::null())
+            .spawn()
             .unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout).trim(),
-            r#"ran "a b""#
-        );
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let ended = child.try_wait();
+            if matches!(ended, Ok(Some(_))) {
+                break;
+            }
+            if ended.is_err() || Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the program did not end within 60 seconds: {ended:?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        output.rewind().unwrap();
+        let mut text = String::new();
+        output.read_to_string(&mut text).unwrap();
+        text
     }
 
     #[test]
