@@ -6,19 +6,24 @@
 //!   ([`state::Workflows::status`]), what the server can do
 //!   ([`state::Workflows::config`]) and what it sent
 //!   ([`state::Workflows::receive`]).
-//! - [`server`] asks the server: for the run that is open, for the runs
-//!   again, and to carry out a [`Command`].
+//! - [`older`] holds the runs that ended before those the server sends by
+//!   itself.
+//! - [`steps`] says how far the steps of the open run are.
+//! - [`server`] asks the server: for the run that is open, for the runs again
+//!   or for older ones, and to carry out a [`Command`].
 
 use tern_core::RpcError;
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::workflow::{
     WorkflowAnswerInput, WorkflowCancelInput, WorkflowDecision, WorkflowErrorReason,
     WorkflowQuestion, WorkflowRequestError, WorkflowRun, WorkflowRunRef, WorkflowRunStatus,
-    WorkflowStartInput, WorkflowStartResult, WorkflowWithdrawInput,
+    WorkflowStartInput, WorkflowStartResult, WorkflowWait, WorkflowWithdrawInput,
 };
 
+pub mod older;
 pub mod server;
 pub mod state;
+pub mod steps;
 
 /// Which runs a list shows, as upstream's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -49,6 +54,27 @@ pub enum Group {
     Ended,
 }
 
+/// What a run is at, as one word says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum State {
+    /// A question is open on it.
+    NeedsYou,
+    Working,
+    /// Its steps wait for a place among those the server lets work at once.
+    Queued,
+    /// On something a newer server added.
+    Waiting,
+    Paused,
+    Completed,
+    /// The workflow ended it before its last step.
+    Stopped,
+    /// The workflow ended it as not its to do.
+    Skipped,
+    Cancelled,
+    /// A status a newer server added.
+    Unknown,
+}
+
 /// A run in a list, with the questions open on it, the first asked first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listed<'a> {
@@ -64,6 +90,26 @@ impl Listed<'_> {
             Group::NeedsYou
         } else {
             Group::Running
+        }
+    }
+
+    pub fn state(&self) -> State {
+        match self.run.status {
+            WorkflowRunStatus::Completed => State::Completed,
+            WorkflowRunStatus::Stopped => State::Stopped,
+            WorkflowRunStatus::Skipped => State::Skipped,
+            WorkflowRunStatus::Cancelled => State::Cancelled,
+            // It holds the run back, whatever else the run asks.
+            WorkflowRunStatus::Paused => State::Paused,
+            _ if self.group() == Group::NeedsYou => State::NeedsYou,
+            WorkflowRunStatus::Running => State::Working,
+            WorkflowRunStatus::Waiting => match self.run.waits_on {
+                // Its answer was just taken, and the run goes on with it.
+                Some(WorkflowWait::Question | WorkflowWait::Agent) => State::Working,
+                Some(WorkflowWait::Queue) => State::Queued,
+                Some(WorkflowWait::Unknown) | None => State::Waiting,
+            },
+            WorkflowRunStatus::Unknown => State::Unknown,
         }
     }
 }

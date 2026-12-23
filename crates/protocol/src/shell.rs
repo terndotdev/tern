@@ -7,7 +7,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ids::{CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
+use crate::ids::{
+    CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId, WorkflowRunId,
+};
 use crate::pull_request::ThreadPullRequestLink;
 
 /// Streams [`ShellStreamItem`]s: a snapshot first, then one item per change.
@@ -166,6 +168,9 @@ pub struct ThreadShell {
     /// Such as `default` or `plan`.
     pub interaction_mode: String,
     pub lineage: ThreadLineage,
+    /// The workflow run the thread is an agent step of, if it is one.
+    #[serde(default)]
+    pub workflow_run: Option<WorkflowOrigin>,
     pub status: ShellThreadStatus,
     #[serde(default)]
     pub activity_run_status: Option<ShellThreadStatus>,
@@ -379,6 +384,23 @@ pub enum SettledOverride {
     Unknown,
 }
 
+/// The workflow run a thread is an agent step of.
+///
+/// Ported from `OrchestrationV2WorkflowOrigin` in
+/// `upstream/packages/contracts/src/orchestrationV2.ts`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowOrigin {
+    /// Where the run is, which is another environment for a step that runs
+    /// through a link.
+    pub environment_id: String,
+    pub run_id: WorkflowRunId,
+    /// The template's name.
+    pub workflow: String,
+    /// The step's name in the run's plan.
+    pub step: String,
+}
+
 /// How a thread relates to the thread it came from.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -389,6 +411,8 @@ pub struct ThreadLineage {
     pub relationship_to_parent: Option<RelationshipToParent>,
     #[serde(default)]
     pub side_chat: Option<bool>,
+    /// Whether it is an agent step of a workflow run, which
+    /// [`ThreadShell::workflow_run`] names.
     #[serde(default)]
     pub workflow_step: Option<bool>,
 }

@@ -3,15 +3,21 @@
 
 use jiff::{Timestamp, ToSpan as _};
 use serde_json::json;
+use tern_backend::{ConnectionStatus, WorkflowEvent};
+use tern_core::RpcError;
 use tern_protocol::ids::{ProjectId, ScheduledTaskId, ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::scheduled_task::{RunStatus, Schedule, ScheduledTask, ScheduledTaskList};
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
-    WorkflowChoice, WorkflowPath, WorkflowPlan, WorkflowPlanQuestion, WorkflowPlanStep,
-    WorkflowQuestion, WorkflowReference, WorkflowRun, WorkflowRunDetail, WorkflowRunStatus,
-    WorkflowRunSubject, WorkflowRunsSnapshot, WorkflowStep, WorkflowStepKind, WorkflowStepStatus,
-    WorkflowTemplate, WorkflowThread, WorkflowWait,
+    WorkflowChoice, WorkflowDecision, WorkflowDecisionOutcome, WorkflowErrorReason,
+    WorkflowHistoryCursor, WorkflowHistoryPage, WorkflowPath, WorkflowPlan, WorkflowPlanQuestion,
+    WorkflowPlanStep, WorkflowQuestion, WorkflowReference, WorkflowRequestError, WorkflowRun,
+    WorkflowRunDetail, WorkflowRunStatus, WorkflowRunSubject, WorkflowRunsSnapshot, WorkflowStep,
+    WorkflowStepKind, WorkflowStepStatus, WorkflowTemplate, WorkflowThread, WorkflowWait,
 };
+
+use crate::workflows::older::OlderPage;
+use crate::workflows::state::Workflows;
 
 /// The project the fake tasks and workflow runs are in.
 pub const PROJECT: &str = "project-1";
@@ -188,6 +194,131 @@ pub fn workflow_run(now: Timestamp) -> WorkflowRunDetail {
         worktrees: Vec::new(),
         result: None,
     }
+}
+
+/// The runs that ended before those of [`workflow_runs`]: one the workflow
+/// stopped and one it skipped.
+pub fn older_workflow_runs(now: Timestamp) -> WorkflowHistoryPage {
+    let iso = |minutes: i64| (now + minutes.minutes()).to_string();
+    WorkflowHistoryPage {
+        revision: 10,
+        runs: vec![
+            WorkflowRun {
+                status: WorkflowRunStatus::Stopped,
+                detail: Some("Both answers were the same.".into()),
+                ended_at: Some(iso(-2_880)),
+                ..run("run-6", "Tabs or spaces?", iso(-2_890), iso(-2_880))
+            },
+            WorkflowRun {
+                status: WorkflowRunStatus::Skipped,
+                ended_at: Some(iso(-4_320)),
+                ..run("run-7", "Rename the crate?", iso(-4_321), iso(-4_320))
+            },
+        ],
+        next: None,
+    }
+}
+
+/// [`workflow_runs`] on a server that has [`older_workflow_runs`] too.
+pub fn workflows(now: Timestamp) -> Workflows {
+    let mut runs = workflow_runs(now);
+    runs.history = runs.runs.last().map(|last| WorkflowHistoryCursor {
+        ended_at: last.updated_at.clone(),
+        run_id: last.run_id.clone(),
+    });
+    let mut workflows = Workflows::default();
+    workflows.status(&ConnectionStatus::Connected);
+    workflows.receive(WorkflowEvent::Runs(Box::new(runs)));
+    workflows
+}
+
+/// Opens `run` in `workflows`, or none, and answers as the server of
+/// [`workflows`] would.
+pub fn open_workflow_run(workflows: &mut Workflows, run: Option<WorkflowRunId>, now: Timestamp) {
+    workflows.open(run.clone());
+    let Some(run) = run else { return };
+    workflows.receive(match workflow_run_detail(&run, now) {
+        Some(detail) => WorkflowEvent::Run(Box::new(detail)),
+        None => {
+            let refusal = WorkflowRequestError {
+                reason: WorkflowErrorReason::NotFound,
+                message: "The server has no such run.".into(),
+                decision: None,
+            };
+            WorkflowEvent::RunFailed(run, RpcError::Failed(json!(refusal)))
+        }
+    });
+}
+
+/// Asks for the older runs and answers with [`older_workflow_runs`].
+pub fn load_older_workflow_runs(workflows: &mut Workflows, now: Timestamp) {
+    if let Some((id, _)) = workflows.begin_older() {
+        workflows.take_older(OlderPage {
+            id,
+            result: Ok(older_workflow_runs(now)),
+        });
+    }
+}
+
+/// One of [`workflow_runs`] with its plan and steps. `None` for a run that is
+/// not among them.
+fn workflow_run_detail(id: &WorkflowRunId, now: Timestamp) -> Option<WorkflowRunDetail> {
+    let iso = |minutes: i64| (now + minutes.minutes()).to_string();
+    let runs = workflow_runs(now);
+    let run = runs.runs.into_iter().find(|run| run.run_id == *id)?;
+    let agent = |name: &str, status, from: i64, to: Option<i64>| WorkflowStep {
+        status,
+        thread: Some(thread(name)),
+        ended_at: to.map(iso),
+        ..step(name, WorkflowStepKind::Agent, iso(from))
+    };
+    use WorkflowStepStatus::{Completed, Failed, Running};
+    let steps = match id.as_str() {
+        "run-1" => return Some(workflow_run(now)),
+        "run-2" => vec![
+            agent("first-answer", Running, -6, None),
+            agent("second-answer", Running, -6, None),
+        ],
+        "run-3" => vec![
+            agent("first-answer", Completed, -50, Some(-46)),
+            WorkflowStep {
+                detail: run.detail.clone(),
+                ..agent("second-answer", Failed, -50, Some(-45))
+            },
+        ],
+        "run-4" => vec![
+            agent("first-answer", Completed, -360, Some(-350)),
+            agent("second-answer", Completed, -360, Some(-345)),
+            agent("comparison", Completed, -345, Some(-340)),
+            WorkflowStep {
+                status: Completed,
+                decision: Some(WorkflowDecision {
+                    outcome: WorkflowDecisionOutcome::Answered,
+                    choice: Some("first".into()),
+                    reason: None,
+                    by: None,
+                    at: iso(-300),
+                }),
+                ended_at: Some(iso(-300)),
+                ..step("decision", WorkflowStepKind::Ask, iso(-340))
+            },
+        ],
+        _ => vec![
+            agent("first-answer", Completed, -1_500, Some(-1_490)),
+            WorkflowStep {
+                detail: Some("cancelled".into()),
+                ..agent("second-answer", Failed, -1_500, Some(-1_440))
+            },
+        ],
+    };
+    Some(WorkflowRunDetail {
+        revision: runs.revision,
+        run,
+        plan: Some(plan()),
+        steps,
+        result: None,
+        worktrees: Vec::new(),
+    })
 }
 
 fn plan() -> WorkflowPlan {

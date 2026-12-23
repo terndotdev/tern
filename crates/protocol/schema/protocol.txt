@@ -2556,6 +2556,7 @@ type shell::ThreadShell (read) = {
   runtimeMode: string
   interactionMode: string
   lineage: shell::ThreadLineage
+  workflowRun?: shell::WorkflowOrigin | null
   status: shell::ShellThreadStatus
   activityRunStatus?: shell::ShellThreadStatus | null
   pendingRuntimeRequest?: shell::PendingRuntimeRequestSummary | null
@@ -2601,6 +2602,12 @@ type shell::TitleRegenerationStatus (read) = one of {
   "unchanged"
   "failed"
   "unknown" and any other
+}
+type shell::WorkflowOrigin (read) = {
+  environmentId: string
+  runId: ids::WorkflowRunId
+  workflow: string
+  step: string
 }
 type skills::CustomSkill (read and written) = {
   description: string
