@@ -61,35 +61,40 @@ fn awaiting_providers(state: Option<&ProvidersState>) -> bool {
     state.is_some_and(|state| state.connected && state.providers.is_none())
 }
 
-fn account_counts(
+fn account_count(
     service: Service,
     state: Option<&ProvidersState>,
     instances: &[settings::Instance],
     claude_count: usize,
-    pt: &ProviderStrings,
-) -> impl Iterator<Item = String> {
-    let saved = match service {
-        Service::Claude => claude_count,
-        Service::Codex => state
-            .filter(|state| state.connected && state.providers.is_some())
-            .into_iter()
-            .flat_map(|state| {
-                instances
-                    .iter()
-                    .filter_map(|instance| registrations::saved(state, &instance.id))
-            })
-            .map(|(_, accounts)| accounts.len())
-            .sum(),
-        Service::Google => 0,
+) -> usize {
+    if service == Service::Claude {
+        return claude_count;
+    }
+    let Some((state, providers)) = state
+        .filter(|state| state.connected)
+        .and_then(|state| Some((state, state.providers.as_deref()?)))
+    else {
+        return 0;
     };
-    let additional = instances.len().saturating_sub(1);
-    [
-        (saved > 0).then(|| (pt.saved_accounts_count)(saved)),
-        (service != Service::Claude && additional > 0)
-            .then(|| (pt.other_accounts_count)(additional)),
-    ]
-    .into_iter()
-    .flatten()
+    instances
+        .iter()
+        .map(|instance| {
+            let id = &instance.id;
+            let provider = settings::provider(providers, id);
+            // A separately added home still has an entry while it needs sign-in.
+            // Saving Google's first instance also explicitly adds an account.
+            let added = provider_accounts::is_added(service, id)
+                || (service == Service::Google && state.saved.contains_key(id));
+            if service == Service::Codex
+                && provider.is_some()
+                && let Some((_, accounts)) = registrations::saved(state, id)
+            {
+                // The registrations are the instance's accounts, including its active one.
+                return accounts.len().max(usize::from(added));
+            }
+            usize::from(added || provider.and_then(account_usage::signed_in).is_some())
+        })
+        .sum()
 }
 
 fn disconnected(cx: &App) -> Div {
@@ -246,13 +251,19 @@ impl ProvidersView {
             _ => (pt.status_disconnected, Tone::Neutral),
         };
         let claude_count = if service == Service::Claude {
-            host::accounts_shown(cx).accounts.len()
+            let shown = host::accounts_shown(cx);
+            if shown.loading {
+                0
+            } else {
+                shown.accounts.len()
+            }
         } else {
             0
         };
-        let counts: Vec<_> = account_counts(service, state, &instances, claude_count, pt).collect();
+        let count = account_count(service, state, &instances, claude_count);
+        let count = (count > 0).then(|| (pt.accounts_count)(count));
         let mut label = format!("{}. {status}", (pt.account_page_title)(name(service)));
-        for count in &counts {
+        if let Some(count) = &count {
             label.push_str(". ");
             label.push_str(count);
         }
@@ -295,7 +306,7 @@ impl ProvidersView {
                                             .child(status_dot(tone, cx))
                                             .child(status),
                                     )
-                                    .children(counts),
+                                    .children(count),
                             ),
                     )
                     .child(
