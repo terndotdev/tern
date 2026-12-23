@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use futures_util::future::BoxFuture;
+use tern_server_paths::programs;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
@@ -20,9 +21,16 @@ pub(super) struct Processes {
 
 impl Processes {
     pub fn new(cwd: &Path) -> Self {
+        let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+        // Windows writes it `Path`, and reads a name in any case.
+        if cfg!(windows)
+            && let Some(path) = env.remove(OsStr::new("Path"))
+        {
+            env.insert("PATH".into(), path);
+        }
         Self {
             cwd: std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_owned()),
-            env: std::env::vars_os().collect(),
+            env,
         }
     }
 
@@ -32,14 +40,26 @@ impl Processes {
 
     pub fn find(&self, program: &OsStr) -> Option<PathBuf> {
         let path = Path::new(program);
+        // Windows' `adb` is `adb.exe`, and npm's `eas` is `eas.cmd`.
+        let names = match program.to_str() {
+            Some(name) => programs::file_names(name)
+                .into_iter()
+                .map(OsString::from)
+                .collect(),
+            None => vec![program.to_owned()],
+        };
+        let find_in = |dir: &Path| {
+            names
+                .iter()
+                .map(|name| dir.join(name))
+                .find(|path| executable(path))
+        };
         if path.components().count() > 1 || path.is_absolute() {
-            let path = self.cwd.join(path);
-            return executable(&path).then_some(path);
+            return find_in(&self.cwd);
         }
         std::env::split_paths(self.get("PATH")?)
             .filter(|path| !path.as_os_str().is_empty())
-            .map(|dir| self.cwd.join(dir).join(program))
-            .find(|path| executable(path))
+            .find_map(|dir| find_in(&self.cwd.join(dir)))
     }
 
     pub fn node_and_tools_path(&self) -> (Option<PathBuf>, Processes) {
@@ -47,9 +67,7 @@ impl Processes {
         let node = processes
             .get("TERN_NODE")
             .and_then(|path| processes.find(path))
-            .or_else(|| {
-                processes.find(OsStr::new(if cfg!(windows) { "node.exe" } else { "node" }))
-            });
+            .or_else(|| processes.find(OsStr::new("node")));
         if let Some(bin) = node.as_ref().and_then(|node| node.parent()) {
             let original = self.get("PATH").into_iter().flat_map(std::env::split_paths);
             if let Ok(path) = std::env::join_paths(std::iter::once(bin.to_owned()).chain(original))

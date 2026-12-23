@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use regex::Regex;
 use serde_json::{Value, json};
 use tern_server_files::node;
+use tern_server_paths::programs;
 
 use super::process::{CHECKPOINT_CAPTURE_OPERATION, GitInput, OutputMode, VcsError, VcsProcess};
 
@@ -218,7 +219,13 @@ pub async fn fingerprint(
     let global_attributes = if last_config_value(config, "core.attributesfile").is_none() {
         if let Some(xdg) = host_env.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             node::join(&[xdg, "git", "attributes"])
-        } else if let Some(home) = host_env.get("HOME").filter(|v| !v.is_empty()) {
+        } else if let Some(home) = host_env
+            .get("HOME")
+            .map(String::as_str)
+            // Git for Windows reads the user's profile where none is set.
+            .or_else(|| programs::home(host_env))
+            .filter(|v| !v.is_empty())
+        {
             node::join(&[home, ".config", "git", "attributes"])
         } else {
             String::new()

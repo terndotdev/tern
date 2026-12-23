@@ -9091,6 +9091,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tern-protocol",
+ "tern-server-paths",
  "tern-server-store",
  "tern-server-wire",
  "tokio",
