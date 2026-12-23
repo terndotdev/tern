@@ -8204,7 +8204,6 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "serde_json",
- "sysinfo 0.40.5",
  "tempfile",
  "tern-backend",
  "tern-composer",
@@ -9578,6 +9577,7 @@ version = "1.20261219.1"
 dependencies = [
  "jiff",
  "serde_json",
+ "sysinfo 0.40.5",
  "tern-core",
  "tern-protocol",
  "tern-providers-interface",
@@ -9589,6 +9589,7 @@ version = "1.20261219.1"
 dependencies = [
  "gpui-kit",
  "jiff",
+ "tern-backend",
  "tern-core",
  "tern-l10n",
  "tern-protocol",

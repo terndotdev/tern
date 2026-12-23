@@ -1,8 +1,8 @@
 //! Follow pressure events from the currently connected server.
 
 use tern_backend::Session;
-use tern_protocol::performance::{Level, Mode, Pressure, SUBSCRIBE};
-use tern_thread_panel::resources::{cpu, memory};
+use tern_protocol::performance::{Mode, Pressure, SUBSCRIBE};
+use tern_thread_panel::performance::weighing_on;
 
 use super::*;
 
@@ -60,49 +60,17 @@ impl Workspace {
     }
 
     pub(super) fn pressure_banner(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let state = self.host_pressure.current()?;
-        let words = tern_sidebar_view::text::t(cx);
-        let label = match (state.memory == Level::Severe, state.cpu == Level::Severe) {
-            (true, true) => words.pressure_both,
-            (true, false) => words.pressure_memory,
-            (false, true) => words.pressure_cpu,
-            (false, false) => return None,
-        };
-        Some(
-            tern_sidebar_view::pressure::warning(label, cx).on_click(cx.listener(
-                |this, _, window, cx| {
-                    this.open_settings(window, cx);
-                    if let Some((page, _)) = &this.settings {
-                        page.update(cx, |page, cx| page.show_performance(window, cx));
-                    }
-                },
-            )),
-        )
+        let warning = tern_sidebar_view::pressure::warning(self.host_pressure.current()?, cx)?;
+        Some(warning.on_click(cx.listener(|this, _, window, cx| {
+            this.open_settings(window, cx);
+            if let Some((page, _)) = &this.settings {
+                page.update(cx, |page, cx| page.show_performance(window, cx));
+            }
+        })))
     }
 
     pub(super) fn thread_pressure(&self, id: &ThreadId) -> Option<SharedString> {
-        let value = self.host_pressure.current()?;
-        if value.memory != Level::Severe && value.cpu != Level::Severe {
-            return None;
-        }
-        let lines: Vec<_> = value
-            .heaviest
-            .iter()
-            .filter(|agent| &agent.thread_id == id)
-            .map(|agent| {
-                format!(
-                    "{} ({}, {})",
-                    crate::settings_page::performance::provider(&agent.provider),
-                    memory(agent.usage.resident_bytes),
-                    agent
-                        .usage
-                        .cpu_percent
-                        .map(cpu)
-                        .unwrap_or_else(|| "—".into()),
-                )
-            })
-            .collect();
-        (!lines.is_empty()).then(|| lines.join("\n").into())
+        weighing_on(self.host_pressure.current()?, id).map(Into::into)
     }
 }
 

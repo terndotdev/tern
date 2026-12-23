@@ -10,7 +10,6 @@ mod custom_hooks;
 mod custom_skills;
 mod mcp_servers;
 pub(crate) mod new_thread_defaults;
-pub(crate) mod performance;
 mod search;
 mod shortcuts;
 mod source_control;
@@ -50,6 +49,8 @@ use tern_scheduled_view::scheduled_tasks::ScheduledTasksView;
 use tern_scheduled_view::text::t as scheduled_text;
 use tern_sidebar_view::settings::Item as SidebarItem;
 use tern_sidebar_view::text::t as sidebar_text;
+use tern_thread_panel_view::performance::PerformanceView;
+use tern_thread_panel_view::text::t as thread_panel_text;
 use tern_ui::look::{self, Lucide, choices};
 
 /// The page's key context, where Esc goes back to the app.
@@ -179,7 +180,7 @@ impl Section {
             Section::SourceControl => source_control::text(cx).title,
             Section::NewThreads => new_thread_defaults::text(cx).title,
             Section::LocalServer => t.section_local_server,
-            Section::Performance => t.section_performance,
+            Section::Performance => thread_panel_text(cx).section_performance,
             Section::ScheduledTasks => scheduled_text(cx).section,
             Section::Providers => providers_text(cx).providers.section,
             Section::Skills => custom_skills::text(cx).title,
@@ -231,7 +232,7 @@ impl Section {
             Section::SourceControl => t.section_source_control_help,
             Section::NewThreads => new_thread_defaults::text(cx).help,
             Section::LocalServer => t.section_local_server_help,
-            Section::Performance => t.section_performance_help,
+            Section::Performance => thread_panel_text(cx).section_performance_help,
             Section::ScheduledTasks => scheduled_text(cx).section_help,
             Section::Providers => providers_text(cx).providers.section_help,
             Section::Skills => custom_skills::text(cx).help,
@@ -575,7 +576,7 @@ pub struct SettingsPage {
     provider_detail_scroll: ScrollHandle,
     /// The card under Appearance that stars tern on GitHub.
     star: Entity<StarCard>,
-    performance: performance::Performance,
+    performance: Entity<PerformanceView>,
     _changes: [Subscription; 11],
 }
 
@@ -684,7 +685,7 @@ impl SettingsPage {
             scroll,
             provider_detail_scroll: ScrollHandle::new(),
             star,
-            performance: Default::default(),
+            performance: cx.new(|_| PerformanceView::default()),
             _changes: [
                 typing,
                 prefs,
@@ -777,6 +778,17 @@ impl SettingsPage {
         self.scroll.set_offset(point(px(0.), px(0.)));
         github_star::forget(cx);
         cx.notify();
+    }
+
+    /// The server on screen, whose use the Performance section shows.
+    pub(crate) fn set_performance_server(
+        &mut self,
+        server: Option<tern_backend::Session>,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.performance
+            .update(cx, |view, cx| view.set_server(server, name, cx));
     }
 
     pub(crate) fn show_performance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1354,7 +1366,9 @@ impl Render for SettingsPage {
         );
         let found = search::find(&query, &searchable);
         let shown = search::shown(self.chosen, &found);
-        self.follow_performance(shown == Some(Section::Performance), cx);
+        self.performance.update(cx, |view, cx| {
+            view.follow(shown == Some(Section::Performance), cx)
+        });
         let provider_detail =
             shown == Some(Section::Providers) && self.providers.read(cx).account_page_open();
         let sections = self.render_sections(&found, shown, cx);
@@ -1377,7 +1391,7 @@ impl Render for SettingsPage {
                 let body: Vec<AnyElement> = if section == Section::ScheduledTasks {
                     vec![self.scheduled.clone().into_any_element()]
                 } else if section == Section::Performance {
-                    vec![self.performance.render(cx)]
+                    vec![self.performance.clone().into_any_element()]
                 } else if section == Section::SourceControl {
                     // The pages' row as the search finds it, then the
                     // server's settings, which draw their own rows.
