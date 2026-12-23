@@ -168,7 +168,9 @@ impl PanelLayouts {
         }
     }
 
-    pub(super) fn read(value: &Value) -> Self {
+    /// The layout kept in the settings file, with the default for what is
+    /// missing or not allowed.
+    pub fn read(value: &Value) -> Self {
         let key = |key: &str| value.get(key).and_then(Value::as_str);
         let extent = |key: &str, surface: Surface, dock: Dock| {
             value
@@ -209,7 +211,8 @@ impl PanelLayouts {
         layouts
     }
 
-    pub(super) fn write(self, object: &mut Map<String, Value>) {
+    /// Puts the layout in the settings file's object.
+    pub fn write(self, object: &mut Map<String, Value>) {
         object.extend(
             [
                 ("panelPosition", json!(self.tools.dock.key())),
@@ -223,5 +226,71 @@ impl PanelLayouts {
             ]
             .map(|(key, value)| (key.to_owned(), value)),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The layout a settings file with `text` gives.
+    fn parse(text: &str) -> PanelLayouts {
+        PanelLayouts::read(&serde_json::from_str(text).unwrap())
+    }
+
+    /// `layouts` as the settings file gives them back.
+    fn saved(layouts: PanelLayouts) -> PanelLayouts {
+        let mut object = Map::new();
+        layouts.write(&mut object);
+        PanelLayouts::read(&Value::Object(object))
+    }
+
+    #[test]
+    fn old_prefs_keep_the_right_panel_width_and_default_drawer_layout() {
+        let layouts = parse(r#"{"panelWidth":700}"#);
+        assert_eq!(layouts.tools.dock, Dock::Right);
+        assert_eq!(layouts.tools.mode, PanelMode::Collapsed);
+        assert_eq!(layouts.tools.extent(Dock::Right), 700.);
+        assert_eq!(layouts.terminal, PanelLayouts::default().terminal);
+        assert_eq!(saved(parse(r#"{"panelWidth":700}"#)), layouts);
+    }
+
+    #[test]
+    fn invalid_panel_prefs_default_individually() {
+        let layouts = parse(
+            r#"{"panelWidth":2000,"panelPosition":"left","panelMode":"maximized",
+                "panelHeight":540,"terminalDrawerMode":"maximized","terminalDrawerWidth":-1,
+                "terminalDrawerHeight":null,"terminalDrawerPosition":"right"}"#,
+        );
+        assert_eq!(layouts.tools.dock, Dock::Right);
+        assert_eq!(layouts.tools.extent(Dock::Right), 520.);
+        assert_eq!(layouts.tools.extent(Dock::Bottom), 540.);
+        assert_eq!(layouts.tools.mode, PanelMode::Maximized);
+        assert_eq!(layouts.terminal.dock, Dock::Right);
+        assert_eq!(layouts.terminal.mode, PanelMode::Expanded);
+        assert_eq!(layouts.terminal.extent(Dock::Right), 420.);
+        assert_eq!(layouts.terminal.extent(Dock::Bottom), 300.);
+    }
+
+    #[test]
+    fn both_panel_positions_modes_and_sizes_round_trip() {
+        let mut layouts = PanelLayouts::default();
+        layouts.move_to(Surface::Tools, Dock::Bottom);
+        layouts.move_to(Surface::Terminal, Dock::Right);
+        for (surface, width, height) in [
+            (Surface::Tools, 640.4, 480.),
+            (Surface::Terminal, 560., 220.),
+        ] {
+            layouts.resize(surface, Dock::Right, width);
+            layouts.resize(surface, Dock::Bottom, height);
+        }
+        layouts.set_mode(Surface::Tools, PanelMode::Maximized);
+        layouts.set_mode(Surface::Terminal, PanelMode::Maximized);
+        assert_eq!(layouts.tools.mode, PanelMode::Expanded);
+        assert_eq!(layouts.tools.extent(Dock::Right), 640.);
+        assert_eq!(layouts.tools.extent(Dock::Bottom), 480.);
+        assert_eq!(saved(layouts), layouts);
+        layouts.set_mode(Surface::Terminal, PanelMode::Collapsed);
+        assert_eq!(saved(layouts), layouts);
     }
 }

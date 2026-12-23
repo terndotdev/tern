@@ -1,0 +1,148 @@
+//! The tool panel and the terminal drawer docked around a conversation, on
+//! made-up panes, without a server:
+//! `cargo run -p tern-panel-view --example docks`.
+//!
+//! Drag the edge of a pane to resize it, and double-click the edge to go
+//! back to its default size. The buttons in a pane's header dock it at the
+//! right or the bottom, and maximize or restore it. Make the window narrow
+//! and both go to the bottom until there is room again.
+
+use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
+use gpui_kit::*;
+use tern_panel_view::docks::{self, DockResize, Docks, Host, Shown};
+use tern_panel_view::placement::{PanelLayouts, PanelMode, Surface};
+use tern_ui::look;
+use tern_ui::text;
+
+/// The window's content, with the layout the app keeps in its settings.
+struct Example {
+    docks: Docks,
+    layouts: PanelLayouts,
+}
+
+impl Example {
+    fn new() -> Self {
+        let mut layouts = PanelLayouts::default();
+        layouts.set_mode(Surface::Tools, PanelMode::Expanded);
+        layouts.set_mode(Surface::Terminal, PanelMode::Expanded);
+        Self {
+            docks: Docks::default(),
+            layouts,
+        }
+    }
+
+    /// A pane named `name`, with the buttons that place and size it.
+    fn pane(&self, name: &'static str, surface: Surface, cx: &mut Context<Self>) -> AnyElement {
+        let buttons = docks::layout_buttons(self, surface, cx);
+        v_flex()
+            .size_full()
+            .child(
+                look::panel_header(cx)
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
+                    .child(buttons),
+            )
+            .child(middle(name, cx))
+            .into_any_element()
+    }
+}
+
+/// `words` in the middle of the space there is.
+fn middle(words: &'static str, cx: &App) -> AnyElement {
+    h_flex()
+        .size_full()
+        .justify_center()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(words)
+        .into_any_element()
+}
+
+impl Host for Example {
+    fn docks(&self) -> &Docks {
+        &self.docks
+    }
+
+    fn docks_mut(&mut self) -> &mut Docks {
+        &mut self.docks
+    }
+
+    fn panel_layouts(&self, _: &App) -> PanelLayouts {
+        self.layouts
+    }
+
+    fn change_panel_layouts(
+        &mut self,
+        change: impl FnOnce(&mut PanelLayouts),
+        cx: &mut Context<Self>,
+    ) {
+        change(&mut self.layouts);
+        cx.notify();
+    }
+}
+
+impl Render for Example {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = Shown {
+            tools: true,
+            terminal: true,
+            listing: false,
+        };
+        let layout = self.docks.arrange(shown, 0., self.layouts, window, cx);
+        let tools = self.pane("Tool panel", Surface::Tools, cx);
+        let terminal = self.pane("Terminal", Surface::Terminal, cx);
+        let conversation = middle("Conversation", cx);
+        let main = docks::compose(
+            self,
+            layout,
+            Some(conversation),
+            Some(tools),
+            Some(terminal),
+            cx,
+        );
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            // The room the window's top bar takes in tern.
+            .pt(px(look::TOP_BAR_HEIGHT))
+            .child(div().flex_1().min_h_0().child(main))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<DockResize>, _, cx| {
+                    docks::drag_edge(this, event, cx)
+                }),
+            )
+            .on_drop(cx.listener(|this, drag: &DockResize, window, cx| {
+                docks::end_drag(this, *drag, window, cx)
+            }))
+    }
+}
+
+fn main() {
+    gpui_kit::application()
+        .with_assets(tern_ui::assets::AppAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            cx.set_global(text::SystemLocale(text::system_locale()));
+            cx.set_global(text::ChosenLocale(None));
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1100.), px(700.)),
+                    cx,
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                tern_ui::theme::install(cx);
+                Theme::sync_system_appearance(Some(window), cx);
+                cx.new(|_| Example::new())
+            })
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
+            cx.activate(true);
+        });
+}

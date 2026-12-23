@@ -1,9 +1,8 @@
 //! What the window's top bar shows of the workspace, which
 //! [`tern_panel_view::top_bar`] draws, and what its buttons do.
 
+use tern_panel_view::placement::Dock;
 use tern_panel_view::top_bar::{self, Panel, Place, Project, Terminal, Tools, TopBar};
-
-use crate::prefs::panels::Dock;
 
 use super::*;
 

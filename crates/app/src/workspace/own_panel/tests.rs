@@ -3,11 +3,12 @@ use tern_backend::Event;
 use tern_connections::servers::ServerKey;
 use tern_conversation::file_save::SaveTarget;
 use tern_core::panel::PanelTab;
+use tern_panel_view::placement::{PanelMode, Surface};
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::project::ReadFileResult;
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 
-use crate::prefs::{self, panels::PanelMode};
+use crate::prefs;
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, FOLDER, SERVER, open_window};
 
@@ -62,7 +63,7 @@ fn own_panel_in_scratch(cx: &mut TestAppContext) {
             this.open_changes(None, cx);
             this.panel.tabs.activate(&file_tab("one.rs"));
             prefs::update_panels(
-                |panels| panels.set_mode(prefs::panels::Surface::Tools, PanelMode::Maximized),
+                |panels| panels.set_mode(Surface::Tools, PanelMode::Maximized),
                 cx,
             );
             let left = this.panel.tabs.clone();

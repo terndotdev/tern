@@ -273,11 +273,12 @@ impl Workspace {
 
     /// The tree spans from the drag position to the tool panel's right edge.
     pub(super) fn drag_files_pane(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let (Some(tab), Some(layout)) = (self.active_files_tab(), &self.docks) else {
+        let (Some(tab), Some((right, available))) =
+            (self.active_files_tab(), self.docks.tools_right_and_width())
+        else {
             return;
         };
         let panel = tab.panel.clone();
-        let (right, available) = layout.tools_right_and_width();
         self.files_pane_dragged = true;
         panel.update(cx, |panel, cx| {
             panel.set_pane_width(right - x, available, cx)
@@ -432,9 +433,7 @@ impl files_tab::Host for Workspace {
     }
 
     fn files_tab_room(&self) -> Option<Pixels> {
-        self.docks
-            .as_ref()
-            .map(|layout| layout.tools_right_and_width().1)
+        self.docks.tools_right_and_width().map(|(_, width)| width)
     }
 
     fn files_pane_dragged(&self) -> bool {

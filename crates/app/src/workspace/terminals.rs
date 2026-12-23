@@ -16,11 +16,12 @@
 use std::collections::HashMap;
 
 use tern_core::panel::PanelTab;
+use tern_panel_view::docks;
+use tern_panel_view::placement::{Dock, PanelMode, Surface};
 use tern_protocol::terminal::{AttachEvent, MetadataEvent};
 use tern_terminal::{Sessions, Toggled};
 
 use super::*;
-use crate::prefs::panels::{Dock, PanelMode, Surface};
 use tern_terminal_view::surfaces::{self, Host, Side};
 use tern_terminal_view::{TerminalEvent, TerminalView};
 
@@ -578,7 +579,7 @@ impl Workspace {
         let tabs: Vec<_> = sessions.drawer_tabs(&thread).into_iter().cloned().collect();
         let active = sessions.active(&thread).map(str::to_owned);
         let tools = side(prefs::get(cx).panels.tools.dock);
-        let dock_buttons = self.render_dock_buttons(Surface::Terminal, cx);
+        let dock_buttons = docks::layout_buttons(self, Surface::Terminal, cx);
         Some(surfaces::render_drawer(
             view,
             &tabs,

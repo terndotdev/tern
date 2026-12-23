@@ -29,6 +29,8 @@ use tern_l10n::Locale;
 use tern_notifications::Notifier;
 use tern_notifications::present::{DismissToasts, Focus};
 use tern_notifications_view::toast;
+use tern_panel_view::docks::{self as panel_docks, DockResize, Docks};
+use tern_panel_view::placement::PanelMode;
 use tern_protocol::command::Command;
 use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, RunId, ThreadId};
@@ -48,6 +50,7 @@ use tern_sidebar::title::{self, Outcome};
 use tern_sidebar::undo::{self, Undos};
 use tern_sidebar::visits::{Visit, VisitTracker};
 use tern_sidebar::{ShellSidebar as _, pin_order, search};
+use tern_sidebar_view::edge::SidebarResize;
 use tern_sidebar_view::list::SidebarList;
 
 use crate::l10n::{self, t};
@@ -343,7 +346,7 @@ pub struct Workspace {
     panels: tern_core::panel::owners::Panels<own_panel::ThreadPanel>,
     /// How the panel was at the last quit, if it was open, until the first
     /// thread shows.
-    panel_on_launch: Option<prefs::panels::PanelMode>,
+    panel_on_launch: Option<PanelMode>,
     /// The files asked of the server for a panel.
     panel_reads: Vec<own_panel::PanelRead>,
     /// Set as another panel comes on screen, so focus the old one held goes
@@ -382,8 +385,7 @@ pub struct Workspace {
     /// Whether the edge of the Files tab's tree is being dragged.
     files_pane_dragged: bool,
     /// The last layout and the size previewed during a splitter drag.
-    docks: Option<docks::Layout>,
-    dragged_dock: Option<docks::DraggedExtent>,
+    docks: Docks,
     /// The provider instances that cannot rewind a conversation.
     no_rewind: std::collections::HashSet<String>,
     /// The device the selected thread has open, in the panel.
@@ -488,8 +490,8 @@ impl Workspace {
         focus_handle.focus(window, cx);
         let saved_panels = prefs::get(cx).panels;
         let mut panel = own_panel::ThreadPanel::default();
-        let panel_on_launch = Some(saved_panels.tools.mode)
-            .filter(|mode| *mode != prefs::panels::PanelMode::Collapsed);
+        let panel_on_launch =
+            Some(saved_panels.tools.mode).filter(|mode| *mode != PanelMode::Collapsed);
         if panel_on_launch.is_some() {
             panel.tabs.toggle_collapsed();
         }
@@ -675,8 +677,7 @@ impl Workspace {
             _launcher_events: launcher_events,
             file_saves: Default::default(),
             file_disk: Default::default(),
-            restore_drawer_on_launch: saved_panels.terminal.mode
-                != prefs::panels::PanelMode::Collapsed,
+            restore_drawer_on_launch: saved_panels.terminal.mode != PanelMode::Collapsed,
             refocus_after_terminal: None,
             #[cfg(target_os = "macos")]
             mac_app: None,
@@ -688,8 +689,7 @@ impl Workspace {
             content_searches: 0,
             next_files: 0,
             files_pane_dragged: false,
-            docks: None,
-            dragged_dock: None,
+            docks: Docks::default(),
             no_rewind: Default::default(),
             device: None,
             device_setup: WeakEntity::new_invalid(),
@@ -1744,7 +1744,7 @@ impl Render for Workspace {
                 .as_ref()
                 .map(Self::render_listing)
                 .or(conversation);
-            self.compose_docks(layout, center, tools, drawer, cx)
+            panel_docks::compose(self, layout, center, tools, drawer, cx)
         });
         v_flex()
             .key_context(CONTEXT)
@@ -1955,12 +1955,12 @@ impl Render for Workspace {
                         })
                         .children(sidebar_edge)
                         .on_drag_move(cx.listener(
-                            |this, event: &DragMoveEvent<docks::DockResize>, _, cx| {
-                                this.drag_dock_edge(event, cx)
+                            |this, event: &DragMoveEvent<DockResize>, _, cx| {
+                                panel_docks::drag_edge(this, event, cx)
                             },
                         ))
-                        .on_drop(cx.listener(|this, drag: &docks::DockResize, window, cx| {
-                            this.end_dock_drag(*drag, window, cx)
+                        .on_drop(cx.listener(|this, drag: &DockResize, window, cx| {
+                            panel_docks::end_drag(this, *drag, window, cx)
                         }))
                         .on_drag_move(cx.listener(
                             |this, event: &DragMoveEvent<files::FilesPaneResize>, _, cx| {
@@ -1973,11 +1973,11 @@ impl Render for Workspace {
                             cx.notify();
                         }))
                         .on_drag_move(cx.listener(
-                            |this, event: &DragMoveEvent<sidebar::SidebarResize>, window, cx| {
+                            |this, event: &DragMoveEvent<SidebarResize>, window, cx| {
                                 this.drag_sidebar_edge(event.event.position.x, window, cx)
                             },
                         ))
-                        .on_drop(cx.listener(|this, _: &sidebar::SidebarResize, window, cx| {
+                        .on_drop(cx.listener(|this, _: &SidebarResize, window, cx| {
                             this.end_sidebar_drag(window, cx)
                         }))
                         .on_drag_move(cx.listener(

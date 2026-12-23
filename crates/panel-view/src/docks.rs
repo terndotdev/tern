@@ -1,0 +1,268 @@
+//! The tool panel and the terminal drawer docked beside or below the
+//! conversation, upstream's right panel and thread terminal drawer: the
+//! panes with their edges to drag, and the buttons in each one's header that
+//! move it to the other edge and maximize it.
+//!
+//! The workspace gives what each pane shows, and reaches the docks through
+//! [`Host`]: what they keep while tern runs ([`Docks`]), and the layout its
+//! settings keep between launches. How the space is shared is [`Layout`].
+
+use crate::placement::{Dock, PanelLayouts, PanelMode, Surface};
+use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use tern_ui::look::{self, Lucide};
+use tern_ui::resize::{NoDragImage, column_edge, row_edge};
+
+use crate::text::t;
+
+mod layout;
+
+pub use layout::{DockResize, Layout};
+use layout::{DraggedExtent, Split};
+
+/// What the workspace gives the docks.
+pub trait Host: Sized + 'static {
+    fn docks(&self) -> &Docks;
+    fn docks_mut(&mut self) -> &mut Docks;
+    /// How the panel and the drawer are set to show.
+    fn panel_layouts(&self, cx: &App) -> PanelLayouts;
+    /// Changes how they show, and keeps it for the next launch.
+    fn change_panel_layouts(
+        &mut self,
+        change: impl FnOnce(&mut PanelLayouts),
+        cx: &mut Context<Self>,
+    );
+}
+
+/// The docks as they were last laid out, and the edge dragged now.
+#[derive(Default)]
+pub struct Docks {
+    layout: Option<Layout>,
+    dragged: Option<DraggedExtent>,
+}
+
+/// What there is to lay out beside the sidebar.
+pub struct Shown {
+    pub tools: bool,
+    pub terminal: bool,
+    /// Whether a list such as the pull requests shows in place of the
+    /// conversation.
+    pub listing: bool,
+}
+
+impl Docks {
+    /// Lays out what shows beside a sidebar `sidebar` wide, as `panels` says
+    /// and as the edge dragged now has it.
+    pub fn arrange(
+        &mut self,
+        shown: Shown,
+        sidebar: f32,
+        panels: PanelLayouts,
+        window: &Window,
+        cx: &App,
+    ) -> Layout {
+        if !cx.has_active_drag() {
+            self.dragged = None;
+        }
+        let layout = Layout::new(
+            window.viewport_size(),
+            sidebar,
+            panels,
+            shown.tools,
+            shown.terminal,
+            shown.listing,
+            self.dragged,
+        );
+        self.layout = Some(layout);
+        layout
+    }
+
+    /// The tool panel's right edge in the window and its width, as it was
+    /// last laid out.
+    pub fn tools_right_and_width(&self) -> Option<(Pixels, Pixels)> {
+        self.layout.as_ref().map(Layout::tools_right_and_width)
+    }
+}
+
+/// The buttons in the header of `surface` that dock it at the other edge,
+/// and maximize or restore it.
+pub fn layout_buttons<H: Host>(host: &H, surface: Surface, cx: &mut Context<H>) -> Div {
+    let t = t(cx);
+    let panel = host.panel_layouts(cx).get(surface);
+    let destination = panel.dock.other();
+    let (position_icon, position_label) = match destination {
+        Dock::Right => (
+            Lucide::PanelRight,
+            if host.docks().layout.is_some_and(|layout| layout.compact) {
+                t.dock_right_when_wide
+            } else {
+                t.dock_right
+            },
+        ),
+        Dock::Bottom => (Lucide::PanelBottom, t.dock_bottom),
+    };
+    let maximized = panel.mode == PanelMode::Maximized;
+    let (position_id, size_id, size_label) = match surface {
+        Surface::Tools => (
+            "dock-tool-panel",
+            "size-tool-panel",
+            if maximized {
+                t.restore_tools
+            } else {
+                t.maximize_tools
+            },
+        ),
+        Surface::Terminal => (
+            "dock-terminal-drawer",
+            "size-terminal-drawer",
+            if maximized {
+                t.restore_drawer
+            } else {
+                t.maximize_drawer
+            },
+        ),
+    };
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .child(
+            look::icon_button(position_id, position_icon, position_label).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.change_panel_layouts(|panels| panels.move_to(surface, destination), cx);
+                    this.docks_mut().dragged = None;
+                    cx.notify();
+                },
+            )),
+        )
+        .child(
+            look::icon_button(
+                size_id,
+                if maximized {
+                    Lucide::Minimize
+                } else {
+                    Lucide::Maximize
+                },
+                size_label,
+            )
+            .selected(maximized)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let mode = if maximized {
+                    PanelMode::Expanded
+                } else {
+                    PanelMode::Maximized
+                };
+                this.change_panel_layouts(|panels| panels.set_mode(surface, mode), cx);
+                this.docks_mut().dragged = None;
+                cx.notify();
+            })),
+        )
+}
+
+/// The `tools` and the `terminal` docked as `layout` says beside the
+/// `conversation`, or in its place.
+pub fn compose<H: Host>(
+    host: &H,
+    layout: Layout,
+    conversation: Option<AnyElement>,
+    tools: Option<AnyElement>,
+    terminal: Option<AnyElement>,
+    cx: &mut Context<H>,
+) -> AnyElement {
+    let mut tools = tools;
+    let mut terminal = terminal;
+    let mut take = |surface| match surface {
+        Surface::Tools => tools.take(),
+        Surface::Terminal => terminal.take(),
+    };
+    let mut main = layout
+        .fill
+        .and_then(&mut take)
+        .or(conversation)
+        .unwrap_or_else(|| Empty.into_any_element());
+    for split in [layout.inner, layout.outer].into_iter().flatten() {
+        let pane = take(split.surface);
+        let theme = cx.theme();
+        let side = split.dock == Dock::Right;
+        let dock = v_flex()
+            .relative()
+            .flex_none()
+            .bg(theme.background)
+            .border_color(theme.border)
+            .map(|this| {
+                if side {
+                    this.w(px(split.extent)).h_full().border_l_1()
+                } else {
+                    this.h(px(split.extent)).w_full().border_t_1()
+                }
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .children(pane),
+            )
+            .child(edge(host, split, cx));
+        let remainder = div().flex_1().min_w_0().min_h_0().size_full().child(main);
+        let row = if side { h_flex() } else { v_flex() };
+        main = row
+            .size_full()
+            .child(remainder)
+            .child(dock)
+            .into_any_element();
+    }
+    main
+}
+
+/// The edge of a dock, dragged to resize it. A double-click on it goes back
+/// to the default size.
+fn edge<H: Host>(host: &H, split: Split, cx: &mut Context<H>) -> Stateful<Div> {
+    let id = match split.surface {
+        Surface::Tools => "tool-panel-edge",
+        Surface::Terminal => "terminal-drawer-edge",
+    };
+    let dragging = host
+        .docks()
+        .dragged
+        .is_some_and(|drag| drag.surface == split.surface);
+    let edge = match split.dock {
+        Dock::Right => column_edge(id, dragging, cx).left(px(-3.)),
+        Dock::Bottom => row_edge(id, dragging, cx),
+    };
+    edge.on_drag(DockResize(split), |_, _, _, cx| cx.new(|_| NoDragImage))
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if event.click_count() == 2 {
+                this.docks_mut().dragged = None;
+                this.change_panel_layouts(
+                    |panels| {
+                        panels.resize(
+                            split.surface,
+                            split.dock,
+                            f32::from(split.surface.default_extent(split.dock)),
+                        );
+                    },
+                    cx,
+                );
+                cx.notify();
+            }
+        }))
+}
+
+/// Follows a dock's edge as it is dragged.
+pub fn drag_edge<H: Host>(host: &mut H, event: &DragMoveEvent<DockResize>, cx: &mut Context<H>) {
+    host.docks_mut().dragged = Some(event.drag(cx).at(event.event.position));
+    cx.notify();
+}
+
+/// Keeps the size a drag on a dock's edge left.
+pub fn end_drag<H: Host>(host: &mut H, drag: DockResize, window: &Window, cx: &mut Context<H>) {
+    host.docks_mut().dragged = None;
+    let end = drag.at(window.mouse_position());
+    host.change_panel_layouts(
+        |panels| panels.resize(end.surface, end.dock, end.extent),
+        cx,
+    );
+    cx.notify();
+}
