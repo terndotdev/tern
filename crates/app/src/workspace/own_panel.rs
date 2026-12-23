@@ -235,9 +235,7 @@ impl Workspace {
         self.panel = ThreadPanel::default();
         self.panel_reads.clear();
         // No tab shows a file now.
-        let saves = &self.file_saves;
-        self.file_disk
-            .retain(|target, _| saves.contains_key(target));
+        self.file_saves.forget_all();
         if open && self.panel_on_launch.is_some() {
             // No thread showed yet.
             self.panel.tabs.toggle_collapsed();

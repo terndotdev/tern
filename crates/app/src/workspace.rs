@@ -357,12 +357,7 @@ pub struct Workspace {
     add_menu_open: bool,
     _launcher_events: [Subscription; 2],
     /// The edits of files on their way to the server, by file.
-    file_saves:
-        std::collections::HashMap<tern_conversation::file_save::SaveTarget, file_saves::FileSave>,
-    /// How each file a tab shows was on disk when tern last read or wrote
-    /// it ([`file_saves::fingerprint`]), so a save with auto save off can
-    /// tell that it changed since.
-    file_disk: std::collections::HashMap<tern_conversation::file_save::SaveTarget, u64>,
+    file_saves: tern_conversation::file_saves::FileSaves<file_saves::Writer>,
     /// Restore the prior drawer only when its first existing terminal is available.
     restore_drawer_on_launch: bool,
     /// Set when the terminal on screen ended, so the next frame gives focus
@@ -674,7 +669,6 @@ impl Workspace {
             add_menu_open: false,
             _launcher_events: launcher_events,
             file_saves: Default::default(),
-            file_disk: Default::default(),
             restore_drawer_on_launch: saved_panels.terminal.mode != PanelMode::Collapsed,
             refocus_after_terminal: None,
             #[cfg(target_os = "macos")]
