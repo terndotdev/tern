@@ -615,6 +615,17 @@ An agent step of a workflow run is one turn in a regular thread of its own (`cra
 - **Retry.** Resuming a failed step sends its prompt again in the same thread, behind whatever runs there, or in a new thread when that one was deleted or archived. A thread whose model or modes a person changed is not used until they are changed back.
 - **Cancel.** Cancelling a run interrupts the step's own turn, or takes its prompt out of the queue, and nothing else in the thread. A cancel a restart cut short is finished when the server starts.
 
+### Workflow worktrees in own mode
+
+An agent step works in the project's own folder, or in a worktree its run owns (`crates/server-scheduled/src/workflows/workspace.rs`, on the Git in `crates/server-vcs/src/worktrees/owned.rs`), so what it changes stays apart from the user's checkout.
+
+- **Who shares one.** The plan names a step's worktree. The first step that names it has it made, and the steps after it that name the same one go on there. A plan whose parallel branches would share one is refused before a run starts.
+- **Where it comes from.** The project's repository, at the base the step gives (a branch, tag or commit) or at what the project has checked out. The base is resolved in the repository as it stands: nothing is fetched, and no other base stands in for one that is missing. Worktrees of one run with the same base start from the same commit. A path never comes from a run's inputs: the plan's name for a worktree is letters, digits and hyphens, and tern picks the folder. A project that tracks several repositories gets a worktree of its own one only.
+- **The record.** A reference of the kind `worktree` in `workflow_run_references`: the project, the repository's common Git folder, the path, the branch, the base and its commit, the steps that worked there and what became of it. It is written before Git makes anything. The branch says the same in the repository's config (`branch.<name>.tern-owner`), which Git carries along when the branch is renamed and drops when it is deleted.
+- **An interrupted creation** goes on from what is there. A worktree that is only partly checked out, or a branch or folder that is someone else's, stays as it is, and the run makes another beside it.
+- **Before it is used again** the worktree has to be the linked worktree of the recorded repository at the recorded path, with the run's branch checked out. A renamed branch is followed. A missing worktree, or one with another branch or none, pauses the run and says what to put right.
+- **Afterwards.** What a run made stays, however the run ends, and nothing removes it by itself. `WorkflowStore::worktrees` lists it for the run's details, and `Workspaces::remove` removes one when a person asks. It refuses, says why and leaves everything as it is while the run has not ended, a thread is at work there, a project or another worktree is in the folder, a file is not committed, a commit is on no remote (merged on this computer only is not enough), or the worktree is not surely the run's. Git has the last word: nothing is forced, so it also keeps a locked worktree and a branch it does not see merged. Files Git ignores go with the worktree.
+
 ### Workflows on the connection
 
 Clients start, follow and decide workflow runs over `/ws` (#1180). The types are in `crates/protocol/src/workflow.rs`, the requests in `crates/server-scheduled/src/workflows/requests.rs`, what clients read in `views.rs` beside it, and the streams in `crates/server/src/own/socket/workflows.rs`.
