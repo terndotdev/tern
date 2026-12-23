@@ -8527,6 +8527,7 @@ name = "tern-explorer-view"
 version = "1.20261219.1"
 dependencies = [
  "gpui-kit",
+ "tern-core",
  "tern-explorer",
  "tern-l10n",
  "tern-protocol",
@@ -8973,7 +8974,6 @@ dependencies = [
  "quick-xml",
  "regex",
  "ring",
- "rustix",
  "serde",
  "serde_json",
  "tempfile",

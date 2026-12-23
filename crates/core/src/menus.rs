@@ -13,14 +13,6 @@ pub fn thread_folder<'a>(thread: &'a ThreadShell, projects: &'a [ProjectShell]) 
     })
 }
 
-/// `path` from inside `folder`, or `None` when it is not inside it.
-pub fn relative_path(path: &str, folder: &str) -> Option<String> {
-    let folder = folder.trim_end_matches('/');
-    let rest = path.strip_prefix(folder)?.strip_prefix('/')?;
-    let rest = rest.trim_start_matches('/');
-    (!rest.is_empty()).then(|| rest.to_owned())
-}
-
 /// `path:line`, the form editors and terminals open at a line.
 pub fn path_at_line(path: &str, line: u32) -> String {
     format!("{path}:{line}")
@@ -70,22 +62,6 @@ mod tests {
         assert_eq!(thread_folder(&thread, &projects), Some("/w/tree"));
         thread.worktree_path = None;
         assert_eq!(thread_folder(&thread, &[]), None);
-    }
-
-    #[test]
-    fn a_relative_path_is_from_inside_the_folder() {
-        assert_eq!(
-            relative_path("/w/p/src/a.rs", "/w/p"),
-            Some("src/a.rs".into())
-        );
-        assert_eq!(
-            relative_path("/w/p/src/a.rs", "/w/p/"),
-            Some("src/a.rs".into())
-        );
-        // A sibling folder that shares the name's start is outside.
-        assert_eq!(relative_path("/w/pp/a.rs", "/w/p"), None);
-        assert_eq!(relative_path("/w/p", "/w/p"), None);
-        assert_eq!(relative_path("/x/a.rs", "/w/p"), None);
     }
 
     #[test]

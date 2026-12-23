@@ -2,8 +2,8 @@
 //!
 //! Ported from the browse helpers in
 //! `upstream/packages/client-runtime/src/state/projects.ts` and `filesystem.ts`.
-//! Only `/` paths are handled: tern does not browse Windows servers.
 
+use tern_core::paths;
 use tern_protocol::filesystem::{BrowseEntry, BrowseResult};
 use url::{Host, Url};
 
@@ -42,38 +42,44 @@ pub const START: &str = "~/";
 
 /// Whether the server can list `query`: an absolute path or one under home.
 pub fn browsable(query: &str) -> bool {
-    query.starts_with('/') || query == "~" || query.starts_with("~/")
+    paths::is_absolute(query) || query == "~" || query.starts_with("~/")
 }
 
-/// The folder `query` lists: everything up to its last `/`.
-pub fn directory(query: &str) -> &str {
-    query.rfind('/').map_or(query, |index| &query[..=index])
+/// The folder `query` lists: everything up to its last separator.
+pub fn directory(query: &str) -> String {
+    match last_separator(query) {
+        Some(index) => query[..=index].to_owned(),
+        // `C:` alone would list the folder the server works in there.
+        None if paths::is_windows(query) => inside(query),
+        None => query.to_owned(),
+    }
 }
 
-/// The part of `query` after its last `/`, which narrows the listing.
+/// The part of `query` after its last separator, which narrows the listing.
 pub fn leaf(query: &str) -> &str {
-    query.rfind('/').map_or("", |index| &query[index + 1..])
+    last_separator(query).map_or("", |index| &query[index + 1..])
+}
+
+/// Where the last separator of `query` is. A name may hold a `\` where paths
+/// start with `/`.
+fn last_separator(query: &str) -> Option<usize> {
+    if query.starts_with('/') {
+        query.rfind('/')
+    } else {
+        query.rfind(['/', '\\'])
+    }
 }
 
 /// The query that lists `folder`'s own folders.
 pub fn inside(folder: &str) -> String {
-    if folder.ends_with('/') {
-        folder.to_owned()
-    } else {
-        format!("{folder}/")
-    }
+    paths::join(folder, "")
 }
 
-/// The folder above `path`, ending in `/`, or `None` at the top.
+/// The folder above `path`, ending in a separator, or `None` at the top.
 pub fn parent(path: &str) -> Option<String> {
     let path = path.trim();
-    if let Some(rest) = path.strip_prefix('/') {
-        let segments: Vec<&str> = rest.split('/').filter(|part| !part.is_empty()).collect();
-        return match segments.len() {
-            0 => None,
-            1 => Some("/".to_owned()),
-            count => Some(format!("/{}/", segments[..count - 1].join("/"))),
-        };
+    if paths::is_absolute(path) {
+        return paths::parent(path);
     }
     let path = path.trim_end_matches('/');
     path.rfind('/').map(|index| path[..=index].to_owned())
@@ -92,7 +98,7 @@ pub fn visible<'a>(listing: &'a BrowseResult, leaf: &str) -> Vec<&'a BrowseEntry
         .collect()
 }
 
-/// The folder "Add" adds: the folder listed when `query` ends in `/`, or the
+/// The folder "Add" adds: the folder listed when `query` ends in a separator, or the
 /// folder whose name `query` ends with. `None` when it names neither.
 pub fn chosen<'a>(query: &str, listing: &'a BrowseResult) -> Option<&'a str> {
     let leaf = leaf(query);
@@ -151,6 +157,11 @@ mod tests {
         assert_eq!(leaf("~/code/"), "");
         assert_eq!(directory("~"), "~");
         assert_eq!(leaf("~"), "");
+        assert_eq!(directory(r"C:\code\te"), r"C:\code\");
+        assert_eq!(leaf(r"C:\code/te"), "te");
+        assert_eq!(directory("C:"), r"C:\");
+        assert_eq!(leaf("C:"), "");
+        assert_eq!(leaf(r"/code\te"), r"code\te");
     }
 
     #[test]
@@ -158,6 +169,7 @@ mod tests {
         assert!(browsable("/srv"));
         assert!(browsable("~"));
         assert!(browsable("~/code"));
+        assert!(browsable(r"C:\code"));
         assert!(!browsable("code"));
         assert!(!browsable("~me"));
         assert!(!browsable(""));
@@ -167,6 +179,8 @@ mod tests {
     fn going_into_a_folder_lists_it() {
         assert_eq!(inside("/Users/me/code"), "/Users/me/code/");
         assert_eq!(inside("/"), "/");
+        assert_eq!(inside(r"C:\code"), r"C:\code\");
+        assert_eq!(inside(r"C:\"), r"C:\");
     }
 
     #[test]
@@ -175,6 +189,8 @@ mod tests {
         assert_eq!(parent("/Users/me/code/").as_deref(), Some("/Users/me/"));
         assert_eq!(parent("/Users").as_deref(), Some("/"));
         assert_eq!(parent("/"), None);
+        assert_eq!(parent(r"C:\code\").as_deref(), Some(r"C:\"));
+        assert_eq!(parent(r"C:\"), None);
         assert_eq!(parent("~/code").as_deref(), Some("~/"));
         assert_eq!(parent("~"), None);
     }

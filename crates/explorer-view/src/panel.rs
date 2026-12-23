@@ -18,6 +18,7 @@ use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMen
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_core::paths;
 use tern_explorer::kept::Kept;
 use tern_explorer::location::{Crumb, CrumbKind, Location};
 use tern_explorer::remembered::Remembered;
@@ -1098,7 +1099,7 @@ fn row_menu(
     cx: &App,
 ) -> PopupMenu {
     let t = t(cx);
-    let absolute = absolute_path(root, &row.path);
+    let absolute = paths::join(root, &row.path);
     let emit = |event: FilesEvent| {
         let panel = panel.clone();
         move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -1187,11 +1188,6 @@ fn row_menu(
                 .icon(Lucide::MessageSquarePlus)
                 .on_click(emit(FilesEvent::AddToChat(row.path.clone()))),
         )
-}
-
-/// The path of `relative` on the server, from the folder `root`.
-pub fn absolute_path(root: &str, relative: &str) -> String {
-    format!("{}/{relative}", root.trim_end_matches('/'))
 }
 
 /// `width` for the tree beside a file in `available`, within the tree's

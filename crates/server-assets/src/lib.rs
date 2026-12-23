@@ -187,7 +187,7 @@ pub enum Resolved {
         download: bool,
         /// The URL stays the same while the file changes, so a reload asks for it again.
         changes: bool,
-        file: files::Opened,
+        file: Box<files::Opened>,
     },
     /// A thread's page whose URL no longer works. Its tab stays open, so a reload says so.
     ExpiredPage,
@@ -698,7 +698,7 @@ impl Assets {
                     mime_type: mime_type.to_owned(),
                     download,
                     changes: false,
-                    file,
+                    file: Box::new(file),
                 })
             }
             "workspace-file" => {
@@ -710,7 +710,7 @@ impl Assets {
                     mime_type: mime_type.to_owned(),
                     download: false,
                     changes: true,
-                    file,
+                    file: Box::new(file),
                 })
             }
             // Own mode issues no other kind.

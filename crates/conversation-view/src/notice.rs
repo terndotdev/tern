@@ -41,13 +41,8 @@ pub fn render(
 ) -> impl IntoElement {
     let t = t(cx);
     let theme = cx.theme();
-    let name = std::path::Path::new(notice.path.as_ref())
-        .file_name()
-        .map_or_else(
-            || notice.path.to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-    let title = (t.could_not_open_file)(&composed(&name));
+    let name = tern_core::paths::name(&notice.path).unwrap_or(&notice.path);
+    let title = (t.could_not_open_file)(&composed(name));
     let details: SharedString = format!("{}\n{}", notice.reason, notice.path).into();
     div()
         .absolute()

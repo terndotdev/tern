@@ -3,7 +3,7 @@
 //! sidebar's menus and asks for these through its `Host`.
 
 use tern_conversation::file_links::{self as links, LinkItem};
-use tern_core::menus;
+use tern_core::{menus, paths};
 use tern_notifications_view::mutes;
 use tern_protocol::shell::ProjectShell;
 use tern_sidebar::menus as thread_menus;
@@ -229,8 +229,7 @@ impl Workspace {
         };
         let folder = self.thread_folder();
         file_panel::FileMenu {
-            relative: folder
-                .is_some_and(|folder| menus::relative_path(&panel.path, &folder).is_some()),
+            relative: folder.is_some_and(|folder| paths::relative(&panel.path, &folder).is_some()),
             on_this_mac: self.on_this_mac() && std::path::Path::new(panel.path.as_ref()).exists(),
             open_in: self.file_open_in(panel, cx),
             browser_tab: tern_preview_view::host::SUPPORTED
@@ -262,7 +261,7 @@ impl Workspace {
             FileAction::CopyRelativePath => {
                 if let Some(relative) = self
                     .thread_folder()
-                    .and_then(|folder| menus::relative_path(&path, &folder))
+                    .and_then(|folder| paths::relative(&path, &folder))
                 {
                     copy_text(&relative, cx);
                 }
@@ -323,7 +322,7 @@ impl Workspace {
             (LinkItem::CopyRelativePath, Some(file)) => {
                 if let Some(relative) = folder
                     .as_deref()
-                    .and_then(|folder| menus::relative_path(&file.path, folder))
+                    .and_then(|folder| paths::relative(&file.path, folder))
                 {
                     copy_text(&relative, cx);
                 }

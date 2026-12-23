@@ -22,7 +22,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_conversation::image_viewer::{self as logic, Extent, ImageLocation, ImageMenuItem};
 use tern_conversation::outbox::Handoff;
-use tern_core::menus::relative_path;
+use tern_core::paths;
 use tern_ui::copy_feedback::copy_from_menu;
 use tern_ui::look::{self, Lucide, Spinner};
 
@@ -438,7 +438,7 @@ fn act<V: ImageHost>(
         ImageMenuItem::CopyRelativePath => {
             if let Some(relative) = file
                 .zip(folder)
-                .and_then(|(path, folder)| relative_path(path, folder))
+                .and_then(|(path, folder)| paths::relative(path, folder))
             {
                 copy(relative, window, cx);
             }

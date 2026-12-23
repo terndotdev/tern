@@ -522,7 +522,7 @@ impl<H: Host> FilePicker<H> {
     fn path_at(&self, index: IndexPath) -> Option<(String, String)> {
         let target = self.target.as_ref()?;
         let path = self.shown.get(index.row)?;
-        let absolute = format!("{}/{path}", target.cwd.trim_end_matches('/'));
+        let absolute = tern_core::paths::join(&target.cwd, path);
         Some((target.cwd.clone(), absolute))
     }
 

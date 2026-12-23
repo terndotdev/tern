@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use tern_core::paths;
 use tern_protocol::ids::{CommandId, ProjectId};
 use tern_protocol::project::ProjectMutation;
 use uuid::Uuid;
@@ -13,7 +14,8 @@ fn new_id() -> CommandId {
 /// The change that adds `folder` as a project named after it, or `None` for a
 /// path with no folder name, such as `/`.
 pub fn add(folder: &Path) -> Option<ProjectMutation> {
-    let title = folder.file_name()?.to_str()?.trim();
+    let folder = folder.to_str()?;
+    let title = paths::name(folder)?.trim();
     if title.is_empty() {
         return None;
     }
@@ -21,7 +23,7 @@ pub fn add(folder: &Path) -> Option<ProjectMutation> {
         command_id: new_id(),
         project_id: ProjectId(Uuid::new_v4().to_string()),
         title: title.to_owned(),
-        workspace_root: folder.to_str()?.to_owned(),
+        workspace_root: folder.to_owned(),
     })
 }
 
@@ -54,21 +56,24 @@ mod tests {
 
     #[test]
     fn a_folder_is_named_after_itself() {
-        let Some(ProjectMutation::Create {
-            title,
-            workspace_root,
-            ..
-        }) = add(Path::new("/Users/me/code/tern"))
-        else {
-            panic!("expected a project");
-        };
-        assert_eq!(title, "tern");
-        assert_eq!(workspace_root, "/Users/me/code/tern");
+        for folder in ["/Users/me/code/tern", r"C:\Users\me\code\tern"] {
+            let Some(ProjectMutation::Create {
+                title,
+                workspace_root,
+                ..
+            }) = add(Path::new(folder))
+            else {
+                panic!("expected a project");
+            };
+            assert_eq!(title, "tern");
+            assert_eq!(workspace_root, folder);
+        }
     }
 
     #[test]
     fn the_root_folder_has_no_name() {
         assert_eq!(add(Path::new("/")), None);
+        assert_eq!(add(Path::new(r"C:\")), None);
     }
 
     #[test]

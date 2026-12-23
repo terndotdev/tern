@@ -14,6 +14,8 @@
 
 use std::time::{Duration, Instant};
 
+use tern_core::paths;
+
 /// How long the user must pause before an edit is written.
 pub const DEBOUNCE: Duration = Duration::from_millis(500);
 
@@ -39,7 +41,7 @@ impl SaveTarget {
         read_only: bool,
     ) -> Option<Self> {
         let inside = !relative_path.is_empty()
-            && !relative_path.starts_with('/')
+            && !paths::is_absolute(relative_path)
             && !relative_path.starts_with("~/")
             && !relative_path.split('/').any(|part| part == "..");
         (inside && !truncated && !read_only).then(|| Self {

@@ -18,6 +18,7 @@ use tern_conversation::html_images;
 use tern_conversation::open_in::{self, FILE_MANAGER, LaunchError};
 use tern_core::RpcError;
 use tern_core::label_text::composed;
+use tern_core::paths;
 use tern_ui::copy_feedback::CopyButton;
 use tern_ui::look::Lucide;
 
@@ -361,10 +362,7 @@ impl FilePanel {
 
     /// Its name as the file has it, which a copy saves as.
     pub fn name(&self) -> SharedString {
-        Path::new(self.path.as_ref()).file_name().map_or_else(
-            || self.path.clone(),
-            |name| name.to_string_lossy().into_owned().into(),
-        )
+        paths::name(&self.path).map_or_else(|| self.path.clone(), |name| name.to_owned().into())
     }
 
     /// The file under its header. The header's buttons act through `focus`,

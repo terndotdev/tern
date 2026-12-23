@@ -152,7 +152,7 @@ impl Workspace {
             SearchEvent::Open(path, line) => {
                 let folder = panel.read(cx).folder().map(str::to_owned);
                 if let Some(folder) = folder {
-                    let absolute = tern_search::project_search::absolute_path(&folder, path);
+                    let absolute = tern_core::paths::join(&folder, path);
                     self.read_for_panel(folder, absolute, Some(*line));
                 }
             }

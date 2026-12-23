@@ -10,6 +10,7 @@
 use std::io::Read;
 use std::path::Path;
 
+use tern_core::paths;
 use tern_protocol::project::ReadFileFailure;
 
 /// The most bytes of a file tern reads as text, as many as the server sends
@@ -49,31 +50,10 @@ pub fn media_kind(path: &str) -> Option<MediaKind> {
     })
 }
 
-/// Whether `path`, absolute, lies inside `folder`, the thread's folder, once
-/// `.` and `..` are resolved, as upstream's `mediaFileReference` decides. The
-/// folder itself is not inside it.
+/// Whether `path`, absolute, lies inside `folder`, the thread's folder, as
+/// upstream's `mediaFileReference` decides.
 pub fn inside(path: &str, folder: Option<&str>) -> bool {
-    let (Some(target), Some(folder)) = (segments(path), folder.and_then(segments)) else {
-        return false;
-    };
-    target.len() > folder.len() && target.starts_with(&folder)
-}
-
-/// The segments of an absolute POSIX path, with `.` and `..` resolved, or
-/// `None` for a relative one.
-fn segments(path: &str) -> Option<Vec<&str>> {
-    let rest = path.strip_prefix('/')?;
-    let mut segments = Vec::new();
-    for segment in rest.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                segments.pop();
-            }
-            segment => segments.push(segment),
-        }
-    }
-    Some(segments)
+    folder.is_some_and(|folder| paths::is_inside(path, folder))
 }
 
 /// How tern opens a file a link names, when the user opens files in tern.
@@ -164,7 +144,7 @@ pub fn refused(failure: Option<ReadFileFailure>, path: &str, on_this_mac: bool) 
     use ReadFileFailure::*;
     match failure {
         Some(WorkspacePathOutsideRoot | ResolvedPathOutsideRoot)
-            if on_this_mac && path.starts_with('/') =>
+            if on_this_mac && paths::is_absolute(path) =>
         {
             Refused::ReadHere
         }

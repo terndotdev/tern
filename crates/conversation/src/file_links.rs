@@ -3,10 +3,9 @@
 //!
 //! Ported from `resolveMarkdownFileLink` in
 //! `upstream/packages/shared/src/markdownLinks.ts` and `splitFilePathPosition`
-//! in `upstream/packages/shared/src/fileLinks.ts`, for the POSIX paths a macOS
-//! client meets.
+//! in `upstream/packages/shared/src/fileLinks.ts`.
 
-use tern_core::menus::relative_path;
+use tern_core::paths;
 use tern_protocol::uri::decode;
 
 /// A file a link names, with the line it points at, if any.
@@ -70,7 +69,12 @@ pub fn parse(href: &str, cwd: Option<&str>) -> Option<FileLink> {
             // `file://localhost/x` and `file:///x` both name `/x`.
             let rest = rest.strip_prefix("localhost").unwrap_or(rest);
             let (path, hash) = rest.split_once('#').unwrap_or((rest, ""));
-            (decode(path)?, hash)
+            let path = decode(path)?;
+            // `file:///C:/x` names `C:/x`.
+            let on_drive = path
+                .strip_prefix('/')
+                .filter(|path| paths::is_windows(path));
+            (on_drive.map_or_else(|| path.clone(), str::to_owned), hash)
         }
         None if has_scheme(href) => return None,
         None => {
@@ -82,12 +86,11 @@ pub fn parse(href: &str, cwd: Option<&str>) -> Option<FileLink> {
         return None;
     }
     let (path, line) = split_position(&path, hash);
-    let path = if path.starts_with('/') {
-        path.to_owned()
+    let path = if paths::is_absolute(path) {
+        paths::written(path)
     } else {
-        let cwd = cwd?;
-        let relative = path.strip_prefix("./").unwrap_or(path);
-        format!("{}/{relative}", cwd.trim_end_matches('/'))
+        let relative = path.strip_prefix("./").or_else(|| path.strip_prefix(".\\"));
+        paths::join(cwd?, relative.unwrap_or(path))
     };
     Some(FileLink { path, line })
 }
@@ -95,6 +98,8 @@ pub fn parse(href: &str, cwd: Option<&str>) -> Option<FileLink> {
 /// Whether `href` starts with a URL scheme, such as `https:`.
 fn has_scheme(href: &str) -> bool {
     match href.split_once(':') {
+        // `C:\` is a drive.
+        Some(_) if paths::is_windows(href) => false,
         Some((scheme, _)) => {
             !scheme.is_empty()
                 && scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
@@ -172,7 +177,7 @@ pub fn link_items(
         items.extend([LinkItem::OpenInFinder, LinkItem::OpenInBrowser]);
     }
     items.push(LinkItem::CopyPath);
-    if folder.is_some_and(|folder| relative_path(&file.path, folder).is_some()) {
+    if folder.is_some_and(|folder| paths::relative(&file.path, folder).is_some()) {
         items.push(LinkItem::CopyRelativePath);
     }
     items
@@ -212,6 +217,14 @@ mod tests {
             parse("file:///w/My%20App/a.rs", None),
             link("/w/My App/a.rs", None)
         );
+        let on_windows = link(r"C:\w\My App\a.rs", Some(7));
+        for href in [
+            r"C:\w\My App\a.rs:7",
+            "C:/w/My%20App/a.rs#L7",
+            "file:///C:/w/My%20App/a.rs:7",
+        ] {
+            assert_eq!(parse(href, None), on_windows, "{href}");
+        }
     }
 
     #[test]
@@ -222,6 +235,9 @@ mod tests {
         );
         assert_eq!(parse("./a.rs", Some("/w")), link("/w/a.rs", None));
         assert_eq!(parse("src/main.rs", None), None);
+        for href in ["src/main.rs", r"src\main.rs", r".\src\main.rs"] {
+            assert_eq!(parse(href, Some(r"C:\w")), link(r"C:\w\src\main.rs", None));
+        }
     }
 
     #[test]

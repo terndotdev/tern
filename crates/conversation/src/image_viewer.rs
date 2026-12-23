@@ -7,7 +7,7 @@
 //! `upstream/apps/web/src/components/media`.
 
 use crate::file_links;
-use tern_core::menus::relative_path;
+use tern_core::paths;
 
 /// The most an image zooms past its fitted size, upstream's `MAX_ZOOM`.
 pub const MAX_ZOOM: f32 = 8.;
@@ -349,6 +349,13 @@ pub fn locate(src: &str, folder: Option<&str>) -> Option<ImageLocation> {
 /// as: the last part of its path or address, or `fallback`.
 pub fn file_name(src: &str, fallback: &str) -> String {
     let path = src.split(['?', '#']).next().unwrap_or(src);
+    let written;
+    let path = if paths::is_windows(path) {
+        written = path.replace('\\', "/");
+        &written
+    } else {
+        path
+    };
     // A web address's host is not a file name.
     let path = match path.split_once("://") {
         Some((_, rest)) => rest.split_once('/').map_or("", |(_, path)| path),
@@ -409,7 +416,7 @@ pub fn menu_items(facts: ImageFacts<'_>) -> Vec<Vec<ImageMenuItem>> {
             addresses.push(CopyPath);
             if facts
                 .folder
-                .is_some_and(|folder| relative_path(path, folder).is_some())
+                .is_some_and(|folder| paths::relative(path, folder).is_some())
             {
                 addresses.push(CopyRelativePath);
             }

@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use tern_conversation::open_in;
 use tern_core::RpcError;
+use tern_core::paths;
 use tern_protocol::editor::OPEN_IN_EDITOR;
 
 use super::*;
@@ -57,10 +58,10 @@ impl Workspace {
         let line = panel.cursor_line(cx).or(panel.line);
         // A path the server sent relative to the folder opens in it, not in
         // the server's own working folder.
-        let path = if panel.path.starts_with('/') {
+        let path = if paths::is_absolute(&panel.path) {
             panel.path.to_string()
         } else {
-            format!("{}/{}", source.cwd.trim_end_matches('/'), panel.path)
+            paths::join(&source.cwd, &panel.path)
         };
         let input = open_in::launch_input(editor, &path, line, Some(&source.cwd));
         let name = panel.name().to_string();

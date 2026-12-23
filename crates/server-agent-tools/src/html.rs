@@ -18,7 +18,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use tern_protocol::preview_automation::{ColorScheme, Operation, Rendered};
 use tern_server_assets::names;
-use tern_server_files::{ServerPaths, open_resolved};
+use tern_server_files::{ServerPaths, access, node, open_resolved};
 
 use super::{AgentTools, ToolResult, text};
 
@@ -233,10 +233,8 @@ impl Files {
         }
         let (file, metadata) = open_resolved(&real).map_err(|_| unreadable())?;
         // Any file could have an .html name through a second link to it.
-        match platform::single_name(&metadata) {
-            Ok(true) => {}
-            Ok(false) => return Err(unreadable()),
-            Err(why) => return Err(format!("{path}: {why}")),
+        if !access::names(&file).is_ok_and(|names| names == 1) {
+            return Err(unreadable());
         }
         let mut bytes = Vec::new();
         file.take(MAX_PAGE + 1)
@@ -264,6 +262,12 @@ impl Files {
     /// The image a page names `path`, or none for what is no image this agent
     /// may have read. It is not told which.
     fn image(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        // A script writes each `\` of a Windows path twice.
+        let path = &if path.starts_with('/') {
+            path.to_owned()
+        } else {
+            path.replace(r"\\", r"\")
+        };
         // As it is written first, since a file's name may hold a `%`.
         let decoded = url::Url::parse(&format!("file://{path}"))
             .ok()
@@ -290,7 +294,12 @@ impl Files {
 
     /// `path` with its links followed, when this agent may have it read.
     fn real(&self, path: &Path) -> Option<PathBuf> {
-        if !path.is_absolute() {
+        let within: Vec<String> = self
+            .within
+            .iter()
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .collect();
+        if !path.is_absolute() || node::is_on_unknown_share(path.to_str()?, &within) {
             return None;
         }
         let real = tern_server_files::canonicalize(path).ok()?;
@@ -299,25 +308,6 @@ impl Files {
             None => true,
         };
         (inside && !self.server.is_internal(real.to_str()?)).then_some(real)
-    }
-}
-
-#[cfg(unix)]
-mod platform {
-    use std::os::unix::fs::MetadataExt;
-
-    /// Whether the file has one name only.
-    pub(super) fn single_name(metadata: &std::fs::Metadata) -> Result<bool, &'static str> {
-        Ok(metadata.nlink() == 1)
-    }
-}
-
-#[cfg(windows)]
-mod platform {
-    /// Windows counts a file's names only through an API stable Rust does
-    /// not have yet, so it cannot tell (#1219).
-    pub(super) fn single_name(_metadata: &std::fs::Metadata) -> Result<bool, &'static str> {
-        Err("Reading a page from a file is not available on Windows yet. Pass html instead.")
     }
 }
 
@@ -379,6 +369,7 @@ fn mib(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tern_server_files::links::make_lasting;
 
     struct Place {
         _base: tempfile::TempDir,
@@ -416,8 +407,6 @@ mod tests {
         }
     }
 
-    // Making a link on Windows needs Developer Mode or administrator rights.
-    #[cfg(unix)]
     #[test]
     fn a_page_gets_only_the_images_its_thread_may_read() {
         let place = place();
@@ -426,7 +415,7 @@ mod tests {
         let key = place.write("project/key.png", b"-----BEGIN PRIVATE KEY-----");
         let internal = place.write("state/secrets/x.png", PNG);
         let link = place.folder.join("link.png");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        make_lasting(Path::new(&outside), &link).unwrap();
         let link = link.to_string_lossy();
         let page = |path: &str| format!("<img src=\"{path}\">");
         let got = |path: &str, full: bool| {
@@ -452,8 +441,6 @@ mod tests {
         }
     }
 
-    // Reading a page from a file is refused on Windows (`platform` above).
-    #[cfg(unix)]
     #[test]
     fn a_page_is_read_only_from_a_file_that_is_one() {
         let place = place();
@@ -474,7 +461,7 @@ mod tests {
             assert!(files.page(&path).is_err(), "{path}");
         }
         let link = place.folder.join("soft.html");
-        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        make_lasting(Path::new(&secret), &link).unwrap();
         assert!(files.page(&link.to_string_lossy()).is_err());
         std::fs::hard_link(&page, place.folder.join("hard.html")).unwrap();
         assert!(files.page(&page).is_err());

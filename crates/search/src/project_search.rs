@@ -497,11 +497,6 @@ fn expand_tabs(text: String, highlights: Vec<Range<usize>>) -> (String, Vec<Rang
     (text.replace('\t', &" ".repeat(TAB_WIDTH)), highlights)
 }
 
-/// `path` under `folder`, as the server reads it.
-pub fn absolute_path(folder: &str, path: &str) -> String {
-    format!("{}/{path}", folder.trim_end_matches('/'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

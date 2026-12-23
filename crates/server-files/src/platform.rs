@@ -1,28 +1,17 @@
-//! What reading files asks of the OS: opens that never wait on a FIFO or
-//! follow a link, the free space of a folder's volume, and the libuv code name of an OS
-//! error.
+//! What reading files asks of the OS: opens that never wait on a FIFO, the
+//! free space of a folder's volume, and the libuv code name of an OS error.
 
 #[cfg(unix)]
 mod unix {
     use std::fs::File;
     use std::io;
     use std::os::unix::fs::OpenOptionsExt;
-    use std::path::Path;
 
     /// A non-blocking open, so a FIFO cannot hang before stat rejects it.
     pub fn open_for_reading(path: &str) -> io::Result<File> {
         std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-            .open(path)
-    }
-
-    /// Opens a file without following a link at its last name or waiting on a pipe.
-    pub fn open_no_follow(path: &Path) -> io::Result<File> {
-        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(flags.bits() as i32)
             .open(path)
     }
 
@@ -76,32 +65,11 @@ pub use unix::*;
 mod windows {
     use std::fs::File;
     use std::io;
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::path::Path;
-
-    /// Opens a link itself instead of what it points to.
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
     /// Windows has no FIFOs among files (its pipes live under `\\.\pipe`),
     /// so a plain open never waits.
     pub fn open_for_reading(path: &str) -> io::Result<File> {
         File::open(path)
-    }
-
-    /// Opens a file without following a link at its last name: the link
-    /// itself is opened and refused. Windows has no FIFOs among files.
-    pub fn open_no_follow(path: &Path) -> io::Result<File> {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        if file.metadata()?.file_type().is_symlink() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{} is a link", path.display()),
-            ));
-        }
-        Ok(file)
     }
 
     /// The bytes free to this user and in all on `path`'s volume.

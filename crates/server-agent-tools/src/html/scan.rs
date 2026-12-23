@@ -415,7 +415,12 @@ pub(super) fn local_images(html: &str) -> Vec<Image> {
 
 /// Where a path that starts at `start` ends, when there is one.
 fn path_end(bytes: &[u8], start: usize, ends: impl Fn(u8) -> bool) -> Option<usize> {
-    let absolute = bytes.get(start) == Some(&b'/') && bytes.get(start + 1) != Some(&b'/');
+    let absolute = match bytes.get(start..)? {
+        [b'/', rest @ ..] => rest.first() != Some(&b'/'),
+        // A Windows one, which is missing elsewhere.
+        [drive, b':', b'/' | b'\\', ..] => drive.is_ascii_alphabetic(),
+        _ => false,
+    };
     if !absolute {
         return None;
     }
@@ -518,10 +523,21 @@ mod tests {
         let html = "<!-- \"/a/no.png\" --><img src=\"/a/b &amp; c.PNG\" alt='it'>\
             <script>const x = `/a/d.webp`, y = \"//host/e.png\", z = '/a/f.txt';</script>\
             <style>a{background:url( /a/g.jpg )}</style><use href='/a/h.svg#part'>\
-            <img src='https://x/a.png'><img src='rel.png'>";
+            <img src='https://x/a.png'><img src='rel.png'>\
+            <img src='C:\\a b\\i.png'><img src='d:/j.gif'><img src='\\\\host\\k.png'>";
         let found = local_images(html);
         let paths: Vec<_> = found.iter().map(|image| image.path.as_str()).collect();
-        assert_eq!(paths, ["/a/b & c.PNG", "/a/d.webp", "/a/g.jpg", "/a/h.svg"]);
+        assert_eq!(
+            paths,
+            [
+                "/a/b & c.PNG",
+                "/a/d.webp",
+                "/a/g.jpg",
+                "/a/h.svg",
+                r"C:\a b\i.png",
+                "d:/j.gif"
+            ]
+        );
         assert_eq!(&html[found[0].at.clone()], "/a/b &amp; c.PNG");
         assert_eq!(&html[found[3].at.clone()], "/a/h.svg");
     }

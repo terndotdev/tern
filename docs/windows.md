@@ -28,6 +28,7 @@ Both programs carry the C runtime, which the script links in, so the PC needs no
 - A thread runs [Claude Code](https://code.claude.com/docs/en/setup) or [Codex](https://developers.openai.com/codex) when its CLI is installed on the PC and signed in there. Settings, Providers says what is missing. It also installs a Codex of tern's own and signs in to it with ChatGPT. Stopping the thread or quitting tern leaves nothing the agent started in Task Manager.
 - A second ChatGPT account for Codex shares the files in `.codex` of the user's folder, such as `config.toml`, with the first. Windows lets a program link files only in [Developer Mode](https://learn.microsoft.com/windows/apps/get-started/enable-your-device-for-development), so where it is off and there are such files, Settings, Providers says to turn it on.
 - [Antigravity](https://antigravity.google) runs too: tern finds `agy`, or installs one of its own from Settings, Providers and signs in to it with Google. An account tern keeps apart follows the rules in `.gemini` of the user's folder, such as `GEMINI.md`, each time it starts.
+- A picture, a video or a page an agent made on this PC shows in the thread.
 - A terminal opens with PowerShell 7, or with the PowerShell in Windows where that is not installed. To open another shell, such as Git Bash, set the environment variable `TERN_TERMINAL_SHELL` to its path and start tern again. Closing a terminal ends what runs in it, and leaves a program with a window of its own, such as an editor opened from it.
 - A server started in a terminal, such as `npm run dev`, is listed as that thread's local server within a few seconds, and stopping it there ends it. Windows cannot ask it to clean up first.
 - Task Manager shows `tern.exe` and `tern-server.exe`, and both are gone after tern's window is closed.
@@ -40,7 +41,6 @@ If the server does not start, the notice in the window says why, and `%LOCALAPPD
 
 | What | Until |
 | --- | --- |
-| Files from this PC in a thread | #1219 |
 | The browser preview, notifications, saved tokens in Credential Manager (they are kept in `%LOCALAPPDATA%\tern` instead), shortcuts with Ctrl | #1220 |
 | An installer and a Start menu entry | #1221 |
 

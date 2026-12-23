@@ -7,11 +7,11 @@
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use tern_conversation::file_open;
 use tern_conversation::side_chat::{self, Blocked};
 use tern_core::RpcError;
 use tern_core::panel::launcher::{self, Surface, Unavailable};
 use tern_core::panel::{PanelTab, ToolTab, owners::Owner};
+use tern_core::paths;
 use tern_protocol::preview_automation::{PanelOpened, PanelTarget};
 use tern_protocol::project::{
     READ_FILE, ReadFileError, ReadFileFailure, ReadFileInput, ReadFileResult,
@@ -275,10 +275,10 @@ impl Workspace {
         let cwd = tern_core::menus::thread_folder(row, &self.shell().projects)
             .ok_or_else(|| why(Unavailable::NoProject).to_owned())?
             .to_owned();
-        let absolute = format!("{}/{path}", cwd.trim_end_matches('/'));
-        if path.starts_with('/')
+        let absolute = paths::join(&cwd, path);
+        if paths::is_absolute(path)
             || path.split('/').any(|part| part == "..")
-            || !file_open::inside(&absolute, Some(&cwd))
+            || !paths::is_inside(&absolute, &cwd)
         {
             return Err(outside(path));
         }

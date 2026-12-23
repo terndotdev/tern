@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
+use tern_core::paths::key as folder_key;
+
 use super::row_layout::{Item, Line, RowLayout};
 
 /// Which projects share a group in the sidebar.
@@ -188,7 +190,7 @@ impl SidebarSettings {
     /// The grouping that applies to the project in `folder`.
     pub fn grouping_for(&self, folder: &str) -> Grouping {
         self.grouping_overrides
-            .get(&super::groups::folder_key(folder))
+            .get(&folder_key(folder))
             .copied()
             .unwrap_or(self.grouping)
     }
@@ -196,7 +198,7 @@ impl SidebarSettings {
     /// Sets the grouping of the project in `folder`, or lets it follow the
     /// global one again with `None`.
     pub fn set_grouping_for(&mut self, folder: &str, grouping: Option<Grouping>) {
-        let key = super::groups::folder_key(folder);
+        let key = folder_key(folder);
         match grouping {
             Some(grouping) => {
                 self.grouping_overrides.insert(key, grouping);

@@ -31,7 +31,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::Value;
-pub use tern_server_paths::{canonicalize, links, plain};
+pub use tern_server_paths::{access, canonicalize, links, plain};
 
 /// What Rust does with a read.
 #[derive(Debug, PartialEq)]
@@ -196,7 +196,7 @@ pub fn real_path(path: &str) -> std::io::Result<String> {
 /// Opens the regular file at `real`, a path with its links followed, and not
 /// one a link put there since. It never waits on a pipe.
 pub fn open_resolved(real: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
-    let file = platform::open_no_follow(real)?;
+    let file = access::open(real)?;
     let metadata = file.metadata()?;
     // A folder on the way may have become a link as well.
     if !metadata.is_file() || canonicalize(real)? != real {
