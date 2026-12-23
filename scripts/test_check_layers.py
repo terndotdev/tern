@@ -108,6 +108,29 @@ class Dependents(unittest.TestCase):
         )
 
 
+class ServerEdges(unittest.TestCase):
+    TAGS = {
+        "tern-server": {"layer": "server", "tier": "app"},
+        "tern-protocol": {"layer": "foundation"},
+        "tern-process-memory": {"layer": "foundation"},
+        "tern-ui": {"layer": "foundation"},
+    }
+
+    def why(self, source, target):
+        return check_layers.broken_rule(source, target, self.TAGS, False)
+
+    def test_the_server_uses_only_the_foundation_it_shares_with_the_app(self):
+        self.assertIsNone(self.why("tern-server", "tern-protocol"))
+        self.assertIsNone(self.why("tern-server", "tern-process-memory"))
+        self.assertEqual(
+            self.why("tern-server", "tern-ui"),
+            "the server uses only its own crates, tern-protocol and tern-process-memory",
+        )
+
+    def test_what_they_share_does_not_use_the_server(self):
+        self.assertIsNotNone(self.why("tern-process-memory", "tern-server"))
+
+
 class Pure(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

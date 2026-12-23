@@ -11,9 +11,9 @@ Four layers. Dependencies point down only, and a lower layer never knows an uppe
 | **App** | `tern` | The composition root: the window, the workspace shell, the settings page frame, prefs, menus and the key map. It wires each feature's implementation into the interfaces other features use. |
 | **Feature** | `tern-<feature>`, `tern-<feature>-view`, `tern-<feature>-interface` | One feature each: its logic, its views, its strings, its fakes and its example. |
 | **Core** | `tern-core`, `tern-backend`, `tern-command-output` | The connection with a generic call and subscribe, the shell state, and the small types several features share. A shared type that changes often, such as command output, gets a Core crate of its own. |
-| **Foundation** | `tern-protocol`, `tern-l10n`, `tern-ui` | Wire types; the locale and the text framework; the design system. |
+| **Foundation** | `tern-protocol`, `tern-process-memory`, `tern-l10n`, `tern-ui` | Wire types; how much memory a process uses; the locale and the text framework; the design system. |
 
-The server's crates, `tern-server` and the `tern-server-<area>` crates under it, sit outside these layers. They may use only each other and `tern-protocol`, nothing else uses them, and inside they have tiers of their own (see The server's crates).
+The server's crates, `tern-server` and the `tern-server-<area>` crates under it, sit outside these layers. They may use only each other, `tern-protocol` and `tern-process-memory`, nothing else uses them, and inside they have tiers of their own (see The server's crates).
 
 Third-party crates tern patches sit outside them too. They live on branches of tern's forks under [terndotdev](https://github.com/terndotdev), and `[patch.crates-io]` puts them in place of the registry's by commit: `markdown` is markdown-rs with CJK-friendly emphasis (branch `tern/1.0.0` of `terndotdev/markdown-rs`), and GPUI Kit's crates carry upstream's option to turn off the tooltip move transition, backported, and tern's own changes, such as the title bar's leading and trailing regions and tooltips that go as soon as the pointer does (branch `tern/v0.11.0-tooltip-hide` of `terndotdev/gpui-kit`). Each fork's `TERN.md` says what changed and how to update it.
 
@@ -108,6 +108,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-backend` | Core | Runs the connection off the UI thread, with a generic call and subscribe a feature sends its own calls and streams through, and work on the connection at its start (`on_connect`) or at once (`with_connection`). It dials where its `Route` leads, at the server's address or at the server tern runs on this Mac, and moves the connection when the route changes. |
 | `tern-command-output` | Core | Command output, which the conversation and the Docker tab both show: the ANSI parsing and the styled lines, with GPUI highlights behind its `view` feature. |
 | `tern-protocol` | Foundation | Wire types shared by client and server, ported from `upstream/packages/contracts`, and their schema as text (`schema/`, [CI](ci.md#the-wire-schema)). The rules of the skills and hooks written in tern live beside their types (`skills`, `hooks`), so the server's settings and the app's forms check the same ones. |
+| `tern-process-memory` | Foundation | How much memory a process uses, as each OS's own monitor counts it, with one module per OS (`macos`, `windows`, `linux`) and the resident memory where the system does not say. The server reads the processes under it and the app reads itself, and their rows show side by side, so both use this one reader. |
 | `tern-l10n` | Foundation | The languages tern speaks (`Locale`) and picking a table of text by them. |
 | `tern-ui` | Foundation | The design system: theme, controls, icons, surfaces, the hover card and its timing (`hover_card`), the tooltip that keeps up with its row (`live_tooltip`), the find bar the Changes tab and the terminal share (`find_bar`), the edge dragged to resize the sidebar, the panel, the drawer and the Files tab's tree (`resize`), the thread panel's rows the features' sections share (`look::thread_panel_row`), the settings' rows, dropdown and tool path field the features' sections share (`look::setting_row`, `look::picker`, `look::path_setting`), and the language a window shows (`text.rs`). |
 | `tern-server` | Server, app | The Rust port of `upstream/apps/server` (`docs/server.md`): the binary and `Own`, with the state folder's owner lock (`own::lock`), over the server's other crates. |
@@ -149,7 +150,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 
 ![The crates by layer](crates.svg)
 
-`docs/crates.svg` is drawn from `cargo metadata` and the layer tags by `python3 scripts/crate-graph.py > docs/crates.svg`; run it again when an edge changes. Every crate may use `tern-protocol` and `tern-l10n`, a feature crate `tern-core`, a view crate `tern-ui` and a server crate `tern-server-wire`, the app uses every crate but the server's, and `tern-server` every server crate. The picture and this table leave those edges out; a dev-dependency is marked (dev).
+`docs/crates.svg` is drawn from `cargo metadata` and the layer tags by `python3 scripts/crate-graph.py > docs/crates.svg`; run it again when an edge changes. Every crate may use `tern-protocol` and `tern-l10n`, a feature crate `tern-core`, a view crate `tern-ui` and a server crate `tern-server-wire`, the app uses every crate but the server's, and `tern-server` every server crate and `tern-process-memory`. The picture and this table leave those edges out; a dev-dependency is marked (dev).
 
 | Layer | Crate | Other workspace crates it uses |
 | --- | --- | --- |
@@ -193,13 +194,14 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-sidebar` | `tern-providers-interface` |
 | | `tern-sidebar-view` | `tern-sidebar` |
 | | `tern-sidebar-interface` | |
-| | `tern-thread-panel` | `tern-providers-interface` |
+| | `tern-thread-panel` | `tern-providers-interface`, `tern-process-memory` |
 | | `tern-thread-panel-view` | `tern-thread-panel`, `tern-backend` |
 | | `tern-panel-view` | |
 | Core | `tern-core` | |
 | | `tern-backend` | `tern-core` |
 | | `tern-command-output` | |
 | Foundation | `tern-protocol` | |
+| | `tern-process-memory` | |
 | | `tern-l10n` | |
 | | `tern-ui` | |
 | Server | `tern-server` | every server crate below |
@@ -270,7 +272,7 @@ pure = true            # optional; a crate without I/O
 - points up a layer (app > feature > core > foundation), or comes from a crate with no tag;
 - goes from one feature to another feature's logic or view crate;
 - goes from a logic or interface crate to a view crate, or from a logic crate to `tern-ui`;
-- goes from a server crate to anything but a server crate or `tern-protocol`, or from anything else to a server crate;
+- goes from a server crate to anything but a server crate, `tern-protocol` or `tern-process-memory`, or from anything else to a server crate;
 - points up the server's tiers (app > feature > core).
 
 It also fails when more than one server crate is the app tier, and when a crate tagged `pure = true` does I/O: it depends on `tokio`, `tokio-*` or `rusqlite`, depends on a workspace crate that is not pure or turns on one's features (its default ones included), or names `std::fs`, `tokio` or `rusqlite` in its code outside comments and text. A test may still use them.
@@ -353,7 +355,7 @@ A generic is compiled in the crate that uses it, once for each set of types it i
 
 ### Layers inside the server
 
-The server keeps apart from the app's four layers: nothing outside it uses a server crate, and a server crate uses only server crates and `tern-protocol`. Inside, three tiers point down only, as the app's layers do. A crate's tier is its `tier` tag, beside `layer = "server"`.
+The server keeps apart from the app's four layers: nothing outside it uses a server crate, and a server crate uses only server crates and the two Foundation crates it shares with the app, `tern-protocol` and `tern-process-memory`. Inside, three tiers point down only, as the app's layers do. A crate's tier is its `tier` tag, beside `layer = "server"`.
 
 | Tier | Crates | Holds |
 | --- | --- | --- |
@@ -363,7 +365,7 @@ The server keeps apart from the app's four layers: nothing outside it uses a ser
 
 Rules:
 
-1. **Nothing outside the server uses it, and it uses only `tern-protocol`** besides its own crates.
+1. **Nothing outside the server uses it, and it uses only `tern-protocol` and `tern-process-memory`** besides its own crates. The second came with #1348: the app and the server each read the memory of processes whose numbers show in one table, through calls that are `unsafe` on macOS and Windows, and a reader for each side would be the same code twice, free to drift apart. A third crate to share is a design question for this page first.
 2. **Tiers point down.** A core crate never uses a feature crate or the app; a feature crate never uses the app.
 3. **One composition root.** Only `tern-server` is the app tier, and only it holds `Own`, the binary and code that reads `Own`.
 4. **Decisions live apart from I/O where they can.** A pure crate (`pure = true`, see The check) holds what an area decides from what it is handed, with no runtime, database or disk, so its invariants are tested in milliseconds without a server. Its area's crate reads the state, hands it in and carries out what comes back, and re-exports the moved modules where they were. `tern-server-wire` is pure without its `http` feature, which only the crates that serve HTTP turn on; `tern-server-projection-model` stands on it alone, `tern-server-thread-plan-model` on it and `tern-server-projection-model`, `tern-server-thread-commands-model` on all three, `tern-server-thread-runs-model` on `tern-server-thread-commands-model` and what it stands on, and `tern-server-threads-model` on all five (#464).

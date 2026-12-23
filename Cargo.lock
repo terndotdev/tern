@@ -8680,6 +8680,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-process-memory"
+version = "1.20261219.1"
+dependencies = [
+ "nix 0.32.0",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "tern-protocol"
 version = "1.20261219.1"
 dependencies = [
