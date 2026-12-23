@@ -23,6 +23,8 @@ objc2-core-foundation = "0.3"
 [dev-dependencies]
 # The tests draw views in a test window.
 gpui-kit = { workspace = true, features = ["test-support"] }
+# What the stand-in for the GPU that reads the painted colors has to return.
+image.workspace = true
 
 [lints]
 workspace = true

@@ -9647,6 +9647,7 @@ name = "tern-ui"
 version = "1.20261219.1"
 dependencies = [
  "gpui-kit",
+ "image",
  "objc2-core-foundation",
  "serde_json",
  "tern-l10n",
