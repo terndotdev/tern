@@ -14,6 +14,9 @@
 //! reads from any of them is there, by the name it declares and never by which finished first. The
 //! branches are independent: none has a step of another, reads one, or ends the run by itself.
 //!
+//! A step can take a place in named [`Pool`]s while it works, and a plan can limit how many agent
+//! steps of its template work at once.
+//!
 //! An ask step puts a question to a person and goes on by the choice they make. Its transition
 //! names a step or an end for every choice, and one more for a question that ends unanswered,
 //! withdrawn or expired, so not answering never takes a path a choice takes.
@@ -21,7 +24,8 @@
 //! [`Plan::validate`] refuses a plan before any run starts from it: an unsupported format,
 //! duplicate ids, a reference to a step that does not exist, a cycle, a step no path reaches, a
 //! step that reads a step that may not have run before it, branches that are not independent or do
-//! not join, or a question whose choices its transition does not each lead from.
+//! not join, a step that would wait for a pool it already holds, or a question whose choices its
+//! transition does not each lead from.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -40,6 +44,9 @@ pub struct Plan {
     /// What a run starts with: a step, or branches.
     pub start: Target,
     pub steps: Vec<PlanStep>,
+    /// How many agent steps of the template's runs work at once, whatever its version; the
+    /// server's own limit applies beside it. `None` for that limit alone.
+    pub agent_limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +63,8 @@ pub struct PlanStep {
     /// Whether the step may run again after a failure without a person deciding: only an internal
     /// step that does the same thing however many times it runs.
     pub retryable: bool,
+    /// The pools the step holds a place in while it works.
+    pub pools: Vec<Pool>,
     /// The question an ask step puts to a person; `None` for every other kind.
     pub ask: Option<Ask>,
     pub next: Transition,
@@ -71,6 +80,7 @@ impl PlanStep {
             inputs: Vec::new(),
             after: Vec::new(),
             retryable: false,
+            pools: Vec::new(),
             ask: None,
             next: Transition::To(Target::End(End::new(Ending::Completed))),
         }
@@ -103,9 +113,32 @@ impl PlanStep {
         self
     }
 
+    /// Takes a place in the pool `name` while the step works, which at most `limit` steps do.
+    pub fn pool(mut self, name: &str, limit: u32) -> Self {
+        self.pools.push(Pool::new(name, limit));
+        self
+    }
+
     pub fn then(mut self, next: Transition) -> Self {
         self.next = next;
         self
+    }
+}
+
+/// Places that steps of every run on the server share by the pool's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pool {
+    pub name: String,
+    /// How many steps hold a place at once. With 1, the pool is a lock.
+    pub limit: u32,
+}
+
+impl Pool {
+    pub fn new(name: &str, limit: u32) -> Self {
+        Self {
+            name: name.to_owned(),
+            limit,
+        }
     }
 }
 
@@ -479,6 +512,20 @@ pub enum PlanError {
     },
     /// The step ends the run while the branches beside it still run.
     EndsInBranch(String),
+    /// A pool with no name or places, or a name tern keeps for itself.
+    BadPool {
+        step: String,
+        pool: String,
+    },
+    /// The step takes the pool twice, so it would wait for itself.
+    PoolHeld {
+        step: String,
+        pool: String,
+    },
+    /// An ask step takes a pool, and would hold a place while it waits for a person.
+    PoolWhileAsking(String),
+    /// The plan lets none of its agent steps work.
+    NoAgents,
     /// An ask step without its question, or a question on a step of another kind.
     QuestionKind(String),
     NoChoices(String),
@@ -549,6 +596,24 @@ impl fmt::Display for PlanError {
                 "step {step} ends the run while other branches may still run; lead to the join \
                  and end the run after it"
             ),
+            Self::BadPool { step, pool } => write!(
+                f,
+                "step {step} takes the pool {pool:?}, but a pool needs at least one place and a \
+                 name without \"/\" that does not start with \"@\""
+            ),
+            Self::PoolHeld { step, pool } => write!(
+                f,
+                "step {step} takes the pool {pool} while it holds a place in it already, so it \
+                 could wait for itself"
+            ),
+            Self::PoolWhileAsking(step) => write!(
+                f,
+                "step {step} takes a pool, but a question would hold its place for as long as a \
+                 person takes to answer"
+            ),
+            Self::NoAgents => {
+                f.write_str("its limit of agent steps is 0, so none of them would ever start")
+            }
             Self::QuestionKind(step) => write!(
                 f,
                 "step {step} must be an ask step to carry a question, and an ask step needs one"
@@ -582,7 +647,13 @@ impl Plan {
             format: PLAN_FORMAT,
             start,
             steps,
+            agent_limit: None,
         }
+    }
+
+    pub fn agent_limit(mut self, limit: u32) -> Self {
+        self.agent_limit = Some(limit);
+        self
     }
 
     pub fn step(&self, id: &str) -> Option<&PlanStep> {
@@ -664,6 +735,9 @@ impl Plan {
         if self.steps.is_empty() {
             return Err(PlanError::NoSteps);
         }
+        if self.agent_limit == Some(0) {
+            return Err(PlanError::NoAgents);
+        }
         let mut ids = HashSet::new();
         for step in &self.steps {
             if step.id.trim().is_empty() {
@@ -731,6 +805,7 @@ impl Plan {
             }
             reads(&format!("step {id}'s input {}", input.name), &input.from)?;
         }
+        check_pools(step)?;
         if (step.kind == StepKind::Ask) != step.ask.is_some() {
             return Err(PlanError::QuestionKind(id.clone()));
         }
@@ -965,6 +1040,23 @@ fn check_target(
             None => Ok(()),
         },
     }
+}
+
+fn check_pools(step: &PlanStep) -> Result<(), PlanError> {
+    if step.kind == StepKind::Ask && !step.pools.is_empty() {
+        return Err(PlanError::PoolWhileAsking(step.id.clone()));
+    }
+    let mut held = HashSet::new();
+    for Pool { name, limit } in &step.pools {
+        let (step, pool) = (step.id.clone(), name.clone());
+        if name.trim().is_empty() || name.starts_with('@') || name.contains('/') || *limit == 0 {
+            return Err(PlanError::BadPool { step, pool });
+        }
+        if !held.insert(name) {
+            return Err(PlanError::PoolHeld { step, pool });
+        }
+    }
+    Ok(())
 }
 
 /// A question's sources and references, its choices, and that each choice leads on.
@@ -1422,6 +1514,44 @@ mod tests {
                 join: "join".into()
             })
         );
+    }
+
+    #[test]
+    fn a_step_takes_each_pool_once_and_a_question_takes_none() {
+        let check = |step: PlanStep| plan(vec![step]).validate();
+        let pools = step("a").pool("builds", 2).pool("tests", 1);
+        assert_eq!(check(pools.clone()), Ok(()));
+        // It would wait for the place it holds itself, whatever the limits.
+        assert_eq!(
+            check(pools.pool("builds", 4)),
+            Err(PlanError::PoolHeld {
+                step: "a".into(),
+                pool: "builds".into()
+            })
+        );
+        // The places for agents are every agent step's already.
+        for (name, limit) in [("@agents", 1), ("a/b", 1), (" ", 1), ("builds", 0)] {
+            assert_eq!(
+                check(step("a").pool(name, limit)),
+                Err(PlanError::BadPool {
+                    step: "a".into(),
+                    pool: name.into()
+                })
+            );
+        }
+        let mut asks = approval(
+            ship_or_not(),
+            Transition::choices(
+                vec![("ship", Target::step("publish")), ("hold", unanswered())],
+                unanswered(),
+            ),
+        );
+        asks.steps[1].pools.push(Pool::new("builds", 1));
+        assert_eq!(
+            asks.validate(),
+            Err(PlanError::PoolWhileAsking("decide".into()))
+        );
+        assert_eq!(review().agent_limit(0).validate(), Err(PlanError::NoAgents));
     }
 
     /// Draft, then ask whether to ship it, with `next` as the question's transition.
