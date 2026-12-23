@@ -82,6 +82,7 @@ tern-server-files = { path = "crates/server-files" }
 tern-server-ids = { path = "crates/server-ids" }
 tern-server-mcp = { path = "crates/server-mcp" }
 tern-server-paths = { path = "crates/server-paths" }
+tern-server-process = { path = "crates/server-process" }
 tern-server-agent-tools = { path = "crates/server-agent-tools" }
 tern-server-projection = { path = "crates/server-projection" }
 tern-server-projection-model = { path = "crates/server-projection-model" }

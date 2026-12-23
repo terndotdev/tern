@@ -9162,6 +9162,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-server-process"
+version = "1.20261219.1"
+dependencies = [
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "tern-server-projection"
 version = "1.20261219.1"
 dependencies = [
