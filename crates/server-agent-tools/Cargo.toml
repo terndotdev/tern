@@ -32,6 +32,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+tern-server-paths = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

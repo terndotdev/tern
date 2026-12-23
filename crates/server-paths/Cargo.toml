@@ -1,0 +1,22 @@
+[package]
+name = "tern-server-paths"
+description = "Paths as Node's `path` reads them on the OS tern-server runs on, and real paths written as every program takes them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer and tier; see docs/crates.md.
+[package.metadata.tern]
+layer = "server"
+tier = "core"
+
+[features]
+# Paths of the OS a test runs on, for the tests of the crates that read them.
+testing = []
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -37,5 +37,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 tempfile = "3"
+tern-server-paths = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true

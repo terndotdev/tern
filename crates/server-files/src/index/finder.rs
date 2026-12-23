@@ -1175,8 +1175,7 @@ fn scan_directory(cwd: &str, root: &str, directory: &str) -> ScannedDirectory {
             continue;
         };
         let relative = node::relative(root, &target);
-        if relative == ".."
-            || relative.starts_with("../")
+        if node::is_outside(&relative)
             || relative.split('/').any(|segment| segment == ".git")
             || !(stat.is_dir() || stat.is_file())
         {

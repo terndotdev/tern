@@ -38,6 +38,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+tern-server-paths = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util"] }
 
 [lints]

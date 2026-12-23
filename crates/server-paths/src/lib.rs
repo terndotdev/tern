@@ -1,0 +1,282 @@
+//! Paths as Node's `path` module reads them on the OS the server runs on:
+//! `path.posix` on macOS and Linux and `path.win32` on Windows. Both are
+//! compiled for the tests everywhere, so a change to either is checked on
+//! every OS.
+//!
+//! Paths are strings, as in Node: a request names them in JSON, an answer
+//! echoes them back as they were resolved, and the database keeps them.
+//!
+//! A path relative to a folder is the exception to the OS's own form: it has
+//! `/` between its names on every OS ([`relative`]), as Git prints and takes
+//! them, as an answer's `relativePath` carries them, and as upstream turns
+//! them into before it reads them (`toPosixPath`).
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub mod links;
+#[cfg(any(not(windows), test))]
+mod posix;
+#[cfg(feature = "testing")]
+pub mod testing;
+#[cfg(any(windows, test))]
+mod win32;
+
+#[cfg(not(windows))]
+use posix as platform;
+#[cfg(windows)]
+use win32 as platform;
+
+pub use platform::{
+    basename, dirname, is_absolute, is_plain_name, is_separator, join, normalize, relative,
+};
+
+/// The segments with `.` and `..` folded. `..` above an absolute root is
+/// dropped.
+fn fold<'a>(segments: impl Iterator<Item = &'a str>, absolute: bool) -> Vec<&'a str> {
+    let mut folded: Vec<&str> = Vec::new();
+    for segment in segments {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                if folded.last().is_some_and(|last| *last != "..") {
+                    folded.pop();
+                } else if !absolute {
+                    folded.push("..");
+                }
+            }
+            segment => folded.push(segment),
+        }
+    }
+    folded
+}
+
+/// The way from one folder to another below the same root, joined by `/`.
+fn relative_segments(from: &[&str], to: &[&str], same: impl Fn(&str, &str) -> bool) -> String {
+    let common = from
+        .iter()
+        .zip(to)
+        .take_while(|(left, right)| same(left, right))
+        .count();
+    let mut parts: Vec<&str> = vec![".."; from.len() - common];
+    parts.extend(&to[common..]);
+    parts.join("/")
+}
+
+/// `path.resolve` from an absolute base: later absolute parts restart it.
+/// `None` when no part is absolute, since Node would then resolve against
+/// the process's working folder, as [`resolve_here`] does.
+#[cfg(not(windows))]
+pub fn resolve(parts: &[&str]) -> Option<String> {
+    posix::resolve(parts)
+}
+
+/// `path.resolve` from an absolute base: later absolute parts restart it,
+/// and a path without a drive is on the one the server runs on. `None` when
+/// no part is absolute, since Node would then resolve against the process's
+/// working folder, as [`resolve_here`] does.
+#[cfg(windows)]
+pub fn resolve(parts: &[&str]) -> Option<String> {
+    win32::resolve(parts, &current_drive())
+}
+
+/// `path.resolve`: what is left relative is in the server's working folder.
+pub fn resolve_here(parts: &[&str]) -> String {
+    let here = current_dir();
+    let parts: Vec<&str> = std::iter::once(&*here)
+        .chain(parts.iter().copied())
+        .collect();
+    resolve(&parts).unwrap_or(here)
+}
+
+/// The server's working folder, or the root when it is gone.
+fn current_dir() -> String {
+    let root = if cfg!(windows) { r"C:\" } else { "/" };
+    std::env::current_dir().map_or_else(
+        |_| root.to_owned(),
+        |folder| folder.to_string_lossy().into_owned(),
+    )
+}
+
+/// The drive a path without one is on, such as `C:`.
+#[cfg(windows)]
+fn current_drive() -> String {
+    let here = normalize(&current_dir());
+    match here.as_bytes() {
+        [_, b':', ..] => here[..2].to_owned(),
+        _ => "C:".to_owned(),
+    }
+}
+
+/// `path.resolve` on an absolute path that need not be text: `.` and `..`
+/// folded, links left as they are.
+pub fn lexical(path: &Path) -> PathBuf {
+    let path = plain(path.to_path_buf());
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                resolved.pop();
+            }
+            component => resolved.push(component),
+        }
+    }
+    resolved
+}
+
+/// `path.extname`.
+pub fn extname(path: &str) -> String {
+    let base = basename(path);
+    let bytes = base.as_bytes();
+    // A leading dot names a hidden file, not an extension.
+    let start = bytes
+        .iter()
+        .position(|byte| *byte != b'.')
+        .unwrap_or(bytes.len());
+    match base[start..].rfind('.') {
+        Some(index) => base[start + index..].to_owned(),
+        None => String::new(),
+    }
+}
+
+/// The names a path holds, with what it starts from, such as `C:`.
+pub fn segments(path: &str) -> impl Iterator<Item = &str> {
+    path.split(is_separator).filter(|name| !name.is_empty())
+}
+
+/// Whether what [`relative`] answered leaves the folder it is relative to.
+pub fn is_outside(relative: &str) -> bool {
+    relative == ".." || relative.starts_with("../") || is_absolute(relative)
+}
+
+/// Whether `candidate` is `root` or inside it, as upstream's `isWithinRoot`.
+pub fn is_within_root(candidate: &str, root: &str) -> bool {
+    !is_outside(&relative(root, candidate))
+}
+
+/// `expandHomePath`: `~` and `~/…` name the home folder.
+pub fn expand_home(value: &str, home: &str) -> String {
+    if value == "~" {
+        return home.to_owned();
+    }
+    match value
+        .strip_prefix("~/")
+        .or_else(|| value.strip_prefix("~\\"))
+    {
+        Some(rest) => join(&[home, rest]),
+        None => value.to_owned(),
+    }
+}
+
+/// Two leading separators name a UNC or device path on Windows.
+pub fn is_network_path(value: &str) -> bool {
+    let mut chars = value.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some('/' | '\\'), Some('/' | '\\'))
+    )
+}
+
+/// Whether Windows would sign in to another computer to look at `path`: it is
+/// on a network share, and none of `folders` holds it. An agent or a page can
+/// name such a path, so the server refuses it before it looks.
+pub fn is_on_unknown_share(path: &str, folders: &[String]) -> bool {
+    cfg!(windows)
+        && is_network_path(path)
+        && !folders.iter().any(|folder| is_within_root(path, folder))
+}
+
+/// `C:`, `C:\…` or `C:/…`.
+pub fn is_windows_drive_path(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || bytes[2] == b'/' || bytes[2] == b'\\')
+}
+
+pub fn is_windows_absolute_path(value: &str) -> bool {
+    value.starts_with("\\\\") || is_windows_drive_path(value)
+}
+
+/// `.`, `..`, or a path starting with either and a separator.
+pub fn is_explicit_relative_path(value: &str) -> bool {
+    value == "."
+        || value == ".."
+        || ["./", "../", ".\\", "..\\"]
+            .iter()
+            .any(|prefix| value.starts_with(prefix))
+}
+
+/// `fs.realpath`: the path with its links followed, written as every program
+/// takes it. `std::fs::canonicalize` answers `\\?\C:\…` on Windows, which
+/// Git refuses, so the server calls this instead.
+pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(plain)
+}
+
+/// `path` without the `\\?\` prefix Windows' own functions answer with,
+/// where it names the same file without it.
+#[cfg(windows)]
+pub fn plain(path: PathBuf) -> PathBuf {
+    match path.to_str() {
+        Some(text) => PathBuf::from(&*win32::plain(text)),
+        None => path,
+    }
+}
+
+/// Only Windows has a second way to write a path.
+#[cfg(not(windows))]
+pub fn plain(path: PathBuf) -> PathBuf {
+    path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_extension_follows_the_last_dot_of_a_name() {
+        assert_eq!(extname("a/.bashrc"), "");
+        assert_eq!(extname("a/b.tar.gz"), ".gz");
+        assert_eq!(extname("a/b."), ".");
+    }
+
+    #[test]
+    fn a_folder_holds_itself_and_what_is_below_it() {
+        let path = |names: &[&str]| resolve_here(names);
+        let root = path(&["a"]);
+        assert!(is_within_root(&root, &root));
+        assert!(is_within_root(&path(&["a", "b"]), &root));
+        assert!(is_within_root(&path(&["a", "..b"]), &root));
+        assert!(!is_within_root(&path(&["ab"]), &root));
+        assert!(!is_within_root(&path(&["a", ".."]), &root));
+    }
+
+    #[test]
+    fn home_and_windows_paths_read_as_upstream_reads_them() {
+        let home = resolve_here(&["h"]);
+        assert_eq!(expand_home("~", &home), home);
+        assert_eq!(expand_home("~/x/", &home), join(&[&home, "x/"]));
+        assert_eq!(expand_home("~x", &home), "~x");
+        assert!(is_network_path("\\/host"));
+        assert!(!is_network_path("/host"));
+        assert!(is_windows_absolute_path("C:"));
+        assert!(is_windows_absolute_path("c:\\x"));
+        assert!(!is_windows_absolute_path("C:x"));
+        assert!(is_explicit_relative_path(".\\x"));
+        assert!(!is_explicit_relative_path(".x"));
+    }
+
+    #[test]
+    fn a_real_path_is_one_other_programs_take_and_joins_with_slashes() {
+        let folder = tempfile::tempdir().unwrap();
+        let real = canonicalize(folder.path()).unwrap();
+        assert!(!real.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(lexical(&real.join("a").join("..")), real);
+        std::fs::create_dir(real.join("docs")).unwrap();
+        std::fs::write(real.join("docs/a.md"), "a").unwrap();
+        assert!(canonicalize(real.join("docs/a.md")).is_ok());
+    }
+}

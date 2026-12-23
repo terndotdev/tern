@@ -46,5 +46,8 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
+[dev-dependencies]
+tern-server-paths = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true

@@ -370,8 +370,7 @@ fn nested_worktree_files(cwd: &str, query: &str, indexed: &[Entry]) -> Vec<Entry
                 return None;
             }
             let relative_root = node::relative(&real_cwd, worktree);
-            if relative_root.is_empty() || relative_root == ".." || relative_root.starts_with("../")
-            {
+            if relative_root.is_empty() || node::is_outside(&relative_root) {
                 return None;
             }
             let candidate = format!("{relative_root}/{relative_path}");

@@ -21,6 +21,7 @@ tern-protocol.workspace = true
 tern-server-assets.workspace = true
 tern-server-bridge.workspace = true
 tern-server-mcp.workspace = true
+tern-server-paths.workspace = true
 tern-server-projection.workspace = true
 tern-server-provider.workspace = true
 tern-server-devices.workspace = true
@@ -36,6 +37,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+tern-server-paths = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

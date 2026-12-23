@@ -28,6 +28,7 @@ rayon = "1"
 regex = "1"
 serde_json.workspace = true
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+tern-server-paths.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
 unicode-properties.workspace = true
@@ -41,6 +42,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["disk", "sys
 
 [dev-dependencies]
 tempfile = "3"
+tern-server-paths = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
