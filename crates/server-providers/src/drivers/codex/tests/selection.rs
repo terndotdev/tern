@@ -18,17 +18,24 @@ if "--help" in sys.argv:
 root=Path(__file__).parent
 config=next(a for a in sys.argv if a.startswith('model_providers.'))
 _,endpoint,instance,environment,selector=json.JSONDecoder().raw_decode(config.split('args=',1)[1])[0]
-def account():
+def ask(request):
+    if os.name=="nt":
+        with open(endpoint,"r+b",buffering=0) as pipe:
+            pipe.write(request)
+            try: return pipe.readline()
+            except OSError: return b""
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(3)
         s.connect(endpoint)
-        request=dict(version=1,instanceId=instance,environmentId=environment,profileKey=selector)
-        s.sendall((json.dumps(request)+'\n').encode())
-        answer=s.makefile().readline()
-        if not answer: return "denied"
-        return {"fake-a":"subject-a","fake-b":"subject-b"}[json.loads(answer)["token"]]
+        s.sendall(request)
+        return s.makefile().readline()
+def account():
+    request=dict(version=1,instanceId=instance,environmentId=environment,profileKey=selector)
+    answer=ask((json.dumps(request)+'\n').encode())
+    if not answer: return "denied"
+    return {"fake-a":"subject-a","fake-b":"subject-b"}[json.loads(answer)["token"]]
 def log(line):
-    with (root/"requests").open("a") as out: print(line,file=out)
+    with (root/"requests").open("a",newline="\n") as out: print(line,file=out)
 def emit(**data): print(json.dumps(data),flush=True)
 for line in sys.stdin:
     msg=json.loads(line)
@@ -103,7 +110,7 @@ async fn the_first_turn_after_selection_uses_the_new_registration() {
     let fixture = Fixture::with_settings(&json!({"providerInstances":{
         "work":{"driver":"codex","enabled":true,"config":{"setupMode":"managed"}}
     }}));
-    std::fs::write(fixture.bin.join("codex"), APP).unwrap();
+    tern_server_stand_ins::write(&fixture.bin, "codex", APP).unwrap();
     accounts(&fixture).await;
     let url = serve(json!({"models":[{"slug":"fake","display_name":"Fake","visibility":"list"}]}));
     let driver = fixture.driver(&url);

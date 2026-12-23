@@ -6,26 +6,17 @@
 # Add a line only for a test whose feature Windows lacks yet, never to hide
 # a failure in something Windows already does.
 
-# The tests run a stand-in Codex as a POSIX script, which Windows cannot run,
-# and managed Codex and Antigravity, which tern installs itself, are not
-# offered there yet. (#1219)
-binary_id(tern-server-providers) & test(=drivers::codex::tests::a_login_outside_tern_and_a_redeemed_reset_show_on_the_row)
-binary_id(tern-server-providers) & test(=drivers::codex::tests::a_managed_check_lists_the_accounts_chatgpt_catalog)
-binary_id(tern-server-providers) & test(=drivers::codex::tests::a_managed_check_says_what_is_missing_before_it_probes)
-binary_id(tern-server-providers) & test(=drivers::codex::tests::a_sign_in_change_stops_the_managed_app_servers)
-binary_id(tern-server-providers) & test(=drivers::codex::tests::an_existing_check_reads_the_login_its_models_and_usage)
-binary_id(tern-server-providers) & test(=drivers::codex::tests::an_existing_check_says_why_codex_cannot_be_used)
-binary_id(tern-server-providers) & test(=drivers::codex::tests::managed_installation_belongs_to_managed_instances)
+# Antigravity, which tern installs itself, is not offered on Windows yet.
+# (#1219)
 binary_id(tern-server-providers) & test(=drivers::antigravity::installer::tests::a_download_that_fails_its_checks_installs_nothing)
 binary_id(tern-server-providers) & test(=drivers::antigravity::installer::tests::a_removal_waits_for_sessions_and_keeps_a_path_an_instance_names)
-binary_id(tern-server-codex) & test(=installation::tests::shadow_checks_file_bytes_and_holds_the_release_across_processes)
-binary_id(tern-server-codex) & test(=adapter::tests::managed_runtime_replaces_home_and_rejects_ambient_auth_overrides)
 
 # Codex accounts that tern keeps apart refuse on Windows, with an error that
 # says so. (#1219)
 binary_id(tern-server) & test(=own::providers::shadow::tests::shadow_checks_expiry_and_revocation_after_verification_even_for_retries)
 binary_id(tern-server) & test(=own::providers::shadow::tests::shadow_retry_survives_reconnect_and_database_reopen_but_not_removal)
 binary_id(tern-server-codex) & test(/^adapter::shadow_tests::/)
+binary_id(tern-server-codex) & test(=installation::tests::shadow_checks_file_bytes_and_holds_the_release_across_processes)
 binary_id(tern-server-providers) & test(=drivers::codex::tests::shadow_requires_a_server_row_and_never_uses_a_personal_launch)
 binary_id(tern-server::it) & test(/^codex_shadow_switch::/)
 

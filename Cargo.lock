@@ -9288,6 +9288,7 @@ dependencies = [
  "tern-server-paths",
  "tern-server-process",
  "tern-server-provider",
+ "tern-server-stand-ins",
  "tern-server-store",
  "tern-server-text-generation",
  "tern-server-wire",
