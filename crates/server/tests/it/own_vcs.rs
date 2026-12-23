@@ -9,6 +9,7 @@
 //! errors taken out, since those depend on the Git that runs.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -292,11 +293,32 @@ fn calls(root: &Path) -> Vec<(String, &'static str, Value)> {
     calls
 }
 
+/// How long the fetch that shows `tracked` its upstream's new commit may take.
+const FETCH_PATIENCE: Duration = Duration::from_secs(60);
+
+/// Reads `tracked`'s status until its fetch has landed. A status waits only a few seconds for its
+/// fetch and then answers without it, which on a busy machine is an answer the recording has not.
+async fn wait_for_fetch(socket: &mut Socket, tracked: &Path) -> TestResult {
+    let payload = json!({ "cwd": tracked });
+    let deadline = Instant::now() + FETCH_PATIENCE;
+    loop {
+        let exit = call(socket, 1, STATUS, &payload).await?;
+        if exit["value"]["behindCount"] == 1 {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("the fetch did not land in time: {exit}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 async fn answers(address: &str, root: &Path) -> TestResult<Vec<Value>> {
     let mut socket = open(address).await?;
+    wait_for_fetch(&mut socket, &root.join("tracked")).await?;
     let mut answers = Vec::new();
     for (id, (label, method, payload)) in calls(root).into_iter().enumerate() {
-        let exit = call(&mut socket, id as u64 + 1, method, &payload).await?;
+        let exit = call(&mut socket, id as u64 + 2, method, &payload).await?;
         answers.push(json!({ "call": label, "exit": normalize_value(&exit, root)? }));
     }
     Ok(answers)
